@@ -925,7 +925,14 @@ fn cpu_has_answers_from_the_level_or_the_processor() {
     #[cfg(target_os = "linux")]
     {
         let info = std::fs::read_to_string("/proc/cpuinfo").unwrap();
-        let line = info.lines().find(|line| line.starts_with("flags") || line.starts_with("Features")).unwrap();
+        // Under an emulator the file is the host's, of the other
+        // architecture, whose line has the other name: what this processor
+        // has cannot be read there.
+        let named = if cfg!(target_arch = "aarch64") { "Features" } else { "flags" };
+        let Some(line) = info.lines().find(|line| line.starts_with(named)) else {
+            eprintln!("/proc/cpuinfo has no `{named}` line, as under an emulator: the features are not checked");
+            return;
+        };
         let flags: Vec<&str> = line.split_once(':').unwrap().1.split_whitespace().collect();
         let names: &[(&str, &str)] = match cfg!(target_arch = "aarch64") {
             true => &[
