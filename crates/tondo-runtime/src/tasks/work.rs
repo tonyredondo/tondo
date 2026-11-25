@@ -88,6 +88,7 @@ fn work_from(main: bool, until: Option<&dyn Fn() -> bool>, beside: bool, seeks: 
     {
         next.domain.store(super::domains::here(), Ordering::Relaxed);
         next.beside.store(beside, Ordering::Relaxed);
+        next.free.store(false, Ordering::Relaxed);
         worker(|w| w.own_next.set(Some(next)));
     }
     // A thread works on its slot until it returns, which the checker reads.
@@ -159,6 +160,13 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 if !main && queue.surplus > 0 {
                     if let Some(domain) = seeker {
                         SEEKING[domain].store(false, Ordering::SeqCst);
+                    }
+                    // A mark set after `run` last read it is let go first: the
+                    // worker put beside it then retires in its place. The slot
+                    // is free from here, never marked again.
+                    if let Some(next) = own {
+                        lets_one_go(next, &mut queue);
+                        next.free.store(true, Ordering::Relaxed);
                     }
                     queue.surplus -= 1;
                     queue.workers -= 1;
@@ -270,10 +278,19 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 {
                     continue;
                 }
+                // The main thread's worker never retires: a retirement owed
+                // when it is about to wait wakes one that can, as nothing else
+                // may.
+                if main && queue.surplus > 0 {
+                    wake_sleeper(&queue);
+                }
                 let polling = claim(&mut queue);
                 if polling.is_none() {
                     queue.idle += 1;
                     IDLE.fetch_add(1, Ordering::SeqCst);
+                }
+                if let Some(next) = own {
+                    next.free.store(true, Ordering::Relaxed);
                 }
                 // The domain of the core it runs on now, which the tasks it
                 // starts or wakes next are of (`steal`).
@@ -343,6 +360,9 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                         crate::replay::waited();
                         queue = self::queue();
                     }
+                    if let Some(next) = own {
+                        next.free.store(false, Ordering::Relaxed);
+                    }
                     looked = false;
                     continue;
                 }
@@ -387,6 +407,9 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 queue.idle -= 1;
                 queue.idle_in[sleeps_in] -= 1;
                 IDLE.fetch_sub(1, Ordering::SeqCst);
+                if let Some(next) = own {
+                    next.free.store(false, Ordering::Relaxed);
+                }
                 if queue.idle == 0 {
                     watch_busy();
                 }
@@ -417,10 +440,10 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
 }
 
 /// A worker the monitor put another beside, `next` its slot, owes one
-/// retirement once its task leaves it or it idles, whichever comes first:
-/// the mark, taken under the queue's lock as the monitor sets it, says it
-/// owes one still. Both ways go through here, so that the cases that reach
-/// one hold what the other does.
+/// retirement once its task leaves it, it idles, or it retires, whichever
+/// comes first: the mark, taken under the queue's lock as the monitor sets
+/// it, says it owes one still. The three ways go through here, so that the
+/// cases that reach one hold what the others do (testing/models/tests/retire.to).
 fn lets_one_go(next: &Next, queue: &mut Queue) -> bool {
     let owed = next.held.load(Ordering::Relaxed) && next.held.swap(false, Ordering::SeqCst);
     if owed {

@@ -372,8 +372,14 @@ fn watch_held(held: &mut Vec<(u64, Instant)>) -> Watched {
         if puts_beside(still, marked, beside, workers, given) {
             super::stalls::here(super::stalls::Point::Mark);
             let queue = queue();
-            // Again under the lock: another may have started meanwhile.
-            if puts_beside(still, false, beside, queue.workers, given)
+            // Again under the lock: another may have started meanwhile; and
+            // this worker still runs a task, under the lock it counts itself
+            // idle, waits for the network or retires under: one whose task
+            // ended since the look above, and that sleeps, waits or retired
+            // with no mark to see, would keep this one, and the worker put
+            // beside it would never retire (testing/models/tests/retire.to).
+            if !next.free.load(Ordering::Relaxed)
+                && puts_beside(still, false, beside, queue.workers, given)
                 && next.held.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok()
             {
                 crate::diagnostics::WORKERS_ADDED.add(1);

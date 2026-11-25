@@ -36,6 +36,11 @@ pub(super) struct Next {
     /// A thread works on it now: a worker, or a thread of C that runs tasks
     /// while its call waits; not one that retired.
     pub(super) alive: AtomicBool,
+    /// Its worker runs no task: it sleeps counted idle, waits for the
+    /// network's events, or retired. Set and cleared under the queue's lock
+    /// where it does so, and read under it by the monitor, which marks a
+    /// worker held only while this is false (testing/models/tests/retire.to).
+    pub(super) free: AtomicBool,
     /// Its worker's calls of C, which the monitor watches on their own.
     pub(super) in_c: AtomicPtr<InC>,
     /// Its worker's state for stopping the world, which says what task it
@@ -60,6 +65,7 @@ impl Next {
             held: AtomicBool::new(false),
             beside: AtomicBool::new(false),
             alive: AtomicBool::new(false),
+            free: AtomicBool::new(false),
             in_c: AtomicPtr::new(std::ptr::null_mut()),
             runner: AtomicPtr::new(std::ptr::null_mut()),
         }
@@ -371,6 +377,19 @@ pub(crate) fn host_work_ended() {
     let queue = queue();
     if matches!(super::work::stalled(&queue), super::work::Stalled::Deadlock) {
         wake_one(queue);
+    }
+}
+
+/// Wakes, under the queue's lock, a worker that sleeps, or the one that waits
+/// for the network's events if none sleeps: what `wake_one` does, for a
+/// worker that goes on holding the lock.
+pub(super) fn wake_sleeper(queue: &Queue) {
+    if let Some(domain) = domain_asleep(queue, super::domains::here()) {
+        READY[domain].notify_one();
+    } else if queue.polling
+        && let Some(poller) = crate::poll::poller()
+    {
+        poller.wake();
     }
 }
 

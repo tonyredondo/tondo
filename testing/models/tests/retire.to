@@ -1,0 +1,376 @@
+// The monitor's worker put beside a held one, and the retirement that the
+// held one then owes (language 16.14; crates/tondo-runtime/src/tasks:
+// `watch_held` and `add_worker` in foreign.rs; `run`, `lets_one_go`, and the
+// look of `work_loop`, its retirement, its idle path and its claim of the
+// network's wait, in work.rs). Two workers are given, each held by a
+// computation; a task waits for a worker, either in the shared queue, which
+// any worker that looks takes, or woken into the first worker's next, which
+// only a worker put beside or told to look takes. The computations end only
+// once that task has run, as a program whose computation waits for it to
+// stop it. The workers must never pass twice their number, the task must
+// run, and the workers must come back to their number.
+//
+// What it assumes of the code, read against it on 2026-11-25:
+// - A worker's turns stand still while it computes, sleeps, waits for the
+//   network or is gone: the monitor's judgment (`stayed`) is "still" for
+//   all four, and the model lets it judge any of them.
+// - `run`'s exit reads the mark without the lock (one step), then lets one
+//   go under it if it read it set (another step); between them the monitor
+//   may look whole.
+// - A worker's look is one step under the queue's lock: a worker that is not
+//   main's and finds `surplus` above zero retires and wakes one that sleeps
+//   or waits for the network; else one marked lets one go and looks again;
+//   else it takes the task if it may; else it waits for the network when
+//   sockets are open and none waits there, or counts itself idle and sleeps.
+//   `lets_one_go` wakes nobody; mended, the main thread's worker, which
+//   never retires, wakes one that can before it waits when a retirement is
+//   owed.
+// - The monitor reads under the lock that no worker is idle (asleep) and a
+//   task waits, lets the lock go, judges a slot, and marks it under the lock
+//   again if `puts_beside` lets it (not marked, not itself put beside, fewer
+//   than twice the workers given), starting a worker beside, which looks as
+//   one told to. It looks again and again, so a slot can be marked twice.
+// - Nothing else wakes a worker: no network event, no timer, no other task.
+import std.model
+
+enum Phase {
+    /// It computes: the computation that holds it.
+    Held
+    /// Its computation left it; `run` has not read its mark yet.
+    Left
+    /// `run` read its mark, without the lock, as `seen`.
+    Read
+    /// About to look under the lock.
+    Looking
+    /// It runs the task that waited.
+    Runs
+    /// Counted idle, asleep.
+    Asleep
+    /// Waiting for the network's events, not counted idle.
+    Polling
+    Retired
+    Absent
+}
+
+type Worker = {
+    phase: Phase
+    main: Bool
+    /// `Next::held`: a retirement owed.
+    mark: Bool
+    /// What `run` read of the mark.
+    seen: Bool
+    /// Started by the monitor beside a held one, which gets none beside it.
+    beside: Bool
+    /// Told to look: it takes from another's next.
+    told: Bool
+}
+
+enum Look {
+    Reading
+    Judging
+    Marking
+}
+
+/// Which question the monitor asks under the lock before it marks a slot.
+enum Free {
+    /// None: the code before the mend.
+    Unasked
+    /// No worker idle nor any in the network's wait, for the program
+    /// (4b8df74a): a worker that polls keeps every held one alone.
+    NobodyPolls
+    /// This slot's worker neither asleep, nor in the network's wait, nor gone.
+    ThisSlot
+    /// As `ThisSlot`, but the slot of a worker that retired may be marked.
+    ThisSlotEvenGone
+}
+
+type Fixes = {
+    free: Free
+    /// A worker that retires with its mark on lets that one go first.
+    retires: Bool
+    /// One that lets one go and cannot retire, as the main thread's, wakes
+    /// one that can.
+    wakes: Bool
+}
+
+type State = {
+    workers: Array[Worker]
+    surplus: Int
+    look: Look
+    slot: Int
+    /// The task that waits: 0 waiting, 1 running, 2 ended.
+    task: Int
+}
+
+const Given = 2
+
+fn present(state: State): Int {
+    state.workers
+        .filter(each => each.phase != Phase.Retired and each.phase != Phase.Absent)
+        .length()
+}
+
+fn put(state: State, w: Int, after: Worker): State {
+    state with { workers: state.workers.replaced(w, after) }
+}
+
+/// One that sleeps or waits for the network, told to look: the first such.
+fn wakeOne(state: State): State {
+    match state.workers.findIndex(each => each.phase == Phase.Asleep or each.phase == Phase.Polling) {
+        some(w) => put(state, w, state.workers[w] with { phase: Phase.Looking, told: true })
+        none => state
+    }
+}
+
+fn still(phase: Phase): Bool {
+    phase == Phase.Held or phase == Phase.Asleep or phase == Phase.Polling or phase == Phase.Retired
+}
+
+fn steps(state: State, fixes: Fixes, sockets: Bool, woken: Bool): Array[model.Step[State]] {
+    var next: Array[model.Step[State]] = []
+    for (w, each) in state.workers.enumerate() {
+        match each.phase {
+            Phase.Held => {
+                if state.task == 2 {
+                    next.push(model.step("end {w}", put(state, w, each with { phase: Phase.Left })))
+                }
+            }
+            Phase.Left => {
+                next.push(
+                    model.step(
+                        "read {w}",
+                        put(state, w, each with { phase: Phase.Read, seen: each.mark }),
+                    ),
+                )
+            }
+            Phase.Read => {
+                // `lets_one_go` under the lock: the swap of the mark.
+                let after = if each.seen and each.mark {
+                    let leaves = each with { phase: Phase.Looking, mark: false }
+                    put(state with { surplus: state.surplus + 1 }, w, leaves)
+                } else {
+                    put(state, w, each with { phase: Phase.Looking })
+                }
+                next.push(model.step("leave {w}", after))
+            }
+            Phase.Looking => {
+                let after = if not each.main and state.surplus > 0 {
+                    // It retires; mended, a mark it still holds is let go first.
+                    let owed = if fixes.retires and each.mark {
+                        state.surplus
+                    } else {
+                        state.surplus - 1
+                    }
+                    let gone = each with { phase: Phase.Retired, mark: false }
+                    wakeOne(put(state with { surplus: owed }, w, gone))
+                } else if each.mark {
+                    put(state with { surplus: state.surplus + 1 }, w, each with { mark: false })
+                } else if state.task == 0 and (not woken or each.beside or each.told) {
+                    put(state with { task: 1 }, w, each with { phase: Phase.Runs })
+                } else {
+                    // Before it waits, the main thread's worker, which never
+                    // retires, wakes one that can for a retirement owed.
+                    let owing = if fixes.wakes and each.main and state.surplus > 0 {
+                        wakeOne(state)
+                    } else {
+                        state
+                    }
+                    let polls = sockets and not owing.workers.any(one => one.phase == Phase.Polling)
+                    let waits = if polls { Phase.Polling } else { Phase.Asleep }
+                    put(owing, w, owing.workers[w] with { phase: waits, told: false })
+                }
+                next.push(model.step("look {w}", after))
+            }
+            Phase.Runs => next.push(
+                model.step(
+                    "finish {w}",
+                    put(state with { task: 2 }, w, each with { phase: Phase.Looking }),
+                ),
+            )
+            _ => {}
+        }
+    }
+    let idle = state.workers.any(each => each.phase == Phase.Asleep)
+    let polling = state.workers.any(each => each.phase == Phase.Polling)
+    let last = state.workers.length() - 1
+    match state.look {
+        Look.Reading => {
+            if not idle and state.task == 0 {
+                next.push(model.step("watch", state with { look: Look.Judging, slot: 0 }))
+            }
+        }
+        Look.Judging => {
+            // Each slot in turn, as `watch_held` goes through `NEXTS`.
+            let each = state.workers[state.slot]
+            let after = if still(each.phase) and not each.mark and not each.beside {
+                state with { look: Look.Marking }
+            } else if state.slot == last {
+                state with { look: Look.Reading }
+            } else {
+                state with { slot: state.slot + 1 }
+            }
+            next.push(model.step("judge", after))
+        }
+        Look.Marking => {
+            let target = state.workers[state.slot]
+            let room = present(state) < 2 * Given
+            let free = match fixes.free {
+                Free.Unasked => true
+                Free.NobodyPolls => not idle and not polling
+                Free.ThisSlot =>
+                    target.phase != Phase.Asleep and
+                        target.phase != Phase.Polling and
+                        target.phase != Phase.Retired
+                Free.ThisSlotEvenGone =>
+                    target.phase != Phase.Asleep and target.phase != Phase.Polling
+            }
+            let onward = if state.slot == last {
+                state with { look: Look.Reading }
+            } else {
+                state with { look: Look.Judging, slot: state.slot + 1 }
+            }
+            let spare = state.workers.findIndex(each => each.phase == Phase.Absent)
+            let after = match spare {
+                some(at) if room and free and not target.mark and not target.beside => {
+                    let marked = put(onward, state.slot, target with { mark: true })
+                    let added = Worker {
+                        phase: Phase.Looking
+                        main: false
+                        mark: false
+                        seen: false
+                        beside: true
+                        told: true
+                    }
+                    put(marked, at, added)
+                }
+                _ => onward
+            }
+            next.push(model.step("mark", after))
+        }
+    }
+    next
+}
+
+fn check(
+    fixes: Fixes,
+    sockets: Bool,
+    woken: Bool,
+    polled: Bool = false,
+): model.Checked ! model.Violation {
+    let held = (main: Bool) {
+        Worker { phase: Phase.Held, main, mark: false, seen: false, beside: false, told: false }
+    }
+    let absent = Worker {
+        phase: Phase.Absent
+        main: false
+        mark: false
+        seen: false
+        beside: false
+        told: false
+    }
+    let start = State {
+        // `polled`: the second worker found nothing and waits for the network.
+        workers: [
+            held(true),
+            if polled { held(false) with { phase: Phase.Polling } } else { held(false) },
+            absent,
+            absent,
+        ]
+        surplus: 0
+        look: Look.Reading
+        slot: 0
+        task: 0
+    }
+    let bounded = model.always(
+        (state: State) { present(state) <= 2 * Given },
+        name: "at most twice the workers",
+    )
+    let runs = model.eventually(
+        (state: State) { state.task == 2 },
+        name: "the task that waits runs",
+    )
+    let back = model.eventuallyAlways(
+        (state: State) { present(state) == Given },
+        name: "the workers come back to their number",
+    )
+    let fair = [
+        model.weak("end", each: true),
+        model.weak("read", each: true),
+        model.weak("leave", each: true),
+        model.weak("look", each: true),
+        model.weak("finish", each: true),
+        model.weak("watch"),
+        model.weak("judge"),
+        model.weak("mark"),
+    ]
+    model.check(
+        start,
+        state => steps(state, fixes, sockets, woken),
+        holds: [bounded, runs, back],
+        fair: fair,
+    )
+}
+
+const Before = Fixes { free: Free.Unasked, retires: false, wakes: false }
+
+const Mended = Fixes { free: Free.ThisSlot, retires: true, wakes: true }
+
+/// The four shapes: two held workers, or one held and the other in the
+/// network's wait; the task in the shared queue, or woken next to the held
+/// one.
+fn holdsInEveryShape(fixes: Fixes): Int {
+    var states = 0
+    for (sockets, woken, polled) in [
+        (false, false, false),
+        (false, true, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        states += model.expect(check(fixes, sockets, woken, polled: polled)).states
+    }
+    states
+}
+
+fn fails(fixes: Fixes, sockets: Bool, woken: Bool, polled: Bool): String {
+    match check(fixes, sockets, woken, polled: polled) {
+        ok(_) => ""
+        err(stopped) => stopped.property ?? stopped.what
+    }
+}
+
+const Back = "the workers come back to their number"
+
+const Runs = "the task that waits runs"
+
+// The code before the mend: the main thread's worker lets one go and wakes
+// nobody, and every worker sleeps with a retirement owed (workers_seeking.to
+// hung so on aarch64 Linux, 1 run in 22,180 on main); and a worker in the
+// network's wait is marked as held, and the one put beside it never retires.
+test theCodeBeforeKeepsAWorkerTooMany {
+    assert(fails(Before, false, false, false) == Back)
+    assert(fails(Before, true, true, true) == Back)
+}
+
+// 4b8df74a's question, for the program: with one worker in the network's
+// wait, the held one gets none beside it and the task woken next to it never
+// runs; and it keeps the code's other losses.
+test askingWhetherAnyWorkerPollsStarvesTheTaskBesideAHeldOne {
+    let asked = Fixes { free: Free.NobodyPolls, retires: false, wakes: false }
+    assert(fails(asked, true, true, true) == Runs)
+    assert(fails(asked, false, false, false) == Back)
+}
+
+// The mend: the question asked of the slot, a worker retiring with its mark
+// on lets it go first, and one that cannot retire wakes one that can.
+test theMendedWorkersComeBackAndTheTaskRuns {
+    assert(holdsInEveryShape(Mended) == 7318)
+}
+
+// Each part of the mend is needed.
+test eachPartOfTheMendIsNeeded {
+    assert(fails(Mended with { free: Free.Unasked }, true, true, true) == Back)
+    assert(fails(Mended with { free: Free.NobodyPolls }, true, true, true) == Runs)
+    assert(fails(Mended with { wakes: false }, false, false, false) == Back)
+    assert(fails(Mended with { retires: false }, false, false, false) == Back)
+    assert(fails(Mended with { free: Free.ThisSlotEvenGone }, false, false, false) == Back)
+}

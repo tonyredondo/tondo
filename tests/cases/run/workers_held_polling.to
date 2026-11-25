@@ -1,0 +1,42 @@
+// A computation holds one of two workers while the other waits for the
+// network's events, as a server's does: the task the computation wakes
+// next to it runs on a worker the monitor puts beside the held one (16.14).
+// Asked whether any worker waited for the network, the monitor put none
+// beside it, `main` never ran and the program hung; asked of the held
+// worker's own slot, it does (testing/models/tests/retire.to).
+
+import std.console
+import std.net
+import std.sync
+
+/// Computes until `stop` is set, without waiting, once it has said it began.
+fn compute(began: Sender[Unit], stop: sync.Atomic[Bool]): Int {
+    began.send(())
+    var turns = 0
+    for not stop.load() {
+        turns += 1
+    }
+    turns
+}
+
+fn main(): !net.NetError {
+    let listener = net.listen("127.0.0.1", 0)?
+    // It waits for the network's events, which a worker then waits for.
+    let accepting = spawn listener.accept()
+    let (began, beginning) = channel[Unit]()
+    let stop = sync.Atomic(false)
+    let job = spawn compute(began, stop)
+    _ = beginning.receive()
+    console.println("main ran beside the computation")
+    stop.store(true)
+    _ = job.wait()
+    _ = net.connect("127.0.0.1", listener.address().port)?
+    _ = accepting.wait()?
+    console.println("the connection came")
+}
+
+// expect-env: TONDO_WORKERS=2
+// expect-no-schedule: the explorer runs one worker and adds none, so a computation that does not ask holds it, by design
+// expect-no-replay: a recorded run, too, runs its tasks on one worker that adds none
+// expect-stdout: main ran beside the computation
+// expect-stdout: the connection came
