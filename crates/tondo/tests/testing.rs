@@ -797,14 +797,28 @@ test steady {
     assert_eq!(call["input"]["json"], "4242", "{attempt}");
     assert!(call["search"]["timeouts_not_repeated"].as_u64().unwrap() >= 1, "{attempt}");
     assert!(call["search"]["searched_again"].as_u64().unwrap() >= 1, "{attempt}");
-    // With nothing to find, the search goes on until its time is up.
+    // With nothing to find, the search goes on until its time is up: the
+    // four seconds of `--fuzz-time` are one end, fixed as fuzzing begins
+    // after the build, which every round searches until, so the run, built
+    // first, can end before them only if the search stopped early. How much
+    // of them was searching depends on the machine: `elapsed_ms` counts each
+    // worker's search alone, not the stalled input's timeout, its run alone
+    // nor the start of the second round's worker.
+    let (_, _, status) = tondo(&dir, &["test", "--exact", "app::unit::app::quiet"]);
+    assert_eq!(status, 0);
+    let started = std::time::Instant::now();
     let (attempt, status) = run("quiet", "4");
+    let took = started.elapsed();
     assert_eq!(status, 0, "{attempt}");
+    assert!(took >= std::time::Duration::from_secs(4), "{took:?}: {attempt}");
     let call = &attempt["fuzz"][0];
     assert_eq!(call["input"], serde_json::Value::Null, "{attempt}");
     assert!(call["search"]["timeouts_not_repeated"].as_u64().unwrap() >= 1, "{attempt}");
     assert!(call["search"]["searched_again"].as_u64().unwrap() >= 1, "{attempt}");
-    assert!(call["search"]["elapsed_ms"].as_u64().unwrap() >= 2000, "{attempt}");
+    assert!(call["search"]["elapsed_ms"].as_u64().unwrap() > 0, "{attempt}");
+    // The second round searched, not only started: the first could try only
+    // the seed and the input that stalled it.
+    assert!(call["inputs"].as_u64().unwrap() > 2, "{attempt}");
     // An input that hangs fails with the timeout; while it is reduced, the
     // one that stopped once is run again and left out.
     let (attempt, status) = run("hangsPastHundred", "120");
