@@ -10754,3 +10754,35 @@ retirement is owed before `unload`.
 One consequence a program may see: a worker put beside a held one may
 outlive a stand-in while a retirement is owed, and gets none beside it
 until it pays. 16.14 promises counts, not which thread leaves.
+
+## The checker names a retirement lost
+
+Two of the checker's rules held the count of workers: never more than
+twice the program's number, those standing in aside, and never fewer than
+it, those owed retirement counted as gone. Neither saw a worker too many
+for good, so a case that lost a retirement hung to its bound, as
+workers_seeking.to did once in 22,180 runs on arm64. An eighth rule
+counts it. Every worker past the program's number is added under the
+queue's lock with what it is for: a mark on a held worker, a call of C
+stood in for, a task a tool holds. Each of those becomes a retirement
+owed under the same lock as it goes, and a retirement takes one from
+both. So, with those owed, those standing in and one for each held
+worker with another beside it set aside, the workers are the program's
+number exactly, and one more for two looks is a retirement lost. The
+marks are read under the queue's lock with the counts. A mark on a worker
+that runs nothing is not counted: a worker lets its mark go before it
+sleeps, waits for the network's events or retires, and the monitor marks
+no such slot, so one there will never be let go, and the worker put
+beside it never retires. The threads that work until something and add to
+the count with nothing to show for it run only under the explorer, a
+recording or a replay, where the checker does not run.
+
+With the slot's question taken out of `watch_held`, before the lock and
+under it, the cases' debug run under stalls ended with the rule in two
+seeds of three. workers_two_held.to, seed 9031: "the program has 3
+workers once those owed retirement retire, besides those standing in for
+a call of C or a task a tool holds and those beside a held one, where it
+was given 2", with worker 1 free and marked; workers_past_the_slots.to,
+seed 52011, with 2 for 1 and the mark on a stand-in that had retired.
+With the slot's question, every case passes in debug and under two seeds
+of stalls.

@@ -81,6 +81,12 @@ pub(super) struct Look {
     pub(super) workers: usize,
     pub(super) surplus: usize,
     pub(super) standing_in: usize,
+    /// The marks of slots whose worker runs a task, read under the queue's
+    /// lock with the counts above: one for each held worker with another
+    /// beside it. A worker lets its mark go before it sleeps, waits for the
+    /// network's events or retires, and the monitor marks no such slot, so
+    /// a mark on one is a retirement lost, not counted here.
+    pub(super) marks: usize,
     pub(super) monitor_asleep: bool,
     /// The monitor's count of its looks.
     pub(super) monitor_looks: u64,
@@ -115,6 +121,9 @@ pub(super) struct Watch {
     in_c: HashMap<usize, (u64, u64)>,
     /// Since which look the workers have been fewer than their number.
     under: Option<u64>,
+    /// Since which look the workers have been more than their number, those
+    /// that are more for a while aside.
+    above: Option<u64>,
 }
 
 /// A rule broken: its headline, and the state under it.
@@ -133,7 +142,7 @@ fn shown(place: Place) -> String {
     }
 }
 
-/// The seven rules over one look more (16.14), with `given` workers.
+/// The eight rules over one look more (16.14), with `given` workers.
 pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(usize) -> String) -> Option<Broken> {
     watch.look += 1;
     let now = watch.look;
@@ -271,6 +280,23 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
         });
     }
 
+    // More workers than their number for good: those owed retirement, those
+    // that stand in for a call of C or a task a tool holds, and one for each
+    // held worker with another beside it, aside. Each of those is added
+    // under the queue's lock with what it is for, which becomes a retirement
+    // owed under it as it goes, so the count is exact: a worker past it is
+    // one whose retirement was lost, which no worker will pay.
+    let kept = look.workers.saturating_sub(look.surplus + look.standing_in + look.marks);
+    watch.above = if kept > given { watch.above.or(Some(now)) } else { None };
+    if watch.above.is_some_and(|since| looks(since) >= OVER_LOOKS) {
+        return Some(Broken {
+            rule: "workers-above-number",
+            headline: format!(
+                "the program has {kept} workers once those owed retirement retire, besides those standing in for a call of C or a task a tool holds and those beside a held one, where it was given {given}: a retirement lost, which no worker will pay (16.14)"
+            ),
+        });
+    }
+
     // The monitor not looking while a task woken beside a worker waits.
     if let (Some((_, still)), Some((task, since, place))) = (watch.still, oldest)
         && matches!(place, Place::Next(_))
@@ -365,8 +391,12 @@ pub(super) fn looked() -> Look {
         look.workers = queue.workers;
         look.surplus = queue.surplus;
         // Under the same lock, as a stand-in's mark and the surplus that
-        // gives it back change together under it (`foreign`).
+        // gives it back change together under it (`foreign`), and so do a
+        // held worker's mark, the surplus it becomes and whether its worker
+        // runs a task (`lets_one_go`, `watch_held`).
         look.standing_in = super::foreign::standing_in();
+        look.marks =
+            nexts().filter(|next| next.held.load(Ordering::SeqCst) && !next.free.load(Ordering::Relaxed)).count();
     }
     look.told |= SEEKING.iter().any(|seeking| seeking.load(Ordering::SeqCst));
     look.monitor_asleep = MONITOR_ASLEEP.load(Ordering::SeqCst);
@@ -430,12 +460,13 @@ fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> 
         report.push_str(&format!("\nready: {} {}", name(task), shown(place)));
     }
     report.push_str(&format!(
-        "\nworkers: {} started, {} asleep{}, {} retirements owed, {} standing in",
+        "\nworkers: {} started, {} asleep{}, {} retirements owed, {} standing in, {} beside a held one",
         look.workers,
         look.idle,
         if look.told { ", one told to look" } else { ", none told to look" },
         look.surplus,
-        look.standing_in
+        look.standing_in,
+        look.marks
     ));
     report.push_str(&format!("\nmonitor: {}", if look.monitor_asleep { "asleep" } else { "watching" }));
     if !look.sought.is_empty() {
@@ -522,8 +553,14 @@ mod tests {
         // Nor does a worker that runs nothing, as one in the network's wait.
         let free = Look { slots: vec![Slot { free: true, ..busy(3) }], ..look };
         assert_eq!(run(&free, 600, 1), None);
-        let bound =
-            Look { ready: vec![(7, Place::Shared)], workers: 2, slots: vec![busy(3), busy(5)], ..Look::default() };
+        // At the bound, the other worker standing in for a call of C.
+        let bound = Look {
+            ready: vec![(7, Place::Shared)],
+            workers: 2,
+            standing_in: 1,
+            slots: vec![busy(3), busy(5)],
+            ..Look::default()
+        };
         assert_eq!(run(&bound, 600, 1), None);
     }
 
@@ -532,8 +569,9 @@ mod tests {
     fn workers_past_twice_their_number_break_the_third_rule() {
         let look = Look { workers: 3, slots: vec![busy(1), busy(1), busy(1)], ..Look::default() };
         assert_eq!(run(&look, 5, 1).map(|b| b.rule), Some("workers-past-bound"));
-        // Those standing in for C or a tool, and those owed retirement, aside.
-        let standing = Look { standing_in: 1, ..look };
+        // Those standing in for C or a tool, and those owed retirement, aside:
+        // one stands in, and one is beside a held one.
+        let standing = Look { standing_in: 1, marks: 1, ..look };
         assert_eq!(run(&standing, 5, 1), None);
     }
 
@@ -605,7 +643,7 @@ mod tests {
             "worker 0: 3 tasks started",
             "worker 1: 0 tasks started",
             "ready: task 7 beside worker 0, woken by the task it runs",
-            "workers: 2 started, 1 asleep, none told to look, 0 retirements owed, 0 standing in",
+            "workers: 2 started, 1 asleep, none told to look, 0 retirements owed, 0 standing in, 0 beside a held one",
             "monitor: watching",
             "timers: none due",
         ];
@@ -648,5 +686,24 @@ mod tests {
         );
         let owed = Look { surplus: 1, ..look };
         assert_eq!(run(&owed, 5, 3), None);
+    }
+
+    /// More workers than their number for good, those owed retirement, those
+    /// standing in and those beside a held one aside: a retirement lost, as
+    /// a mark let go with nothing owed, or one left on a worker that runs
+    /// nothing, which is not counted.
+    #[test]
+    fn workers_past_their_number_for_good_break_the_eighth_rule() {
+        let look = Look { workers: 3, slots: vec![busy(1), busy(1), busy(1)], ..Look::default() };
+        let broken = run(&look, 5, 2).expect("no rule broke");
+        assert_eq!(broken.rule, "workers-above-number");
+        assert!(broken.headline.starts_with("the program has 3 workers once those owed retirement retire, besides"));
+        // One owed retirement, standing in or beside a held one: none past.
+        for (surplus, standing_in, marks) in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
+            let counted = Look { surplus, standing_in, marks, ..look.clone() };
+            assert_eq!(run(&counted, 5, 2), None);
+        }
+        // One look past, as a worker starts or retires, is no rule broken.
+        assert_eq!(run(&look, 1, 2), None);
     }
 }

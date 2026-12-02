@@ -7250,6 +7250,10 @@ que un proceso que el sistema detiene no rompe ninguna regla:
   tareas esperan y ninguno está libre tiene otro en su lugar;
 - los workers, contados como ya retirados los que deben retirarse, nunca son
   menos de los que el programa tiene;
+- los workers, contados como ya retirados los que deben retirarse, y sin contar
+  los que están en lugar de uno en una llamada de C o de uno que retiene una
+  herramienta ni uno por cada worker retenido que tiene otro a su lado, nunca son
+  más de los que el programa tiene;
 - el monitor no deja de mirar quinientas miradas mientras una tarea despertada
   por la que corre en un worker sigue lista junto a él;
 - un dominio marcado como buscado no sigue así quinientas miradas mientras todos
