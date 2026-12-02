@@ -55,6 +55,9 @@ pub(super) struct Slot {
     pub(super) turns: u64,
     pub(super) held: bool,
     pub(super) beside: bool,
+    /// Its worker runs no task: it sleeps, waits for the network's events
+    /// or retired, and is no worker a computation holds.
+    pub(super) free: bool,
     pub(super) in_c: bool,
     /// The calls of C its worker has made, which a call that goes on does
     /// not move.
@@ -189,7 +192,14 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
     let waits = !watch.ready.is_empty() || watch.due.is_some();
     let room = look.workers < 2 * given;
     for (slot, state) in look.slots.iter().enumerate() {
-        let watched = state.alive && !state.beside && !state.held && !state.in_c && waits && look.idle == 0 && room;
+        let watched = state.alive
+            && !state.beside
+            && !state.held
+            && !state.free
+            && !state.in_c
+            && waits
+            && look.idle == 0
+            && room;
         let entry = watch.held.get(&slot).copied().filter(|&(turns, _)| watched && turns == state.turns);
         match entry {
             Some((_, since)) if looks(since) >= HELD_LOOKS => {
@@ -377,6 +387,7 @@ pub(super) fn looked() -> Look {
             turns: next.turns.load(Ordering::Relaxed),
             held: next.held.load(Ordering::Relaxed),
             beside: next.beside.load(Ordering::Relaxed),
+            free: next.free.load(Ordering::Relaxed),
             in_c: calling.is_some(),
             c_calls: calling.map_or(0, |state| state.calls.load(Ordering::SeqCst) as u64),
             replaced: calling.is_some_and(|state| state.replaced.load(Ordering::SeqCst)),
@@ -403,6 +414,9 @@ fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> 
         let mut line = format!("\nworker {slot}: {} tasks started", state.turns);
         if state.held {
             line.push_str(", one beside it");
+        }
+        if state.free {
+            line.push_str(", free");
         }
         if state.beside {
             line.push_str(", put beside a held one");
@@ -503,8 +517,11 @@ mod tests {
         let broken = run(&look, 600, 1).expect("no rule broke");
         assert_eq!(broken.rule, "held-without-beside");
         // With one beside it, or at the bound, or itself beside, it holds.
-        let beside = Look { slots: vec![Slot { held: true, ..busy(3) }], ..look };
+        let beside = Look { slots: vec![Slot { held: true, ..busy(3) }], ..look.clone() };
         assert_eq!(run(&beside, 600, 1), None);
+        // Nor does a worker that runs nothing, as one in the network's wait.
+        let free = Look { slots: vec![Slot { free: true, ..busy(3) }], ..look };
+        assert_eq!(run(&free, 600, 1), None);
         let bound =
             Look { ready: vec![(7, Place::Shared)], workers: 2, slots: vec![busy(3), busy(5)], ..Look::default() };
         assert_eq!(run(&bound, 600, 1), None);

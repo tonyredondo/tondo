@@ -75,19 +75,30 @@ pub(super) fn program_ended(queue: &Queue) -> bool {
 /// `work` in a recorded run, on a thread other than the worker's until
 /// `until` says: the worker may be in C, and only the baton's runs anyway.
 pub(super) fn work_until(main: bool, until: Option<&dyn Fn() -> bool>) -> i32 {
-    work_from(main, until, false, None)
+    work_from(main, until, Started::Given, None)
 }
 
-/// `work_until`, by a worker that `beside` says the monitor put beside a
-/// held one, and that `seeks` the tasks of a domain from its start.
-fn work_from(main: bool, until: Option<&dyn Fn() -> bool>, beside: bool, seeks: Option<usize>) -> i32 {
+/// What a worker is: one of those given, the main thread's and any thread
+/// that works until something, or one the runtime adds, in another's place
+/// or beside a held one, which alone retires for a retirement owed.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Started {
+    Given,
+    InPlace,
+    Beside,
+}
+
+/// `work_until`, by a worker `started` as it says, that `seeks` the tasks
+/// of a domain from its start.
+fn work_from(main: bool, until: Option<&dyn Fn() -> bool>, started: Started, seeks: Option<usize>) -> i32 {
     crate::trace::guard_thread(true, kept());
+    worker(|w| w.added.set(started != Started::Given));
     if exploring().is_none()
         && own_next().is_none()
         && let Some(next) = NEXTS.get(NEXT_COUNT.fetch_add(1, Ordering::AcqRel))
     {
         next.domain.store(super::domains::here(), Ordering::Relaxed);
-        next.beside.store(beside, Ordering::Relaxed);
+        next.beside.store(started == Started::Beside, Ordering::Relaxed);
         next.free.store(false, Ordering::Relaxed);
         worker(|w| w.own_next.set(Some(next)));
     }
@@ -109,6 +120,7 @@ fn work_from(main: bool, until: Option<&dyn Fn() -> bool>, beside: bool, seeks: 
 fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>) -> i32 {
     // Its slot, which stays its own while the thread works.
     let own = own_next();
+    let added = worker(|w| w.added.get());
     // A worker just woken looks once more, a moment later, for a task
     // waiting next to a worker that runs another, before it sleeps again.
     // One that starts to take another's place was woken for that.
@@ -157,7 +169,9 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     }
                     return 0;
                 }
-                if !main && queue.surplus > 0 {
+                // Only a worker the runtime added retires, or every worker as
+                // the runtime stops (`unload`).
+                if !main && queue.surplus > 0 && (added || stopping()) {
                     if let Some(domain) = seeker {
                         SEEKING[domain].store(false, Ordering::SeqCst);
                     }
@@ -180,7 +194,11 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     // worker that looks and leaves too (testing/models/Wake.tla);
                     // and without it the workers left may all wait, which one
                     // that looks sees is a deadlock, where the last to sleep
-                    // counted this one as busy and slept for good.
+                    // counted this one as busy and slept for good. More owed
+                    // wakes the workers that may pay it.
+                    if queue.surplus > 0 {
+                        wake_for_retirement(&queue);
+                    }
                     wake_one(queue);
                     return 0;
                 }
@@ -214,7 +232,8 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     if let Some(runtime) = crate::http::driven() {
                         crate::http::drive(runtime, false, None);
                     }
-                    queue = poll(poller, polled, Some(Instant::now()));
+                    // Told to look, it does as it takes the queue's tasks.
+                    queue = poll(poller, polled, Some(Instant::now())).0;
                 }
                 let next = match exploring() {
                     Some(seed) if !queue.runnable.is_empty() => {
@@ -272,17 +291,16 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 // events, unless another one does, and runs what they wake
                 // on its own thread.
                 // A worker the monitor started another beside, idle now, lets
-                // one go: no task may come to it to do so.
+                // one go: no task may come to it to do so. One that may pay it
+                // does as it looks again; for one that may not, the workers
+                // that may are woken now, where it became owed.
                 if let Some(next) = own
                     && lets_one_go(next, &mut queue)
                 {
+                    if !added {
+                        wake_for_retirement(&queue);
+                    }
                     continue;
-                }
-                // The main thread's worker never retires: a retirement owed
-                // when it is about to wait wakes one that can, as nothing else
-                // may.
-                if main && queue.surplus > 0 {
-                    wake_sleeper(&queue);
                 }
                 let polling = claim(&mut queue);
                 if polling.is_none() {
@@ -341,7 +359,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 if let Some((poller, polled)) = polling {
                     drop(queue);
                     crate::replay::waits();
-                    queue = match crate::http::driven() {
+                    let (polled_queue, told) = match crate::http::driven() {
                         // A recorded run's worker waits in the runtime it
                         // drives, whose sources have the poller, unless the
                         // poller has events already, which the runtime
@@ -355,6 +373,10 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                         }
                         None => poll(poller, polled, next),
                     };
+                    queue = polled_queue;
+                    // Told to look, it looks as a woken worker does, at the
+                    // tasks woken next to the others too.
+                    woken = woken || told;
                     if crate::replay::on() {
                         drop(queue);
                         crate::replay::waited();
@@ -481,7 +503,13 @@ pub(super) fn run(task: *mut Task) {
     });
     tools::stopped(task, traced);
     if held && let Some(next) = own_next() {
-        lets_one_go(next, &mut queue());
+        // This worker runs on, another task or a call of C, and may not look
+        // soon: one the runtime added pays what it owes at its next look,
+        // and for a given one the workers that may pay it are woken now.
+        let mut queue = queue();
+        if lets_one_go(next, &mut queue) && !worker(|w| w.added.get()) {
+            wake_for_retirement(&queue);
+        }
     }
     // Given away at a checkpoint: behind the tasks that wait for a worker.
     if yielded {
@@ -671,17 +699,16 @@ fn start_workers_now() {
     let count = crate::config::workers();
     queue().workers = count;
     for _ in 1..count {
-        start_worker(false, None);
+        start_worker(Started::Given, None);
     }
     super::checker::start();
 }
 
-/// Another worker; `beside` one the monitor puts beside a held one, and
-/// one that `seeks` a domain's tasks from its start, whose `SEEKING` its
-/// starter set.
-pub(super) fn start_worker(beside: bool, seeks: Option<usize>) {
+/// Another worker, `started` as it says, and one that `seeks` a domain's
+/// tasks from its start, whose `SEEKING` its starter set.
+pub(super) fn start_worker(started: Started, seeks: Option<usize>) {
     spawn_thread(Some(256 * 1024), move || {
-        work_from(false, None, beside, seeks);
+        work_from(false, None, started, seeks);
     });
 }
 

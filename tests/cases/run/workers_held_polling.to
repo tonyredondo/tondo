@@ -8,9 +8,15 @@
 import std.console
 import std.net
 import std.sync
+import std.time
 
-/// Computes until `stop` is set, without waiting, once it has said it began.
+/// Computes until `stop` is set, without waiting, once it has said it began:
+/// it holds its worker for a moment first, in which the other worker, with
+/// nothing to run, goes to wait for the network's events, so that no worker
+/// that still looks takes what this one wakes.
 fn compute(began: Sender[Unit], stop: sync.Atomic[Bool]): Int {
+    let first = time.now()
+    for first.elapsed() < time.milliseconds(50) {}
     began.send(())
     var turns = 0
     for not stop.load() {

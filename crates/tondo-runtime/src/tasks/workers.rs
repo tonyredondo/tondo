@@ -380,13 +380,20 @@ pub(crate) fn host_work_ended() {
     }
 }
 
-/// Wakes, under the queue's lock, a worker that sleeps, or the one that waits
-/// for the network's events if none sleeps: what `wake_one` does, for a
-/// worker that goes on holding the lock.
-pub(super) fn wake_sleeper(queue: &Queue) {
-    if let Some(domain) = domain_asleep(queue, super::domains::here()) {
-        READY[domain].notify_one();
-    } else if queue.polling
+/// A retirement became owed, under the queue's lock: every worker that
+/// sleeps looks, and the one in the network's wait, as only a worker the
+/// runtime added pays it and which of them sleeps is not known. One that was
+/// given finds nothing to do and sleeps again, as after a stray wake: this
+/// wake neither takes nor sets `waking` and `SEEKING`, which are the tasks'.
+/// A worker that cannot pay wakes nobody for it on its way to sleep, so that
+/// two given ones never wake each other in turn.
+pub(super) fn wake_for_retirement(queue: &Queue) {
+    for (ready, &idle) in READY.iter().zip(&queue.idle_in).take(super::domains::count()) {
+        if idle > 0 {
+            ready.notify_all();
+        }
+    }
+    if queue.polling
         && let Some(poller) = crate::poll::poller()
     {
         poller.wake();
@@ -431,12 +438,13 @@ pub(super) fn claim(
 
 /// Waits for the network's events until `deadline` and makes runnable the
 /// tasks they wake. With nothing else to run, this worker runs the first
-/// one without waking another, as Go's scheduler does.
+/// one without waking another, as Go's scheduler does. It gives whether it
+/// was told to look as a woken worker does (`POLLER_TOLD`).
 pub(super) fn poll(
     poller: &'static crate::poll::Poller,
     poll: MutexGuard<'static, crate::poll::Polling>,
     deadline: Option<Instant>,
-) -> MutexGuard<'static, Queue> {
+) -> (MutexGuard<'static, Queue>, bool) {
     let events = worker(|w| {
         if w.events.get().is_null() {
             w.events.set(Box::into_raw(Box::default()));
@@ -449,6 +457,7 @@ pub(super) fn poll(
     poller.wait(poll, deadline, events);
     let mut queue = queue();
     queue.polling = false;
+    let told = POLLER_TOLD.swap(false, Ordering::SeqCst);
     let alone = queue.runnable.is_empty();
     drop(queue);
     if WATCHER_ASLEEP.load(Ordering::Relaxed) && WATCHER_ASLEEP.swap(false, Ordering::SeqCst) {
@@ -458,7 +467,25 @@ pub(super) fn poll(
     events.wake();
     turn_host();
     worker(|w| w.looks_next.set(false));
-    self::queue()
+    (self::queue(), told)
+}
+
+/// The worker that waits for the network's events was told to look as a
+/// woken one does, and may take a task woken next to a held worker, which
+/// nothing else wakes it for: set by the monitor (`watch_held`) under the
+/// queue's lock while it waits there, taken by it back from the wait under
+/// the same lock (`poll`), so that it is never left set with none waiting.
+pub(super) static POLLER_TOLD: AtomicBool = AtomicBool::new(false);
+
+/// Tells the worker that waits for the network's events, if one does, to
+/// look as a woken one does: once until it has.
+pub(super) fn tell_poller(polling: bool) {
+    if polling
+        && !POLLER_TOLD.swap(true, Ordering::SeqCst)
+        && let Some(poller) = crate::poll::poller()
+    {
+        poller.wake();
+    }
 }
 
 pub(super) static WATCHER: ThreadSlot = ThreadSlot::new();

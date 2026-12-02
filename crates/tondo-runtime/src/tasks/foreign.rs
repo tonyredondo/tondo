@@ -167,7 +167,7 @@ pub extern "C" fn tondo_rt_foreign_leave() {
         let mut queue = queue();
         if state.replaced.swap(false, Ordering::SeqCst) {
             queue.surplus += 1;
-            wake_one(queue);
+            wake_for_retirement(&queue);
         }
     }
 }
@@ -182,7 +182,7 @@ pub(crate) fn step_aside() {
         ASIDE.fetch_add(1, Ordering::SeqCst);
         queue.workers += 1;
         drop(queue);
-        start_worker(false, None);
+        start_worker(Started::InPlace, None);
     }
 }
 
@@ -206,7 +206,7 @@ pub(crate) fn step_back() {
         let mut queue = queue();
         ASIDE.fetch_sub(1, Ordering::SeqCst);
         queue.surplus += 1;
-        wake_one(queue);
+        wake_for_retirement(&queue);
     }
 }
 
@@ -316,7 +316,7 @@ fn add_worker(mut queue: MutexGuard<'static, Queue>, beside: bool) {
         SEEKING[domain].store(true, Ordering::SeqCst);
     }
     drop(queue);
-    start_worker(beside, domain);
+    start_worker(if beside { Started::Beside } else { Started::InPlace }, domain);
 }
 
 /// What the watch of held workers found: workers to look at again in a
@@ -348,6 +348,11 @@ fn watch_held(held: &mut Vec<(u64, Instant)>) -> Watched {
         held.clear();
         return Watched::Until(shared.timers.peek().map(|timer| timer.at));
     }
+    // Tasks wait and no worker is idle: the one that waits for the network's
+    // events, which nothing else wakes for them, is told to look as a woken
+    // one does, and may take a task woken next to a held worker, which no
+    // worker put beside would take (workers_two_held.to).
+    super::workers::tell_poller(shared.polling);
     let workers = shared.workers;
     drop(shared);
     let given = crate::config::workers();
@@ -369,7 +374,11 @@ fn watch_held(held: &mut Vec<(u64, Instant)>) -> Watched {
             CHECKPOINT_ASKS.fetch_or(GIVE_WAY, Ordering::SeqCst);
         }
         let (marked, beside) = (next.held.load(Ordering::Relaxed), next.beside.load(Ordering::Relaxed));
-        if puts_beside(still, marked, beside, workers, given) {
+        // A slot whose worker runs nothing, asleep, in the network's wait or
+        // retired, is passed over before the lock, as a hint the look under
+        // the lock confirms: it would only be refused there, and use up the
+        // passes over which a seed draws the stops at `Point::Mark`.
+        if !next.free.load(Ordering::Relaxed) && puts_beside(still, marked, beside, workers, given) {
             super::stalls::here(super::stalls::Point::Mark);
             let queue = queue();
             // Again under the lock: another may have started meanwhile; and

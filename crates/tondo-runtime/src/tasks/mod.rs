@@ -428,6 +428,12 @@ struct Worker {
     /// The task it ran gave it away at a checkpoint (11.15), to run again
     /// behind the tasks that wait.
     yielded: Cell<bool>,
+    /// It is a worker the runtime added, beside a held one or in the place
+    /// of one long in C or held by a tool: only such a worker retires for a
+    /// retirement owed, whichever owes it, so that those left are the
+    /// workers given. Each adds one as it comes to owe a retirement. Its
+    /// own, not its slot's, as a worker past the last slot has none.
+    added: Cell<bool>,
     /// The futures of the host it polls at a turn, whose room it keeps;
     /// made when first needed, as `stacks` is, so that a worker needs no
     /// destructor, which a signal handler that reads it first would have to
@@ -512,6 +518,7 @@ thread_local! {
             runner: Cell::new(None),
             in_c: Cell::new(std::ptr::null()),
             yielded: Cell::new(false),
+            added: Cell::new(false),
             turns: Cell::new(std::ptr::null_mut()),
             events: Cell::new(std::ptr::null_mut()),
             waits: Cell::new(std::ptr::null_mut()),

@@ -1,0 +1,55 @@
+// A computation holds one of two workers while the other waits for the
+// network's events, as a server's does: the monitor puts a worker beside
+// the held one, on which `main` runs and starts a second computation. That
+// one holds the worker put beside, which never gets one of its own, and
+// `main`, woken next to it, has only the worker in the network's wait to
+// run on: the monitor tells that one to look (16.14), or `main` would never
+// run again and nothing would stop the computations.
+
+import std.console
+import std.net
+import std.sync
+import std.time
+
+/// Computes until `stop` is set, without waiting, once it has said it began:
+/// it holds its worker for a moment first, in which the other worker, with
+/// nothing to run, goes to wait for the network's events, so that no worker
+/// that still looks takes what this one wakes.
+fn compute(began: Sender[Unit], stop: sync.Atomic[Bool]): Int {
+    let first = time.now()
+    for first.elapsed() < time.milliseconds(50) {}
+    began.send(())
+    var turns = 0
+    for not stop.load() {
+        turns += 1
+    }
+    turns
+}
+
+fn main(): !net.NetError {
+    let listener = net.listen("127.0.0.1", 0)?
+    // It waits for the network's events, which a worker then waits for.
+    let accepting = spawn listener.accept()
+    let stop = sync.Atomic(false)
+    let (began, beginning) = channel[Unit]()
+    let job = spawn compute(began, stop)
+    _ = beginning.receive()
+    console.println("main ran beside the computation")
+    let (beganSecond, beginningSecond) = channel[Unit]()
+    let second = spawn compute(beganSecond, stop)
+    _ = beginningSecond.receive()
+    console.println("main ran beside the second computation")
+    stop.store(true)
+    _ = job.wait()
+    _ = second.wait()
+    _ = net.connect("127.0.0.1", listener.address().port)?
+    _ = accepting.wait()?
+    console.println("the connection came")
+}
+
+// expect-env: TONDO_WORKERS=2
+// expect-no-schedule: the explorer runs one worker and adds none, so a computation that does not ask holds it, by design
+// expect-no-replay: a recorded run, too, runs its tasks on one worker that adds none
+// expect-stdout: main ran beside the computation
+// expect-stdout: main ran beside the second computation
+// expect-stdout: the connection came

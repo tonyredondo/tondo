@@ -1,0 +1,52 @@
+// Each worker the runtime adds takes a slot of its own, which no other
+// takes after it, and there are 1,024: past the last, a stand-in for a
+// long call of C has none, and still retires when the call returns (16.14),
+// as one with a slot does. With one worker given, calls of C, each with a
+// task that waits meanwhile, add stand-ins until there have been more than
+// the slots, and after each the count of workers falls back to one.
+
+import std.console
+import std.diagnostics
+import std.ffi
+import std.time
+
+extern fn usleep(micros: ffi.CUInt): ffi.CInt
+
+fn counted(name: String): Int {
+    diagnostics.metrics().find(each => each.name == name).map(each => each.value) ?? -1
+}
+
+/// Wakes the task that waits, then holds its worker in C.
+fn calls(ready: Sender[Unit]) {
+    ready.send(())
+    unsafe {
+        _ = usleep(4000u32)
+    }
+}
+
+fn main() {
+    var rounds = 0
+    for counted("workers.replaced") <= 1030 and rounds < 5000 {
+        let (ready, begun) = channel[Unit](1)
+        let calling = spawn calls(ready)
+        _ = begun.receive()
+        calling.wait()
+        let deadline = time.now()
+        for counted("workers.total") > 1 and deadline.elapsed() < time.seconds(10) {
+            time.sleep(time.milliseconds(1))
+        }
+        if counted("workers.total") > 1 {
+            console.println("round {rounds}: {counted("workers.total")} workers after the call")
+            return
+        }
+        rounds += 1
+    }
+    console.println("stand-ins past the slots: {counted("workers.replaced") > 1024}")
+    console.println("workers left: {counted("workers.total")}")
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-no-schedule: a seeded order runs the tasks on one worker that a call of C holds, as `--schedules` does
+// expect-no-replay: a recorded run, too, runs its tasks in one order on one worker that a call of C holds
+// expect-stdout: stand-ins past the slots: true
+// expect-stdout: workers left: 1

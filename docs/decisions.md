@@ -10716,3 +10716,41 @@ library's own scale, and the specification promises none of the bytes it
 writes. The maintainer: "Lo hacemos así". A test holds that gzip written
 before reads as it did, and that what zlib-rs writes at levels 1, 6 and 9
 inflates with miniz_oxide's own inflater, with gzip's checksum and size.
+
+## Only a worker the runtime added retires
+
+A retirement becomes owed in three ways: the task of a worker that got
+another beside it leaves it, a call of C that another stood in for
+returns, and a task a tool held goes on. Any worker but the main thread's
+used to pay it, whichever looked first, and the main thread's worker woke
+one before it went to sleep. Now each worker the runtime starts, beside a
+held one or in the place of one in C or held by a tool, says so, and
+only such a worker retires: the workers left are the ones the program was
+given. It says so on its own thread, not in its slot, as the slots are
+1,024 and no worker takes one another left: past them a stand-in has
+none, and still retires (workers_past_the_slots.to). Each of the three adds its worker under the
+queue's lock as it comes to owe a retirement, and a thread that cannot
+start is a fault of the runtime, so a retirement owed always has an added
+worker alive to pay it, with no order of who pays which.
+
+The wake goes where the retirement becomes owed: to every domain with a
+worker asleep and to the worker in the network's wait, and again from a
+worker that retires leaving more owed. The main thread's wake before it
+sleeps is gone. A given worker woken so looks as after a stray wake and
+sleeps again; one that cannot pay wakes nobody for it on its way to sleep,
+so two given workers never wake each other in turn, and the tasks' own
+wakes (`waking`, `SEEKING`) are not touched. The model in
+testing/models/tests/retire.to holds it, with a call of C that returns
+while a given worker sleeps and the added ones compute: the workers come
+back to their number once the added ones come back to their loop, and
+none looks again and again for nothing.
+
+A thread that works `until`, a recorded run's stand-in or a call of C's
+thread under the explorer, is not added, and leaves only as the runtime
+stops, as every worker does then. It owed nothing before either:
+exploring, nothing marks a slot, stands in or steps aside, so no
+retirement is owed before `unload`.
+
+One consequence a program may see: a worker put beside a held one may
+outlive a stand-in while a retirement is owed, and gets none beside it
+until it pays. 16.14 promises counts, not which thread leaves.
