@@ -10828,3 +10828,14 @@ three runs of three, within a second and a half, where it hung to the
 cases' bound of 60 s before; with it, every case passes in debug and
 under three seeds of stalls. The headline says which wait the worker is
 in.
+
+The counters gain `workers.polling`, 1 while a worker waits for the
+network's events, read under the lock that `scheduler()` takes already
+(decision 317). workers_two_held.to's first computation held its worker
+50 ms so that the other would be waiting for the network's events before
+it woke `main`: a duration that decided only whether the case ran its
+path, and a path that stopped running silently is how the fault of a
+mark on a free worker passed every command. It now computes until the
+gauge says so; the second computation, which begins while both workers
+compute, waits for nothing. The gauge also tells where the last worker of
+an idle server that listens is: `total 32, idle 31` said nothing of it.

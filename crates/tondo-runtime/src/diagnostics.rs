@@ -633,6 +633,7 @@ fn sample() -> Vec<Sample> {
     // put beside a worker a task holds passes it while that lasts.
     add("workers.limit", true, "", crate::config::workers() as i64);
     add("workers.idle", true, "", scheduler.idle as i64);
+    add("workers.polling", true, "", i64::from(scheduler.polling));
     add("workers.in_c", true, "", scheduler.in_c as i64);
     add("workers.replaced", false, "", WORKERS_REPLACED.get());
     add("workers.added", false, "", WORKERS_ADDED.get());

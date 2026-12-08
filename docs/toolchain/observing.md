@@ -55,16 +55,16 @@ many. A program reads the two numbers with `env.workers()` and
 
 ```text
 $ tondo counters todo --count 1
-todo (pid 2387694), up 2.3 s
+todo (pid 4018501), up 5.0 s
 
 memory
-  held                           113.9 KiB
-  allocated                          0 B/s   total 1.4 MiB
-  allocations                        0.0/s   total 2720
+  held                           131.4 KiB
+  allocated                          0 B/s   total 1.5 MiB
+  allocations                        0.0/s   total 2920
   objects                               45
-  regions                        768.0 KiB
+  regions                        672.0 KiB
   regions_kept                         0 B
-  region_allocations                 0.0/s   total 174
+  region_allocations                 0.0/s   total 210
 
 collector
   collections                        0.0/s   total 0
@@ -85,6 +85,7 @@ workers
   total                                 32
   limit                                 32
   idle                                  31
+  polling                                1
   in_c                                   0
   replaced                           0.0/s   total 0
   added                              0.0/s   total 0
@@ -127,8 +128,8 @@ processes
   started                            0.0/s   total 0
 
 os
-  cpu                                 0.0%   total 12.5 ms
-  resident                        44.7 MiB
+  cpu                                 0.0%   total 14.9 ms
+  resident                        42.9 MiB
   threads                               54
 ```
 
@@ -148,6 +149,9 @@ gives another pace.
   `tasks.checkpoint()` gave its worker to one that waited. An `added` that
   keeps growing is code to give a checkpoint
   ([Tasks](../language/13-tasks.md#a-task-that-only-computes)).
+- `workers polling` is 1 while a worker waits for the network's events,
+  which `idle` does not count: an idle server that listens shows one fewer
+  idle than its workers.
 - `memory held` that grows while `objects` does not is large values;
   both growing is a leak, and [dumps](#everything-at-once-dump) find it.
 - `memory regions` is what regions hold now, the values a release build

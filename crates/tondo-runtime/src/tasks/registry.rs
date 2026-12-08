@@ -170,6 +170,9 @@ pub(crate) struct Scheduler {
     pub ready: usize,
     pub workers: usize,
     pub idle: usize,
+    /// One while a worker waits for the network's events, which `idle`
+    /// does not count.
+    pub polling: bool,
     pub timers: usize,
     /// Workers inside a call of C, and the calls of C made so far.
     pub in_c: usize,
@@ -191,7 +194,7 @@ pub(crate) fn scheduler() -> Scheduler {
     let live = tasks().len();
     let queue = queue();
     let waiting = waiting_next().len() + waiting_local().len();
-    let (ready, workers, idle) = (queue.runnable.len() + waiting, queue.workers, queue.idle);
+    let (ready, workers, idle, polling) = (queue.runnable.len() + waiting, queue.workers, queue.idle, queue.polling);
     let timers = queue.timers.len().saturating_sub(queue.stale);
     drop(queue);
     let callers = CALLERS.lock().unwrap_or_else(|e| e.into_inner());
@@ -200,7 +203,7 @@ pub(crate) fn scheduler() -> Scheduler {
     let (in_c, c_calls) = depths.fold((0, ENDED_C_CALLS.load(Ordering::Relaxed)), |(inside, made), (depth, calls)| {
         (inside + usize::from(depth > 0), made + (calls + depth) / 2)
     });
-    Scheduler { live, ready, workers, idle, timers, in_c, c_calls }
+    Scheduler { live, ready, workers, idle, polling, timers, in_c, c_calls }
 }
 
 /// How many tasks are alive.

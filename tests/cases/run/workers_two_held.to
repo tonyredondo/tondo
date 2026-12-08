@@ -10,17 +10,21 @@
 // checker's first rule names.
 
 import std.console
+import std.diagnostics
 import std.net
 import std.sync
-import std.time
 
-/// Computes until `stop` is set, without waiting, once it has said it began:
-/// it holds its worker for a moment first, in which the other worker, with
-/// nothing to run, goes to wait for the network's events, so that no worker
-/// that still looks takes what this one wakes.
-fn compute(began: Sender[Unit], stop: sync.Atomic[Bool]): Int {
-    let first = time.now()
-    for first.elapsed() < time.milliseconds(50) {}
+fn counted(name: String): Int {
+    diagnostics.metrics().find(each => each.name == name).map(each => each.value) ?? -1
+}
+
+/// Computes until `stop` is set, without waiting, once it has said it began.
+/// The `first` computes first until the other worker, with nothing to run,
+/// waits for the network's events, so that no worker that still looks takes
+/// what it wakes; the second begins while both workers compute, and none
+/// looks.
+fn compute(began: Sender[Unit], stop: sync.Atomic[Bool], first: Bool): Int {
+    for first and counted("workers.polling") == 0 {}
     began.send(())
     var turns = 0
     for not stop.load() {
@@ -35,11 +39,11 @@ fn main(): !net.NetError {
     let accepting = spawn listener.accept()
     let stop = sync.Atomic(false)
     let (began, beginning) = channel[Unit]()
-    let job = spawn compute(began, stop)
+    let job = spawn compute(began, stop, true)
     _ = beginning.receive()
     console.println("main ran beside the computation")
     let (beganSecond, beginningSecond) = channel[Unit]()
-    let second = spawn compute(beganSecond, stop)
+    let second = spawn compute(beganSecond, stop, false)
     _ = beginningSecond.receive()
     console.println("main ran beside the second computation")
     stop.store(true)

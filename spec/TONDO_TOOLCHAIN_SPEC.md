@@ -876,8 +876,9 @@ Los contadores del runtime, por grupos:
 |---|---|
 | `memory` | `held`, los bytes asignados ahora; `allocated`, bytes; `allocations`; `objects`, los strings y boxes vivos; `regions`, los bytes de los trozos que tienen las regiones ahora, con los pocos que cada hilo guarda para las suyas; `regions_kept`, los de los trozos que los hilos comparten para las siguientes; `region_allocations`, los valores que hicieron las regiones mientras se contaba |
 | `collector` | `collections`; `freed`, objetos de ciclos liberados; `paused`, el tiempo que los workers esperaron al colector; `longest`, la pausa más larga |
-| `tasks` | `live`; `ready`, las que esperan un worker; `spawned` |
-| `workers` | `total`; `idle`; `in_c`, los que están dentro de una llamada a C; `replaced`, los que tomaron el puesto de uno que tardaba en C; `c_calls` |
+| `tasks` | `live`; `ready`, las que esperan un worker; `spawned`; `yields`, las veces que una tarea dejó su worker a las que esperaban, en un `tasks.checkpoint()`, porque el monitor lo pidió |
+| `profile` | `samples`, las muestras que un perfil o una traza tomaron de los hilos |
+| `workers` | `total`; `limit`, los que el programa tiene, por `TONDO_WORKERS` o por los procesadores; `idle`, los que duermen; `polling`, 1 mientras uno espera los eventos de la red, que `idle` no cuenta; `in_c`, los que están dentro de una llamada a C; `replaced`, los que tomaron el puesto de uno que tardaba en C; `added`, los puestos al lado de uno que una tarea retenía; `c_calls` |
 | `timers` | `pending` |
 | `net` | `connections`; `read` y `written`, bytes de `std.net` |
 | `http` | `client.requests`; `server.requests`; `server.active`, peticiones que se están atendiendo |
@@ -886,7 +887,6 @@ Los contadores del runtime, por grupos:
 | `descriptors` | `files`, `pipes` y `total` abiertos |
 | `processes` | `running` y `started`, los procesos que lanzó el programa |
 | `os` | `cpu`, el tiempo de procesador; `resident`, la memoria en RAM; `threads` |
-| `profile` | `samples`, las muestras de los hilos que tomaron un perfil o una traza |
 
 Los del programa (14.25 de la librería estándar) forman el grupo `program`.
 Los sockets del propio canal no cuentan, ni la memoria de su hilo, así que
