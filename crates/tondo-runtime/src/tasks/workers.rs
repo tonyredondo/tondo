@@ -57,7 +57,7 @@ pub(super) struct Local(pub(super) VecDeque<*mut Task>);
 unsafe impl Send for Local {}
 
 impl Next {
-    pub(super) const fn new() -> Next {
+    const fn new() -> Next {
         Next {
             task: AtomicPtr::new(std::ptr::null_mut()),
             since: AtomicU64::new(0),

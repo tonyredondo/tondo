@@ -416,6 +416,7 @@ fn named(task: usize) -> String {
 /// One look at the scheduler, taking each lock on its own.
 pub(super) fn looked() -> Look {
     let mut look = Look::default();
+    let mut pairs = Vec::new();
     {
         let queue = queue();
         look.ready.extend(queue.runnable.iter().map(|&task| (task as usize, Place::Shared)));
@@ -428,9 +429,11 @@ pub(super) fn looked() -> Look {
         // Under the same lock, as a stand-in's mark and the surplus that
         // gives it back change together under it (`foreign`), and so do a
         // held worker's mark, the surplus it becomes and whether its worker
-        // runs a task (`lets_one_go`, `watch_held`).
+        // runs a task (`lets_one_go`, `watch_held`): each slot's pair is
+        // read here, and the report shows the pairs the rule counted.
         look.standing_in = super::foreign::standing_in();
-        look.marks = marks(nexts());
+        pairs.extend(nexts().map(|next| (next.held.load(Ordering::SeqCst), next.free.load(Ordering::Relaxed))));
+        look.marks = marks(&pairs);
     }
     look.told |= SEEKING.iter().any(|seeking| seeking.load(Ordering::SeqCst));
     look.monitor_asleep = MONITOR_ASLEEP.load(Ordering::SeqCst);
@@ -446,12 +449,17 @@ pub(super) fn looked() -> Look {
         // A thread of C's calls hold no worker (`native`).
         let calling = unsafe { in_c.as_ref() }
             .filter(|state| state.depth.load(Ordering::SeqCst) > 0 && !state.native.load(Ordering::SeqCst));
+        // A slot taken since the lock was let go has no pair: it is read now.
+        let (held, free) = pairs
+            .get(slot)
+            .copied()
+            .unwrap_or_else(|| (next.held.load(Ordering::SeqCst), next.free.load(Ordering::Relaxed)));
         look.slots.push(Slot {
             alive: next.alive.load(Ordering::Acquire),
             turns: next.turns.load(Ordering::Relaxed),
-            held: next.held.load(Ordering::Relaxed),
+            held,
             beside: next.beside.load(Ordering::Relaxed),
-            free: next.free.load(Ordering::Relaxed),
+            free,
             in_c: calling.is_some(),
             c_calls: calling.map_or(0, |state| state.calls.load(Ordering::SeqCst) as u64),
             replaced: calling.is_some_and(|state| state.replaced.load(Ordering::SeqCst)),
@@ -460,11 +468,12 @@ pub(super) fn looked() -> Look {
     look
 }
 
-/// The marks on workers that run a task, as `Look::marks` counts them: one
-/// on a worker asleep, in the network's wait or retired is left out, as a
+/// The marks on workers that run a task, as `Look::marks` counts them,
+/// from each slot's mark and whether its worker runs nothing: one on a
+/// worker asleep, in the network's wait or retired is left out, as a
 /// retirement lost that the eighth rule then names.
-fn marks<'a>(nexts: impl Iterator<Item = &'a Next>) -> usize {
-    nexts.filter(|next| next.held.load(Ordering::SeqCst) && !next.free.load(Ordering::Relaxed)).count()
+fn marks(pairs: &[(bool, bool)]) -> usize {
+    pairs.iter().filter(|&&(held, free)| held && !free).count()
 }
 
 /// Ends the program with `P0020`: the rule, the state under it, the dump.
@@ -530,8 +539,7 @@ fn plural(count: u64) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Broken, Look, Next, Place, Slot, Watch, judge, marks, report_text};
-    use std::sync::atomic::Ordering;
+    use super::{Broken, Look, Place, Slot, Watch, judge, marks, report_text};
     use std::time::Instant;
 
     fn name(task: usize) -> String {
@@ -612,19 +620,14 @@ mod tests {
     }
 
     /// A mark counts on a worker that runs a task, and not on one that runs
-    /// nothing, whose mark no task's exit will let go: the line of `looked`
-    /// that lets the eighth rule see a mark left on a worker gone free.
+    /// nothing, whose mark no task's exit will let go: what lets the eighth
+    /// rule see a mark left on a worker gone free.
     #[test]
     fn a_mark_counts_only_on_a_worker_that_runs_a_task() {
-        let (running, free) = (Next::new(), Next::new());
-        running.held.store(true, Ordering::SeqCst);
-        free.held.store(true, Ordering::SeqCst);
-        free.free.store(true, Ordering::SeqCst);
-        assert_eq!(marks([&running, &free].into_iter()), 1);
-        free.free.store(false, Ordering::SeqCst);
-        assert_eq!(marks([&running, &free].into_iter()), 2);
-        running.held.store(false, Ordering::SeqCst);
-        assert_eq!(marks([&running, &free].into_iter()), 1);
+        // Each slot's mark, and whether its worker runs nothing.
+        assert_eq!(marks(&[(true, false), (true, true)]), 1);
+        assert_eq!(marks(&[(true, false), (true, false)]), 2);
+        assert_eq!(marks(&[(false, false), (true, false), (false, true)]), 1);
     }
 
     /// A due timer with a worker asleep breaks it too.
