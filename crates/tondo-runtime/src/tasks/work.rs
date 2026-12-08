@@ -228,6 +228,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     && let Some((poller, polled)) = claim(&mut queue)
                 {
                     drop(queue);
+                    super::stalls::here(super::stalls::Point::Pick);
                     // And a recorded run's worker at the runtime it drives.
                     if let Some(runtime) = crate::http::driven() {
                         crate::http::drive(runtime, false, None);

@@ -1,15 +1,16 @@
 //! `TONDO_RT_STALLS`, a seed, with `TONDO_CHECK_SCHEDULER` (toolchain 7.17):
 //! one thread at a time stops where the seed says, as a busy machine
 //! deschedules one thread while the others run, where the cases' runner
-//! stops every thread at once (`TONDO_CASES_STALLS`). Six places, none on
+//! stops every thread at once (`TONDO_CASES_STALLS`). Seven places, none on
 //! the path a task's wake takes: the monitor before it looks, the monitor
 //! between reading a held worker's count and marking it, a worker that
 //! took a task from the queue every worker takes from, or from another
 //! worker, before it runs it, a worker another stood in for, back from its
 //! call of C before it gives that one back, a job of the host that ended,
-//! before it gives its result to the task that waits for it, and a task
-//! that ended a process's stages, before it looks whether they were
-//! reaped. Each thread stops three times at most.
+//! before it gives its result to the task that waits for it, a task that
+//! ended a process's stages, before it looks whether they were reaped, and
+//! a worker that claimed the network's wait at a pick, before it polls.
+//! Each thread stops three times at most.
 //!
 //! With `TONDO_RT_STALLS_NOTE`, a directory, the monitor leaves there an
 //! empty file, `marking`, as it stops before a mark, and another,
@@ -44,6 +45,10 @@ pub(crate) enum Point {
     /// them: they may end meanwhile, and it then goes on without a wait
     /// (`process::Reaped`).
     Kill,
+    /// A worker that claimed the network's wait at a pick, with tasks
+    /// queued, the lock let go, before it polls: a retirement may become
+    /// owed meanwhile, whose wake that poll takes (`work_loop`).
+    Pick,
 }
 
 impl Point {
@@ -51,7 +56,8 @@ impl Point {
     /// three: the monitor looks once a millisecond, marks a worker seldom,
     /// a worker takes from the shared queue now and then, one comes back
     /// from a call another stood in for seldom, a job of the host ends now
-    /// and then, and a task ends a process's stages seldom.
+    /// and then, a task ends a process's stages seldom, and a worker looks
+    /// at the network at a pick now and then.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -60,6 +66,7 @@ impl Point {
             Point::Leave => 4,
             Point::Give => 8,
             Point::Kill => 8,
+            Point::Pick => 8,
         }
     }
 }
@@ -113,7 +120,7 @@ pub(crate) fn here(point: Point) {
 
 thread_local! {
     /// This thread's passes at each point, and the stops it has made.
-    static PASSES: Cell<[u64; 6]> = const { Cell::new([0; 6]) };
+    static PASSES: Cell<[u64; 7]> = const { Cell::new([0; 7]) };
     static STOPPED: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -164,7 +171,7 @@ mod tests {
     /// lasts from 5 to 50 ms.
     #[test]
     fn a_seed_gives_a_few_stops_of_a_bounded_length() {
-        for point in [Point::Look, Point::Mark, Point::Take, Point::Leave, Point::Give, Point::Kill] {
+        for point in [Point::Look, Point::Mark, Point::Take, Point::Leave, Point::Give, Point::Kill, Point::Pick] {
             let mut total = 0;
             for seed in 0..100u64 {
                 for lasting in (1..=point.passes()).filter_map(|pass| drawn(seed, point, 3, pass)) {

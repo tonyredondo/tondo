@@ -10754,7 +10754,23 @@ wakes (`waking`, `SEEKING`) are not touched. The model in
 testing/models/tests/retire.to holds it, with a call of C that returns
 while a given worker sleeps and the added ones compute: the workers come
 back to their number once the added ones come back to their loop, and
-none looks again and again for nothing.
+none looks again and again for nothing. It shows both mends above
+needed. Without the wake at the exit of a worker the runtime added,
+a stand-in marked as its computation ends lets the mark go and runs the
+next one, woken beside it, with no look, while the worker put beside it
+waits for the network's events with the retirement owed. Without the look
+from the top after a pick's poll, a worker put beside a held one claims
+the network's wait with the task queued, the one put beside the other
+takes the task, and the held ones end and owe their retirements, whose
+wakes find the first in its poll. The other pays one, and the first then
+waits for the network's events with the second owed. In a run, a seed of
+`TONDO_RT_STALLS` may stop a worker in that window, after it lets the lock
+go and before it polls (`Point::Pick`). No run showed either line needed:
+with each taken out alone, the sixteen workers' cases passed in debug,
+plain and under six seeds of stalls, ten rounds each. What holds each is
+the model's variant, and the ninth rule over the cases' runs under
+stalls, which would name a retirement left owed while an added worker
+rests; no test fails by itself without either.
 
 Three threads work `until` something, and none is added. Two run only
 under the explorer, a recorded run's stand-in and a call of C's thread,
