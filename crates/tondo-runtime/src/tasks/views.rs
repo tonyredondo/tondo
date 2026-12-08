@@ -80,7 +80,8 @@ pub(crate) fn unmoved_looks() -> Vec<(usize, u64)> {
 /// task's place by its number, with the times its slot keeps when `timed`
 /// and the looks of `unmoved`, or of the checker at its panic; and the
 /// `scheduler` object, of the workers, each with the task of `shots` found
-/// running on it, and the monitor.
+/// running on it, the slots marked, a retired worker's among them, and the
+/// monitor.
 pub(crate) fn viewed(
     shots: &[Shot],
     timed: bool,
@@ -117,19 +118,25 @@ pub(crate) fn viewed(
         let on = |shot: &&Shot| shot.runner != 0 && shot.runner == runner as usize;
         let task = shots.iter().find(on).map_or(String::new(), |shot| format!("\"task\":{},", shot.id));
         workers.push(format!(
-            "{{\"worker\":{slot},{task}\"turns\":{},\"held\":{},\"beside\":{},\"in_c\":{},\"replaced\":{}}}",
-            state.turns, state.held, state.beside, state.in_c, state.replaced
+            "{{\"worker\":{slot},{task}\"turns\":{},\"held\":{},\"beside\":{},\"free\":{},\"in_c\":{},\"replaced\":{}}}",
+            state.turns, state.held, state.beside, state.free, state.in_c, state.replaced
         ));
     }
+    // Every slot marked, of a worker alive or not: a mark on one that
+    // retired is a retirement no worker will pay.
+    let marked: Vec<String> =
+        look.slots.iter().enumerate().filter(|(_, state)| state.held).map(|(slot, _)| slot.to_string()).collect();
     let sought: Vec<String> = look.sought.iter().map(usize::to_string).collect();
     let mut out = String::new();
     let _ = write!(
         out,
-        "{{\"workers\":[{}],\"asleep\":{},\"told\":{},\"retiring\":{},\"standing_in\":{},\"monitor\":\"{}\",\"sought\":[{}],\"timer_due\":{}}}",
+        "{{\"workers\":[{}],\"asleep\":{},\"polling\":{},\"told\":{},\"retiring\":{},\"marked\":[{}],\"standing_in\":{},\"monitor\":\"{}\",\"sought\":[{}],\"timer_due\":{}}}",
         workers.join(","),
         look.idle,
+        look.polling,
         look.told,
         look.surplus,
+        marked.join(","),
         look.standing_in,
         if look.monitor_asleep { "asleep" } else { "watching" },
         sought.join(","),

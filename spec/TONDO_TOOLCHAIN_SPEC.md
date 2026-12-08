@@ -1172,10 +1172,12 @@ ninguno. El volcado que pide un depurador no los lleva, porque corrieron con el
 programa parado. `scheduler` da lo que mira `TONDO_CHECK_SCHEDULER` (7.17): cada
 worker vivo con la tarea que corre, las que empezó (`turns`), si tiene otro
 puesto a su lado (`held`), si lo pusieron al lado de uno retenido (`beside`), si
-está en una llamada de C (`in_c`) y si otro ocupa su lugar en ella
-(`replaced`); cuántos duermen (`asleep`), si alguno fue avisado para mirar
-(`told`), las retiradas que se deben (`retiring`), los que suplen a otro
-(`standing_in`), si el monitor vigila o duerme (`monitor`), los dominios
+no corre ninguna tarea porque duerme, espera los eventos de la red o se retiró
+(`free`), si está en una llamada de C (`in_c`) y si otro ocupa su lugar en ella
+(`replaced`); cuántos duermen (`asleep`), si uno espera los eventos de la red
+(`polling`), si alguno fue avisado para mirar (`told`), las retiradas que se
+deben (`retiring`), los workers con otro puesto a su lado, vivos o ya retirados
+(`marked`), los que suplen a otro (`standing_in`), si el monitor vigila o duerme (`monitor`), los dominios
 buscados (`sought`) y si hay un timer vencido (`timer_due`).
 
 Un volcado pedido, con `tondo dump`, `kill -QUIT` o `TONDO_DUMP_WHEN`, mira el

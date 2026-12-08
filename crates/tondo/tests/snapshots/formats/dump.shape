@@ -33,7 +33,9 @@
 .reason: string
 .requests[]
 .scheduler.asleep: number
+.scheduler.marked[]
 .scheduler.monitor: string
+.scheduler.polling: bool
 .scheduler.retiring: number
 .scheduler.sought (varies)
 .scheduler.standing_in: number
@@ -41,6 +43,7 @@
 .scheduler.told: bool
 .scheduler.workers[]
 .scheduler.workers[].beside: bool
+.scheduler.workers[].free: bool
 .scheduler.workers[].held: bool
 .scheduler.workers[].in_c: bool
 .scheduler.workers[].replaced: bool
