@@ -1,10 +1,13 @@
 // A computation holds one of two workers while the other waits for the
-// network's events, as a server's does: the monitor puts a worker beside
-// the held one, on which `main` runs and starts a second computation. That
-// one holds the worker put beside, which never gets one of its own, and
-// `main`, woken next to it, has only the worker in the network's wait to
-// run on: the monitor tells that one to look (16.14), or `main` would never
-// run again and nothing would stop the computations.
+// network's events, as a server's does, and wakes `main` next to it: the
+// monitor tells the worker in the network's wait to look, which runs `main`
+// (16.14). `main` starts a second computation, which holds that worker too
+// and wakes `main` next to it: with both workers held, the monitor puts a
+// worker beside each, and `main` runs on one and stops both. Untold, the
+// worker in the network's wait took nothing: `main` ran on a worker put
+// beside the first, the second computation held that one, which gets none
+// beside it, and `main`, woken next to it, never ran again, which the
+// checker's first rule names.
 
 import std.console
 import std.net

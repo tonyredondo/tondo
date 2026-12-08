@@ -1,35 +1,60 @@
 // Each worker the runtime adds takes a slot of its own, which no other
 // takes after it, and there are 1,024: past the last, a stand-in for a
 // long call of C has none, and still retires when the call returns (16.14),
-// as one with a slot does. With one worker given, calls of C, each with a
-// task that waits meanwhile, add stand-ins until there have been more than
-// the slots, and after each the count of workers falls back to one.
+// as one with a slot does. With one worker given, each round's call of C
+// waits on a pipe until the task that waits meanwhile writes to it, which
+// it can do only on a stand-in: one a round, until there have been more
+// than the slots, and after each the count of workers falls back to one.
 
 import std.console
 import std.diagnostics
 import std.ffi
 import std.time
 
-extern fn usleep(micros: ffi.CUInt): ffi.CInt
+/// The two ends of a pipe, as `pipe` writes them.
+extern type Ends = {
+    reading: ffi.CInt
+    writing: ffi.CInt
+}
+
+extern fn pipe(ends: Pointer[Ends]): ffi.CInt
+
+extern fn read(fd: ffi.CInt, buffer: Pointer[ffi.CChar], count: ffi.CSize): ffi.CSSize
+
+extern fn write(fd: ffi.CInt, data: ffi.CString, count: ffi.CSize): ffi.CSSize
 
 fn counted(name: String): Int {
     diagnostics.metrics().find(each => each.name == name).map(each => each.value) ?? -1
 }
 
-/// Wakes the task that waits, then holds its worker in C.
-fn calls(ready: Sender[Unit]) {
+/// Wakes the task that waits, then holds its worker in C until that task
+/// writes a byte.
+fn calls(ready: Sender[Unit], from: ffi.CInt) {
     ready.send(())
+    let byte = ffi.allocate[ffi.CChar](1)
     unsafe {
-        _ = usleep(4000u32)
+        _ = read(from, byte, 1u64)
+        ffi.free(byte)
     }
 }
 
 fn main() {
+    let made = ffi.allocate[Ends]()
+    let ends =
+        unsafe {
+            assert(pipe(made) == 0, "no pipe")
+            let ends = made.read()
+            ffi.free(made)
+            ends
+        }
     var rounds = 0
-    for counted("workers.replaced") <= 1030 and rounds < 5000 {
+    for counted("workers.replaced") <= 1030 and rounds < 2000 {
         let (ready, begun) = channel[Unit](1)
-        let calling = spawn calls(ready)
+        let calling = spawn calls(ready, ends.reading)
         _ = begun.receive()
+        unsafe {
+            _ = write(ends.writing, "x", 1u64)
+        }
         calling.wait()
         let deadline = time.now()
         for counted("workers.total") > 1 and deadline.elapsed() < time.seconds(10) {
