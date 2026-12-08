@@ -281,7 +281,8 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
         return Some(Broken {
             rule: "workers-below-number",
             headline: format!(
-                "the program has {remaining} workers once those owed retirement retire, where it was given {given}: fewer than its number (16.14)"
+                "the program has {remaining} worker{} once those owed retirement retire, where it was given {given}: fewer than its number (16.14)",
+                plural(remaining as u64)
             ),
         });
     }
@@ -702,12 +703,14 @@ mod tests {
         assert_eq!(report.lines().collect::<Vec<_>>(), expected);
     }
 
-    /// One task started and one retirement owed are said in the singular.
+    /// One worker left, one task started and one retirement owed are said
+    /// in the singular.
     #[test]
     fn the_report_of_p0020_says_one_in_the_singular() {
         let look = Look { idle: 2, workers: 2, surplus: 1, slots: vec![busy(1)], monitor_looks: 3, ..Look::default() };
         let broken = run(&look, 600, 2).expect("no rule broke");
         let report = report_text(&broken, &look, &name);
+        assert!(report.contains(": the program has 1 worker once"), "{report}");
         assert!(report.contains("\nworker 0: 1 task started\n"), "{report}");
         assert!(report.contains(", 1 retirement owed,"), "{report}");
     }
