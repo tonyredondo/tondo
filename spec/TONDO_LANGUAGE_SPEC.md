@@ -7239,7 +7239,7 @@ corre lo que promete esta sección, en miradas propias de un milisegundo, de mod
 que un proceso que el sistema detiene no rompe ninguna regla:
 
 - una tarea lista, o un temporizador vencido, no sigue así quinientas miradas
-  mientras un worker duerme;
+  mientras un worker duerme o espera los eventos de la red;
 - un worker que lleva quinientas miradas en la misma tarea mientras otras esperan
   y ninguno está libre tiene otro a su lado, salvo que él mismo esté al lado de
   otro o el programa tenga ya el doble de sus workers;

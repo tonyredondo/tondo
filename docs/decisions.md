@@ -10805,3 +10805,16 @@ out of a call of C's return, workers_quiet_after_c.to breaks it in
 debug, three runs of three: the stand-in waits for the network's events
 while the program sleeps a second, with one retirement owed. With the
 wake, the case passes in every mode.
+
+The first rule counts the worker in the network's wait as asleep too,
+as the ninth does: only a wake through the poller ends that wait for a
+task (decision 315). Without it no rule named the hang that the tell to
+the poller mends, a task woken beside a held worker while the only free
+one waits for the network's events: no worker is idle, and the second
+rule passes over a free slot, rightly, as a worker there beside two that
+hand work to each other runs nothing it owes. With the tell taken out of
+`watch_held`, workers_two_held.to ended with the first rule in debug in
+three runs of three, within a second and a half, where it hung to the
+cases' bound of 60 s before; with it, every case passes in debug and
+under three seeds of stalls. The headline says which wait the worker is
+in.

@@ -164,7 +164,10 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
         (Some(at), _) => Some((at, now)),
         (None, _) => None,
     };
-    watch.sleeping = if look.idle > 0 { watch.sleeping.or(Some(now)) } else { None };
+    // The worker in the network's wait rests as one asleep does: only a wake
+    // through the poller ends that wait for a task.
+    let resting = look.idle > 0 || look.polling;
+    watch.sleeping = if resting { watch.sleeping.or(Some(now)) } else { None };
     watch.still = match watch.still {
         Some((count, since)) if count == look.monitor_looks => Some((count, since)),
         _ => Some((look.monitor_looks, now)),
@@ -181,7 +184,8 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
         watch.ready.iter().min_by_key(|(_, (since, _))| *since).map(|(&task, &(since, place))| (task, since, place));
     let shown = shown;
 
-    // A ready task, or a due timer, while a worker sleeps.
+    // A ready task, or a due timer, while a worker sleeps or waits for the
+    // network's events.
     if let Some(sleeping) = watch.sleeping.filter(|&since| looks(since) >= READY_LOOKS) {
         let waiting = match (oldest, watch.due) {
             (Some((task, since, place)), _) if looks(since) >= READY_LOOKS => {
@@ -196,7 +200,8 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
             return Some(Broken {
                 rule: "ready-while-idle",
                 headline: format!(
-                    "{waiting}, while a worker has slept for {} looks: a wake the scheduler lost, not the program's (16.14)",
+                    "{waiting}, while a worker has {} for {} looks: a wake the scheduler lost, not the program's (16.14)",
+                    if look.idle > 0 { "slept" } else { "waited for the network's events" },
                     looks(sleeping)
                 ),
             });
@@ -568,6 +573,35 @@ mod tests {
         assert_eq!(run(&told, 600, 2).map(|b| b.rule), Some("ready-while-idle"));
         // Within the bound, as a worker run late, no rule breaks.
         assert_eq!(run(&look, 400, 2), None);
+    }
+
+    /// R1 of the review of the retirement: worker 0 held and marked, the one
+    /// put beside it computing, worker 1 in the network's wait and a task
+    /// woken beside worker 0. No worker is idle, and the waiting one is
+    /// free, so only the first rule names the wake lost, counting the wait
+    /// for the network's events as a sleep.
+    #[test]
+    fn a_task_ready_while_the_only_free_worker_waits_for_the_network_breaks_the_first_rule() {
+        let look = Look {
+            ready: vec![(7, Place::Next(0))],
+            polling: true,
+            workers: 3,
+            slots: vec![
+                Slot { held: true, ..busy(3) },
+                Slot { free: true, ..busy(1) },
+                Slot { beside: true, ..busy(2) },
+            ],
+            marks: 1,
+            ..Look::default()
+        };
+        let broken = run(&look, 600, 2).expect("no rule broke");
+        assert_eq!(broken.rule, "ready-while-idle");
+        assert!(
+            broken.headline.contains("while a worker has waited for the network's events for 500 looks"),
+            "{broken:?}"
+        );
+        // With nobody in the network's wait, every worker runs: no rule.
+        assert_eq!(run(&Look { polling: false, ..look }, 600, 2), None);
     }
 
     /// A due timer with a worker asleep breaks it too.
