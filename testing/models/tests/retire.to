@@ -764,9 +764,15 @@ test askingWhetherAnyWorkerPollsStarvesTheTaskBesideAHeldOne {
 // and a worker looks again from the top after its poll at a pick; with no
 // worker looking forever for nothing, as when a call of C returns while a
 // given worker sleeps and the added ones compute, or a stand-in runs on with
-// no look. A worker added takes the slot of one that retired, which leaves
-// fewer ways for the slots to be: 92,802 states, where a new slot each time
-// made 112,036.
+// no look. A worker added takes the slot of one that retired: 92,802 states,
+// where a new slot each time made 112,036, and no less is covered. Neither
+// is ever short of a slot for a worker to add, and in every shape a worker
+// retires. In `StandsIn` and `RunsOn`, where workers are added after others
+// retired, a worker that retired no longer stays in its slot with what it
+// last held beside those added after it: 36,515 states to 35,433, and
+// 43,549 to 24,729. In the other shapes the worker added sits earlier in
+// the monitor's round of the slots, which goes with the workers' steps in
+// a few more orders: `BothHeld` 5,917 to 6,061, `OnePolls` 1,054 both.
 test theMendedWorkersComeBackAndTheTaskRuns {
     assert(holdsInEveryShape(Mended) == 92802)
     assert(givenStay(Mended))
