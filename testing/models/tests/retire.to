@@ -58,6 +58,12 @@
 //   twice the workers given, the stand-in counted) and its worker runs a
 //   task, starting a worker beside. It looks again and again, so a slot
 //   can be marked twice.
+// - A worker the runtime adds takes the slot of one that retired, or one
+//   never taken (`take_slot`). Here it takes it in the monitor's step that
+//   adds it. In the code it takes it as it starts, which may come between
+//   the monitor's judgment of that slot and its mark: the taking moves the
+//   slot's count before it clears `free`, and the monitor reads both again
+//   under the lock, so it marks no worker it did not judge.
 // - A worker started beside a held one looks as one told to: it starts
 //   seeking a domain that none seeks (`add_worker`), and a worker that
 //   seeks takes from another's next as a woken one does (`work_loop`'s
@@ -491,7 +497,9 @@ fn steps(state: State, fixes: Fixes, shape: Shape): Array[model.Step[State]] {
             } else {
                 state with { look: Look.Judging, slot: state.slot + 1 }
             }
-            let spare = state.workers.findIndex(each => each.phase == Phase.Absent)
+            let spare = state.workers.findIndex(
+                each => each.phase == Phase.Absent or each.phase == Phase.Retired,
+            )
             let after = match spare {
                 some(at) if room and free and not target.mark and not target.beside => {
                     let marked = put(onward, state.slot, target with { mark: true })
@@ -756,9 +764,11 @@ test askingWhetherAnyWorkerPollsStarvesTheTaskBesideAHeldOne {
 // and a worker looks again from the top after its poll at a pick; with no
 // worker looking forever for nothing, as when a call of C returns while a
 // given worker sleeps and the added ones compute, or a stand-in runs on with
-// no look.
+// no look. A worker added takes the slot of one that retired, which leaves
+// fewer ways for the slots to be: 92,802 states, where a new slot each time
+// made 112,036.
 test theMendedWorkersComeBackAndTheTaskRuns {
-    assert(holdsInEveryShape(Mended) == 112036)
+    assert(holdsInEveryShape(Mended) == 92802)
     assert(givenStay(Mended))
 }
 

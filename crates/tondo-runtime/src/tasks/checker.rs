@@ -137,8 +137,10 @@ pub(super) struct Watch {
     /// Since which look the workers have been past their bound.
     over: Option<u64>,
     /// Since which look each slot has been in one call of C while others
-    /// waited and none slept, with none in its place, and its calls then.
-    in_c: HashMap<usize, (u64, u64)>,
+    /// waited and none slept, with none in its place, and its calls and its
+    /// count of tasks then: a worker that took the slot since moved the
+    /// count, and its first call may count as many calls as the last one's.
+    in_c: HashMap<usize, ((u64, u64), u64)>,
     /// Since which look the workers have been fewer than their number.
     under: Option<u64>,
     /// Since which look the workers have been more than their number, those
@@ -275,7 +277,8 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
     // A worker held in one call of C, with none in its place.
     for (slot, state) in look.slots.iter().enumerate() {
         let watched = state.alive && state.in_c && !state.replaced && waits && look.idle == 0;
-        let entry = watch.in_c.get(&slot).copied().filter(|&(calls, _)| watched && calls == state.c_calls);
+        let call = (state.c_calls, state.turns);
+        let entry = watch.in_c.get(&slot).copied().filter(|&(seen, _)| watched && seen == call);
         match entry {
             Some((_, since)) if looks(since) >= IN_C_LOOKS => {
                 return Some(Broken {
@@ -288,7 +291,7 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
             }
             Some(_) => {}
             None if watched => {
-                watch.in_c.insert(slot, (state.c_calls, now));
+                watch.in_c.insert(slot, (call, now));
             }
             None => {
                 watch.in_c.remove(&slot);
@@ -877,6 +880,15 @@ mod tests {
         // With another in its place, or a worker asleep, it holds.
         let replaced = Look { slots: vec![Slot { replaced: true, ..calling }], ..look.clone() };
         assert_eq!(run(&replaced, 600, 1), None);
+        // A worker that took the slot since, its first call counting as many
+        // calls as the last one's, is watched from that call.
+        let mut watch = Watch::default();
+        let (last, taken) = (Slot { c_calls: 1, ..calling }, Slot { c_calls: 1, turns: 4, ..calling });
+        let broken = (0..800).find_map(|at| {
+            let slots = vec![if at < 400 { last } else { taken }];
+            judge(&mut watch, &Look { monitor_looks: at, slots, ..look.clone() }, 1, &name)
+        });
+        assert_eq!(broken, None);
         let asleep = Look {
             idle: 1,
             told: true,

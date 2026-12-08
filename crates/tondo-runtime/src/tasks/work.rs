@@ -95,11 +95,8 @@ fn work_from(main: bool, until: Option<&dyn Fn() -> bool>, started: Started, see
     worker(|w| w.added.set(started != Started::Given));
     if exploring().is_none()
         && own_next().is_none()
-        && let Some(next) = NEXTS.get(NEXT_COUNT.fetch_add(1, Ordering::AcqRel))
+        && let Some(next) = take_slot(&NEXTS, &NEXT_COUNT, started == Started::Beside)
     {
-        next.domain.store(super::domains::here(), Ordering::Relaxed);
-        next.beside.store(started == Started::Beside, Ordering::Relaxed);
-        next.free.store(false, Ordering::Relaxed);
         worker(|w| w.own_next.set(Some(next)));
     }
     // A thread works on its slot until it returns, which the checker reads.
@@ -111,13 +108,19 @@ fn work_from(main: bool, until: Option<&dyn Fn() -> bool>, started: Started, see
     if let Some(next) = own_next() {
         next.alive.store(false, Ordering::Release);
         next.runner.store(std::ptr::null_mut(), Ordering::Release);
+        // A worker that retired gives its slot up, the last it writes there:
+        // a worker that starts may take it from then on.
+        if status.is_none() {
+            worker(|w| w.own_next.set(None));
+            next.give_up();
+        }
     }
-    status
+    status.unwrap_or(0)
 }
 
-/// The loop of `work_from`, until the program ends, `until` says, or the
-/// worker retires.
-fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>) -> i32 {
+/// The loop of `work_from`, until the program ends, with its status, `until`
+/// says, with 0, or the worker retires, with none.
+fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>) -> Option<i32> {
     // Its slot, which stays its own while the thread works.
     let own = own_next();
     let added = worker(|w| w.added.get());
@@ -160,11 +163,11 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
             loop {
                 if main && program_ended(&queue) {
                     leaves(queue, seeker.take(), unkept);
-                    return MAIN_STATUS.load(Ordering::SeqCst) as i32;
+                    return Some(MAIN_STATUS.load(Ordering::SeqCst) as i32);
                 }
                 if until.is_some_and(|until| until()) {
                     leaves(queue, seeker.take(), unkept);
-                    return 0;
+                    return Some(0);
                 }
                 // Only a worker the runtime added retires, or every worker as
                 // the runtime stops (`unload`).
@@ -197,7 +200,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                         wake_for_retirement(&queue);
                     }
                     wake_one(queue);
-                    return 0;
+                    return None;
                 }
                 // The signals of a recorded run come at the worker's turns,
                 // and it does the work that blocks its runtime meanwhile.

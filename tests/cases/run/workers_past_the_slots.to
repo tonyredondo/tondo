@@ -1,14 +1,20 @@
-// Each worker the runtime adds takes a slot of its own, which no other
-// takes after it, and there are 1,024: past the last, a stand-in for a
-// long call of C has none, and still retires when the call returns (16.14),
-// as one with a slot does. With one worker given, each round's call of C
-// waits on a pipe until the task that waits meanwhile writes to it, which
-// it can do only on a stand-in: one a round, until there have been more
-// than the slots, and after each the count of workers falls back to one.
+// A worker the runtime adds takes the slot of one that retired, and there
+// are 1,024: a program that adds more in its life still watches each one
+// through its slot, and the task that holds it is asked to give its worker
+// away (11.15). With one worker given, each round's call of C waits on a
+// pipe until the task that waits meanwhile writes to it, which it can do
+// only on a stand-in: one a round, until there have been more than the
+// slots, and after each the count of workers falls back to one. In the last
+// round, before it writes, the task starts a computation that checks, on
+// its stand-in, and waits for it to begin: only the worker given back runs
+// the task again, which then stops it; a computation that nobody stops
+// ends after ten seconds.
 
 import std.console
 import std.diagnostics
 import std.ffi
+import std.sync
+import std.tasks
 import std.time
 
 /// The two ends of a pipe, as `pipe` writes them.
@@ -38,6 +44,43 @@ fn calls(ready: Sender[Unit], from: ffi.CInt) {
     }
 }
 
+/// Computes, checking, until `stop` is set, once it has said it began; or
+/// for ten seconds. Whether `stop` ended it.
+fn compute(began: sync.Atomic[Bool], stop: sync.Atomic[Bool]): Bool {
+    began.store(true)
+    let start = time.now()
+    var turns = 0
+    for not stop.load() and (turns % 1_000_000 != 0 or start.elapsed() < time.seconds(10)) {
+        tasks.checkpoint()
+        turns += 1
+    }
+    stop.load()
+}
+
+/// A call of C, which waits on the pipe; and `meanwhile` on the stand-in
+/// that runs this task while it does, before it writes the byte, with what
+/// it gives.
+fn round(ends: Ends, meanwhile: fn(): Bool): Bool {
+    let (ready, begun) = channel[Unit](1)
+    let calling = spawn calls(ready, ends.reading)
+    _ = begun.receive()
+    let given = meanwhile()
+    unsafe {
+        _ = write(ends.writing, "x", 1u64)
+    }
+    calling.wait()
+    given
+}
+
+/// Whether the workers fall back to the one given, within ten seconds.
+fn settled(): Bool {
+    let deadline = time.now()
+    for counted("workers.total") > 1 and deadline.elapsed() < time.seconds(10) {
+        time.sleep(time.milliseconds(1))
+    }
+    counted("workers.total") == 1
+}
+
 fn main() {
     let made = ffi.allocate[Ends]()
     let ends =
@@ -49,29 +92,34 @@ fn main() {
         }
     var rounds = 0
     for counted("workers.replaced") <= 1030 and rounds < 2000 {
-        let (ready, begun) = channel[Unit](1)
-        let calling = spawn calls(ready, ends.reading)
-        _ = begun.receive()
-        unsafe {
-            _ = write(ends.writing, "x", 1u64)
-        }
-        calling.wait()
-        let deadline = time.now()
-        for counted("workers.total") > 1 and deadline.elapsed() < time.seconds(10) {
-            time.sleep(time.milliseconds(1))
-        }
-        if counted("workers.total") > 1 {
+        _ = round(ends, () => true)
+        if not settled() {
             console.println("round {rounds}: {counted("workers.total")} workers after the call")
             return
         }
         rounds += 1
     }
     console.println("stand-ins past the slots: {counted("workers.replaced") > 1024}")
-    console.println("workers left: {counted("workers.total")}")
+    let stopped = round(
+        ends,
+        () {
+            let began = sync.Atomic(false)
+            let stop = sync.Atomic(false)
+            let job = spawn compute(began, stop)
+            for not began.load() {
+                time.sleep(time.milliseconds(1))
+            }
+            stop.store(true)
+            job.wait()
+        },
+    )
+    console.println("the last stand-in's task gave way: {stopped}")
+    console.println("workers left: {if settled() { 1 } else { counted("workers.total") }}")
 }
 
 // expect-env: TONDO_WORKERS=1
 // expect-no-schedule: a seeded order runs the tasks on one worker that a call of C holds, as `--schedules` does
 // expect-no-replay: a recorded run, too, runs its tasks in one order on one worker that a call of C holds
 // expect-stdout: stand-ins past the slots: true
+// expect-stdout: the last stand-in's task gave way: true
 // expect-stdout: workers left: 1

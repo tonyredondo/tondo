@@ -394,8 +394,12 @@ fn watch_held(held: &mut Vec<(u64, Instant)>) -> Watched {
             // ended since the look above, and that sleeps, waits or retired
             // with no mark to see, would keep this one, and the worker put
             // beside it would never retire (testing/models/tests/retire.to).
-            if !next.free.load(Ordering::Relaxed)
-                && puts_beside(still, false, beside, queue.workers, given)
+            // And its count has not moved: a worker that took the slot since,
+            // as one just put beside another or in a call's place, moved it
+            // before it cleared `free`, and is not the one judged.
+            if !next.free.load(Ordering::Acquire)
+                && next.turns.load(Ordering::Relaxed) == *seen
+                && puts_beside(still, false, next.beside.load(Ordering::Relaxed), queue.workers, given)
                 && next.held.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok()
             {
                 crate::diagnostics::WORKERS_ADDED.add(1);

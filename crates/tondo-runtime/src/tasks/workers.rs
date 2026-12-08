@@ -23,8 +23,12 @@ pub(super) struct Next {
     pub(super) waiting: AtomicU64,
     /// The domain of cores its worker last looked for tasks in (`domains`).
     pub(super) domain: AtomicUsize,
-    /// How many tasks its worker has started, which the monitor reads: a
+    /// How many tasks its workers have started, which the monitor reads: a
     /// count that does not move while tasks wait is a worker held by one.
+    /// A worker that takes the slot again after another retired moves it
+    /// by one, so that the monitor and the checker, which judge the slot by
+    /// how long the count stood, do not judge the new worker held by the
+    /// time the last one stayed on its task.
     pub(super) turns: AtomicU64,
     /// Marked by the monitor, which started a worker beside this one: the
     /// worker lets one go when its task leaves it, or when it finds itself
@@ -40,16 +44,18 @@ pub(super) struct Next {
     /// network's events, or retired. Set and cleared under the queue's lock
     /// where it does so, and read under it by the monitor, which marks a
     /// worker held only while this is false (testing/models/tests/retire.to).
-    /// A thread that takes the slot clears it without the lock, which only
-    /// a slot taken again after an unload can need: until then the monitor
-    /// passes over a worker that has run no task yet, which it would not
-    /// mark either.
+    /// A thread that takes the slot clears it without the lock, after it
+    /// moved `turns`: the monitor, which reads the count again under the
+    /// lock, marks no worker that took the slot since it judged it.
     pub(super) free: AtomicBool,
     /// Its worker's calls of C, which the monitor watches on their own.
     pub(super) in_c: AtomicPtr<InC>,
     /// Its worker's state for stopping the world, which says what task it
     /// runs while the world stands, as a dump's view of the scheduler shows.
     pub(super) runner: AtomicPtr<Runner>,
+    /// Its worker retired, the last it wrote here: a worker that starts may
+    /// take the slot (`take_slot`).
+    pub(super) retired: AtomicBool,
 }
 
 pub(super) struct Local(pub(super) VecDeque<*mut Task>);
@@ -72,7 +78,28 @@ impl Next {
             free: AtomicBool::new(false),
             in_c: AtomicPtr::new(std::ptr::null_mut()),
             runner: AtomicPtr::new(std::ptr::null_mut()),
+            retired: AtomicBool::new(false),
         }
+    }
+
+    /// Its worker retired: the last it writes here, after which a worker
+    /// that starts may take the slot (`take_slot`).
+    pub(super) fn give_up(&self) {
+        self.in_c.store(std::ptr::null_mut(), Ordering::Relaxed);
+        self.retired.store(true, Ordering::Release);
+    }
+
+    /// As no worker has taken it yet, but for `turns`, which only moves, and
+    /// what the tasks wait in, `tasks`, `count` and `task`, which every
+    /// worker leaves empty.
+    fn clear(&self) {
+        self.held.store(false, Ordering::Relaxed);
+        self.beside.store(false, Ordering::Relaxed);
+        self.alive.store(false, Ordering::Relaxed);
+        self.free.store(false, Ordering::Relaxed);
+        self.in_c.store(std::ptr::null_mut(), Ordering::Relaxed);
+        self.runner.store(std::ptr::null_mut(), Ordering::Relaxed);
+        self.retired.store(false, Ordering::Relaxed);
     }
 
     pub(super) fn tasks(&self) -> MutexGuard<'_, Local> {
@@ -162,6 +189,43 @@ pub(super) fn waiting_local() -> Vec<*mut Task> {
 /// read more than eight missed every time. A worker past the last has none.
 pub(super) static NEXTS: [Next; 1024] = [const { Next::new() }; 1024];
 pub(super) static NEXT_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// The slot of a worker that starts, `beside` a held one or not, among
+/// `slots` of which `taken` were taken since the runtime started, `NEXTS`
+/// and `NEXT_COUNT` but in tests: one whose worker retired, so that a
+/// program whose workers come and go, as those put in the place of calls of
+/// C, never runs out of them; else the next never taken; none past the last.
+pub(super) fn take_slot(slots: &'static [Next], taken: &AtomicUsize, beside: bool) -> Option<&'static Next> {
+    let again = slots[..taken.load(Ordering::Acquire).min(slots.len())].iter().find(|next| {
+        next.retired.load(Ordering::Relaxed)
+            && next.retired.compare_exchange(true, false, Ordering::Acquire, Ordering::Relaxed).is_ok()
+    });
+    let next = match again {
+        Some(next) => {
+            // The worker that retired let its mark go and handed what waited
+            // here to the queue, under the queue's lock, and let its calls
+            // of C go.
+            debug_assert!(!next.held.load(Ordering::Relaxed) && next.in_c.load(Ordering::Relaxed).is_null());
+            debug_assert!(next.task.load(Ordering::Relaxed).is_null() && next.count.load(Ordering::Relaxed) == 0);
+            next.turns.store(next.turns.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
+            next
+        }
+        None => slots.get(taken.fetch_add(1, Ordering::AcqRel))?,
+    };
+    next.domain.store(super::domains::here(), Ordering::Relaxed);
+    next.beside.store(beside, Ordering::Relaxed);
+    next.free.store(false, Ordering::Release);
+    Some(next)
+}
+
+/// Every slot of `slots` taken as new, and none taken, as the runtime starts
+/// again (`unload`), its threads gone: a mark, a call of C or a retirement
+/// left on one would be the next worker's, and two workers that start would
+/// take one slot, one as never taken and one as retired.
+pub(super) fn clear_slots(slots: &'static [Next], taken: &AtomicUsize) {
+    slots[..taken.load(Ordering::SeqCst).min(slots.len())].iter().for_each(Next::clear);
+    taken.store(0, Ordering::SeqCst);
+}
 
 /// This worker's next, read by tasks as they wake others: through
 /// `worker`, or a task that resumes on another thread writes the next of
@@ -529,7 +593,36 @@ pub(super) fn watch() {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::Ordering;
+    use super::{Next, clear_slots, take_slot};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A worker that starts takes the slot of one that retired before one
+    /// never taken, its count moved so that the monitor does not judge it by
+    /// the task the last one stayed on; and once the runtime clears its
+    /// slots as it starts again, every worker having retired as it stopped,
+    /// two workers that start take two, with nothing of the last ones.
+    #[test]
+    fn a_retired_workers_slot_is_taken_again_and_cleared_with_the_runtime() {
+        static SLOTS: [Next; 3] = [const { Next::new() }; 3];
+        static TAKEN: AtomicUsize = AtomicUsize::new(0);
+        let take = |beside| take_slot(&SLOTS, &TAKEN, beside).map(|next| next as *const Next);
+        let (first, second) = (take(false), take(false));
+        assert!(first.is_some() && second.is_some() && first != second);
+        let again = &SLOTS[1];
+        again.turns.store(7, Ordering::Relaxed);
+        again.give_up();
+        assert_eq!(take(true), second, "a slot never taken was taken before the retired one");
+        assert_eq!(TAKEN.load(Ordering::SeqCst), 2);
+        assert!(again.beside.load(Ordering::Relaxed) && !again.free.load(Ordering::Relaxed));
+        assert_eq!(again.turns.load(Ordering::Relaxed), 8);
+        SLOTS[0].held.store(true, Ordering::Relaxed);
+        SLOTS.iter().take(2).for_each(Next::give_up);
+        clear_slots(&SLOTS, &TAKEN);
+        let (first, second) = (take(false), take(false));
+        assert!(first != second, "two workers took one slot");
+        assert!(SLOTS.iter().all(|next| !next.held.load(Ordering::Relaxed) && !next.retired.load(Ordering::Relaxed)));
+        assert!(take(false).is_some() && take(false).is_none());
+    }
 
     /// A worker counted idle may wake before `wake_idle` takes the queue's
     /// lock: then none is woken and none is marked as looking for tasks, for
