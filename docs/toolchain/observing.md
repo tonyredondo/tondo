@@ -229,11 +229,12 @@ Here two workers compute and none sleeps, so the third sum is work with no
 core to do it: the program's own business, which a `tasks.checkpoint()` in
 the loop settles ([A task that only
 computes](../language/13-tasks.md#a-task-that-only-computes)). A task that
-is ready while a worker sleeps is another matter: it waits for nothing of
-the program's, and the fault would be the scheduler's. A dump taken on
-demand looks for it, a hundred times a millisecond apart, and its `why`
-names as lost a task that stayed ready where it was through every look
-while a worker slept. It counts its own looks and not the clock, by which a
+is ready while a worker sleeps or waits for the network's events is
+another matter: it waits for nothing of the program's, and the fault
+would be the scheduler's. A dump taken on demand looks for it, a hundred
+times a millisecond apart, and its `why` names as lost a task that stayed
+ready where it was through every look while a worker slept or waited for
+the network's events. It counts its own looks and not the clock, by which a
 program just resumed from a pause would seem to have lost what it is about
 to run. And a program started with `TONDO_CHECK_SCHEDULER=1` checks its
 scheduler as it runs, and ends with a panic of its own at the first rule
@@ -529,7 +530,8 @@ same file a crash leaves, read with the same commands
 ([Debugging](debugging.md#a-failure-somewhere-else-dumps)). A task that is
 ready says where it waits for a worker, as in `blocked`, and the dump keeps
 the scheduler as it stood, `scheduler` in the file: each worker with the
-task it runs, how many sleep, and what the monitor was doing.
+task it runs, how many sleep, whether one waits for the network's events,
+and what the monitor was doing.
 
 The memory is given for the heap and for regions apart. Of a program that
 filled an array of two hundred thousand numbers which never leaves `main`,

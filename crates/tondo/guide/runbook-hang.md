@@ -130,18 +130,20 @@ never woken. Without it the program pays nothing.
 
 A program that stops answering while none of its tasks waits is one whose
 workers are held by code that computes. `tondo counters` shows it: `tasks
-ready` above zero with `workers idle` at zero, and `workers added` growing
-where a loop never waits and never asks, since the runtime puts a worker
-beside one held for a tenth of a second. Give that loop a
-`tasks.checkpoint()`: it then gives its worker to the tasks that wait, and
-a cancel or a deadline stops it there (`tondo guide tasks`).
+ready` above zero with `workers idle` and `workers polling` at zero, and
+`workers added` growing where a loop never waits and never asks, since the
+runtime puts a worker beside one held for a tenth of a second. Give that
+loop a `tasks.checkpoint()`: it then gives its worker to the tasks that
+wait, and a cancel or a deadline stops it there (`tondo guide tasks`).
 
 `blocked` lists, after the waits, each task that has been ready for a second
 or more, with where it waits for a worker, and then the workers: how many
-started, how many sleep. Ready tasks with no worker asleep are the case
-above, work with no core. A task ready while a worker sleeps waits for
-nothing of the program's: a `dump` of the running program looks a hundred
-times, and its `why` names the task as lost when it never moved. To have the
+started, how many sleep, and whether one waits for the network's events.
+Ready tasks with no worker asleep nor in that wait are the case above, work
+with no core. A task ready while a worker sleeps or waits for the network's
+events waits for nothing of the program's: a `dump` of the running program
+looks a hundred times, and its `why` names the task as lost when it never
+moved. To have the
 runtime judge it as it runs, start the program with
 `TONDO_CHECK_SCHEDULER=1`: the runtime then checks what its scheduler
 promises and ends with `P0020` at the first rule that breaks, naming the

@@ -3031,7 +3031,7 @@ fn why(dump: &Value) -> Value {
     let heap = heap(dump);
     found["reason"] = dump["reason"].clone();
     found["message"] = dump["message"].clone();
-    found["lost"] = lost(&tasks).into();
+    found["lost"] = lost(&tasks, &dump["scheduler"]).into();
     found["unread"] = unread(dump).into();
     found["signature"] = json!(signature(dump));
     found["lock_order"] = dump["lock_order"].clone();
@@ -3119,8 +3119,9 @@ fn wakes_text(task: &Value) -> String {
 }
 
 /// Looks in a row a task must stay ready where it is while a worker sleeps
-/// for `why` to call it a wake the scheduler lost, as the runtime takes them
-/// for a dump on demand (`tasks/views.rs`).
+/// or waits for the network's events for `why` to call it a wake the
+/// scheduler lost, as the runtime takes them for a dump on demand
+/// (`tasks/views.rs`).
 const LOST_LOOKS: u64 = 100;
 
 /// Where a ready task waits, in words: beside a worker, in a worker's queue
@@ -3178,8 +3179,9 @@ fn scheduler_text(ready: &[Value], scheduler: &Value) -> String {
         let workers = scheduler["workers"].as_array().map_or(0, Vec::len);
         let told = if scheduler["told"] == true { "one told to look" } else { "none told to look" };
         out.push(format!(
-            "workers: {workers} started, {} asleep, {told}; monitor {}",
+            "workers: {workers} started, {} asleep{}, {told}; monitor {}",
             scheduler["asleep"].as_u64().unwrap_or(0),
+            if scheduler["polling"] == true { ", one in the network's wait" } else { "" },
             scheduler["monitor"].as_str().unwrap_or("watching")
         ));
     }
@@ -3187,10 +3189,21 @@ fn scheduler_text(ready: &[Value], scheduler: &Value) -> String {
 }
 
 /// The tasks that stayed ready where they were through `LOST_LOOKS` looks
-/// while a worker slept: wakes the scheduler lost.
-fn lost(tasks: &[Value]) -> Vec<Value> {
+/// while a worker slept or waited for the network's events: wakes the
+/// scheduler lost, with which of the two the dump's scheduler shows, as
+/// the checker's headline says.
+fn lost(tasks: &[Value], scheduler: &Value) -> Vec<Value> {
+    let resting = match (scheduler["asleep"].as_u64().unwrap_or(0), scheduler["polling"] == true) {
+        (1.., _) => "a worker slept",
+        (0, true) => "a worker waited for the network's events",
+        (0, false) => "a worker slept or waited for the network's events",
+    };
     let unmoved = |t: &&Value| t["ready"]["unmoved_looks"].as_u64().is_some_and(|looks| looks >= LOST_LOOKS);
-    tasks.iter().filter(unmoved).map(|t| json!({ "task": t["id"], "at": t["at"], "ready": t["ready"] })).collect()
+    tasks
+        .iter()
+        .filter(unmoved)
+        .map(|t| json!({ "task": t["id"], "at": t["at"], "ready": t["ready"], "while": resting }))
+        .collect()
 }
 
 fn lost_text(lost: &Value) -> String {
@@ -3202,10 +3215,11 @@ fn lost_text(lost: &Value) -> String {
         _ => String::new(),
     };
     format!(
-        "task {} stayed ready {} through {} looks while a worker slept{time}: a wake the scheduler lost, not the program's",
+        "task {} stayed ready {} through {} looks while {}{time}: a wake the scheduler lost, not the program's",
         lost["task"],
         ready_place(ready),
-        ready["unmoved_looks"]
+        ready["unmoved_looks"],
+        lost["while"].as_str().unwrap_or("a worker slept or waited for the network's events")
     )
 }
 
@@ -4024,6 +4038,26 @@ mod tests {
         assert_eq!(waited, 0, "{}", std::io::Error::last_os_error());
         assert!(!super::alive(child.id()));
         child.wait().unwrap();
+    }
+
+    /// A task left ready through the looks is lost while a worker slept,
+    /// or waited for the network's events when none slept, as the dump's
+    /// scheduler shows; and the workers' line says the one in that wait.
+    #[test]
+    fn tells_which_worker_rested_beside_a_lost_task() {
+        let tasks = [
+            serde_json::json!({ "id": 7, "at": "main.to:3", "ready": { "in": "next", "worker": 0, "unmoved_looks": 100 } }),
+        ];
+        let polling = serde_json::json!({ "asleep": 0, "polling": true, "told": false, "monitor": "watching" });
+        let lost = super::lost(&tasks, &polling);
+        assert!(
+            super::lost_text(&lost[0]).contains("through 100 looks while a worker waited for the network's events")
+        );
+        let asleep = serde_json::json!({ "asleep": 1, "polling": false, "told": false, "monitor": "watching" });
+        assert!(super::lost_text(&super::lost(&tasks, &asleep)[0]).contains("while a worker slept:"));
+        let line =
+            super::scheduler_text(&[], &serde_json::json!({ "workers": [{}, {}], "asleep": 0, "polling": true }));
+        assert!(line.contains("0 asleep, one in the network's wait, none told to look"), "{line}");
     }
 
     /// A task parked in a wait that something claimed has lost its wake;

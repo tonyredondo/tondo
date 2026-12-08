@@ -1183,14 +1183,16 @@ buscados (`sought`) y si hay un timer vencido (`timer_due`).
 Un volcado pedido, con `tondo dump`, `kill -QUIT` o `TONDO_DUMP_WHEN`, mira el
 planificador hasta cien veces, a un milisegundo, antes de parar el programa, y
 apunta en cada tarea lista cuántas miradas seguidas siguió lista en su sitio
-mientras un worker dormía (`unmoved_looks`); el de un `P0020`, las de su
-comprobador. `why` nombra en `lost` la que siguió así cien miradas: un
-despertar que perdió el planificador, no el programa. Juzga por sus miradas y
-no por el reloj, que en un programa reanudado tras una pausa daría por perdida
-una tarea que va a correr enseguida; otro volcado no nombra ninguna. `tondo
-blocked` da, tras las esperas, una línea por cada tarea lista que lleva un
-segundo o más en su sitio, las demás contadas por sitio, y una de los workers y
-el monitor.
+mientras un worker dormía o esperaba los eventos de la red (`unmoved_looks`);
+el de un `P0020`, las de su comprobador. `why` nombra en `lost` la que siguió
+así cien miradas, y si mientras tanto un worker dormía, esperaba los eventos de
+la red o ambas cosas: un despertar que perdió el planificador, no el programa.
+Juzga por sus miradas y no por el reloj, que en un programa reanudado tras una
+pausa daría por perdida una tarea que va a correr enseguida; otro volcado no
+nombra ninguna. `tondo blocked` da, tras las esperas, una línea por cada tarea
+lista que lleva un segundo o más en su sitio, las demás contadas por sitio, y
+una de los workers y el monitor, que dice cuántos duermen y si uno espera los
+eventos de la red.
 
 Cada ejecutable guarda de dónde vienen sus fuentes, salvo con `tondo build
 --no-source-links`: el repositorio y el commit del programa, el `remote.origin.url`

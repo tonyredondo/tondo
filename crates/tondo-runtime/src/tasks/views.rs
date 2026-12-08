@@ -1,7 +1,8 @@
 //! What a dump shows of the scheduler (toolchain 7.15): where each ready
 //! task waits, what each worker runs, and the monitor, from the look the
 //! checker takes (`checker::looked`); and, for a dump on demand, the tasks
-//! that stayed ready through its looks while a worker slept.
+//! that stayed ready through its looks while a worker slept or waited for
+//! the network's events.
 
 use super::checker::{Look, Place, looked};
 use super::*;
@@ -9,8 +10,9 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 /// Looks a dump on demand takes, a millisecond apart, before it says that a
-/// task ready while a worker sleeps is a wake the scheduler lost: its own
-/// unit, as the checker's, and not another thread's time.
+/// task ready while a worker sleeps or waits for the network's events is a
+/// wake the scheduler lost: its own unit, as the checker's, and not another
+/// thread's time.
 pub(crate) const LOST_LOOKS: u64 = 100;
 
 /// Where a ready task waits, as a dump says it.
@@ -22,7 +24,8 @@ pub(crate) struct Ready {
     /// Since no other worker has taken from its worker's queue: since the
     /// queue filled from empty, or since another worker last took from it.
     pub(crate) untaken_ms: Option<u64>,
-    /// Looks in a row it stayed ready where it was while a worker slept.
+    /// Looks in a row it stayed ready where it was while a worker slept or
+    /// waited for the network's events.
     pub(crate) unmoved_looks: Option<u64>,
 }
 
@@ -42,21 +45,24 @@ impl Ready {
 }
 
 /// What the checker counted of the ready tasks when it broke its rule of a
-/// task ready while a worker sleeps, for the dump of its panic.
+/// task ready while a worker sleeps or waits for the network's events, for
+/// the dump of its panic.
 static JUDGED: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
 
 pub(super) fn judged(looks: Vec<(usize, u64)>) {
     *JUDGED.lock().unwrap_or_else(|e| e.into_inner()) = looks;
 }
 
-/// The tasks a look finds ready while a worker sleeps, and where.
+/// The tasks a look finds ready while a worker sleeps or waits for the
+/// network's events, as the checker's first rule counts them, and where.
 fn idle_ready(look: &Look) -> Vec<(usize, Place)> {
-    if look.idle == 0 { Vec::new() } else { look.ready.clone() }
+    if look.idle == 0 && !look.polling { Vec::new() } else { look.ready.clone() }
 }
 
-/// The tasks ready while a worker sleeps, and through how many looks in a
-/// row of `LOST_LOOKS`, a millisecond apart, each stayed so where it was:
-/// for a dump on demand, from a thread of its own, before the world stops.
+/// The tasks ready while a worker sleeps or waits for the network's
+/// events, and through how many looks in a row of `LOST_LOOKS`, a
+/// millisecond apart, each stayed so where it was: for a dump on demand,
+/// from a thread of its own, before the world stops.
 pub(crate) fn unmoved_looks() -> Vec<(usize, u64)> {
     let mut counted: Vec<(usize, Place, u64)> =
         idle_ready(&looked()).into_iter().map(|(task, place)| (task, place, 1)).collect();
