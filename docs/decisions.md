@@ -10727,8 +10727,9 @@ one before it went to sleep. Now each worker the runtime starts, beside a
 held one or in the place of one in C or held by a tool, says so, and
 only such a worker retires: the workers left are the ones the program was
 given. It says so on its own thread, not in its slot, as the slots are
-1,024 and no worker takes one another left: past them a stand-in has
-none, and still retires (workers_past_the_slots.to). Each of the three adds its worker under the
+1,024 and no worker takes one another left until the runtime unloads:
+past them a stand-in has none, and still retires
+(workers_past_the_slots.to). Each of the three adds its worker under the
 queue's lock as it comes to owe a retirement, and a thread that cannot
 start is a fault of the runtime, so a retirement owed always has an added
 worker alive to pay it, with no order of who pays which.
@@ -10750,15 +10751,29 @@ while a given worker sleeps and the added ones compute: the workers come
 back to their number once the added ones come back to their loop, and
 none looks again and again for nothing.
 
-A thread that works `until`, a recorded run's stand-in or a call of C's
-thread under the explorer, is not added, and leaves only as the runtime
-stops, as every worker does then. It owed nothing before either:
-exploring, nothing marks a slot, stands in or steps aside, so no
-retirement is owed before `unload`.
+Three threads work `until` something, and none is added. Two run only
+under the explorer, a recorded run's stand-in and a call of C's thread,
+and leave only as the runtime stops, as every worker does then; they owed
+nothing before either, as exploring, nothing marks a slot, stands in or
+steps aside, so no retirement is owed before `unload`. The third runs in
+a plain run too: the main thread after a panic, when it is the only
+worker, runs the other tasks' cleanups until none is left (`run_main`).
+It works as a worker other than the main thread's, so before, a
+retirement owed during the cleanups, by a call of C stood in for or a
+held task with a worker put beside it, could take it out of its loop
+with cleanups left to run. It is a given worker now, and never retires.
 
-One consequence a program may see: a worker put beside a held one may
+Two consequences a program may see. A worker put beside a held one may
 outlive a stand-in while a retirement is owed, and gets none beside it
-until it pays. 16.14 promises counts, not which thread leaves.
+until it pays: 16.14 promises counts, not which thread leaves. And the
+worker in the network's wait, which the monitor tells to look when tasks
+wait and no worker sleeps, takes one of them as a woken worker does: so
+while every worker computes and tasks wait, none waits for the network's
+events, which are read between tasks, every sixty-first pick from the
+queue, or by a worker put beside a held one, rather than as they come.
+The tell stays: without it, a task woken beside a held worker while the
+only worker not held waited for the network's events waited for their
+next one (decision 316).
 
 ## The checker names a retirement lost
 
@@ -10777,10 +10792,22 @@ number exactly, and one more for two looks is a retirement lost. The
 marks are read under the queue's lock with the counts. A mark on a worker
 that runs nothing is not counted: a worker lets its mark go before it
 sleeps, waits for the network's events or retires, and the monitor marks
-no such slot, so one there will never be let go, and the worker put
-beside it never retires. The threads that work until something and add to
-the count with nothing to show for it run only under the explorer, a
-recording or a replay, where the checker does not run.
+no such slot. One on a retired slot is never let go, and the worker put
+beside it never retires; one on a worker asleep or in the network's wait
+is let go only when that worker next runs a task or idles, which a
+program at rest may never do. The threads that work until something and
+add to the count with nothing to show for it run only under the explorer,
+a recording or a replay, where the checker does not run; the main
+thread's cleanups after a panic add nothing to it.
+
+So the rule sees a mark on a worker that runs nothing, asleep, waiting
+for the network's events or retired, and a mark let go with no
+retirement made owed for it. It does not see a retirement owed and never
+paid, which it counts as paid and the ninth rule below holds; a stand-in
+whose `replaced` stays on after its call returns, which it counts as
+standing in; or a mark that outlives its task on a worker that runs on,
+which it counts as a held worker with one beside it until that worker
+idles and lets it go.
 
 With the slot's question taken out of `watch_held`, before the lock and
 under it, the cases' debug run under stalls ended with the rule in two

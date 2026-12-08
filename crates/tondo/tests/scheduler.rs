@@ -8,7 +8,8 @@
 //! a job of the host that waited for a process and a deadline race for the
 //! task's wait in both orders, and so do the job's reaping of the stages a
 //! deadline ended and the task's look at it, and none leaves anything
-//! behind.
+//! behind; and a monitor stopped between judging a worker held and marking
+//! it marks nothing once that worker runs nothing, so no worker is added.
 
 mod common;
 
@@ -174,10 +175,10 @@ fn a_host_job_and_a_deadline_race_in_both_orders_and_leave_nothing() {
 /// sleeps while the monitor, which judged it held, stops between that look
 /// and its mark (`stalls::Point::Mark`): under the lock the monitor finds
 /// it free and marks nothing, or the mark would stay on a worker that runs
-/// nothing and the worker put beside it would never retire, which the
-/// checker's eighth rule names (17eeeee4's fault, a run in 22,180 of
-/// workers_seeking.to on arm64). The hold ends 25 ms after the monitor's
-/// due look, at `ADD_AFTER`, inside a stop of 50 ms.
+/// nothing and the worker put beside it would not retire while that one
+/// sleeps, which the checker's eighth rule names (the retirement lost once
+/// in 22,180 runs of workers_seeking.to on arm64). The hold ends 25 ms
+/// after the monitor's due look, at `ADD_AFTER`, inside a stop of 50 ms.
 const MARKED_FREE: &str = "import std.console
 import std.diagnostics
 import std.time

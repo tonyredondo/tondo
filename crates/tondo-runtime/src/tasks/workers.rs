@@ -40,6 +40,10 @@ pub(super) struct Next {
     /// network's events, or retired. Set and cleared under the queue's lock
     /// where it does so, and read under it by the monitor, which marks a
     /// worker held only while this is false (testing/models/tests/retire.to).
+    /// A thread that takes the slot clears it without the lock, which only
+    /// a slot taken again after an unload can need: until then the monitor
+    /// passes over a worker that has run no task yet, which it would not
+    /// mark either.
     pub(super) free: AtomicBool,
     /// Its worker's calls of C, which the monitor watches on their own.
     pub(super) in_c: AtomicPtr<InC>,

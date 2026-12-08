@@ -14,7 +14,7 @@ use std::collections::HashMap;
 /// set once hid a wake lost. One the system runs late has not looked yet
 /// either, so the rule waits as long as `HELD_LOOKS` does.
 const READY_LOOKS: u64 = 500;
-/// Looks a worker may stay on one task while others wait and none is free,
+/// Looks a worker may stay on one task while others wait and none sleeps,
 /// with none beside it: past the watcher's two intervals, ten and a hundred
 /// milliseconds, with room for a monitor the system runs late.
 const HELD_LOOKS: u64 = 500;
@@ -29,8 +29,8 @@ const STILL_LOOKS: u64 = 500;
 const SOUGHT_LOOKS: u64 = 500;
 /// Looks the workers may be past their bound, as one starts or retires.
 const OVER_LOOKS: u64 = 2;
-/// Looks a worker may stay in one call of C while others wait and none is
-/// free, with none in its place: the monitor replaces it after a look of a
+/// Looks a worker may stay in one call of C while others wait and none
+/// sleeps, with none in its place: the monitor replaces it after a look of a
 /// millisecond or two. A rule that fires when the monitor has not acted yet
 /// is broken also by a monitor the system runs late, so it waits as long as
 /// `HELD_LOOKS` does for the watcher; the stalls of one thread a test makes
@@ -115,12 +115,12 @@ pub(super) struct Watch {
     /// worker slept.
     sought: HashMap<usize, u64>,
     /// Since which look each slot has run one task while others waited and
-    /// none was free, with none beside it, and its count then.
+    /// none slept, with none beside it, and its count then.
     held: HashMap<usize, (u64, u64)>,
     /// Since which look the workers have been past their bound.
     over: Option<u64>,
     /// Since which look each slot has been in one call of C while others
-    /// waited and none was free, with none in its place, and its calls then.
+    /// waited and none slept, with none in its place, and its calls then.
     in_c: HashMap<usize, (u64, u64)>,
     /// Since which look the workers have been fewer than their number.
     under: Option<u64>,
@@ -226,7 +226,7 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
                 return Some(Broken {
                     rule: "held-without-beside",
                     headline: format!(
-                        "worker {slot} has run one task for {} looks while others wait and no worker is free, and has none beside it: the watcher did not keep its word (16.14)",
+                        "worker {slot} has run one task for {} looks while others wait and no worker sleeps, and has none beside it: the watcher did not keep its word (16.14)",
                         looks(since)
                     ),
                 });
@@ -263,7 +263,7 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
                 return Some(Broken {
                     rule: "held-in-c",
                     headline: format!(
-                        "worker {slot} has been in one call of C for {} looks while others wait and no worker is free, and nothing stands in its place: the monitor did not replace it (16.14)",
+                        "worker {slot} has been in one call of C for {} looks while others wait and no worker sleeps, and nothing stands in its place: the monitor did not replace it (16.14)",
                         looks(since)
                     ),
                 });
@@ -483,14 +483,14 @@ fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> 
     let mut report = format!("panic[P0020]: scheduler-rule: {}", broken.headline);
     for (slot, state) in look.slots.iter().enumerate().filter(|(_, state)| state.alive) {
         let mut line = format!("\nworker {slot}: {} task{} started", state.turns, plural(state.turns));
-        if state.held {
-            line.push_str(", one beside it");
-        }
-        if state.free {
-            line.push_str(", free");
-        }
+        line.push_str(match (state.held, state.free) {
+            (true, false) => ", one beside it",
+            (true, true) => ", marked held though it runs nothing",
+            (false, true) => ", runs nothing",
+            (false, false) => "",
+        });
         if state.beside {
-            line.push_str(", put beside a held one");
+            line.push_str(", started beside a held one");
         }
         if state.in_c {
             line.push_str(if state.replaced { ", in a call of C, another in its place" } else { ", in a call of C" });
@@ -613,7 +613,7 @@ mod tests {
 
     /// A mark counts on a worker that runs a task, and not on one that runs
     /// nothing, whose mark no task's exit will let go: the line of `looked`
-    /// that lets the eighth rule see 17eeeee4's fault.
+    /// that lets the eighth rule see a mark left on a worker gone free.
     #[test]
     fn a_mark_counts_only_on_a_worker_that_runs_a_task() {
         let (running, free) = (Next::new(), Next::new());
@@ -760,6 +760,30 @@ mod tests {
         assert_eq!(report.lines().collect::<Vec<_>>(), expected);
     }
 
+    /// Each worker's line says whether it runs a task, whether it is marked
+    /// held, and whether the monitor started it beside a held one.
+    #[test]
+    fn the_report_of_p0020_says_what_each_worker_runs_and_is_marked() {
+        let look = Look {
+            ready: vec![(7, Place::Next(0))],
+            idle: 1,
+            workers: 4,
+            slots: vec![
+                Slot { held: true, ..busy(3) },
+                Slot { held: true, free: true, ..busy(2) },
+                Slot { free: true, beside: true, ..busy(1) },
+                busy(4),
+            ],
+            ..Look::default()
+        };
+        let broken = run(&look, 600, 2).expect("no rule broke");
+        let report = report_text(&broken, &look, &name);
+        assert!(report.contains("\nworker 0: 3 tasks started, one beside it\n"), "{report}");
+        assert!(report.contains("\nworker 1: 2 tasks started, marked held though it runs nothing\n"), "{report}");
+        assert!(report.contains("\nworker 2: 1 task started, runs nothing, started beside a held one\n"), "{report}");
+        assert!(report.contains("\nworker 3: 4 tasks started\n"), "{report}");
+    }
+
     /// One worker left, one task started and one retirement owed are said
     /// in the singular.
     #[test]
@@ -772,7 +796,7 @@ mod tests {
         assert!(report.contains(", 1 retirement owed,"), "{report}");
     }
 
-    /// A worker held in one call of C while others wait and none is free,
+    /// A worker held in one call of C while others wait and none sleeps,
     /// and nothing put in its place: the monitor's oldest remedy undone.
     #[test]
     fn a_worker_held_in_c_with_none_in_its_place_breaks_the_fifth_rule() {
@@ -781,17 +805,17 @@ mod tests {
         let broken = run(&look, 600, 1).expect("no rule broke");
         assert_eq!(broken.rule, "held-in-c");
         assert!(broken.headline.starts_with("worker 0 has been in one call of C for 500 looks"), "{broken:?}");
-        // With another in its place, or a worker free, it holds.
+        // With another in its place, or a worker asleep, it holds.
         let replaced = Look { slots: vec![Slot { replaced: true, ..calling }], ..look.clone() };
         assert_eq!(run(&replaced, 600, 1), None);
-        let free = Look {
+        let asleep = Look {
             idle: 1,
             told: true,
             workers: 2,
             slots: vec![calling, Slot { alive: true, ..Slot::default() }],
             ..look
         };
-        assert_ne!(run(&free, 600, 1).map(|b| b.rule), Some("held-in-c"));
+        assert_ne!(run(&asleep, 600, 1).map(|b| b.rule), Some("held-in-c"));
     }
 
     /// The workers fewer than their number, those owed retirement counted
