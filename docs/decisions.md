@@ -10786,3 +10786,17 @@ was given 2", with worker 1 free and marked; workers_past_the_slots.to,
 seed 52011, with 2 for 1 and the mark on a stand-in that had retired.
 With the slot's question, every case passes in debug and under two seeds
 of stalls.
+
+A ninth rule holds the other half of a worker too many: a retirement
+owed that nobody is woken to pay, which the eighth counts as paid. Under
+the decision above, every place that makes a retirement owed wakes those
+that may pay it, and a later change could add a place that does not; its
+only sign in a program is a thread asleep. So a retirement owed while
+every worker sleeps, for the five hundred looks the rule of a domain
+sought waits, breaks it. The worker in the network's wait counts as
+asleep here, as nothing but a wake ends that wait either, and an added
+worker waiting there with one owed is the same loss. With the wake taken
+out of a call of C's return, workers_quiet_after_c.to breaks it in
+debug, three runs of three: the stand-in waits for the network's events
+while the program sleeps a second, with one retirement owed. With the
+wake, the case passes in every mode.

@@ -76,6 +76,9 @@ pub(super) struct Look {
     /// Workers asleep, and whether one was told to look or one looks.
     pub(super) idle: usize,
     pub(super) told: bool,
+    /// A worker waits for the network's events, which only they or a wake
+    /// through the poller end.
+    pub(super) polling: bool,
     /// Workers started, retirements owed, and those that stand in for a
     /// worker in a call of C or one a tool holds.
     pub(super) workers: usize,
@@ -124,6 +127,9 @@ pub(super) struct Watch {
     /// Since which look the workers have been more than their number, those
     /// that are more for a while aside.
     above: Option<u64>,
+    /// Since which look a retirement has been owed while every worker slept
+    /// or waited for the network's events.
+    owed: Option<u64>,
 }
 
 /// A rule broken: its headline, and the state under it.
@@ -142,7 +148,7 @@ fn shown(place: Place) -> String {
     }
 }
 
-/// The eight rules over one look more (16.14), with `given` workers.
+/// The nine rules over one look more (16.14), with `given` workers.
 pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(usize) -> String) -> Option<Broken> {
     watch.look += 1;
     let now = watch.look;
@@ -329,6 +335,28 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
             ),
         });
     }
+
+    // A retirement owed while every worker sleeps, the one in the network's
+    // wait counted asleep, as nothing but a wake ends that wait either: the
+    // place that made it owed woke none that may pay it, which an added
+    // worker does at its next look. A worker woken late by the system is
+    // not a wake lost, so this waits as long as the rule above.
+    let resting = look.idle + usize::from(look.polling);
+    let unpaid = look.surplus > 0 && look.workers > 0 && resting >= look.workers;
+    watch.owed = if unpaid { watch.owed.or(Some(now)) } else { None };
+    if let Some(since) = watch.owed
+        && looks(since) >= SOUGHT_LOOKS
+    {
+        return Some(Broken {
+            rule: "owed-while-asleep",
+            headline: format!(
+                "{} retirement{} owed for {} looks while every worker slept or waited for the network's events: none was woken to pay it, and the worker stays (16.14)",
+                look.surplus,
+                if look.surplus == 1 { " has been" } else { "s have been" },
+                looks(since)
+            ),
+        });
+    }
     None
 }
 
@@ -387,6 +415,7 @@ pub(super) fn looked() -> Look {
         look.ready.extend(queue.runnable.iter().map(|&task| (task as usize, Place::Shared)));
         look.due = queue.timers.peek().map(|timer| timer.at).filter(|&at| at <= clock_now());
         look.idle = queue.idle;
+        look.polling = queue.polling;
         look.told = queue.waking.iter().any(|&waking| waking);
         look.workers = queue.workers;
         look.surplus = queue.surplus;
@@ -460,9 +489,10 @@ fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> 
         report.push_str(&format!("\nready: {} {}", name(task), shown(place)));
     }
     report.push_str(&format!(
-        "\nworkers: {} started, {} asleep{}, {} retirements owed, {} standing in, {} beside a held one",
+        "\nworkers: {} started, {} asleep{}{}, {} retirements owed, {} standing in, {} beside a held one",
         look.workers,
         look.idle,
+        if look.polling { ", one in the network's wait" } else { "" },
         if look.told { ", one told to look" } else { ", none told to look" },
         look.surplus,
         look.standing_in,
@@ -603,6 +633,22 @@ mod tests {
         assert!(broken.headline.starts_with("domain 1 has been marked as sought for 500 looks"), "{broken:?}");
         // A worker awake, or within the bound, as a seeker run late: nothing.
         assert_eq!(run(&Look { idle: 1, ..look.clone() }, 600, 2), None);
+        assert_eq!(run(&look, 400, 2), None);
+    }
+
+    /// A retirement owed while every worker sleeps, or one waits for the
+    /// network's events and the others sleep: nobody was woken to pay it.
+    #[test]
+    fn a_retirement_owed_while_every_worker_sleeps_breaks_the_ninth_rule() {
+        let look = Look { idle: 3, workers: 3, surplus: 1, monitor_looks: 3, ..Look::default() };
+        let broken = run(&look, 600, 2).expect("no rule broke");
+        assert_eq!(broken.rule, "owed-while-asleep");
+        assert!(broken.headline.starts_with("1 retirement has been owed for 500 looks"), "{broken:?}");
+        let polling = Look { idle: 2, polling: true, ..look.clone() };
+        assert_eq!(run(&polling, 600, 2).map(|b| b.rule), Some("owed-while-asleep"));
+        // A worker awake, nothing owed, or within the bound: nothing.
+        assert_eq!(run(&Look { idle: 2, ..look.clone() }, 600, 2), None);
+        assert_eq!(run(&Look { surplus: 0, workers: 2, idle: 2, ..look.clone() }, 600, 2), None);
         assert_eq!(run(&look, 400, 2), None);
     }
 
