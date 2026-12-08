@@ -9,29 +9,31 @@
 // events, or in a call of C with a stand-in the runtime added in its place; a
 // task waits for a worker, either in the shared queue, which any worker that
 // looks takes, or woken next to the first worker, which only a worker put
-// beside or told to look takes; and in two shapes a second computation waits
+// beside or told to look takes; and in three shapes a second computation waits
 // in the queue, which holds whatever worker takes it. The computations end
 // only once that task has run, as a program whose computation waits for it
 // to stop it. The workers must never pass twice their number, the task must
 // run, the workers must come back to their number, and they must settle:
-// none looks again and again for nothing.
+// none looks again and again for nothing; nor may a retirement stay owed,
+// at the end, while a worker the runtime added rests.
 //
 // What it assumes of the code, read against it on 2026-12-08:
 // - A worker's turns stand still while it computes, sleeps, waits for the
 //   network or is gone: the monitor's judgment (`stayed`) is "still" for
 //   all four, and the model lets it judge any of them; one that runs the
 //   short task moves its turns. A worker in a call of C is passed over.
-// - `run`'s exit reads the mark without the lock (one step), then lets one
-//   go under it if it read it set (another step); between them the monitor
+// - `run`'s exit, after a computation or the task, reads the mark without
+//   the lock (one step), then lets one go under it if it read it set
+//   (another step); between them the monitor
 //   may look whole. The workers that may pay what it let go are woken there,
 //   whichever worker let it go, as one the runtime added may run on: in one
 //   shape the second computation, as it ends, wakes a third next to its
 //   worker, which runs it with no look (`work_loop`'s next).
 // - A worker's look is one step under the queue's lock: one the runtime
 //   added that finds `surplus` above zero retires, letting a mark it holds go
-//   first, and wakes those that may pay if more is owed; else one marked lets
-//   one go, waking those that may pay if it may not, and looks again; else
-//   it takes the task if it may, or the second computation; else it waits
+//   first, and wakes those that may pay if more is owed; else it takes the
+//   task if it may, or the second computation; else one marked lets one go,
+//   waking those that may pay if it may not, and looks again; else it waits
 //   for the network when sockets are open and none waits there, or counts
 //   itself idle and sleeps. A worker that cannot pay wakes nobody on its way
 //   to sleep.
@@ -63,8 +65,9 @@
 // - A call of C returns in one step under the lock, in `RunsOn` once the
 //   third computation has ended: a retirement is owed and those that may pay
 //   it are woken, and the task that made the call ends.
-//   The stand-in started for it looks as a new worker, not told; one for a
-//   task a tool holds (`step_aside`, `step_back`) is added and owes as it.
+//   The stand-in started for it looks as one told to, as `add_worker` gives
+//   it a domain to seek as it does a worker put beside; one for a task a
+//   tool holds (`step_aside`, `step_back`) is added and owes as it.
 // - Nothing else wakes a worker: no network event, no timer, no other task.
 import std.model
 
@@ -163,6 +166,9 @@ type Fixes = {
     wakes: Wakes = Wakes.Everywhere
     /// After its poll at a pick, a worker looks again from the top.
     looksAfterPoll: Bool
+    /// The monitor puts no worker beside a held one once the program has
+    /// twice the workers given.
+    bounded: Bool = true
 }
 
 /// Where a check starts.
@@ -250,6 +256,11 @@ fn still(phase: Phase): Bool {
         phase == Phase.Asleep or
         phase == Phase.Polling or
         phase == Phase.Retired
+}
+
+/// Asleep or in the network's wait, where only a wake ends it.
+fn rests(phase: Phase): Bool {
+    phase == Phase.Asleep or phase == Phase.Polling
 }
 
 fn runsNothing(phase: Phase): Bool {
@@ -387,15 +398,6 @@ fn steps(state: State, fixes: Fixes, shape: Shape): Array[model.Step[State]] {
                     } else {
                         gone
                     }
-                } else if each.mark {
-                    let owed = put(
-                        state with { surplus: state.surplus + 1 },
-                        w,
-                        each with { mark: false },
-                    )
-                    let wakes =
-                        fixes.added and not pays(each, fixes) and fixes.wakes != Wakes.NotAtIdle
-                    if wakes { wakeAll(owed) } else { owed }
                 } else if state.task == 0 and (not shape.woken or each.told) {
                     put(state with { task: 1 }, w, each with { phase: Phase.Runs })
                 } else if state.second == 0 {
@@ -406,6 +408,15 @@ fn steps(state: State, fixes: Fixes, shape: Shape): Array[model.Step[State]] {
                         w,
                         each with { phase: Phase.Computes },
                     )
+                } else if each.mark {
+                    let owed = put(
+                        state with { surplus: state.surplus + 1 },
+                        w,
+                        each with { mark: false },
+                    )
+                    let wakes =
+                        fixes.added and not pays(each, fixes) and fixes.wakes != Wakes.NotAtIdle
+                    if wakes { wakeAll(owed) } else { owed }
                 } else {
                     // Before: the main thread's worker, which never retires,
                     // wakes one that can for a retirement owed before it waits.
@@ -427,7 +438,7 @@ fn steps(state: State, fixes: Fixes, shape: Shape): Array[model.Step[State]] {
             Phase.Runs => next.push(
                 model.step(
                     "finish {w}",
-                    put(state with { task: 2 }, w, each with { phase: Phase.Looking }),
+                    put(state with { task: 2 }, w, each with { phase: Phase.Left }),
                 ),
             )
             _ => {}
@@ -465,7 +476,7 @@ fn steps(state: State, fixes: Fixes, shape: Shape): Array[model.Step[State]] {
         }
         Look.Marking => {
             let target = state.workers[state.slot]
-            let room = present(state) < 2 * Given
+            let room = present(state) < 2 * Given or not fixes.bounded
             let free = match fixes.free {
                 Free.Unasked => true
                 Free.NobodyPolls => not idle and not polling
@@ -529,7 +540,11 @@ fn explore(
         workers: [
             first with { main: true },
             second,
-            if shape.standIn { worker with { phase: Phase.Looking, added: true } } else { absent },
+            if shape.standIn {
+                worker with { phase: Phase.Looking, added: true, told: true }
+            } else {
+                absent
+            },
             absent,
             absent,
         ]
@@ -571,6 +586,13 @@ fn promises(): Array[model.Property[State]] {
         model.eventuallyAlways(
             (state: State) { not state.workers.any(each => each.phase == Phase.Looking) },
             name: "the workers settle",
+        ),
+        model.eventuallyAlways(
+            (state: State) {
+                not (state.surplus > 0 and
+                    state.workers.any(each => each.added and rests(each.phase)))
+            },
+            name: "no retirement stays owed while an added worker rests",
         ),
     ]
 }
@@ -674,6 +696,14 @@ fn fails(fixes: Fixes, shape: Shape): String {
     }
 }
 
+/// Whether, in `shape`, the promise at `which` of `promises()` fails alone.
+fn breaks(fixes: Fixes, shape: Shape, which: Int): Bool {
+    match explore(fixes, shape, [promises()[which]]) {
+        ok(_) => false
+        err(_) => true
+    }
+}
+
 /// Whether, in every shape, no given worker ever retires.
 fn givenStay(fixes: Fixes): Bool {
     let stay = model.always(
@@ -726,7 +756,7 @@ test askingWhetherAnyWorkerPollsStarvesTheTaskBesideAHeldOne {
 // given worker sleeps and the added ones compute, or a stand-in runs on with
 // no look.
 test theMendedWorkersComeBackAndTheTaskRuns {
-    assert(holdsInEveryShape(Mended) == 62249)
+    assert(holdsInEveryShape(Mended) == 112036)
     assert(givenStay(Mended))
 }
 
@@ -737,33 +767,40 @@ test theMendedWorkersComeBackAndTheTaskRuns {
 // every retirement owed go"). A stand-in that retires with its mark on
 // keeps the worker put beside it, and so does the mark on its slot once it
 // has retired. Any worker may pay as well as an added one, but then a given
-// one retires: decision 311 keeps the given ones, and a thread that works
-// `until`, not added, would retire in its loop and again as `work_until`
-// returns. Each wake where a retirement becomes owed, taken out alone,
-// leaves the added worker asleep with it owed: a call of C's return, with a
-// stand-in, and a marked worker's exit or its look, in every shape. A
-// worker the runtime added wakes them at its exit too: a stand-in marked
-// as its computation ends runs the next with no look, while the worker put
-// beside it waits for the network's events with the retirement owed. And
-// a worker looks again from the top after its poll at a pick: a retirement
-// made owed meanwhile woke it in that poll, and one that went on as after
-// a look that found nothing waits for the network's events with it owed.
-// One is not shown needed: the wake of a worker that retires leaving more
-// owed. Every wake wakes every worker that may pay, and each debt makes its
-// own, so none sleeps through one here; the code keeps it for a debt whose
-// wake found them all awake.
+// one retires, where only those the runtime added leave, and a thread that
+// works `until`, not added, would retire in its loop and again as
+// `work_until` returns. A worker looks again from the top after its poll
+// at a pick: a retirement made owed meanwhile woke it in that poll, and one
+// that went on as after a look that found nothing waits for the network's
+// events with it owed.
 test eachPartOfTheMendIsNeeded {
     assert(fails(Mended with { tells: false }, OnePollsSecond) == Runs)
     assert(fails(Mended with { free: Free.Unasked }, OnePolls) == Back)
     assert(fails(Mended with { retires: false }, StandsIn) == Back)
     assert(fails(Mended with { free: Free.ThisSlotEvenGone }, StandsIn) == Back)
     assert(not givenStay(Mended with { added: false }))
+    assert(fails(Mended with { looksAfterPoll: false }, BothHeldSockets) == Back)
+}
+
+// Each wake where a retirement becomes owed, taken out alone, leaves the
+// added worker asleep with it owed: a call of C's return, with a stand-in,
+// and a marked worker's exit or its look, in every shape. A worker the
+// runtime added wakes them at its exit too: a stand-in marked as its
+// computation ends runs the next with no look, while the worker put beside
+// it waits for the network's events with the retirement owed.
+test eachWakeWhereARetirementBecomesOwedIsNeeded {
     assert(fails(Mended with { wakes: Wakes.NotAtReturn }, StandsIn) == Back)
     assert(fails(Mended with { wakes: Wakes.NotAtAddedExit }, RunsOn) == Back)
-    assert(fails(Mended with { looksAfterPoll: false }, BothHeldSockets) == Back)
     for wakes in [Wakes.NotAtExit, Wakes.NotAtIdle] {
         assert(shapes().all(shape => fails(Mended with { wakes: wakes }, shape) == Back))
     }
+}
+
+// One wake is not shown needed: that of a worker that retires leaving more
+// owed. Every wake wakes every worker that may pay, and each debt makes its
+// own, so none sleeps through one here; the code keeps it for a debt whose
+// wake found them all awake.
+test theWakeOfAWorkerThatRetiresIsNotShownNeeded {
     assert(shapes().all(shape => fails(Mended with { wakes: Wakes.NotRetiring }, shape) == ""))
 }
 
@@ -777,4 +814,16 @@ test theToldPollerLeavesTheProgramWideQuestionOneLoss {
     assert(fails(asked, OnePolls) == "")
     assert(fails(asked, OnePollsSecond) == "")
     assert(fails(asked, StandsIn) == Back)
+}
+
+// Each promise but one can fail. The workers pass twice their number when
+// the monitor puts one beside a held worker whatever their count, and a
+// retirement stays owed while an added worker rests when a call of C's
+// return wakes nobody. None of the variants here leaves a worker looking
+// for ever: nothing wakes one again and again but the monitor's tell, and
+// the told worker takes what waits.
+test eachPromiseButTheSettlingCanFail {
+    assert(fails(Mended with { bounded: false }, StandsIn) == "at most twice the workers")
+    assert(breaks(Mended with { wakes: Wakes.NotAtReturn }, StandsIn, 4))
+    assert(not breaks(Mended with { wakes: Wakes.NotAtReturn }, StandsIn, 3))
 }

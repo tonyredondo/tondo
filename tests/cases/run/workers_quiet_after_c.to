@@ -5,10 +5,16 @@
 // whose only writer left is a process that `main` starts, which it can do
 // only on the stand-in, and that ends 50 ms later, while the program
 // sleeps a second: the return woke the stand-in to pay the retirement it
-// owed; under `TONDO_CHECK_SCHEDULER`, one owed that long while every
-// worker sleeps or waits for the network breaks a rule. A stand-in that
-// takes longer than the process to wait for the network's events pays it
-// as it looks, and the case passes without that path.
+// owed; under `TONDO_CHECK_SCHEDULER`, one owed for five hundred looks
+// while a worker the runtime added sleeps or waits for the network breaks
+// a rule. A stand-in that takes longer than the process to wait for the
+// network's events pays it as it looks, and the case passes without that
+// path. The checker sees the fault only where five hundred looks fit in
+// the second the program sleeps, which a stop of the whole process, as the
+// cases' stalls make of 150 to 450 ms of it, or looks that overshoot their
+// millisecond, as macOS's do, may not leave. The output shows it most
+// often: without that wake, 16 plain runs of 20 printed two workers left
+// and 4 printed one, and the checker named it in 3 runs of 3.
 
 import std.console
 import std.diagnostics

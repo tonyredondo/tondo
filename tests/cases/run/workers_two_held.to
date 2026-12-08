@@ -3,11 +3,13 @@
 // monitor tells the worker in the network's wait to look, which runs `main`
 // (16.14). `main` starts a second computation, which holds that worker too
 // and wakes `main` next to it: with both workers held, the monitor puts a
-// worker beside each, and `main` runs on one and stops both. Untold, the
-// worker in the network's wait took nothing: `main` ran on a worker put
-// beside the first, the second computation held that one, which gets none
-// beside it, and `main`, woken next to it, never ran again, which the
-// checker's first rule names.
+// worker beside the first, held since before the second began, which takes
+// `main` at once, and `main` stops both. Nothing waits after, so the second
+// gets none beside it: `workers.added` was 1 in 40 runs of 40, 20 of them
+// under the checker. Untold, the worker in the network's wait took nothing:
+// `main` ran on a worker put beside the first, the second computation held
+// that one, which gets none beside it, and `main`, woken next to it, never
+// ran again, which the checker's first rule names.
 
 import std.console
 import std.diagnostics

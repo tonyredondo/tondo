@@ -7241,13 +7241,13 @@ que un proceso que el sistema detiene no rompe ninguna regla:
 - una tarea lista, o un temporizador vencido, no sigue así quinientas miradas
   mientras un worker duerme o espera los eventos de la red;
 - un worker que lleva quinientas miradas en la misma tarea mientras otras esperan
-  y ninguno está libre tiene otro a su lado, salvo que él mismo esté al lado de
-  otro o el programa tenga ya el doble de sus workers;
+  y ninguno duerme tiene otro a su lado, salvo que él mismo esté al lado de otro
+  o el programa tenga ya el doble de sus workers;
 - los workers, sin contar los que están en lugar de uno en una llamada de C o de
   uno que retiene una herramienta, como el depurador, nunca son más del doble de
   los que el programa tiene;
 - un worker que lleva quinientas miradas en una misma llamada de C mientras otras
-  tareas esperan y ninguno está libre tiene otro en su lugar;
+  tareas esperan y ninguno duerme tiene otro en su lugar;
 - los workers, contados como ya retirados los que deben retirarse, nunca son
   menos de los que el programa tiene;
 - los workers, contados como ya retirados los que deben retirarse, y sin contar

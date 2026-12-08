@@ -10788,13 +10788,14 @@ Two consequences a program may see. A worker put beside a held one may
 outlive a stand-in while a retirement is owed, and gets none beside it
 until it pays: 16.14 promises counts, not which thread leaves. And the
 worker in the network's wait, which the monitor tells to look when tasks
-wait and no worker sleeps, takes one of them as a woken worker does: so
+wait and no worker sleeps, takes one of them as a woken worker does. So
 while every worker computes and tasks wait, none waits for the network's
-events, which are read between tasks, every sixty-first pick from the
-queue, or by a worker put beside a held one, rather than as they come.
-The tell stays: without it, a task woken beside a held worker while the
-only worker not held waited for the network's events waited for their
-next one (decision 316).
+events; and once it has taken the only task that waited, none waits, the
+monitor rests and puts no worker beside a held one, and no pick looks at
+the network with the queue empty. The events are then read by the first
+worker whose task leaves it, rather than as they come. The tell stays:
+without it, a task woken beside a held worker while the only worker not
+held waited for the network's events waited for their next one.
 
 ## The checker names a retirement lost
 
@@ -10885,13 +10886,13 @@ of workers holds one more than the threads started and `idle` never
 reaches it; nor a retirement owed whose only payer is in a call of C or
 held by a tool, which does not rest.
 
-The first rule counts the worker in the network's wait as asleep too,
-as the ninth does: only a wake through the poller ends that wait for a
-task (decision 315). Without it no rule named the hang that the tell to
-the poller mends, a task woken beside a held worker while the only free
-one waits for the network's events: no worker is idle, and the second
-rule passes over a free slot, rightly, as a worker there beside two that
-hand work to each other runs nothing it owes. With the tell taken out of
+The first rule counts the worker in the network's wait as asleep too, as
+the ninth does: only a wake through the poller ends that wait for a
+task. Without it no rule named the hang that the tell to the poller
+mends, a task woken beside a held worker while the only free one waits
+for the network's events: no worker is idle, and the second rule passes
+over a free slot, rightly, as a worker there beside two that hand work
+to each other runs nothing it owes. With the tell taken out of
 `watch_held`, workers_two_held.to ended with the first rule in debug in
 three runs of three, within a second and a half, where it hung to the
 cases' bound of 60 s before; with it, every case passes in debug and
@@ -10899,12 +10900,12 @@ under three seeds of stalls. The headline says which wait the worker is
 in.
 
 The counters gain `workers.polling`, 1 while a worker waits for the
-network's events, read under the lock that `scheduler()` takes already
-(decision 317). workers_two_held.to's first computation held its worker
-50 ms so that the other would be waiting for the network's events before
-it woke `main`: a duration that decided only whether the case ran its
-path, and a path that stopped running silently is how the fault of a
-mark on a free worker passed every command. It now computes until the
-gauge says so; the second computation, which begins while both workers
-compute, waits for nothing. The gauge also tells where the last worker of
-an idle server that listens is: `total 32, idle 31` said nothing of it.
+network's events, read under the lock that `scheduler()` takes already.
+workers_two_held.to's first computation held its worker 50 ms so that
+the other would be waiting for the network's events before it woke
+`main`: a duration that decided only whether the case ran its path, and
+a path that stopped running silently is how the fault of a mark on a
+free worker passed every command. It now computes until the gauge says
+so; the second computation, which begins while both workers compute,
+waits for nothing. The gauge also tells where the last worker of an idle
+server that listens is: `total 32, idle 31` said nothing of it.
