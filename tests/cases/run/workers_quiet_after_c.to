@@ -1,40 +1,72 @@
 // A worker that stood in for a long call of C retires as the call returns
 // (16.14), though nothing else wakes it: with a task waiting for a
 // connection, it waits for the network's events once it has nothing to
-// run, where the wakes of tasks do not reach it, and the program sleeps a
-// second meanwhile, waiting for the call's task only after. The return woke
-// it to pay the retirement it owed; under `TONDO_CHECK_SCHEDULER`, one owed
-// that long while every worker sleeps or waits for the network breaks a
-// rule.
+// run, where the wakes of tasks do not reach it. The call reads a pipe
+// whose only writer left is a process that `main` starts, which it can do
+// only on the stand-in, and that ends 50 ms later, while the program
+// sleeps a second: the return woke the stand-in to pay the retirement it
+// owed; under `TONDO_CHECK_SCHEDULER`, one owed that long while every
+// worker sleeps or waits for the network breaks a rule. A stand-in that
+// takes longer than the process to wait for the network's events pays it
+// as it looks, and the case passes without that path.
 
 import std.console
 import std.diagnostics
 import std.ffi
 import std.net
+import std.process
 import std.time
 
-extern fn usleep(micros: ffi.CUInt): ffi.CInt
+/// The two ends of a pipe, as `pipe` writes them.
+extern type Ends = {
+    reading: ffi.CInt
+    writing: ffi.CInt
+}
+
+extern fn pipe(ends: Pointer[Ends]): ffi.CInt
+
+extern fn read(fd: ffi.CInt, buffer: Pointer[ffi.CChar], count: ffi.CSize): ffi.CSSize
+
+extern fn close(fd: ffi.CInt): ffi.CInt
 
 fn counted(name: String): Int {
     diagnostics.metrics().find(each => each.name == name).map(each => each.value) ?? -1
 }
 
-/// Wakes the task that waits, then holds its worker in C.
-fn calls(ready: Sender[Unit]) {
+/// Wakes the task that waits, then holds its worker in C until the pipe
+/// has no writer left.
+fn calls(ready: Sender[Unit], from: ffi.CInt) {
     ready.send(())
+    let byte = ffi.allocate[ffi.CChar](1)
     unsafe {
-        _ = usleep(50000u32)
+        _ = read(from, byte, 1u64)
+        ffi.free(byte)
     }
 }
 
-fn main(): !net.NetError {
+fn main(): !(net.NetError | process.ProcessError) {
     let listener = net.listen("127.0.0.1", 0)?
     let accepting = spawn listener.accept()
+    let made = ffi.allocate[Ends]()
+    let ends =
+        unsafe {
+            assert(pipe(made) == 0, "no pipe")
+            let ends = made.read()
+            ffi.free(made)
+            ends
+        }
     let (ready, begun) = channel[Unit](1)
-    let calling = spawn calls(ready)
+    let calling = spawn calls(ready, ends.reading)
     _ = begun.receive()
+    // On the stand-in: the process holds the pipe's other end, and this
+    // program lets its own go.
+    let writer = process.command("sleep", "0.05").start()?
+    unsafe {
+        _ = close(ends.writing)
+    }
     time.sleep(time.seconds(1))
     calling.wait()
+    _ = writer.wait()?
     console.println("stood in for the call: {counted("workers.replaced") >= 1}")
     console.println("workers left: {counted("workers.total")}")
     _ = net.connect("127.0.0.1", listener.address().port)?
