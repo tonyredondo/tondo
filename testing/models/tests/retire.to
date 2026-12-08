@@ -16,7 +16,7 @@
 // run, the workers must come back to their number, and they must settle:
 // none looks again and again for nothing.
 //
-// What it assumes of the code, read against it on 2026-12-02:
+// What it assumes of the code, read against it on 2026-12-08:
 // - A worker's turns stand still while it computes, sleeps, waits for the
 //   network or is gone: the monitor's judgment (`stayed`) is "still" for
 //   all four, and the model lets it judge any of them; one that runs the
@@ -41,8 +41,14 @@
 //   worker runs nothing as a hint, and marks it under the lock again if
 //   `puts_beside` lets it (not marked, not itself put beside, fewer than
 //   twice the workers given, the stand-in counted) and its worker runs a
-//   task, starting a worker beside, which looks as one told to. It looks
-//   again and again, so a slot can be marked twice.
+//   task, starting a worker beside. It looks again and again, so a slot
+//   can be marked twice.
+// - A worker started beside a held one looks as one told to: it starts
+//   seeking a domain that none seeks (`add_worker`), and a worker that
+//   seeks takes from another's next as a woken one does (`work_loop`'s
+//   `woken`). With every domain sought it starts untold, and takes the task
+//   once the monitor's watch of the nexts wakes it, which the model leaves
+//   out. Only a worker told so takes a task woken next to another.
 // - A call of C returns in one step under the lock: a retirement is owed and
 //   those that may pay it are woken, and the task that made the call ends.
 //   The stand-in started for it looks as a new worker, not told; one for a
@@ -99,13 +105,29 @@ enum Look {
 enum Free {
     /// None: the code before the mend.
     Unasked
-    /// No worker idle nor any in the network's wait, for the program
-    /// (4b8df74a): a worker that polls keeps every held one alone.
+    /// No worker idle nor any in the network's wait, for the program, as
+    /// "Mark a worker held only while no worker is idle" asked, a commit
+    /// that never reached main: a worker that polls keeps every held one
+    /// alone.
     NobodyPolls
     /// This slot's worker neither asleep, nor in the network's wait, nor gone.
     ThisSlot
     /// As `ThisSlot`, but the slot of a worker that retired may be marked.
     ThisSlotEvenGone
+}
+
+/// Where a retirement becomes owed and those that may pay it are woken:
+/// everywhere, as the code does, or everywhere but one place.
+enum Wakes {
+    Everywhere
+    /// Not as a call of C returns.
+    NotAtReturn
+    /// Not as a marked worker's task leaves it, at `run`'s exit.
+    NotAtExit
+    /// Not as a marked worker that may not pay lets one go at its look.
+    NotAtIdle
+    /// Not by a worker that retires and leaves more owed.
+    NotRetiring
 }
 
 type Fixes = {
@@ -118,6 +140,8 @@ type Fixes = {
     added: Bool
     /// The monitor tells the worker in the network's wait to look.
     tells: Bool
+    /// With `added`, where the wakes for a retirement are made.
+    wakes: Wakes = Wakes.Everywhere
 }
 
 /// Where a check starts.
@@ -215,12 +239,14 @@ fn steps(state: State, fixes: Fixes, shape: Shape): Array[model.Step[State]] {
                     w,
                     each with { phase: Phase.Left },
                 )
-                next.push(
-                    model.step(
-                        "return {w}",
-                        if fixes.added { wakeAll(owed) } else { wakeOne(owed) },
-                    ),
-                )
+                let woken = if not fixes.added {
+                    wakeOne(owed)
+                } else if fixes.wakes == Wakes.NotAtReturn {
+                    owed
+                } else {
+                    wakeAll(owed)
+                }
+                next.push(model.step("return {w}", woken))
             }
             Phase.Computes => {
                 if state.task == 2 {
@@ -241,7 +267,11 @@ fn steps(state: State, fixes: Fixes, shape: Shape): Array[model.Step[State]] {
                 let after = if each.seen and each.mark {
                     let leaves = each with { phase: Phase.Looking, mark: false }
                     let owed = put(state with { surplus: state.surplus + 1 }, w, leaves)
-                    if fixes.added { wakeAll(owed) } else { owed }
+                    if fixes.added and fixes.wakes != Wakes.NotAtExit {
+                        wakeAll(owed)
+                    } else {
+                        owed
+                    }
                 } else {
                     put(state, w, each with { phase: Phase.Looking })
                 }
@@ -262,7 +292,7 @@ fn steps(state: State, fixes: Fixes, shape: Shape): Array[model.Step[State]] {
                     )
                     if not fixes.added {
                         wakeOne(gone)
-                    } else if owed > 0 {
+                    } else if owed > 0 and fixes.wakes != Wakes.NotRetiring {
                         wakeAll(gone)
                     } else {
                         gone
@@ -273,8 +303,10 @@ fn steps(state: State, fixes: Fixes, shape: Shape): Array[model.Step[State]] {
                         w,
                         each with { mark: false },
                     )
-                    if fixes.added and not pays(each, fixes) { wakeAll(owed) } else { owed }
-                } else if state.task == 0 and (not shape.woken or each.beside or each.told) {
+                    let wakes =
+                        fixes.added and not pays(each, fixes) and fixes.wakes != Wakes.NotAtIdle
+                    if wakes { wakeAll(owed) } else { owed }
+                } else if state.task == 0 and (not shape.woken or each.told) {
                     put(state with { task: 1 }, w, each with { phase: Phase.Runs })
                 } else if state.second == 0 {
                     // It wakes the task, next to itself, which computes on.
@@ -536,16 +568,22 @@ const Back = "the workers come back to their number"
 
 const Runs = "the task that waits runs"
 
-// The code before the mend: the main thread's worker lets one go and wakes
-// nobody, and every worker sleeps with a retirement owed (workers_seeking.to
-// hung so on aarch64 Linux, 1 run in 22,180 on main); and a worker in the
-// network's wait is marked as held, and the one put beside it never retires.
+// The code before the mend: the monitor marks a worker that runs nothing,
+// and a worker that retires with its mark on takes it away unpaid, so the
+// worker put beside it stays with nothing owed. Here a given worker, asleep
+// and woken by the main thread's worker for a retirement owed, is marked as
+// it looks, pays that one and retires: the program keeps three workers for
+// two. So did the dumps of workers_seeking.to's hang on aarch64 Linux, 1
+// run in 22,180 on main: nothing owed, and a mark on the slot of a worker
+// that had retired. And a worker in the network's wait is marked as held,
+// and the one put beside it never retires.
 test theCodeBeforeKeepsAWorkerTooMany {
     assert(fails(Before, BothHeld) == Back)
     assert(fails(Before, OnePolls) == Back)
 }
 
-// 4b8df74a's question, for the program: with one worker in the network's
+// "Mark a worker held only while no worker is idle"'s question, for the
+// program, a commit that never reached main: with one worker in the network's
 // wait, the held one gets none beside it and the task woken next to it never
 // runs; and it keeps the code's other losses.
 test askingWhetherAnyWorkerPollsStarvesTheTaskBesideAHeldOne {
@@ -560,29 +598,44 @@ test askingWhetherAnyWorkerPollsStarvesTheTaskBesideAHeldOne {
 // look; with no worker looking forever for nothing, as when a call of C
 // returns while a given worker sleeps and the added ones compute.
 test theMendedWorkersComeBackAndTheTaskRuns {
-    assert(holdsInEveryShape(Mended) > 0)
+    assert(holdsInEveryShape(Mended) == 30446)
     assert(givenStay(Mended))
 }
 
-// Each part of the mend is needed. Untold, the worker in the network's wait
-// leaves the task woken next to the held one waiting while the worker put
-// beside it computes (workers_two_held.to, R1 of the review of e789d009).
-// A stand-in that retires with its mark on keeps the worker put beside it,
-// and so does the mark on its slot once it has retired. Any worker may pay
-// as well as an added one, but then a given one retires: decision 311 keeps
-// the given ones, and a thread that works `until`, not added, would retire
-// in its loop and again as `work_until` returns.
+// Each part of the mend is needed, as far as the model shows. Untold, the
+// worker in the network's wait leaves the task woken next to the held one
+// waiting while the worker put beside it computes (workers_two_held.to, R1
+// of the review of "Mark a worker held only while it runs a task, and let
+// every retirement owed go"). A stand-in that retires with its mark on
+// keeps the worker put beside it, and so does the mark on its slot once it
+// has retired. Any worker may pay as well as an added one, but then a given
+// one retires: decision 311 keeps the given ones, and a thread that works
+// `until`, not added, would retire in its loop and again as `work_until`
+// returns. Each wake where a retirement becomes owed, taken out alone,
+// leaves the added worker asleep with it owed: a call of C's return, with a
+// stand-in, and a marked worker's exit or its look, in every shape. Two
+// are not shown needed. That a worker the runtime added wakes them at its
+// exit too: here it looks next and pays, where the code's may run its next
+// task first. And the wake of a worker that retires leaving more owed:
+// every wake wakes every worker that may pay, and each debt makes its own,
+// so none sleeps through one here; the code keeps it for a debt whose wake
+// found them all awake.
 test eachPartOfTheMendIsNeeded {
     assert(fails(Mended with { tells: false }, OnePollsSecond) == Runs)
     assert(fails(Mended with { free: Free.Unasked }, OnePolls) == Back)
     assert(fails(Mended with { retires: false }, StandsIn) == Back)
     assert(fails(Mended with { free: Free.ThisSlotEvenGone }, StandsIn) == Back)
     assert(not givenStay(Mended with { added: false }))
+    assert(fails(Mended with { wakes: Wakes.NotAtReturn }, StandsIn) == Back)
+    for wakes in [Wakes.NotAtExit, Wakes.NotAtIdle] {
+        assert(shapes().all(shape => fails(Mended with { wakes: wakes }, shape) == Back))
+    }
+    assert(shapes().all(shape => fails(Mended with { wakes: Wakes.NotRetiring }, shape) == ""))
 }
 
 // Told to look, the worker in the network's wait takes the task woken next to
-// a held one: 4b8df74a's question, which put none beside a held worker while
-// any polled, starves no task once the poller is told. It still asks nothing
+// a held one: the program's question, which put none beside a held worker
+// while any polled, starves no task once the poller is told. It still asks nothing
 // of the slot, and marks the one of a stand-in that retired, whose worker put
 // beside never retires: the code asks the slot's question.
 test theToldPollerLeavesTheProgramWideQuestionOneLoss {
