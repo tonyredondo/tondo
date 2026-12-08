@@ -317,37 +317,181 @@ fn appended<'e>(
 ) -> Option<&'e [hir::Segment]> {
     let hir::ExprKind::Interpolate(segments) = &value.kind else { return None };
     let (hir::Segment::Value(first), rest) = segments.split_first()? else { return None };
-    let reads = |mut expr: &hir::Expr, path: &[hir::PlaceStep]| {
-        for step in path.iter().rev() {
-            match (&expr.kind, step) {
-                (hir::ExprKind::Field(base, index), hir::PlaceStep::Field(field)) if index == field => expr = base,
-                _ => return false,
-            }
+    let mut values = Vec::new();
+    interpolated(rest, &mut values);
+    let fits = values.iter().all(|value| plain(types, value.ty) && !rooted(value, local));
+    (first.ty == Ty::STRING && reads_place(first, local, path) && fits).then_some(rest)
+}
+
+/// Whether `expr` reads the place at `local` and `path`, a path of fields.
+fn reads_place(mut expr: &hir::Expr, local: LocalId, path: &[hir::PlaceStep]) -> bool {
+    for step in path.iter().rev() {
+        match (&expr.kind, step) {
+            (hir::ExprKind::Field(base, index), hir::PlaceStep::Field(field)) if index == field => expr = base,
+            _ => return false,
         }
-        matches!(expr.kind, hir::ExprKind::Local(id) if id == local)
-    };
-    let rooted = |mut expr: &hir::Expr| loop {
+    }
+    matches!(expr.kind, hir::ExprKind::Local(id) if id == local)
+}
+
+/// Whether `expr` reads `local` or one of its fields.
+fn rooted(mut expr: &hir::Expr, local: LocalId) -> bool {
+    loop {
         match &expr.kind {
             hir::ExprKind::Field(base, _) => expr = base,
             hir::ExprKind::Local(id) => return *id == local,
             _ => return false,
         }
-    };
-    let plain = |ty: Ty| {
-        matches!(
-            types.kind(types.repr(ty)),
-            TyKind::String | TyKind::Int(_) | TyKind::Byte | TyKind::Float(_) | TyKind::Bool | TyKind::Char
-        )
-    };
-    fn fits(segments: &[hir::Segment], ok: &impl Fn(&hir::Expr) -> bool) -> bool {
-        segments.iter().all(|segment| match segment {
-            hir::Segment::Text(_) => true,
-            hir::Segment::Value(hir::Expr { kind: hir::ExprKind::Interpolate(inner), .. }) => fits(inner, ok),
-            hir::Segment::Value(value) => ok(value),
-        })
     }
-    let fits = fits(rest, &|value: &hir::Expr| plain(value.ty) && !rooted(value));
-    (first.ty == Ty::STRING && reads(first, path) && fits).then_some(rest)
+}
+
+/// Whether a value of `ty` is written into a text by no code of the program.
+fn plain(types: &Types, ty: Ty) -> bool {
+    matches!(
+        types.kind(types.repr(ty)),
+        TyKind::String | TyKind::Int(_) | TyKind::Byte | TyKind::Float(_) | TyKind::Bool | TyKind::Char
+    )
+}
+
+/// The values an interpolation writes, those of the interpolations within
+/// it included.
+fn interpolated<'e>(segments: &'e [hir::Segment], values: &mut Vec<&'e hir::Expr>) {
+    for segment in segments {
+        match segment {
+            hir::Segment::Text(_) => {}
+            hir::Segment::Value(hir::Expr { kind: hir::ExprKind::Interpolate(inner), .. }) => {
+                interpolated(inner, values)
+            }
+            hir::Segment::Value(value) => values.push(value),
+        }
+    }
+}
+
+/// Why `x = "..."`, a text that reads `x`, copies the whole of `x`'s text
+/// rather than grow it in place (`appended`), and what to write that does;
+/// none when it does not read `x`, or grows it.
+fn copied_append(
+    value: &hir::Expr,
+    local: LocalId,
+    path: &[hir::PlaceStep],
+    types: &Types,
+    name: &str,
+) -> Option<String> {
+    let hir::ExprKind::Interpolate(segments) = &value.kind else { return None };
+    let mut values = Vec::new();
+    interpolated(segments, &mut values);
+    // An element of `local` too, which `rooted` leaves out.
+    let reads = |mut expr: &hir::Expr| loop {
+        match &expr.kind {
+            hir::ExprKind::Field(base, _) | hir::ExprKind::Index(base, _) => expr = base,
+            hir::ExprKind::Local(id) => return *id == local,
+            _ => return false,
+        }
+    };
+    if appended(value, local, path, types).is_some() || !values.iter().any(|value| reads(value)) {
+        return None;
+    }
+    let copies = format!("copies the whole text of `{name}` at each turn");
+    if path.iter().any(|step| !matches!(step, hir::PlaceStep::Field(_))) {
+        return Some(format!(
+            "{copies}: only a binding or its fields grow in place; build the text in a `var` and store it once"
+        ));
+    }
+    let starts = matches!(segments.first(),
+        Some(hir::Segment::Value(first)) if first.ty == Ty::STRING && reads_place(first, local, path));
+    if !starts {
+        return Some(format!(
+            "{copies}: only a text that starts with `{{{name}}}` grows in place; to put pieces before it, collect them in an array and `join` it once"
+        ));
+    }
+    if values[1..].iter().any(|value| rooted(value, local)) {
+        return Some(format!("{copies}: the text reads `{name}` again after its start"));
+    }
+    let other = values[1..].iter().find(|value| !plain(types, value.ty))?;
+    Some(format!(
+        "{copies}: a `{}` is written by its `Display`, which could read `{name}` as it grows; make it a text first, `let text = \"{{value}}\"`, and append `{{text}}`",
+        types.display(other.ty)
+    ))
+}
+
+/// `x = if c { a } else { b }`, or a `match`, as `if c { x = a } else { x =
+/// b }` when one of its arms appends to the text at `x` (`appended`): each
+/// arm then grows it in place, where the value of the `if` would copy the
+/// whole text in every arm, which in a loop costs the square of its length.
+/// Only for a place of fields, the same before the condition and after it
+/// (13.8), and only when every arm's value has the place's type or goes
+/// elsewhere.
+fn in_arms(value: &hir::Expr, local: LocalId, path: &[hir::PlaceStep], types: &Types) -> Option<hir::Expr> {
+    if !matches!(value.kind, hir::ExprKind::If(..) | hir::ExprKind::Match(..))
+        || !path.iter().all(|step| matches!(step, hir::PlaceStep::Field(_)))
+    {
+        return None;
+    }
+    let mut leaves = Vec::new();
+    arm_values(value, &mut leaves);
+    let fit = leaves.iter().all(|leaf| leaf.ty == value.ty);
+    let appends = leaves.iter().any(|leaf| appended(leaf, local, path, types).is_some());
+    (fit && appends).then(|| assigned_in(value, local, path))
+}
+
+/// The values that the arms of an `if` or a `match` give, through the
+/// blocks, `if`s and `match`es within them, but for those that go elsewhere.
+fn arm_values<'e>(value: &'e hir::Expr, leaves: &mut Vec<&'e hir::Expr>) {
+    let block = |block: &'e hir::Block, leaves: &mut Vec<&'e hir::Expr>| {
+        if let Some(tail) = block.tail.as_deref().filter(|_| block.ty != Ty::NEVER) {
+            arm_values(tail, leaves);
+        }
+    };
+    match &value.kind {
+        _ if value.ty == Ty::NEVER => {}
+        hir::ExprKind::If(_, then, otherwise) => {
+            block(then, leaves);
+            if let Some(otherwise) = otherwise {
+                arm_values(otherwise, leaves);
+            }
+        }
+        hir::ExprKind::Match(_, arms) => arms.iter().for_each(|arm| arm_values(&arm.body, leaves)),
+        hir::ExprKind::Block(inner) => block(inner, leaves),
+        _ => leaves.push(value),
+    }
+}
+
+/// `value` with each of the values `arm_values` finds assigned to the place
+/// where it is given, as a statement that `Builder::stmt` lowers.
+fn assigned_in(value: &hir::Expr, local: LocalId, path: &[hir::PlaceStep]) -> hir::Expr {
+    let block = |block: &hir::Block| match block.ty {
+        Ty::NEVER => block.clone(),
+        _ => hir::Block {
+            stmts: block.stmts.clone(),
+            tail: block.tail.as_deref().map(|tail| Box::new(assigned_in(tail, local, path))),
+            ty: Ty::UNIT,
+        },
+    };
+    let kind = match &value.kind {
+        _ if value.ty == Ty::NEVER => return value.clone(),
+        hir::ExprKind::If(condition, then, otherwise) => hir::ExprKind::If(
+            condition.clone(),
+            block(then),
+            otherwise.as_deref().map(|otherwise| Box::new(assigned_in(otherwise, local, path))),
+        ),
+        hir::ExprKind::Match(scrutinee, arms) => hir::ExprKind::Match(
+            scrutinee.clone(),
+            arms.iter()
+                .map(|arm| hir::Arm {
+                    pattern: arm.pattern.clone(),
+                    guard: arm.guard.clone(),
+                    body: assigned_in(&arm.body, local, path),
+                })
+                .collect(),
+        ),
+        hir::ExprKind::Block(inner) => hir::ExprKind::Block(block(inner)),
+        _ => {
+            let assign =
+                hir::Stmt::Assign { local, path: path.to_vec(), op: None, value: value.clone(), span: value.span };
+            hir::ExprKind::Block(hir::Block { stmts: vec![assign], tail: None, ty: Ty::UNIT })
+        }
+    };
+    hir::Expr { kind, ty: Ty::UNIT, span: value.span }
 }
 
 /// Which functions may wait and end early when their task is cancelled
@@ -496,6 +640,8 @@ struct Builder<'a> {
     /// The cleanups that unwind from each state of the scopes and frames,
     /// made once each.
     unwinds: HashMap<Vec<u64>, BlockId>,
+    /// What `tondo optimizations` is told of the source, by where it is.
+    remarks: Vec<(Span, String)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -547,6 +693,7 @@ fn lower_function(
         recovering,
         recovers: Vec::new(),
         unwinds: HashMap::new(),
+        remarks: Vec::new(),
     };
     // A live build's first block is where a frame from the old code comes
     // in, which `osr_entry` fills once the points are known.
@@ -608,7 +755,7 @@ fn lower_function(
                 .collect();
         }
     }
-    Body {
+    let mut body = Body {
         name: function.name.clone(),
         notes: Vec::new(),
         remarks: Vec::new(),
@@ -643,7 +790,11 @@ fn lower_function(
         given: Vec::new(),
         region_calls: Vec::new(),
         growable: Vec::new(),
+    };
+    for (span, text) in b.remarks {
+        crate::mir_text::remark(&mut body, span, "heap", || text);
     }
+    body
 }
 
 impl Builder<'_> {
@@ -2091,6 +2242,22 @@ impl Builder<'_> {
                 self.bind_pattern(pattern, &place);
             }
             hir::Stmt::Assign { local, path, op, value, span } => {
+                if op.is_none()
+                    && let Some(arms) = in_arms(value, *local, path, self.types)
+                {
+                    self.expr(&arms);
+                    return;
+                }
+                if op.is_none() && !self.loops.is_empty() && crate::mir_text::remarking() {
+                    let name = &self.function.locals[local.0 as usize].name;
+                    let mut leaves = Vec::new();
+                    arm_values(value, &mut leaves);
+                    for leaf in leaves {
+                        if let Some(text) = copied_append(leaf, *local, path, self.types, name) {
+                            self.remarks.push((leaf.span, text));
+                        }
+                    }
+                }
                 // The location (and its indices) is resolved before the value (13.8).
                 let place = self.place(*local, path);
                 // The string at the place grows in place, and releases

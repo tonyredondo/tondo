@@ -1,0 +1,158 @@
+// `x = if c { "{x}a" } else { "{x}b" }`, and the same with `match`, grows
+// the text at `x` in place in each arm that appends to it, as `x = "{x}a"`
+// does, rather than copy the whole text at every turn of the loop: escaping
+// a hundred thousand characters allocates a few times more than a thousand.
+// The other arms do what they did: one that gives another text, one that
+// leaves the loop, an `if` within an arm, statements before the value; and
+// a field of a record grows so too. A text that still copies itself says
+// why in `tondo optimizations`, and what to write.
+
+import std.console
+import std.diagnostics
+import std.template
+
+type Page = {
+    title: String
+}
+
+type Point = {
+    x: Int
+    y: Int
+}
+
+// The runtime's count `name`, as `memory.allocations`.
+fn counted(name: String): Int {
+    var count = 0
+    for metric in diagnostics.metrics() {
+        if metric.name == name {
+            count = metric.value
+        }
+    }
+    count
+}
+
+// As an attribute without quotes is written.
+fn escaped(value: String): String {
+    var written = ""
+    for c in value.chars() {
+        written = if c.isAlphanumeric() { "{written}{c}" } else { "{written}&#{c.code()};" }
+    }
+    written
+}
+
+// The allocations of escaping `count` spaces.
+fn escaping(count: Int): Int {
+    let value = " ".repeat(count)
+    let before = counted("memory.allocations")
+    let text = escaped(value)
+    let after = counted("memory.allocations")
+    if text.length() != 5 * count {
+        console.println("lost an append")
+    }
+    after - before
+}
+
+fn described(codes: Array[Int]): String {
+    var written = ""
+    for code in codes {
+        written = match code {
+            0 => "{written}zero "
+            1 => {
+                let twice = code * 2
+                "{written}one({twice}) "
+            }
+            2 => if written.isEmpty() { "{written}first " } else { "{written}two " }
+            3 => "again "
+            4 => break
+            _ => "{written}{code} "
+        }
+    }
+    written
+}
+
+fn titled(words: Array[String]): Page {
+    var page = Page { title: "" }
+    for word in words {
+        page.title = if page.title.isEmpty() { "{page.title}{word}" } else { "{page.title} {word}" }
+    }
+    page
+}
+
+fn points(all: Array[Point]): String {
+    var written = ""
+    for point in all {
+        written = if point.x > 0 { "{written}{point}" } else { "{written}-" }
+    }
+    written
+}
+
+fn reversed(value: String): String {
+    var written = ""
+    for c in value.chars() {
+        written = "{c}{written}"
+    }
+    written
+}
+
+// The arm grows the text that the match looks at, and that `whole` holds.
+fn doubled(count: Int): String {
+    var text = "ab"
+    for _ in 0..count {
+        text = match text {
+            "" => "{text}-"
+            whole => "{text}{whole}"
+        }
+    }
+    text
+}
+
+type Link = {
+    url: String
+    name: String
+}
+
+// The bytes allocated to render a link whose address and title have
+// `count` spaces, which std.template escapes, as an address and as an
+// attribute without quotes, one character at a time.
+fn rendering(count: Int): Int {
+    var set = template.Set.html()
+    _ = set.add("link", "<a href=\"{{{{ url }}}}\" title={{{{ name }}}}>")
+    let spaces = " ".repeat(count)
+    let link = Link { url: "https://example.com/{spaces}x", name: spaces }
+    let before = counted("memory.allocated")
+    let page = set.render("link", link) ?? ""
+    let after = counted("memory.allocated")
+    if page.length() < 8 * count {
+        console.println("lost an escape")
+    }
+    after - before
+}
+
+fn main() {
+    let small = escaping(1000)
+    let large = escaping(101000)
+    console.println("escaping stays linear: {large - small < 100}")
+    let smallPage = rendering(1000)
+    let largePage = rendering(101000)
+    // Copying the whole text at each character would take some 25 GB.
+    console.println("a template's escaping stays linear: {largePage - smallPage < 100_000_000}")
+    console.println(escaped("a b<"))
+    console.println("[{described([2, 0, 1, 2, 5, 3, 0, 4, 1])}]")
+    console.println(titled(["a", "b", "c"]).title)
+    console.println(points([Point { x: 1, y: 2 }, Point { x: 0, y: 0 }]))
+    console.println(reversed("abc"))
+    console.println(doubled(3))
+}
+
+// expect-stdout: escaping stays linear: true
+// expect-stdout: a template's escaping stays linear: true
+// expect-stdout: a&#32;b&#60;
+// expect-stdout: [again zero ]
+// expect-stdout: a b c
+// expect-stdout: Point { x: 1, y: 2 }-
+// expect-stdout: cba
+// expect-stdout: abababababababab
+// expect-optimization: 38:43 region goes in a region of
+// expect-optimization: 38:67 region goes in a region of
+// expect-optimization: 84:36 heap a `Point` is written by its `Display`
+// expect-optimization: 92:19 heap only a text that starts with `{written}` grows in place

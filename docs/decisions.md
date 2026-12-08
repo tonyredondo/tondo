@@ -10915,3 +10915,40 @@ free worker passed every command. It now computes until the gauge says
 so; the second computation, which begins while both workers compute,
 waits for nothing. The gauge also tells where the last worker of an idle
 server that listens is: `total 32, idle 31` said nothing of it.
+
+## An `if` or a `match` whose arms append grows the text in place
+
+`x = if c { "{x}a" } else { "{x}b" }`, the natural way to write a loop
+that escapes a text or builds one a character at a time, copied the
+whole text at every turn: the append in place applied only when the
+interpolation was itself the value assigned, and here it was an arm's,
+whose value the `if` then gave to `x`. The Nightly's fuzzing of
+std.template found it with an input of 17 characters that pads a number
+to 501,505 in an attribute without quotes, where the escape writes each
+space as `&#32;`: 11.2 s, as each turn copied what the others had
+written, where the same value as text took no time. Eleven places of the
+library had the shape, std.template's escapes of an attribute without
+quotes and of an address among them, so that a long value from outside,
+as a field of a form shown in a page, reached a copy that costs the
+square of its length. That is why it went in before the scheduler's
+piece of PR #51.
+
+The assignment is now lowered as if written in each arm, `if c { x =
+"{x}a" } else { x = "{x}b" }`, when an arm, or an `if` or a `match`
+within one, is an append that `x = "{x}..."` grows in place; every arm's
+value has the place's type or goes elsewhere; and the place is a binding
+or its fields, the same before the condition and after it (13.8). Every
+other assignment is lowered as before: against the compiler before it,
+`tondo asm --all` finds no function of bench/tondo or of the examples
+changed, their tests and benchmarks included, but the library's
+instances of those eleven places. Each arm's append is then the one
+the regions pass looks for, which puts the text in a region as it does
+one written alone. Escaping 101,000 characters through std.template
+allocates 8.2 MB, where it allocated 44.6 GB, and the fuzzed input
+renders in 12 ms; appended_in_arms.to holds both, by the allocations and
+the bytes, and the input stays in the fuzz store.
+
+A text built from itself that still copies says so in `tondo
+optimizations`, with what to write: one that does not start with the
+text, that reads it again, that is an element, or with a value whose
+`Display` could read the text as it grows.
