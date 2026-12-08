@@ -10848,6 +10848,22 @@ debug, three runs of three: the stand-in waits for the network's events
 while the program sleeps a second, with one retirement owed. With the
 wake, the case passes in every mode.
 
+Judged so, the rule saw the fault only while the whole program rested:
+one worker awake anywhere disarmed it, and a program that had workers
+added is one whose workers are busy. It now judges a retirement owed
+while a worker the runtime added, one of those that retire, sleeps or
+waits for the network's events, as well as while every worker does,
+which is implied while the count of added workers is right. The queue
+counts those workers at rest under its lock, beside `idle`, as a counter
+and not by slot, as a stand-in past the slots has none. In a run
+without fault this is brief: every place that makes a retirement owed
+wakes every worker asleep and the one in the network's wait under the
+same hold, and the woken worker pays as it takes the lock. The rule does
+not see a library's runtime when every worker rests, as there the count
+of workers holds one more than the threads started and `idle` never
+reaches it; nor a retirement owed whose only payer is in a call of C or
+held by a tool, which does not rest.
+
 The first rule counts the worker in the network's wait as asleep too,
 as the ninth does: only a wake through the poller ends that wait for a
 task (decision 315). Without it no rule named the hang that the tell to

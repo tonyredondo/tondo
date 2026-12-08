@@ -371,6 +371,10 @@ struct Queue {
     /// Workers started for others that were long in C, which retire once
     /// those return.
     surplus: usize,
+    /// Of the workers asleep or in the network's wait, those the runtime
+    /// added, which are the ones that retire: the checker's ninth rule
+    /// reads it beside `surplus`.
+    resting_added: usize,
     /// The tasks that wait inside a function C called, each on its worker.
     pinned: Vec<*mut Task>,
 }
@@ -390,6 +394,7 @@ static QUEUE: Mutex<Queue> = Mutex::new(Queue {
     polls: 0,
     picks: 0,
     surplus: 0,
+    resting_added: 0,
     pinned: Vec::new(),
 });
 /// Where the idle workers of each domain sleep.

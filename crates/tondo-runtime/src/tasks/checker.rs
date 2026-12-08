@@ -87,6 +87,9 @@ pub(super) struct Look {
     /// worker in a call of C or one a tool holds.
     pub(super) workers: usize,
     pub(super) surplus: usize,
+    /// Workers the runtime added, the ones that retire, asleep or in the
+    /// network's wait.
+    pub(super) resting_added: usize,
     pub(super) standing_in: usize,
     /// The marks of slots whose worker runs a task, read under the queue's
     /// lock with the counts above: one for each held worker with another
@@ -131,8 +134,9 @@ pub(super) struct Watch {
     /// Since which look the workers have been more than their number, those
     /// that are more for a while aside.
     above: Option<u64>,
-    /// Since which look a retirement has been owed while every worker slept
-    /// or waited for the network's events.
+    /// Since which look a retirement has been owed while a worker the
+    /// runtime added, or every worker, slept or waited for the network's
+    /// events.
     owed: Option<u64>,
 }
 
@@ -346,21 +350,31 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
         });
     }
 
-    // A retirement owed while every worker sleeps, the one in the network's
-    // wait counted asleep, as nothing but a wake ends that wait either: the
-    // place that made it owed woke none that may pay it, which an added
-    // worker does at its next look. A worker woken late by the system is
+    // A retirement owed while a worker the runtime added, which may pay it,
+    // sleeps or waits for the network's events, as nothing but a wake ends
+    // that wait either: the place that made it owed woke none that may pay
+    // it, which an added worker does at its next look. Every place that
+    // makes one owed wakes every worker asleep and the one in the network's
+    // wait under the same hold, so in a run without fault this lasts only
+    // until the woken one takes the lock. Or while every worker rests,
+    // which is implied while the count of added workers is right, as one is
+    // alive for each retirement owed. A worker woken late by the system is
     // not a wake lost, so this waits as long as the rule above.
     let resting = look.idle + usize::from(look.polling);
-    let unpaid = look.surplus > 0 && look.workers > 0 && resting >= look.workers;
+    let unpaid = look.surplus > 0 && look.workers > 0 && (look.resting_added > 0 || resting >= look.workers);
     watch.owed = if unpaid { watch.owed.or(Some(now)) } else { None };
     if let Some(since) = watch.owed
         && looks(since) >= SOUGHT_LOOKS
     {
+        let who = match look.resting_added {
+            0 => "every worker".to_string(),
+            1 => "a worker the runtime added, one of those that retire,".to_string(),
+            added => format!("{added} workers the runtime added, of those that retire,"),
+        };
         return Some(Broken {
             rule: "owed-while-asleep",
             headline: format!(
-                "{} retirement{} owed for {} looks while every worker slept or waited for the network's events: none was woken to pay it, and the worker stays (16.14)",
+                "{} retirement{} owed for {} looks while {who} slept or waited for the network's events: none was woken to pay it, and the worker stays (16.14)",
                 look.surplus,
                 if look.surplus == 1 { " has been" } else { "s have been" },
                 looks(since)
@@ -431,6 +445,7 @@ pub(super) fn looked() -> Look {
         look.told = queue.waking.iter().any(|&waking| waking);
         look.workers = queue.workers;
         look.surplus = queue.surplus;
+        look.resting_added = queue.resting_added;
         // Under the same lock, as a stand-in's mark and the surplus that
         // gives it back change together under it (`foreign`), and so do a
         // held worker's mark, the surplus it becomes and whether its worker
@@ -515,7 +530,7 @@ fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> 
         report.push_str(&format!("\nready: {} {}", name(task), shown(place)));
     }
     report.push_str(&format!(
-        "\nworkers: {} started, {} asleep{}{}, {} retirement{} owed, {} standing in, {} beside a held one",
+        "\nworkers: {} started, {} asleep{}{}, {} added at rest, {} retirement{} owed, {} standing in, {} beside a held one",
         look.workers,
         look.idle,
         match (look.polling, look.poller_told) {
@@ -524,6 +539,7 @@ fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> 
             (false, _) => "",
         },
         if look.told { ", one told to look" } else { ", none told to look" },
+        look.resting_added,
         look.surplus,
         plural(look.surplus as u64),
         look.standing_in,
@@ -735,6 +751,25 @@ mod tests {
         assert_eq!(run(&look, 400, 2), None);
     }
 
+    /// A retirement owed while a worker the runtime added sleeps, though
+    /// the others work: the one that may pay it was not woken.
+    #[test]
+    fn a_retirement_owed_while_an_added_worker_rests_breaks_the_ninth_rule() {
+        let look = Look { idle: 1, workers: 3, surplus: 1, resting_added: 1, monitor_looks: 3, ..Look::default() };
+        let broken = run(&look, 600, 2).expect("no rule broke");
+        assert_eq!(broken.rule, "owed-while-asleep");
+        assert!(
+            broken.headline.contains("while a worker the runtime added, one of those that retire, slept"),
+            "{broken:?}"
+        );
+        let report = report_text(&broken, &look, &name);
+        assert!(report.contains(", 1 added at rest, 1 retirement owed,"), "{report}");
+        // The added ones awake, nothing owed, or within the bound: nothing.
+        assert_eq!(run(&Look { resting_added: 0, ..look.clone() }, 600, 2), None);
+        assert_eq!(run(&Look { surplus: 0, workers: 2, ..look.clone() }, 600, 2), None);
+        assert_eq!(run(&look, 400, 2), None);
+    }
+
     /// A task that moves, as two tasks that hand work to each other, never
     /// stays ready long enough, however long it is watched.
     #[test]
@@ -772,7 +807,7 @@ mod tests {
             "worker 0: 3 tasks started",
             "worker 1: 0 tasks started",
             "ready: task 7 beside worker 0, woken by the task it runs",
-            "workers: 2 started, 1 asleep, none told to look, 0 retirements owed, 0 standing in, 0 beside a held one",
+            "workers: 2 started, 1 asleep, none told to look, 0 added at rest, 0 retirements owed, 0 standing in, 0 beside a held one",
             "monitor: watching",
             "timers: none due",
         ];

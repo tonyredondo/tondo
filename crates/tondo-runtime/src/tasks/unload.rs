@@ -52,6 +52,7 @@ pub(crate) fn stop_runtime() {
     {
         let mut queue = queue();
         queue.surplus = 0;
+        queue.resting_added = 0;
         queue.workers = 1;
         queue.idle = 0;
         queue.idle_in = [0; domains::MOST];

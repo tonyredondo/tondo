@@ -251,8 +251,10 @@ worker one task has held for long while others wait gets another beside
 it, and one held as long in a call of C gets another in its place; the
 workers never pass twice their number, nor fall below it, nor stay above
 it but for those owed retirement, standing in or beside a held one; a
-retirement owed is not left while every worker sleeps; the monitor goes on
-looking while a task waits beside a worker; and no part of the machine counts as searched for tasks while
+retirement owed is not left while a worker the runtime added, one of
+those that retire, sleeps or waits for the network's events, nor while
+every worker does; the monitor goes on looking while a task waits beside
+a worker; and no part of the machine counts as searched for tasks while
 every worker sleeps. It judges by what it sees, tasks ready and workers
 asleep, and takes no word of the scheduler's for it. It counts in looks of
 its own, a millisecond apart, so a machine that stops the whole process

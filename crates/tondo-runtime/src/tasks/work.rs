@@ -316,6 +316,11 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     queue.idle += 1;
                     IDLE.fetch_add(1, Ordering::SeqCst);
                 }
+                // Resting, asleep or in the network's wait, where a worker
+                // the runtime added must be woken to pay a retirement owed.
+                if added {
+                    queue.resting_added += 1;
+                }
                 if let Some(next) = own {
                     next.free.store(true, Ordering::Relaxed);
                 }
@@ -383,6 +388,9 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                         None => poll(poller, polled, next),
                     };
                     queue = polled_queue;
+                    if added {
+                        queue.resting_added -= 1;
+                    }
                     // Told to look, it looks as a woken worker does, at the
                     // tasks woken next to the others too.
                     woken = woken || told;
@@ -438,6 +446,9 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 queue.idle -= 1;
                 queue.idle_in[sleeps_in] -= 1;
                 IDLE.fetch_sub(1, Ordering::SeqCst);
+                if added {
+                    queue.resting_added -= 1;
+                }
                 if let Some(next) = own {
                     next.free.store(false, Ordering::Relaxed);
                 }

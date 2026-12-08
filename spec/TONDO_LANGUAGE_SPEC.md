@@ -7254,8 +7254,9 @@ que un proceso que el sistema detiene no rompe ninguna regla:
   los que están en lugar de uno en una llamada de C o de uno que retiene una
   herramienta ni uno por cada worker retenido que tiene otro a su lado, nunca son
   más de los que el programa tiene;
-- una retirada que se debe no sigue debida quinientas miradas mientras todos los
-  workers duermen;
+- una retirada que se debe no sigue debida quinientas miradas mientras un worker
+  de los que el runtime añadió, que son los que se retiran, duerme o espera los
+  eventos de la red, ni mientras lo hacen todos los workers;
 - el monitor no deja de mirar quinientas miradas mientras una tarea despertada
   por la que corre en un worker sigue lista junto a él;
 - un dominio marcado como buscado no sigue así quinientas miradas mientras todos
