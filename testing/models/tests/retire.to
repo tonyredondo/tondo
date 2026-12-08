@@ -17,11 +17,13 @@
 // none looks again and again for nothing; nor may a retirement stay owed,
 // at the end, while a worker the runtime added rests.
 //
-// What it assumes of the code, read against it on 2026-12-08:
+// What it assumes of the code, read against it on 2026-12-09:
 // - A worker's turns stand still while it computes, sleeps, waits for the
-//   network or is gone: the monitor's judgment (`stayed`) is "still" for
-//   all four, and the model lets it judge any of them; one that runs the
-//   short task moves its turns. A worker in a call of C is passed over.
+//   network or is gone. The monitor's judgment (`stayed`) is "still" for the
+//   first and passes over the three others, whose workers run nothing, as
+//   the hint of `Free.ThisSlot` does; the model lets the code before judge
+//   any of them. One that runs the short task moves its turns. A worker in a
+//   call of C is passed over.
 // - `run`'s exit, after a computation or the task, reads the mark without
 //   the lock (one step), then lets one go under it if it read it set
 //   (another step); between them the monitor

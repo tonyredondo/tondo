@@ -372,18 +372,20 @@ fn watch_held(held: &mut Vec<(u64, Instant)>) -> Watched {
             (*seen, *since) = (u64::MAX, now);
             continue;
         }
+        // A slot whose worker runs nothing, asleep, in the network's wait or
+        // retired, stays on no task: nobody is asked to give way for it, and
+        // it is passed over before the lock, as a hint the look under the
+        // lock confirms, which would only refuse it and use up the passes
+        // over which a seed draws the stops at `Point::Mark`.
+        let runs = !next.free.load(Ordering::Relaxed);
         let mut look = (*seen, *since);
-        let still = stayed(&mut look, next.turns.load(Ordering::Relaxed), now);
+        let still = stayed(&mut look, next.turns.load(Ordering::Relaxed), runs, now);
         (*seen, *since) = look;
         if asks_to_give_way(still, CHECKPOINT_ASKS.load(Ordering::Relaxed)) {
             CHECKPOINT_ASKS.fetch_or(GIVE_WAY, Ordering::SeqCst);
         }
         let (marked, beside) = (next.held.load(Ordering::Relaxed), next.beside.load(Ordering::Relaxed));
-        // A slot whose worker runs nothing, asleep, in the network's wait or
-        // retired, is passed over before the lock, as a hint the look under
-        // the lock confirms: it would only be refused there, and use up the
-        // passes over which a seed draws the stops at `Point::Mark`.
-        if !next.free.load(Ordering::Relaxed) && puts_beside(still, marked, beside, workers, given) {
+        if puts_beside(still, marked, beside, workers, given) {
             super::stalls::here(super::stalls::Point::Mark);
             let queue = queue();
             // Again under the lock: another may have started meanwhile; and
@@ -464,8 +466,16 @@ fn puts_beside(still: Duration, marked: bool, beside: bool, workers: usize, give
 
 /// How long a worker has stayed on one task, by a look at it: its count of
 /// started tasks, `turns`, at `now`, against what the last look saw, `seen`,
-/// which a count that moved starts again.
-fn stayed(seen: &mut (u64, Instant), turns: u64, now: Instant) -> Duration {
+/// which a count that moved starts again. One that `runs` no task, asleep,
+/// in the network's wait or retired, has stayed on none, and is judged from
+/// the first look that finds it running one again: its count stands still
+/// while it rests, and a task would be asked to give way, or the worker get
+/// one beside it, for the time it slept.
+fn stayed(seen: &mut (u64, Instant), turns: u64, runs: bool, now: Instant) -> Duration {
+    if !runs {
+        *seen = (u64::MAX, now);
+        return Duration::ZERO;
+    }
     if seen.0 != turns {
         *seen = (turns, now);
         return Duration::ZERO;
@@ -639,15 +649,34 @@ mod tests {
         let at = |millis| start + Duration::from_millis(millis);
         let mut seen = (u64::MAX, start);
         for millis in 0..1000 {
-            let still = stayed(&mut seen, millis / 2, at(millis));
+            let still = stayed(&mut seen, millis / 2, true, at(millis));
             assert!(still < GIVE_WAY_AFTER, "at {millis} ms it stayed {still:?}");
         }
         let mut seen = (u64::MAX, start);
-        assert_eq!(stayed(&mut seen, 7, at(0)), Duration::ZERO);
-        assert_eq!(stayed(&mut seen, 7, at(10)), GIVE_WAY_AFTER);
-        assert_eq!(stayed(&mut seen, 7, at(100)), ADD_AFTER);
-        assert_eq!(stayed(&mut seen, 8, at(150)), Duration::ZERO);
-        assert_eq!(stayed(&mut seen, 8, at(400)), Duration::from_millis(250));
+        assert_eq!(stayed(&mut seen, 7, true, at(0)), Duration::ZERO);
+        assert_eq!(stayed(&mut seen, 7, true, at(10)), GIVE_WAY_AFTER);
+        assert_eq!(stayed(&mut seen, 7, true, at(100)), ADD_AFTER);
+        assert_eq!(stayed(&mut seen, 8, true, at(150)), Duration::ZERO);
+        assert_eq!(stayed(&mut seen, 8, true, at(400)), Duration::from_millis(250));
+    }
+
+    /// A worker that runs nothing, asleep, in the network's wait or retired,
+    /// stays on no task however long its count stands, and one that wakes
+    /// is judged from the first look that finds it running: neither the
+    /// time it rested nor the time before counts, though its count is the
+    /// one seen before it rested.
+    #[test]
+    fn a_worker_that_runs_nothing_stays_on_no_task() {
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        let mut seen = (u64::MAX, start);
+        assert_eq!(stayed(&mut seen, 3, true, at(0)), Duration::ZERO);
+        assert_eq!(stayed(&mut seen, 3, true, at(5)), Duration::from_millis(5));
+        for millis in [6, 50, 500] {
+            assert_eq!(stayed(&mut seen, 3, false, at(millis)), Duration::ZERO);
+        }
+        assert_eq!(stayed(&mut seen, 3, true, at(600)), Duration::ZERO);
+        assert_eq!(stayed(&mut seen, 3, true, at(610)), GIVE_WAY_AFTER);
     }
 
     /// A worker is put beside one only once that one has stayed on its task
