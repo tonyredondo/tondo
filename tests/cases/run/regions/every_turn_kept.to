@@ -3,11 +3,11 @@
 // needs. What the function's own region would take for the whole loop
 // goes in the caller's too: one array the loop only grows with `push`,
 // what only such arrays keep past the turns, and one text grown in place,
-// `x = "{x}..."`, each of which leaves at most its own size behind it. So
-// does what is made only on the way out of the loop, once a call. Each
-// turn's words that the next turn no longer needs stay on the heap, and so
-// does a text grown under an `if`, `x = if c { "{x}-" } else { "{x}" }`,
-// whose append the pass does not see.
+// `x = "{x}..."`, or in each arm of an `if` that appends to it,
+// `x = if c { "{x}-" } else { "{x}" }`, each of which leaves at most its
+// own size behind it. So does what is made only on the way out of the
+// loop, once a call. Each turn's words that the next turn no longer needs
+// stay on the heap.
 
 import std.console
 
@@ -141,6 +141,7 @@ fn main() {
 // expect-optimization: 32:9 region grows an array that goes in a region that the caller of `kept` gives
 // expect-optimization: 32:18 region in `String.split`, `textNative.split(self, separator, most)` goes in a region that the caller of `kept` gives
 // expect-optimization: 52:13 region goes in a region that the caller of `appended` gives
-// expect-optimization: 74:32 region stays on the heap: it is made in every turn of the loop at line 73, and the region the caller of `appendedUnderIf` gives would keep each turn's
+// expect-optimization: 74:32 region goes in a region that the caller of `appendedUnderIf` gives
+// expect-optimization: 74:54 region goes in a region that the caller of `appendedUnderIf` gives
 // expect-optimization: 96:23 region goes in a region that the caller of `firstLong` gives
 // expect-optimization: 117:21 region in `String.split`, `textNative.split(self, separator, most)` stays on the heap: it is made in every turn of the loop at line 116

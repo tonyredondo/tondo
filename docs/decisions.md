@@ -10943,7 +10943,10 @@ other assignment is lowered as before: against the compiler before it,
 changed, their tests and benchmarks included, but the library's
 instances of those eleven places. Each arm's append is then the one
 the regions pass looks for, which puts the text in a region as it does
-one written alone. Escaping 101,000 characters through std.template
+one written alone: a function that builds it in a loop for its caller
+puts it in the caller's region, where "A region keeps nothing a turn
+makes that the next no longer needs" left it on the heap and listed it
+for Phase K, and regions/every_turn_kept.to says so now. Escaping 101,000 characters through std.template
 allocates 8.2 MB, where it allocated 44.6 GB, and the fuzzed input
 renders in 12 ms; appended_in_arms.to holds both, by the allocations and
 the bytes, and the input stays in the fuzz store.

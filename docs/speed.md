@@ -825,11 +825,13 @@ the most `waits from a C thread 100` (34.5%), the todo-api example (19.0%), `bro
 two speeds of the core's clock), `iter filter sumBy` (18.4%) and `collatz 10000` (18.1%): what is
 left of their spread is not a loop's head crossing 32 bytes.
 
-The pass is also to take an append on every branch of an `if`, `x = if c { "{x}-" } else {
-"{x}" }`, for the append it is. Until then such a text, built in a loop of a function whose result
-its caller's region takes, is a new one in each turn, which stays on the heap so that the region
-does not keep every turn's (docs/decisions.md, "A region keeps nothing a turn makes that the next no
-longer needs"); std's `cli.kebab` and `grpc.percentEncoded` append in each branch instead.
+The pass takes an append on every branch of an `if` or a `match`, `x = if c { "{x}-" } else {
+"{x}" }`, for the append it is since 2026-12-08: the assignment is lowered as if written in each
+arm (docs/decisions.md, "An `if` or a `match` whose arms append grows the text in place"). Before,
+such a text, built in a loop of a function whose result its caller's region takes, was a new one in
+each turn, which stayed on the heap so that the region did not keep every turn's (docs/decisions.md,
+"A region keeps nothing a turn makes that the next no longer needs"); std's `cli.kebab` and
+`grpc.percentEncoded` were written to append in each branch for it.
 
 ## Status
 
