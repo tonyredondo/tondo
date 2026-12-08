@@ -74,6 +74,10 @@ pub(crate) struct Config {
     /// `TONDO_RT_STALLS`, a seed: with `check_scheduler`, one thread at a
     /// time stops where it says (`tasks::stalls`).
     pub(crate) stalls: Option<OsString>,
+    /// `TONDO_RT_STALLS_NOTE`, set by the toolchain's tests, a directory:
+    /// with `stalls`, where the monitor leaves a file of what it did at its
+    /// stop before a mark (`tasks::stalls::note`).
+    pub(crate) stalls_note: Option<OsString>,
     /// `TONDO_RT_CHECK_LEAKS`, set by the tests of the toolchain: counts the
     /// objects alive as the program ends.
     pub(crate) check_leaks: Option<OsString>,
@@ -164,6 +168,7 @@ pub(crate) fn config() -> &'static Config {
             check_lifetimes: os("TONDO_CHECK_LIFETIMES"),
             check_scheduler: os("TONDO_CHECK_SCHEDULER"),
             stalls: os("TONDO_RT_STALLS"),
+            stalls_note: os("TONDO_RT_STALLS_NOTE"),
             check_leaks: os("TONDO_RT_CHECK_LEAKS"),
             record: os("TONDO_RT_RECORD"),
             record_children: os("TONDO_RT_RECORD_CHILDREN"),

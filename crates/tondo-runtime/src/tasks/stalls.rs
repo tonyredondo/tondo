@@ -10,9 +10,16 @@
 //! before it gives its result to the task that waits for it, and a task
 //! that ended a process's stages, before it looks whether they were
 //! reaped. Each thread stops three times at most.
+//!
+//! With `TONDO_RT_STALLS_NOTE`, a directory, the monitor leaves there an
+//! empty file, `marking`, as it stops before a mark, and another,
+//! `refused`, when under the lock it marks nothing: a test then ends a
+//! hold inside that stop, and knows the race opened, with no guess of
+//! when the stop comes.
 
 use super::*;
 use std::cell::Cell;
+use std::path::PathBuf;
 
 /// Where a thread may stop.
 #[derive(Clone, Copy)]
@@ -59,6 +66,10 @@ impl Point {
 
 static ON: AtomicBool = AtomicBool::new(false);
 static SEED: AtomicU64 = AtomicU64::new(0);
+/// The directory of `TONDO_RT_STALLS_NOTE`, if one was given with a seed.
+static NOTES: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+/// The thread a draw takes the monitor for, as it has no slot.
+const MONITOR: u64 = u64::MAX;
 
 /// How long a stop lasts, from 5 to 50 ms. A stopped monitor delays what it
 /// does by that much, and the checker's rules that wait for it leave five
@@ -73,8 +84,22 @@ const STOPS: u32 = 3;
 pub(super) fn start() {
     let given = crate::config::config().stalls.as_deref().and_then(|seed| seed.to_str()?.trim().parse::<u64>().ok());
     if let Some(seed) = given {
+        if let Some(dir) = &crate::config::config().stalls_note {
+            let _ = NOTES.set(PathBuf::from(dir));
+        }
         SEED.store(seed, Ordering::Relaxed);
         ON.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Leaves an empty file named `what` in the directory of
+/// `TONDO_RT_STALLS_NOTE`, if one was given with the stops.
+#[inline]
+pub(crate) fn note(what: &str) {
+    if ON.load(Ordering::Relaxed)
+        && let Some(dir) = NOTES.get()
+    {
+        let _ = std::fs::File::create(dir.join(what));
     }
 }
 
@@ -105,16 +130,22 @@ fn stop(point: Point) {
         return;
     }
     // A worker by its slot, the monitor apart: the same in every run.
-    let thread = own_next().map_or(u64::MAX, |next| {
+    let thread = own_next().map_or(MONITOR, |next| {
         (next as *const Next as usize - NEXTS.as_ptr() as usize) as u64 / std::mem::size_of::<Next>() as u64
     });
-    let drawn = mix(SEED.load(Ordering::Relaxed) ^ (at as u64) << 56 ^ thread << 32 ^ pass);
-    if drawn % point.passes() >= 3 {
-        return;
-    }
+    let Some(lasting) = drawn(SEED.load(Ordering::Relaxed), point, thread, pass) else { return };
     STOPPED.with(|stopped| stopped.set(stopped.get() + 1));
-    let lasting = SHORTEST_MS + mix(drawn) % (LONGEST_MS - SHORTEST_MS + 1);
+    if matches!(point, Point::Mark) {
+        note("marking");
+    }
     std::thread::sleep(Duration::from_millis(lasting));
+}
+
+/// The stop a seed gives a thread at its `pass` over a point, as its
+/// length in milliseconds, or none: about three of a point's passes stop.
+fn drawn(seed: u64, point: Point, thread: u64, pass: u64) -> Option<u64> {
+    let drawn = mix(seed ^ (point as u64) << 56 ^ thread << 32 ^ pass);
+    (drawn % point.passes() < 3).then(|| SHORTEST_MS + mix(drawn) % (LONGEST_MS - SHORTEST_MS + 1))
 }
 
 /// SplitMix64's mix of one number.
@@ -127,25 +158,32 @@ fn mix(mut z: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{LONGEST_MS, Point, SHORTEST_MS, mix};
+    use super::{LONGEST_MS, MONITOR, Point, SHORTEST_MS, drawn};
 
     /// A seed gives each thread about three stops at each point, and each
     /// lasts from 5 to 50 ms.
     #[test]
     fn a_seed_gives_a_few_stops_of_a_bounded_length() {
-        for point in [Point::Look, Point::Mark, Point::Take, Point::Give, Point::Kill] {
-            let at = point as usize;
+        for point in [Point::Look, Point::Mark, Point::Take, Point::Leave, Point::Give, Point::Kill] {
             let mut total = 0;
             for seed in 0..100u64 {
-                let stops = (1..=point.passes())
-                    .filter(|&pass| mix(seed ^ (at as u64) << 56 ^ 3 << 32 ^ pass) % point.passes() < 3)
-                    .count();
-                total += stops;
-                let lasting = SHORTEST_MS + mix(seed) % (LONGEST_MS - SHORTEST_MS + 1);
-                assert!((SHORTEST_MS..=LONGEST_MS).contains(&lasting));
+                for lasting in (1..=point.passes()).filter_map(|pass| drawn(seed, point, 3, pass)) {
+                    total += 1;
+                    assert!((SHORTEST_MS..=LONGEST_MS).contains(&lasting), "a stop of {lasting} ms");
+                }
             }
             // About three in a hundred seeds' worth of passes each.
             assert!((150..=450).contains(&total), "{total} stops over 100 seeds at a point");
         }
+    }
+
+    /// The seed of the scheduler's test of a mark on a worker gone free
+    /// (`MARK_SEED` in crates/tondo/tests/scheduler.rs): the monitor's
+    /// first pass at `Point::Mark` stops it for 50 ms, the longest, and
+    /// none of its first five hundred looks stops it before.
+    #[test]
+    fn the_seed_of_the_test_of_a_mark_stops_the_monitor_at_its_first_mark() {
+        assert_eq!(drawn(114, Point::Mark, MONITOR, 1), Some(LONGEST_MS));
+        assert!((1..=500).all(|pass| drawn(114, Point::Look, MONITOR, pass).is_none()));
     }
 }

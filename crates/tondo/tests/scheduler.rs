@@ -179,22 +179,36 @@ fn a_host_job_and_a_deadline_race_in_both_orders_and_leave_nothing() {
 /// it free and marks nothing, or the mark would stay on a worker that runs
 /// nothing and the worker put beside it would not retire while that one
 /// sleeps, which the checker's eighth rule names (the retirement lost once
-/// in 22,180 runs of workers_seeking.to on arm64). The hold ends 25 ms
-/// after the monitor's due look, at `ADD_AFTER`, inside a stop of 50 ms.
+/// in 22,180 runs of workers_seeking.to on arm64). The hold computes, and
+/// each millisecond looks through a call of C, which leaves its worker
+/// held as `fs.exists` would not, for the file the monitor leaves as it
+/// stops (`TONDO_RT_STALLS_NOTE`): it ends inside the stop, whenever the
+/// monitor's due look comes.
 const MARKED_FREE: &str = "import std.console
 import std.diagnostics
+import std.env
+import std.ffi
 import std.time
 
-/// Wakes `main`, next to this worker, then holds the worker for 125 ms.
-fn hold(began: Sender[Unit]) {
+extern fn access(path: ffi.CString, mode: ffi.CInt): ffi.CInt
+
+/// Wakes `main`, next to this worker, then holds the worker until the
+/// file `note` is there, or for 400 ms.
+fn hold(began: Sender[Unit], note: String) {
+    let marking = ffi.toCString(note)
     began.send(())
     let first = time.now()
-    for first.elapsed() < time.milliseconds(125) {}
+    var seen = false
+    for not seen and first.elapsed() < time.milliseconds(400) {
+        let turn = time.now()
+        for turn.elapsed() < time.milliseconds(1) {}
+        seen = unsafe { access(marking, 0) } == 0
+    }
 }
 
 fn main() {
     let (began, beginning) = channel[Unit]()
-    let held = spawn hold(began)
+    let held = spawn hold(began, env.args().get(0) ?? \"marking\")
     _ = beginning.receive()
     time.sleep(time.milliseconds(200))
     held.wait()
@@ -204,11 +218,8 @@ fn main() {
 ";
 
 /// The seed whose first stop of the monitor at `Point::Mark` lasts 50 ms,
-/// the longest, with no stop at its looks before: the stop then opens the
-/// race at every run, but for a monitor more than 25 ms late at its due
-/// look, which decides nothing and adds no worker either. A run with no
-/// stop there adds one beside the held worker, as the monitor marks it
-/// while it holds.
+/// the longest, with no stop at its looks before, as the runtime's test of
+/// this seed holds (`tasks/stalls.rs`).
 const MARK_SEED: &str = "114";
 
 #[test]
@@ -221,18 +232,34 @@ fn the_monitor_marks_no_worker_gone_free_while_it_stopped() {
     let built =
         common::command(tondo).args(["build", "marked.to", "--output", "marked"]).current_dir(&dir).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    // A round where the monitor refused adds no worker; one where the hold
+    // outlived the stop, as a busy machine may make it, adds one, rightly,
+    // and the checker judges both.
+    let mut refused = 0;
     for round in 1..=3 {
+        let notes = dir.join(format!("notes-{round}"));
+        let _ = std::fs::remove_dir_all(&notes);
+        std::fs::create_dir_all(&notes).unwrap();
         let run = common::command(dir.join("marked"))
+            .arg(notes.join("marking"))
             .env("TONDO_CHECK_SCHEDULER", "1")
             .env("TONDO_RT_STALLS", MARK_SEED)
+            .env("TONDO_RT_STALLS_NOTE", &notes)
             .env("TONDO_WORKERS", "1")
             .env("TONDO_DUMP", "off")
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "round {round}: {stderr}");
-        assert_eq!(String::from_utf8_lossy(&run.stdout), "added: 0\n", "round {round}: {stderr}");
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        if notes.join("refused").exists() {
+            refused += 1;
+            assert_eq!(stdout, "added: 0\n", "round {round}, where the monitor refused: {stderr}");
+        } else {
+            assert!(stdout == "added: 0\n" || stdout == "added: 1\n", "round {round}: {stdout}{stderr}");
+        }
     }
+    assert!(refused > 0, "in no round of three did the monitor, stopped before its mark, find the worker free");
 }
 
 /// Two tasks that give way two hundred times each while a timer waits, with

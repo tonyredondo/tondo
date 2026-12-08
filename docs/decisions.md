@@ -10824,15 +10824,20 @@ seed 52011, with 2 for 1 and the mark on a stand-in that had retired.
 With the slot's question, every case passes in debug and under two seeds
 of stalls. Two seeds of three, and none at a later head, where the told
 poller takes `main` first, are no test that stays. A program of its own
-in crates/tondo/tests/scheduler.rs holds it now: a worker held for 125
-ms while `main` waits beside it, run with the stop of the monitor at
-`Point::Mark` that a pinned seed makes last 50 ms on its first pass. The
-hold ends inside that stop, so the worker is asleep when the monitor
-takes the lock: with the two questions taken out it broke the eighth rule
-in every run, 30 alone and 64 at 32 at once; with them it adds no worker.
-The stop lacks only a monitor more than 25 ms late at its due look, which
-then decides nothing and adds no worker either. A test of the checker's
-own counts the marks both ways.
+in crates/tondo/tests/scheduler.rs holds it now: a worker held while
+`main` waits beside it, run with the stop of the monitor at `Point::Mark`
+that seed 114 makes last 50 ms on its first pass, which a unit test of
+stalls.rs pins. The monitor leaves a file as it stops there, in the
+directory of `TONDO_RT_STALLS_NOTE`, and the held task, computing, looks
+for it each millisecond through a call of C, which leaves its worker held
+as `fs.exists` would not. So the hold ends inside the stop whenever the
+monitor's due look comes, and the worker is asleep when the monitor takes
+the lock. With the question under the lock taken out, the first round
+broke the eighth rule; with it, the monitor leaves a second file, of a
+refusal, and adds no worker, as ten runs by hand did each. A round whose
+hold outlives the stop, as a busy machine may make it, adds one rightly
+and the checker judges it: the test asks a refusal of one round in three.
+A test of the checker's own counts the marks both ways.
 
 A ninth rule holds the other half of a worker too many: a retirement
 owed that nobody is woken to pay, which the eighth counts as paid. Under

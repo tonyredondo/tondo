@@ -393,6 +393,9 @@ fn watch_held(held: &mut Vec<(u64, Instant)>) -> Watched {
             {
                 crate::diagnostics::WORKERS_ADDED.add(1);
                 add_worker(queue, true);
+            } else {
+                drop(queue);
+                super::stalls::note("refused");
             }
         }
     }
