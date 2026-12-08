@@ -470,7 +470,7 @@ fn report(broken: &Broken, look: &Look) -> ! {
 fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> String {
     let mut report = format!("panic[P0020]: scheduler-rule: {}", broken.headline);
     for (slot, state) in look.slots.iter().enumerate().filter(|(_, state)| state.alive) {
-        let mut line = format!("\nworker {slot}: {} tasks started", state.turns);
+        let mut line = format!("\nworker {slot}: {} task{} started", state.turns, plural(state.turns));
         if state.held {
             line.push_str(", one beside it");
         }
@@ -489,12 +489,13 @@ fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> 
         report.push_str(&format!("\nready: {} {}", name(task), shown(place)));
     }
     report.push_str(&format!(
-        "\nworkers: {} started, {} asleep{}{}, {} retirements owed, {} standing in, {} beside a held one",
+        "\nworkers: {} started, {} asleep{}{}, {} retirement{} owed, {} standing in, {} beside a held one",
         look.workers,
         look.idle,
         if look.polling { ", one in the network's wait" } else { "" },
         if look.told { ", one told to look" } else { ", none told to look" },
         look.surplus,
+        plural(look.surplus as u64),
         look.standing_in,
         look.marks
     ));
@@ -508,6 +509,11 @@ fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> 
         None => "\ntimers: none due",
     });
     report
+}
+
+/// The ending of a count's noun: none for one.
+fn plural(count: u64) -> &'static str {
+    if count == 1 { "" } else { "s" }
 }
 
 #[cfg(test)]
@@ -694,6 +700,16 @@ mod tests {
             "timers: none due",
         ];
         assert_eq!(report.lines().collect::<Vec<_>>(), expected);
+    }
+
+    /// One task started and one retirement owed are said in the singular.
+    #[test]
+    fn the_report_of_p0020_says_one_in_the_singular() {
+        let look = Look { idle: 2, workers: 2, surplus: 1, slots: vec![busy(1)], monitor_looks: 3, ..Look::default() };
+        let broken = run(&look, 600, 2).expect("no rule broke");
+        let report = report_text(&broken, &look, &name);
+        assert!(report.contains("\nworker 0: 1 task started\n"), "{report}");
+        assert!(report.contains(", 1 retirement owed,"), "{report}");
     }
 
     /// A worker held in one call of C while others wait and none is free,
