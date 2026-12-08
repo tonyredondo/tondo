@@ -169,3 +169,65 @@ fn a_host_job_and_a_deadline_race_in_both_orders_and_leave_nothing() {
     assert!(gave > 0, "no job claimed the wait before the deadline, over eight seeds");
     assert!(dropped > 0, "no deadline ended the wait before the job claimed it, over eight seeds");
 }
+
+/// A worker held while `main` waits beside it, which ends its task and
+/// sleeps while the monitor, which judged it held, stops between that look
+/// and its mark (`stalls::Point::Mark`): under the lock the monitor finds
+/// it free and marks nothing, or the mark would stay on a worker that runs
+/// nothing and the worker put beside it would never retire, which the
+/// checker's eighth rule names (17eeeee4's fault, a run in 22,180 of
+/// workers_seeking.to on arm64). The hold ends 25 ms after the monitor's
+/// due look, at `ADD_AFTER`, inside a stop of 50 ms.
+const MARKED_FREE: &str = "import std.console
+import std.diagnostics
+import std.time
+
+/// Wakes `main`, next to this worker, then holds the worker for 125 ms.
+fn hold(began: Sender[Unit]) {
+    began.send(())
+    let first = time.now()
+    for first.elapsed() < time.milliseconds(125) {}
+}
+
+fn main() {
+    let (began, beginning) = channel[Unit]()
+    let held = spawn hold(began)
+    _ = beginning.receive()
+    time.sleep(time.milliseconds(200))
+    held.wait()
+    let added = diagnostics.metrics().find(each => each.name == \"workers.added\").map(each => each.value) ?? -1
+    console.println(\"added: {added}\")
+}
+";
+
+/// The seed whose first stop of the monitor at `Point::Mark` lasts 50 ms,
+/// the longest, with no stop at its looks before: the stop then opens the
+/// race at every run, but for a monitor more than 25 ms late at its due
+/// look, which decides nothing and adds no worker either. A run with no
+/// stop there adds one beside the held worker, as the monitor marks it
+/// while it holds.
+const MARK_SEED: &str = "114";
+
+#[test]
+fn the_monitor_marks_no_worker_gone_free_while_it_stopped() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-marked-free");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("marked.to"), MARKED_FREE).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "marked.to", "--output", "marked"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for round in 1..=3 {
+        let run = common::command(dir.join("marked"))
+            .env("TONDO_CHECK_SCHEDULER", "1")
+            .env("TONDO_RT_STALLS", MARK_SEED)
+            .env("TONDO_WORKERS", "1")
+            .env("TONDO_DUMP", "off")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "round {round}: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "added: 0\n", "round {round}: {stderr}");
+    }
+}

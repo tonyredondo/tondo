@@ -430,8 +430,7 @@ pub(super) fn looked() -> Look {
         // held worker's mark, the surplus it becomes and whether its worker
         // runs a task (`lets_one_go`, `watch_held`).
         look.standing_in = super::foreign::standing_in();
-        look.marks =
-            nexts().filter(|next| next.held.load(Ordering::SeqCst) && !next.free.load(Ordering::Relaxed)).count();
+        look.marks = marks(nexts());
     }
     look.told |= SEEKING.iter().any(|seeking| seeking.load(Ordering::SeqCst));
     look.monitor_asleep = MONITOR_ASLEEP.load(Ordering::SeqCst);
@@ -459,6 +458,13 @@ pub(super) fn looked() -> Look {
         });
     }
     look
+}
+
+/// The marks on workers that run a task, as `Look::marks` counts them: one
+/// on a worker asleep, in the network's wait or retired is left out, as a
+/// retirement lost that the eighth rule then names.
+fn marks<'a>(nexts: impl Iterator<Item = &'a Next>) -> usize {
+    nexts.filter(|next| next.held.load(Ordering::SeqCst) && !next.free.load(Ordering::Relaxed)).count()
 }
 
 /// Ends the program with `P0020`: the rule, the state under it, the dump.
@@ -524,7 +530,8 @@ fn plural(count: u64) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Broken, Look, Place, Slot, Watch, judge, report_text};
+    use super::{Broken, Look, Next, Place, Slot, Watch, judge, marks, report_text};
+    use std::sync::atomic::Ordering;
     use std::time::Instant;
 
     fn name(task: usize) -> String {
@@ -602,6 +609,22 @@ mod tests {
         );
         // With nobody in the network's wait, every worker runs: no rule.
         assert_eq!(run(&Look { polling: false, ..look }, 600, 2), None);
+    }
+
+    /// A mark counts on a worker that runs a task, and not on one that runs
+    /// nothing, whose mark no task's exit will let go: the line of `looked`
+    /// that lets the eighth rule see 17eeeee4's fault.
+    #[test]
+    fn a_mark_counts_only_on_a_worker_that_runs_a_task() {
+        let (running, free) = (Next::new(), Next::new());
+        running.held.store(true, Ordering::SeqCst);
+        free.held.store(true, Ordering::SeqCst);
+        free.free.store(true, Ordering::SeqCst);
+        assert_eq!(marks([&running, &free].into_iter()), 1);
+        free.free.store(false, Ordering::SeqCst);
+        assert_eq!(marks([&running, &free].into_iter()), 2);
+        running.held.store(false, Ordering::SeqCst);
+        assert_eq!(marks([&running, &free].into_iter()), 1);
     }
 
     /// A due timer with a worker asleep breaks it too.

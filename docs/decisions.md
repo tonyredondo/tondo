@@ -10790,7 +10790,17 @@ a call of C or a task a tool holds and those beside a held one, where it
 was given 2", with worker 1 free and marked; workers_past_the_slots.to,
 seed 52011, with 2 for 1 and the mark on a stand-in that had retired.
 With the slot's question, every case passes in debug and under two seeds
-of stalls.
+of stalls. Two seeds of three, and none at a later head, where the told
+poller takes `main` first, are no test that stays. A program of its own
+in crates/tondo/tests/scheduler.rs holds it now: a worker held for 125
+ms while `main` waits beside it, run with the stop of the monitor at
+`Point::Mark` that a pinned seed makes last 50 ms on its first pass. The
+hold ends inside that stop, so the worker is asleep when the monitor
+takes the lock: with the two questions taken out it broke the eighth rule
+in every run, 30 alone and 64 at 32 at once; with them it adds no worker.
+The stop lacks only a monitor more than 25 ms late at its due look, which
+then decides nothing and adds no worker either. A test of the checker's
+own counts the marks both ways.
 
 A ninth rule holds the other half of a worker too many: a retirement
 owed that nobody is woken to pay, which the eighth counts as paid. Under
