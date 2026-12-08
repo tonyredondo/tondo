@@ -79,6 +79,10 @@ pub(super) struct Look {
     /// A worker waits for the network's events, which only they or a wake
     /// through the poller end.
     pub(super) polling: bool,
+    /// The monitor told that worker to look as a woken one does, and it has
+    /// not looked yet (`POLLER_TOLD`): a tell not heard, where `polling`
+    /// with no tell is a tell not made.
+    pub(super) poller_told: bool,
     /// Workers started, retirements owed, and those that stand in for a
     /// worker in a call of C or one a tool holds.
     pub(super) workers: usize,
@@ -423,6 +427,7 @@ pub(super) fn looked() -> Look {
         look.due = queue.timers.peek().map(|timer| timer.at).filter(|&at| at <= clock_now());
         look.idle = queue.idle;
         look.polling = queue.polling;
+        look.poller_told = super::workers::POLLER_TOLD.load(Ordering::SeqCst);
         look.told = queue.waking.iter().any(|&waking| waking);
         look.workers = queue.workers;
         look.surplus = queue.surplus;
@@ -513,7 +518,11 @@ fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> 
         "\nworkers: {} started, {} asleep{}{}, {} retirement{} owed, {} standing in, {} beside a held one",
         look.workers,
         look.idle,
-        if look.polling { ", one in the network's wait" } else { "" },
+        match (look.polling, look.poller_told) {
+            (true, true) => ", one in the network's wait, told to look",
+            (true, false) => ", one in the network's wait, not told to look",
+            (false, _) => "",
+        },
         if look.told { ", one told to look" } else { ", none told to look" },
         look.surplus,
         plural(look.surplus as u64),
@@ -615,6 +624,13 @@ mod tests {
             broken.headline.contains("while a worker has waited for the network's events for 500 looks"),
             "{broken:?}"
         );
+        // The report says whether the monitor told it to look: a tell not
+        // made, or one not heard.
+        let report = report_text(&broken, &look, &name);
+        assert!(report.contains(", one in the network's wait, not told to look,"), "{report}");
+        let told = Look { poller_told: true, ..look.clone() };
+        let report = report_text(&broken, &told, &name);
+        assert!(report.contains(", one in the network's wait, told to look,"), "{report}");
         // With nobody in the network's wait, every worker runs: no rule.
         assert_eq!(run(&Look { polling: false, ..look }, 600, 2), None);
     }
