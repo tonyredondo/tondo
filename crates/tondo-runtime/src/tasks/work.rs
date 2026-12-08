@@ -236,7 +236,13 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     queue = poll(poller, polled, Some(Instant::now())).0;
                     // The lock was let go: what the top reads, a retirement
                     // owed meanwhile among it, is read again under this hold.
-                    continue;
+                    // Not while exploring orders, recording or replaying, as
+                    // no retirement is owed there, and the top would turn the
+                    // clock and take the recorded signals twice in one pick:
+                    // a choice more in a script, and a replay off its record.
+                    if exploring().is_none() {
+                        continue;
+                    }
                 }
                 let next = match exploring() {
                     Some(seed) if !queue.runnable.is_empty() => {

@@ -10,6 +10,8 @@
 //! deadline ended and the task's look at it, and none leaves anything
 //! behind; and a monitor stopped between judging a worker held and marking
 //! it marks nothing once that worker runs nothing, so no worker is added.
+//! Given its choices, a run asks one of the clock at each pick, whether the
+//! network's poller is there or not.
 
 mod common;
 
@@ -231,4 +233,67 @@ fn the_monitor_marks_no_worker_gone_free_while_it_stopped() {
         assert!(run.status.success(), "round {round}: {stderr}");
         assert_eq!(String::from_utf8_lossy(&run.stdout), "added: 0\n", "round {round}: {stderr}");
     }
+}
+
+/// Two tasks that give way two hundred times each while a timer waits, with
+/// a listener made before them (`first`) or after: the poller is there for
+/// their picks, or not yet. A worker that looks at the network's events at
+/// every sixty-first pick then picks as it would have, so a run given its
+/// choices asks the same of the clock either way.
+const CLOCK_CHOICES: &str = "import std.console
+import std.env
+import std.net
+import std.tasks
+import std.time
+
+fn turns(count: Int): Int {
+    var total = 0
+    for each in 0..count {
+        total += each
+        tasks.checkpoint()
+    }
+    total
+}
+
+fn main(): !net.NetError {
+    let first = env.args().get(0) == \"first\"
+    let sleeper = spawn time.sleep(time.milliseconds(50))
+    let before: net.Listener? = if first { net.listen(\"127.0.0.1\", 0)? } else { none }
+    let a = spawn turns(200)
+    let b = spawn turns(200)
+    console.println(\"{a.wait() + b.wait()}\")
+    let after: net.Listener? = if first { none } else { net.listen(\"127.0.0.1\", 0)? }
+    sleeper.wait()
+    _ = (before, after)
+}
+";
+
+#[test]
+fn a_run_given_its_choices_asks_the_clock_once_a_pick_with_the_poller_there() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-clock-choices");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("clock.to"), CLOCK_CHOICES).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "clock.to", "--output", "clock"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    // The choices of the clock a run made: `d <choice> 2` with no tasks.
+    let asked = |listen: &str| {
+        let out = dir.join(format!("choices-{listen}.txt"));
+        let run = common::command(dir.join("clock"))
+            .arg(listen)
+            .env("TONDO_RT_ORDER", "0")
+            .env("TONDO_RT_ORDER_OUT", &out)
+            .env("TONDO_DUMP", "off")
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "39800\n");
+        let choices = std::fs::read_to_string(&out).unwrap();
+        choices.lines().filter(|line| line.starts_with("d ") && line.ends_with(" 2 ")).count()
+    };
+    let (first, last) = (asked("first"), asked("last"));
+    assert!(last > 400, "the clock was asked {last} times");
+    assert_eq!(first, last, "with the poller there, the clock was asked {first} times, and {last} without");
 }
