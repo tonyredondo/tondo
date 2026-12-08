@@ -105,6 +105,16 @@ pub(super) struct Look {
     pub(super) slots: Vec<Slot>,
 }
 
+impl Look {
+    /// The workers the runtime added at rest, no more than sleep or wait
+    /// for the network's events: one back from that wait still counts until
+    /// it takes the lock again after waking what it found, a step after
+    /// `polling` is cleared (`workers::poll`).
+    fn added_at_rest(&self) -> usize {
+        self.resting_added.min(self.idle + usize::from(self.polling))
+    }
+}
+
 /// What the looks before saw, by rule.
 #[derive(Default)]
 pub(super) struct Watch {
@@ -361,12 +371,12 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
     // alive for each retirement owed. A worker woken late by the system is
     // not a wake lost, so this waits as long as the rule above.
     let resting = look.idle + usize::from(look.polling);
-    let unpaid = look.surplus > 0 && look.workers > 0 && (look.resting_added > 0 || resting >= look.workers);
+    let unpaid = look.surplus > 0 && look.workers > 0 && (look.added_at_rest() > 0 || resting >= look.workers);
     watch.owed = if unpaid { watch.owed.or(Some(now)) } else { None };
     if let Some(since) = watch.owed
         && looks(since) >= SOUGHT_LOOKS
     {
-        let who = match look.resting_added {
+        let who = match look.added_at_rest() {
             0 => "every worker".to_string(),
             1 => "a worker the runtime added, one of those that retire,".to_string(),
             added => format!("{added} workers the runtime added, of those that retire,"),
@@ -434,7 +444,9 @@ fn named(task: usize) -> String {
 /// One look at the scheduler, taking each lock on its own.
 pub(super) fn looked() -> Look {
     let mut look = Look::default();
-    let mut pairs = Vec::new();
+    // Sized before the lock, under which only a slot taken meanwhile would
+    // make it grow.
+    let mut pairs = Vec::with_capacity(nexts().count());
     {
         let queue = queue();
         look.ready.extend(queue.runnable.iter().map(|&task| (task as usize, Place::Shared)));
@@ -539,7 +551,7 @@ fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> 
             (false, _) => "",
         },
         if look.told { ", one told to look" } else { ", none told to look" },
-        look.resting_added,
+        look.added_at_rest(),
         look.surplus,
         plural(look.surplus as u64),
         look.standing_in,
@@ -766,6 +778,9 @@ mod tests {
         assert!(report.contains(", 1 added at rest, 1 retirement owed,"), "{report}");
         // The added ones awake, nothing owed, or within the bound: nothing.
         assert_eq!(run(&Look { resting_added: 0, ..look.clone() }, 600, 2), None);
+        // Nor one back from the network's wait that has not taken the lock
+        // again, which the count holds as at rest a step longer.
+        assert_eq!(run(&Look { idle: 0, ..look.clone() }, 600, 2), None);
         assert_eq!(run(&Look { surplus: 0, workers: 2, ..look.clone() }, 600, 2), None);
         assert_eq!(run(&look, 400, 2), None);
     }

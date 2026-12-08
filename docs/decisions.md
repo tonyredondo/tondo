@@ -10880,11 +10880,17 @@ counts those workers at rest under its lock, beside `idle`, as a counter
 and not by slot, as a stand-in past the slots has none. In a run
 without fault this is brief: every place that makes a retirement owed
 wakes every worker asleep and the one in the network's wait under the
-same hold, and the woken worker pays as it takes the lock. The rule does
-not see a library's runtime when every worker rests, as there the count
-of workers holds one more than the threads started and `idle` never
-reaches it; nor a retirement owed whose only payer is in a call of C or
-held by a tool, which does not rest.
+same hold, and the woken worker pays as it takes the lock. The count
+runs a step behind for a worker back from the network's wait, which
+counts as at rest until it takes the lock again after waking what it
+found, so the rule counts no more added workers at rest than sleep or
+wait. The rule does not see a library's runtime when every worker rests,
+as there the count of workers holds one more than the threads started
+and `idle` never reaches it; nor a retirement owed whose only payer is
+in a call of C or held by a tool, which does not rest. And it names a
+wake lost only in a program quiet for five hundred looks: any other
+wake, a timer's, a task's or the watcher's, ends a sleeper's wait, and
+the worker then pays.
 
 The first rule counts the worker in the network's wait as asleep too, as
 the ninth does: only a wake through the poller ends that wait for a
