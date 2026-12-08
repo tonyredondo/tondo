@@ -539,6 +539,9 @@ fn fuzz_search_finds_inputs_that_fail() {
     assert!(call["search"]["corpus"].as_u64().unwrap() > 0, "{call}");
     assert!(call["search"]["coverage"]["reached"].as_u64().unwrap() > 0, "{call}");
     assert_eq!(call["input"], serde_json::Value::Null, "{call}");
+    // It searched until its time, by the clock `tondo test` and its workers
+    // share, and not until a time already past.
+    assert!(call["search"]["elapsed_ms"].as_u64().unwrap() >= 500, "{call}");
     // Its flags go with --fuzz, and --fuzz goes alone.
     let (_, stderr, _) = tondo(&dir, &["test", "--fuzz-time", "1"]);
     assert!(stderr.contains("--fuzz-time is about the search of fuzz tests: it goes with --fuzz"), "{stderr}");

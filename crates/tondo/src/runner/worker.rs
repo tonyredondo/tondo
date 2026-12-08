@@ -42,7 +42,8 @@ pub(super) struct Run<'a> {
     /// How long each benchmark measures for, under `--bench`.
     pub bench: Option<std::time::Duration>,
     /// Under `--fuzz`, the calls the workers search in, and when the
-    /// search ends, as milliseconds since the epoch, or `0` for never.
+    /// search ends, as milliseconds of the system's monotonic clock, or `0`
+    /// for never.
     pub targets: &'a [Target],
     pub until: u64,
     /// While reducing an input that failed: the inputs to try instead.

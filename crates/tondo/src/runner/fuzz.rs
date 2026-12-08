@@ -57,10 +57,7 @@ pub(super) fn campaign(run: &worker::Run, plan: &[u32], printer: &mut human::Pri
         return first;
     }
     let workers = run.options.jobs.max(targets.len());
-    let until = fuzz.time.map_or(0, |time| {
-        let end = std::time::SystemTime::now() + time;
-        end.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
-    });
+    let until = fuzz.time.map_or(0, |time| now_ms() + time.as_millis() as u64);
     printer.fuzzing_begins(targets.len(), workers, fuzz.time);
     interrupt::soften(targets.iter().map(|t| t.stop.clone()).collect());
     let searching = worker::Run { stores: worker::Stores { ..run.stores }, targets: &targets, until, ..*run };
@@ -325,9 +322,13 @@ fn alone(run: &worker::Run, target: usize, json: &str) -> Option<Status> {
     attempts.into_iter().find(|a| a.node == test).map(|a| a.status)
 }
 
-/// Milliseconds since the Unix epoch, as `until` counts them.
+/// Milliseconds of the system's monotonic clock, as `until` counts them
+/// and the workers that search read them: a change of the wall clock moves
+/// no search's end.
 fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
+    time.tv_sec as u64 * 1000 + time.tv_nsec as u64 / 1_000_000
 }
 
 /// Writes an input the search found failing to the fuzz store, named by

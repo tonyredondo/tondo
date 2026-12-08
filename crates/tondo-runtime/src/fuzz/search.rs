@@ -16,15 +16,17 @@ use std::time::{Duration, Instant};
 
 /// What `tondo test` tells a worker that searches, in `TONDO_FUZZ`: the
 /// call it searches in, by its test and directory, and where its corpus
-/// is, the stop file, the time it ends at, as milliseconds since the epoch
-/// or `0` for none, the file of the code's literals, and the milliseconds
-/// and MiB an input may take, separated by tabs.
+/// is, the stop file, the time it ends at, as milliseconds of the system's
+/// monotonic clock or `0` for none, the file of the code's literals, and
+/// the milliseconds and MiB an input may take, separated by tabs.
 pub(crate) struct Target {
     pub test: String,
     pub call: String,
     corpus: PathBuf,
     stop: PathBuf,
-    deadline: Option<std::time::SystemTime>,
+    /// When the search ends, in milliseconds of the system's monotonic
+    /// clock, which `tondo test` reads too.
+    deadline: Option<u64>,
     literals: PathBuf,
     timeout: Duration,
     memory: u64,
@@ -40,7 +42,7 @@ pub(crate) fn target() -> Option<Target> {
         call: call.to_string(),
         corpus: PathBuf::from(corpus),
         stop: PathBuf::from(stop),
-        deadline: deadline.map(|ms| std::time::UNIX_EPOCH + Duration::from_millis(ms)),
+        deadline,
         literals: PathBuf::from(literals),
         timeout: Duration::from_millis(timeout.parse().unwrap_or(1000)),
         memory: memory.parse().unwrap_or(2048),
@@ -334,7 +336,7 @@ impl Search {
             return false;
         }
         if self.inputs.is_multiple_of(64) {
-            let late = self.target.deadline.is_some_and(|d| std::time::SystemTime::now() >= d);
+            let late = self.target.deadline.is_some_and(|end| crate::recorder::now() / 1_000_000 >= end);
             if late || self.target.stop.exists() {
                 self.stopped = true;
                 return false;
