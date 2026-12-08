@@ -10735,7 +10735,12 @@ worker alive to pay it, with no order of who pays which.
 
 The wake goes where the retirement becomes owed: to every domain with a
 worker asleep and to the worker in the network's wait, and again from a
-worker that retires leaving more owed. The main thread's wake before it
+worker that retires leaving more owed. A worker that lets its mark go as
+its task leaves wakes them too, added or given, as it runs its next task
+before it looks again. One that looks at the network's events between
+two tasks, letting the queue's lock go to do so, looks again from the
+top after: a retirement owed meanwhile, whose wake found it awake, is
+read there rather than slept on. The main thread's wake before it
 sleeps is gone. A given worker woken so looks as after a stray wake and
 sleeps again; one that cannot pay wakes nobody for it on its way to sleep,
 so two given workers never wake each other in turn, and the tasks' own

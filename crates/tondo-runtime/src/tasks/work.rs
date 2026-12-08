@@ -234,6 +234,9 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     }
                     // Told to look, it does as it takes the queue's tasks.
                     queue = poll(poller, polled, Some(Instant::now())).0;
+                    // The lock was let go: what the top reads, a retirement
+                    // owed meanwhile among it, is read again under this hold.
+                    continue;
                 }
                 let next = match exploring() {
                     Some(seed) if !queue.runnable.is_empty() => {
@@ -504,10 +507,10 @@ pub(super) fn run(task: *mut Task) {
     tools::stopped(task, traced);
     if held && let Some(next) = own_next() {
         // This worker runs on, another task or a call of C, and may not look
-        // soon: one the runtime added pays what it owes at its next look,
-        // and for a given one the workers that may pay it are woken now.
+        // soon, one the runtime added as well: the workers that may pay
+        // what it lets go are woken now.
         let mut queue = queue();
-        if lets_one_go(next, &mut queue) && !worker(|w| w.added.get()) {
+        if lets_one_go(next, &mut queue) {
             wake_for_retirement(&queue);
         }
     }

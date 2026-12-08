@@ -23,8 +23,8 @@
 //   short task moves its turns. A worker in a call of C is passed over.
 // - `run`'s exit reads the mark without the lock (one step), then lets one
 //   go under it if it read it set (another step); between them the monitor
-//   may look whole. A worker the runtime added pays what it let go at its
-//   next look; for a given one, the workers that may pay it are woken there.
+//   may look whole. The workers that may pay what it let go are woken there,
+//   whichever worker let it go, as one the runtime added may run on.
 // - A worker's look is one step under the queue's lock: one the runtime
 //   added that finds `surplus` above zero retires, letting a mark it holds go
 //   first, and wakes those that may pay if more is owed; else one marked lets
@@ -241,7 +241,7 @@ fn steps(state: State, fixes: Fixes, shape: Shape): Array[model.Step[State]] {
                 let after = if each.seen and each.mark {
                     let leaves = each with { phase: Phase.Looking, mark: false }
                     let owed = put(state with { surplus: state.surplus + 1 }, w, leaves)
-                    if fixes.added and not pays(each, fixes) { wakeAll(owed) } else { owed }
+                    if fixes.added { wakeAll(owed) } else { owed }
                 } else {
                     put(state, w, each with { phase: Phase.Looking })
                 }
