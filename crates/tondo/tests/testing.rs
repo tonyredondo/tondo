@@ -4492,11 +4492,14 @@ Event.Kick(hard) => if hard and gate.turns == 2 { panic(\"broken\") } else { gat
 
 /// The models of the runtime's protocols in `testing/models`, in `std.model`:
 /// each goes through as many states as TLC does with its `.tla` beside it, and
-/// finds the bug its test puts back.
+/// finds the bug its test puts back. Each test has ten minutes, not the
+/// default one: the largest go through about a hundred thousand states, which
+/// a debug `tondo` under an emulator, beside the other tests, does not explore
+/// in a minute.
 #[test]
 fn the_models_of_the_runtime_hold() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/models");
-    let (stdout, stderr, status) = tondo(&dir, &["test", "--models"]);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--models", "--timeout", "600"]);
     assert_eq!(status, 0, "{stdout}{stderr}");
     assert!(stdout.contains("lockAsTlcDoes ... ok"), "{stdout}");
 }
