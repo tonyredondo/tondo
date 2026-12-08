@@ -1,0 +1,95 @@
+name: diag retire seeking
+
+# Decision 307, A's proof: workers_seeking.to hung on ubuntu-22.04-arm once
+# in 22,180 runs with main's runtime (run 45632184961), a worker put beside
+# another never retired. The mend, as the branch `retire` ends at 82c9ce27
+# with its reviews' mends, is held here beside main (defd9a33) as the cases
+# run it, as many copies at once as the runner has processors, in turns, 40
+# minutes in each of three jobs: about 66,500 runs of each, where main's
+# rate gives three hangs, and at least one 95 times in 100. Then
+# workers_two_held.to with the mend alone for 10 minutes. A copy alive
+# after 20 s is a hang, dumped by `tondo dump`. Only on a push to this
+# branch.
+on:
+  push:
+    branches: [diag-retire-seeking]
+
+jobs:
+  stress:
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Build the cases with both
+        run: |
+          cargo build --release --locked -p tondo
+          main=$(target/release/tondo compiler defd9a3380567fe4d6bfe85bfb7213ea91ef91a7 | tail -1)
+          cd tests/cases/run
+          ../../../target/release/tondo build workers_seeking.to --output "$RUNNER_TEMP/ws-new"
+          "$main" build workers_seeking.to --output "$RUNNER_TEMP/ws-main"
+          ../../../target/release/tondo build workers_two_held.to --output "$RUNNER_TEMP/th-new"
+      - name: Run each in turns
+        run: |
+          copies=$(nproc)
+          mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/hangs"
+          declare -A runs hangs fails
+          # One round of `copies` at once of a program; a copy alive after
+          # 20 s is a hang.
+          round() {
+            local side=$1 exe=$2 pids=() i=0 alive p e stamp
+            for c in $(seq 1 "$copies"); do
+              ( cd "$RUNNER_TEMP/scratch" && exec env TONDO_DUMP=off TONDO_RT_CHECK_LEAKS=1 TONDO_CHECK_LIFETIMES=1 \
+                  TONDO_DIAGNOSTICS=1 TONDO_WORKERS=2 TONDO_CACHE_DOMAINS=2 "$exe" ) \
+                > "$RUNNER_TEMP/out-$side-$c.txt" 2>&1 &
+              pids+=($!)
+            done
+            while [ $i -lt 200 ]; do
+              alive=0; for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null && alive=1; done
+              [ $alive = 0 ] && break
+              sleep 0.1; i=$((i+1))
+            done
+            for p in "${pids[@]}"; do
+              runs[$side]=$((${runs[$side]:-0}+1))
+              if kill -0 "$p" 2>/dev/null; then
+                hangs[$side]=$((${hangs[$side]:-0}+1))
+                stamp="$side-$(date +%s)-$p"
+                echo "::warning::HANG $side (pid $p) at $(date -u +%T)"
+                target/release/tondo dump "$p" --output "$RUNNER_TEMP/hangs/$stamp.dump.json" > "$RUNNER_TEMP/hangs/$stamp.dump.txt" 2>&1 || true
+                target/release/tondo dump read "$RUNNER_TEMP/hangs/$stamp.dump.json" why >> "$RUNNER_TEMP/hangs/$stamp.dump.txt" 2>&1 || true
+                kill -9 "$p" 2>/dev/null || true
+              fi
+              wait "$p" 2>/dev/null && e=0 || e=$?
+              if [ "$e" -ne 0 ] && [ "$e" -ne 137 ]; then
+                fails[$side]=$((${fails[$side]:-0}+1)); echo "exit $e $side"
+                cp "$RUNNER_TEMP/out-$side-1.txt" "$RUNNER_TEMP/hangs/fail-$side-$(date +%s).txt" 2>/dev/null || true
+              fi
+            done
+          }
+          deadline=$(( $(date +%s) + 2400 ))
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            round main "$RUNNER_TEMP/ws-main"
+            round new "$RUNNER_TEMP/ws-new"
+          done
+          deadline=$(( $(date +%s) + 600 ))
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            round two "$RUNNER_TEMP/th-new"
+          done
+          {
+            echo "### Shard ${{ matrix.shard }} on ubuntu-22.04-arm, $copies copies at once"
+            echo "- workers_seeking.to, main (defd9a33): ${runs[main]:-0} runs, ${hangs[main]:-0} hangs, ${fails[main]:-0} failures"
+            echo "- workers_seeking.to, the mend (82c9ce27): ${runs[new]:-0} runs, ${hangs[new]:-0} hangs, ${fails[new]:-0} failures"
+            echo "- workers_two_held.to, the mend: ${runs[two]:-0} runs, ${hangs[two]:-0} hangs, ${fails[two]:-0} failures"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hangs-${{ matrix.shard }}
+          path: ${{ runner.temp }}/hangs
+          if-no-files-found: ignore
