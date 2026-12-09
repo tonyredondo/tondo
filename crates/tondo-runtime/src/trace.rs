@@ -410,10 +410,10 @@ pub(crate) fn line_start(function: &str, line: u32) -> Option<usize> {
 /// Where a walk of the stack from `fp` should start to reach compiled code:
 /// at `fp`, unless no frame of compiled code follows it, because code
 /// without frame pointers in between, as Rust's standard library, used the
-/// register for its own values. Then the stack above is searched for the
-/// first return to a call of compiled code whose frame record, below it,
-/// links to its caller's: a few kilobytes above, where the runtime's own
-/// calls end.
+/// register for its own values. Then the stack above the frames the chain
+/// reaches is searched for the first return to a call of compiled code
+/// whose chain of frame records holds from there to the stack's end: a few
+/// kilobytes above, where the runtime's own calls end.
 pub(crate) fn through(fp: usize, bounds: (usize, usize)) -> usize {
     searched(fp, bounds, |address| resolve(address).is_some())
 }
@@ -421,32 +421,63 @@ pub(crate) fn through(fp: usize, bounds: (usize, usize)) -> usize {
 /// `through`, with what tells a return to compiled code. A word that looks
 /// like one may be left from a call that returned, where a frame of the
 /// library now keeps what it has not written yet: its record is taken only
-/// when it links to another, as `linked` says.
+/// where its chain holds, as `holds` says.
 fn searched(fp: usize, bounds: (usize, usize), compiled: impl Fn(usize) -> bool) -> usize {
     if walk(fp, bounds).any(&compiled) {
         return fp;
     }
-    let start = fp.max(bounds.0 + 8).next_multiple_of(8);
+    let start = past_own(fp, bounds).max(bounds.0 + 8).next_multiple_of(8);
     let found = (start..bounds.1.saturating_sub(8)).step_by(8).take(1024).find(|&slot| {
         let word = unsafe { *(slot as *const usize) };
-        compiled(word) && linked(slot - 8, bounds, &compiled)
+        compiled(word) && holds(slot - 8, bounds, &compiled)
     });
     found.map_or(fp, |slot| slot - 8)
 }
 
-/// Whether the frame record at `record` links to the frame of its caller,
-/// past it on the stack: one whose return is to compiled code too, or, for
-/// the first function a task runs, the trampoline's, the stack's first
-/// record (`tasks::first_record`).
-fn linked(record: usize, (_, top): (usize, usize), compiled: impl Fn(usize) -> bool) -> bool {
-    let next = |at: usize| {
-        let to = unsafe { *(at as *const usize) };
-        (to > at && to.is_multiple_of(8) && to.checked_add(16).is_some_and(|end| end <= top)).then_some(to)
-    };
-    next(record).is_some_and(|caller| {
-        compiled(unsafe { *((caller + 8) as *const usize) })
-            || next(caller).is_some_and(|first| unsafe { crate::tasks::first_record(first, top) })
-    })
+/// Where the frames that the chain from `fp` reaches end, each returning
+/// into code and linking to the next past it. A word left inside them may
+/// link to them, as they are where a call was; the caller of compiled code
+/// is above them.
+fn past_own(fp: usize, (bottom, top): (usize, usize)) -> usize {
+    let (mut at, mut end) = (fp, fp);
+    while at >= bottom && at.is_multiple_of(8) && at.checked_add(16).is_some_and(|after| after <= top) {
+        let (next, address) = unsafe { (*(at as *const usize), *((at + 8) as *const usize)) };
+        if !super::unwinding::in_code(address) {
+            break;
+        }
+        end = at + 16;
+        if next <= at {
+            break;
+        }
+        at = next;
+    }
+    end
+}
+
+/// Whether the chain of frame records from `record` holds to the stack's
+/// end: each returns into code, compiled code's or that of an object the
+/// program loaded (`unwinding::in_code`), and links to the next past it
+/// within the stack, up to one whose frame pointer is 0. There the frames
+/// that start a thread return into code, and the trampoline's record, the
+/// first of a task's stack, into none on x86-64 (`tasks::first_record`). A
+/// word left from a call that returned links to a frame that has gone, or
+/// to none, sooner or later.
+fn holds(record: usize, (_, top): (usize, usize), compiled: impl Fn(usize) -> bool) -> bool {
+    let mut at = record;
+    loop {
+        let (next, address) = unsafe { (*(at as *const usize), *((at + 8) as *const usize)) };
+        if address != 0 && !compiled(address) && !super::unwinding::in_code(address) {
+            return false;
+        }
+        if next == 0 {
+            return address != 0 || unsafe { crate::tasks::first_record(at, top) };
+        }
+        let within = next > at && next.is_multiple_of(8) && next.checked_add(16).is_some_and(|end| end <= top);
+        if address == 0 || !within {
+            return false;
+        }
+        at = next;
+    }
 }
 
 /// Whether the instruction at `pc` is compiled code's.
@@ -1499,15 +1530,23 @@ mod tests {
     }
 
     /// Where the chain of frame pointers breaks, a search of the stack
-    /// passes over a return to compiled code that a call which returned
-    /// left, whose record links to no caller: one whose return is a word
-    /// into the statics, or one whose frame pointer is 0 in the middle of the
-    /// stack. It takes the record of the call to the library, which links to
-    /// its caller's, of compiled code or the trampoline's, the stack's first.
+    /// above the frames it reaches takes the first return to compiled code
+    /// whose chain of records holds to the stack's end. It passes over the
+    /// records that calls which returned left: one whose chain goes on to a
+    /// word into the statics, or into the stack, as a caller's place now
+    /// holds other values, or to a pair of 0 that is not the stack's first
+    /// record, or to a frame pointer below it. And over one left inside the
+    /// frames the chain from where it starts reaches, which would link to
+    /// them, where no compiled code calls the runtime.
     #[test]
-    fn a_search_of_the_stack_takes_only_a_record_that_links() {
+    fn a_search_of_the_stack_takes_only_a_record_whose_chain_holds() {
         static WORD: usize = 0;
         let compiled = |address: usize| (0x1000..0x1100).contains(&address);
+        crate::heap::prepare();
+        let runtime = super::walk as fn(usize, (usize, usize)) -> super::Walk as usize + 4;
+        let library = libc::getpid as unsafe extern "C" fn() -> libc::pid_t as usize + 4;
+        let data = &WORD as *const usize as usize;
+        let trampoline = crate::tasks::trampoline as *const () as usize;
         #[repr(align(16))]
         struct Stack([usize; 64]);
         let mut stack = Stack([0; 64]);
@@ -1519,28 +1558,41 @@ mod tests {
             base.add(index).write(caller);
             base.add(index + 1).write(address);
         };
-        let bounds = (at(0), at(64));
-        // The library's frame: its record holds a frame pointer of 0, as the
-        // library used the register for its own values.
-        record(0, 0, 0x2000);
+        let search = || super::searched(at(0), (at(0), at(64)), compiled);
+        // The runtime's frames from where the search starts, up to the
+        // library's, which used the register for its own values.
+        record(0, at(4), runtime);
+        record(4, 3, runtime);
         // Left by calls that returned.
-        record(2, at(10), 0x1000);
-        record(10, 0, &WORD as *const usize as usize);
-        record(4, at(14), 0x1010);
-        record(14, at(16), 0x2010);
-        // The record of the call to the library, and its caller's.
-        record(20, at(24), 0x1020);
-        record(24, at(40), 0x1030);
-        assert_eq!(super::searched(at(0), bounds, compiled), at(20));
-        // The first function the task runs, which the trampoline called:
-        // its record, at the top on x86-64, holds the trampoline's address
-        // on arm64.
-        record(24, at(62), 0x2020);
-        let trampoline = crate::tasks::trampoline as *const () as usize;
+        record(6, at(32), 0x1000);
+        record(32, 0, data);
+        record(8, at(34), 0x1010);
+        record(34, at(36), at(50));
+        record(10, at(36), 0x1020);
+        record(36, at(38), runtime);
+        record(38, at(44), data);
+        record(12, at(42), 0x1030);
+        record(42, 0, 0);
+        record(14, at(46), 0x1040);
+        record(46, 5, runtime);
+        // The call to the library: its caller, a closure that a native of the
+        // runtime called, the native's caller and its own, C's, and the
+        // trampoline's record, the stack's first: its frame pointer is 0,
+        // and beside it, at the top on x86-64, nothing wrote a return; on
+        // arm64 it holds the trampoline's own address.
+        record(20, at(24), 0x1050);
+        record(24, at(28), runtime);
+        record(28, at(48), 0x1060);
+        record(48, at(62), library);
         record(62, 0, if cfg!(target_arch = "x86_64") { 0 } else { trampoline });
-        assert_eq!(super::searched(at(0), bounds, compiled), at(20));
-        // A chain that holds nowhere leaves the walk where it was.
-        record(62, at(63), trampoline);
-        assert_eq!(super::searched(at(0), bounds, compiled), at(0));
+        assert_eq!(search(), at(20));
+        // A chain cut short holds nowhere: the walk stays where it was.
+        record(48, 9, library);
+        assert_eq!(search(), at(0));
+        // The runtime's frames reach the trampoline: a record left among
+        // them, which links to them, is no call of compiled code's.
+        record(4, at(62), runtime);
+        record(2, at(4), 0x1070);
+        assert_eq!(search(), at(0));
     }
 }

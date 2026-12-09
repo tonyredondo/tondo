@@ -11770,14 +11770,20 @@ is above there, and the search that finds a task's code under frames
 without frame pointers could only find a word that a call left. No test
 can hold that, as no program puts such a word there.
 
-That search takes a return to compiled code only where the frame record
-below it links to its caller's: past it on the stack, and returning to
-compiled code too or the trampoline's, the first record of a task's
-stack. A return that a call left in a frame of the library, which had
-not written over it, otherwise started the walk at a record of no frame:
-a debug build of a program that profiles every allocation while the
-host's futures run on its main task gave 124 such stacks, whose addresses
-a replay did not repeat.
+That search takes a return to compiled code only where the chain of
+frame records from it holds to the stack's end: each returning into code,
+compiled code's or that of an object the program loaded, and linking to
+the next past it within the stack, up to one whose frame pointer is 0, as
+the trampoline's and those of the frames that start a thread are. It
+searches above the frames the chain from the allocation reaches, as a
+word left among them would link to them. A return that a call left in a
+frame of the library, which had not written over it, otherwise started
+the walk at a record of no frame: a debug build of a program that
+profiles every allocation while the host's futures run on its main task
+gave 124 such stacks, whose addresses a replay did not repeat. A test of
+the next record or two still took such words, as a frame that had gone
+links to others that have gone too; over every case of a debug build,
+the whole chain took none, and kept more frames of compiled code.
 
 ## What a request allocates is held by a test
 

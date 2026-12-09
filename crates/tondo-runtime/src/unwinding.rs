@@ -6,6 +6,8 @@
 
 #![cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
 /// The registers of a frame, by their DWARF numbers.
 pub(crate) type Registers = [Option<usize>; 32];
 /// What a task left as it switched out: its registers, and where it goes on.
@@ -118,6 +120,91 @@ fn index() -> Option<usize> {
     let base = headers.as_ptr() as usize - own;
     headers.iter().find(|h| h.p_type == libc::PT_GNU_EH_FRAME).map(|h| base + h.p_vaddr as usize)
 }
+
+/// The code of every object the program had loaded when `find_code`
+/// looked, executable and libraries: where each part starts and ends.
+static CODE: [[AtomicUsize; 2]; 256] = [const { [const { AtomicUsize::new(0) }; 2] }; 256];
+/// How many parts of `CODE` hold code; none until `find_code` looked.
+static CODES: AtomicUsize = AtomicUsize::new(0);
+static FINDING: AtomicBool = AtomicBool::new(false);
+
+/// Whether `address` is in the code of an object the program had loaded
+/// when `find_code` looked: never looked up here, as an allocation or a
+/// dump's copy may come here while the loader's lock is held, by another
+/// thread or, in a copy, by none, for good.
+pub(crate) fn in_code(address: usize) -> bool {
+    let count = CODES.load(Ordering::Acquire);
+    CODE[..count]
+        .iter()
+        .any(|[start, end]| (start.load(Ordering::Relaxed)..end.load(Ordering::Relaxed)).contains(&address))
+}
+
+/// Keeps a part of code at `count`, if there is room.
+fn keep(count: &mut usize, start: usize, end: usize) {
+    if let Some([at, to]) = CODE.get(*count) {
+        at.store(start, Ordering::Relaxed);
+        to.store(end, Ordering::Relaxed);
+        *count += 1;
+    }
+}
+
+/// Whether this call is the one to look for the code: the first.
+fn first_to_find() -> bool {
+    CODES.load(Ordering::Acquire) == 0 && !FINDING.swap(true, Ordering::AcqRel)
+}
+
+/// Looks for the code of every object in the loader's list, once, in the
+/// program's own course: before what samples its allocations or tracks its
+/// objects, and so before a dump of a program that is watched or of a
+/// debug build makes its copy. Each object's segments that run.
+#[cfg(target_os = "linux")]
+pub(crate) fn find_code() {
+    unsafe extern "C" fn object(info: *mut libc::dl_phdr_info, _: libc::size_t, count: *mut libc::c_void) -> i32 {
+        let (info, count) = unsafe { (&*info, &mut *count.cast::<usize>()) };
+        if info.dlpi_phdr.is_null() {
+            return 0;
+        }
+        let headers = unsafe { std::slice::from_raw_parts(info.dlpi_phdr, info.dlpi_phnum as usize) };
+        for h in headers.iter().filter(|h| h.p_type == libc::PT_LOAD && h.p_flags & libc::PF_X != 0) {
+            let start = info.dlpi_addr as usize + h.p_vaddr as usize;
+            keep(count, start, start + h.p_memsz as usize);
+        }
+        0
+    }
+    if first_to_find() {
+        let mut count = 0usize;
+        unsafe { libc::dl_iterate_phdr(Some(object), (&raw mut count).cast()) };
+        CODES.store(count, Ordering::Release);
+    }
+}
+
+/// As on Linux: each image's section of code.
+#[cfg(target_os = "macos")]
+pub(crate) fn find_code() {
+    unsafe extern "C" {
+        fn _dyld_image_count() -> u32;
+        fn _dyld_get_image_header(index: u32) -> *const u8;
+        fn getsectiondata(header: *const u8, segment: *const i8, section: *const i8, size: *mut u64) -> *const u8;
+    }
+    if first_to_find() {
+        let mut count = 0usize;
+        for index in 0..unsafe { _dyld_image_count() } {
+            let header = unsafe { _dyld_get_image_header(index) };
+            let mut size = 0;
+            let at = match header.is_null() {
+                true => std::ptr::null(),
+                false => unsafe { getsectiondata(header, c"__TEXT".as_ptr(), c"__text".as_ptr(), &mut size) },
+            };
+            if !at.is_null() {
+                keep(&mut count, at as usize, at as usize + size as usize);
+            }
+        }
+        CODES.store(count, Ordering::Release);
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn find_code() {}
 
 /// The description of the code at `pc`: where it starts and its record.
 #[cfg(target_os = "linux")]

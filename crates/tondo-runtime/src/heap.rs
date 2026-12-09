@@ -88,8 +88,10 @@ static REGION_ADDRESSES: [AtomicUsize; REGION_SAMPLES] = [const { AtomicUsize::n
 static REGION_SAMPLED: AtomicPtr<Sample> = AtomicPtr::new(std::ptr::null_mut());
 static REGION_DROPPED: AtomicU64 = AtomicU64::new(0);
 
-/// Makes the samples' tables, before any sample is taken.
+/// Makes the samples' tables, before any sample is taken, and finds the
+/// code of the program's objects, which a search of their stacks reads.
 pub(crate) fn prepare() {
+    super::unwinding::find_code();
     // `TONDO_HEAP_RATE`: bytes between two samples, for a closer count.
     let asked = super::config::config().heap_rate.as_deref().and_then(|rate| rate.parse::<u64>().ok());
     if let Some(rate) = asked.filter(|&rate| rate > 0) {
@@ -393,6 +395,7 @@ impl Drop for Quiet {
 
 /// A debug build tracks every object from now on.
 pub(crate) fn track_objects() {
+    super::unwinding::find_code();
     OBJECTS_ON.store(true, Ordering::Relaxed);
 }
 
