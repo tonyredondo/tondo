@@ -1,0 +1,222 @@
+// The code the toolchain writes for a type, its encoding, decoding and
+// reflection, a message of protobuf, a plugin's contract and an interface
+// of C, binds names of its own that no declaration of the module takes:
+// the module declares each name it bound before, and a method of the
+// contract names a parameter as a function of the module.
+
+import std.console
+import std.ffi
+import std.json
+import std.plugin
+import std.protobuf
+import std.reflect
+
+type Point = {
+    x: Int
+    y: Int? = none
+}
+
+enum Shape {
+    Dot
+    Circle(Int)
+    Rect { w: Int, h: Int }
+}
+
+pub enum Status {
+    @protobuf.Value(0)
+    Unspecified
+    @protobuf.Value(1)
+    Active
+    Unrecognized(Int32)
+}
+
+pub enum Contact {
+    @protobuf.Field(7)
+    Email(String)
+    @protobuf.Field(8)
+    Phone(Int32)
+}
+
+pub type Inner = {
+    @protobuf.Field(1)
+    number: String = ""
+}
+
+@protobuf.Name("names.v1.User")
+pub type User = {
+    @protobuf.Field(1)
+    name: String = ""
+    @protobuf.Field(2)
+    scores: Array[Int32] = []
+    @protobuf.Field(3)
+    tags: Map[String, Int32] = [:]
+    @protobuf.Field(4)
+    status: Status = Status.Unspecified
+    @protobuf.Field(5)
+    inner: Inner? = none
+    contact: Contact? = none
+    @protobuf.Field(10, encoding: protobuf.Encoding.Wrapper)
+    nickname: String? = none
+}
+
+@plugin.Contract
+pub trait Greeter {
+    fn greet(self, first: String): String ! plugin.Error
+}
+
+@ffi.Interface(id: "6B29FC40-CA47-1067-B31D-00DD010662DA")
+pub trait Counter: ffi.Unknown {
+    fn add(self, amount: Int32): Int32 ! ffi.HResult
+}
+
+type Adds = {
+    base: Int32
+}
+
+impl Counter for Adds {
+    fn add(self, by: Int32): Int32 ! ffi.HResult {
+        self.base + by
+    }
+}
+
+fn first(values: Array[Int]): Int {
+    values[0]
+}
+
+fn out(): Int {
+    1
+}
+
+fn input(): Int {
+    1
+}
+
+fn value(): Int {
+    1
+}
+
+fn error(): Int {
+    1
+}
+
+fn found(): Int {
+    1
+}
+
+fn chosen(): Int {
+    1
+}
+
+fn wrapped(): Int {
+    1
+}
+
+fn item(): Int {
+    1
+}
+
+fn key(): Int {
+    1
+}
+
+fn field(): Int {
+    1
+}
+
+fn document(): Int {
+    1
+}
+
+fn number(): Int {
+    1
+}
+
+fn name(): Int {
+    1
+}
+
+fn entryKey(): Int {
+    1
+}
+
+fn entryValue(): Int {
+    1
+}
+
+fn present(): Int {
+    1
+}
+
+fn result(): Int {
+    1
+}
+
+fn call(): Int {
+    1
+}
+
+fn table(): Int {
+    1
+}
+
+fn id(): Int {
+    1
+}
+
+fn main() {
+    let point: Point = json.decode("{{\"x\": 1}}") ?? Point { x: 0 }
+    let shape: Shape = json.decode("{{\"Rect\": {{\"w\": 2, \"h\": 3}}}}") ?? Shape.Dot
+    console.println(
+        "{json.encode(point)} {json.encode(shape)} {point.reflectShow(false)} {shape.reflectVariant()}",
+    )
+    let user = User {
+        name: "Ada"
+        scores: [1, 2]
+        tags: ["x": 1]
+        inner: Inner { number: "5" }
+        contact: Contact.Email("e")
+        nickname: "n"
+    }
+    let back: User = protobuf.decode(protobuf.encode(user)) ?? User {}
+    let text = protobuf.toJson(user) ?? ""
+    let read: User = protobuf.fromJson(text) ?? User {}
+    console.println(
+        "{back.name} {back.scores} {back.tags} {back.inner?.number} {back.nickname} {back.status}",
+    )
+    console.println("{text} {read.name} {read.contact}")
+    let counter = unsafe { CounterObject.of(ffi.object(Adds { base: 40i32 })) }
+    console.println("{counter.add(2i32)} {GreeterPlugin.load("missing").isErr()}")
+    // What C is given lives until it is released.
+    _ = counter.release()
+    let names = [
+        out(),
+        input(),
+        value(),
+        error(),
+        found(),
+        chosen(),
+        wrapped(),
+        item(),
+        key(),
+        field(),
+        document(),
+    ]
+    let more = [
+        number(),
+        name(),
+        entryKey(),
+        entryValue(),
+        present(),
+        result(),
+        call(),
+        table(),
+        id(),
+    ]
+    console.println("{first([names.length() + more.length()])}")
+}
+
+// expect-stdout: {"x":1,"y":null} {"Rect":{"w":2,"h":3}} Point { x: 1, y: none } some(Rect)
+// expect-stdout: Ada [1, 2] [x: 1] some(5) some(n) Unspecified
+// expect-stdout: {"name":"Ada","scores":[1,2],"tags":{"x":1},"inner":{"number":"5"},"email":"e","nickname":"n"} Ada some(Email(e))
+// expect-stdout: ok(42) true
+// expect-stdout: 20

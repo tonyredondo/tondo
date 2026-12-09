@@ -250,11 +250,13 @@ fn method(f: &ast::FnDecl) -> Option<Method> {
         if param.mode != ast::Mode::Value || param.variadic {
             return None;
         }
-        // The derived code passes each on by its name: one it cannot name,
-        // as `_`, or that its own would shadow, gets one of its own.
+        // The derived code passes each on by a name of its own, which no
+        // declaration of the module can take: `_` gets its place.
         let name = &param.name.name;
-        let own = name.starts_with('_') || ["table", "call", "result"].contains(&name.as_str());
-        let name = if own { format!("argument{}", index + 1) } else { name.clone() };
+        let name = match name.starts_with('_') {
+            true => format!("__param{}", index + 1),
+            false => format!("__param_{name}"),
+        };
         named.push((name, param.ty.clone()?));
     }
     Some(Method { name: f.name.name.clone(), params: named, result: f.result.clone() })
@@ -518,7 +520,7 @@ impl Writer {
         if counted.is_some() {
             out.push_str(&format!(
                 "impl {ffi}Unknown for {target} {{\n    \
-                 fn queryInterface(self, id: Pointer[{ffi}Guid], found: Pointer[Pointer[{ffi}Void]]): {ffi}HResult {{\n        \
+                 fn queryInterface(self, __id: Pointer[{ffi}Guid], __found: Pointer[Pointer[{ffi}Void]]): {ffi}HResult {{\n        \
                  {ffi}HResult.NotImplemented\n    }}\n    fn addRef(self): UInt32 {{\n        1u32\n    }}\n    \
                  fn release(self): UInt32 {{\n        1u32\n    }}\n}}\n\n"
             ));
@@ -626,23 +628,23 @@ impl Writer {
         let result = method.result.as_ref().map(|r| self.written(r, origin, sources));
         let (signature, body) = match method.result.as_ref().map(|r| &r.kind) {
             Some(ast::TypeKind::Result { ok, .. }) => {
-                let fails = "        if result.isFailure() {\n";
+                let fails = "        if __result.isFailure() {\n";
                 match ok {
                     Some(ok) => {
                         let value = self.written(ok, origin, sources);
                         types.push(format!("Pointer[{value}]"));
-                        args.push("out".into());
+                        args.push("__out".into());
                         let body = format!(
-                            "        let out = {ffi}allocate[{value}]()\n        let result = call({})\n{fails}            \
-                             {ffi}free(out)\n            fail result\n        }}\n        let value = out.read()\n        \
-                             {ffi}free(out)\n        value\n",
+                            "        let __out = {ffi}allocate[{value}]()\n        let __result = __call({})\n{fails}            \
+                             {ffi}free(__out)\n            fail __result\n        }}\n        let __value = __out.read()\n        \
+                             {ffi}free(__out)\n        __value\n",
                             args.join(", ")
                         );
                         (format!("extern fn({}): {ffi}HResult", types.join(", ")), body)
                     }
                     None => {
                         let body = format!(
-                            "        let result = call({})\n{fails}            fail result\n        }}\n",
+                            "        let __result = __call({})\n{fails}            fail __result\n        }}\n",
                             args.join(", ")
                         );
                         (format!("extern fn({}): {ffi}HResult", types.join(", ")), body)
@@ -651,13 +653,13 @@ impl Writer {
             }
             _ => {
                 let given = result.as_ref().map(|r| format!(": {r}")).unwrap_or_default();
-                (format!("extern fn({}){given}", types.join(", ")), format!("        call({})\n", args.join(", ")))
+                (format!("extern fn({}){given}", types.join(", ")), format!("        __call({})\n", args.join(", ")))
             }
         };
         let given = result.map(|r| format!(": {r}")).unwrap_or_default();
         format!(
-            "    fn {}(self{}{}){given} {{\n        unsafe {{\n        let table = self.object.cast[UInt64]().read().toPointer[UInt64]()\n        \
-             let call = table.offset({index}).read().toFunction[{signature}]()\n{body}        }}\n    }}\n",
+            "    fn {}(self{}{}){given} {{\n        unsafe {{\n        let __table = self.object.cast[UInt64]().read().toPointer[UInt64]()\n        \
+             let __call = __table.offset({index}).read().toFunction[{signature}]()\n{body}        }}\n    }}\n",
             method.name,
             if declared.is_empty() { "" } else { ", " },
             declared.join(", ")

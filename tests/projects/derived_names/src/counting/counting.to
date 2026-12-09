@@ -1,0 +1,30 @@
+import std.ffi
+
+@ffi.Interface(id: "6B29FC40-CA47-1067-B31D-00DD010662DA")
+pub trait Counter: ffi.Unknown {
+    fn add(self, amount: Int32): Int32 ! ffi.HResult
+}
+
+fn out(): Int {
+    1
+}
+
+fn result(): Int {
+    1
+}
+
+fn value(): Int {
+    1
+}
+
+fn call(): Int {
+    1
+}
+
+fn table(): Int {
+    1
+}
+
+pub fn names(): Int {
+    out() + result() + value() + call() + table()
+}

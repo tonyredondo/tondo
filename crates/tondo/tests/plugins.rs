@@ -138,11 +138,19 @@ fn main() {
 }
 "#;
 
+/// What `calls` prints of a plugin however loaded.
+const CALLS: &str = "ok(good morning, Ada)\nok([HI, HI])\nerr(Rude(too many))\nerr(the plugin panicked: a negative count)\n\
+                     16 answers, the last good morning, caller 15\n";
+
 /// Builds the project in `dir` as a program and as a library.
 fn built(dir: &Path, api: &str) -> (PathBuf, PathBuf) {
+    built_with(dir, api, PROGRAM)
+}
+
+fn built_with(dir: &Path, api: &str, program: &str) -> (PathBuf, PathBuf) {
     std::fs::write(dir.join("tondo.toml"), "[package]\nname = \"greet\"\n").unwrap();
     std::fs::write(dir.join("src/api/api.to"), api).unwrap();
-    std::fs::write(dir.join("src/main.to"), PROGRAM).unwrap();
+    std::fs::write(dir.join("src/main.to"), program).unwrap();
     let (_, err, status) = tondo(dir, &["build", "--output", "app"]);
     assert_eq!(status, 0, "{err}");
     let (_, err, status) = tondo(dir, &["build", "--library", "--output", "lib"]);
@@ -161,8 +169,7 @@ fn run(program: &Path, args: &[&str]) -> String {
 fn a_contract_crosses_to_a_library_and_to_a_program_alike() {
     let dir = scratch("plugins-both");
     let (app, library) = built(&dir, CONTRACT);
-    let calls = "ok(good morning, Ada)\nok([HI, HI])\nerr(Rude(too many))\nerr(the plugin panicked: a negative count)\n\
-                 16 answers, the last good morning, caller 15\n";
+    let calls = CALLS;
     let no_load = if cfg!(target_os = "macos") { "16" } else { "4" };
     // macOS keeps an image with thread-local variables loaded, and musl
     // never unloads one.
@@ -182,6 +189,19 @@ fn a_contract_crosses_to_a_library_and_to_a_program_alike() {
     assert_eq!(status, 0, "{err}");
     let ended = run(&app, &["--program", app.to_str().unwrap(), marker.to_str().unwrap()]);
     assert!(ended.ends_with("ended\n"), "{ended}");
+}
+
+#[test]
+fn a_library_offers_its_plugin_whatever_its_module_declares() {
+    // The entries the toolchain writes go in the module of `@plugin.Export`,
+    // which declares every name they bound before.
+    let dir = scratch("plugins-names");
+    let names =
+        ["bytes", "length", "input", "inputLength", "output", "outputLength", "implementation", "method", "given"];
+    let declared: String = names.iter().map(|name| format!("\nfn {name}(): Int {{\n    1\n}}\n")).collect();
+    let used = format!("\npub fn declared(): Int {{\n    {}\n}}\n", names.map(|name| format!("{name}()")).join(" + "));
+    let (app, library) = built_with(&dir, CONTRACT, &format!("{PROGRAM}{declared}{used}"));
+    assert_eq!(run(&app, &["--library", library.to_str().unwrap()]), CALLS);
 }
 
 #[test]

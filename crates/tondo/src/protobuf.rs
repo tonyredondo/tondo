@@ -426,7 +426,7 @@ impl Generator<'_> {
         let mut failed = false;
         for field in fields {
             let fname = &field.name.name;
-            let local = format!("__{fname}");
+            let local = format!("__field_{fname}");
             // The field that keeps unknown fields needs no number, nor does
             // a `oneof`, whose variants have theirs.
             let plain = || Annotated { number: 0, encoding: "Default".into(), packed: true, name: None };
@@ -462,7 +462,7 @@ impl Generator<'_> {
                     continue;
                 }
                 unknown = Some(fname.clone());
-                let _ = writeln!(write, "        out.unknown(self.{fname})");
+                let _ = writeln!(write, "        __out.unknown(self.{fname})");
                 let _ = writeln!(locals, "        var {local} = {p}.UnknownFields {{}}");
                 parts.push(format!("{fname}: {local}"));
                 continue;
@@ -494,7 +494,7 @@ impl Generator<'_> {
             let json = named(&field.annotations).unwrap_or_else(|| json_name(&proto_name));
             let field_keys = keys(&json, &mut aliases, &proto_name);
             let path = format!("$.{json}");
-            let named_field = format!("out.field({json:?}, {proto_name:?})");
+            let named_field = format!("__out.field({json:?}, {proto_name:?})");
             match &shape {
                 Shape::Single(kind) => {
                     let value = format!("self.{fname}");
@@ -534,36 +534,38 @@ impl Generator<'_> {
                             arms.push_str(&self.arm(number, kind, fname, &local, true));
                             let _ = writeln!(
                                 checks,
-                                "        let {local}Read = match {local} {{\n            some(value) => value\n            none => fail input.missing({fname:?})\n        }}"
+                                "        let {local}Read = match {local} {{\n            some(__value) => __value\n            none => fail __input.missing({fname:?})\n        }}"
                             );
                             parts.push(format!("{fname}: {local}Read"));
                         }
                     }
                 }
                 Shape::Optional(Kind::OneOf(variants)) => {
-                    let _ =
-                        writeln!(write, "        match self.{fname} {{\n            some(chosen) => match chosen {{");
+                    let _ = writeln!(
+                        write,
+                        "        match self.{fname} {{\n            some(__chosen) => match __chosen {{"
+                    );
                     let _ = writeln!(
                         json_write,
-                        "        match self.{fname} {{\n            some(chosen) => match chosen {{"
+                        "        match self.{fname} {{\n            some(__chosen) => match __chosen {{"
                     );
                     for (variant, number, kind, proto) in variants {
                         let enum_name = ty.trim_end_matches('?');
                         let _ = writeln!(
                             write,
-                            "                {enum_name}.{variant}(value) => {}",
-                            put(kind, *number, "value")
+                            "                {enum_name}.{variant}(__value) => {}",
+                            put(kind, *number, "__value")
                         );
                         let json = json_name(proto);
                         let _ = writeln!(
                             json_write,
-                            "                {enum_name}.{variant}(value) => {{\n                    out.field({json:?}, {proto:?})\n                    {}\n                }}",
-                            json_put(kind, "value")
+                            "                {enum_name}.{variant}(__value) => {{\n                    __out.field({json:?}, {proto:?})\n                    {}\n                }}",
+                            json_put(kind, "__value")
                         );
-                        let read = json_read(kind, "field", &format!("$.{json}"));
+                        let read = json_read(kind, "__field", &format!("$.{json}"));
                         let arm = match kind {
                             Kind::Enum(_) => format!(
-                                "                {} => match {read} {{\n                    some(found) => {local} = some({enum_name}.{variant}(found))\n                    none => {{}}\n                }}\n",
+                                "                {} => match {read} {{\n                    some(__found) => {local} = some({enum_name}.{variant}(__found))\n                    none => {{}}\n                }}\n",
                                 keys(&json, &mut aliases, proto)
                             ),
                             _ => format!(
@@ -587,7 +589,7 @@ impl Generator<'_> {
                             let last = arms.rfind(&format!("                {number} =>")).unwrap_or(0);
                             arms.truncate(last);
                             arms.push_str(&format!(
-                                "                {number} => match {read} {{\n                    some(value) => {local} = some({enum_name}.{variant}(value))\n                    none => {{}}\n                }}\n"
+                                "                {number} => match {read} {{\n                    some(__value) => {local} = some({enum_name}.{variant}(__value))\n                    none => {{}}\n                }}\n"
                             ));
                         }
                     }
@@ -596,16 +598,16 @@ impl Generator<'_> {
                 Shape::Optional(kind) => {
                     let _ = writeln!(
                         write,
-                        "        match self.{fname} {{\n            some(value) => {}\n            none => {{}}\n        }}",
-                        put(kind, number, "value")
+                        "        match self.{fname} {{\n            some(__value) => {}\n            none => {{}}\n        }}",
+                        put(kind, number, "__value")
                     );
                     let _ = writeln!(locals, "        var {local}: {ty} = {}", default.as_deref().unwrap_or("none"));
                     arms.push_str(&self.arm(number, kind, fname, &local, true));
                     parts.push(format!("{fname}: {local}"));
                     let _ = writeln!(
                         json_write,
-                        "        match self.{fname} {{\n            some(value) => {{\n                {named_field}\n                {}\n            }}\n            none => {{}}\n        }}",
-                        json_put(kind, "value")
+                        "        match self.{fname} {{\n            some(__value) => {{\n                {named_field}\n                {}\n            }}\n            none => {{}}\n        }}",
+                        json_put(kind, "__value")
                     );
                     json_arms.push_str(&json_arm(&field_keys, kind, &path, &local, true));
                 }
@@ -613,25 +615,25 @@ impl Generator<'_> {
                     let Kind::Scalar(scalar) = kind else { unreachable!("a wrapper holds a scalar") };
                     let zero = zero(scalar);
                     let condition = match *scalar {
-                        "string" | "bytes" => "not value.isEmpty()".to_string(),
-                        _ => format!("value != {zero}"),
+                        "string" | "bytes" => "not __value.isEmpty()".to_string(),
+                        _ => format!("__value != {zero}"),
                     };
                     let _ = writeln!(
                         write,
-                        "        match self.{fname} {{\n            some(value) => {{\n                out.begin({number})\n                if {condition} {{\n                    {}\n                }}\n                out.end()\n            }}\n            none => {{}}\n        }}",
-                        put(kind, 1, "value")
+                        "        match self.{fname} {{\n            some(__value) => {{\n                __out.begin({number})\n                if {condition} {{\n                    {}\n                }}\n                __out.end()\n            }}\n            none => {{}}\n        }}",
+                        put(kind, 1, "__value")
                     );
                     let inner = ty.trim_end_matches('?');
                     let _ = writeln!(locals, "        var {local}: {ty} = {}", default.as_deref().unwrap_or("none"));
                     arms.push_str(&format!(
-                        "                {number} => {{\n                    input.enter({fname:?})?\n                    var wrapped: {inner} = {zero}\n                    for {{\n                        match input.next()? {{\n                            0 => break\n                            1 => wrapped = {}\n                            _ => input.skip()?\n                        }}\n                    }}\n                    {local} = some(wrapped)\n                }}\n",
+                        "                {number} => {{\n                    __input.enter({fname:?})?\n                    var __wrapped: {inner} = {zero}\n                    for {{\n                        match __input.next()? {{\n                            0 => break\n                            1 => __wrapped = {}\n                            _ => __input.skip()?\n                        }}\n                    }}\n                    {local} = some(__wrapped)\n                }}\n",
                         self.read(kind, fname)
                     ));
                     parts.push(format!("{fname}: {local}"));
                     let _ = writeln!(
                         json_write,
-                        "        match self.{fname} {{\n            some(value) => {{\n                {named_field}\n                {}\n            }}\n            none => {{}}\n        }}",
-                        json_put(kind, "value")
+                        "        match self.{fname} {{\n            some(__value) => {{\n                {named_field}\n                {}\n            }}\n            none => {{}}\n        }}",
+                        json_put(kind, "__value")
                     );
                     json_arms.push_str(&json_arm(&field_keys, kind, &path, &local, true));
                 }
@@ -641,27 +643,27 @@ impl Generator<'_> {
                     if packable && annotated.packed {
                         let _ = writeln!(
                             write,
-                            "        if not self.{fname}.isEmpty() {{\n            out.begin({number})\n            for value in self.{fname} {{\n                {}\n            }}\n            out.end()\n        }}",
-                            put(kind, 0, "value")
+                            "        if not self.{fname}.isEmpty() {{\n            __out.begin({number})\n            for __value in self.{fname} {{\n                {}\n            }}\n            __out.end()\n        }}",
+                            put(kind, 0, "__value")
                         );
                     } else {
                         let _ = writeln!(
                             write,
-                            "        for value in self.{fname} {{\n            {}\n        }}",
-                            put(kind, number, "value")
+                            "        for __value in self.{fname} {{\n            {}\n        }}",
+                            put(kind, number, "__value")
                         );
                     }
                     let _ = writeln!(locals, "        var {local}: {ty} = {}", default.as_deref().unwrap_or("[]"));
                     let read = self.read(kind, fname);
                     let push = match kind {
                         Kind::Enum(_) => format!(
-                            "match {read} {{\n                    some(value) => {local}.push(value)\n                    none => {{}}\n                }}"
+                            "match {read} {{\n                    some(__value) => {local}.push(__value)\n                    none => {{}}\n                }}"
                         ),
                         _ => format!("{local}.push({read})"),
                     };
                     if packable {
                         arms.push_str(&format!(
-                            "                {number} => if input.isPacked() {{\n                    input.enterPacked({fname:?})?\n                    for input.more() {{\n                        {push}\n                    }}\n                }} else {{\n                    {push}\n                }}\n"
+                            "                {number} => if __input.isPacked() {{\n                    __input.enterPacked({fname:?})?\n                    for __input.more() {{\n                        {push}\n                    }}\n                }} else {{\n                    {push}\n                }}\n"
                         ));
                     } else {
                         arms.push_str(&format!("                {number} => {push}\n"));
@@ -669,38 +671,38 @@ impl Generator<'_> {
                     parts.push(format!("{fname}: {local}"));
                     let _ = writeln!(
                         json_write,
-                        "        if not self.{fname}.isEmpty() {{\n            {named_field}\n            out.beginArray()\n            for value in self.{fname} {{\n                {}\n            }}\n            out.endArray()\n        }}",
-                        json_put(kind, "value")
+                        "        if not self.{fname}.isEmpty() {{\n            {named_field}\n            __out.beginArray()\n            for __value in self.{fname} {{\n                {}\n            }}\n            __out.endArray()\n        }}",
+                        json_put(kind, "__value")
                     );
-                    let read = json_read(kind, "item", &path);
+                    let read = json_read(kind, "__item", &path);
                     let push = match kind {
                         Kind::Enum(_) => format!(
-                            "match {read} {{\n                        some(found) => {local}.push(found)\n                        none => {{}}\n                    }}"
+                            "match {read} {{\n                        some(__found) => {local}.push(__found)\n                        none => {{}}\n                    }}"
                         ),
                         _ => format!("{local}.push({read})"),
                     };
                     let _ = writeln!(
                         json_arms,
-                        "                {field_keys} => {{\n                    for item in input.array(field, {path:?})? {{\n                        {push}\n                    }}\n                }}"
+                        "                {field_keys} => {{\n                    for __item in __input.array(__field, {path:?})? {{\n                        {push}\n                    }}\n                }}"
                     );
                 }
                 Shape::Map(key, value) => {
                     let _ = writeln!(
                         write,
-                        "        for (key, value) in {p}.entries(self.{fname}, out.deterministic()) {{\n            out.begin({number})\n            {}\n            {}\n            out.end()\n        }}",
-                        put(key, 1, "key"),
-                        put(value, 2, "value")
+                        "        for (__key, __value) in {p}.entries(self.{fname}, __out.deterministic()) {{\n            __out.begin({number})\n            {}\n            {}\n            __out.end()\n        }}",
+                        put(key, 1, "__key"),
+                        put(value, 2, "__value")
                     );
                     let ast::TypeKind::Path { args, .. } = &field.ty.kind else { unreachable!("a map") };
                     let (key_ty, value_ty) = (self.text(args[0].span), self.text(args[1].span));
                     let Kind::Scalar(key_scalar) = key else { unreachable!("a key is a scalar") };
                     let _ = writeln!(locals, "        var {local}: {ty} = {}", default.as_deref().unwrap_or("[:]"));
                     let read_value = match value {
-                        Kind::Enum(_) => format!("entryValue = {}", self.read(value, fname)),
-                        _ => format!("entryValue = some({})", self.read(value, fname)),
+                        Kind::Enum(_) => format!("__entryValue = {}", self.read(value, fname)),
+                        _ => format!("__entryValue = some({})", self.read(value, fname)),
                     };
                     arms.push_str(&format!(
-                        "                {number} => {{\n                    input.enter({fname:?})?\n                    var entryKey: {key_ty} = {}\n                    var entryValue: {value_ty}? = none\n                    for {{\n                        match input.next()? {{\n                            0 => break\n                            1 => entryKey = {}\n                            2 => {read_value}\n                            _ => input.skip()?\n                        }}\n                    }}\n                    {local}[entryKey] = match entryValue {{\n                        some(present) => present\n                        none => {}\n                    }}\n                }}\n",
+                        "                {number} => {{\n                    __input.enter({fname:?})?\n                    var __entryKey: {key_ty} = {}\n                    var __entryValue: {value_ty}? = none\n                    for {{\n                        match __input.next()? {{\n                            0 => break\n                            1 => __entryKey = {}\n                            2 => {read_value}\n                            _ => __input.skip()?\n                        }}\n                    }}\n                    {local}[__entryKey] = match __entryValue {{\n                        some(__present) => __present\n                        none => {}\n                    }}\n                }}\n",
                         zero(key_scalar),
                         self.read(key, fname),
                         self.missing_value(value)
@@ -708,24 +710,24 @@ impl Generator<'_> {
                     parts.push(format!("{fname}: {local}"));
                     let _ = writeln!(
                         json_write,
-                        "        if not self.{fname}.isEmpty() {{\n            {named_field}\n            out.begin()\n            for (key, value) in {p}.entries(self.{fname}, true) {{\n                out.key(\"{{key}}\")\n                {}\n            }}\n            out.end()\n        }}",
-                        json_put(value, "value")
+                        "        if not self.{fname}.isEmpty() {{\n            {named_field}\n            __out.begin()\n            for (__key, __value) in {p}.entries(self.{fname}, true) {{\n                __out.key(\"{{__key}}\")\n                {}\n            }}\n            __out.end()\n        }}",
+                        json_put(value, "__value")
                     );
                     let key_read = match *key_scalar {
-                        "string" => "entryKey".to_string(),
-                        "bool" => format!("input.boolKey(entryKey, {path:?})?"),
-                        scalar => format!("input.{}(input.text(entryKey), {path:?})?", json_method(scalar)),
+                        "string" => "__entryKey".to_string(),
+                        "bool" => format!("__input.boolKey(__entryKey, {path:?})?"),
+                        scalar => format!("__input.{}(__input.text(__entryKey), {path:?})?", json_method(scalar)),
                     };
-                    let read = json_read(value, "entryValue", &path);
+                    let read = json_read(value, "__entryValue", &path);
                     let put_entry = match value {
                         Kind::Enum(_) => format!(
-                            "match {read} {{\n                        some(found) => {local}[{key_read}] = found\n                        none => {{}}\n                    }}"
+                            "match {read} {{\n                        some(__found) => {local}[{key_read}] = __found\n                        none => {{}}\n                    }}"
                         ),
                         _ => format!("{local}[{key_read}] = {read}"),
                     };
                     let _ = writeln!(
                         json_arms,
-                        "                {field_keys} => {{\n                    for (entryKey, entryValue) in input.entries(field, {path:?})? {{\n                        {put_entry}\n                    }}\n                }}"
+                        "                {field_keys} => {{\n                    for (__entryKey, __entryValue) in __input.entries(__field, {path:?})? {{\n                        {put_entry}\n                    }}\n                }}"
                     );
                 }
                 Shape::Unknown => unreachable!("handled above"),
@@ -735,32 +737,32 @@ impl Generator<'_> {
             return None;
         }
         let fallback = match &unknown {
-            Some(field) => format!("__{field} = input.keep(__{field})?"),
-            None => "input.skip()?".to_string(),
+            Some(field) => format!("__field_{field} = __input.keep(__field_{field})?"),
+            None => "__input.skip()?".to_string(),
         };
         let full = self.full_name(&t.uses, name);
         // A field's `.proto` name becomes its JSON name, which the arms match.
         let (renaming, matched) = if aliases.is_empty() {
-            (String::new(), "key")
+            (String::new(), "__key")
         } else {
-            let mut renaming = String::from("            let __key = match key {\n");
+            let mut renaming = String::from("            let __named = match __key {\n");
             for (from, to) in &aliases {
                 let _ = writeln!(renaming, "                {from:?} => {to:?}");
             }
-            renaming.push_str("                _ => key\n            }\n");
-            (renaming, "__key")
+            renaming.push_str("                _ => __key\n            }\n");
+            (renaming, "__named")
         };
-        let mut out = format!("impl {p}.Message for {name} {{\n    fn writeTo(self, out: {p}.Writer) {{\n");
+        let mut out = format!("impl {p}.Message for {name} {{\n    fn writeTo(self, __out: {p}.Writer) {{\n");
         // A message's own fields first, then those it did not know.
         let (own, kept): (Vec<&str>, Vec<&str>) =
-            write.lines().partition(|line| !line.trim_start().starts_with("out.unknown("));
+            write.lines().partition(|line| !line.trim_start().starts_with("__out.unknown("));
         for line in own.iter().chain(kept.iter()) {
             out.push_str(line);
             out.push('\n');
         }
         let _ = write!(
             out,
-            "    }}\n\n    fn readFrom(input: {p}.Reader): {name} ! {p}.ProtobufError {{\n{locals}        for {{\n            match input.next()? {{\n                0 => break\n{arms}                _ => {fallback}\n            }}\n        }}\n{checks}        {name} {{ {} }}\n    }}\n\n    fn protobufName(): String {{\n        {full:?}\n    }}\n\n    fn writeJson(self, out: {p}.JsonWriter): !{p}.ProtobufError {{\n        out.begin()\n{json_write}        out.end()\n    }}\n\n    fn readJson(input: {p}.JsonReader, document: {p}.JsonValue): {name} ! {p}.ProtobufError {{\n{locals}        for (key, field) in input.fields(document, \"$\")? {{\n{renaming}            match {matched} {{\n{json_arms}                _ => input.unknown(key, \"$\")?\n            }}\n        }}\n{checks}        {name} {{ {} }}\n    }}\n}}\n\n",
+            "    }}\n\n    fn readFrom(__input: {p}.Reader): {name} ! {p}.ProtobufError {{\n{locals}        for {{\n            match __input.next()? {{\n                0 => break\n{arms}                _ => {fallback}\n            }}\n        }}\n{checks}        {name} {{ {} }}\n    }}\n\n    fn protobufName(): String {{\n        {full:?}\n    }}\n\n    fn writeJson(self, __out: {p}.JsonWriter): !{p}.ProtobufError {{\n        __out.begin()\n{json_write}        __out.end()\n    }}\n\n    fn readJson(__input: {p}.JsonReader, __document: {p}.JsonValue): {name} ! {p}.ProtobufError {{\n{locals}        for (__key, __field) in __input.fields(__document, \"$\")? {{\n{renaming}            match {matched} {{\n{json_arms}                _ => __input.unknown(__key, \"$\")?\n            }}\n        }}\n{checks}        {name} {{ {} }}\n    }}\n}}\n\n",
             parts.join(", "),
             parts.join(", ")
         );
@@ -789,10 +791,10 @@ impl Generator<'_> {
         match (kind, optional) {
             // A closed enum's unknown number leaves the field as it was.
             (Kind::Enum(_), true) => format!(
-                "                {number} => match {read} {{\n                    some(value) => {local} = some(value)\n                    none => {{}}\n                }}\n"
+                "                {number} => match {read} {{\n                    some(__value) => {local} = some(__value)\n                    none => {{}}\n                }}\n"
             ),
             (Kind::Enum(_), false) => format!(
-                "                {number} => match {read} {{\n                    some(value) => {local} = value\n                    none => {{}}\n                }}\n"
+                "                {number} => match {read} {{\n                    some(__value) => {local} = __value\n                    none => {{}}\n                }}\n"
             ),
             (_, true) => format!("                {number} => {local} = some({read})\n"),
             (_, false) => format!("                {number} => {local} = {read}\n"),
@@ -803,13 +805,13 @@ impl Generator<'_> {
     /// enum's gives an option.
     fn read(&self, kind: &Kind, name: &str) -> String {
         match kind {
-            Kind::Scalar(scalar) => format!("input.{}({name:?})?", method(scalar)),
-            Kind::Timestamp => format!("input.timestamp({name:?})?"),
-            Kind::Duration => format!("input.duration({name:?})?"),
-            Kind::Json(which) => format!("input.json{which}({name:?})?"),
-            Kind::Message(ty, false) => format!("input.message[{ty}]({name:?})?"),
-            Kind::Message(ty, true) => format!("input.group[{ty}]({name:?})?"),
-            Kind::Enum(ty) => format!("input.enumValue[{ty}]({name:?})?"),
+            Kind::Scalar(scalar) => format!("__input.{}({name:?})?", method(scalar)),
+            Kind::Timestamp => format!("__input.timestamp({name:?})?"),
+            Kind::Duration => format!("__input.duration({name:?})?"),
+            Kind::Json(which) => format!("__input.json{which}({name:?})?"),
+            Kind::Message(ty, false) => format!("__input.message[{ty}]({name:?})?"),
+            Kind::Message(ty, true) => format!("__input.group[{ty}]({name:?})?"),
+            Kind::Enum(ty) => format!("__input.enumValue[{ty}]({name:?})?"),
             Kind::OneOf(..) => unreachable!("a oneof is read by its variants"),
         }
     }
@@ -862,11 +864,11 @@ impl Generator<'_> {
             let _ = writeln!(out, "            {name}.{variant} => {number}");
         }
         if let Some(open) = open {
-            let _ = writeln!(out, "            {name}.{open}(number) => number");
+            let _ = writeln!(out, "            {name}.{open}(__number) => __number");
         }
         let _ = write!(
             out,
-            "        }}\n    }}\n\n    fn fromNumber(number: Int32): {name}? {{\n        match number {{\n"
+            "        }}\n    }}\n\n    fn fromNumber(__number: Int32): {name}? {{\n        match __number {{\n"
         );
         let mut seen = Vec::new();
         for (number, variant) in &numbers {
@@ -877,7 +879,7 @@ impl Generator<'_> {
         }
         match open {
             Some(open) => {
-                let _ = writeln!(out, "            _ => some({name}.{open}(number))");
+                let _ = writeln!(out, "            _ => some({name}.{open}(__number))");
             }
             None => out.push_str("            _ => none\n"),
         }
@@ -896,11 +898,11 @@ impl Generator<'_> {
             let _ = writeln!(out, "            {name}.{variant} => {:?}", proto(variant));
         }
         if let Some(open) = open {
-            let _ = writeln!(out, "            {name}.{open}(number) => \"{{number}}\"");
+            let _ = writeln!(out, "            {name}.{open}(__number) => \"{{__number}}\"");
         }
         let _ = write!(
             out,
-            "        }}\n    }}\n\n    fn fromProtobufValueName(name: String): {name}? {{\n        match name {{\n"
+            "        }}\n    }}\n\n    fn fromProtobufValueName(__name: String): {name}? {{\n        match __name {{\n"
         );
         for (_, variant) in &numbers {
             let _ = writeln!(out, "            {:?} => some({name}.{variant})", proto(variant));
@@ -916,13 +918,13 @@ const FIELD_TYPES: &str = "a field holds an `Int32`, `Int`, `UInt32`, `UInt`, `F
 /// The statement that writes a value of a kind as field `number`.
 fn put(kind: &Kind, number: i64, value: &str) -> String {
     match kind {
-        Kind::Scalar(scalar) => format!("out.{}({number}, {value})", method(scalar)),
-        Kind::Timestamp => format!("out.timestamp({number}, {value})"),
-        Kind::Duration => format!("out.duration({number}, {value})"),
-        Kind::Json(which) => format!("out.json{which}({number}, {value})"),
-        Kind::Message(_, false) => format!("out.message({number}, {value})"),
-        Kind::Message(_, true) => format!("out.group({number}, {value})"),
-        Kind::Enum(_) => format!("out.enumValue({number}, {value})"),
+        Kind::Scalar(scalar) => format!("__out.{}({number}, {value})", method(scalar)),
+        Kind::Timestamp => format!("__out.timestamp({number}, {value})"),
+        Kind::Duration => format!("__out.duration({number}, {value})"),
+        Kind::Json(which) => format!("__out.json{which}({number}, {value})"),
+        Kind::Message(_, false) => format!("__out.message({number}, {value})"),
+        Kind::Message(_, true) => format!("__out.group({number}, {value})"),
+        Kind::Enum(_) => format!("__out.enumValue({number}, {value})"),
         Kind::OneOf(..) => unreachable!("a oneof is written by its variants"),
     }
 }
@@ -1011,12 +1013,12 @@ fn json_method(scalar: &str) -> &'static str {
 /// The statement that writes a value of a kind as JSON.
 fn json_put(kind: &Kind, value: &str) -> String {
     match kind {
-        Kind::Scalar(scalar) => format!("out.{}({value})", json_method(scalar)),
-        Kind::Timestamp => format!("out.timestamp({value})"),
-        Kind::Duration => format!("out.duration({value})"),
-        Kind::Json(_) => format!("out.jsonValue({value})"),
-        Kind::Message(..) => format!("out.message({value})?"),
-        Kind::Enum(_) => format!("out.enumValue({value})"),
+        Kind::Scalar(scalar) => format!("__out.{}({value})", json_method(scalar)),
+        Kind::Timestamp => format!("__out.timestamp({value})"),
+        Kind::Duration => format!("__out.duration({value})"),
+        Kind::Json(_) => format!("__out.jsonValue({value})"),
+        Kind::Message(..) => format!("__out.message({value})?"),
+        Kind::Enum(_) => format!("__out.enumValue({value})"),
         Kind::OneOf(..) => unreachable!("a oneof is written by its variants"),
     }
 }
@@ -1025,12 +1027,12 @@ fn json_put(kind: &Kind, value: &str) -> String {
 /// an enum's gives an option.
 fn json_read(kind: &Kind, value: &str, path: &str) -> String {
     match kind {
-        Kind::Scalar(scalar) => format!("input.{}({value}, {path:?})?", json_method(scalar)),
-        Kind::Timestamp => format!("input.timestamp({value}, {path:?})?"),
-        Kind::Duration => format!("input.duration({value}, {path:?})?"),
+        Kind::Scalar(scalar) => format!("__input.{}({value}, {path:?})?", json_method(scalar)),
+        Kind::Timestamp => format!("__input.timestamp({value}, {path:?})?"),
+        Kind::Duration => format!("__input.duration({value}, {path:?})?"),
         Kind::Json(_) => value.to_string(),
-        Kind::Message(ty, _) => format!("input.message[{ty}]({value}, {path:?})?"),
-        Kind::Enum(ty) => format!("input.enumValue[{ty}]({value}, {path:?})?"),
+        Kind::Message(ty, _) => format!("__input.message[{ty}]({value}, {path:?})?"),
+        Kind::Enum(ty) => format!("__input.enumValue[{ty}]({value}, {path:?})?"),
         Kind::OneOf(..) => unreachable!("a oneof is read by its variants"),
     }
 }
@@ -1038,13 +1040,13 @@ fn json_read(kind: &Kind, value: &str, path: &str) -> String {
 /// The match arm that reads a field of JSON into `local`, wrapped in
 /// `some` when the local is optional.
 fn json_arm(keys: &str, kind: &Kind, path: &str, local: &str, optional: bool) -> String {
-    let read = json_read(kind, "field", path);
+    let read = json_read(kind, "__field", path);
     match (kind, optional) {
         (Kind::Enum(_), true) => format!(
-            "                {keys} => match {read} {{\n                    some(found) => {local} = some(found)\n                    none => {{}}\n                }}\n"
+            "                {keys} => match {read} {{\n                    some(__found) => {local} = some(__found)\n                    none => {{}}\n                }}\n"
         ),
         (Kind::Enum(_), false) => format!(
-            "                {keys} => match {read} {{\n                    some(found) => {local} = found\n                    none => {{}}\n                }}\n"
+            "                {keys} => match {read} {{\n                    some(__found) => {local} = __found\n                    none => {{}}\n                }}\n"
         ),
         (_, true) => format!("                {keys} => {local} = some({read})\n"),
         (_, false) => format!("                {keys} => {local} = {read}\n"),

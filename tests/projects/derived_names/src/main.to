@@ -1,0 +1,23 @@
+// The code the toolchain writes in a module other than the program's root,
+// whose declarations the linker renames: the module declares each name
+// that code bound before, and the interface's method, declared in another
+// module, names its parameter as a function of the module that implements
+// it.
+
+import derived_names.counting
+import derived_names.kinds
+import std.console
+
+fn main() {
+    console.println("{counting.names()}")
+    for line in kinds.report() {
+        console.println(line)
+    }
+}
+
+// expect-stdout: 5
+// expect-stdout: {"x":1,"y":null} {"Rect":{"w":2,"h":3}} Point { x: 1, y: none } some(Rect)
+// expect-stdout: Ada [1, 2] [x: 1] some(5) some(n) Unspecified
+// expect-stdout: {"name":"Ada","scores":[1,2],"tags":{"x":1},"inner":{"number":"5"},"email":"e","nickname":"n"} Ada some(Email(e))
+// expect-stdout: ok(42) true
+// expect-stdout: 21

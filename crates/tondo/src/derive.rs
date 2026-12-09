@@ -830,14 +830,14 @@ impl Generator<'_> {
     fn encode(&self, item: &ast::Item) -> String {
         let s = self.alias;
         let mut out = self.header("Encode");
-        out.push_str(&format!("    fn encode[__S: {s}.Sink](self, out: __S) {{\n"));
+        out.push_str(&format!("    fn encode[__S: {s}.Sink](self, __out: __S) {{\n"));
         match item {
             ast::Item::Type(t) => match &t.body {
                 ast::TypeBody::Record(fields) => {
                     let omits = t.annotations.iter().any(|a| a.name.name == "omitNone");
                     out.push_str(&self.write_fields((&t.name.name, &t.uses), fields, omits, "self.", "        "))
                 }
-                ast::TypeBody::Newtype(_) => out.push_str(&format!("        {s}.Encode.encode(self.value, out)\n")),
+                ast::TypeBody::Newtype(_) => out.push_str(&format!("        {s}.Encode.encode(self.value, __out)\n")),
                 ast::TypeBody::Opaque => unreachable!("extern types are not derived"),
             },
             ast::Item::Enum(e) => {
@@ -846,30 +846,36 @@ impl Generator<'_> {
                     let path = format!("{}.{}", e.name.name, variant.name.name);
                     let key = format!("{:?}", variant_wire(variant));
                     match &variant.payload {
-                        ast::VariantPayload::Unit => out.push_str(&format!("            {path} => out.text({key})\n")),
+                        ast::VariantPayload::Unit => {
+                            out.push_str(&format!("            {path} => __out.text({key})\n"))
+                        }
                         ast::VariantPayload::Tuple(types) => {
                             let names: Vec<String> = (0..types.len()).map(|i| format!("__{i}")).collect();
                             out.push_str(&format!("            {path}({}) => {{\n", names.join(", ")));
-                            out.push_str(&format!("                out.beginMap(1)\n                out.key({key})\n"));
+                            out.push_str(&format!(
+                                "                __out.beginMap(1)\n                __out.key({key})\n"
+                            ));
                             if types.len() > 1 {
-                                out.push_str(&format!("                out.beginList({})\n", types.len()));
+                                out.push_str(&format!("                __out.beginList({})\n", types.len()));
                             }
                             for name in &names {
-                                out.push_str(&format!("                {s}.Encode.encode({name}, out)\n"));
+                                out.push_str(&format!("                {s}.Encode.encode({name}, __out)\n"));
                             }
                             if types.len() > 1 {
-                                out.push_str("                out.endList()\n");
+                                out.push_str("                __out.endList()\n");
                             }
-                            out.push_str("                out.endMap()\n            }\n");
+                            out.push_str("                __out.endMap()\n            }\n");
                         }
                         ast::VariantPayload::Record(fields) => {
                             let names: Vec<String> =
                                 fields.iter().map(|f| format!("{}: __field_{}", f.name.name, f.name.name)).collect();
                             out.push_str(&format!("            {path} {{ {} }} => {{\n", names.join(", ")));
-                            out.push_str(&format!("                out.beginMap(1)\n                out.key({key})\n"));
+                            out.push_str(&format!(
+                                "                __out.beginMap(1)\n                __out.key({key})\n"
+                            ));
                             let record = (variant.name.name.as_str(), variant.uses.as_slice());
                             out.push_str(&self.write_fields(record, fields, false, "__field_", "                "));
-                            out.push_str("                out.endMap()\n            }\n");
+                            out.push_str("                __out.endMap()\n            }\n");
                         }
                     }
                 }
@@ -903,7 +909,7 @@ impl Generator<'_> {
             out.push_str(&format!("{indent}var __count = {}\n", written.len()));
             for field in written.iter().filter(|f| optional(f)) {
                 let name = &field.name.name;
-                let omitted = if omits_none(field, omits) { "true" } else { "out.omitsNone()" };
+                let omitted = if omits_none(field, omits) { "true" } else { "__out.omitsNone()" };
                 out.push_str(&format!(
                     "{indent}let __skip_{name} = match {prefix}{name} {{\n{indent}    none => {omitted}\n{indent}    _ => false\n{indent}}}\n{indent}if __skip_{name} {{\n{indent}    __count -= 1\n{indent}}}\n"
                 ));
@@ -914,16 +920,16 @@ impl Generator<'_> {
         };
         let notes = self.notes(uses);
         out.push_str(&format!(
-            "{indent}out.beginRecord({s}.Record {{ name: {name:?}, count: {count}, notes: {notes} }})\n"
+            "{indent}__out.beginRecord({s}.Record {{ name: {name:?}, count: {count}, notes: {notes} }})\n"
         ));
         for field in written {
             let value = format!("{prefix}{}", field.name.name);
             let (key, notes) = (wire(field), self.notes(&field.uses));
             let write = match notes.as_str() {
-                "[]" => format!("out.key({key:?})"),
-                _ => format!("out.field({s}.Field {{ name: {key:?}, notes: {notes} }})"),
+                "[]" => format!("__out.key({key:?})"),
+                _ => format!("__out.field({s}.Field {{ name: {key:?}, notes: {notes} }})"),
             };
-            let write = format!("{write}\n{indent}{s}.Encode.encode({value}, out)");
+            let write = format!("{write}\n{indent}{s}.Encode.encode({value}, __out)");
             if optional(field) {
                 out.push_str(&format!(
                     "{indent}if not __skip_{} {{\n{indent}    {}\n{indent}}}\n",
@@ -934,7 +940,7 @@ impl Generator<'_> {
                 out.push_str(&format!("{indent}{write}\n"));
             }
         }
-        out.push_str(&format!("{indent}out.endMap()\n"));
+        out.push_str(&format!("{indent}__out.endMap()\n"));
         out
     }
 
@@ -958,12 +964,12 @@ impl Generator<'_> {
         out.push_str(&format!("{indent}let __fieldNames: Array[String] = [{}]\n", names.join(", ")));
         let notes: Vec<String> = read.iter().map(|field| self.notes(&field.uses)).collect();
         if notes.iter().any(|notes| notes != "[]") {
-            out.push_str(&format!("{indent}input.fields([{}])\n", notes.join(", ")));
+            out.push_str(&format!("{indent}__input.fields([{}])\n", notes.join(", ")));
         }
-        out.push_str(&format!("{indent}for {{\n{indent}    match input.nextField(__fieldNames)? {{\n"));
+        out.push_str(&format!("{indent}for {{\n{indent}    match __input.nextField(__fieldNames)? {{\n"));
         for (index, field) in read.iter().enumerate() {
             out.push_str(&format!(
-                "{indent}        some({index}) => {{\n{indent}            __field_{} = some({s}.Decode.decode[{}](input, input.value()?)?)\n{indent}        }}\n",
+                "{indent}        some({index}) => {{\n{indent}            __field_{} = some({s}.Decode.decode[{}](__input, __input.value()?)?)\n{indent}        }}\n",
                 field.name.name,
                 self.text(&field.ty)
             ));
@@ -990,11 +996,11 @@ impl Generator<'_> {
                 )
             } else if list(&field.ty) {
                 format!(
-                    "match __field_{name} {{\n{indent}    some(__value) => __value\n{indent}    none => input.missingList({:?})?\n{indent}}}",
+                    "match __field_{name} {{\n{indent}    some(__value) => __value\n{indent}    none => __input.missingList({:?})?\n{indent}}}",
                     wire(field)
                 )
             } else {
-                format!("input.required(__field_{name}, {:?})?", wire(field))
+                format!("__input.required(__field_{name}, {:?})?", wire(field))
             };
             out.push_str(&format!("{indent}{name}: {value}\n"));
         }
@@ -1070,13 +1076,13 @@ impl Generator<'_> {
         let mut out = self.header("Decode");
         let target = self.target();
         out.push_str(&format!(
-            "    fn decode[__S: {s}.Source](input: __S, first: {s}.Event): {target} ! {s}.Error {{\n"
+            "    fn decode[__S: {s}.Source](__input: __S, __first: {s}.Event): {target} ! {s}.Error {{\n"
         ));
         let name = &self.declared.name;
         match item {
             ast::Item::Type(t) => match &t.body {
                 ast::TypeBody::Record(fields) => {
-                    out.push_str(&format!("        input.beginMap(first, {name:?})?\n"));
+                    out.push_str(&format!("        __input.beginMap(__first, {name:?})?\n"));
                     out.push_str(&self.read_fields(fields, "        "));
                     let checks = self.rules(fields, "            ");
                     if checks.is_empty() && !self.ruled {
@@ -1093,30 +1099,34 @@ impl Generator<'_> {
                             "        let __violations = __rules.found([\n{checks}        ]){}\n",
                             self.own_rules()
                         ));
-                        out.push_str("        if not __violations.isEmpty() {\n            fail input.invalid(__violations)\n        }\n");
+                        out.push_str("        if not __violations.isEmpty() {\n            fail __input.invalid(__violations)\n        }\n");
                         out.push_str("        __value\n");
                     }
                 }
                 ast::TypeBody::Newtype(inner) if self.ruled => {
                     out.push_str(&format!(
-                        "        let __value = {name}({s}.Decode.decode[{}](input, first)?)\n",
+                        "        let __value = {name}({s}.Decode.decode[{}](__input, __first)?)\n",
                         self.text(inner)
                     ));
                     out.push_str(&format!("        let __violations = __rules.found([]){}\n", self.own_rules()));
-                    out.push_str("        if not __violations.isEmpty() {\n            fail input.invalid(__violations)\n        }\n");
+                    out.push_str("        if not __violations.isEmpty() {\n            fail __input.invalid(__violations)\n        }\n");
                     out.push_str("        __value\n");
                 }
                 ast::TypeBody::Newtype(inner) => {
-                    out.push_str(&format!("        {name}({s}.Decode.decode[{}](input, first)?)\n", self.text(inner)));
+                    out.push_str(&format!(
+                        "        {name}({s}.Decode.decode[{}](__input, __first)?)\n",
+                        self.text(inner)
+                    ));
                 }
                 ast::TypeBody::Opaque => unreachable!("extern types are not derived"),
             },
             ast::Item::Enum(e) => {
-                let unknown =
-                    format!("fail input.failure({s}.ErrorKind.Type, \"unknown variant `{{__variant}}` of `{name}`\")");
-                out.push_str("        match first {\n");
+                let unknown = format!(
+                    "fail __input.failure({s}.ErrorKind.Type, \"unknown variant `{{__variant}}` of `{name}`\")"
+                );
+                out.push_str("        match __first {\n");
                 out.push_str(&format!(
-                    "            {s}.Event.Untyped(__untyped) => {s}.Decode.decode[{target}](input, {s}.Event.Text(__untyped))?\n"
+                    "            {s}.Event.Untyped(__untyped) => {s}.Decode.decode[{target}](__input, {s}.Event.Text(__untyped))?\n"
                 ));
                 out.push_str(&format!("            {s}.Event.Text(__variant) => match __variant {{\n"));
                 for variant in &e.variants {
@@ -1132,17 +1142,17 @@ impl Generator<'_> {
                 let carrying = e.variants.iter().any(|v| !matches!(v.payload, ast::VariantPayload::Unit));
                 if !carrying {
                     out.push_str(&format!(
-                        "            _ => fail input.mismatch(first, \"a variant of `{name}`\")\n        }}\n"
+                        "            _ => fail __input.mismatch(__first, \"a variant of `{name}`\")\n        }}\n"
                     ));
                     out.push_str("    }\n}\n\n");
                     return out;
                 }
                 out.push_str(&format!("            {s}.Event.BeginMap => {{\n"));
                 out.push_str(&format!(
-                    "                let __variant = match input.nextKey()? {{\n                    some(__key) => __key\n                    none => fail input.failure({s}.ErrorKind.Type, \"expected a variant of `{name}`\")\n                }}\n"
+                    "                let __variant = match __input.nextKey()? {{\n                    some(__key) => __key\n                    none => fail __input.failure({s}.ErrorKind.Type, \"expected a variant of `{name}`\")\n                }}\n"
                 ));
                 out.push_str(
-                    "                let __event = input.value()?\n                let __value = match __variant {\n",
+                    "                let __event = __input.value()?\n                let __value = match __variant {\n",
                 );
                 for variant in &e.variants {
                     let path = format!("{name}.{}", variant.name.name);
@@ -1151,29 +1161,29 @@ impl Generator<'_> {
                         ast::VariantPayload::Unit => {}
                         ast::VariantPayload::Tuple(types) if types.len() == 1 => {
                             out.push_str(&format!(
-                                "                    {key} => {path}({s}.Decode.decode[{}](input, __event)?)\n",
+                                "                    {key} => {path}({s}.Decode.decode[{}](__input, __event)?)\n",
                                 self.text(&types[0])
                             ));
                         }
                         ast::VariantPayload::Tuple(types) => {
                             out.push_str(&format!(
-                                "                    {key} => {{\n                        input.beginList(__event, {key})?\n"
+                                "                    {key} => {{\n                        __input.beginList(__event, {key})?\n"
                             ));
                             for (index, ty) in types.iter().enumerate() {
                                 out.push_str(&format!(
-                                    "                        let __{index} = {s}.Decode.decode[{}](input, input.value()?)?\n",
+                                    "                        let __{index} = {s}.Decode.decode[{}](__input, __input.value()?)?\n",
                                     self.text(ty)
                                 ));
                             }
                             let names: Vec<String> = (0..types.len()).map(|i| format!("__{i}")).collect();
                             out.push_str(&format!(
-                                "                        input.endList()?\n                        {path}({})\n                    }}\n",
+                                "                        __input.endList()?\n                        {path}({})\n                    }}\n",
                                 names.join(", ")
                             ));
                         }
                         ast::VariantPayload::Record(fields) => {
                             out.push_str(&format!(
-                                "                    {key} => {{\n                        input.beginMap(__event, {key})?\n"
+                                "                    {key} => {{\n                        __input.beginMap(__event, {key})?\n"
                             ));
                             out.push_str(&self.read_fields(fields, "                        "));
                             out.push_str(&format!(
@@ -1185,10 +1195,10 @@ impl Generator<'_> {
                 }
                 out.push_str(&format!("                    _ => {unknown}\n                }}\n"));
                 out.push_str(&format!(
-                    "                match input.nextKey()? {{\n                    none => __value\n                    some(_) => fail input.failure({s}.ErrorKind.Type, \"a variant of `{name}` is a map with one key\")\n                }}\n            }}\n"
+                    "                match __input.nextKey()? {{\n                    none => __value\n                    some(_) => fail __input.failure({s}.ErrorKind.Type, \"a variant of `{name}` is a map with one key\")\n                }}\n            }}\n"
                 ));
                 out.push_str(&format!(
-                    "            _ => fail input.mismatch(first, \"a variant of `{name}`\")\n        }}\n"
+                    "            _ => fail __input.mismatch(__first, \"a variant of `{name}`\")\n        }}\n"
                 ));
             }
             _ => {}

@@ -11234,3 +11234,31 @@ each in a process of its own, the shapes said above crashed or gave those
 values, and under an alarm the statement after the wait ran for the join,
 the receive, the group, the permit and the computed value, and the lock
 crashed; the others gave what they give now.
+
+## The code the toolchain writes binds names of its own
+
+A function named `first` in a module broke the decoding the toolchain
+writes for a type of that module, with E1003: the derived `decode` bound
+`first`, and a binding cannot take the name of a declaration of its
+module (7.4). Four of the writers bound such names: serialization's
+(`out`, `input`, `first`), protobuf's (`out`, `input`, `value`, `key`,
+`field`, `number`, `name` and nine more), std.plugin's, in the contract's
+module and in a library's entries (`value`, `error`, `bytes`, `length`,
+`method`, `given`, `input`, `output` and the rest), and that of the
+interfaces of C (`out`, `result`, `value`, `call`, `table`, `id`,
+`found`). A module that declared any of them could not derive the code,
+and the message pointed into a file the program never wrote.
+
+Every name they bind now begins with `__`, as Reflect's and the locals of
+fields already did: the toolchain's own spelling, which a program has no
+reason to write. A parameter of the program's method that the written
+code carries over, a contract's or an interface's, is `__param_<name>`:
+an interface's entries are written in the module of the type that
+implements it, which may declare a function named as a parameter that
+another module chose.
+
+Nothing refuses a program's own `__out` yet: a module that declares one
+breaks the derived code as `out` did. derived_names.to holds the root
+module, whose names the checker sees, tests/projects/derived_names a
+module whose names the linker renames, and the plugin test a library's
+entries.

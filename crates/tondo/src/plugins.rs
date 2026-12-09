@@ -163,12 +163,13 @@ impl {name} for {name}Plugin {{
         names = names.join(", "),
     );
     for (index, method) in methods.iter().enumerate() {
-        let params: String = method.params.iter().map(|(n, t)| format!(", {n}: {t}")).collect();
+        let params: String = method.params.iter().map(|(n, t)| format!(", __param_{n}: {t}")).collect();
         let error = match &method.own {
             Some(own) => format!("({own} | {p}.Error)"),
             None => format!("{p}.Error"),
         };
-        let values: String = method.params.iter().map(|(n, _)| format!("        __arguments.value({n})\n")).collect();
+        let values: String =
+            method.params.iter().map(|(n, _)| format!("        __arguments.value(__param_{n})\n")).collect();
         let own = match &method.own {
             Some(own) => format!(
                 "        if __status == {p}.Failed {{\n            fail {p}.decoded[{own}](__bytes)?\n        }}\n"
@@ -199,7 +200,7 @@ impl {name} for {name}Plugin {{
 /// Serves `implementation` to the program that started this one, over
 /// its standard input and output, until that program closes its end.
 pub fn serve{name}[__Implementation: {name} + Send + Share](implementation: __Implementation): !{p}.Error {{
-    {p}.serve({name}Plugin.contract(), (method, given) => {name}Plugin.answer(implementation, method, given))
+    {p}.serve({name}Plugin.contract(), (__method, __given) => {name}Plugin.answer(implementation, __method, __given))
 }}
 
 /// The answer of `implementation` to a call of method number `method` with
@@ -212,23 +213,23 @@ pub fn {name}Plugin.answer[__Implementation: {name}](implementation: __Implement
         let mut arm = format!("        {index} => {{\n");
         for (at, (n, t)) in method.params.iter().enumerate() {
             arm.push_str(&format!(
-                "            let __{n}: {t} = match {p}.argument[{t}](given, {at}) {{\n                ok(value) => value\n                err(error) => return {p}.broken(error)\n            }}\n"
+                "            let __param_{n}: {t} = match {p}.argument[{t}](given, {at}) {{\n                ok(__value) => __value\n                err(__error) => return {p}.broken(__error)\n            }}\n"
             ));
         }
-        let args: Vec<String> = method.params.iter().map(|(n, _)| format!("__{n}")).collect();
+        let args: Vec<String> = method.params.iter().map(|(n, _)| format!("__param_{n}")).collect();
         let failed = match &method.own {
             Some(_) => format!(
-                "                err({p}.Error(error)) => {p}.broken(error)\n                err(error) => ({p}.Failed, __messagepack.encode(error))\n"
+                "                err({p}.Error(__error)) => {p}.broken(__error)\n                err(__error) => ({p}.Failed, __messagepack.encode(__error))\n"
             ),
-            None => format!("                err(error) => {p}.broken(error)\n"),
+            None => format!("                err(__error) => {p}.broken(__error)\n"),
         };
         arm.push_str(&format!(
-            "            match implementation.{}({}) {{\n                ok(value) => {}\n{failed}            }}\n        }}\n",
+            "            match implementation.{}({}) {{\n                ok(__value) => {}\n{failed}            }}\n        }}\n",
             method.name,
             args.join(", "),
             match method.result.as_str() {
-                "Unit" => format!("{{\n                    _ = value\n                    ({p}.Returned, {p}.nothing())\n                }}"),
-                _ => format!("({p}.Returned, __messagepack.encode(value))"),
+                "Unit" => format!("{{\n                    _ = __value\n                    ({p}.Returned, {p}.nothing())\n                }}"),
+                _ => format!("({p}.Returned, __messagepack.encode(__value))"),
             },
         ));
         out.push_str(&arm);
@@ -262,27 +263,27 @@ fn entries(f: &ast::FnDecl, plugin: &str, sources: &SourceMap) -> Result<String,
     let name = &f.name.name;
     Ok(format!(
         "/// The contract this library offers, `{written}` (14.48).
-pub extern fn tondo_plugin_contract(bytes: Pointer[Pointer[Byte]], length: Pointer[__ffi.CSize]) {{
-    let implementation = {name}()
+pub extern fn tondo_plugin_contract(__bytes: Pointer[Pointer[Byte]], __length: Pointer[__ffi.CSize]) {{
+    let __implementation = {name}()
     unsafe {{
-        {p}.offer({plugin_type}.contract(), (method, given) => {plugin_type}.answer(implementation, method, given), bytes, length)
+        {p}.offer({plugin_type}.contract(), (__method, __given) => {plugin_type}.answer(__implementation, __method, __given), __bytes, __length)
     }}
 }}
 
 /// Calls a method of what this library offers (14.48).
 pub extern fn tondo_plugin_call(
-    method: UInt32,
-    input: Pointer[Byte],
-    inputLength: __ffi.CSize,
-    output: Pointer[Pointer[Byte]],
-    outputLength: Pointer[__ffi.CSize],
+    __method: UInt32,
+    __input: Pointer[Byte],
+    __inputLength: __ffi.CSize,
+    __output: Pointer[Pointer[Byte]],
+    __outputLength: Pointer[__ffi.CSize],
 ): Int32 {{
-    unsafe {{ {p}.offered(method, input, inputLength, output, outputLength) }}
+    unsafe {{ {p}.offered(__method, __input, __inputLength, __output, __outputLength) }}
 }}
 
 /// Frees what the other entries wrote (14.48).
-pub extern fn tondo_plugin_free(bytes: Pointer[Byte], length: __ffi.CSize) {{
-    unsafe {{ {p}.release(bytes, length) }}
+pub extern fn tondo_plugin_free(__bytes: Pointer[Byte], __length: __ffi.CSize) {{
+    unsafe {{ {p}.release(__bytes, __length) }}
 }}
 "
     ))

@@ -1,0 +1,212 @@
+import derived_names.counting
+import std.ffi
+import std.json
+import std.plugin
+import std.protobuf
+import std.reflect
+
+type Point = {
+    x: Int
+    y: Int? = none
+}
+
+enum Shape {
+    Dot
+    Circle(Int)
+    Rect { w: Int, h: Int }
+}
+
+pub enum Status {
+    @protobuf.Value(0)
+    Unspecified
+    @protobuf.Value(1)
+    Active
+    Unrecognized(Int32)
+}
+
+pub enum Contact {
+    @protobuf.Field(7)
+    Email(String)
+    @protobuf.Field(8)
+    Phone(Int32)
+}
+
+pub type Inner = {
+    @protobuf.Field(1)
+    number: String = ""
+}
+
+@protobuf.Name("names.v1.User")
+pub type User = {
+    @protobuf.Field(1)
+    name: String = ""
+    @protobuf.Field(2)
+    scores: Array[Int32] = []
+    @protobuf.Field(3)
+    tags: Map[String, Int32] = [:]
+    @protobuf.Field(4)
+    status: Status = Status.Unspecified
+    @protobuf.Field(5)
+    inner: Inner? = none
+    contact: Contact? = none
+    @protobuf.Field(10, encoding: protobuf.Encoding.Wrapper)
+    nickname: String? = none
+}
+
+@plugin.Contract
+pub trait Greeter {
+    fn greet(self, who: String): String ! plugin.Error
+}
+
+type Adds = {
+    base: Int32
+}
+
+impl counting.Counter for Adds {
+    fn add(self, by: Int32): Int32 ! ffi.HResult {
+        self.base + by
+    }
+}
+
+fn amount(): Int {
+    1
+}
+
+fn first(values: Array[Int]): Int {
+    values[0]
+}
+
+fn out(): Int {
+    1
+}
+
+fn input(): Int {
+    1
+}
+
+fn value(): Int {
+    1
+}
+
+fn error(): Int {
+    1
+}
+
+fn found(): Int {
+    1
+}
+
+fn chosen(): Int {
+    1
+}
+
+fn wrapped(): Int {
+    1
+}
+
+fn item(): Int {
+    1
+}
+
+fn key(): Int {
+    1
+}
+
+fn field(): Int {
+    1
+}
+
+fn document(): Int {
+    1
+}
+
+fn number(): Int {
+    1
+}
+
+fn name(): Int {
+    1
+}
+
+fn entryKey(): Int {
+    1
+}
+
+fn entryValue(): Int {
+    1
+}
+
+fn present(): Int {
+    1
+}
+
+fn result(): Int {
+    1
+}
+
+fn call(): Int {
+    1
+}
+
+fn table(): Int {
+    1
+}
+
+fn id(): Int {
+    1
+}
+
+pub fn report(): Array[String] {
+    var lines: Array[String] = []
+    let point: Point = json.decode("{{\"x\": 1}}") ?? Point { x: 0 }
+    let shape: Shape = json.decode("{{\"Rect\": {{\"w\": 2, \"h\": 3}}}}") ?? Shape.Dot
+    lines.push(
+        "{json.encode(point)} {json.encode(shape)} {point.reflectShow(false)} {shape.reflectVariant()}",
+    )
+    let user = User {
+        name: "Ada"
+        scores: [1, 2]
+        tags: ["x": 1]
+        inner: Inner { number: "5" }
+        contact: Contact.Email("e")
+        nickname: "n"
+    }
+    let back: User = protobuf.decode(protobuf.encode(user)) ?? User {}
+    let text = protobuf.toJson(user) ?? ""
+    let read: User = protobuf.fromJson(text) ?? User {}
+    lines.push(
+        "{back.name} {back.scores} {back.tags} {back.inner?.number} {back.nickname} {back.status}",
+    )
+    lines.push("{text} {read.name} {read.contact}")
+    let counter = unsafe { counting.CounterObject.of(ffi.object(Adds { base: 40i32 })) }
+    lines.push("{counter.add(2i32)} {GreeterPlugin.load("missing").isErr()}")
+    // What C is given lives until it is released.
+    _ = counter.release()
+    let names = [
+        out(),
+        input(),
+        value(),
+        error(),
+        found(),
+        chosen(),
+        wrapped(),
+        item(),
+        key(),
+        field(),
+        document(),
+    ]
+    let more = [
+        number(),
+        name(),
+        entryKey(),
+        entryValue(),
+        present(),
+        result(),
+        call(),
+        table(),
+        id(),
+        amount(),
+    ]
+    lines.push("{first([names.length() + more.length()])}")
+    lines
+}
