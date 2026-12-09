@@ -11666,3 +11666,148 @@ from 2.29 s at its base to 10.0 s in a release build, 83% of it in
 each panic, over a `main` that the trial let grow from 2,478 blocks to
 4,474. Main had already made that look once per function (0641f666), so
 the step showed only on the older base the trial was written on.
+
+## A body of HTTP all there goes to hyper in place
+
+A request's or a reply's body of no bytes, or of bytes all there, went
+to hyper boxed, as `http_body_util`'s `Empty` or `Full` behind a
+`UnsyncBoxBody`: an allocation of its own for every request and every
+reply. `client::Outgoing` now holds them in place, `Empty` and
+`Full(bytes)`, and boxes only a stream. It says to hyper what `Empty`
+and `Full` said, as hyper frames by it: an exact length, which gives
+`Content-Length` (none for no bytes), and whether the body has ended,
+which gives `END_STREAM` on the frame of the head in HTTP/2. Bytes that
+are empty are `Empty`, as `Full` gives them no frame. A unit test holds
+the two answers and the frames against hyper's own types.
+
+A Client also makes one empty body when it is made, which every request
+of its without a body passes, where each such request made one and freed
+it once sent: the runtime reads an empty body and never takes nor
+writes it. PR #51 had every such request share one immortal empty body,
+which needed a check on every handle's retain for an object never freed;
+one a Client costs a field and no check.
+
+## A body of HTTP is read on the task that reads it
+
+A response's body read as a stream (`body()`, `lines()`, `events()`,
+`json()`) went to a thread of the pool for each read, which waited there
+for the next chunk: a hop for each read, and a task cancelled as it read
+waited for that chunk before it stopped, where 11.15 has it stop at
+once. A read now polls the body, and the connection that brings it, on
+its own task, and when nothing came the task waits.
+
+Either body, a request's or a response's, may be read by several tasks,
+as the language lets two tasks hold one Reader, and hyper's bodies keep
+one waker. So a body is held by its stream alone until a read waits, and
+then shared with the waits and polled with one waker that wakes every
+task that waits on it (`io::Arriving`). A wait gives its task's waker
+before it polls, so that a piece that comes in that poll wakes it, and
+takes it back when it ends with nothing, as one kept would pile up with a
+loop of reads given up and make the task's next wait an allocation. A
+piece that comes as a wait polls is the next read's, also when the read
+gave up meanwhile: a read that gives up takes nothing and notes nothing.
+
+Closing a body's stream while a read of it waits ends that read at once,
+as closed, and lets the body and its connection go: the rule taken on
+2026-12-09 for every stream, which pipes and sockets do not keep yet
+(docs/pending.md). On main a response body's close did not even return
+while a read waited.
+
+A connection polled on a reader's task may let go of a stream, as the
+file a request's body was sent from; closing it may wait, and a task
+must not wait in the middle of a connection's poll, so `Turning::run`
+holds what each poll lets go and closes it after, on a thread of the
+pool. A read from a library's call on its C host's thread first moves its
+task off that thread, as a wait does: polling there left tokio's and the
+runtime's thread-locals on a thread the library does not own, which kept
+it loaded.
+
+## A request's head leaves hyper's read buffer
+
+While the target and the header values hyper parsed are slices of its
+read buffer, the buffer cannot be taken back in place for the next
+request, and hyper allocates another of 8 KiB. A request of HTTP/1 with
+no body now has its target and its uncommon header values copied into
+one small allocation, and its common values made static, before hyper
+reads again: http hello 1x1000 went from 19.78 MB to 11.59 MB a run, at
+2.7% more instructions for the copy. A request with a body keeps its
+head where it is, as the body's bytes follow it in the buffer; so does
+one of HTTP/2, whose head is no slice of a buffer the next reuses, and a
+target of a whole URL, as a proxy is sent, or of only an authority, as
+`CONNECT`'s, which has no path and query for the copy to start from. A
+unit test holds each of these against a buffer it checks is let go.
+
+## multer gets a form's end a poll after its last bytes
+
+multer 3.1, looking for a form's first boundary, polls the body a second
+time within one `poll_next_field` and, at the body's end, fails with
+`IncompleteStream` before it looks at the bytes it just took: a form
+whose last bytes came with the body's end failed. The server's reader of
+a form (`form_reader`) gives the end a poll after the data it came with.
+No case can bring that order about through hyper, whose channel for a
+request's body gives the end a turn of its connection after the data; a
+unit test drives it, with multer alone failing it. Nothing is reported
+upstream now.
+
+## A thread looks its stack up only while memory is sampled
+
+A memory profile left out what the host's futures allocate, as a
+server's connections, polled on a worker's own stack outside any task:
+the sampler knew only a task's stack. A thread now looks its own up while
+memory is sampled, before it polls them, and the threads of HTTP's
+runtime as they start; never in the allocator, where glibc's answer
+allocates. Only then, as on glibc the main thread's lookup reads
+/proc/self/maps, in 34 to 76 µs, and another thread's takes 1.5 µs, where
+starting and joining one takes 26. What is still allocated with no
+stack, as a thread does as it starts, counts in the profile as
+`<unknown>` instead of being left out.
+
+Outside a task the walk starts where the allocation is: no compiled code
+is above there, and the search that finds a task's code under frames
+without frame pointers would start the walk at any stray word that names
+compiled code. No test can hold that, as no program puts such a word
+there.
+
+## What a request allocates is held by a test
+
+PR #51's server and client part took 19, 19 and 23 allocations off a
+GET read whole, a POST of 64 bytes and a reply with two headers of its
+own, which only the benchmarks' rows showed. tests/http.rs builds a
+server and its client in one program, in release, and counts what 200
+exchanges of each allocate, on one worker, less what reading the count
+allocates: a total 50 or more away from 200 times the count fails, so
+that an allocation every few requests shows too. In 60 runs on glibc and
+musl the totals moved by 4 at most, and by 11 once in the runs before;
+on more workers a wake that meets a poll otherwise adds a few dozen, and
+the read's own cost about 170. By commit, as the test's program counts
+them with the compiler of each, leaving out those that moved no count:
+
+| Commit | GET | POST | Reply with headers |
+|---|---|---|---|
+| main (5c6d8618) | 52 | 66 | 63 |
+| A body all there in place | 51 | 64 | 62 |
+| Common header values static | 48 | 61 | 59 |
+| A reply's headers where the handler's array holds them | 45 | 58 | 52 |
+| A request's method, URL and headers where the program holds them | 38 | 51 | 45 |
+| Whether a body passed its limit kept with who answers | 36 | 49 | 43 |
+| A body read whole in one chunk as it came | 34 | 47 | 41 |
+| One empty body a Client | 33 | 47 | 40 |
+
+It is held on Linux, where glibc and musl give the same on x86-64.
+macOS allocates more, as there the first lock of a mutex allocates the
+system's, and is not held.
+
+Against main, by the whole rule, http hello 1x1000 went from 49,000 to
+30,000 allocations and from 20.54 MB to 11.49 MB a run, in the same time
+with 2.9% fewer instructions; hello 64x100 from 313,953 to 192,387 and
+from 131.4 MB to 73.6 MB; json 64x100 from 454,528 to 301,269, 32%
+faster; tls 64x100 from 378,589 to 263,588; echo 1MiB from 123.5 to
+106.3 allocations. The rows behind Go in bytes stay so: hello, both
+rows, at 11.49 MB and 73.6 MB to Go's 6.47 MB and 50.0 MB, and echo
+1MiB, at 10.97 MB to 4.54 MB. net echo 1MiB, at 5.18 MB to Go's none,
+stays behind too, and its bytes are the run's, not a commit's: across
+main and the thirteen commits the series was measured at, none of which
+touches its code, it read 5,177,806 three times and between 5,570,723
+and 5,767,182 the other eleven, and the whole rule's run of the last
+read 5,177,806 again. The rows the commits' messages give are that
+series' run, each against the one before it.
