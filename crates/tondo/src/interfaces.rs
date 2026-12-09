@@ -11,7 +11,7 @@ use crate::diag::Diagnostics;
 use crate::modules::ModuleSource;
 use crate::parser;
 use crate::source::SourceMap;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 /// An interface as its file writes it.
@@ -86,7 +86,7 @@ pub fn derive(modules: &mut [ModuleSource], sources: &mut SourceMap, diags: &mut
         chain.reverse();
         Some(chain)
     };
-    let mut texts: HashMap<(usize, usize), Writer> = HashMap::new();
+    let mut texts: BTreeMap<(usize, usize), Writer> = BTreeMap::new();
     for (at, interface) in found.iter().enumerate() {
         let Some(chain) = chain_of(at) else { continue };
         let chain: Vec<&Interface> = chain.iter().map(|&i| &found[i]).collect();
