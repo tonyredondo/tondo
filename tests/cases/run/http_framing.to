@@ -1,0 +1,126 @@
+// How the bodies the runtime gives hyper are framed on the wire, both
+// ways: bytes all there go with their exact length, no bytes with a length
+// of 0 or none, and a stream chunked unless its length is given. A raw
+// connection reads the server's replies, and a raw server the client's
+// requests, so that what frames them is seen as it is sent.
+
+import std.console
+import std.http
+import std.io
+import std.net
+
+fn main(): !(http.HttpError | net.NetError) {
+    var app = http.App()
+    app.get("/text", _ => http.Reply.text("hello"))
+    app.get("/nothing", _ => http.Reply.text(""))
+    app.get("/bytes", _ => http.Reply.bytes([1, 2, 3]))
+    app.get("/stream", _ => http.Reply.stream(io.reader("abc")))
+    app.get("/empty", _ => http.Reply.empty())
+    let server = app.start(port: 0)?
+    let port = server.address().splitOnce(":").map(parts => Int.parse(parts.1) ?? 0) ?? 0
+    for target in ["/text", "/nothing", "/bytes", "/stream", "/empty"] {
+        console.println("reply {target}: {replied(port, "GET {target}")?}")
+    }
+    console.println("reply HEAD /text: {replied(port, "HEAD /text")?}")
+    server.stop()
+
+    let listener = net.listen("127.0.0.1", 0)?
+    let reader = spawn readRequests(listener, 5)
+    let web = http.Client(baseUrl: "http://127.0.0.1:{listener.address().port}")
+    console.println("request GET: {web.get("/")?.text()?}")
+    console.println("request bytes: {web.post("/", body: http.Body.bytes([1, 2, 3]))?.text()?}")
+    console.println("request no bytes: {web.post("/", body: http.Body.bytes([]))?.text()?}")
+    console.println(
+        "request stream: {web.post("/", body: http.Body.stream(io.reader("abc")))?.text()?}",
+    )
+    let sized = http.Body.stream(io.reader("abc"), length: 3)
+    console.println("request stream of 3: {web.post("/", body: sized)?.text()?}")
+    reader.wait()?
+}
+
+/// What frames a reply to `request`, read whole from a connection of its
+/// own: its `content-length` and `transfer-encoding` lines, and its body's
+/// bytes as they came.
+fn replied(port: Int, request: String): String ! net.NetError {
+    let stream = net.connect("127.0.0.1", port)?
+    stream.write("{request} HTTP/1.1\r\nhost: here\r\nconnection: close\r\n\r\n")?
+    let whole = stream.readText()?
+    stream.close()?
+    let (head, body) = whole.splitOnce("\r\n\r\n") ?? (whole, "")
+    "{framed(head.split("\r\n"))}; {body.length()} bytes after the head"
+}
+
+/// The lines of a head that frame its body, lowercased, or `none`.
+fn framed(lines: Array[String]): String {
+    let kept = lines
+        .map(line => line.toLower())
+        .filter(line => line.startsWith("content-length:") or line.startsWith("transfer-encoding:"))
+    if kept.isEmpty() { "none" } else { kept.join(", ") }
+}
+
+/// Reads `count` requests, one a connection, and answers each with what
+/// framed its body and how many bytes the body had.
+fn readRequests(listener: net.Listener, count: Int): !net.NetError {
+    for _ in 0..count {
+        let stream = listener.accept()?
+        var lines: Array[String] = []
+        for {
+            let line = stream.readLine()? ?? ""
+            if line.isEmpty() {
+                break
+            }
+            lines.push(line)
+        }
+        let framing = framed(lines)
+        let lengths = lines
+            .map(line => line.toLower())
+            .filter(line => line.startsWith("content-length:"))
+            .map(line => Int.parse(line.removePrefix("content-length:").trim()) ?? 0)
+        let size = match lengths.first() {
+            some(length) => readSized(stream, length)?
+            none if framing.contains("chunked") => readChunked(stream)?
+            none => 0
+        }
+        let answer = "{framing}; {size} bytes"
+        stream.write(
+            "HTTP/1.1 200 OK\r\ncontent-length: {answer.length()}\r\nconnection: close\r\n\r\n{answer}",
+        )?
+        stream.close()?
+    }
+}
+
+fn readSized(stream: net.Stream, length: Int): Int ! net.NetError {
+    var size = 0
+    for size < length {
+        match stream.read(max: length - size)? {
+            some(bytes) => size += bytes.length()
+            none => break
+        }
+    }
+    size
+}
+
+fn readChunked(stream: net.Stream): Int ! net.NetError {
+    var size = 0
+    for {
+        let chunk = Int.parse(stream.readLine()? ?? "0", radix: 16) ?? 0
+        if chunk == 0 {
+            _ = stream.readLine()?
+            return size
+        }
+        size += readSized(stream, chunk)?
+        _ = stream.readLine()?
+    }
+}
+
+// expect-stdout: reply /text: content-length: 5; 5 bytes after the head
+// expect-stdout: reply /nothing: content-length: 0; 0 bytes after the head
+// expect-stdout: reply /bytes: content-length: 3; 3 bytes after the head
+// expect-stdout: reply /stream: transfer-encoding: chunked; 13 bytes after the head
+// expect-stdout: reply /empty: none; 0 bytes after the head
+// expect-stdout: reply HEAD /text: content-length: 5; 0 bytes after the head
+// expect-stdout: request GET: none; 0 bytes
+// expect-stdout: request bytes: content-length: 3; 3 bytes
+// expect-stdout: request no bytes: content-length: 0; 0 bytes
+// expect-stdout: request stream: transfer-encoding: chunked; 3 bytes
+// expect-stdout: request stream of 3: content-length: 3; 3 bytes

@@ -15,8 +15,7 @@ use super::{ArrayHeader, Kept, Str, str_new};
 use crate::array_items;
 use crate::io::{Host, Mode, StreamObject};
 use bytes::{Buf, Bytes};
-use http_body_util::combinators::UnsyncBoxBody;
-use http_body_util::{BodyExt, Full, StreamBody};
+use http_body_util::{BodyExt, StreamBody};
 use hyper::body::{Frame, Incoming};
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
@@ -25,7 +24,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use tokio::sync::{oneshot, watch};
 
-type Body = UnsyncBoxBody<Bytes, std::io::Error>;
+/// A reply's body as hyper sends it, as the client sends a request's.
+type Body = super::client::Outgoing;
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
@@ -433,7 +433,7 @@ fn request<'a>(object: *mut NativeObject) -> &'a Request {
 }
 
 fn full(bytes: impl Into<Bytes>) -> Body {
-    Full::new(bytes.into()).map_err(|never| match never {}).boxed_unsync()
+    super::client::full(bytes.into())
 }
 
 fn plain(status: u16, message: &str) -> hyper::Response<Body> {
@@ -1608,7 +1608,11 @@ pub unsafe extern "C" fn tondo_rt_http_respond_stream(
     use futures_util::StreamExt;
     unsafe { super::tasks::tondo_rt_handle_retain(input as *mut u8) };
     let frames = stream_of(Source(input)).map(|chunk| chunk.map(Frame::data));
-    request(object).send(response(status, &strings(headers), BodyExt::boxed_unsync(StreamBody::new(frames))));
+    request(object).send(response(
+        status,
+        &strings(headers),
+        Body::Stream(BodyExt::boxed_unsync(StreamBody::new(frames))),
+    ));
 }
 
 /// The trailers of a reply, which its handler gives before the reply's
@@ -1673,7 +1677,7 @@ pub unsafe extern "C" fn tondo_rt_http_respond_trailed(
     request(object).send(response(
         status,
         &strings(headers),
-        BodyExt::boxed_unsync(StreamBody::new(frames.chain(last))),
+        Body::Stream(BodyExt::boxed_unsync(StreamBody::new(frames.chain(last)))),
     ));
 }
 
@@ -1781,7 +1785,7 @@ pub unsafe extern "C" fn tondo_rt_http_respond_file(
                 Err(error) => Some((Err(error), (file, 0, 0))),
             }
         });
-        BodyExt::boxed_unsync(StreamBody::new(chunks))
+        Body::Stream(BodyExt::boxed_unsync(StreamBody::new(chunks)))
     });
     crate::strings::str_in(region, b"")
 }
@@ -1863,7 +1867,7 @@ fn respond_entity(r: &Request, mut extra: Vec<String>, entity: Entity, body: imp
         extra.extend(["last-modified".into(), last_modified.clone()]);
     }
     if unchanged {
-        r.send(response(304, &extra, full(Bytes::new())));
+        r.send(response(304, &extra, Body::Empty));
         return;
     }
     // A range holds only while the file is the one `If-Range` names.
@@ -1872,7 +1876,7 @@ fn respond_entity(r: &Request, mut extra: Vec<String>, entity: Entity, body: imp
         Some(Ok(Some((first, last)))) => (206, first, last),
         Some(Err(())) => {
             extra.extend(["content-range".into(), format!("bytes */{length}")]);
-            r.send(response(416, &extra, full(Bytes::new())));
+            r.send(response(416, &extra, Body::Empty));
             return;
         }
         _ => (200, 0, length.saturating_sub(1)),
@@ -1883,7 +1887,7 @@ fn respond_entity(r: &Request, mut extra: Vec<String>, entity: Entity, body: imp
         extra.extend(["content-range".into(), format!("bytes {first}-{last}/{length}")]);
     }
     if r.method == hyper::Method::HEAD || size == 0 {
-        r.send(response(status, &extra, full(Bytes::new())));
+        r.send(response(status, &extra, Body::Empty));
         return;
     }
     r.send(response(status, &extra, body(first, size)));
@@ -2150,7 +2154,7 @@ pub extern "C" fn tondo_rt_http_accept_websocket(object: *mut NativeObject) -> *
             "sec-websocket-accept".into(),
             accept,
         ],
-        full(Bytes::new()),
+        Body::Empty,
     ));
     let upgraded = wait(async move {
         let upgraded = upgrade.await?;

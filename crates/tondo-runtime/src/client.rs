@@ -12,8 +12,58 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// A body as hyper sends it.
-pub(crate) type Outgoing = http_body_util::combinators::UnsyncBoxBody<Bytes, std::io::Error>;
+/// A body as hyper sends it, of a request or of a reply. None, or bytes
+/// all there, is held in place: as a boxed body of `http_body_util`'s
+/// `Empty` or `Full` it took an allocation of its own for every request
+/// and reply. What it says hyper frames by, as `Empty` and `Full` said it:
+/// an exact length (`Content-Length`, or none for no bytes) and whether
+/// it has ended (`END_STREAM` on the frame of the head, in HTTP/2); a
+/// stream gives none, and goes chunked.
+pub(crate) enum Outgoing {
+    Empty,
+    /// Its bytes until they are sent; never empty ones (`full`).
+    Full(Option<Bytes>),
+    Stream(http_body_util::combinators::UnsyncBoxBody<Bytes, std::io::Error>),
+}
+
+/// Bytes all there as a body: none as `Empty`, as `Full` gives no frame
+/// and an exact length of 0 for them.
+pub(crate) fn full(bytes: Bytes) -> Outgoing {
+    if bytes.is_empty() { Outgoing::Empty } else { Outgoing::Full(Some(bytes)) }
+}
+
+impl hyper::body::Body for Outgoing {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, std::io::Error>>> {
+        use std::task::Poll;
+        match self.get_mut() {
+            Outgoing::Empty => Poll::Ready(None),
+            Outgoing::Full(bytes) => Poll::Ready(bytes.take().map(|bytes| Ok(hyper::body::Frame::data(bytes)))),
+            Outgoing::Stream(stream) => std::pin::Pin::new(stream).poll_frame(context),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        match self {
+            Outgoing::Empty => true,
+            Outgoing::Full(bytes) => bytes.is_none(),
+            Outgoing::Stream(stream) => stream.is_end_stream(),
+        }
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        match self {
+            Outgoing::Empty => hyper::body::SizeHint::with_exact(0),
+            Outgoing::Full(bytes) => hyper::body::SizeHint::with_exact(bytes.as_ref().map_or(0, Bytes::len) as u64),
+            Outgoing::Stream(stream) => stream.size_hint(),
+        }
+    }
+}
 
 /// A connection either way, as TLS and hyper read and write it.
 trait Duplex: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static {}
@@ -373,7 +423,7 @@ async fn tunnel(through: Box<dyn Duplex>, proxy: &Proxy, host: &str, port: u16) 
     if let Some(authorization) = &proxy.authorization {
         request = request.header("proxy-authorization", authorization);
     }
-    let request = request.body(empty()).map_err(|error| failed("url", error))?;
+    let request = request.body(Outgoing::Empty).map_err(|error| failed("url", error))?;
     let response = sender.send_request(request).await.map_err(|error| failed("connect", with_causes(&error)))?;
     if !response.status().is_success() {
         return Err(failed("connect", format!("the proxy answered CONNECT with {}", response.status())));
@@ -400,10 +450,6 @@ async fn two(io: Box<dyn Duplex>) -> Result<Sender, Failure> {
         let _ = connection.await;
     });
     Ok(Sender { half: Half::Two(sender), connection })
-}
-
-pub(crate) fn empty() -> Outgoing {
-    http_body_util::Empty::new().map_err(|never| match never {}).boxed_unsync()
 }
 
 /// What a request sends: its method, URL, headers and body.
@@ -572,14 +618,10 @@ impl Client {
             builder = builder.header(name.as_str(), value.as_str());
         }
         let (outgoing, length, kind) = match body {
-            Body::Empty => (empty(), None, None),
+            Body::Empty => (Outgoing::Empty, None, None),
             Body::Bytes(data, kind) => {
                 let length = data.len() as u64;
-                (
-                    http_body_util::Full::new(data).map_err(|never| match never {}).boxed_unsync(),
-                    Some(length),
-                    Some(kind),
-                )
+                (full(data), Some(length), Some(kind))
             }
             Body::Stream(stream, length, kind) => (stream, length, Some(kind)),
             Body::Form(form) => {
@@ -836,7 +878,7 @@ type Chunks = std::pin::Pin<Box<dyn futures_util::Stream<Item = std::io::Result<
 /// A body read from chunks as it is sent.
 pub(crate) fn streamed(chunks: impl futures_util::Stream<Item = std::io::Result<Bytes>> + Send + 'static) -> Outgoing {
     use futures_util::TryStreamExt;
-    http_body_util::StreamBody::new(chunks.map_ok(hyper::body::Frame::data)).boxed_unsync()
+    Outgoing::Stream(http_body_util::StreamBody::new(chunks.map_ok(hyper::body::Frame::data)).boxed_unsync())
 }
 
 /// A multipart form (RFC 7578), its parts in order.
