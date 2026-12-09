@@ -517,11 +517,40 @@ pub(crate) fn copy_locks(within: Duration) -> Result<impl Sized, String> {
     Ok((in_tondo, callers, shards))
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The locks a dump's copy takes come while another thread keeps one
+    /// a while; one kept past the time they are waited for makes no copy,
+    /// and is named.
+    #[test]
+    fn a_lock_kept_past_the_copys_wait_is_named() {
+        let kept = |within: Duration, while_waiting: bool| {
+            let (taken, done) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+            let holder = std::thread::spawn(move || {
+                let _held = CALLERS.lock().unwrap_or_else(|e| e.into_inner());
+                taken.0.send(()).unwrap();
+                match while_waiting {
+                    true => std::thread::sleep(Duration::from_millis(5)),
+                    false => drop(done.1.recv()),
+                }
+            });
+            taken.1.recv().unwrap();
+            let got = copy_locks(within).map(drop);
+            let _ = done.0.send(());
+            holder.join().unwrap();
+            got
+        };
+        assert_eq!(kept(Duration::from_secs(10), true), Ok(()));
+        assert_eq!(
+            kept(Duration::from_millis(50), false),
+            Err("the list of the threads in calls of C (CALLERS)".into())
+        );
+    }
+
     /// The system's word for a wait on one of the runtime's locks names it.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_wait_on_a_lock_of_the_runtime_names_it() {
         let line = |at: usize| format!("{} {at:#x} 0x80 0x2 0x0 0x0 0x0 0x7ffc 0x7f00", libc::SYS_futex);
@@ -536,6 +565,7 @@ mod tests {
     /// A copy of the process made while another thread held one of the
     /// runtime's locks waits for it forever, as a dump's copy can: what
     /// the parent reads of it names that lock.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_copy_that_waits_for_a_lock_held_as_it_was_made_names_it() {
         // Ended and reaped however the test ends: a child left behind stays
