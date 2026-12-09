@@ -10966,8 +10966,8 @@ worker of that domain that had the end, while those asleep in the other
 domain since before the timer had none: nobody fired the timer until a
 worker looked again, when a computation ended, or never.
 
-A fresh review of the range of the scheduler's piece found it by reading
-B6's routing, which adds a second such way within one domain, a timer set
+A fresh review of the scheduler's piece found it in that piece's routing
+of wakes, which adds a second such way within one domain, a timer set
 while a worker the runtime added sleeps apart from the others. The
 checker of the scheduler named it at once: the first program written for
 it ended with P0020, "a timer has been due for 500 looks, while a worker
