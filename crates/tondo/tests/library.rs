@@ -635,10 +635,12 @@ int main(int argc, char **argv) {
 }
 "#;
 
-/// A library's runtime ends while its host's threads call it, and starts
-/// again for the next call: a call counts itself before it looks whether
-/// the runtime runs, so that the end waits for it or it for the end, and
-/// none runs as the runtime ends under it.
+/// Calls of a library in progress as its stop begins, some of which begin
+/// during it, which no host may make (toolchain 7.7) and the runtime still
+/// tolerates: a call counts itself before it looks whether the runtime
+/// runs, so that the stop waits for it, or it sees the stop, waits for its
+/// end and starts the runtime again, as a later call does. None runs as
+/// the runtime ends under it, and every one ends.
 #[test]
 fn a_library_stopped_as_its_host_calls_it_ends_every_call() {
     let dir = project("stops", &NAPS.replace("naps_", "stops_"));
@@ -649,8 +651,12 @@ fn a_library_stopped_as_its_host_calls_it_ends_every_call() {
         common::command("cc").args(["stopper.c", "-o", "stopper", "-lpthread"]).current_dir(&dir).output().unwrap();
     assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
     let shared = dir.join(if cfg!(target_os = "macos") { "out/libstops.dylib" } else { "out/libstops.so" });
-    let child =
-        common::command(dir.join("stopper")).arg(&shared).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let child = common::command(dir.join("stopper"))
+        .arg(&shared)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     let run = common::ended(child, "calls of a library stopped as they come");
     assert_eq!(String::from_utf8_lossy(&run.stdout), "calls 400\n", "{}", String::from_utf8_lossy(&run.stderr));
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
