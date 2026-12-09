@@ -1147,7 +1147,9 @@ pub unsafe extern "C" fn tondo_rt_stream_release(stream: *mut StreamObject) {
         // Inside a poll `wait_for` makes, closing may wait, which would move
         // the task to another thread in the middle of the poll: it waits
         // until the poll returns.
-        if HELD.with(|held| held.borrow_mut().as_mut().map(|held| held.push(stream as usize)).is_some()) {
+        let held = HELD.get();
+        if !held.is_null() {
+            (*held).push(stream as usize);
             return;
         }
         free(stream);
@@ -1176,8 +1178,11 @@ unsafe fn free(stream: *mut StreamObject) {
 }
 
 thread_local! {
-    /// While `wait_for` polls a future on this thread, the streams it let go.
-    static HELD: std::cell::RefCell<Option<Vec<usize>>> = const { std::cell::RefCell::new(None) };
+    /// While `holding` runs a poll on this thread, the list of the streams
+    /// it let go, which that call owns. A pointer, which needs no drop: a
+    /// thread-local that does would keep a library loaded while the thread
+    /// of its C host that let a stream go lives.
+    static HELD: std::cell::Cell<*mut Vec<usize>> = const { std::cell::Cell::new(std::ptr::null_mut()) };
 }
 
 /// One poll of a future in the runtime's context, which it has only while
@@ -1238,19 +1243,18 @@ fn close_later(let_go: Vec<usize>) {
 /// Runs a poll, during which the task must not wait: the streams let go
 /// meanwhile are given back, to close once it returned.
 fn holding<T>(poll: impl FnOnce() -> T) -> (T, Vec<usize>) {
-    /// What a poll this one runs inside held, back once it ends.
-    struct Outer(Option<Option<Vec<usize>>>);
+    /// The list of a poll this one runs inside, back once it ends.
+    struct Outer(*mut Vec<usize>);
     impl Drop for Outer {
         fn drop(&mut self) {
-            if let Some(outer) = self.0.take() {
-                HELD.with(|held| *held.borrow_mut() = outer);
-            }
+            HELD.set(self.0);
         }
     }
-    let mut outer = Outer(Some(HELD.with(|held| held.borrow_mut().replace(Vec::new()))));
+    let mut let_go = Vec::new();
+    let outer = Outer(HELD.replace(&mut let_go));
     let value = poll();
-    let let_go = HELD.with(|held| std::mem::replace(&mut *held.borrow_mut(), outer.0.take().flatten()));
-    (value, let_go.unwrap_or_default())
+    drop(outer);
+    (value, let_go)
 }
 
 pub(crate) fn retain(stream: *mut StreamObject) -> *mut StreamObject {

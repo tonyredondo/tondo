@@ -442,8 +442,9 @@ fn fetch(sent: Sender[http.Response]) {
     sent.close()
 }
 
-/// Takes a response that a task got, and with `read` reads its body: on
-/// the thread of the caller, as it takes the response without waiting.
+/// Takes a response that a task got, and with `read` 1 reads its body, with
+/// 2 makes it and lets it go unread: on the thread of the caller, as it
+/// takes the response without waiting.
 pub extern fn bodies_read(read: Int64): Int64 {
     let (sent, got) = channel[http.Response](1)
     spawn detached fetch(sent)
@@ -455,6 +456,10 @@ pub extern fn bodies_read(read: Int64): Int64 {
     match got.receive() {
         some(response) => {
             if read == 0 {
+                return 0
+            }
+            if read == 2 {
+                _ = response.body()
                 return 0
             }
             match response.body().readLine() {
@@ -472,7 +477,7 @@ const BODIES_HOST: &str = r#"#include <dlfcn.h>
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
-    for (int read = 0; read < 2; read++) {
+    for (int read = 0; read < 3; read++) {
         void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
         long long (*bodies)(long long) = (long long (*)(long long))dlsym(library, "bodies_read");
         void (*stop)(void) = (void (*)(void))dlsym(library, "bodies_stop");
@@ -489,7 +494,7 @@ int main(int argc, char **argv) {
 /// that takes a response without waiting reads it there, is read off that
 /// thread, as the runtime's futures are polled: what that keeps on the
 /// thread, of tokio and of the runtime, would keep the library loaded
-/// while the thread lives.
+/// while the thread lives. So is one let go there unread.
 #[test]
 fn a_body_read_from_a_thread_of_the_host_lets_the_library_unload() {
     let dir = project("bodies", BODIES);
@@ -505,7 +510,7 @@ fn a_body_read_from_a_thread_of_the_host_lets_the_library_unload() {
     let unloaded = if kept { "loaded" } else { "unloaded" };
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
-        format!("read 0: 0\n{unloaded}\nread 1: 6\n{unloaded}\n"),
+        format!("read 0: 0\n{unloaded}\nread 1: 6\n{unloaded}\nread 2: 0\n{unloaded}\n"),
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
