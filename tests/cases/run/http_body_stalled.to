@@ -1,0 +1,95 @@
+// A request's body that stops arriving for longer than `bodyTimeout`
+// fails, and stays failed: of two tasks that read it, the second fails at
+// once after the first, rather than wait as long again. A reader of
+// `body()` fails with `IoError.Host`, and `saveTo` and `uploads` answer a
+// 408.
+import std.console
+import std.fs
+import std.http
+import std.io
+import std.net
+import std.time
+
+fn read(body: io.Reader): String {
+    for {
+        match body.readLine() {
+            ok(some(_)) => {}
+            ok(none) => return "the end"
+            err(error) => return "{error}"
+        }
+    }
+}
+
+fn failedAt(body: io.Reader): time.Instant {
+    _ = read(body)
+    time.now()
+}
+
+// A request that promises more than it sends, and the status and first
+// line of the body of its answer, which the connection, waiting for the
+// rest, does not end.
+fn post(port: Int, path: String, head: String, sent: String): String ! net.NetError {
+    let client = net.connect("127.0.0.1", port)?
+    client.write("POST {path} HTTP/1.1\r\nHost: a\r\n{head}\r\n{sent}")?
+    let status = client.readLine()? ?? ""
+    for {
+        match client.readLine()? {
+            some(line) if not line.isEmpty() => {}
+            _ => break
+        }
+    }
+    "{status}: {client.readLine()? ?? ""}"
+}
+
+fn main(): !(http.HttpError | net.NetError | fs.FsError) {
+    let saved = fs.createTemporaryFile()?
+    var app = http.App()
+    app.post(
+        "/two",
+        (request) {
+            let body = request.body()
+            let (one, two) = (spawn failedAt(body), spawn failedAt(body)).wait()
+            let gap = if one < two { two.since(one) } else { one.since(two) }
+            http.Reply.text(
+                if gap < time.milliseconds(500) {
+                    "the second at once\n"
+                } else {
+                    "the second {gap} later\n"
+                },
+            )
+        },
+    )
+    app.post("/body", request => http.Reply.text("{read(request.body())}\n"))
+    app.post("/save", request => http.Reply.text("saved {request.saveTo(saved)?}\n"))
+    app.post(
+        "/uploads",
+        (request) {
+            for upload in request.uploads() {
+                _ = upload?.bytes()?
+            }
+            http.Reply.text("read\n")
+        },
+    )
+    let limits = http.ServerLimits.Default with { bodyTimeout: time.seconds(1) }
+    let server = app.start(limits: limits)?
+    let port = (Int.parse(server.address().split(":").last() ?? "0") ?? 0)
+    let promised = "Content-Length: 10\r\n"
+    let form = "Content-Type: multipart/form-data; boundary=X\r\nContent-Length: 200\r\n"
+    let part = "--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\"f.txt\"\r\n\r\nabc"
+    let answers = [
+        spawn post(port, "/two", promised, "abc\n"),
+        spawn post(port, "/body", promised, "abc"),
+        spawn post(port, "/save", promised, "abc"),
+        spawn post(port, "/uploads", form, part),
+    ]
+    for answer in answers {
+        console.println(answer.wait()?)
+    }
+    server.stop()
+    fs.remove(saved)?
+}
+
+// expect-stdout: HTTP/1.1 200 OK: the second at once
+// expect-stdout: HTTP/1.1 200 OK: host
+// expect-stdout: HTTP/1.1 408 Request Timeout: {"status":408,"detail":"the body stopped arriving for longer than this server waits, `ServerLimits.bodyTimeout`"}
+// expect-stdout: HTTP/1.1 408 Request Timeout: {"status":408,"detail":"the part `f` stopped arriving for longer than this server waits, `ServerLimits.bodyTimeout`"}

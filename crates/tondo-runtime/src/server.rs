@@ -170,20 +170,30 @@ impl hyper::body::Body for Idle {
         use std::future::Future;
         use std::task::Poll;
         let this = &mut *self;
+        let idle = this.idle;
+        let stalled = || {
+            format!(
+                "the body stopped arriving for {idle:?}, longer than this server waits (`ServerLimits.bodyTimeout`)"
+            )
+            .into()
+        };
+        // A body that stalled stays so: a read after the one that failed,
+        // as another task's, fails at once rather than wait as long again.
+        if this.answering.stalled.load(std::sync::atomic::Ordering::Acquire) {
+            return Poll::Ready(Some(Err(stalled())));
+        }
         match std::pin::Pin::new(&mut this.inner).poll_frame(cx) {
             Poll::Ready(frame) => {
                 this.sleep = None;
                 Poll::Ready(frame.map(|frame| frame.map_err(Into::into)))
             }
             Poll::Pending => {
-                let idle = this.idle;
                 let sleep = this.sleep.get_or_insert_with(|| Box::pin(tokio::time::sleep(idle)));
                 match sleep.as_mut().poll(cx) {
                     Poll::Ready(()) => {
                         this.sleep = None;
                         this.answering.stalled.store(true, std::sync::atomic::Ordering::Release);
-                        let message = format!("the body stopped arriving for {} seconds", idle.as_secs());
-                        Poll::Ready(Some(Err(message.into())))
+                        Poll::Ready(Some(Err(stalled())))
                     }
                     Poll::Pending => Poll::Pending,
                 }

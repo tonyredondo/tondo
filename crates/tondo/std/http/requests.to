@@ -882,7 +882,7 @@ pub fn Request.saveTo(self, path: String): Int ! Problem {
     let size = httpNative.saveBody(self.native, path, 0)
     if size < 0 {
         let failure = httpNative.failure(self.native)
-        if httpNative.requestExceeded(self.native) {
+        if httpNative.requestExceeded(self.native) or httpNative.requestStalled(self.native) {
             fail bodyProblem(self.native, "the body", failure)
         }
         fail Problem.from(failure.removePrefix("body\t"))
