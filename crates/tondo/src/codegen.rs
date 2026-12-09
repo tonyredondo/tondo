@@ -1164,25 +1164,41 @@ fn saved_registers(
 /// block only where that value is: the optimizer may make the value after
 /// the site, where the binding's place still holds the one before, which
 /// would show as if it were the binding's now. There it is not known.
+/// A long block checks each of its bindings at each of its later sites, as
+/// many checks as the square of its lines: each reads only the ranges of
+/// the two labels it names, kept apart, each label's in the order they
+/// would have in one list.
 fn fresh(labelled: &mut Vec<(u32, u32, u32, Located)>, latent: &[(u32, u32, u32)], stale: &[Stale]) {
+    let mut sites: HashMap<u32, (u32, u32)> = HashMap::new();
+    for &(at, length, site) in latent {
+        sites.entry(site).or_insert((at, length));
+    }
+    let mut ranges: HashMap<u32, Vec<(u32, u32, Located)>> = HashMap::new();
+    for (of, start, end, located) in labelled.drain(..) {
+        ranges.entry(of).or_default().push((start, end, located));
+    }
     for &(site, label, generation) in stale {
-        let Some(&(at, length, _)) = latent.iter().find(|latent| latent.2 == site) else { continue };
-        let covers = |&(of, start, end, _): &(u32, u32, u32, Located)| of == generation && start <= at && at < end;
-        if labelled.iter().any(covers) {
+        let Some(&(at, length)) = sites.get(&site) else { continue };
+        let covers = |&(start, end, _): &(u32, u32, Located)| start <= at && at < end;
+        if ranges.get(&generation).is_some_and(|of| of.iter().any(covers)) {
             continue;
         }
+        let Some(of) = ranges.get_mut(&label) else { continue };
         let mut kept = Vec::new();
-        for &(of, start, end, located) in
-            labelled.iter().filter(|&&(of, start, end, _)| of == label && start <= at && at < end)
-        {
-            kept.extend((start < at).then_some((of, start, at, located)));
-            kept.extend((at + length < end).then_some((of, at + length, end, located)));
+        for &(start, end, located) in of.iter().filter(|range| covers(range)) {
+            kept.extend((start < at).then_some((start, at, located)));
+            kept.extend((at + length < end).then_some((at + length, end, located)));
         }
-        labelled.retain(|&(of, start, end, _)| !(of == label && start <= at && at < end));
-        labelled.extend(kept);
+        of.retain(|range| !covers(range));
+        of.extend(kept);
     }
-    labelled.retain(|&(of, ..)| of < GENERATIONS);
-    labelled.sort_by_key(|&(label, start, ..)| (label, start));
+    let mut labels: Vec<u32> = ranges.keys().copied().filter(|&of| of < GENERATIONS).collect();
+    labels.sort_unstable();
+    for of in labels {
+        let mut its = ranges.remove(&of).unwrap_or_default();
+        its.sort_by_key(|&(start, ..)| start);
+        labelled.extend(its.into_iter().map(|(start, end, located)| (of, start, end, located)));
+    }
 }
 
 fn labelled(ranges: &cranelift_codegen::ValueLabelsRanges) -> Vec<(u32, u32, u32, Located)> {
