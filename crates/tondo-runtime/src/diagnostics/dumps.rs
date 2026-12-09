@@ -152,6 +152,16 @@ pub(crate) fn cut_text(within: std::time::Duration, (state, cpu_ms, waiting): Co
     }
 }
 
+/// Why a dump has no values when a lock its copy takes stayed held as it
+/// was to be made.
+pub(crate) fn held_text(lock: &str, within: std::time::Duration) -> String {
+    format!(
+        "{lock} stayed held for {} ms as the copy of the program that reads the values was to be made, which would \
+         have waited for it forever",
+        within.as_millis()
+    )
+}
+
 /// How long a dump of a debug build waits for the program to stop.
 const OBJECTS_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -313,13 +323,17 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
     let _ = write!(out, ",\"sources\":{}", quoted(&roots()));
     let orders: Vec<String> = crate::lockorder::found().iter().map(|text| quoted(text)).collect();
     let _ = write!(out, ",\"lock_order\":[{}]", orders.join(","));
-    let (values, cut) = values;
+    let (values, missing) = values;
     let _ = write!(out, ",\"values\":[{}]", values.join(","));
     if let Some(why) = values_left_out() {
         let _ = write!(out, ",\"values_left_out\":{}", quoted(why));
     }
-    if let Some(why) = cut {
-        let _ = write!(out, ",\"values_cut\":{}", quoted(&why));
+    if let Some(missing) = missing {
+        let (field, why) = match missing {
+            crate::debugger::Missing::Cut(why) => ("values_cut", why),
+            crate::debugger::Missing::LeftOut(why) => ("values_left_out", why),
+        };
+        let _ = write!(out, ",\"{field}\":{}", quoted(&why));
     }
     let _ = write!(out, ",\"frames\":{{{}}}}}", frames.json);
     out

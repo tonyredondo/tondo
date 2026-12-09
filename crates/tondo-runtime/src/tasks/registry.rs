@@ -12,7 +12,7 @@ use super::*;
 pub(super) static TASKS: [Shard; SHARDS] = [const { Shard(Mutex::new(Tasks::new())) }; SHARDS];
 
 #[repr(align(128))]
-pub(super) struct Shard(Mutex<Tasks>);
+pub(super) struct Shard(pub(super) Mutex<Tasks>);
 pub(super) const SHARDS: usize = 16;
 
 /// A shard's tasks, each in a slot it knows, so that a task comes and goes

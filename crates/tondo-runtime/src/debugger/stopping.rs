@@ -781,10 +781,21 @@ pub(super) fn frame_at(table: &Table, pc: usize, fp: usize) -> Option<Frame> {
 /// all, and takes locks others may hold: a copy of the program does it,
 /// which may crash or hang without harm, and one that crashes goes on from
 /// the next binding. `here` is where this thread's task stands. With the
-/// lines, why they stop short when the copy was ended at its deadline.
-pub(crate) fn values(here: Option<(Option<usize>, usize, (usize, usize))>) -> (Vec<String>, Option<String>) {
+/// lines, why there are none or they stop short.
+pub(crate) fn values(here: Option<(Option<usize>, usize, (usize, usize))>) -> (Vec<String>, Option<Missing>) {
     rendered(here, false)
 }
+
+/// Why a dump's values are missing, or fewer than its frames hold: the
+/// copy that read them was ended at its deadline (`values_cut`), or none
+/// could be made (`values_left_out`).
+pub(crate) enum Missing {
+    Cut(String),
+    LeftOut(String),
+}
+
+/// How long the locks a copy of a dump takes may keep it from being made.
+const COPY_LOCKS: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// What the frame at the site `pc` holds, for a logpoint: as `values`, of
 /// that frame alone, whose registers are all known.
@@ -892,7 +903,7 @@ pub(crate) fn copy() -> libc::pid_t {
 pub(super) fn rendered(
     here: Option<(Option<usize>, usize, (usize, usize))>,
     alone: bool,
-) -> (Vec<String>, Option<String>) {
+) -> (Vec<String>, Option<Missing>) {
     use std::io::Read;
     use std::os::fd::FromRawFd;
     let table = table();
@@ -904,20 +915,37 @@ pub(super) fn rendered(
     }
     let _outside = crate::replay::Outside::enter();
     let deadline = std::time::Instant::now() + DUMPING;
-    let (mut lines, mut skipped, mut cut) = (Vec::new(), 0, None);
+    let (mut lines, mut skipped, mut missing) = (Vec::new(), 0, None);
     for _ in 0..BROKEN {
         let mut ends = [0; 2];
         if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
             break;
         }
+        // What the copy takes before its first line, held while it is made
+        // so that it finds them free. A logpoint's copy shows its own frame
+        // alone and takes none of them: the condition it reads, the only
+        // lock it takes, is set by this thread, under the logpoints' `HIT`.
+        let held = match alone {
+            true => None,
+            false => match crate::tasks::copy_locks(COPY_LOCKS) {
+                Ok(held) => Some(held),
+                Err(lock) => {
+                    unsafe { (libc::close(ends[0]), libc::close(ends[1])) };
+                    missing = Some(Missing::LeftOut(crate::diagnostics::held_text(&lock, COPY_LOCKS)));
+                    break;
+                }
+            },
+        };
         match copy() {
             -1 => break,
             0 => {
+                drop(held);
                 unsafe { libc::close(ends[0]) };
                 render(table.as_deref(), here, lines.len() + skipped, ends[1], alone);
                 unsafe { libc::_exit(0) };
             }
             pid => {
+                drop(held);
                 unsafe { libc::close(ends[1]) };
                 unsafe { libc::fcntl(ends[0], libc::F_SETFL, libc::O_NONBLOCK) };
                 let mut pipe = unsafe { std::fs::File::from_raw_fd(ends[0]) };
@@ -935,7 +963,8 @@ pub(super) fn rendered(
                 }
                 // Still at it past the deadline: what it does says why.
                 if !ended {
-                    cut = Some(crate::diagnostics::cut_text(DUMPING, crate::diagnostics::copy_state(pid)));
+                    let state = crate::diagnostics::copy_state(pid);
+                    missing = Some(Missing::Cut(crate::diagnostics::cut_text(DUMPING, state)));
                 }
                 let mut status = 0;
                 unsafe {
@@ -956,7 +985,7 @@ pub(super) fn rendered(
             }
         }
     }
-    (lines, cut)
+    (lines, missing)
 }
 
 /// Where a task stands in a dump: its id, the code of a fault, its frame,

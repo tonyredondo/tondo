@@ -474,8 +474,7 @@ pub(crate) fn waiting() -> Vec<(u64, &'static str, usize, (usize, usize))> {
 
 /// The runtime's lock at `address`, of those a copy of the process may wait
 /// for (`crate::debugger::copy`): the lists `standing` takes, and the
-/// scheduler's queue. Linux alone tells which a process waits on.
-#[cfg(target_os = "linux")]
+/// scheduler's queue.
 pub(crate) fn lock_named(address: usize) -> Option<String> {
     fn at<T>(lock: &'static T, address: usize) -> bool {
         let start = lock as *const T as usize;
@@ -492,6 +491,30 @@ pub(crate) fn lock_named(address: usize) -> Option<String> {
     }
     let shard = TASKS.iter().position(|shard| at(shard, address))?;
     Some(format!("shard {shard} of the list of the tasks (TASKS)"))
+}
+
+/// The locks the copy that reads a dump's values takes before its first
+/// line (`standing`), held across its making so that it finds them free,
+/// as `fork_copy` holds the scheduler's: each let go on both sides. One
+/// that another thread keeps past `within`, all of them together, makes no
+/// copy, which would wait for it forever: its name says which.
+pub(crate) fn copy_locks(within: Duration) -> Result<impl Sized, String> {
+    fn taken<T>(lock: &'static Mutex<T>, until: Instant) -> Result<MutexGuard<'static, T>, String> {
+        loop {
+            match lock.try_lock() {
+                Ok(held) => return Ok(held),
+                Err(std::sync::TryLockError::Poisoned(held)) => return Ok(held.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) if Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(_) => return Err(lock_named(lock as *const Mutex<T> as usize).unwrap_or_default()),
+            }
+        }
+    }
+    let until = Instant::now() + within;
+    let (in_tondo, callers) = (taken(&IN_TONDO, until)?, taken(&CALLERS, until)?);
+    let shards = TASKS.iter().map(|shard| taken(&shard.0, until)).collect::<Result<Vec<_>, _>>()?;
+    Ok((in_tondo, callers, shards))
 }
 
 #[cfg(all(test, target_os = "linux"))]
