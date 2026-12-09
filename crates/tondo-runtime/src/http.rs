@@ -760,10 +760,11 @@ impl crate::io::Pieces for Option<super::client::Received> {
         std::task::Poll::Ready(chunk)
     }
 
-    fn size(piece: &Self::Piece) -> usize {
+    fn size(piece: &Self::Piece) -> Option<usize> {
         match piece {
-            Ok(Some(chunk)) => chunk.len(),
-            _ => 0,
+            Ok(Some(chunk)) => Some(chunk.len()),
+            Ok(None) => Some(0),
+            Err(_) => None,
         }
     }
 
@@ -1113,8 +1114,8 @@ mod tests {
     fn a_chunk_counts_its_bytes() {
         use crate::io::Pieces;
         type Body = Option<crate::client::Received>;
-        assert_eq!(Body::size(&Ok(Some(bytes::Bytes::from_static(b"hello")))), 5);
-        assert_eq!(Body::size(&Ok(None)), 0);
-        assert_eq!(Body::size(&Err(("body", String::new()))), 0);
+        assert_eq!(Body::size(&Ok(Some(bytes::Bytes::from_static(b"hello")))), Some(5));
+        assert_eq!(Body::size(&Ok(None)), Some(0));
+        assert_eq!(Body::size(&Err(("body", String::new()))), None);
     }
 }

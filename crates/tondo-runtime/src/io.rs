@@ -302,8 +302,9 @@ impl std::future::Future for Ready {
 pub(crate) trait Pieces: Default + Send + 'static {
     type Piece: Send + 'static;
     fn poll_piece(&mut self, context: &mut std::task::Context<'_>) -> std::task::Poll<Self::Piece>;
-    /// The bytes a piece holds.
-    fn size(piece: &Self::Piece) -> usize;
+    /// The bytes a piece holds; none for a failure, after which what is
+    /// left is not known.
+    fn size(piece: &Self::Piece) -> Option<usize>;
     /// The bytes still to come, when known.
     fn rest(&self) -> Option<usize>;
 }
@@ -328,9 +329,11 @@ pub(crate) struct Waited<P: Pieces> {
 
 impl<P: Pieces> Arriving<P> {
     /// The bytes still to come, when known: a piece that came as a task
-    /// waited, which the next read takes, and the pieces' rest.
+    /// waited, which the next read takes, and the pieces' rest. Not known
+    /// while that piece is a failure: the body has not ended well until the
+    /// next read gives it.
     pub(crate) fn left(&self) -> Option<usize> {
-        self.look(|pieces, came| Some(came.map_or(0, P::size) + pieces.rest()?))
+        self.look(|pieces, came| Some(came.map_or(Some(0), P::size)? + pieces.rest()?))
     }
 
     /// The next piece, if one is there now.
@@ -1720,8 +1723,8 @@ mod tests {
             }
         }
 
-        fn size(_: &u8) -> usize {
-            1
+        fn size(_: &u8) -> Option<usize> {
+            Some(1)
         }
 
         fn rest(&self) -> Option<usize> {
@@ -1831,8 +1834,8 @@ mod tests {
             std::task::Poll::Pending
         }
 
-        fn size(_: &u8) -> usize {
-            1
+        fn size(_: &u8) -> Option<usize> {
+            Some(1)
         }
 
         fn rest(&self) -> Option<usize> {
@@ -1885,8 +1888,8 @@ mod tests {
             if std::mem::replace(&mut self.0, true) { std::task::Poll::Pending } else { std::task::Poll::Ready(4) }
         }
 
-        fn size(piece: &usize) -> usize {
-            *piece
+        fn size(piece: &usize) -> Option<usize> {
+            Some(*piece)
         }
 
         fn rest(&self) -> Option<usize> {
@@ -1909,5 +1912,42 @@ mod tests {
         assert_eq!(arriving.left(), Some(7));
         assert_eq!(arriving.next(), Some(4));
         assert_eq!(arriving.left(), Some(3));
+    }
+
+    /// A body's last piece that failed, as one past its limit, there at
+    /// once with nothing left to come.
+    #[derive(Default)]
+    struct Failed;
+
+    impl super::Pieces for Failed {
+        type Piece = Result<usize, ()>;
+
+        fn poll_piece(&mut self, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<usize, ()>> {
+            std::task::Poll::Ready(Err(()))
+        }
+
+        fn size(piece: &Result<usize, ()>) -> Option<usize> {
+            piece.ok()
+        }
+
+        fn rest(&self) -> Option<usize> {
+            Some(0)
+        }
+    }
+
+    /// A failure that came as a task waited leaves what is left unknown, so
+    /// that a read that asks whether the body ended reads it, and fails,
+    /// rather than end well on the bytes before it.
+    #[test]
+    fn a_failure_that_came_as_a_task_waited_leaves_the_end_unknown() {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::{Context, Waker};
+        let mut arriving = super::Arriving::Alone(Failed);
+        assert_eq!(arriving.left(), Some(0));
+        let mut ready = arriving.ready();
+        assert!(Pin::new(&mut ready).poll(&mut Context::from_waker(Waker::noop())).is_ready());
+        assert_eq!(arriving.left(), None);
+        assert_eq!(arriving.next(), Some(Err(())));
     }
 }

@@ -1476,10 +1476,11 @@ impl crate::io::Pieces for Option<http_body_util::Limited<Idle>> {
         Poll::Ready(frame)
     }
 
-    fn size(piece: &BodyFrame) -> usize {
+    fn size(piece: &BodyFrame) -> Option<usize> {
         match piece {
-            Some(Ok(frame)) => frame.data_ref().map_or(0, Bytes::len),
-            _ => 0,
+            Some(Ok(frame)) => Some(frame.data_ref().map_or(0, Bytes::len)),
+            Some(Err(_)) => None,
+            None => Some(0),
         }
     }
 
@@ -2425,9 +2426,9 @@ mod tests {
         use crate::io::Pieces;
         type Body = Option<http_body_util::Limited<super::Idle>>;
         let data = hyper::body::Frame::data(bytes::Bytes::from_static(b"hello"));
-        assert_eq!(Body::size(&Some(Ok(data))), 5);
-        assert_eq!(Body::size(&Some(Ok(hyper::body::Frame::trailers(hyper::HeaderMap::new())))), 0);
-        assert_eq!(Body::size(&Some(Err("failed".into()))), 0);
-        assert_eq!(Body::size(&None), 0);
+        assert_eq!(Body::size(&Some(Ok(data))), Some(5));
+        assert_eq!(Body::size(&Some(Ok(hyper::body::Frame::trailers(hyper::HeaderMap::new())))), Some(0));
+        assert_eq!(Body::size(&Some(Err("failed".into()))), None);
+        assert_eq!(Body::size(&None), Some(0));
     }
 }
