@@ -164,11 +164,16 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 if until.is_some_and(|until| until()) {
                     // A thread that leaves lets another look for what it
                     // looked for: a `SEEKING` left set wakes nobody again.
-                    // Or, back from a wait, another keep the first timer's
-                    // end. Few threads leave so, each beside one worker,
-                    // which may sleep with no end: one that runs a call's
-                    // task while exploring orders, a recorded run's stand-in,
-                    // and the main thread after a panic with one worker.
+                    // Or, back from a wait that left the first timer
+                    // unkept, it wakes one to keep it, as it fires nothing.
+                    // Few threads leave so, each beside the one worker: one
+                    // that runs a call's task while exploring orders, a
+                    // recorded run's stand-in, and the main thread after a
+                    // panic with one worker. Two threads of C in calls make
+                    // it needed: the timer one sets may wake the other,
+                    // whose call the first ends before it leaves, and which
+                    // then leaves as it comes back, with the worker asleep
+                    // with no end (testing/models/tests/wake_domains.to).
                     let sought = seeker.take();
                     if let Some(domain) = sought {
                         SEEKING[domain].store(false, Ordering::SeqCst);

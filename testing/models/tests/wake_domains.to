@@ -39,6 +39,12 @@
 //   retires with nothing left wakes nobody, where the code reads the timer
 //   after every pick and always wakes one as it retires: none of those steps
 //   comes in the scenarios with a timer, which would need them otherwise.
+// - A thread that leaves (`work_until` with an `until`) may leave at any
+//   look here, as another may have ended what it waits for while it
+//   rested: the model does not say which task ended it. The code has such
+//   threads beside the one worker alone, and two of them, as two threads of
+//   C whose calls wait while orders are explored, are the scenario where
+//   one leaves back from a wait that left the timer unkept.
 import std.model
 
 enum Task {
@@ -90,6 +96,9 @@ type Worker = {
     keep: Bool
     // It rests in the network's wait, as the worker that has it.
     polls: Bool
+    // A thread that leaves at a look once what it waits for is done, which
+    // another may end while it rests (`work_until`'s `until`).
+    leaves: Bool
 }
 
 type Pool = {
@@ -120,6 +129,19 @@ type Change = {
     keepTimers: Bool
     // Only an end no later than the first timer's keeps it; without, any.
     endsByTimer: Bool
+    // A thread back from a wait that leaves keeps the timer's end too.
+    leavingKeeps: Bool
+}
+
+// The protocol as the code has it, of which a test changes one thing.
+fn asCoded(): Change {
+    Change {
+        cEnds: true
+        retiringWakes: true
+        keepTimers: true
+        endsByTimer: true
+        leavingKeeps: true
+    }
 }
 
 // The tasks of both, once each.
@@ -271,6 +293,20 @@ fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
     }
     for (w, it) in pool.workers.enumerate() {
         let free = pool.surplus == 0 or w == 0
+        // A thread that leaves, before it fires a timer due: it lets another
+        // look for what it looked for, or, back from a wait, keep the end.
+        if it.phase == Phase.Look and it.leaves {
+            let gone = changed(pool, w, it with { phase: Phase.Spare, seeker: false, slept: false })
+            let left = if it.seeker { sought(gone, it.domain, false) } else { gone }
+            let kept = pool.workers.any(each => keeps(pool, each, change))
+            if it.seeker and work(pool) {
+                next = wakeOne(next, "leave", left, it.domain, change)
+            } else if it.slept and change.leavingKeeps and pool.timer.isSome() and not kept {
+                next = wakeOne(next, "leave", left, it.domain, change)
+            } else {
+                next.push(model.step("leave", left))
+            }
+        }
         match it.phase {
             // A worker that looks fires a timer due first, and takes S, the
             // first in the queue, as the others wait in H's own (`steal`).
@@ -622,12 +658,15 @@ fn check(change: Change, domains: Array[Int]): model.Checked ! model.Violation {
 // timer waits already, and they sleep until its end. With `polling`, S has
 // set the timer already, which the others of H's domain sleep until, and
 // the last waits in the network's wait, with no end, as it began before.
+// With `leaving`, the first two are threads that leave: the first runs S,
+// and the others sleep with no timer set.
 fn from(
     change: Change,
     domains: Array[Int],
     timed: Bool,
     long: Bool = false,
     polling: Bool = false,
+    leaving: Bool = false,
 ): model.Checked ! model.Violation {
     let spare = Worker {
         phase: Phase.Spare
@@ -642,6 +681,7 @@ fn from(
         slept: false
         keep: false
         polls: false
+        leaves: false
     }
     let count = domains.reduce(
         0,
@@ -673,12 +713,24 @@ fn from(
                 pair.1 with { armed: some(Task.S) }
             },
         )
+        .enumerate()
+        .map(
+            pair => if not leaving {
+                pair.1
+            } else if pair.0 == 0 {
+                pair.1 with { phase: Phase.Run, current: Task.S, leaves: true }
+            } else {
+                pair.1 with { phase: Phase.Asleep, leaves: pair.0 == 1 }
+            },
+        )
     let start = Pool {
         workers: first
-        queue: model.Bag(if timed { [] } else { [Task.A] })
-        parked: model.Bag(if timed { [] } else { [Task.P] })
+        queue: model.Bag(if timed or leaving { [] } else { [Task.A] })
+        parked: model.Bag(if timed or leaving { [] } else { [Task.P] })
         todo: model.Bag(
-            if polling {
+            if leaving {
+                []
+            } else if polling {
                 [Task.L, Task.M]
             } else if timed {
                 [Task.S, Task.L, Task.M]
@@ -718,71 +770,38 @@ fn from(
 
 // One domain is the protocol of wake.to, as many states as TLC finds there.
 test wakeInOneDomainAsWake {
-    assert(
-        model
-            .expect(
-                check(
-                    Change { cEnds: true, retiringWakes: true, keepTimers: true, endsByTimer: true },
-                    [0, 0, 0],
-                ),
-            )
-            .states ==
-            1806,
-    )
+    assert(model.expect(check(asCoded(), [0, 0, 0])).states == 1806)
 }
 
 // Three workers, two in one domain and one in the other: no task waits
 // with every worker that could take it asleep.
 test wakeInDomains {
-    let checked = model.expect(
-        check(
-            Change { cEnds: true, retiringWakes: true, keepTimers: true, endsByTimer: true },
-            [0, 0, 1],
-        ),
-    )
+    let checked = model.expect(check(asCoded(), [0, 0, 1]))
     assert(checked.states == 1610)
 }
 
 // As WakeInC.cfg: a call of C that never returns.
 test wakeInDomainsWithCForEver {
-    let checked = model.expect(
-        check(
-            Change { cEnds: false, retiringWakes: true, keepTimers: true, endsByTimer: true },
-            [0, 0, 1],
-        ),
-    )
+    let checked = model.expect(check(asCoded() with { cEnds: false }, [0, 0, 1]))
     assert(checked.states == 170)
 }
 
 // Each worker a domain of its own.
 test wakeEachInItsDomain {
-    let checked = model.expect(
-        check(
-            Change { cEnds: true, retiringWakes: true, keepTimers: true, endsByTimer: true },
-            [0, 1, 2],
-        ),
-    )
+    let checked = model.expect(check(asCoded(), [0, 1, 2]))
     assert(checked.states == 1596)
 }
 
 // Two domains of two workers.
 test wakeInTwoDomainsOfTwo {
-    let checked = model.expect(
-        check(
-            Change { cEnds: true, retiringWakes: true, keepTimers: true, endsByTimer: true },
-            [0, 0, 1, 1],
-        ),
-    )
+    let checked = model.expect(check(asCoded(), [0, 0, 1, 1]))
     assert(checked.states == 6845)
 }
 
 // Without the wake of a worker that retires, a task stays in the queue with
 // the last worker asleep, as in wake.to: the check sees through domains.
 test wakeInDomainsFindsATaskNobodyRuns {
-    match check(
-        Change { cEnds: true, retiringWakes: false, keepTimers: true, endsByTimer: true },
-        [0, 0, 1],
-    ) {
+    match check(asCoded() with { retiringWakes: false }, [0, 0, 1]) {
         ok(_) => panic("a task nobody runs went unseen")
         err(broken) => assert(broken.what.contains("nothing can follow"))
     }
@@ -792,13 +811,7 @@ test wakeInDomainsFindsATaskNobodyRuns {
 // wakes for L and M take, in H's domain, both workers that slept until its
 // end. One of them back from its wait wakes one to keep it, and S runs.
 test aTimerIsKeptWhenTheWorkersWithItsEndAreTaken {
-    let checked = model.expect(
-        from(
-            Change { cEnds: true, retiringWakes: true, keepTimers: true, endsByTimer: true },
-            [0, 0, 0, 1],
-            timed: true,
-        ),
-    )
+    let checked = model.expect(from(asCoded(), [0, 0, 0, 1], timed: true))
     assert(checked.states == 13178)
 }
 
@@ -826,11 +839,7 @@ fn computing(rest: String): Array[String] {
 // and the worker of the other domain asleep with no end
 // (workers_timer_domains.to).
 test aTimerWaitsForGoodWhenNoWorkerKeepsItsEnd {
-    match from(
-        Change { cEnds: true, retiringWakes: true, keepTimers: false, endsByTimer: true },
-        [0, 0, 0, 1],
-        timed: true,
-    ) {
+    match from(asCoded() with { keepTimers: false }, [0, 0, 0, 1], timed: true) {
         ok(_) => panic("a timer nobody fires went unseen")
         err(broken) => endsIn(
             broken,
@@ -845,26 +854,14 @@ test aTimerWaitsForGoodWhenNoWorkerKeepsItsEnd {
 // no end, the one back from its wait wakes that one, as `wake_one` does
 // when none sleeps, and S runs.
 test aTimerIsKeptByTheWorkerInTheNetworksWait {
-    let checked = model.expect(
-        from(
-            Change { cEnds: true, retiringWakes: true, keepTimers: true, endsByTimer: true },
-            [0, 0, 0, 1],
-            timed: true,
-            polling: true,
-        ),
-    )
+    let checked = model.expect(from(asCoded(), [0, 0, 0, 1], timed: true, polling: true))
     assert(checked.states == 2371)
 }
 
 // Without it the timer waits for good there too, with the worker in the
 // network's wait at rest with no end.
 test aTimerWaitsForGoodInTheNetworksWaitWhenNoWorkerKeepsItsEnd {
-    match from(
-        Change { cEnds: true, retiringWakes: true, keepTimers: false, endsByTimer: true },
-        [0, 0, 0, 1],
-        timed: true,
-        polling: true,
-    ) {
+    match from(asCoded() with { keepTimers: false }, [0, 0, 0, 1], timed: true, polling: true) {
         ok(_) => panic("a timer nobody fires went unseen")
         err(broken) => endsIn(
             broken,
@@ -879,14 +876,7 @@ test aTimerWaitsForGoodInTheNetworksWaitWhenNoWorkerKeepsItsEnd {
 // S's: the one of the other domain is woken for S's as the others are
 // taken, and S runs.
 test anEndPastTheTimerKeepsItNot {
-    let checked = model.expect(
-        from(
-            Change { cEnds: true, retiringWakes: true, keepTimers: true, endsByTimer: true },
-            [0, 0, 0, 1],
-            timed: true,
-            long: true,
-        ),
-    )
+    let checked = model.expect(from(asCoded(), [0, 0, 0, 1], timed: true, long: true))
     assert(checked.states == 13178)
 }
 
@@ -894,18 +884,38 @@ test anEndPastTheTimerKeepsItNot {
 // end, which does not come here: the worker of the other domain sleeps
 // until it.
 test anEndPastTheTimerCountedLeavesItWaiting {
-    match from(
-        Change { cEnds: true, retiringWakes: true, keepTimers: true, endsByTimer: false },
-        [0, 0, 0, 1],
-        timed: true,
-        long: true,
-    ) {
+    match from(asCoded() with { endsByTimer: false }, [0, 0, 0, 1], timed: true, long: true) {
         ok(_) => panic("a timer left to a later end went unseen")
         err(broken) => endsIn(
             broken,
             computing(
                 "phase: Asleep, own: Bag([]), next: none, current: none, timed: false, seeker: false, replaced: false, domain: 1, armed: some(W)",
             ),
+        )
+    }
+}
+
+// Two threads that leave, as two threads of C whose calls wait while orders
+// are explored, beside the one worker: S, on the first, sets the timer, whose
+// wake takes the second, while the worker sleeps with no end. The first may
+// end the second's call and leave; the second, back, leaves too, and wakes
+// the worker to keep the timer, and S runs.
+test aTimerIsKeptByAThreadThatLeaves {
+    let checked = model.expect(from(asCoded(), [0, 0, 0], timed: false, leaving: true))
+    assert(checked.states == 169)
+}
+
+// Without it the timer waits for good, with both threads gone and the
+// worker asleep with no end.
+test aTimerWaitsForGoodWhenAThreadThatLeavesKeepsItNot {
+    match from(asCoded() with { leavingKeeps: false }, [0, 0, 0], timed: false, leaving: true) {
+        ok(_) => panic("a timer a thread that leaves let go went unseen")
+        err(broken) => endsIn(
+            broken,
+            [
+                "timer: some(S), due: true, fired: false, ran: false",
+                "phase: Asleep, own: Bag([]), next: none, current: none, timed: false, seeker: false, replaced: false, domain: 0, armed: none",
+            ],
         )
     }
 }
