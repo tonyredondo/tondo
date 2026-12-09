@@ -65,6 +65,36 @@ impl hyper::body::Body for Outgoing {
     }
 }
 
+/// What this client says it is, in `User-Agent`.
+const AGENT: &str = concat!("tondo/", env!("CARGO_PKG_VERSION"));
+
+/// The header values that requests and replies carry most, made once: one
+/// of them is given as a reference to its static text, where any other
+/// value is copied to the heap for each request or reply.
+static COMMON_VALUES: [hyper::header::HeaderValue; 11] = [
+    hyper::header::HeaderValue::from_static("application/json"),
+    hyper::header::HeaderValue::from_static("application/octet-stream"),
+    hyper::header::HeaderValue::from_static("application/problem+json"),
+    hyper::header::HeaderValue::from_static("application/x-www-form-urlencoded"),
+    hyper::header::HeaderValue::from_static("bytes"),
+    hyper::header::HeaderValue::from_static("gzip, deflate, br"),
+    hyper::header::HeaderValue::from_static("no-cache"),
+    hyper::header::HeaderValue::from_static("text/event-stream"),
+    hyper::header::HeaderValue::from_static("text/html; charset=utf-8"),
+    hyper::header::HeaderValue::from_static("text/plain; charset=utf-8"),
+    hyper::header::HeaderValue::from_static(AGENT),
+];
+
+/// The static value equal to `bytes`, when it is one of the common ones.
+pub(crate) fn common_header_value(bytes: &[u8]) -> Option<hyper::header::HeaderValue> {
+    COMMON_VALUES.iter().find(|value| value.as_bytes() == bytes).cloned()
+}
+
+/// A header's value, static when it is a common one.
+pub(crate) fn header_value(value: &str) -> Result<hyper::header::HeaderValue, hyper::header::InvalidHeaderValue> {
+    common_header_value(value.as_bytes()).map_or_else(|| hyper::header::HeaderValue::try_from(value), Ok)
+}
+
 /// A connection either way, as TLS and hyper read and write it.
 trait Duplex: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static> Duplex for T {}
@@ -597,12 +627,13 @@ impl Client {
             builder = builder.header("proxy-authorization", authorization);
         }
         if !has("user-agent") {
-            builder = builder.header(hyper::header::USER_AGENT, concat!("tondo/", env!("CARGO_PKG_VERSION")));
+            builder = builder.header(hyper::header::USER_AGENT, hyper::header::HeaderValue::from_static(AGENT));
         }
         // What this client decodes, unless the program asks for another.
         let decodes = !has("accept-encoding");
         if decodes {
-            builder = builder.header(hyper::header::ACCEPT_ENCODING, "gzip, deflate, br");
+            builder = builder
+                .header(hyper::header::ACCEPT_ENCODING, hyper::header::HeaderValue::from_static("gzip, deflate, br"));
         }
         if let Some(cookies) = &self.cookies
             && !has("cookie")
@@ -615,7 +646,11 @@ impl Client {
             }
         }
         for (name, value) in headers {
-            builder = builder.header(name.as_str(), value.as_str());
+            builder = match (hyper::header::HeaderName::try_from(name.as_str()), header_value(value)) {
+                (Ok(name), Ok(value)) => builder.header(name, value),
+                // The builder keeps what is wrong with them, which sending says.
+                _ => builder.header(name.as_str(), value.as_str()),
+            };
         }
         let (outgoing, length, kind) = match body {
             Body::Empty => (Outgoing::Empty, None, None),
@@ -630,7 +665,10 @@ impl Client {
             }
         };
         if let Some(kind) = kind.filter(|kind| !kind.is_empty() && !has("content-type")) {
-            builder = builder.header(hyper::header::CONTENT_TYPE, kind);
+            builder = match header_value(&kind) {
+                Ok(value) => builder.header(hyper::header::CONTENT_TYPE, value),
+                Err(_) => builder.header(hyper::header::CONTENT_TYPE, kind),
+            };
         }
         if let Some(length) = length.filter(|_| !has("content-length")) {
             builder = builder.header(hyper::header::CONTENT_LENGTH, length);
@@ -956,4 +994,23 @@ fn boundary() -> String {
     let mut random = [0u8; 16];
     ring::rand::SystemRandom::new().fill(&mut random).expect("the system's entropy");
     random.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every common value is found as itself, by its bytes, whatever its
+    /// length; another is not, and is copied when valid.
+    #[test]
+    fn every_common_value_is_found_by_its_bytes() {
+        for value in &COMMON_VALUES {
+            let found = common_header_value(value.as_bytes()).expect("a common value is found");
+            assert_eq!(found.as_bytes(), value.as_bytes());
+        }
+        assert!(common_header_value(b"application/jsonx").is_none());
+        assert!(common_header_value(b"").is_none());
+        assert_eq!(header_value("text/x-other").unwrap(), "text/x-other");
+        assert!(header_value("bad\nvalue").is_err());
+    }
 }

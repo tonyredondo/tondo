@@ -447,7 +447,11 @@ fn response(status: i64, headers: &[String], body: Body) -> hyper::Response<Body
     let mut builder = hyper::Response::builder().status(u16::try_from(status).unwrap_or(500));
     for pair in headers.chunks(2) {
         if let [name, value] = pair {
-            builder = builder.header(name.as_str(), value.as_str());
+            builder = match (hyper::header::HeaderName::try_from(name.as_str()), super::client::header_value(value)) {
+                (Ok(name), Ok(value)) => builder.header(name, value),
+                // The builder keeps what is wrong with them, which the reply says.
+                _ => builder.header(name.as_str(), value.as_str()),
+            };
         }
     }
     builder.body(body).unwrap_or_else(|error| plain(500, &format!("a header is not valid: {error}")))
