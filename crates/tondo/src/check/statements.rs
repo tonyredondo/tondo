@@ -41,11 +41,13 @@ impl<'a> Checker<'a> {
         // `_` takes a value without binding it (5.4).
         let discard = name.name == "_";
         // Another module's bindings may reuse the root's names, which only
-        // the root sees unprefixed; the linker checks each module's own.
+        // the root sees unprefixed; the linker checks each module's own. A
+        // parameter of the compiler's function may take them (7.4).
+        let held = cx.written && key.is_some();
         if !discard
             && (self.lookup(cx, &name.name).is_some()
                 || self.visible_capture(cx, &name.name)
-                || (self.module == 0 && self.names.contains_key(&name.name)))
+                || (self.module == 0 && !held && self.names.contains_key(&name.name)))
         {
             let message = format!(
                 "`{0}` would shadow a visible binding with the same name: choose another name, or assign `{0} = ...` if it is a `var`",

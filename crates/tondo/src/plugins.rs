@@ -78,7 +78,7 @@ pub fn derive(modules: &mut [ModuleSource], sources: &mut SourceMap, diags: &mut
             let name = format!("{module_name}.plugin.derived.to");
             let id = sources.add(Path::new(&name), text);
             sources.set_identity(id, format!("<derived>/{name}"), module_name.clone());
-            let generated = parser::parse_file(sources.file(id), diags);
+            let generated = parser::parse_written(sources.file(id), diags);
             file.items.extend(generated.items);
         }
     }

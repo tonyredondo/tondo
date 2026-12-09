@@ -2,7 +2,10 @@
 // reflection, a message of protobuf, a plugin's contract and an interface
 // of C, binds names of its own that no declaration of the module takes:
 // the module declares each name it bound before, and a method of the
-// contract names a parameter as a function of the module.
+// contract names a parameter as a function of the module. The functions it
+// writes for the contract and the interface, `load(path)`, `start(command)`,
+// `answer(implementation, method, given)` and `of(pointer)`, keep their
+// parameters' names, which the module's functions share (7.4).
 
 import std.console
 import std.ffi
@@ -159,6 +162,30 @@ fn table(): Int {
     1
 }
 
+fn path(): Int {
+    1
+}
+
+fn command(): Int {
+    1
+}
+
+fn implementation(): Int {
+    1
+}
+
+fn method(): Int {
+    1
+}
+
+fn given(): Int {
+    1
+}
+
+fn pointer(): Int {
+    1
+}
+
 fn id(): Int {
     1
 }
@@ -212,11 +239,12 @@ fn main() {
         table(),
         id(),
     ]
-    console.println("{first([names.length() + more.length()])}")
+    let kept = [path(), command(), implementation(), method(), given(), pointer()]
+    console.println("{first([names.length() + more.length() + kept.length()])}")
 }
 
 // expect-stdout: {"x":1,"y":null} {"Rect":{"w":2,"h":3}} Point { x: 1, y: none } some(Rect)
 // expect-stdout: Ada [1, 2] [x: 1] some(5) some(n) Unspecified
 // expect-stdout: {"name":"Ada","scores":[1,2],"tags":{"x":1},"inner":{"number":"5"},"email":"e","nickname":"n"} Ada some(Email(e))
 // expect-stdout: ok(42) true
-// expect-stdout: 20
+// expect-stdout: 26

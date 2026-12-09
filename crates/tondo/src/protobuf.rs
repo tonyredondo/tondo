@@ -120,7 +120,7 @@ pub fn derive(modules: &mut [ModuleSource], sources: &mut SourceMap, diags: &mut
             let name = format!("{}.protobuf.derived.to", module.path.join("."));
             let id = sources.add(Path::new(&name), text);
             sources.set_identity(id, format!("<derived>/{name}"), module.path.join("."));
-            let generated = parser::parse_file(sources.file(id), diags);
+            let generated = parser::parse_written(sources.file(id), diags);
             file.items.extend(generated.items);
         }
     }

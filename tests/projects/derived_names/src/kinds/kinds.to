@@ -152,6 +152,26 @@ fn table(): Int {
     1
 }
 
+fn path(): Int {
+    1
+}
+
+fn command(): Int {
+    1
+}
+
+fn implementation(): Int {
+    1
+}
+
+fn method(): Int {
+    1
+}
+
+fn given(): Int {
+    1
+}
+
 fn id(): Int {
     1
 }
@@ -207,6 +227,7 @@ pub fn report(): Array[String] {
         id(),
         amount(),
     ]
-    lines.push("{first([names.length() + more.length()])}")
+    let kept = [path(), command(), implementation(), method(), given()]
+    lines.push("{first([names.length() + more.length() + kept.length()])}")
     lines
 }

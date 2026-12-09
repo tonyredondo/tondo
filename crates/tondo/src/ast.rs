@@ -436,6 +436,9 @@ pub struct FnDecl {
     /// The module that declares it, numbered when modules are linked; the
     /// root module is 0.
     pub module: u32,
+    /// Whether the compiler wrote it, as derived code: its parameters may
+    /// take the names of the module's declarations (7.4).
+    pub written: bool,
 }
 
 /// What an `extern fn` calls: the C symbol, its declared name unless

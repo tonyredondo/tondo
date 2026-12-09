@@ -228,7 +228,7 @@ pub(crate) fn derive_display(modules: &mut [ModuleSource], sources: &mut SourceM
             let name = format!("{}.display.derived.to", module.path.join("."));
             let id = sources.add(Path::new(&name), text);
             sources.set_identity(id, format!("<derived>/{name}"), module.path.join("."));
-            let generated = parser::parse_file(sources.file(id), diags);
+            let generated = parser::parse_written(sources.file(id), diags);
             file.items.extend(generated.items);
         }
     }
@@ -427,7 +427,7 @@ fn derive_kind(kind: Kind, modules: &mut [ModuleSource], sources: &mut SourceMap
             };
             let id = sources.add(Path::new(&name), text);
             sources.set_identity(id, format!("<derived>/{name}"), module.path.join("."));
-            let generated = parser::parse_file(sources.file(id), diags);
+            let generated = parser::parse_written(sources.file(id), diags);
             file.items.extend(generated.items);
         }
     }

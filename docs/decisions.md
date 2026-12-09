@@ -11262,3 +11262,24 @@ breaks the derived code as `out` did. derived_names.to holds the root
 module, whose names the checker sees, tests/projects/derived_names a
 module whose names the linker renames, and the plugin test a library's
 entries.
+
+## A parameter of a function the toolchain writes keeps its name
+
+Six parameters of the functions written for a plugin's contract and an
+interface of C are named by the standard library's specification, and a
+caller can name them: `NamePlugin.load(path)`, `start(command)`,
+`serveName(implementation)`, `answer(implementation, method, given)` and
+`NameObject.of(pointer)`. A module that declared a function `path` or
+`method` could not use a contract, since those parameters would shadow
+it (7.4), and renaming them would change what a caller writes.
+
+7.4 now makes the exception, as narrow as it could be: a parameter of a
+function the compiler writes may take the name of a declaration of the
+module, and in that function the name is the parameter. The parser marks
+the functions of a written file (`FnDecl.written`); the checker does not
+report E1003 for their parameters in the root module, and the linker
+neither reports it nor renames, in such a function's body, a path whose
+first name is one of its parameters. Nothing else changes: a parameter
+the program writes still cannot take the name, as
+parameter_named_as_a_function.to and the project shadowing show in the
+root module and in another.

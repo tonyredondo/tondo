@@ -44,6 +44,7 @@ impl<'a> Checker<'a> {
             template: false,
             per_element: false,
             per_call: false,
+            written: false,
             turn_arrays: Vec::new(),
             collecting: Vec::new(),
             turn_body: None,
@@ -89,6 +90,7 @@ impl<'a> Checker<'a> {
             None => self.new_cx(signature.result),
         };
         cx.per_call = f.name.name != "main";
+        cx.written = f.written;
         let mut params = Vec::new();
         let mut loans = Vec::new();
         for (param, ty) in f.params.iter().zip(signature.params) {

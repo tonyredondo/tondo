@@ -25,6 +25,10 @@ fn table(): Int {
     1
 }
 
+fn pointer(): Int {
+    1
+}
+
 pub fn names(): Int {
-    out() + result() + value() + call() + table()
+    out() + result() + value() + call() + table() + pointer()
 }

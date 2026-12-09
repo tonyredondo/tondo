@@ -12,7 +12,12 @@ pub fn report(): Int {
     total
 }
 
-// A local cannot take the name of a value of its module, or of a module it
-// imports, in any module (E1003).
+pub fn scaled(report: Int): Int {
+    report
+}
+
+// A local or a parameter cannot take the name of a value of its module, or
+// of a module it imports, in any module (E1003).
 // expect-error: E1003 `total` would shadow a visible binding with the same name
 // expect-error: E1003 `helper` would shadow a visible binding with the same name
+// expect-error: E1003 `report` would shadow a visible binding with the same name

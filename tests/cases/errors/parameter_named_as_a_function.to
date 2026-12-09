@@ -1,0 +1,16 @@
+// A parameter the program writes cannot take the name of a function of its
+// module, as one of a function the toolchain writes can (7.4).
+
+fn path(): String {
+    "a"
+}
+
+fn load(path: String): String {
+    path
+}
+
+fn main() {
+    _ = load(path())
+}
+
+// expect-error: E1003 `path` would shadow a visible binding with the same name

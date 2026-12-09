@@ -233,6 +233,7 @@ pub fn link(mut modules: Vec<ModuleSource>, root: usize, packages: &[PackageInfo
                 class,
                 conventions: !file.bound,
                 implementing: false,
+                written: None,
                 imports,
                 decls: &decls,
                 prefixes: &prefixes,
@@ -554,6 +555,10 @@ struct Linker<'a> {
     /// Whether the function being linked is a method of an `impl`, whose
     /// name is its trait's, which the trait's declaration answers for.
     implementing: bool,
+    /// The parameters of the function being linked, when the compiler wrote
+    /// it: each may take the name of a declaration of the module, and in the
+    /// function its name is the parameter (7.4).
+    written: Option<Vec<String>>,
     /// This file's imports of the package's modules.
     imports: &'a HashMap<String, usize>,
     decls: &'a [Declarations],
@@ -596,6 +601,20 @@ impl Linker<'_> {
     /// declares or imports. The checker reports that in the root module,
     /// whose names keep their spelling; elsewhere they are renamed by now.
     fn binding(&mut self, name: &Ident) {
+        self.bound(name);
+        if self.prefixes[self.module].is_none() || name.name == "self" {
+            return;
+        }
+        if self.decls[self.module].values.contains_key(&name.name) || self.imports.contains_key(&name.name) {
+            let message =
+                format!("`{}` would shadow a visible binding with the same name: choose another name", name.name);
+            self.diags.error("E1003", name.span, message);
+        }
+    }
+
+    /// A binding's name, which follows the conventions and is not confused
+    /// with another visible one.
+    fn bound(&mut self, name: &Ident) {
         self.convention(name, Case::Camel);
         if name.name != "_" {
             let skeleton = skeleton(&name.name);
@@ -604,14 +623,6 @@ impl Linker<'_> {
                 self.diags.warning("W1005", name.span, warning);
             }
             self.visible.push(skeleton, name.name.clone());
-        }
-        if self.prefixes[self.module].is_none() || name.name == "self" {
-            return;
-        }
-        if self.decls[self.module].values.contains_key(&name.name) || self.imports.contains_key(&name.name) {
-            let message =
-                format!("`{}` would shadow a visible binding with the same name: choose another name", name.name);
-            self.diags.error("E1003", name.span, message);
         }
     }
 
@@ -849,11 +860,16 @@ impl Linker<'_> {
         self.generics(&mut f.owner_generics);
         self.generics(&mut f.generics);
         self.uses(&mut f.uses);
+        let held = f.written.then(|| f.params.iter().filter(|p| p.ty.is_some()).map(|p| p.name.name.clone()).collect());
+        let written = std::mem::replace(&mut self.written, held);
         for param in &mut f.params {
             self.uses(&mut param.uses);
             if let Some(ty) = &mut param.ty {
                 self.ty(ty);
-                self.binding(&param.name);
+                match f.written {
+                    true => self.bound(&param.name),
+                    false => self.binding(&param.name),
+                }
             }
             if let Some(default) = &mut param.default {
                 self.expr(default);
@@ -867,6 +883,7 @@ impl Linker<'_> {
         }
         self.conventions = conventions;
         self.visible.truncate(visible);
+        self.written = written;
     }
 
     /// Links what `link` does in a scope of its own, whose bindings are not
@@ -980,6 +997,9 @@ impl Linker<'_> {
             *expr = code;
         }
         match &mut expr.kind {
+            // A parameter of the compiler's function is not the module's
+            // declaration of its name.
+            ExprKind::Path(segments) if self.written.as_ref().is_some_and(|held| held.contains(&segments[0].name)) => {}
             ExprKind::Path(segments) => {
                 let position = if segments.len() == 1 { Position::Value } else { Position::Any };
                 self.path(segments, position);

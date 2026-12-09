@@ -2,7 +2,8 @@
 // whose declarations the linker renames: the module declares each name
 // that code bound before, and the interface's method, declared in another
 // module, names its parameter as a function of the module that implements
-// it.
+// it. The functions it writes for the contract and the interface keep their
+// parameters' names, which the modules' functions share (7.4).
 
 import derived_names.counting
 import derived_names.kinds
@@ -15,9 +16,9 @@ fn main() {
     }
 }
 
-// expect-stdout: 5
+// expect-stdout: 6
 // expect-stdout: {"x":1,"y":null} {"Rect":{"w":2,"h":3}} Point { x: 1, y: none } some(Rect)
 // expect-stdout: Ada [1, 2] [x: 1] some(5) some(n) Unspecified
 // expect-stdout: {"name":"Ada","scores":[1,2],"tags":{"x":1},"inner":{"number":"5"},"email":"e","nickname":"n"} Ada some(Email(e))
 // expect-stdout: ok(42) true
-// expect-stdout: 21
+// expect-stdout: 26

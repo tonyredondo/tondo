@@ -9,6 +9,20 @@ pub fn parse_file(file: &SourceFile, diags: &mut Diagnostics) -> Module {
     parse_with_parens(file, diags).0
 }
 
+/// A file the compiler wrote, as derived code: its functions and methods
+/// are marked `written`.
+pub fn parse_written(file: &SourceFile, diags: &mut Diagnostics) -> Module {
+    let mut module = parse_file(file, diags);
+    for item in &mut module.items {
+        match item {
+            Item::Fn(f) => f.written = true,
+            Item::Impl(i) => i.methods.iter_mut().for_each(|f| f.written = true),
+            _ => {}
+        }
+    }
+    module
+}
+
 /// The module and the spans of the expressions written in parentheses,
 /// which the formatter keeps.
 pub fn parse_with_parens(file: &SourceFile, diags: &mut Diagnostics) -> (Module, Vec<Span>) {
@@ -1385,6 +1399,7 @@ impl Parser<'_> {
             body,
             span,
             module: 0,
+            written: false,
         })
     }
 

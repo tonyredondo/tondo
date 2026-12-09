@@ -1305,6 +1305,9 @@ struct FnCx {
     /// Whether its code runs at each call: a function's other than `main`,
     /// or a closure's.
     per_call: bool,
+    /// Whether the compiler wrote the function: its parameters may take the
+    /// names of the module's declarations (7.4).
+    written: bool,
     /// What each enclosing loop's turns search and push to (W1023).
     turn_arrays: Vec<TurnArrays>,
     /// The `for` loops used as values whose body is being checked (13.3).

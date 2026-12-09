@@ -1290,6 +1290,8 @@ La prohibición incluye bindings creados por `let`, `var`, parámetros, patrones
 
 Ocultar un nombre de módulo importado o una declaración del mismo scope también es error. Los campos accedidos explícitamente mediante `self.field` no son bindings léxicos y pueden compartir nombre con un parámetro.
 
+Las funciones que escribe el compilador son la excepción: un parámetro suyo, como `path` en `NamePlugin.load(path)` de un contrato de plugin (14.48 de la biblioteca estándar) o `pointer` en `NameObject.of(pointer)` de una interfaz de C (16.16), puede llevar el nombre de una declaración del módulo, y dentro de esa función el nombre es el parámetro. Un parámetro que escribe el programa no puede.
+
 La prohibición se aplica dentro del namespace que participa en la resolución. La coincidencia permitida entre un tipo y una función descrita en 7.10 no es shadowing porque ambos nombres ocupan namespaces distintos; un binding local sí entra en conflicto con una función, constante u otro valor visible del mismo namespace.
 
 ### 7.5 Visibilidad de declaraciones
