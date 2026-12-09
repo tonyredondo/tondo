@@ -1,8 +1,8 @@
 // A timer comes due while the only workers asleep began before it was set,
-// in another domain of cores, and so sleep with no end (16.14). Each round
-// keeps three workers, `holds`'s among them, to cores of the first of two
-// domains and two to cores of the second; then `holds` starts a task that
-// sleeps 10 ms, whose worker, of the first domain as the wake for it goes
+// in another domain of cores, and so sleep with no end by it (16.14). Each
+// round keeps three workers, `holds`'s among them, to cores of the first of
+// two domains and two to cores of the second; then `holds` starts a task
+// that sleeps, whose worker, of the first domain as the wake for it goes
 // there, wakes the other of that domain as it sets the timer, and both
 // sleep until its end; then two tasks that compute until the sleeper has
 // run. The wakes for those go to the domain they are made in, the first,
@@ -10,9 +10,18 @@
 // none. Before, nobody fired the timer: the checker of the scheduler ended
 // 20 runs of 20 with P0020, and as many kept to two cores, where the three
 // share the first and the two the second. Now a worker back from a wait
-// that takes a task while no worker asleep keeps the first timer's end
-// wakes one to keep it (`keep_timers`). A process kept to the cores of one
-// domain cannot make the shape, and runs the rounds unkept.
+// that takes a task while no worker at rest wakes by the first timer's end
+// wakes one to keep it (`keep_timers`).
+//
+// Every other round a task waits for long first, so that the workers of the
+// second domain sleep until that later end: an end past the first timer's
+// keeps it no more than none (`timer_unkept`).
+//
+// A round holds the shape only if both computations started before the
+// timer fired, which a stop of the process, or a machine slower than the
+// sleep, may not let them: the rounds go on until 20 did, and the case fails
+// if none of 400 does. A process kept to the cores of one domain cannot make
+// the shape, and runs 20 rounds, saying so.
 
 import std.console
 import std.diagnostics
@@ -55,7 +64,7 @@ fn chosen(): Array[Int] {
     [at(first, 0), at(first, 1), at(first, 2), at(second, 0), at(second, 1)]
 }
 
-/// Keeps the thread that runs it to `core`.
+/// Keeps the thread that runs it to `core`, one the process may run on.
 fn pin(core: Int) {
     unsafe {
         let mask = ffi.allocate[UInt64](16)
@@ -63,8 +72,9 @@ fn pin(core: Int) {
             mask.offset(index).write(0u64)
         }
         mask.offset(core / 64).write(1u64 << (core % 64))
-        _ = sched_setaffinity(0i32, 128u64, mask)
+        let kept = sched_setaffinity(0i32, 128u64, mask)
         ffi.free(mask)
+        assert(kept == 0i32, "a worker could not be kept to core {core}")
     }
 }
 
@@ -78,49 +88,76 @@ fn takes(cores: Array[Int], index: Int, arrived: sync.Atomic[Int]) {
     }
 }
 
-/// Says it is about to sleep, sleeps 10 ms, and says it ran.
-fn sleeper(sleeping: sync.Atomic[Bool], ran: sync.Atomic[Bool]) {
+/// Says it is about to sleep, sleeps, and says whether both computations
+/// had started by then, and that it ran.
+fn sleeper(sleeping: sync.Atomic[Bool], started: sync.Atomic[Int], shaped: sync.Atomic[Bool], ran: sync.Atomic[Bool]) {
     sleeping.store(true)
-    time.sleep(time.milliseconds(10))
+    time.sleep(time.milliseconds(20))
+    shaped.store(started.load() == 2)
     ran.store(true)
 }
 
-/// Computes until the sleeper has run.
-fn spins(ran: sync.Atomic[Bool]) {
+/// Says it started, and computes until the sleeper has run.
+fn spins(started: sync.Atomic[Int], ran: sync.Atomic[Bool]) {
+    _ = started.add(1)
     for not ran.load() {}
 }
 
-/// A round: keeps its worker to the first core and four others to the
-/// rest; once those sleep, starts the sleeper, and once its timer is set
-/// and they sleep again, two tasks that compute. It waits by computing,
-/// which keeps it on its worker.
-fn holds(cores: Array[Int]) {
-    let arrived = sync.Atomic(0)
+/// Waits for long, until told.
+fn waitsLong(told: Receiver[Unit]) {
+    _ = told.receive(timeout: time.seconds(60))
+}
+
+/// A round: with a task waiting for long first if `long`, keeps its worker
+/// to the first core and four others to the rest; once those sleep, starts
+/// the sleeper, and once its timer is set and they sleep again, two tasks
+/// that compute. It waits by computing, which keeps it on its worker, and
+/// gives whether the round made the shape.
+fn holds(cores: Array[Int], long: Bool): Bool {
+    let (tell, told) = channel[Unit]()
     var kept: Array[Join[Unit]] = []
+    if long {
+        kept.push(spawn waitsLong(told))
+        for counted("timers.pending") < 1 {}
+    }
+    let timers = if long { 2 } else { 1 }
+    let arrived = sync.Atomic(0)
     for index in 1..5 {
         kept.push(spawn takes(cores, index, arrived))
     }
     takes(cores, 0, arrived)
     for counted("workers.idle") < 4 {}
     let (sleeping, ran) = (sync.Atomic(false), sync.Atomic(false))
-    let sleeps = spawn sleeper(sleeping, ran)
-    for not sleeping.load() or counted("timers.pending") < 1 or counted("workers.idle") < 4 {}
-    let settled = time.now()
-    for settled.elapsed() < time.milliseconds(2) {}
-    let computing = [spawn spins(ran), spawn spins(ran)]
+    let (started, shaped) = (sync.Atomic(0), sync.Atomic(false))
+    let sleeps = spawn sleeper(sleeping, started, shaped, ran)
+    for not ran.load() and (not sleeping.load() or counted("timers.pending") < timers or counted("workers.idle") < 4) {}
+    let computing = [spawn spins(started, ran), spawn spins(started, ran)]
     for not ran.load() {}
     sleeps.wait()
+    tell.send(())
     for each in computing.concat(kept) {
         each.wait()
     }
+    shaped.load()
 }
 
 fn main() {
     let cores = chosen()
-    for _ in 0..20 {
-        (spawn holds(cores)).wait()
+    let rounds = if cores.isEmpty() { 20 } else { 400 }
+    var (round, shaped) = (0, 0)
+    for shaped < 20 and round < rounds {
+        if (spawn holds(cores, round % 2 == 1)).wait() {
+            shaped += 1
+        }
+        round += 1
     }
-    console.println("20 rounds, the timer fired in each")
+    if cores.isEmpty() {
+        console.eprintln("the process runs on the cores of one domain: no round could make the shape")
+    } else {
+        assert(shaped > 0, "none of {round} rounds made the shape: the computations never started before the timer fired")
+        console.eprintln("{shaped} rounds of {round} made the shape")
+    }
+    console.println("the timer fired in every round")
 }
 
 // expect-platform: linux
@@ -129,4 +166,4 @@ fn main() {
 // expect-env: TONDO_CHECK_SCHEDULER=1
 // expect-no-schedule: the explorer runs one worker, which `holds` keeps while it waits for four asleep, by design
 // expect-no-replay: a recorded run, too, runs its tasks on one worker
-// expect-stdout: 20 rounds, the timer fired in each
+// expect-stdout: the timer fired in every round
