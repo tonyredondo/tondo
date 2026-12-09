@@ -10884,10 +10884,8 @@ same hold, and the woken worker pays as it takes the lock. The count
 runs a step behind for a worker back from the network's wait, which
 counts as at rest until it takes the lock again after waking what it
 found, so the rule counts no more added workers at rest than sleep or
-wait. The rule does not see a library's runtime when every worker rests,
-as there the count of workers holds one more than the threads started
-and `idle` never reaches it; nor a retirement owed whose only payer is
-in a call of C or held by a tool, which does not rest. And it names a
+wait. The rule does not see a retirement owed whose only payer is in a
+call of C or held by a tool, which does not rest. And it names a
 wake lost only in a program quiet for five hundred looks: any other
 wake, a timer's, a task's or the watcher's, ends a sleeper's wait, and
 the worker then pays.
