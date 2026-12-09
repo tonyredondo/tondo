@@ -951,3 +951,122 @@ raw /raw
     assert_eq!(stdout, expected, "{stderr}");
     assert!(success, "{stderr}");
 }
+
+#[cfg(target_os = "linux")]
+const ALLOCATIONS: &str = r#"import std.console
+import std.diagnostics
+import std.http
+
+fn allocations(): Int {
+    var count = 0
+    for metric in diagnostics.metrics() {
+        if metric.name == "memory.allocations" {
+            count = metric.value
+        }
+    }
+    count
+}
+
+/// What 200 exchanges allocate, after 50 that warm the connection up,
+/// without what reading the count allocates.
+fn each(exchange: fn(): Int ! http.HttpError): Int ! http.HttpError {
+    for _ in 0..50 {
+        _ = exchange()?
+    }
+    let idle = allocations()
+    let before = allocations()
+    for _ in 0..200 {
+        _ = exchange()?
+    }
+    allocations() - before - (before - idle)
+}
+
+fn main(): !http.HttpError {
+    var app = http.App()
+    app.get("/hello", () => "hello")
+    app.post("/size", request => http.Reply.text("{request.bytes()?.length()}"))
+    app.get(
+        "/headed",
+        _ => http.Reply.text("hello").header("X-Kind", "greeting").header("Cache-Control", "no-store"),
+    )
+    let server = app.start()?
+    let client = http.Client(baseUrl: server.url())
+    let bytes = "x".repeat(64).bytes()
+    let got = each(() => client.get("/hello")?.text()?.length())?
+    let posted = each(() => client.post("/size", body: http.Body.bytes(bytes))?.text()?.length())?
+    let headed = each(() => client.get("/headed")?.text()?.length())?
+    console.println("a GET read whole: {got}")
+    console.println("a POST of bytes: {posted}")
+    console.println("a reply with headers: {headed}")
+    server.stop()
+}
+"#;
+
+/// What a request and its answer allocate, the client and the server both
+/// in one program of a release build, a request at a time on one
+/// connection, on one worker: 200 of them allocate 200 times as many, but
+/// for a few where the threads met otherwise, 4 at most in 60 runs and 11
+/// once (on more workers, a few dozen). A total 50 or more away fails, so
+/// that an allocation every few requests shows too. Each count holds what
+/// the commits of PR #51's HTTP part took off it, from 52, 66 and 63 before
+/// them:
+///
+/// - a GET read whole with `text()`, 33: a body of no bytes sent without a
+///   box (985eb4c3), the common header values as static texts (eb768afc),
+///   a reply's headers read where its handler's array holds them
+///   (f0610bd7), a request's method, URL and headers read where the
+///   program holds them (a26f817b), whether its body passed its limit or
+///   stalled kept with who answers it (dfe7ee1b), a response read whole in
+///   one chunk as it came (edd10605), and one empty body for the requests
+///   of a client that have none (61870763);
+/// - a POST of 64 bytes, 47: the same but the last, as it has a body, sent
+///   without a box too (985eb4c3);
+/// - a reply with two headers of its own, 40: the same as the GET, the
+///   headers read where the handler's array holds them taking off the most
+///   (f0610bd7).
+///
+/// On Linux, with glibc or musl. macOS allocates more, as there the first
+/// lock of a mutex allocates the system's.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_request_allocates_what_it_did() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("http-allocations");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.to"), ALLOCATIONS).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "main.to", "--output", "counted"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let output = common::command(dir.join("counted")).env("TONDO_WORKERS", "1").output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let expected = [("a GET read whole", 33), ("a POST of bytes", 47), ("a reply with headers", 40)];
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Each shape's total for the 200.
+    let found: Vec<(&str, i64)> = stdout
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .map(|(shape, total)| (shape, total.parse().unwrap_or(i64::MIN / 2)))
+        .collect();
+    let near =
+        |shape: &str, count: i64| found.iter().any(|&(seen, total)| seen == shape && (total - 200 * count).abs() < 50);
+    if found.len() != expected.len() || !expected.iter().all(|&(shape, count)| near(shape, count)) {
+        let shapes: Vec<String> = expected
+            .iter()
+            .map(|&(shape, count)| match found.iter().find(|seen| seen.0 == shape) {
+                Some(&(_, total)) => {
+                    let now = (total + 100).div_euclid(200);
+                    format!("{shape}: {count} expected, {now} found ({total} in 200)")
+                }
+                None => format!("{shape}: {count} expected, none found"),
+            })
+            .collect();
+        panic!(
+            "the allocations of a request changed:\n{}\nA change that adds an allocation to a request says why in its own \
+             diff; one that takes one off writes the new count here.",
+            shapes.join("\n")
+        );
+    }
+}
