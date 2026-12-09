@@ -11,6 +11,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Set from the first call until `<name>_stop`.
 static STARTED: AtomicBool = AtomicBool::new(false);
 
+/// Set while `<name>_stop` runs: a call that comes meanwhile waits for the
+/// end, and starts the runtime again (`running`).
+static STOPS: AtomicBool = AtomicBool::new(false);
+
 /// What a start and an end do, one at a time: whether the compiled code
 /// gave its tables, which stay, and the handle that holds the library
 /// loaded while it runs.
@@ -21,14 +25,19 @@ struct State {
     held: usize,
 }
 
+/// Whether the runtime runs and no stop has begun. A call from C counts
+/// itself (`FOREIGN_CALLS`) before it reads this, and a stop marks itself
+/// before it waits for the calls counted: either the stop waits for the
+/// call, or the call sees the stop and waits for its end (`start_library`).
+pub(crate) fn running() -> bool {
+    STARTED.load(Ordering::SeqCst) && !STOPS.load(Ordering::SeqCst)
+}
+
 /// Starts a library at the first call from C, and at the first after its
-/// end: the runtime reads its settings and the compiled code hands it its
-/// tables. What the library wrote and did not deliver yet goes out when the
-/// process ends, or when the library ends.
+/// end, once a stop that runs ends: the runtime reads its settings and the
+/// compiled code hands it its tables. What the library wrote and did not
+/// deliver yet goes out when the process ends, or when the library ends.
 pub(crate) fn start_library(start: unsafe extern "C" fn()) {
-    if STARTED.load(Ordering::Acquire) {
-        return;
-    }
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if STARTED.load(Ordering::Acquire) {
         return;
@@ -78,6 +87,7 @@ pub extern "C" fn tondo_rt_library_stop() {
     if !STARTED.load(Ordering::Acquire) {
         return;
     }
+    STOPS.store(true, Ordering::SeqCst);
     crate::tasks::stop_runtime();
     crate::trace::give_back_handlers();
     crate::shared::flush();
@@ -99,6 +109,7 @@ pub extern "C" fn tondo_rt_library_stop() {
         unsafe { __cxa_finalize(&raw const __dso_handle as *mut u8) };
     }
     STARTED.store(false, Ordering::Release);
+    STOPS.store(false, Ordering::SeqCst);
     let held = std::mem::take(&mut state.held);
     drop(state);
     if held != 0 {

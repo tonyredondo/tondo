@@ -522,8 +522,18 @@ pub unsafe extern "C" fn tondo_rt_callback(
         leave_tondo();
         return;
     }
+    // A library's call is counted from before it reads whether the runtime
+    // runs, which a stop ends once the calls counted return: counted after,
+    // a call that found it running went on as the stop ended it.
     if let Some(start) = library {
-        crate::start_library(start);
+        loop {
+            FOREIGN_CALLS.fetch_add(1, Ordering::SeqCst);
+            if crate::running() {
+                break;
+            }
+            FOREIGN_CALLS.fetch_sub(1, Ordering::SeqCst);
+            crate::start_library(start);
+        }
     }
     let kept = kept();
     crate::trace::guard_thread(false, kept);
@@ -559,7 +569,9 @@ pub unsafe extern "C" fn tondo_rt_callback(
         (*task).foreign = &call;
         (*task).origin = Some(&crate::trace::FOREIGN);
     }
-    FOREIGN_CALLS.fetch_add(1, Ordering::SeqCst);
+    if library.is_none() {
+        FOREIGN_CALLS.fetch_add(1, Ordering::SeqCst);
+    }
     run(task);
     // The workers start when a call first waits: one that returns at once
     // needs none.

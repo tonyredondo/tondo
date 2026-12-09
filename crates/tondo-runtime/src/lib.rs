@@ -99,7 +99,7 @@ mod time;
 mod toml;
 mod trace;
 mod unloading;
-pub(crate) use unloading::start_library;
+pub(crate) use unloading::{running, start_library};
 mod yaml;
 mod zones;
 pub(crate) use arrays::*;

@@ -576,6 +576,67 @@ fn a_library_given_one_worker_ends_a_call_that_waits() {
     assert!(run.status.success());
 }
 
+const STOPPER: &str = r#"#include <dlfcn.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <unistd.h>
+
+static long long (*nap)(long long);
+static int ended;
+
+static void *calls(void *argument) {
+    long right = 0;
+    for (int i = 0; i < 100; i++) right += nap(1) == 1;
+    __atomic_add_fetch(&ended, 1, __ATOMIC_SEQ_CST);
+    return (void *)right;
+}
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    nap = (long long (*)(long long))dlsym(library, "stops_nap");
+    void (*stop)(void) = (void (*)(void))dlsym(library, "stops_stop");
+    pthread_t threads[4];
+    for (long i = 0; i < 4; i++) pthread_create(&threads[i], NULL, calls, NULL);
+    long stops = 0;
+    while (__atomic_load_n(&ended, __ATOMIC_SEQ_CST) < 4) {
+        stop();
+        stops++;
+        usleep(100);
+    }
+    long right = 0;
+    for (int i = 0; i < 4; i++) {
+        void *result;
+        pthread_join(threads[i], &result);
+        right += (long)result;
+    }
+    fprintf(stderr, "%ld stops\n", stops);
+    printf("calls %ld\n", right);
+    return 0;
+}
+"#;
+
+/// A library's runtime ends while its host's threads call it, and starts
+/// again for the next call: a call counts itself before it looks whether
+/// the runtime runs, so that the end waits for it or it for the end, and
+/// none runs as the runtime ends under it.
+#[test]
+fn a_library_stopped_as_its_host_calls_it_ends_every_call() {
+    let dir = project("stops", &NAPS.replace("naps_nap", "stops_nap"));
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("stopper.c"), STOPPER).unwrap();
+    let compiled =
+        common::command("cc").args(["stopper.c", "-o", "stopper", "-lpthread"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let shared = dir.join(if cfg!(target_os = "macos") { "out/libstops.dylib" } else { "out/libstops.so" });
+    let child =
+        common::command(dir.join("stopper")).arg(&shared).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let run = common::ended(child, "calls of a library stopped as they come");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "calls 400\n", "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+}
+
 const CHECKED: &str = r#"import std.diagnostics
 import std.time
 
