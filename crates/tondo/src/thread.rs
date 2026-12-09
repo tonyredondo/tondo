@@ -94,9 +94,17 @@ pub(crate) enum Fact {
 /// What `thread` knows of the arguments of each call `pick` chooses, by its
 /// block and place there, just before it: the facts a trial may give a
 /// call. The locals passed to those calls that nothing changes unseen are
-/// followed, as `thread` follows each one opened code tests, and an opened
-/// call changes no more of its caller's locals than the call did, so that
-/// once opened the caller's own simplification knows them too.
+/// followed, as `thread` follows each one opened code tests, so that once
+/// a call is opened the caller's own simplification knows them too, but in
+/// three cases: a callee that assigns a parameter it takes by value, which
+/// inlining copies from the argument, a copy `thread` does not follow when
+/// the argument is set in an earlier block or read after the call; a
+/// variant whose payload was released before the call, which a trial opens
+/// with a payload it reads; and a callee that lends a parameter it takes by
+/// value, which once opened lends the caller's local, so that `thread`
+/// follows that local nowhere in the caller. In each the caller grows past
+/// what its trials foresaw, by at most `inline::SLACK` statements before it
+/// keeps its body.
 pub(crate) fn known_arguments(
     body: &Body,
     pick: impl Fn(&Statement) -> bool,

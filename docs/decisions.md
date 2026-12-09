@@ -11461,11 +11461,20 @@ read from the caller by `thread`'s own reading of it
 (`thread::known_arguments`): a local passed whole, that every way to the
 call left holding that constant or variant. A local lent or moved, or
 given to an earlier call that may change it, is not known, and a copy
-carries nothing of its source, as `thread` follows none, so a trial
-counts on no more than the pass that folds the opened code. The first
-form read the caller itself, and took a local given as `var` to an
-earlier call for the value it held before, and a copy for its source:
-run/trial_inline_bound.to holds both.
+carries nothing of its source, as `thread` follows none. The first form
+read the caller itself, and took a local given as `var` to an earlier
+call for the value it held before, and a copy for its source:
+run/trial_inline_bound.to holds both, with constants, as a local set to a
+variant is a copy of where the variant is made. A trial may still count
+on more than the caller then folds, in three narrow cases: a callee that
+assigns a parameter it takes by value, which inlining copies from the
+argument, a copy `thread` does not follow when the argument is set in an
+earlier block or read after the call; a variant whose payload was
+released before the call, which the trial opens with a payload it reads;
+and a callee that lends a parameter it takes by value, which once opened
+lends the caller's local, so that `thread` follows that local nowhere in
+the caller. In each the caller grows past what its trials foresaw, by at
+most 8 statements before it keeps its body, as below.
 
 The callee is opened alone in a function of one block that makes those
 arguments known, and simplified as `elide` and `thread` would; what it
@@ -11486,20 +11495,26 @@ the calls left: without that, a function that opened sixteen calls of a
 match on a constant measured 858 statements and was past the ceiling for
 its own caller. A caller weighs at most its first 64 calls, in the order
 of its blocks, as each trial copies a function and simplifies it; a
-callee's trial with what one call knows is made once in a build and kept
-for every call that knows the same. A debug build weighs nothing, as it
-inlines nothing.
+callee's trial with what one call knows is kept once in a build for every
+call that knows the same, though two callers weighed at the same time may
+each make it, alike. A debug build weighs nothing, as it inlines nothing.
 
-The rooms are charged with what a caller grew, not with what its trials
-foresaw. Once its calls are opened, the caller simplified is set against
-the caller simplified with its calls kept, and a call opened beside
-others, in a caller that uses its result, may fold less than in a
-function of its own. A caller may grow by what its trials foresaw and 8
-more, and never past 124; past that it keeps its body as it was, and each
-of the calls says why. The program's room is charged so too, caller by
-caller in the order of their index, and as the trials are taken each
-caller's first call opened holds 8 of it, so that what the caller grows
-always fits what is left.
+Within a level, the calls are taken against the rooms by what their
+trials foresaw: the caller's own, and what is left of the program's, of
+which each caller's first call opened holds 8 more, so that what the
+caller grows always fits what is left. Once the level's callers have their
+calls opened, each, simplified, is set against itself simplified with its
+calls kept, as a call opened beside others, in a caller that uses its
+result, may fold less than in a function of its own. A caller may grow by
+what its trials foresaw and 8 more, and never past 124; past that it
+keeps its body as it was, and each of its calls says why. The program's
+room is then charged with what each caller that opened its calls grew,
+caller by caller in the order of their index, and the next level is
+weighed against what is left. A caller that keeps its body is charged
+nothing, but what its trials held of the rooms is not given back within
+its level: a call refused there for want of room stays refused, and says
+so. Over the 690 programs below, no call was refused for want of room in
+a program where a caller kept its body.
 
 A call refused says why in `tondo optimizations`, with the numbers. Out
 of a loop: "its body costs 45, more than the 31 inlining takes, and what
@@ -11523,8 +11538,21 @@ functions, each weighs its own". A reason is kept by the call's caller,
 the scope of its block, its place and its callee, so that two copies of
 one inlined body, one opened and one refused, each say their own; a call
 in a block that no way reaches says nothing. run/trial_inline.to,
-trial_inline_rules.to, trial_inline_program.to and trial_inline_slack.to
-hold them, each rule with an expectation that fails without it.
+trial_inline_rules.to, trial_inline_program.to, trial_inline_slack.to,
+trial_inline_bound.to and, on x86-64, trial_inline_fits.to hold them, and
+unit tests the 124 a caller never grows past and the fiftieth. A build of
+the compiler with one rule taken out fails them, for 29 of 31 rules taken
+out one at a time. Four of those fail by a panic of the compiler rather
+than by a remark: without the check of the caller's room or of the
+program's, the room is taken below zero, which the debug build the cases
+run panics on and a release `tondo` would not; without the check of the
+loans, opening a call misses a local of the callee, and without that of
+the processor's features, Cranelift refuses an instruction the caller may
+not run, both a panic in a release `tondo` too. The two rules that
+nothing holds change no program here: the floor of 32, as inlining by size
+opens every call of a function of 31 or less before a trial; and a loan's
+argument taken as unknown, as with it taken for what it holds every case
+says the same.
 
 What the first form weighed and this one does not. It weighed four kinds
 of what a call knows: a constant, a variant, the variant the callee gives
@@ -11560,7 +11588,13 @@ Over the same 690 programs, 5,999 calls knew a constant or a variant and
 were weighed, and 251 were opened, 93 distinct by caller and callee: 246
 because what was left cost 31 or less, and 5 in a loop because they saved
 more than they added, `formats.formatInteger[Int]` four times and
-`formats.formatFloat` once, each by the allocations it drops. 88 programs
+`formats.formatFloat` once, each by the allocations it drops:
+`formatInteger` by the text the runtime makes in `toUpper`, which it drops
+where it knows `upper` is false, and `formatFloat` by a text it joins and
+one the runtime makes, either of which is enough. Of the kinds of
+allocation counted, an array, a text joined, a text the runtime makes, a
+map, an array an operation makes, and a closure, the last three open
+nothing here; trial_inline_rules.to has a line for each kind. 88 programs
 open something, adding 30 statements at the median and 318 at most
 (regions/natives_files.to); of the examples, chat's tests add 154,
 todo-api 87, kvstore's tests 75 and warehouse 68. 175 callers opened
@@ -11602,7 +11636,13 @@ more than main for tensor_definitions.to and 0.8% for tensor_mean.to,
 counted by `perf stat` as instructions in user mode.
 In perf's samples the trial's own passes take about 0.15% of a build; the
 rest is the code generator compiling what the opened calls add, which is
-what the trial buys.
+what the trial buys. A function of 3,000 calls of a function of cost 43,
+each given a local that holds a different constant, which `thread`
+follows though only 64 are weighed, builds in 1,287,022,593,159,
+1,287,022,983,314 and 1,288,317,078,480 instructions against
+1,286,816,613,602, 1,286,819,970,841 and 1,288,118,007,742 at the base,
+0.016% more; nearly all of both is an older step of the code generator,
+which grows as the cube of such a function's length.
 
 Forms not taken. The room as half the caller's cost, the first form, let a
 large caller open loops in proportion, and a large caller is where they
