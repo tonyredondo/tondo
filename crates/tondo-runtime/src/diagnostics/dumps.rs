@@ -104,7 +104,14 @@ pub(crate) fn copy_state(pid: i32) -> CopyState {
         let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
         let time = |at: usize| fields.get(at).and_then(|field| field.parse::<u64>().ok());
         let cpu_ms = time(11).zip(time(12)).map(|(user, system)| (user + system) * 1000 / ticks);
-        let call = std::fs::read_to_string(format!("/proc/{pid}/syscall")).unwrap_or_default();
+        // Under an emulator, as qemu's, the calls are the emulator's: they
+        // are told only when the copy's executable is this one.
+        let own = std::fs::read_link(format!("/proc/{pid}/exe"))
+            .is_ok_and(|exe| std::env::current_exe().is_ok_and(|this| exe == this));
+        let call = match own {
+            true => std::fs::read_to_string(format!("/proc/{pid}/syscall")).unwrap_or_default(),
+            false => String::new(),
+        };
         (fields.first().and_then(|state| state.chars().next()), cpu_ms, waited_on(&call))
     }
     #[cfg(not(target_os = "linux"))]
