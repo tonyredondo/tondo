@@ -1460,7 +1460,7 @@ pub fn redact(path: &std::path::Path, output: &std::path::Path) -> Result<(), St
     dump["values_off"] = json!(true);
     // What is kept is named, not what goes: a field added to dumps later
     // stays out until someone says it can be shared.
-    const KEPT: [&str; 16] = [
+    const KEPT: [&str; 18] = [
         "dump",
         "reason",
         "message",
@@ -1477,6 +1477,8 @@ pub fn redact(path: &std::path::Path, output: &std::path::Path) -> Result<(), St
         "frames",
         "objects",
         "objects_missing",
+        "values_left_out",
+        "values_cut",
     ];
     const OF_TASK: [&str; 11] =
         ["id", "main", "state", "cancelled", "stack", "spawned", "locks", "contexts", "wait", "woken", "wakes"];
@@ -3048,7 +3050,15 @@ fn why(dump: &Value) -> Value {
     found["crowded"] = stacks(&tasks).into_iter().filter(|g| g["count"].as_u64() > Some(1)).take(5).collect();
     found["memory"] = heap["sites"].as_array().into_iter().flatten().take(3).cloned().collect();
     found["bytes"] = heap["bytes"].clone();
+    if let Some(why) = values_missing(dump) {
+        found["values_missing"] = json!(why);
+    }
     found
+}
+
+/// Why a dump has no values of the bindings, or fewer than its frames hold.
+fn values_missing(dump: &Value) -> Option<&str> {
+    dump["values_cut"].as_str().or(dump["values_left_out"].as_str())
 }
 
 /// The tasks that ended with an error that their handle holds and nobody
@@ -3457,6 +3467,9 @@ fn why_text(found: &Value) -> String {
             out.push_str(&format!("  {line}\n"));
         }
     }
+    if let Some(why) = found["values_missing"].as_str() {
+        out.push_str(&format!("no values: {why}\n"));
+    }
     let list = |key: &str| found[key].as_array().map_or(&[][..], Vec::as_slice);
     // The scheduler's, which no change to the program mends.
     for lost in list("lost") {
@@ -3771,6 +3784,9 @@ fn summary(dump: &Value) -> String {
     if let Some(why) = dump["objects_missing"].as_str() {
         out.push_str(&format!("no objects: {why}\n"));
     }
+    if let Some(why) = values_missing(dump) {
+        out.push_str(&format!("no values: {why}\n"));
+    }
     let tasks = tasks(dump);
     let mut states: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     let mut places: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -4028,6 +4044,21 @@ fn object_text(object: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A dump whose values were cut short or left out says why, in `why`
+    /// and in its summary: no real dump of the tests has either.
+    #[test]
+    fn a_dump_says_why_its_values_are_missing() {
+        for field in ["values_cut", "values_left_out"] {
+            let dump =
+                serde_json::json!({ "reason": "panic", "message": "panic[P0001]: a", "tasks": [], field: "why" });
+            let found = super::why(&dump);
+            assert_eq!(found["values_missing"], "why");
+            assert!(super::why_text(&found).lines().any(|line| line == "no values: why"));
+            assert!(super::summary(&dump).lines().any(|line| line == "no values: why"));
+        }
+        assert!(super::why(&serde_json::json!({ "tasks": [] })).get("values_missing").is_none());
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_process_nobody_collected_has_ended() {

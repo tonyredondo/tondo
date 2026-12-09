@@ -471,3 +471,99 @@ pub(crate) fn waiting() -> Vec<(u64, &'static str, usize, (usize, usize))> {
     out.sort_by_key(|(id, ..)| *id);
     out
 }
+
+/// The runtime's lock at `address`, of those a copy of the process may wait
+/// for (`crate::debugger::copy`): the lists `standing` takes, and the
+/// scheduler's queue. Linux alone tells which a process waits on.
+#[cfg(target_os = "linux")]
+pub(crate) fn lock_named(address: usize) -> Option<String> {
+    fn at<T>(lock: &'static T, address: usize) -> bool {
+        let start = lock as *const T as usize;
+        (start..start + std::mem::size_of::<T>()).contains(&address)
+    }
+    if at(&IN_TONDO, address) {
+        return Some("the list of the threads that run Tondo code (IN_TONDO)".to_string());
+    }
+    if at(&CALLERS, address) {
+        return Some("the list of the threads in calls of C (CALLERS)".to_string());
+    }
+    if at(&QUEUE, address) {
+        return Some("the scheduler's queue (QUEUE)".to_string());
+    }
+    let shard = TASKS.iter().position(|shard| at(shard, address))?;
+    Some(format!("shard {shard} of the list of the tasks (TASKS)"))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// The system's word for a wait on one of the runtime's locks names it.
+    #[test]
+    fn a_wait_on_a_lock_of_the_runtime_names_it() {
+        let line = |at: usize| format!("{} {at:#x} 0x80 0x2 0x0 0x0 0x0 0x7ffc 0x7f00", libc::SYS_futex);
+        let said = |at: usize| crate::diagnostics::waited_on(&line(at)).unwrap_or_default();
+        assert!(
+            said(&raw const QUEUE as usize).starts_with("the scheduler's queue (QUEUE), which another thread held")
+        );
+        assert!(said(&raw const IN_TONDO as usize).contains("(IN_TONDO)"));
+        assert!(said(&raw const TASKS[3] as usize).starts_with("shard 3 of the list of the tasks (TASKS)"));
+    }
+
+    /// A copy of the process made while another thread held one of the
+    /// runtime's locks waits for it forever, as a dump's copy can: what
+    /// the parent reads of it names that lock.
+    #[test]
+    fn a_copy_that_waits_for_a_lock_held_as_it_was_made_names_it() {
+        // Ended and reaped however the test ends: a child left behind stays
+        // where the tests run as the first process, as in CI's musl job.
+        struct Copy(i32);
+        impl Drop for Copy {
+            fn drop(&mut self) {
+                unsafe {
+                    libc::kill(self.0, libc::SIGKILL);
+                    libc::waitpid(self.0, &mut 0, 0);
+                }
+            }
+        }
+        let (taken, held) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+        let holder = std::thread::spawn(move || {
+            let _held = CALLERS.lock().unwrap_or_else(|e| e.into_inner());
+            taken.0.send(()).unwrap();
+            let _ = held.1.recv();
+        });
+        taken.1.recv().unwrap();
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            drop(CALLERS.lock());
+            unsafe { libc::_exit(0) };
+        }
+        let copy = Copy(pid);
+        // The system tells the call it waits in only to a process allowed
+        // to trace it, which a container's rules may refuse; and under an
+        // emulator, as qemu's in the Nightly, it tells the emulator's calls.
+        let told = std::fs::read_to_string(format!("/proc/{pid}/syscall")).is_ok()
+            && std::fs::read_link(format!("/proc/{pid}/exe")).ok() == std::env::current_exe().ok();
+        let named = |state: &crate::diagnostics::CopyState| {
+            state
+                .2
+                .as_deref()
+                .is_some_and(|waiting| waiting.starts_with("the list of the threads in calls of C (CALLERS), which"))
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut state = crate::diagnostics::copy_state(pid);
+        while !(state.0 == Some('S') && (!told || named(&state))) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+            state = crate::diagnostics::copy_state(pid);
+        }
+        drop(copy);
+        held.0.send(()).unwrap();
+        holder.join().unwrap();
+        let what = if told { "asleep on CALLERS" } else { "asleep (the system does not tell its call here)" };
+        assert!(state.0 == Some('S') && (!told || named(&state)), "the copy was not {what} within 10 s: {state:?}");
+        assert!(state.1.is_some(), "no processor time read: {state:?}");
+        if !told {
+            eprintln!("the call the copy waits in is not told here: its state alone was checked");
+        }
+    }
+}

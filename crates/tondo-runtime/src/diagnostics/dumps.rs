@@ -88,6 +88,70 @@ pub(crate) fn values_left_out() -> Option<&'static str> {
     )
 }
 
+/// What the system says of a copy of the process: its state, the
+/// milliseconds of processor it had, and what it waits on.
+pub(crate) type CopyState = (Option<char>, Option<u64>, Option<String>);
+
+/// What the copy `pid` that reads the values does as its deadline ends it,
+/// as Linux says in `/proc`; nothing elsewhere.
+pub(crate) fn copy_state(pid: i32) -> CopyState {
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        // Past the name in parentheses: the state, and from the twelfth on
+        // the user's and the system's time, in ticks of the clock.
+        let fields: Vec<&str> = stat.rsplit_once(')').map_or(Vec::new(), |(_, rest)| rest.split_whitespace().collect());
+        let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
+        let time = |at: usize| fields.get(at).and_then(|field| field.parse::<u64>().ok());
+        let cpu_ms = time(11).zip(time(12)).map(|(user, system)| (user + system) * 1000 / ticks);
+        let call = std::fs::read_to_string(format!("/proc/{pid}/syscall")).unwrap_or_default();
+        (fields.first().and_then(|state| state.chars().next()), cpu_ms, waited_on(&call))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        (None, None, None)
+    }
+}
+
+/// What a line of `/proc/<pid>/syscall` says a process waits on: a lock of
+/// the runtime by name, another by its address, or a call by its number;
+/// nothing while it runs, or waits outside a call.
+#[cfg(target_os = "linux")]
+pub(crate) fn waited_on(line: &str) -> Option<String> {
+    let mut words = line.split_whitespace();
+    let number = words.next()?.parse::<i64>().ok().filter(|&number| number >= 0)?;
+    let first = words.next().and_then(|word| usize::from_str_radix(word.trim_start_matches("0x"), 16).ok());
+    Some(match first.filter(|_| number == libc::SYS_futex) {
+        Some(address) => match crate::tasks::lock_named(address) {
+            Some(name) => format!("{name}, which another thread held as the copy was made"),
+            None => format!("a lock at {address:#x}"),
+        },
+        None => format!("the system call {number}"),
+    })
+}
+
+/// Why a dump's values stop short: the copy that read them did not end
+/// `within` its time, and was ended doing what `state` says.
+pub(crate) fn cut_text(within: std::time::Duration, (state, cpu_ms, waiting): CopyState) -> String {
+    let mut said: Vec<String> = Vec::new();
+    said.extend(state.map(|state| match state {
+        'R' => "was running or waiting for a processor".to_string(),
+        'S' => "was asleep".to_string(),
+        'D' => "was waiting in the kernel".to_string(),
+        other => format!("was in the state {other}"),
+    }));
+    said.extend(cpu_ms.map(|ms| format!("had run {ms} ms")));
+    said.extend(waiting.map(|waiting| format!("waited for {waiting}")));
+    let ended =
+        format!("the copy of the program that reads the values had not ended in {} s, and was ended", within.as_secs());
+    match said.split_last() {
+        None => ended,
+        Some((last, [])) => format!("{ended}: it {last}"),
+        Some((last, rest)) => format!("{ended}: it {} and {last}", rest.join(", ")),
+    }
+}
+
 /// How long a dump of a debug build waits for the program to stop.
 const OBJECTS_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -118,7 +182,7 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
         let viewed = crate::tasks::views::viewed(&tasks, reason != "debugger", &unmoved, reason == "scheduler-rule");
         // The bindings of the frames, while nothing moves.
         let shown = values_shown();
-        let values = if shown { crate::debugger::values(current.then(here_now)) } else { Vec::new() };
+        let values = if shown { crate::debugger::values(current.then(here_now)) } else { (Vec::new(), None) };
         // Each task's contexts (language 11.16), the fields a `with` set:
         // not at a fault, where showing them could not allocate.
         let contexts: Vec<String> = tasks
@@ -249,9 +313,13 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
     let _ = write!(out, ",\"sources\":{}", quoted(&roots()));
     let orders: Vec<String> = crate::lockorder::found().iter().map(|text| quoted(text)).collect();
     let _ = write!(out, ",\"lock_order\":[{}]", orders.join(","));
+    let (values, cut) = values;
     let _ = write!(out, ",\"values\":[{}]", values.join(","));
     if let Some(why) = values_left_out() {
         let _ = write!(out, ",\"values_left_out\":{}", quoted(why));
+    }
+    if let Some(why) = cut {
+        let _ = write!(out, ",\"values_cut\":{}", quoted(&why));
     }
     let _ = write!(out, ",\"frames\":{{{}}}}}", frames.json);
     out
@@ -950,6 +1018,42 @@ pub(crate) fn quoted(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a dump says of a copy that its deadline ended, from what the
+    /// system said of it, all or nothing of it.
+    #[test]
+    fn a_cut_copy_is_told_by_what_it_was_doing() {
+        let within = std::time::Duration::from_secs(3);
+        let waiting = Some("the scheduler's queue (QUEUE), which another thread held as the copy was made".to_string());
+        assert_eq!(
+            cut_text(within, (Some('S'), Some(2), waiting)),
+            "the copy of the program that reads the values had not ended in 3 s, and was ended: it was asleep, had \
+             run 2 ms and waited for the scheduler's queue (QUEUE), which another thread held as the copy was made"
+        );
+        assert_eq!(
+            cut_text(within, (Some('R'), None, None)),
+            "the copy of the program that reads the values had not ended in 3 s, and was ended: it was running or \
+             waiting for a processor"
+        );
+        assert_eq!(
+            cut_text(within, (None, None, None)),
+            "the copy of the program that reads the values had not ended in 3 s, and was ended"
+        );
+    }
+
+    /// A line of `/proc/<pid>/syscall`: a lock not the runtime's by its
+    /// address (tasks::inspect's tests name the runtime's), another call
+    /// by its number, and nothing while the process runs or waits outside
+    /// a call.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_call_a_copy_waits_in_is_told() {
+        let futex = libc::SYS_futex;
+        assert_eq!(waited_on(&format!("{futex} 0x10 0x80 0x2 0x0 0x0 0x0 0x7ffc 0x7f00")).unwrap(), "a lock at 0x10");
+        assert_eq!(waited_on("7 0x1 0x2 0x3 0x0 0x0 0x0 0x7ffc 0x7f00").unwrap(), "the system call 7");
+        assert_eq!(waited_on("running"), None);
+        assert_eq!(waited_on("-1 0x7ffc 0x7f00"), None);
+    }
 
     /// The end of the process waits for a dump being written, as one a
     /// signal asked for just before the end is.

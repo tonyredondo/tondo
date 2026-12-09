@@ -780,8 +780,9 @@ pub(super) fn frame_at(table: &Table, pc: usize, fp: usize) -> Option<Frame> {
 /// each. Showing a value reads memory that may be broken, at a crash above
 /// all, and takes locks others may hold: a copy of the program does it,
 /// which may crash or hang without harm, and one that crashes goes on from
-/// the next binding. `here` is where this thread's task stands.
-pub(crate) fn values(here: Option<(Option<usize>, usize, (usize, usize))>) -> Vec<String> {
+/// the next binding. `here` is where this thread's task stands. With the
+/// lines, why they stop short when the copy was ended at its deadline.
+pub(crate) fn values(here: Option<(Option<usize>, usize, (usize, usize))>) -> (Vec<String>, Option<String>) {
     rendered(here, false)
 }
 
@@ -797,7 +798,7 @@ pub(crate) fn frame_values(
 ) -> Vec<String> {
     *CONDITION.lock().unwrap_or_else(|e| e.into_inner()) = condition;
     site_registers(registers, floats, true);
-    let found = rendered(Some((Some(pc), fp, bounds)), true);
+    let (found, _) = rendered(Some((Some(pc), fp, bounds)), true);
     site_registers(registers, floats, false);
     found
 }
@@ -888,19 +889,22 @@ pub(crate) fn copy() -> libc::pid_t {
     }
 }
 
-pub(super) fn rendered(here: Option<(Option<usize>, usize, (usize, usize))>, alone: bool) -> Vec<String> {
+pub(super) fn rendered(
+    here: Option<(Option<usize>, usize, (usize, usize))>,
+    alone: bool,
+) -> (Vec<String>, Option<String>) {
     use std::io::Read;
     use std::os::fd::FromRawFd;
     let table = table();
     if table.is_none() && DUMP_TABLE.load(Ordering::Relaxed).is_null() {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     if crate::diagnostics::values_left_out().is_some() {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     let _outside = crate::replay::Outside::enter();
     let deadline = std::time::Instant::now() + DUMPING;
-    let (mut lines, mut skipped) = (Vec::new(), 0);
+    let (mut lines, mut skipped, mut cut) = (Vec::new(), 0, None);
     for _ in 0..BROKEN {
         let mut ends = [0; 2];
         if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
@@ -929,6 +933,10 @@ pub(super) fn rendered(here: Option<(Option<usize>, usize, (usize, usize))>, alo
                         Err(_) => ended = true,
                     }
                 }
+                // Still at it past the deadline: what it does says why.
+                if !ended {
+                    cut = Some(crate::diagnostics::cut_text(DUMPING, crate::diagnostics::copy_state(pid)));
+                }
                 let mut status = 0;
                 unsafe {
                     libc::kill(pid, libc::SIGKILL);
@@ -948,7 +956,7 @@ pub(super) fn rendered(here: Option<(Option<usize>, usize, (usize, usize))>, alo
             }
         }
     }
-    lines
+    (lines, cut)
 }
 
 /// Where a task stands in a dump: its id, the code of a fault, its frame,
