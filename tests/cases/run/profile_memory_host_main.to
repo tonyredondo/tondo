@@ -1,7 +1,9 @@
-// A memory profile begun as the program runs samples what the host's
-// futures allocate, polled outside any task, with their stacks: here on
-// the main thread, the one worker, which looks its stack up as it polls
-// them, never in the allocator.
+// A memory profile samples what the host's futures allocate, polled
+// outside any task, with their stacks: here on the main thread, the one
+// worker, which looks its stack up as it polls them, never in the
+// allocator. With the tools, as cases run, it does from its first turn; a
+// recorded run, which starts without them, once the profile began. Workers
+// that look theirs up late are held in `tests/observe.rs`.
 import std.console
 import std.http
 import std.profile
@@ -23,4 +25,5 @@ fn main(): !http.HttpError {
 }
 
 // expect-env: TONDO_WORKERS=1
+// expect-no-schedule: a schedule polls the host's futures in place, in the task that waits for them, where no turn of the host is on the stack
 // expect-stdout: 100 bytes read, the host's futures sampled with their stacks: true

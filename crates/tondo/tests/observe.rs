@@ -716,6 +716,88 @@ fn profiles_time_memory_and_tasks() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("the profile has no `space`: it has samples, cpu"));
 }
 
+const HOST_SAMPLED: &str = r#"import std.console
+import std.env
+import std.http
+import std.profile
+
+fn hellos(client: http.Client): Int ! http.HttpError {
+    var length = 0
+    for _ in 0..10 {
+        length += client.get("/hello")?.text()?.length()
+    }
+    length
+}
+
+fn served(client: http.Client): Int ! http.HttpError {
+    var length = 0
+    for read in (for _ in 0..16 { spawn hellos(client) }).waitOrCancel()? {
+        length += read
+    }
+    length
+}
+
+fn main(): !http.HttpError {
+    let late = env.args().contains("late")
+    if not late {
+        profile.startMemory(every: 1)
+    }
+    var app = http.App()
+    app.get("/hello", () => "hello")
+    let server = app.start()?
+    let client = http.Client(baseUrl: server.url())
+    var length = served(client)?
+    if late {
+        profile.startMemory(every: 1)
+        length += served(client)?
+    }
+    server.stop()
+    let stacks = profile.memory().folded().lines()
+    let polled = stacks.filter(s => s.contains("turn_host") and not s.contains("tondo_rt_main"))
+    // A task's own stack names them too, as it hands the future over.
+    let bound = stacks.filter(
+        s =>
+            s.contains("tokio::runtime::scheduler") and
+                s.contains("tondo_rt_http_listen") and
+                not s.contains("tasks::trampoline"),
+    )
+    let (workers, threads) = (polled.length() > 0, bound.length() > 0)
+    console.println("{length} bytes, on workers {workers}, on the runtime's threads {threads}")
+}
+"#;
+
+/// What the host's futures allocate, outside any task, is sampled with its
+/// stack. A worker polls them in its turns: one that ran before the
+/// sampling began, with no tools to watch it, looks its stack up at its
+/// first turn after. The threads of the runtime of HTTP, as the one that
+/// polls what binds the server's socket, look theirs up as they start,
+/// while the sampling runs. The cases cannot hold the first, as they run
+/// with the tools from the start, and their schedules with no workers.
+#[test]
+fn a_memory_profile_samples_the_hosts_futures_with_their_stacks() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("profile-host");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("sampled.to"), HOST_SAMPLED).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "sampled.to", "--output", "sampled"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let run = |when: &str| {
+        let output = common::command(dir.join("sampled"))
+            .arg(when)
+            .env_remove("TONDO_DIAGNOSTICS")
+            .env("TONDO_WORKERS", "4")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{when}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    assert_eq!(run("late"), "1600 bytes, on workers true, on the runtime's threads false\n");
+    assert_eq!(run("early"), "800 bytes, on workers true, on the runtime's threads true\n");
+}
+
 const LABELED: &str = r#"import std.profile
 
 fn fib(n: Int): Int {

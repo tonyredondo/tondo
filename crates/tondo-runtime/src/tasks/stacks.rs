@@ -227,4 +227,19 @@ mod tests {
         .join()
         .unwrap();
     }
+
+    /// A thread that the sampler does not watch looks up no stack of its
+    /// own, as a turn of the host's futures would ask it to: glibc reads
+    /// the main thread's from `/proc/self/maps`, in some 35 µs a turn.
+    #[test]
+    fn a_thread_looks_its_stack_up_only_while_sampled() {
+        assert!(!crate::diagnostics::enabled(), "no test of the runtime watches");
+        let found = std::thread::spawn(|| {
+            super::super::find_thread_stack();
+            super::super::thread_stack()
+        })
+        .join()
+        .unwrap();
+        assert_eq!(found, None);
+    }
 }
