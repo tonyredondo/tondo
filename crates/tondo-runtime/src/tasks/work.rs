@@ -518,12 +518,18 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
 
 /// Whether a thread at rest in `domain` has something to look at, which a
 /// wake may have been sent to it for: a wake for tasks there not taken yet,
-/// a task in the queue or in a worker's own, a timer, or the host's futures.
+/// or anything that waits.
 fn worth_a_look(queue: &Queue, domain: usize) -> bool {
-    queue.waking[domain]
-        || !queue.runnable.is_empty()
+    queue.waking[domain] || anything_waits(queue)
+}
+
+/// Whether anything waits that a wake may have been sent for: a task in the
+/// queue, in a worker's own or next to it, a timer, or the host's futures.
+fn anything_waits(queue: &Queue) -> bool {
+    !queue.runnable.is_empty()
         || !queue.timers.is_empty()
         || waiting_somewhere()
+        || !waiting_next().is_empty()
         || host_waits()
 }
 
@@ -546,8 +552,7 @@ fn leaves(queue: MutexGuard<'static, Queue>, sought: Option<usize>, rested: bool
     if let Some(domain) = sought {
         SEEKING[domain].store(false, Ordering::SeqCst);
     }
-    let waits = waiting_somewhere() || !queue.runnable.is_empty() || !queue.timers.is_empty() || host_waits();
-    if (sought.is_some() || rested) && waits {
+    if (sought.is_some() || rested) && anything_waits(&queue) {
         wake_one(queue);
     } else if unkept {
         keep_timers(queue);
@@ -734,7 +739,8 @@ static HOST_READY_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// Polls `future` at a worker's turn: on a worker, its next, once the task
 /// it runs waits or ends, or after the events of the network it woke for,
 /// with no other worker woken; elsewhere, one woken for it. A task that
-/// keeps its worker without waiting keeps what it woke waiting too.
+/// keeps its worker without waiting keeps what it woke waiting too, until
+/// the monitor puts a worker beside it, as for a task (`tasks_wait`).
 pub(crate) fn poll_soon(future: Arc<dyn Turned>) {
     HOST_READY.lock().unwrap_or_else(|e| e.into_inner()).push(future);
     HOST_READY_COUNT.fetch_add(1, Ordering::SeqCst);
@@ -744,7 +750,7 @@ pub(crate) fn poll_soon(future: Arc<dyn Turned>) {
 }
 
 /// Whether the host has futures ready that no worker turned yet.
-fn host_waits() -> bool {
+pub(super) fn host_waits() -> bool {
     HOST_READY_COUNT.load(Ordering::SeqCst) > 0
 }
 
