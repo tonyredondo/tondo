@@ -573,12 +573,16 @@ mod tests {
     fn a_copy_that_waits_for_a_lock_held_as_it_was_made_names_it() {
         // Ended and reaped however the test ends: a child left behind stays
         // where the tests run as the first process, as in CI's musl job.
+        // Never a pid of 0 or less, which `kill` takes for a whole group of
+        // processes, or for every process of the user.
         struct Copy(i32);
         impl Drop for Copy {
             fn drop(&mut self) {
-                unsafe {
-                    libc::kill(self.0, libc::SIGKILL);
-                    libc::waitpid(self.0, &mut 0, 0);
+                if self.0 > 0 {
+                    unsafe {
+                        libc::kill(self.0, libc::SIGKILL);
+                        libc::waitpid(self.0, &mut 0, 0);
+                    }
                 }
             }
         }
@@ -594,12 +598,14 @@ mod tests {
             drop(CALLERS.lock());
             unsafe { libc::_exit(0) };
         }
+        assert!(pid > 0, "no copy was made: {}", std::io::Error::last_os_error());
         let copy = Copy(pid);
         // The system tells the call it waits in only to a process allowed
         // to trace it, which a container's rules may refuse; and under an
         // emulator, as qemu's in the Nightly, it tells the emulator's calls.
         let told = std::fs::read_to_string(format!("/proc/{pid}/syscall")).is_ok()
-            && std::fs::read_link(format!("/proc/{pid}/exe")).ok() == std::env::current_exe().ok();
+            && std::fs::read_link(format!("/proc/{pid}/exe"))
+                .is_ok_and(|exe| std::env::current_exe().is_ok_and(|this| exe == this));
         let named = |state: &crate::diagnostics::CopyState| {
             state
                 .2
