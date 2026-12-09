@@ -1,0 +1,23 @@
+// A request whose URL does not parse fails without reading its body: a
+// stream body it was given is still all there to send with another.
+
+import std.console
+import std.http
+import std.io
+
+fn main(): !http.HttpError {
+    var app = http.App()
+    app.post("/echo", request => http.Reply.text(request.text()?))
+    let server = app.start(port: 0)?
+    let web = http.Client()
+    let body = http.Body.stream(io.reader("sent once"))
+    match web.post("http://[::1/echo", body: body) {
+        err(http.HttpError.InvalidUrl(_)) => console.println("the URL does not parse")
+        other => console.println("not an invalid URL: {other.isOk()}")
+    }
+    console.println(web.post("{server.url()}/echo", body: body)?.text()?)
+    server.stop()
+}
+
+// expect-stdout: the URL does not parse
+// expect-stdout: sent once

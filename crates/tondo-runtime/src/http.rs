@@ -582,11 +582,24 @@ pub unsafe extern "C" fn tondo_rt_http_send(
         Some(Err(problem)) => return native::new(Response::failed("connect", problem.clone())),
         None => return native::new(Response::failed("protocol", "not an HTTP client".into())),
     };
-    let Ok(method) = hyper::Method::from_bytes(text(method).as_bytes()) else {
-        return native::new(Response::failed("protocol", format!("`{}` is not an HTTP method", text(method))));
+    let method_text = unsafe { crate::str_text(&method) };
+    let Ok(method) = hyper::Method::from_bytes(method_text.as_bytes()) else {
+        return native::new(Response::failed("protocol", format!("`{method_text}` is not an HTTP method")));
     };
-    let headers: Vec<(String, String)> =
-        strings(headers).chunks(2).filter_map(|pair| Some((pair.first()?.clone(), pair.get(1)?.clone()))).collect();
+    // Before the body is taken: a request that cannot go leaves a stream
+    // or a form to send with another.
+    let url_text = unsafe { crate::str_text(&url) };
+    let url = match url::Url::parse(url_text) {
+        Ok(url) => url,
+        Err(error) => return native::new(Response::failed("url", format!("{url_text}: {error}"))),
+    };
+    // Where they are: the program holds them until this call returns, and
+    // the request ends before it does.
+    let mut texts = texts(headers);
+    let mut headers = Vec::with_capacity(texts.size_hint().0 / 2);
+    while let (Some(name), Some(value)) = (texts.next(), texts.next()) {
+        headers.push((name, value));
+    }
     use super::client::Body as Sent;
     let body = match native::get::<Body>(body) {
         None | Some(Body::Empty) => Sent::Empty,
@@ -605,7 +618,7 @@ pub unsafe extern "C" fn tondo_rt_http_send(
         },
     };
     let timeout = (timeout_ms > 0).then(|| Duration::from_millis(timeout_ms as u64));
-    let request = super::client::Request { method, url: text(url), headers, body, timeout };
+    let request = super::client::Request { method, url, headers, body, timeout };
     // Polled by the task in place, as the server's futures are; only the
     // futures of the connections run at the workers' turns.
     let response = match super::io::wait_for(async move { client.send(request).await }) {

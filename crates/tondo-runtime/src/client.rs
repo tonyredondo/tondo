@@ -179,16 +179,14 @@ impl Proxies {
     /// The proxy for a URL, unless `NO_PROXY` names its host: the host
     /// itself, a domain it ends in, or `*`.
     fn of(&self, secure: bool, host: &str) -> Option<&Proxy> {
+        // Most programs have no proxy: the host is not looked at then.
+        let proxy = if secure { self.https.as_ref() } else { self.http.as_ref() }?;
         let host = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
         let bypassed = self.bypass.iter().any(|entry| {
             let entry = entry.trim_start_matches('.');
             entry == "*" || host == entry || host.ends_with(&format!(".{entry}"))
         });
-        match (bypassed, secure) {
-            (true, _) => None,
-            (false, true) => self.https.as_ref(),
-            (false, false) => self.http.as_ref(),
-        }
+        (!bypassed).then_some(proxy)
     }
 }
 
@@ -368,7 +366,11 @@ impl Client {
     /// Keeps a connection of HTTP/1 its request let go, for the next.
     fn keep(&self, route: &Route, sender: Sender) {
         let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
-        let kept = idle.entry(route.clone()).or_default();
+        // The route is copied only the first time it keeps a connection.
+        let kept = match idle.get_mut(route) {
+            Some(kept) => kept,
+            None => idle.entry(route.clone()).or_default(),
+        };
         if kept.len() < IDLE {
             kept.push(sender);
         }
@@ -482,11 +484,12 @@ async fn two(io: Box<dyn Duplex>) -> Result<Sender, Failure> {
     Ok(Sender { half: Half::Two(sender), connection })
 }
 
-/// What a request sends: its method, URL, headers and body.
-pub(crate) struct Request {
+/// What a request sends: its method, URL, headers and body. Its headers are
+/// the program's texts, which the call that sends it holds until it ends.
+pub(crate) struct Request<'a> {
     pub(crate) method: hyper::Method,
-    pub(crate) url: String,
-    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) url: url::Url,
+    pub(crate) headers: Vec<(&'a str, &'a str)>,
     pub(crate) body: Body,
     pub(crate) timeout: Option<Duration>,
 }
@@ -523,7 +526,7 @@ fn redirects(status: hyper::StatusCode) -> Option<bool> {
 impl Client {
     /// Sends a request and follows its redirects: the response's head,
     /// once it comes, or why there is none.
-    pub(crate) async fn send(&self, request: Request) -> Result<Answer, Failure> {
+    pub(crate) async fn send(&self, request: Request<'_>) -> Result<Answer, Failure> {
         let deadline = request.timeout.map(|limit| Instant::now() + limit);
         let sending = self.follow(request, deadline);
         match deadline {
@@ -534,9 +537,8 @@ impl Client {
         }
     }
 
-    async fn follow(&self, request: Request, deadline: Option<Instant>) -> Result<Answer, Failure> {
-        let Request { mut method, url, mut headers, mut body, .. } = request;
-        let mut url = url::Url::parse(&url).map_err(|error| failed("url", format!("{url}: {error}")))?;
+    async fn follow(&self, request: Request<'_>, deadline: Option<Instant>) -> Result<Answer, Failure> {
+        let Request { mut method, mut url, mut headers, mut body, .. } = request;
         let mut hops = 0;
         loop {
             // A body sent once is gone: bytes go again, a stream does not.
@@ -545,10 +547,14 @@ impl Client {
                 Body::Bytes(data, kind) => Some(Body::Bytes(data.clone(), kind.clone())),
                 _ => None,
             };
-            let answer = self.exchange(&method, &url, &headers, body, deadline).await?;
+            let mut answer = self.exchange(&method, &url, &headers, body, deadline).await?;
             let location = answer.headers.get(hyper::header::LOCATION).and_then(|value| value.to_str().ok());
-            let (Some(keeps), Some(location)) = (redirects(answer.status), location) else { return Ok(answer) };
+            let (Some(keeps), Some(location)) = (redirects(answer.status), location) else {
+                answer.url = url.into();
+                return Ok(answer);
+            };
             if self.redirects == 0 {
+                answer.url = url.into();
                 return Ok(answer);
             }
             if hops == self.redirects {
@@ -564,7 +570,10 @@ impl Client {
             }
             body = match (keeps, again) {
                 (true, Some(again)) => again,
-                (true, None) => return Ok(answer),
+                (true, None) => {
+                    answer.url = url.into();
+                    return Ok(answer);
+                }
                 (false, _) => {
                     if method != hyper::Method::HEAD {
                         method = hyper::Method::GET;
@@ -585,7 +594,7 @@ impl Client {
         &self,
         method: &hyper::Method,
         url: &url::Url,
-        headers: &[(String, String)],
+        headers: &[(&str, &str)],
         body: Body,
         deadline: Option<Instant>,
     ) -> Result<Answer, Failure> {
@@ -645,11 +654,11 @@ impl Client {
                 builder = builder.header(hyper::header::COOKIE, pairs.join("; "));
             }
         }
-        for (name, value) in headers {
-            builder = match (hyper::header::HeaderName::try_from(name.as_str()), header_value(value)) {
+        for &(name, value) in headers {
+            builder = match (hyper::header::HeaderName::try_from(name), header_value(value)) {
                 (Ok(name), Ok(value)) => builder.header(name, value),
                 // The builder keeps what is wrong with them, which sending says.
-                _ => builder.header(name.as_str(), value.as_str()),
+                _ => builder.header(name, value),
             };
         }
         let (outgoing, length, kind) = match body {
@@ -702,7 +711,8 @@ impl Client {
         Ok(Answer {
             status: parts.status,
             version: parts.version,
-            url: url.to_string(),
+            // Its URL, the last of the redirects, is given once they end.
+            url: String::new(),
             headers: parts.headers,
             body: Received { incoming: Some(incoming), decoder, deadline, connection, room: PASSED - 1 },
         })
