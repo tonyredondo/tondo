@@ -20,6 +20,12 @@ enum Task {
     A
     B
     P
+    // A task that sleeps for a time, and three that compute until it has
+    // run: H, which starts the others, L and M.
+    S
+    H
+    L
+    M
 }
 
 enum Phase {
@@ -30,6 +36,9 @@ enum Phase {
     Asleep
     Retiring
     C
+    // Back from a wait with a task taken: it wakes one asleep while a timer
+    // waits whose end none asleep keeps (`keep_timers`).
+    Keep
 }
 
 type Worker = {
@@ -41,6 +50,13 @@ type Worker = {
     seeker: Bool
     replaced: Bool
     domain: Int
+    // Asleep until the timer's end, which it then keeps.
+    armed: Bool
+    // Back from a wait while a timer waited whose end no other worker
+    // asleep kept, it has taken no task since (`timer_unkept`).
+    slept: Bool
+    // And it has taken one now, which it runs after `Keep`.
+    keep: Bool
 }
 
 type Pool = {
@@ -51,6 +67,12 @@ type Pool = {
     // Whether a worker looks for tasks, in each domain.
     seeking: Array[Bool]
     surplus: Int
+    // The task that waits for the timer, which only a worker that looks
+    // fires once it is due; and whether it was fired, and S has run.
+    timer: Task?
+    due: Bool
+    fired: Bool
+    ran: Bool
 }
 
 // What the model leaves out or puts in, to see that the check finds it.
@@ -59,6 +81,8 @@ type Change = {
     cEnds: Bool
     // A worker that retires wakes one that sleeps.
     retiringWakes: Bool
+    // A worker back from a wait that takes a task keeps the timer's end.
+    keepTimers: Bool
 }
 
 // The tasks of both, once each.
@@ -108,6 +132,11 @@ fn waiting(pool: Pool): Bool {
     pool.workers.any(each => not each.own.isEmpty())
 }
 
+// H, L and M compute until S has run.
+fn computes(task: Task?): Bool {
+    task == Task.H or task == Task.L or task == Task.M
+}
+
 fn nexts(pool: Pool): Array[Int] {
     pool.workers.enumerate().filter(pair => pair.1.next.isSome()).map(pair => pair.0)
 }
@@ -116,9 +145,43 @@ fn work(pool: Pool): Bool {
     not pool.queue.isEmpty() or waiting(pool) or not nexts(pool).isEmpty()
 }
 
+// Whether the timer is set and no worker asleep but `v` keeps its end, as
+// `v` comes back from its wait.
+fn unkept(pool: Pool, v: Int): Bool {
+    let others = pool.workers.enumerate().filter(pair => pair.0 != v).map(pair => pair.1)
+    pool.timer.isSome() and
+        not others.any(each => each.phase == Phase.Asleep and (each.armed or each.timed))
+}
+
 // One that sleeps, told to look.
 fn told(pool: Pool, v: Int, seeker: Bool): Pool {
-    changed(pool, v, worker(pool, v) with { phase: Phase.Look, timed: false, seeker })
+    let after = worker(pool, v) with {
+        phase: Phase.Look
+        timed: false
+        seeker
+        armed: false
+        slept: unkept(pool, v)
+    }
+    changed(pool, v, after)
+}
+
+// One asleep, of the domain or of any, told to look; as `wake_one`, which
+// looks at no worker that looks for tasks.
+fn wakeOne(
+    next: Array[model.Step[Pool]],
+    name: String,
+    pool: Pool,
+    domain: Int,
+): Array[model.Step[Pool]] {
+    var all = next
+    let sleeping = nearest(pool, domain)
+    for v in sleeping {
+        all.push(model.step(name, told(pool, v, worker(pool, v).seeker)))
+    }
+    if sleeping.isEmpty() {
+        all.push(model.step(name, pool))
+    }
+    all
 }
 
 // One that sleeps, told to look as the one that looks in its domain.
@@ -133,7 +196,9 @@ fn found(pool: Pool, w: Int, task: Task, more: Bool): Pool {
     let after = it with {
         current: task
         seeker: false
-        phase: if more { Phase.WakeIdle } else { Phase.Run }
+        slept: false
+        keep: it.slept
+        phase: if more { Phase.WakeIdle } else if it.slept { Phase.Keep } else { Phase.Run }
     }
     let looked = changed(pool, w, after)
     if it.seeker { sought(looked, it.domain, false) } else { looked }
@@ -141,9 +206,23 @@ fn found(pool: Pool, w: Int, task: Task, more: Bool): Pool {
 
 fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
     var next: Array[model.Step[Pool]] = []
+    // Time passes, and the timer is due.
+    if pool.timer.isSome() and not pool.due {
+        next.push(model.step("time passes", pool with { due: true }))
+    }
     for (w, it) in pool.workers.enumerate() {
         let free = pool.surplus == 0 or w == 0
         match it.phase {
+            // A worker that looks fires a timer due first.
+            Phase.Look if pool.due => {
+                let fired = pool with {
+                    queue: union(pool.queue, [Task.S])
+                    timer: none
+                    due: false
+                    fired: true
+                }
+                next.push(model.step("fire", fired))
+            }
             Phase.Look => {
                 for task in it.own.items() {
                     // A task of its own, which it runs.
@@ -242,7 +321,12 @@ fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
                     let asleep = changed(
                         pool,
                         w,
-                        it with { seeker: again, timed: again, phase: Phase.Asleep },
+                        it with {
+                            seeker: again
+                            timed: again
+                            armed: pool.timer.isSome()
+                            phase: Phase.Asleep
+                        },
                     )
                     next.push(model.step("sleep", sought(asleep, it.domain, stopped or again)))
                 }
@@ -293,13 +377,23 @@ fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
                     next.push(model.step("retiring", spare))
                 }
             }
-            // The end of a wait for a moment.
-            Phase.Asleep if it.timed => next.push(
-                model.step("timeout", changed(pool, w, it with { timed: false, phase: Phase.Look })),
-            )
+            // The end of a wait for a moment, or of one until the timer's end.
+            Phase.Asleep if it.timed or it.armed and pool.due => {
+                let after = it with {
+                    timed: false
+                    armed: false
+                    slept: unkept(pool, w)
+                    phase: Phase.Look
+                }
+                next.push(model.step("timeout", changed(pool, w, after)))
+            }
             // `wake_idle`, whose worker then goes on.
             Phase.WakeIdle => {
-                let runs = changed(pool, w, it with { phase: Phase.Run })
+                let runs = changed(
+                    pool,
+                    w,
+                    it with { phase: if it.keep { Phase.Keep } else { Phase.Run } },
+                )
                 // One asleep in its domain, unless one looks there; or, when
                 // its domain has none asleep, one asleep in a domain where
                 // none looks.
@@ -314,6 +408,50 @@ fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
                 }
                 if sleeping.isEmpty() {
                     next.push(model.step("wake idle", runs))
+                }
+            }
+            Phase.Keep => {
+                let runs = changed(pool, w, it with { keep: false, phase: Phase.Run })
+                let kept = pool.workers.any(
+                    each => each.phase == Phase.Asleep and (each.armed or each.timed),
+                )
+                if change.keepTimers and pool.timer.isSome() and not kept {
+                    next = wakeOne(next, "keep timers", runs, it.domain)
+                } else {
+                    next.push(model.step("keep timers", runs))
+                }
+            }
+            // The first time, S sets the timer, which wakes one asleep to
+            // sleep until its end, and parks; fired, it runs again and ends.
+            Phase.Run if it.current == Task.S => {
+                let left = changed(pool, w, it with { current: none, phase: Phase.Look })
+                if pool.fired {
+                    next.push(model.step("slept", left with { ran: true }))
+                } else {
+                    next = wakeOne(next, "sleep for a time", left with { timer: Task.S }, it.domain)
+                }
+            }
+            // H starts the others, each with a wake from H's domain, as
+            // `spawn` makes one unless a worker looks there (`wake_idle`);
+            // they wait in the queue, as H does not stop to run them. Each
+            // computes until S has run.
+            Phase.Run if computes(it.current) => {
+                if it.current == Task.H {
+                    for task in pool.todo.items() {
+                        let after = changed(pool, w, it with { phase: Phase.WakeIdle }) with {
+                            todo: pool.todo.remove(task)
+                            queue: union(pool.queue, [task])
+                        }
+                        next.push(model.step("spawn", after))
+                    }
+                }
+                if pool.ran {
+                    next.push(
+                        model.step(
+                            "finish",
+                            changed(pool, w, it with { current: none, phase: Phase.Look }),
+                        ),
+                    )
                 }
             }
             Phase.Run => {
@@ -411,6 +549,13 @@ fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
 }
 
 fn check(change: Change, domains: Array[Int]): model.Checked ! model.Violation {
+    from(change, domains, timed: false)
+}
+
+// With `timed`, the first worker runs H and the others sleep with no timer
+// set; H starts S, which sleeps for a time, and L and M, which compute
+// until S has run: wakes for those go to H's domain first.
+fn from(change: Change, domains: Array[Int], timed: Bool): model.Checked ! model.Violation {
     let spare = Worker {
         phase: Phase.Spare
         own: model.Bag([])
@@ -420,6 +565,9 @@ fn check(change: Change, domains: Array[Int]): model.Checked ! model.Violation {
         seeker: false
         replaced: false
         domain: 0
+        armed: false
+        slept: false
+        keep: false
     }
     let count = domains.reduce(
         0,
@@ -430,29 +578,41 @@ fn check(change: Change, domains: Array[Int]): model.Checked ! model.Violation {
         .map(
             pair => spare with {
                 domain: pair.1
-                phase: if pair.0 == 0 { Phase.Look } else { Phase.Spare }
+                phase: if pair.0 == 0 {
+                    if timed { Phase.Run } else { Phase.Look }
+                } else if timed {
+                    Phase.Asleep
+                } else {
+                    Phase.Spare
+                }
+                current: if timed and pair.0 == 0 { Task.H } else { none }
             },
         )
     let start = Pool {
         workers: first
-        queue: model.Bag([Task.A])
-        parked: model.Bag([Task.P])
-        todo: model.Bag([Task.B])
+        queue: model.Bag(if timed { [] } else { [Task.A] })
+        parked: model.Bag(if timed { [] } else { [Task.P] })
+        todo: model.Bag(if timed { [Task.S, Task.L, Task.M] } else { [Task.B] })
         seeking: (0..count).map(_ => false).collect()
         surplus: 0
+        timer: none
+        due: false
+        fired: false
+        ran: false
     }
     // A task runs on one worker at a time.
     let oneWorker = model.always(
         (pool: Pool) {
             let workers = pool.workers
-            [Task.A, Task.B, Task.P].all(
+            [Task.A, Task.B, Task.P, Task.S, Task.H, Task.L, Task.M].all(
                 task => workers.count(each => each.current == some(task)) <= 1,
             )
         },
         name: "OneWorker",
     )
     let allDone = (pool: Pool) {
-        pool.queue.isEmpty() and
+        pool.timer.isNone() and
+            pool.queue.isEmpty() and
             nexts(pool).isEmpty() and
             not waiting(pool) and
             pool.workers.all(
@@ -465,40 +625,78 @@ fn check(change: Change, domains: Array[Int]): model.Checked ! model.Violation {
 // One domain is the protocol of wake.to, as many states as TLC finds there.
 test wakeInOneDomainAsWake {
     assert(
-        model.expect(check(Change { cEnds: true, retiringWakes: true }, [0, 0, 0])).states == 1806,
+        model
+            .expect(check(Change { cEnds: true, retiringWakes: true, keepTimers: true }, [0, 0, 0]))
+            .states ==
+            1806,
     )
 }
 
 // Three workers, two in one domain and one in the other: no task waits
 // with every worker that could take it asleep.
 test wakeInDomains {
-    let checked = model.expect(check(Change { cEnds: true, retiringWakes: true }, [0, 0, 1]))
+    let checked = model.expect(
+        check(Change { cEnds: true, retiringWakes: true, keepTimers: true }, [0, 0, 1]),
+    )
     assert(checked.states == 1610)
 }
 
 // As WakeInC.cfg: a call of C that never returns.
 test wakeInDomainsWithCForEver {
-    let checked = model.expect(check(Change { cEnds: false, retiringWakes: true }, [0, 0, 1]))
+    let checked = model.expect(
+        check(Change { cEnds: false, retiringWakes: true, keepTimers: true }, [0, 0, 1]),
+    )
     assert(checked.states == 170)
 }
 
 // Each worker a domain of its own.
 test wakeEachInItsDomain {
-    let checked = model.expect(check(Change { cEnds: true, retiringWakes: true }, [0, 1, 2]))
+    let checked = model.expect(
+        check(Change { cEnds: true, retiringWakes: true, keepTimers: true }, [0, 1, 2]),
+    )
     assert(checked.states == 1596)
 }
 
 // Two domains of two workers.
 test wakeInTwoDomainsOfTwo {
-    let checked = model.expect(check(Change { cEnds: true, retiringWakes: true }, [0, 0, 1, 1]))
+    let checked = model.expect(
+        check(Change { cEnds: true, retiringWakes: true, keepTimers: true }, [0, 0, 1, 1]),
+    )
     assert(checked.states == 6845)
 }
 
 // Without the wake of a worker that retires, a task stays in the queue with
 // the last worker asleep, as in wake.to: the check sees through domains.
 test wakeInDomainsFindsATaskNobodyRuns {
-    match check(Change { cEnds: true, retiringWakes: false }, [0, 0, 1]) {
+    match check(Change { cEnds: true, retiringWakes: false, keepTimers: true }, [0, 0, 1]) {
         ok(_) => panic("a task nobody runs went unseen")
+        err(broken) => assert(broken.what.contains("nothing can follow"))
+    }
+}
+
+// A timer set while the worker of the other domain sleeps with no end: the
+// wakes for L and M take, in H's domain, both workers that slept until its
+// end. One of them back from its wait wakes one to keep it, and S runs.
+test aTimerIsKeptWhenTheWorkersWithItsEndAreTaken {
+    let checked = model.expect(
+        from(
+            Change { cEnds: true, retiringWakes: true, keepTimers: true },
+            [0, 0, 0, 1],
+            timed: true,
+        ),
+    )
+    assert(checked.states == 24814)
+}
+
+// Without it the timer waits for good, as it did, with H, L and M computing
+// and the worker of the other domain asleep (workers_timer_domains.to).
+test aTimerWaitsForGoodWhenNoWorkerKeepsItsEnd {
+    match from(
+        Change { cEnds: true, retiringWakes: true, keepTimers: false },
+        [0, 0, 0, 1],
+        timed: true,
+    ) {
+        ok(_) => panic("a timer nobody fires went unseen")
         err(broken) => assert(broken.what.contains("nothing can follow"))
     }
 }

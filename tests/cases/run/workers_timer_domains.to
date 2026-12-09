@@ -1,0 +1,132 @@
+// A timer comes due while the only workers asleep began before it was set,
+// in another domain of cores, and so sleep with no end (16.14). Each round
+// keeps three workers, `holds`'s among them, to cores of the first of two
+// domains and two to cores of the second; then `holds` starts a task that
+// sleeps 10 ms, whose worker, of the first domain as the wake for it goes
+// there, wakes the other of that domain as it sets the timer, and both
+// sleep until its end; then two tasks that compute until the sleeper has
+// run. The wakes for those go to the domain they are made in, the first,
+// and take both workers that had the end, while the two of the second have
+// none. Before, nobody fired the timer: the checker of the scheduler ended
+// 20 runs of 20 with P0020, and as many kept to two cores, where the three
+// share the first and the two the second. Now a worker back from a wait
+// that takes a task while no worker asleep keeps the first timer's end
+// wakes one to keep it (`keep_timers`). A process kept to the cores of one
+// domain cannot make the shape, and runs the rounds unkept.
+
+import std.console
+import std.diagnostics
+import std.ffi
+import std.sync
+import std.time
+
+extern fn sched_getaffinity(pid: ffi.CInt, size: ffi.CSize, mask: Pointer[UInt64]): ffi.CInt
+
+extern fn sched_setaffinity(pid: ffi.CInt, size: ffi.CSize, mask: Pointer[UInt64]): ffi.CInt
+
+extern fn sysconf(name: ffi.CInt): ffi.CLong
+
+fn counted(name: String): Int {
+    diagnostics.metrics().find(each => each.name == name).map(each => each.value) ?? -1
+}
+
+/// Five cores the process may run on, three of the first domain of
+/// `TONDO_CACHE_DOMAINS=2`, the first half of the machine's cores, and two
+/// of the second, repeated when it may run on fewer; none when it may not
+/// run on both.
+fn chosen(): Array[Int] {
+    let count = unsafe { sysconf(83i32) }
+    var (first, second): (Array[Int], Array[Int]) = ([], [])
+    unsafe {
+        let mask = ffi.allocate[UInt64](16)
+        if sched_getaffinity(0i32, 128u64, mask) == 0i32 {
+            for core in 0..count.min(1024) {
+                if mask.offset(core / 64).read() >> (core % 64) & 1u64 == 1u64 {
+                    if core * 2 < count { first.push(core) } else { second.push(core) }
+                }
+            }
+        }
+        ffi.free(mask)
+    }
+    if first.isEmpty() or second.isEmpty() {
+        return []
+    }
+    let at = (domain: Array[Int], index: Int): Int { domain[index.min(domain.length() - 1)] }
+    [at(first, 0), at(first, 1), at(first, 2), at(second, 0), at(second, 1)]
+}
+
+/// Keeps the thread that runs it to `core`.
+fn pin(core: Int) {
+    unsafe {
+        let mask = ffi.allocate[UInt64](16)
+        for index in 0..16 {
+            mask.offset(index).write(0u64)
+        }
+        mask.offset(core / 64).write(1u64 << (core % 64))
+        _ = sched_setaffinity(0i32, 128u64, mask)
+        ffi.free(mask)
+    }
+}
+
+/// Once all five have come, which puts them on five workers, keeps its
+/// worker to `cores[index]`, if any.
+fn takes(cores: Array[Int], index: Int, arrived: sync.Atomic[Int]) {
+    _ = arrived.add(1)
+    for arrived.load() < 5 {}
+    if not cores.isEmpty() {
+        pin(cores[index])
+    }
+}
+
+/// Says it is about to sleep, sleeps 10 ms, and says it ran.
+fn sleeper(sleeping: sync.Atomic[Bool], ran: sync.Atomic[Bool]) {
+    sleeping.store(true)
+    time.sleep(time.milliseconds(10))
+    ran.store(true)
+}
+
+/// Computes until the sleeper has run.
+fn spins(ran: sync.Atomic[Bool]) {
+    for not ran.load() {}
+}
+
+/// A round: keeps its worker to the first core and four others to the
+/// rest; once those sleep, starts the sleeper, and once its timer is set
+/// and they sleep again, two tasks that compute. It waits by computing,
+/// which keeps it on its worker.
+fn holds(cores: Array[Int]) {
+    let arrived = sync.Atomic(0)
+    var kept: Array[Join[Unit]] = []
+    for index in 1..5 {
+        kept.push(spawn takes(cores, index, arrived))
+    }
+    takes(cores, 0, arrived)
+    for counted("workers.idle") < 4 {}
+    let (sleeping, ran) = (sync.Atomic(false), sync.Atomic(false))
+    let sleeps = spawn sleeper(sleeping, ran)
+    for not sleeping.load() or counted("timers.pending") < 1 or counted("workers.idle") < 4 {}
+    let settled = time.now()
+    for settled.elapsed() < time.milliseconds(2) {}
+    let computing = [spawn spins(ran), spawn spins(ran)]
+    for not ran.load() {}
+    sleeps.wait()
+    for each in computing.concat(kept) {
+        each.wait()
+    }
+}
+
+fn main() {
+    let cores = chosen()
+    for _ in 0..20 {
+        (spawn holds(cores)).wait()
+    }
+    console.println("20 rounds, the timer fired in each")
+}
+
+// expect-platform: linux
+// expect-env: TONDO_WORKERS=5
+// expect-env: TONDO_CACHE_DOMAINS=2
+// expect-env: TONDO_CHECK_SCHEDULER=1
+// expect-no-schedule: the explorer runs one worker, which `holds` keeps while it waits for four asleep, by design
+// expect-no-replay: a recorded run, too, runs its tasks on one worker
+// expect-stdout: 20 rounds, the timer fired in each

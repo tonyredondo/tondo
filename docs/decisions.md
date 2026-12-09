@@ -10955,3 +10955,69 @@ A text built from itself that still copies says so in `tondo
 optimizations`, with what to write: one that does not start with the
 text, that reads it again, that is an element, or with a value whose
 `Display` could read the text as it grows.
+## A timer waits for no worker that a wake for tasks took
+
+A worker that goes to sleep sleeps until the first timer's end; one that
+went to sleep before the timer was set sleeps with none, and setting it
+wakes one worker, which sleeps again with the end. Since the workers keep
+to the cores that share a cache, a wake for tasks goes to a worker of the
+domain where the tasks were made, first. Those wakes could take every
+worker of that domain that had the end, while those asleep in the other
+domain since before the timer had none: nobody fired the timer until a
+worker looked again, when a computation ended, or never.
+
+A fresh review of the range of the scheduler's piece found it by reading
+B6's routing, which adds a second such way within one domain, a timer set
+while a worker the runtime added sleeps apart from the others. The
+checker of the scheduler named it at once: the first program written for
+it ended with P0020, "a timer has been due for 500 looks, while a worker
+has slept for 509 looks". As the hole is older than the piece, its mend
+went on main alone, before it.
+
+Its age was read from runs, not from the commits' titles. A probe that
+left the workers where the system put them lost all the rounds of a run
+or none, by the cores its threads happened to be on, so that a bisect of
+its runs named a commit that had nothing to do with it.
+workers_timer_domains.to keeps them instead: in each round five tasks
+meet, which puts them on five workers, and each keeps its thread to a
+core, three to the first domain, the one that holds the round among them,
+and two to the second. The worker of the task that sleeps and the one it
+wakes as it sets the timer are then both of the first domain, and the
+two wakes for the tasks that compute take them both. With the
+computations bounded at 200 ms and the threads kept to cores of this
+machine's two caches, three runs of 50 rounds for each revision lost no
+round at 2fac53cb, 42, 36 and 42 at d2007fe3, its child, which made the
+workers keep to their domains, on 2026-11-12, and every round at
+ecaf1cf3, becd7067 and 5c6d8618. The compilers were `tondo compiler`'s
+builds of each revision as cached, named by their sha256, not built
+again to check it: 2fac53cb 68f58ed8f37d0dcc, d2007fe3 4b4925966584c337,
+ecaf1cf3 9044615a0d8d68c3, becd7067 70f33d25557fa3f9, 5c6d8618
+672519143716d1cc, the same bytes as cf972767's, as only tests changed
+between them. The hole is as old as the domains.
+
+Now a worker that begins to wait, asleep or in the network's wait, with
+an end no later than that of the worker that keeps the first timer's end,
+if any, keeps it in its place, by a ticket that it lets go as it comes
+back if it is still its own. A worker reads as it comes back, under the
+lock it holds then, whether a timer waits whose end no worker keeps; if
+so, once it has taken a task, or as it leaves the loop, it wakes one that
+sleeps, or the one in the network's wait (`keep_timers`): the wake that
+took the keeper is followed by one for the timer. The keeper's coming
+back is what leaves a timer unkept, and it reads so then; an earlier
+timer set wakes a worker, which reads it as it comes back. Read instead
+after the pick, under the lock taken again, it cost 0.7% more
+instructions in `net echo 1x1000`, which waits at every round trip and
+sets no timer, in 15 runs of 15. Read as the worker comes back, against
+5c6d8618 in three runs, the benchmarks of the tasks, the runtime, HTTP
+and the network moved by -0.1% to +0.4% in instructions, `net echo
+1x1000` by 0.3% to 0.4% and `spawn 1000` within its own noise, -1.0% to
++0.9%: the keeper's bookkeeping at each wait. `net echo 1MiB`'s bytes
+take one of a few values from run to run, the higher in 5 runs of 15 with
+5c6d8618 and 7 with the first form of the mend.
+
+workers_timer_domains.to ends with P0020 in 20 runs of 20 at 5c6d8618,
+and in as many on two cores, where the three share the first and the two
+the second; with the mend it passes 20 runs of 20 on both, and in every
+mode of the cases. testing/models/tests/wake_domains.to gains a timer
+still to come, which only a worker that looks fires: with the keeper it
+holds over 24,814 states, and without it a timer waits for good.

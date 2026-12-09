@@ -375,6 +375,12 @@ struct Queue {
     /// added, which are the ones that retire: the checker's ninth rule
     /// reads it beside `surplus`.
     resting_added: usize,
+    /// The worker asleep or in the network's wait that keeps the first
+    /// timer's end, by the ticket it took as it began, and the time it
+    /// wakes at: the last to begin with an end no later than the keeper's
+    /// takes it over (`work_loop`). And the tickets given.
+    keeper: Option<(u64, Instant)>,
+    keepers: u64,
     /// The tasks that wait inside a function C called, each on its worker.
     pinned: Vec<*mut Task>,
 }
@@ -395,6 +401,8 @@ static QUEUE: Mutex<Queue> = Mutex::new(Queue {
     picks: 0,
     surplus: 0,
     resting_added: 0,
+    keeper: None,
+    keepers: 0,
     pinned: Vec::new(),
 });
 /// Where the idle workers of each domain sleep.

@@ -58,6 +58,7 @@ pub(crate) fn stop_runtime() {
         queue.idle_in = [0; domains::MOST];
         queue.waking = [false; domains::MOST];
         queue.polling = false;
+        queue.keeper = None;
         queue.timers.clear();
         queue.stale = 0;
     }
