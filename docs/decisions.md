@@ -10955,6 +10955,7 @@ A text built from itself that still copies says so in `tondo
 optimizations`, with what to write: one that does not start with the
 text, that reads it again, that is an element, or with a value whose
 `Display` could read the text as it grows.
+
 ## A timer waits for no worker that a wake for tasks took
 
 A worker that goes to sleep sleeps until the first timer's end; one that
@@ -10966,71 +10967,196 @@ worker of that domain that had the end, while those asleep in the other
 domain since before the timer had none: nobody fired the timer until a
 worker looked again, when a computation ended, or never.
 
-A fresh review of the scheduler's piece found it in that piece's routing
-of wakes, which adds a second such way within one domain, a timer set
-while a worker the runtime added sleeps apart from the others. The
-checker of the scheduler named it at once: the first program written for
-it ended with P0020, "a timer has been due for 500 looks, while a worker
-has slept for 509 looks". As the hole is older than the piece, its mend
-went on main alone, before it.
+A fresh review of the scheduler's piece, on its branch, found it in that
+piece's routing of wakes, which adds a second such way within one domain,
+a timer set while a worker the runtime added sleeps apart from the
+others. The checker of the scheduler named it at once: the first program
+written for it ended with P0020, "a timer has been due for 500 looks,
+while a worker has slept for 509 looks". As the hole is older than the
+piece, its mend went on main alone, before it.
 
 Its age was read from runs, not from the commits' titles. A probe that
 left the workers where the system put them lost all the rounds of a run
 or none, by the cores its threads happened to be on, so that a bisect of
-its runs named a commit that had nothing to do with it.
-workers_timer_domains.to keeps them instead: in each round five tasks
-meet, which puts them on five workers, and each keeps its thread to a
-core, three to the first domain, the one that holds the round among them,
-and two to the second. The worker of the task that sleeps and the one it
-wakes as it sets the timer are then both of the first domain, and the
-two wakes for the tasks that compute take them both. With the
-computations bounded at 200 ms and the threads kept to cores of this
-machine's two caches, three runs of 50 rounds for each revision lost no
-round at 2fac53cb, 42, 36 and 42 at d2007fe3, its child, which made the
-workers keep to their domains, on 2026-11-12, and every round at
-ecaf1cf3, becd7067 and 5c6d8618. The compilers were `tondo compiler`'s
-builds of each revision as cached, named by their sha256, not built
-again to check it: 2fac53cb 68f58ed8f37d0dcc, d2007fe3 4b4925966584c337,
-ecaf1cf3 9044615a0d8d68c3, becd7067 70f33d25557fa3f9, 5c6d8618
-672519143716d1cc, the same bytes as cf972767's, as only tests changed
-between them. The hole is as old as the domains.
+its runs named a commit that had nothing to do with it. The probe that
+dated it keeps them instead: in each round five tasks meet, which puts
+them on five workers, and each keeps its thread to a core, three to the
+first domain, the one that holds the round among them, and two to the
+second. The worker of the task that sleeps and the one it wakes as it
+sets the timer are then both of the first domain, and the two wakes for
+the tasks that compute take them both. With the computations bounded at
+200 ms and the threads kept to cores of this machine's two caches, three
+runs of 50 rounds for each revision lost no round at 2fac53cb, 42, 36 and
+42 at d2007fe3, its child, which made the workers keep to their domains,
+on 2026-11-12, and every round at ecaf1cf3, becd7067 and 5c6d8618. The
+compilers were `tondo compiler`'s builds of each revision as cached,
+named by their sha256, not built again to check it: 2fac53cb
+68f58ed8f37d0dcc, d2007fe3 4b4925966584c337, ecaf1cf3 9044615a0d8d68c3,
+becd7067 70f33d25557fa3f9, 5c6d8618 672519143716d1cc, the same bytes as
+cf972767's, as only tests changed between them. The hole is as old as
+the domains. The probe is not in the tree: it is the first form of
+workers_timer_domains.to, which held durations, written in three
+versions for the syntax each revision compiles, which the compiler of
+the tree no longer takes. It, the script that ran it and the runs' log
+are kept on the machine that ran them, under
+`~/.cache/tondo-scratch/b/timer` (`real`, `real-mid`, `real-old`,
+`date-real.sh`, `date-real.log`).
 
-Now a worker that begins to wait, asleep or in the network's wait, with
-an end no later than that of the worker that keeps the first timer's end,
-if any, keeps it in its place, by a ticket that it lets go as it comes
-back if it is still its own. A worker reads as it comes back, under the
-lock it holds then, whether a timer waits whose end no worker keeps; if
-so, once it has taken a task, or as it leaves the loop, it wakes one that
-sleeps, or the one in the network's wait (`keep_timers`): the wake that
-took the keeper is followed by one for the timer. The keeper's coming
-back is what leaves a timer unkept, and it reads so then; an earlier
-timer set wakes a worker, which reads it as it comes back. Read instead
-after the pick, under the lock taken again, it cost 0.7% more
-instructions in `net echo 1x1000`, which waits at every round trip and
-sets no timer, in 15 runs of 15. Read as the worker comes back, against
-5c6d8618 in three runs, the benchmarks of the tasks, the runtime, HTTP
-and the network moved by -0.1% to +0.4% in instructions, `net echo
-1x1000` by 0.3% to 0.4% and `spawn 1000` within its own noise, -1.0% to
-+0.9%. That is not the keeper's bookkeeping: a wait for a moment, as of
-a worker that looks again in 20 µs, took a ticket too, and taking one
-only while a timer waits left `net echo 1x1000` at +0.4%; nor the wake
-for the timer, as `keep_timers` taken out of the loop left it at +0.3 to
-+0.4%. Of the runtime's functions only `work_loop` runs more: the read of
-the first timer as a worker comes back, the test after its pick, and the
-code made of the function, 176 instructions longer, where the others
-changed only where the queue's fields are. Neither change went in, as
-neither moved the count. Against Go, measured the same morning, `net
-echo 1x1000` took 11.46 to 11.55 ms with the mend, 11.61 to 11.72 with
-5c6d8618, and 11.60 to 11.77 with Go, and `net tls echo 1x1000` 13.11 to
-13.71, 13.16 to 13.48, and 12.44 to 12.67: the first is even with Go on
-both sides of its noise, and the second was behind Go before the mend.
-`net echo 1MiB`'s bytes take one of a few values from run to run, the
-higher in 5 runs of 15 with 5c6d8618 and 7 with the first form of the
-mend.
+Now a worker that begins to wait until an end, asleep or in the network's
+wait, puts that end among the queue's `ends` as it begins, under the
+queue's lock, and takes it out once it holds the lock again after the
+wait (`back_from_wait`), where it reads at once whether the first timer
+is kept: it is while one of those ends is no later than the timer's, as
+that end's worker wakes by it and fires it. Until then the end is that
+worker's to answer for, as the worker in the network's wait hands out
+its events and turns the host's futures before it takes the lock, and a
+sleeper woken has the lock to take. If the timer is not kept, and a
+worker rests to be woken, the one that came back wakes one once it has
+taken a task, or as it leaves the loop (`keep_timers`): one that sleeps,
+or the one in the network's wait. Both ways out of the loop do so
+(`leaves`): main's once the program ended, and that of a thread that
+works only until what it waits for ends, as a thread of C whose call
+waits. The wake that took the workers with the end is followed by
+one for the timer. A timer is left unkept by the last worker with an end
+by it as that one comes back, which reads so then, or by an earlier
+timer set, whose setting wakes a worker that reads it as it comes back.
+With no worker at rest, the timer is not read as unkept: the wake would
+go only to the monitor, which the last worker back from a sleep told
+already. One back from the network's wait does not tell it, which is
+older than this mend and owed with the scheduler's piece
+(docs/pending.md). `back_from_wait` is `#[must_use]`, so that a way back
+that drops its reading does not pass clippy.
 
-workers_timer_domains.to ends with P0020 in 20 runs of 20 at 5c6d8618,
-and in as many on two cores, where the three share the first and the two
-the second; with the mend it passes 20 runs of 20 on both, and in every
-mode of the cases. testing/models/tests/wake_domains.to gains a timer
-still to come, which only a worker that looks fires: with the keeper it
-holds over 24,814 states, and without it a timer waits for good.
+The first form of the mend kept one end, that of the last worker to
+begin waiting with an end no later than the keeper's. While a timer
+waited, the keeper's coming back woke a worker though another slept
+until the same end: in a server with a timer pending, each event that
+ended the network's wait woke a sleeper to take that wait over, and each
+task stolen after a moment's wait woke one more. A review found it by
+reading, and a measure showed its size: bench/tondo's `net/echo 1x1000`
+and `tasks/spawn 1000`, each with a task asleep for an hour started
+first, three runs of each by the compilers of 5c6d8618 (sha256
+672519143716d1cc), of that form, 6eea473e (a770f6a51af65edb), and of the
+rule by every end, 4d0518c2 (a2c504d3a0d334d5), all built by `tondo
+compiler` on 2026-12-09. `net/echo 1x1000` took 19.4 to 20.3 ms with the
+first form, against 12.2 to 12.3 with 5c6d8618, with 72% more cycles,
+16% more instructions and 167 to 264 context switches a run of 1000
+round trips against 1.2 to 1.3. `tasks/spawn 1000` ran even in time and
+did 7 to 10% more cycles. With the rule by every end, `net/echo 1x1000`
+took 12.1 to 12.3 ms, with the cycles and the context switches of
+5c6d8618 and 1.3 to 2.0% more instructions, about 200 a round trip: the
+poller's end taken out of `ends` and the rule read as it comes back
+with an event, and put back as it waits again. They stand, about 200 of
+the 11,800 a round trip does, for even time and cycles. A cheaper form,
+where the poller that goes straight back to the same wait keeps its end
+in place, was not taken: it is a way back that reads nothing, which the
+rule's proof, the cases and the model would each have to cover, as the
+poller does not always go straight back. `tasks/spawn 1000` was even.
+
+No row of bench/tondo set a timer, so none showed the first form's cost,
+though every server has a timer pending. `net/echo 1x1000 with a timer`
+does now, beside its Go twin: a task sleeps a quarter of a second at a
+time until the row ends. Three runs a side with the compilers of
+ced14839 (sha256 6a106c198fa7c1e5), the rule as it is but for the loop's
+two ways out, which a run passes once, and 5c6d8618, on the sources of
+34253f6b, took 11.90 ms against Go's 11.58, 1.03×, with 12.16M
+instructions against 7.38M, and 1.6 to 1.8% more instructions than
+5c6d8618. A round trip does 9.8% more instructions with the timer than
+without with the mend, and 9.0% more at 5c6d8618: what a pending timer
+costs it was there before; it is in docs/pending.md's rows behind Go,
+with no cause until a profile gives one. The row's first form cancelled
+an hour's sleep as it ended, which left that sleep's timer in the heap
+for the rows after it in the same process: `net/tls echo 1x1000` ran
+20.7M instructions against 19.6M once the last sleep ended by its time,
+about 5% more. That a sleep cut short leaves its timer, taken by the
+rule for one pending until its time, is older, and in docs/pending.md.
+
+Over every row of bench/tondo and the examples' benchmarks, the same two
+compilers by `tondo test --bench --compiler` on 2026-12-09: the examples
+ran the same instructions within 0.3%. `net/echo 1x1000` ran 0.8% more
+than with 5c6d8618, 0.9% more than in the table of 2026-11-27, and
+`net/tls echo 1x1000` 0.4% more. `ffi/waits from a C thread 100` ran 2.0
+to 2.1% more, in four pairs of runs of four: a worker that waits a
+moment for a task, or until it looks again for calls of C, puts that end
+among the ends though no timer waits, as that row's workers do at each
+wait. It stands, at 0.87× Go's time in the table; pushing no end while
+no timer waits is a candidate, in docs/pending.md. `processes/true by
+name` and `by path` ran 74 to 75% more instructions than in the table
+with either compiler, 0.1% apart: the environment of the run, not the
+rule. Two forms read the timer: after the pick, a form never committed
+(sha256 db31e59678d16e35), and as the worker comes back, as now; the
+first cost 0.7% more instructions in `net/echo 1x1000` in 15 runs of 15.
+`net/echo 1MiB`'s bytes take one of a few values from run to run, the
+higher in 6 runs of 15 with 5c6d8618 and 7 with that form.
+
+Two cases hold the mend, and they hold no duration: each round waits for
+the shape it needs and counts it only if it came and no worker was added
+meanwhile; each kind of round runs until 20 made it, and the case fails
+if none of 200 did. workers_timer_domains.to keeps the five threads to
+cores as the probe did. Its rounds with no end come first, then those
+that start with a task waiting a minute, so that the workers asleep wake
+by a later end than the timer's: a round that waited a minute leaves
+that wait's timer stale in the heap, which those with no end would take
+for theirs. workers_timer_network.to puts the last worker in the
+network's wait, with no end, as it began before the timer, and counts a
+round only if a worker was seen in that wait while the round's timer
+waited. At 5c6d8618 the checker of the scheduler ends each with P0020,
+in 5 runs of 5. Their first forms passed there: with four workers in one
+domain, the monitor wakes a worker when none rests and a timer is due,
+and where the worker in the network's wait took a task, the network's
+watcher wakes one asleep when nobody waits for the network. With the
+mend, 20 runs of each made the shape in 20 rounds of each kind, in 0.85
+to 0.88 s and 0.46 to 0.48 s. They run on Linux alone, which keeps a
+thread to a core, and with real workers, as the explorer of orders and a
+replay run one; under the stops of `TONDO_CASES_STALLS` for seeds 1 to
+100 every run made the shape within 24 rounds of each kind, and under
+qemu's emulation of arm64 at 4 CPUs, as the Nightly runs them, 10 runs of
+each did in about a second.
+
+A third holds what the first form cost, which every test passed:
+workers_timer_wakes.to counts the voluntary switches of the process's
+threads over 2000 round trips on loopback, with no timer and then with a
+task asleep for an hour, and holds the second at most twice the first
+and one more for every 20 round trips. With the first form it fails 10
+runs of 10, 3,642 to 3,962 switches with the timer against 25 to 28
+without; at 5c6d8618 it passes 5 runs of 5, with 26 to 31 against 20 to
+28, and with the mend 10 runs of 10, with 22 to 27 against 25 to 30. It
+passes in every mode of the cases, and under emulation 10 runs of 10,
+with 216 to 251 against 195 to 521.
+
+Nine mutants of the rule were run against them. Leaving an end in `ends`
+as its worker came back, counting an end past the timer's as keeping it,
+and waking nobody after a pick each end with P0020 in a case, and the
+first two fail unit tests on a `Queue`. Counting no one in the network's
+wait as one to wake fails a unit test, and that test alone holds it, as
+no case reaches that wake: without it a timer left unkept waits for the
+network's next event, or for a worker to look again, for as long as the
+others compute. The three a review named fail a unit test each: a worker
+back with no end reading nothing, one taking out the last end rather
+than its own, and one taking out none while no timer waits. The worker
+in the network's wait reading nothing as it comes back passes both
+cases: the watcher wakes a sleeper within two of its 10 ms periods, so
+that with sockets open a timer may fire up to about 20 ms late, which no
+case can tell from a slow machine; `#[must_use]` holds it instead. A
+worker that leaves the loop without its wake passes everything that
+runs: main at the program's end, or two threads of C in calls while
+orders are explored, beside the one worker, as the timer one of them
+sets may wake the other rather than the worker, asleep with no end, and
+the other leaves as it comes back. That is read from the code and held
+by the model, with no test of Rust and no case. The Nightly's mutants
+take `back_from_wait`, `keep_timers` and `timer_unkept` too.
+
+testing/models/tests/wake_domains.to gains a timer that only a worker
+that looks fires, and the rule by every end at rest, as `keeps`. A
+worker's end is its own until it holds the lock again, as in the code,
+and a thread that leaves stands for main's way out too. With it every
+run gets to the timer's task run, a property checked with no step made
+fair, so that a run going round a loop for ever fails it: over 13,178
+states where the wakes for tasks take the workers with the timer's end;
+over 13,178 too where a later timer waits first, whose end, never
+reached, keeps nothing, so that the graph is the same up to that end's
+name; over 2,371 with the last worker in the network's wait with no end;
+and over 169 with two threads that leave beside the worker. Without the
+wake, in the first and the third, with the later end counted as keeping
+it, or without the wake as a thread leaves, the check ends with the
+timer due and a worker at rest with no end, or with that later end.
