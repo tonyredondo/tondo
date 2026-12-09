@@ -1,0 +1,102 @@
+// A pending timer costs a server's workers no wakes (16.14). The first form
+// of the timer's mend kept one worker's end, and the worker in the
+// network's wait, back at each event while a timer waited, woke one asleep
+// to take its place: bench/tondo's echo of 1000 lines with a task asleep
+// made 167 to 264 voluntary switches of the process's threads, against 1.2
+// to 1.4 at 5c6d8618, and took 60% longer, while every test passed. This
+// case counts those switches, from /proc/self/task, over round trips on
+// loopback with no timer and then with a task asleep for an hour, and holds
+// that with the timer they are at most twice those with none and one more
+// for every 20 round trips. What a busy or slow machine adds, as the
+// watcher of the network looking every 10 ms while sockets are open, it
+// adds to both alike: no duration is held.
+
+import std.console
+import std.diagnostics
+import std.fs
+import std.net
+import std.time
+
+/// The voluntary switches of the process's threads so far.
+fn switches(): Int {
+    var total = 0
+    for id in fs.list("/proc/self/task") ?? [] {
+        for line in (fs.readText("/proc/self/task/{id}/status") ?? "").lines() {
+            if line.startsWith("voluntary_ctxt_switches:") {
+                total += Int.parse(line.removePrefix("voluntary_ctxt_switches:").trim()) ?? 0
+            }
+        }
+    }
+    total
+}
+
+fn echo(connection: net.Stream) {
+    for {
+        match connection.readLine() {
+            ok(some(line)) => {
+                if connection.write("{line}\n").isErr() {
+                    return
+                }
+            }
+            _ => return
+        }
+    }
+}
+
+fn serve(listener: net.Listener) {
+    for {
+        match listener.accept() {
+            ok(connection) => spawn detached echo(connection)
+            err(_) => return
+        }
+    }
+}
+
+fn roundTrips(stream: net.Stream, count: Int): Int ! net.NetError {
+    var total = 0
+    for i in 0..count {
+        stream.write("ping {i}\n")?
+        total += (stream.readLine()? ?? "").length()
+    }
+    total
+}
+
+fn sleepsLong() {
+    time.sleep(time.hours(1))
+}
+
+const RoundTrips: Int = 2000
+
+/// The switches over the round trips.
+fn counted(stream: net.Stream): Int {
+    let before = switches()
+    _ = roundTrips(stream, RoundTrips) ?? panic("the echo failed")
+    switches() - before
+}
+
+fn main() {
+    let listener = net.listen("127.0.0.1", 0) ?? panic("no listener")
+    let server = spawn serve(listener)
+    let stream = net.connect("127.0.0.1", listener.address().port) ?? panic("no connection")
+    // The workers started and the connection served once first.
+    _ = roundTrips(stream, 100) ?? panic("the echo failed")
+    let untimed = counted(stream)
+    let sleeper = spawn sleepsLong()
+    for not diagnostics.metrics().any(each => each.name == "timers.pending" and each.value > 0) {}
+    let timed = counted(stream)
+    sleeper.cancel()
+    console.eprintln(
+        "{timed} voluntary switches over {RoundTrips} round trips with a timer pending, {untimed} with none",
+    )
+    assert(
+        timed <= 2 * untimed + RoundTrips / 20,
+        "a pending timer made {timed} voluntary switches over {RoundTrips} round trips, against {untimed} with none",
+    )
+    _ = stream.close()
+    server.cancel()
+    console.println("a pending timer woke nobody")
+}
+
+// expect-platform: linux
+// expect-env: TONDO_WORKERS=4
+// expect-stdout: a pending timer woke nobody
