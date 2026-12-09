@@ -375,9 +375,11 @@ struct Queue {
     /// added, which are the ones that retire: the checker's ninth rule
     /// reads it beside `surplus`.
     resting_added: usize,
-    /// When each worker asleep or in the network's wait with an end wakes,
-    /// in no order: a timer is kept while one of them wakes by its end
-    /// (`timer_unkept`).
+    /// The end each worker at rest, asleep or in the network's wait, waits
+    /// until, if it has one, in no order: a timer is kept while one of them
+    /// is no later than its end (`timer_unkept`). An end stays here from the
+    /// start of its worker's wait until that worker holds the lock again
+    /// after it, and answers then for what it kept (`back_from_wait`).
     ends: Vec<Instant>,
     /// The tasks that wait inside a function C called, each on its worker.
     pinned: Vec<*mut Task>,
