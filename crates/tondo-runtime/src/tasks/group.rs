@@ -229,6 +229,7 @@ pub unsafe extern "C" fn tondo_rt_group_next(group: *mut GroupObject, out: *mut 
             }
             if stops() || !group_block(g) {
                 unlock(&g.lock);
+                crate::panics::start_noted();
                 return 0;
             }
         }

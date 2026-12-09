@@ -11169,3 +11169,68 @@ and over 169 with two threads that leave beside the worker. Without the
 wake, in the first and the third, with the later end counted as keeping
 it, or without the wake as a thread leaves, the check ends with the
 timer due and a worker at rest with no end, or with that later end.
+
+## A wait for another task that a deadline ends gives back nothing
+
+A `within` whose deadline ended a `job.wait()` gave `ok` of no value. In
+
+~~~tondo
+fn waitFor(never: Receiver[Bool]): String {
+    let job = spawn parked(never)
+    match within time.milliseconds(300) { job.wait() } {
+        ok(said) => said
+        err(_) => "still waiting"
+    }
+}
+~~~
+
+`waitFor` gave a text that was none, and its caller died at `0x8`
+printing it. The wait ended at the deadline, which marked the task, and
+the native gave zeros. But the check after a wait whose value is counted
+answers only for an unwinding begun (a check with a value in hand
+delivers no other task's panic, above), the cancellation's check answers
+only for the task's own cancel, and the `within`, ending with the mark
+still set, let it go as a deadline that passed with no check after it:
+the block gave its `ok` with the zeros. The natives of the library had been mended for this (a wait that a
+deadline ends gives back nothing, above); those of the tasks had not.
+
+Past a deadline, a join of a text, an array's `wait()`, a lock's `update`
+and a context's computed value crashed; `wait(timeout:)`, `receive()` and
+`receive(timeout:)` gave `ok(none)`, a group's next result `ok([])`, and
+`acquire()` a permit that was none, wrong values as much as the crashes;
+under a `recover`'s alarm, the statement after each of those waits ran.
+
+Now each native of the tasks that comes back from a wait a deadline or an
+alarm ended with a counted value in zeros starts the unwinding there
+(`panics::start_noted`), and the check after the call delivers it at
+once, with nothing in hand to let go. It changes no wait, claim, timer or
+wake: only what the native does once its wait came back. Every native of
+the runtime that can come back so:
+
+| Native | Gives | Counted | Then | Starts the unwinding |
+| --- | --- | --- | --- | --- |
+| `job.wait()`, and an array's `wait()` through it (`tondo_rt_join_wait`) | `T` | when `T` is | zeros | yes, now |
+| `wait(timeout:)`, `receive(timeout:)`, `select` (`channels::select`) | `T?`; an arm's index | when `T` is; no | none; -2 | yes, now |
+| `receive()` (`tondo_rt_channel_receive`) | `T?` | when `T` is | none | yes, now |
+| a group's next result, `for each in group` (`tondo_rt_group_next`) | `T?` | when `T` is | none | yes, now |
+| a lock, as `update`, `get`, `set`, `read`, `getOrInit`, and `tryUpdate` in a task that stops (`sync::taken`) | the guard | yes | 0 | yes, now |
+| `updateWhen`'s wait for a change (`tondo_rt_sync_await`) | the guard | yes | 0 | yes, now; its guard was a binding of the frame, which the plain check followed, but the rule is by what a native gives |
+| `acquire()` (`tondo_rt_semaphore_acquire`) | a `Permit` | yes | null | yes, now |
+| a context's computed value (`Computed::value`) | its `Ref` | yes | the task's own | yes, now |
+| `send` (`tondo_rt_channel_send`) | nothing | | | no: the plain check follows it |
+| `offer` (`tondo_rt_channel_offer`) | its outcome | no | shut | no: the plain check |
+| a group's `wait()` and `waitOrCancel()`, and an array's `waitOrCancel()` through them (`tondo_rt_group_settle`) | an index | no | -2 | no: the plain check, before any value is taken |
+| `Barrier.wait()` (`tondo_rt_barrier_wait`) | `Bool` | no | false | no: the plain check |
+| `time.sleep`, a virtual clock's waits | nothing | | | no: the plain check |
+| a host thread's, the poller's and the runtime's futures' waits (`io::host_cancellable`, `io::wait_in`, `http::wait`) | | | null | yes, since the decision above |
+| a `spawn` within a limit, waiting for a place (`limits::taken`) | a `Join` | yes | a task that holds no place | not mended here: the task is made though the wait ended, and no check follows a spawn; the next series |
+
+task_waits_give_nothing.to runs each wait past a deadline, under a
+`recover`'s alarm, and in time, and the join under its task's own cancel.
+What a wait is for comes only once the case lets it go, after the wait
+came back, and the leak check counts what the other side then made and
+nobody took, a task's text, a text left in a channel. At 26451dc7, run
+each in a process of its own, the shapes said above crashed or gave those
+values, and under an alarm the statement after the wait ran for the join,
+the receive, the group, the permit and the computed value, and the lock
+crashed; the others gave what they give now.

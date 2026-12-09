@@ -92,6 +92,8 @@ impl Computed {
                         if let State::Computing { waiting, .. } = &mut *state {
                             waiting.retain(|other| !Arc::ptr_eq(other, &wait));
                         }
+                        drop(state);
+                        super::panics::start_noted();
                         return None;
                     }
                 }

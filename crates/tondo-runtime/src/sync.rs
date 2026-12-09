@@ -389,6 +389,7 @@ unsafe fn lock_apart(object: *mut SyncObject, mode: u8, location: *const Str) ->
 unsafe fn taken(object: *mut SyncObject, mode: u8, location: *const Str) -> usize {
     let task = current();
     if stops_task(task) {
+        crate::panics::start_noted();
         return 0;
     }
     // Most often free, and taken at once: the rest waits apart, as its
@@ -474,6 +475,7 @@ unsafe fn waited(object: *mut SyncObject, task: *mut Task, mode: u8, location: *
                 lock(&o.queue);
                 o.waiting.retain(|&(w, ..)| w != Arc::as_ptr(&wait));
                 unlock(&o.queue);
+                crate::panics::start_noted();
                 return 0;
             }
             HANDED => {
@@ -676,6 +678,7 @@ pub unsafe extern "C" fn tondo_rt_sync_await(guard: usize) -> usize {
             lock(&o.queue);
             o.changes.retain(|&w| w != Arc::as_ptr(&wait));
             unlock(&o.queue);
+            crate::panics::start_noted();
             return 0;
         }
         tondo_rt_sync_lock(object, 1, location)
@@ -796,6 +799,7 @@ pub unsafe extern "C" fn tondo_rt_semaphore_acquire(
     try_only: u8,
 ) -> *mut PermitObject {
     if stops() {
+        crate::panics::start_noted();
         return std::ptr::null_mut();
     }
     unsafe {
@@ -817,6 +821,7 @@ pub unsafe extern "C" fn tondo_rt_semaphore_acquire(
             lock(&s.lock);
             s.waiting.retain(|&w| w != Arc::as_ptr(&wait));
             unlock(&s.lock);
+            crate::panics::start_noted();
             return std::ptr::null_mut();
         }
         // The task that released a permit handed it over.

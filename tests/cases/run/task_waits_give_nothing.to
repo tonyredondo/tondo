@@ -1,0 +1,561 @@
+// A wait for another task gives back nothing when a deadline or a
+// `recover`'s alarm ends it, as 11.15 says of any operation that waited and
+// deadline_gives_nothing.to holds of the library's natives: a task's end,
+// with a timeout too, a channel's receive, with a timeout too, a group's
+// next result, a lock, a lock's wait for a change, a permit and a context's
+// computed value. Before, a wait whose value is counted, a text, a guard or
+// a permit, came back with zeros and its deadline or alarm unseen: the
+// check after a wait with a value in hand answers only for an unwinding
+// begun, and the `within` let the deadline go as it ended. A join of a text
+// gave `ok` of no text, which crashed its first reader, as did an array's
+// `wait()`, a lock and a computed value; a receive of a text gave
+// `ok(none)`; under an alarm the statement after the wait ran. A join of an
+// `Int`, a barrier and a group's `wait()` give what the plain check
+// follows, and stopped before as now. Each wait runs past a deadline, under
+// an alarm, and in time; the join under its task's cancel too. What a wait
+// is for comes only once the case lets it go, after the wait came back, so
+// no margin of time holds a result; what the other side then makes and
+// nobody takes, a task's text, a text left in a channel, is let go of,
+// which the leak check counts. A `spawn` within a full `tasks.limit` waits
+// too, for a place, and is left out: a deadline that ends that wait still
+// starts the task, which a check after the spawn must stop, in a series of
+// its own.
+import std.console
+import std.sync
+import std.time
+
+context Gate = {
+    started: sync.Mutex[Bool] = sync.Mutex(false)
+    open: sync.Mutex[Bool] = sync.Mutex(false)
+}
+
+context Slow = {
+    text: String = slowly()
+}
+
+/// A text made as the program runs, which the leak check counts.
+fn fresh(word: String): String {
+    [word, "text"].join(" ")
+}
+
+fn slowly(): String {
+    Gate.started.update(
+        (started) {
+            started = true
+        },
+    )
+    Gate.open.updateWhen(open => open, (_) {})
+    fresh("computed")
+}
+
+/// Reads the context's value first, which computes it until the gate opens.
+fn computes(): Int {
+    Slow.text.length()
+}
+
+/// A task's text, once the case lets it go.
+fn made(go: Receiver[Unit]): String {
+    _ = go.receive()
+    fresh("made")
+}
+
+fn counted(go: Receiver[Unit]): Int {
+    _ = go.receive()
+    7
+}
+
+/// Holds `lock` until the case lets it go.
+fn holds(lock: sync.Mutex[String], held: Sender[Unit], go: Receiver[Unit]) {
+    lock.update(
+        (text) {
+            held.send(())
+            _ = go.receive()
+            text = fresh("held")
+        },
+    )
+}
+
+/// Holds a permit until the case lets it go.
+fn holdsPermit(permits: sync.Semaphore, held: Sender[Unit], go: Receiver[Unit]) {
+    let first = permits.acquire()
+    held.send(())
+    _ = go.receive()
+    first.release()
+}
+
+fn opens(open: sync.Mutex[Bool], go: Receiver[Unit]) {
+    _ = go.receive()
+    open.set(true)
+}
+
+/// How long a wait may take: a moment, which passes while it waits for
+/// what the case lets go only after it, or an hour, for what it let go
+/// before.
+fn limit(released: Bool): time.Duration {
+    if released { time.hours(1) } else { time.milliseconds(10) }
+}
+
+/// A function that gives a value, as the first program that crashed.
+fn joinOfText(released: Bool): String {
+    let (go, gone) = channel[Unit](1)
+    let job = spawn made(gone)
+    if released {
+        go.send(())
+    }
+    let said = match within limit(released) { job.wait() } {
+        ok(text) => "gave {text}"
+        err(_) => "timed out"
+    }
+    if not released {
+        go.send(())
+    }
+    said
+}
+
+fn joinOfTextBound(released: Bool): String {
+    let (go, gone) = channel[Unit](1)
+    let job = spawn made(gone)
+    if released {
+        go.send(())
+    }
+    let waited = within limit(released) { job.wait() }
+    if not released {
+        go.send(())
+    }
+    match waited {
+        ok(text) => "gave {text}"
+        err(_) => "timed out"
+    }
+}
+
+fn joinOfInt(released: Bool): String {
+    let (go, gone) = channel[Unit](1)
+    let job = spawn counted(gone)
+    if released {
+        go.send(())
+    }
+    let waited = within limit(released) { job.wait() }
+    if not released {
+        go.send(())
+    }
+    match waited {
+        ok(n) => "gave {n}"
+        err(_) => "timed out"
+    }
+}
+
+fn joinWithTimeout(released: Bool): String {
+    let (go, gone) = channel[Unit](1)
+    let job = spawn made(gone)
+    if released {
+        go.send(())
+    }
+    let waited = within limit(released) { job.wait(timeout: time.hours(1)) }
+    if not released {
+        go.send(())
+    }
+    match waited {
+        ok(text) => "gave {text ?? "nothing"}"
+        err(_) => "timed out"
+    }
+}
+
+fn receiveOfText(released: Bool): String {
+    let (send, texts) = channel[String](1)
+    if released {
+        send.send(fresh("sent"))
+    }
+    let waited = within limit(released) { texts.receive() }
+    if not released {
+        // Left in the channel, which lets it go.
+        send.send(fresh("sent"))
+    }
+    match waited {
+        ok(text) => "gave {text ?? "nothing"}"
+        err(_) => "timed out"
+    }
+}
+
+fn receiveWithTimeout(released: Bool): String {
+    let (send, texts) = channel[String](1)
+    if released {
+        send.send(fresh("sent"))
+    }
+    let waited = within limit(released) { texts.receive(timeout: time.hours(1)) }
+    if not released {
+        send.send(fresh("sent"))
+    }
+    match waited {
+        ok(text) => "gave {text ?? "nothing"}"
+        err(_) => "timed out"
+    }
+}
+
+fn groupNext(released: Bool): String {
+    let (go, gone) = channel[Unit](1)
+    var group = Group[String]()
+    group.add(spawn made(gone))
+    if released {
+        go.send(())
+    }
+    let waited =
+        within limit(released) {
+            var texts: Array[String] = []
+            for text in group {
+                texts.push(text)
+            }
+            texts
+        }
+    if not released {
+        go.send(())
+    }
+    match waited {
+        ok(texts) => "gave {texts}"
+        err(_) => "timed out"
+    }
+}
+
+fn groupWait(released: Bool): String {
+    let (go, gone) = channel[Unit](1)
+    var group = Group[String]()
+    group.add(spawn made(gone))
+    if released {
+        go.send(())
+    }
+    let waited = within limit(released) { group.wait() }
+    if not released {
+        go.send(())
+    }
+    match waited {
+        ok(texts) => "gave {texts}"
+        err(_) => "timed out"
+    }
+}
+
+fn arrayWait(released: Bool): String {
+    let (goFirst, first) = channel[Unit](1)
+    let (goSecond, second) = channel[Unit](1)
+    let jobs = [spawn made(first), spawn made(second)]
+    if released {
+        goFirst.send(())
+        goSecond.send(())
+    }
+    let waited = within limit(released) { jobs.wait() }
+    if not released {
+        goFirst.send(())
+        goSecond.send(())
+    }
+    match waited {
+        ok(texts) => "gave {texts}"
+        err(_) => "timed out"
+    }
+}
+
+fn lockUpdate(released: Bool): String {
+    let lock = sync.Mutex(fresh("first"))
+    let (held, holding) = channel[Unit](1)
+    let (go, gone) = channel[Unit](1)
+    let holder = spawn holds(lock, held, gone)
+    _ = holding.receive()
+    if released {
+        go.send(())
+    }
+    let waited = within limit(released) { lock.update(text => text.length()) }
+    if not released {
+        go.send(())
+    }
+    holder.wait()
+    match waited {
+        ok(length) => "gave {length}"
+        err(_) => "timed out"
+    }
+}
+
+fn lockChange(released: Bool): String {
+    let open = sync.Mutex(false)
+    let (go, gone) = channel[Unit](1)
+    let opener = spawn opens(open, gone)
+    if released {
+        go.send(())
+    }
+    let waited = within limit(released) { open.updateWhen(opened => opened, _ => fresh("opened")) }
+    if not released {
+        go.send(())
+    }
+    opener.wait()
+    match waited {
+        ok(text) => "gave {text}"
+        err(_) => "timed out"
+    }
+}
+
+fn permit(released: Bool): String {
+    let permits = sync.Semaphore(1)
+    let (held, holding) = channel[Unit](1)
+    let (go, gone) = channel[Unit](1)
+    let holder = spawn holdsPermit(permits, held, gone)
+    _ = holding.receive()
+    if released {
+        go.send(())
+    }
+    let waited = within limit(released) { permits.acquire() }
+    if not released {
+        go.send(())
+    }
+    holder.wait()
+    match waited {
+        ok(taken) => {
+            taken.release()
+            "gave a permit"
+        }
+        err(_) => "timed out"
+    }
+}
+
+/// Alone past the deadline; in time, with another party.
+fn barrier(released: Bool): String {
+    let parties = sync.Barrier(2)
+    var others: Array[Join[Bool]] = []
+    if released {
+        others.push(spawn parties.wait())
+    }
+    let waited = within limit(released) { parties.wait() }
+    for other in others {
+        _ = other.wait()
+    }
+    match waited {
+        ok(_) => "gave its turn"
+        err(_) => "timed out"
+    }
+}
+
+/// While another task computes the value, which it does until the gate
+/// opens, or once it has.
+fn computed(released: Bool): String {
+    let waited = within limit(released) { Slow.text }
+    match waited {
+        ok(text) => "gave {text}"
+        err(_) => "timed out"
+    }
+}
+
+fn crash() {
+    panic("another task of its recover panicked")
+}
+
+/// What a `recover` whose other task panicked while `after`'s statement
+/// waited said, and whether the statement after the wait ran.
+fn told(outcome: !Panic, after: sync.Atomic[Int]): String {
+    let ran = if after.load() == 1 { "ran" } else { "did not run" }
+    match outcome {
+        ok(_) => "went on, the next statement {ran}"
+        err(stopped) => "{stopped.message}, the next statement {ran}"
+    }
+}
+
+fn joinAlarmed(): String {
+    let (go, gone) = channel[Unit](1)
+    let job = spawn made(gone)
+    let after = sync.Atomic(0)
+    let outcome =
+        recover {
+            let crashing = spawn crash()
+            let text = job.wait()
+            after.store(1)
+            console.println("gave {text}")
+            crashing.wait()
+        }
+    go.send(())
+    told(outcome, after)
+}
+
+fn receiveAlarmed(): String {
+    let (send, texts) = channel[String](1)
+    let after = sync.Atomic(0)
+    let outcome =
+        recover {
+            let crashing = spawn crash()
+            let text = texts.receive()
+            after.store(1)
+            console.println("gave {text ?? "nothing"}")
+            crashing.wait()
+        }
+    send.send(fresh("sent"))
+    told(outcome, after)
+}
+
+fn groupAlarmed(): String {
+    let (go, gone) = channel[Unit](1)
+    var group = Group[String]()
+    group.add(spawn made(gone))
+    let after = sync.Atomic(0)
+    let outcome =
+        recover {
+            let crashing = spawn crash()
+            for text in group {
+                console.println("gave {text}")
+            }
+            after.store(1)
+            crashing.wait()
+        }
+    go.send(())
+    told(outcome, after)
+}
+
+fn lockAlarmed(): String {
+    let lock = sync.Mutex(fresh("first"))
+    let (held, holding) = channel[Unit](1)
+    let (go, gone) = channel[Unit](1)
+    let holder = spawn holds(lock, held, gone)
+    _ = holding.receive()
+    let after = sync.Atomic(0)
+    let outcome =
+        recover {
+            let crashing = spawn crash()
+            let length = lock.update(text => text.length())
+            after.store(1)
+            console.println("gave {length}")
+            crashing.wait()
+        }
+    go.send(())
+    holder.wait()
+    told(outcome, after)
+}
+
+fn lockChangeAlarmed(): String {
+    let open = sync.Mutex(false)
+    let after = sync.Atomic(0)
+    let outcome =
+        recover {
+            let crashing = spawn crash()
+            let text = open.updateWhen(opened => opened, _ => fresh("opened"))
+            after.store(1)
+            console.println("gave {text}")
+            crashing.wait()
+        }
+    told(outcome, after)
+}
+
+fn permitAlarmed(): String {
+    let permits = sync.Semaphore(1)
+    let first = permits.acquire()
+    let after = sync.Atomic(0)
+    let outcome =
+        recover {
+            let crashing = spawn crash()
+            let taken = permits.acquire()
+            after.store(1)
+            taken.release()
+            crashing.wait()
+        }
+    first.release()
+    told(outcome, after)
+}
+
+fn computedAlarmed(): String {
+    let after = sync.Atomic(0)
+    let outcome =
+        recover {
+            let crashing = spawn crash()
+            let text = Slow.text
+            after.store(1)
+            console.println("gave {text}")
+            crashing.wait()
+        }
+    told(outcome, after)
+}
+
+fn waitsForText(job: Join[String], started: sync.Atomic[Int], after: sync.Atomic[Int]) {
+    started.store(1)
+    let text = job.wait()
+    after.store(1)
+    console.println("gave {text}")
+}
+
+fn each(released: Bool) {
+    let shown = if released { " in time" } else { "" }
+    console.println("a join of a text{shown}: {joinOfText(released)}")
+    console.println("a join of a text, bound first{shown}: {joinOfTextBound(released)}")
+    console.println("a join of an Int{shown}: {joinOfInt(released)}")
+    console.println("a join with a timeout{shown}: {joinWithTimeout(released)}")
+    console.println("a receive of a text{shown}: {receiveOfText(released)}")
+    console.println("a receive with a timeout{shown}: {receiveWithTimeout(released)}")
+    console.println("a group's next{shown}: {groupNext(released)}")
+    console.println("a group's wait{shown}: {groupWait(released)}")
+    console.println("an array's wait{shown}: {arrayWait(released)}")
+    console.println("a lock{shown}: {lockUpdate(released)}")
+    console.println("a lock's change{shown}: {lockChange(released)}")
+    console.println("a permit{shown}: {permit(released)}")
+    console.println("a barrier{shown}: {barrier(released)}")
+}
+
+fn main() {
+    each(false)
+    // A task computes the context's value until the gate opens.
+    let reader = spawn computes()
+    Gate.started.updateWhen(started => started, (_) {})
+    console.println("a context's computed value: {computed(false)}")
+
+    console.println("a join of a text under an alarm: {joinAlarmed()}")
+    console.println("a receive of a text under an alarm: {receiveAlarmed()}")
+    console.println("a group's next under an alarm: {groupAlarmed()}")
+    console.println("a lock under an alarm: {lockAlarmed()}")
+    console.println("a lock's change under an alarm: {lockChangeAlarmed()}")
+    console.println("a permit under an alarm: {permitAlarmed()}")
+    console.println("a context's computed value under an alarm: {computedAlarmed()}")
+
+    // A task cancelled while it waits for another's text.
+    let (release, released) = channel[Unit](1)
+    let (started, after) = (sync.Atomic(0), sync.Atomic(0))
+    let waiting = spawn waitsForText(spawn made(released), started, after)
+    for started.load() == 0 {
+        time.sleep(time.milliseconds(1))
+    }
+    time.sleep(time.milliseconds(20))
+    waiting.cancel()
+    release.send(())
+    let ran = if after.load() == 1 { "ran" } else { "did not run" }
+    console.println("a cancelled task's join of a text: the next statement {ran}")
+
+    Gate.open.set(true)
+    _ = reader.wait()
+    each(true)
+    console.println("a context's computed value in time: {computed(true)}")
+}
+
+// expect-stdout: a join of a text: timed out
+// expect-stdout: a join of a text, bound first: timed out
+// expect-stdout: a join of an Int: timed out
+// expect-stdout: a join with a timeout: timed out
+// expect-stdout: a receive of a text: timed out
+// expect-stdout: a receive with a timeout: timed out
+// expect-stdout: a group's next: timed out
+// expect-stdout: a group's wait: timed out
+// expect-stdout: an array's wait: timed out
+// expect-stdout: a lock: timed out
+// expect-stdout: a lock's change: timed out
+// expect-stdout: a permit: timed out
+// expect-stdout: a barrier: timed out
+// expect-stdout: a context's computed value: timed out
+// expect-stdout: a join of a text under an alarm: another task of its recover panicked, the next statement did not run
+// expect-stdout: a receive of a text under an alarm: another task of its recover panicked, the next statement did not run
+// expect-stdout: a group's next under an alarm: another task of its recover panicked, the next statement did not run
+// expect-stdout: a lock under an alarm: another task of its recover panicked, the next statement did not run
+// expect-stdout: a lock's change under an alarm: another task of its recover panicked, the next statement did not run
+// expect-stdout: a permit under an alarm: another task of its recover panicked, the next statement did not run
+// expect-stdout: a context's computed value under an alarm: another task of its recover panicked, the next statement did not run
+// expect-stdout: a cancelled task's join of a text: the next statement did not run
+// expect-stdout: a join of a text in time: gave made text
+// expect-stdout: a join of a text, bound first in time: gave made text
+// expect-stdout: a join of an Int in time: gave 7
+// expect-stdout: a join with a timeout in time: gave made text
+// expect-stdout: a receive of a text in time: gave sent text
+// expect-stdout: a receive with a timeout in time: gave sent text
+// expect-stdout: a group's next in time: gave [made text]
+// expect-stdout: a group's wait in time: gave [made text]
+// expect-stdout: an array's wait in time: gave [made text, made text]
+// expect-stdout: a lock in time: gave 9
+// expect-stdout: a lock's change in time: gave opened text
+// expect-stdout: a permit in time: gave a permit
+// expect-stdout: a barrier in time: gave its turn
+// expect-stdout: a context's computed value in time: gave computed text

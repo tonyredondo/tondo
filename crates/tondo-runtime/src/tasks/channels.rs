@@ -650,6 +650,7 @@ pub unsafe extern "C" fn tondo_rt_channel_receive(channel: *mut ChannelObject, o
         tools::channel_used(RECEIVING, channel as usize);
         let c = &mut *channel;
         if stops() {
+            crate::panics::start_noted();
             return 0;
         }
         lock(&c.lock);
@@ -666,6 +667,7 @@ pub unsafe extern "C" fn tondo_rt_channel_receive(channel: *mut ChannelObject, o
             lock(&c.lock);
             c.receiving.remove(&mut waiter);
             unlock(&c.lock);
+            crate::panics::start_noted();
             return 0;
         }
         (std::ptr::read_volatile(&waiter.state) == MOVED) as u8
@@ -916,6 +918,7 @@ pub unsafe extern "C" fn tondo_rt_select(cases: *mut Case, count: usize, blockin
 
 pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const Str) -> i64 {
     if stops() {
+        crate::panics::start_noted();
         return -2;
     }
     unsafe {
@@ -1013,6 +1016,8 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
         if won == CANCELLED {
             unlock_all(locks);
             timers_ended(sleeps);
+            // What a wait with a timeout gives is the task's, or none.
+            crate::panics::start_noted();
             return -2;
         }
         // The operation that won is complete but for what this task does.

@@ -456,7 +456,10 @@ pub(super) unsafe fn take(join: *mut JoinObject, out: *mut u8) {
 }
 
 /// `job.wait()`: waits for the task and moves its result into `out`. The
-/// handle is released as usual by its owner. A cancelled waiter gets zeros.
+/// handle is released as usual by its owner. A cancelled waiter gets zeros,
+/// and one whose deadline or alarm ended the wait starts to unwind with
+/// them, as the check after a wait with a value in hand would not
+/// (`panics::start_noted`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_join_wait(join: *mut JoinObject, out: *mut u8) {
     unsafe {
@@ -471,6 +474,7 @@ pub unsafe extern "C" fn tondo_rt_join_wait(join: *mut JoinObject, out: *mut u8)
             take(join, out);
         } else {
             std::ptr::write_bytes(out, 0, (*join).size);
+            crate::panics::start_noted();
         }
     }
 }
