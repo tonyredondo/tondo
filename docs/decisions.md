@@ -11455,66 +11455,154 @@ at each call, the calls that buy most first, a ceiling for the program,
 and a remark where a call is refused.
 
 Each call of a function that costs from 32 to 140 is now weighed once
-inlining by size is done, if the call knows something its callee could
-use: a constant or a variant as an argument, the variant it gives tested
-at once, or a value the callee either makes or was given that the caller
-keeps no longer than its frame. The callee is opened alone in a function
-of one block that makes those arguments known, and simplified as `elide`
-and `thread` would. The call is opened when what is left costs 31 or
-less, or, in a loop, when it saves more than it adds, counting each
-allocation and each call through a `fn` value it drops as 16 statements,
-and a value that may go in a region instead of the heap as one dropped
-allocation. A caller gains at most 124 statements so, four times what
-inlining takes, however large it is: a loop opened into a test of 37 KB
-spilled a register three times a turn. The program gains at most a
-fiftieth of its cost, or 1024. Within that, the calls that save the most
-for each statement they add go first, and the order of the code breaks
-ties, so that two builds are the same. A function's calls are weighed
-before the calls of it, and a caller that opened a call is simplified at
-once, so that a caller of it copies what the calls left: without that, a
-function that opened sixteen calls of a match on a constant measured 858
-statements and was past the ceiling for its own caller. A debug build
-weighs nothing, as it inlines nothing.
+inlining by size is done, if the call knows a constant or a variant of
+one of its arguments. What a call knows is what `thread` knows there,
+read from the caller by `thread`'s own reading of it
+(`thread::known_arguments`): a local passed whole, that every way to the
+call left holding that constant or variant. A local lent or moved, or
+given to an earlier call that may change it, is not known, and a copy
+carries nothing of its source, as `thread` follows none, so a trial
+counts on no more than the pass that folds the opened code. The first
+form read the caller itself, and took a local given as `var` to an
+earlier call for the value it held before, and a copy for its source:
+run/trial_inline_bound.to holds both.
+
+The callee is opened alone in a function of one block that makes those
+arguments known, and simplified as `elide` and `thread` would; what it
+costs so is set against what it costs opened in the same function with
+nothing known. The call is opened when what is left costs 31 or less, or,
+in a loop, when it saves more than it adds, counting each allocation it
+drops as 16 statements.
+
+A caller gains at most 124 statements so, four times what inlining takes,
+however large it is: a loop opened into a test of 37 KB spilled a
+register three times a turn. The program gains at most 1024, or a
+fiftieth of its cost when that is more. Functions are weighed callees
+first, a level of the call graph at a time; within a level, the calls
+that save the most for each statement they add go first, and the order of
+the code breaks ties, so that two builds are the same. A caller that
+opened calls is simplified at once, so that a caller of it copies what
+the calls left: without that, a function that opened sixteen calls of a
+match on a constant measured 858 statements and was past the ceiling for
+its own caller. A caller weighs at most its first 64 calls, in the order
+of its blocks, as each trial copies a function and simplifies it; a
+callee's trial with what one call knows is made once in a build and kept
+for every call that knows the same. A debug build weighs nothing, as it
+inlines nothing.
+
+The rooms are charged with what a caller grew, not with what its trials
+foresaw. Once its calls are opened, the caller simplified is set against
+the caller simplified with its calls kept, and a call opened beside
+others, in a caller that uses its result, may fold less than in a
+function of its own. A caller may grow by what its trials foresaw and 8
+more, and never past 124; past that it keeps its body as it was, and each
+of the calls says why. The program's room is charged so too, caller by
+caller in the order of their index, and as the trials are taken each
+caller's first call opened holds 8 of it, so that what the caller grows
+always fits what is left.
 
 A call refused says why in `tondo optimizations`, with the numbers. Out
-of a loop: "its body costs 45, more than the 31 inlining takes, and
-opened here it would still cost 47: out of a loop, a call is opened only
-when what is left costs 31 or less". In a loop: "… opened here it would
-add 47 statements to save 0: in a loop, a call is opened when what is
-left costs 31 or less, or when it saves more than it adds". Past a
-caller's room: "opened here it would add 22 statements, and `main` may
-gain only 15 more by opening calls: split into smaller functions, each
-has room of its own". Past the program's: "… past the 1024 the program
-may gain by opening calls, spent on calls that save more".
-run/trial_inline.to holds them, and a chain opened callees first.
+of a loop: "its body costs 45, more than the 31 inlining takes, and what
+this call knows of its arguments folds none of it: out of a loop, a call
+is opened only when what is left costs 31 or less", or "… and opened here
+it would cost 34, 85 less than at a call that knows nothing: …". In a
+loop: "… opened here it would add 47 statements to save 0: in a loop, a
+call is opened when what is left costs 31 or less, or when it saves more
+than it adds". Past a caller's room: "opened here it would add 22
+statements, and `main` may gain only 15 more by opening calls: split into
+smaller functions, each has room of its own". Past the program's: "opened
+here it would add 24 statements, past what is left of the 1024 the
+program may gain by opening calls, which goes first to the functions this
+one calls, then to the calls that save the most for what they add". Past
+what the trial foresaw: "opened here it would grow `count` by 39
+statements, past the 37 its trial allows: in `count` it folds less than in
+a function of its own", and with several calls "opened here with the 2
+other calls `main` would open, they would grow it by …". Past the 64:
+"`main` weighs only its first 64 calls by trial: split into smaller
+functions, each weighs its own". A reason is kept by the call's caller,
+the scope of its block, its place and its callee, so that two copies of
+one inlined body, one opened and one refused, each say their own; a call
+in a block that no way reaches says nothing. run/trial_inline.to,
+trial_inline_rules.to, trial_inline_program.to and trial_inline_slack.to
+hold them, each rule with an expectation that fails without it.
 
-Over 688 programs, bench/tondo's tests, the examples' projects and their
-tests, examples/scripts, the cases of run and the 26 projects, 23,207
-calls past 31 were counted. 11,806 knew something and were weighed, and
-352 were opened, 129 distinct by caller, callee and terms: 347 because
-what was left cost 31 or less, and 5 in a loop because they saved more
-than they added, `formats.formatInteger[Int]` (102 statements to 65,
-five allocations to two) and `formats.formatFloat` (82 to 49). 65
-openings drop an allocation, none a call through a `fn` value. 95
-programs open something, adding 50 statements at the median and 589 at
-most (regions/natives_files.to, over 26 calls); of the examples, chat's
-tests add 294 and todo-api 260. Measured with a caller's room of half its
-cost, the rooms refused 2 calls, in fs_temporary.to's `main`, and the
-program's none; the flat room holds three callers more to 124:
-archive_damaged_numbers.to's `main`, which would gain 160, and
-`sql.Postgres.start` in two cases, 130.
+What the first form weighed and this one does not. It weighed four kinds
+of what a call knows: a constant, a variant, the variant the callee gives
+tested at once by the caller, and a value the caller keeps no longer than
+its frame, which a region could hold; and it counted each call through a
+`fn` value an opening drops as an allocation. Its distribution, over 690
+programs (bench/tondo's tests, the examples' projects and their tests,
+examples/scripts, the cases of run and the projects), opened 352 calls,
+129 distinct by caller, callee and what each knew. Taking each kind away
+alone, in a build of that form: 86 needed a variant, 4 a constant
+(`chosen` three times and `formats.formatFloat`), 3 both of their two
+constants (`formats.formatInteger[Int]`), 2 a constant or a variant
+(`rules.length`), 34 none alone, none the tested variant, none the
+region, and no opening dropped a call through a `fn` value. Those three
+went, and with them a step of `elide` that the trial ran and that changed
+no opening.
+
+The 34 that needed nothing are callees that cost 31 or less once
+simplified with nothing known: the call knew a region's value, or a
+variant that `thread` does not know there, which put it on the list, and
+its callee's own cost opened it. With those reasons gone, 24 of them,
+distinct by caller, callee and what each knew, stay calls, as on main:
+`EnumerateIterator.next` 6, `FilterIterator.next` 5, `TakeIterator.next`
+2, `encoding.urlDecode` 2, and one each of `TakeWhileIterator.next`,
+`SkipWhileIterator.next`, `ZipIterator.next`, `ChainIterator.next`,
+`FlatMapIterator.next`, `ActorRef.trySend`, `Result.andThen`,
+`image.info` and a closure of `http.encodingFor`. Main never opened them.
+Weighing a call that knows nothing when its callee costs 31 or less
+simplified alone is a rule of its own, judged on its own rows, the
+iterators' chains and `Iterator.sumBy` first.
+
+Over the same 690 programs, 5,999 calls knew a constant or a variant and
+were weighed, and 251 were opened, 93 distinct by caller and callee: 246
+because what was left cost 31 or less, and 5 in a loop because they saved
+more than they added, `formats.formatInteger[Int]` four times and
+`formats.formatFloat` once, each by the allocations it drops. 88 programs
+open something, adding 30 statements at the median and 318 at most
+(regions/natives_files.to); of the examples, chat's tests add 154,
+todo-api 87, kvstore's tests 75 and warehouse 68. 175 callers opened
+calls. 137 grew within four statements of what their trials foresaw, 17
+by nine or more less, and 21 by four or more past it, of which 7 kept
+their bodies: `grpc.Health.service` in three programs, foreseen 27 and
+grown 43; examples/scripts/biggest.to's `main`, 29 and 39;
+fs_walk_pruned.to's `main`, 82 and 102; and `sql.Postgres.start` in two
+cases, 120 and 125, past 124. Outside the cases written for them, the
+caller's room refused 2 calls, in fs_temporary.to's `main`, and the
+program's room and the 64 none: the most calls a caller weighed was 47,
+regex.to's `main`.
 
 Where the numbers come from. 31 is what inlining takes. 140 is the
 ceiling of the trial as first written, kept: each call and set of what it
 knows copies and simplifies the callee once, and the ceiling bounds that
-work. 16 is a starting value that the programs do not move: any value
-from 10 to 21 opens the same calls; under 10 `formatInteger` stays a
-call, and from 22 it opens where it drops only two allocations. 124 is
-four times what inlining takes, room for a small function in a loop to
+work. 16 is a starting value that the programs do not move: with the
+first form, any value from 10 to 21 opened the same calls; under 10
+`formatInteger` stayed a call, and from 22 it opened where it drops only
+two allocations. Without it, the five openings in a loop stay calls. 124
+is four times what inlining takes, room for a small function in a loop to
 open a call or two, and flat because a large caller is where an opened
 loop spilled. 1024 and a fiftieth bind no program measured, whose largest
-growth is 589: a fiftieth is 2%, past the 0.41% that raising inlining to
-31 cost, so they stop only what nothing measured did.
+growth is 318: a fiftieth is 2%, past the 0.41% that raising inlining to
+31 cost, so they stop only what nothing measured did. 8 lets every caller
+whose growth passed its forecast by at most 7, within 124, keep its
+calls, which is where the trials' forecasts fall, and refuses the five
+that passed it by 10 to 20. 64 is past the 47 of the largest caller
+measured, and bounds the copies one caller makes.
+
+What the trial costs to compile. With the first form, a release build of
+tensor_definitions.to did 1.6% more instructions than main's, and
+tensor_mean.to 1.4%. Reading what calls know by `thread`'s reading, over
+every local of each caller and with maps hashed by SipHash, took the
+first to 2.4%. That reading now follows only the locals passed whole to
+the calls it weighs, and `thread`'s maps hash with the compiler's own
+(`hash::FastMap`), which makes that pass cheaper for every function: 0.5%
+more than main for tensor_definitions.to and 0.8% for tensor_mean.to,
+counted by `perf stat` as instructions in user mode.
+In perf's samples the trial's own passes take about 0.15% of a build; the
+rest is the code generator compiling what the opened calls add, which is
+what the trial buys.
 
 Forms not taken. The room as half the caller's cost, the first form, let a
 large caller open loops in proportion, and a large caller is where they
@@ -11524,7 +11612,8 @@ compile, and no row was measured with it. `thread` following a copy to its sourc
 into a local that is tested, which shrank 8 of 12 programs in that
 trial, is a change to `thread` of its own, not part of this bound.
 Weighing a call by eight to the power of its loops' depth gave way to the
-rule above, which needs no factor.
+rule above, which needs no factor. Charging the rooms with the trials'
+forecasts alone, the first form, let a caller grow past them unseen.
 
 The limit: a call inside a body that was copied is not weighed again in
 its new caller, where the caller's arguments might fold it further; it

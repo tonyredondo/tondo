@@ -1,0 +1,633 @@
+// Each rule of the trial that weighs a call of a function past 31
+// statements, with a call it decides: in a loop a call is opened when it
+// saves more than it adds; a constant argument folds a test; a caller's room
+// goes first to what saves the most; a function past 140 is not weighed; an
+// allocation a call drops counts for more than a statement; two copies of
+// a call say each its own reason; a call in an arm a trial folded away is
+// not told; a caller weighs at most 64 calls.
+
+import std.console
+import std.env
+
+enum Mode {
+    A
+    B
+    C
+    D
+}
+
+fn wide(mode: Mode, x: Int): Int {
+    match mode {
+        Mode.A =>
+            x * 3 +
+                x * 5 +
+                x * 7 +
+                x * 9 +
+                x * 11 +
+                x * 13 +
+                x * 15 +
+                x * 17 +
+                x * 19 +
+                x * 21 +
+                x * 23 +
+                x * 25 +
+                x * 27 +
+                x * 29 +
+                x * 31 +
+                x * 33
+        Mode.B =>
+            x * 4 +
+                x * 7 +
+                x * 10 +
+                x * 13 +
+                x * 16 +
+                x * 19 +
+                x * 22 +
+                x * 25 +
+                x * 28 +
+                x * 31 +
+                x * 34 +
+                x * 37
+        Mode.C =>
+            x * 5 +
+                x * 8 +
+                x * 11 +
+                x * 14 +
+                x * 17 +
+                x * 20 +
+                x * 23 +
+                x * 26 +
+                x * 29 +
+                x * 32 +
+                x * 35 +
+                x * 38
+        Mode.D =>
+            x * 6 +
+                x * 9 +
+                x * 12 +
+                x * 15 +
+                x * 18 +
+                x * 21 +
+                x * 24 +
+                x * 27 +
+                x * 30 +
+                x * 33 +
+                x * 36 +
+                x * 39
+    }
+}
+
+fn looped(n: Int): Int {
+    let pad =
+        n * 5 +
+            n * 7 +
+            n * 9 +
+            n * 11 +
+            n * 13 +
+            n * 15 +
+            n * 17 +
+            n * 19 +
+            n * 21 +
+            n * 23 +
+            n * 25 +
+            n * 27 +
+            n * 29 +
+            n * 31 +
+            n * 33 +
+            n * 35
+    var total = wide(Mode.A, n)
+    for i in 0..n {
+        total += wide(Mode.A, i)
+    }
+    return total + pad
+}
+
+fn pick(fast: Bool, x: Int): Int {
+    if fast {
+        return x + 1
+    }
+    return x * 3 +
+        x * 5 +
+        x * 7 +
+        x * 9 +
+        x * 11 +
+        x * 13 +
+        x * 15 +
+        x * 17 +
+        x * 19 +
+        x * 21 +
+        x * 23 +
+        x * 25 +
+        x * 27 +
+        x * 29 +
+        x * 31 +
+        x * 33 +
+        x * 35 +
+        x * 37 +
+        x * 39 +
+        x * 41
+}
+
+fn constant(n: Int): Int {
+    let pad =
+        n * 5 +
+            n * 7 +
+            n * 9 +
+            n * 11 +
+            n * 13 +
+            n * 15 +
+            n * 17 +
+            n * 19 +
+            n * 21 +
+            n * 23 +
+            n * 25 +
+            n * 27 +
+            n * 29 +
+            n * 31 +
+            n * 33 +
+            n * 35
+    return pick(true, n) + pad
+}
+
+fn light(mode: Mode, x: Int): Int {
+    match mode {
+        Mode.A =>
+            x * 3 +
+                x * 5 +
+                x * 7 +
+                x * 9 +
+                x * 11 +
+                x * 13 +
+                x * 15 +
+                x * 17 +
+                x * 19 +
+                x * 21 +
+                x * 23 +
+                x * 25 +
+                x * 27
+        Mode.B => x * 4 + x * 7 + x * 10
+        Mode.C => x
+        Mode.D => x + 1
+    }
+}
+
+fn dense(mode: Mode, x: Int): Int {
+    match mode {
+        Mode.A =>
+            x * 5 +
+                x * 7 +
+                x * 9 +
+                x * 11 +
+                x * 13 +
+                x * 15 +
+                x * 17 +
+                x * 19 +
+                x * 21 +
+                x * 23 +
+                x * 25 +
+                x * 27 +
+                x * 29
+        Mode.B =>
+            x * 4 +
+                x * 7 +
+                x * 10 +
+                x * 13 +
+                x * 16 +
+                x * 19 +
+                x * 22 +
+                x * 25 +
+                x * 28 +
+                x * 31 +
+                x * 34 +
+                x * 37 +
+                x * 40 +
+                x * 43
+        Mode.C =>
+            x * 5 +
+                x * 8 +
+                x * 11 +
+                x * 14 +
+                x * 17 +
+                x * 20 +
+                x * 23 +
+                x * 26 +
+                x * 29 +
+                x * 32 +
+                x * 35 +
+                x * 38 +
+                x * 41 +
+                x * 44
+        Mode.D =>
+            x * 6 +
+                x * 9 +
+                x * 12 +
+                x * 15 +
+                x * 18 +
+                x * 21 +
+                x * 24 +
+                x * 27 +
+                x * 30 +
+                x * 33 +
+                x * 36 +
+                x * 39 +
+                x * 42 +
+                x * 45
+    }
+}
+
+fn ranked(n: Int): Int {
+    let pad =
+        n * 5 +
+            n * 7 +
+            n * 9 +
+            n * 11 +
+            n * 13 +
+            n * 15 +
+            n * 17 +
+            n * 19 +
+            n * 21 +
+            n * 23 +
+            n * 25 +
+            n * 27 +
+            n * 29 +
+            n * 31 +
+            n * 33 +
+            n * 35
+    var t = light(Mode.A, n)
+    t += light(Mode.A, n + 1)
+    t += light(Mode.A, n + 2)
+    t += light(Mode.A, n + 3)
+    t += dense(Mode.A, n)
+    return t + pad
+}
+
+fn vast(mode: Mode, x: Int): Int {
+    match mode {
+        Mode.A => x
+        Mode.B =>
+            x * 4 +
+                x * 7 +
+                x * 10 +
+                x * 13 +
+                x * 16 +
+                x * 19 +
+                x * 22 +
+                x * 25 +
+                x * 28 +
+                x * 31 +
+                x * 34 +
+                x * 37 +
+                x * 40 +
+                x * 43 +
+                x * 46 +
+                x * 49 +
+                x * 52 +
+                x * 55 +
+                x * 58 +
+                x * 61 +
+                x * 64 +
+                x * 67 +
+                x * 70 +
+                x * 73
+        Mode.C =>
+            x * 5 +
+                x * 8 +
+                x * 11 +
+                x * 14 +
+                x * 17 +
+                x * 20 +
+                x * 23 +
+                x * 26 +
+                x * 29 +
+                x * 32 +
+                x * 35 +
+                x * 38 +
+                x * 41 +
+                x * 44 +
+                x * 47 +
+                x * 50 +
+                x * 53 +
+                x * 56 +
+                x * 59 +
+                x * 62 +
+                x * 65 +
+                x * 68 +
+                x * 71 +
+                x * 74
+        Mode.D =>
+            x * 6 +
+                x * 9 +
+                x * 12 +
+                x * 15 +
+                x * 18 +
+                x * 21 +
+                x * 24 +
+                x * 27 +
+                x * 30 +
+                x * 33 +
+                x * 36 +
+                x * 39 +
+                x * 42 +
+                x * 45 +
+                x * 48 +
+                x * 51 +
+                x * 54 +
+                x * 57 +
+                x * 60 +
+                x * 63 +
+                x * 66 +
+                x * 69 +
+                x * 72 +
+                x * 75
+    }
+}
+
+fn ceiling(n: Int): Int {
+    let pad =
+        n * 5 +
+            n * 7 +
+            n * 9 +
+            n * 11 +
+            n * 13 +
+            n * 15 +
+            n * 17 +
+            n * 19 +
+            n * 21 +
+            n * 23 +
+            n * 25 +
+            n * 27 +
+            n * 29 +
+            n * 31 +
+            n * 33 +
+            n * 35
+    return vast(Mode.A, n) + pad
+}
+
+fn boxed(mode: Mode, x: Int): Int {
+    match mode {
+        Mode.A =>
+            x * 3 +
+                x * 5 +
+                x * 7 +
+                x * 9 +
+                x * 11 +
+                x * 13 +
+                x * 15 +
+                x * 17 +
+                x * 19 +
+                x * 21 +
+                x * 23 +
+                x * 25 +
+                x * 27 +
+                x * 29 +
+                x * 31 +
+                x * 33
+        Mode.B => [x, x + 1, x + 2].length() + x
+        Mode.C => x * 5 + x * 8 + x * 11
+        Mode.D => x * 6 + x * 9 + x * 12
+    }
+}
+
+fn dropped(n: Int): Int {
+    let pad =
+        n * 5 +
+            n * 7 +
+            n * 9 +
+            n * 11 +
+            n * 13 +
+            n * 15 +
+            n * 17 +
+            n * 19 +
+            n * 21 +
+            n * 23 +
+            n * 25 +
+            n * 27 +
+            n * 29 +
+            n * 31 +
+            n * 33 +
+            n * 35
+    var total = 0
+    for i in 0..n {
+        total += boxed(Mode.A, i)
+    }
+    return total + pad
+}
+
+fn rare(mode: Mode, x: Int): Int {
+    match mode {
+        Mode.A =>
+            x * 7 +
+                x * 9 +
+                x * 11 +
+                x * 13 +
+                x * 15 +
+                x * 17 +
+                x * 19 +
+                x * 21 +
+                x * 23 +
+                x * 25 +
+                x * 27 +
+                x * 29 +
+                x * 31 +
+                x * 33
+        Mode.B => x + 3
+        Mode.C => x
+        Mode.D => x + 2
+    }
+}
+
+fn branchy(mode: Mode, x: Int): Int {
+    match mode {
+        Mode.A => x + 1
+        Mode.B => rare(Mode.A, x)
+        Mode.C =>
+            light(Mode.A, x) + light(Mode.A, x + 1) + light(Mode.A, x + 2) + light(Mode.A, x + 3)
+        Mode.D => x * 2
+    }
+}
+
+fn folded(n: Int): Int {
+    let pad =
+        n * 5 +
+            n * 7 +
+            n * 9 +
+            n * 11 +
+            n * 13 +
+            n * 15 +
+            n * 17 +
+            n * 19 +
+            n * 21 +
+            n * 23 +
+            n * 25 +
+            n * 27 +
+            n * 29 +
+            n * 31 +
+            n * 33 +
+            n * 35
+    return branchy(Mode.A, n) + pad
+}
+
+fn lopsided(mode: Mode, x: Int): Int {
+    match mode {
+        Mode.A =>
+            x * 3 +
+                x * 5 +
+                x * 7 +
+                x * 9 +
+                x * 11 +
+                x * 13 +
+                x * 15 +
+                x * 17 +
+                x * 19 +
+                x * 21 +
+                x * 23 +
+                x * 25 +
+                x * 27 +
+                x * 29 +
+                x * 31 +
+                x * 33 +
+                x * 35 +
+                x * 37
+        Mode.B => x + 1
+        Mode.C => x + 2
+        Mode.D => x * 3 + x * 5 + x * 7
+    }
+}
+
+fn via(mode: Mode, x: Int): Int {
+    return lopsided(mode, x)
+}
+
+fn twin(n: Int): Int {
+    let pad =
+        n * 5 +
+            n * 7 +
+            n * 9 +
+            n * 11 +
+            n * 13 +
+            n * 15 +
+            n * 17 +
+            n * 19 +
+            n * 21 +
+            n * 23 +
+            n * 25 +
+            n * 27 +
+            n * 29 +
+            n * 31 +
+            n * 33 +
+            n * 35
+    var total = via(Mode.A, n)
+    for i in 0..n {
+        total += via(Mode.A, i)
+    }
+    return total + pad
+}
+
+fn many(n: Int): Int {
+    let pad =
+        n * 5 +
+            n * 7 +
+            n * 9 +
+            n * 11 +
+            n * 13 +
+            n * 15 +
+            n * 17 +
+            n * 19 +
+            n * 21 +
+            n * 23 +
+            n * 25 +
+            n * 27 +
+            n * 29 +
+            n * 31 +
+            n * 33 +
+            n * 35
+    var t = 0
+    t += light(Mode.B, n + 0)
+    t += light(Mode.B, n + 1)
+    t += light(Mode.B, n + 2)
+    t += light(Mode.B, n + 3)
+    t += light(Mode.B, n + 4)
+    t += light(Mode.B, n + 5)
+    t += light(Mode.B, n + 6)
+    t += light(Mode.B, n + 7)
+    t += light(Mode.B, n + 8)
+    t += light(Mode.B, n + 9)
+    t += light(Mode.B, n + 10)
+    t += light(Mode.B, n + 11)
+    t += light(Mode.B, n + 12)
+    t += light(Mode.B, n + 13)
+    t += light(Mode.B, n + 14)
+    t += light(Mode.B, n + 15)
+    t += light(Mode.B, n + 16)
+    t += light(Mode.B, n + 17)
+    t += light(Mode.B, n + 18)
+    t += light(Mode.B, n + 19)
+    t += light(Mode.B, n + 20)
+    t += light(Mode.B, n + 21)
+    t += light(Mode.B, n + 22)
+    t += light(Mode.B, n + 23)
+    t += light(Mode.B, n + 24)
+    t += light(Mode.B, n + 25)
+    t += light(Mode.B, n + 26)
+    t += light(Mode.B, n + 27)
+    t += light(Mode.B, n + 28)
+    t += light(Mode.B, n + 29)
+    t += light(Mode.B, n + 30)
+    t += light(Mode.B, n + 31)
+    t += light(Mode.B, n + 32)
+    t += light(Mode.B, n + 33)
+    t += light(Mode.B, n + 34)
+    t += light(Mode.B, n + 35)
+    t += light(Mode.B, n + 36)
+    t += light(Mode.B, n + 37)
+    t += light(Mode.B, n + 38)
+    t += light(Mode.B, n + 39)
+    t += light(Mode.B, n + 40)
+    t += light(Mode.B, n + 41)
+    t += light(Mode.B, n + 42)
+    t += light(Mode.B, n + 43)
+    t += light(Mode.B, n + 44)
+    t += light(Mode.B, n + 45)
+    t += light(Mode.B, n + 46)
+    t += light(Mode.B, n + 47)
+    t += light(Mode.B, n + 48)
+    t += light(Mode.B, n + 49)
+    t += light(Mode.B, n + 50)
+    t += light(Mode.B, n + 51)
+    t += light(Mode.B, n + 52)
+    t += light(Mode.B, n + 53)
+    t += light(Mode.B, n + 54)
+    t += light(Mode.B, n + 55)
+    t += light(Mode.B, n + 56)
+    t += light(Mode.B, n + 57)
+    t += light(Mode.B, n + 58)
+    t += light(Mode.B, n + 59)
+    t += light(Mode.B, n + 60)
+    t += light(Mode.B, n + 61)
+    t += light(Mode.B, n + 62)
+    t += light(Mode.B, n + 63)
+    t += light(Mode.B, n + 64)
+    return t + pad
+}
+
+fn main() {
+    let n = env.args().length() + 2
+    console.println("{looped(n)} {constant(n)} {ranked(n)} {ceiling(n)}")
+    console.println("{dropped(n)} {folded(n)} {twin(n)} {many(n)}")
+}
+
+// expect-stdout: 1504 643 3812 642
+// expect-stdout: 928 643 1720 47050
+// expect-optimization: 98:17 call stays a call of `wide`: its body costs 118, more than the 31 inlining takes, and opened here it would cost 34, 85 less than at a call that knows nothing: out of a loop
+// expect-optimization: 100:18 inlined is inlined: the body of `wide` is copied here
+// expect-optimization: 149:12 inlined is inlined: the body of `pick` is copied here
+// expect-optimization: 260:10 inlined is inlined: the body of `dense` is copied here
+// expect-optimization: 259:10 call stays a call of `light`: opened here it would add 28 statements, and `ranked` may gain only 12 more by opening calls
+// expect-optimization: 363:12 call stays a call of `vast`: its body costs 159, more than the 31 inlining takes
+// expect-no-optimization: 363:12 inlined
+// expect-optimization: 411:18 inlined is inlined: the body of `boxed` is copied here
+// expect-optimization: 442:19 call stays a call of `rare`: opened here it would add 30 statements, and `branchy` may gain only 12 more
+// expect-no-optimization: 442:19 call stays a call of `rare`: its body costs
+// expect-optimization: 498:12 call stays a call of `lopsided`: its body costs 60, more than the 31 inlining takes, and opened here it would cost 38, 23 less than at a call that knows nothing: out of a loop
+// expect-optimization: 498:12 call stays a call of `lopsided`: its body costs 60, more than the 31 inlining takes, and opened here it would add 38 statements to save 23: in a loop
+// expect-optimization: 609:10 call stays a call of `light`: `many` weighs only its first 64 calls by trial

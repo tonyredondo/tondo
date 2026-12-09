@@ -437,8 +437,7 @@ fn pure_rvalue(rvalue: &Rvalue) -> bool {
     }
 }
 
-/// What `drop_dead_pure` does to one body.
-pub(crate) fn drop_dead_pure_in(body: &mut Body) {
+fn drop_dead_pure_in(body: &mut Body) {
     if body.osr.is_some() || !body.starts.is_empty() || body.blocks.is_empty() {
         return;
     }

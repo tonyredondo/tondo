@@ -1,0 +1,116 @@
+// A call that a trial weighs is opened only on what its caller's own
+// simplification will fold too: a value lent to a call, as `flip(var m)`
+// takes `m`, is not known after it, and a copy of a known value made apart
+// from its use is known only where the passes after inlining follow it. Each
+// call of `heavy` here stays a call, where once a trial took its argument
+// for the variant `A` it was set to, foresaw that one opening adds nothing,
+// and opened all twelve, which grew the caller tenfold.
+
+import std.console
+import std.env
+
+enum Mode {
+    A
+    B
+    C
+    D
+}
+
+// Its arm for A is `x`; the others are long sums.
+fn heavy(mode: Mode, x: Int): Int {
+    match mode {
+        Mode.A => x
+        Mode.B =>
+            x * 3 + x * 5 + x * 7 + x * 9 + x * 11 + x * 13 + x * 15 + x * 17 + x * 19 + x * 21
+        Mode.C =>
+            x * 4 + x * 7 + x * 10 + x * 13 + x * 16 + x * 19 + x * 22 + x * 25 + x * 28 + x * 31
+        Mode.D =>
+            x * 6 + x * 11 + x * 16 + x * 21 + x * 26 + x * 31 + x * 36 + x * 41 + x * 46 + x * 51
+    }
+}
+
+// Too large to inline: it stays a call that may change `m`.
+fn flip(m: var Mode, n: Int) {
+    var t = n
+    for i in 0..n {
+        t = (t * 31 + i + 0) % 1000003
+        t = (t * 31 + i + 1) % 1000003
+        t = (t * 31 + i + 2) % 1000003
+        t = (t * 31 + i + 3) % 1000003
+        t = (t * 31 + i + 4) % 1000003
+        t = (t * 31 + i + 5) % 1000003
+        t = (t * 31 + i + 6) % 1000003
+        t = (t * 31 + i + 7) % 1000003
+        t = (t * 31 + i + 8) % 1000003
+        t = (t * 31 + i + 9) % 1000003
+        t = (t * 31 + i + 10) % 1000003
+        t = (t * 31 + i + 11) % 1000003
+        t = (t * 31 + i + 12) % 1000003
+        t = (t * 31 + i + 13) % 1000003
+    }
+    if t % 2 == 0 {
+        m = Mode.B
+    } else {
+        m = Mode.C
+    }
+}
+
+fn lent(n: Int): Int {
+    var m = Mode.A
+    flip(var m, n)
+    var total = 0
+    total += heavy(m, n + 0)
+    total += heavy(m, n + 1)
+    total += heavy(m, n + 2)
+    total += heavy(m, n + 3)
+    total += heavy(m, n + 4)
+    total += heavy(m, n + 5)
+    total += heavy(m, n + 6)
+    total += heavy(m, n + 7)
+    total += heavy(m, n + 8)
+    total += heavy(m, n + 9)
+    total += heavy(m, n + 10)
+    total += heavy(m, n + 11)
+    return total
+}
+
+fn copied(n: Int): Int {
+    let a = Mode.A
+    var total = 0
+    if n > 3 {
+        total = 1
+    }
+    let b = a
+    total += heavy(b, n + 0)
+    total += heavy(b, n + 1)
+    total += heavy(b, n + 2)
+    total += heavy(b, n + 3)
+    total += heavy(b, n + 4)
+    total += heavy(b, n + 5)
+    total += heavy(b, n + 6)
+    total += heavy(b, n + 7)
+    total += heavy(b, n + 8)
+    total += heavy(b, n + 9)
+    total += heavy(b, n + 10)
+    total += heavy(b, n + 11)
+    console.println("{a}")
+    return total
+}
+
+fn main() {
+    let n = env.args().length() + 1
+    console.println("{lent(n)}")
+    console.println("{copied(n)}")
+}
+
+// expect-stdout: 9360
+// expect-stdout: A
+// expect-stdout: 78
+// expect-optimization: 62:14 call stays a call of `heavy`
+// expect-optimization: 73:14 call stays a call of `heavy`
+// expect-no-optimization: 62:14 inlined
+// expect-no-optimization: 73:14 inlined
+// expect-optimization: 84:14 call stays a call of `heavy`
+// expect-optimization: 95:14 call stays a call of `heavy`
+// expect-no-optimization: 84:14 inlined
+// expect-no-optimization: 95:14 inlined

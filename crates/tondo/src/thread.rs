@@ -14,6 +14,7 @@
 use crate::ast::BinOp;
 use crate::mir::*;
 use crate::types::Types;
+use std::collections::HashMap;
 
 /// The statements a block may hold to be copied into the ways into it.
 const SHORT: usize = 4;
@@ -25,21 +26,7 @@ pub fn thread(bodies: &mut [Body], types: &Types) {
 /// What `thread` does to one body, which a trial does too (`elide_one`).
 pub(crate) fn thread_one(body: &mut Body, types: &Types) {
     {
-        // A binding that borrows writes through to what it borrows, which
-        // may change under it: it is never known, and always written; nor
-        // is what is lent known, which a binding may change.
-        let mut aliases = vec![false; body.locals.len()];
-        let mut lent = vec![false; body.locals.len()];
-        for statement in body.blocks.iter().flat_map(|block| &block.stmts) {
-            match statement {
-                Statement::Lend(alias, place) => {
-                    aliases[alias.0 as usize] = true;
-                    lent[place.local.0 as usize] = true;
-                }
-                Statement::LendAt(alias, _) => aliases[alias.0 as usize] = true,
-                _ => {}
-            }
-        }
+        let (aliases, changing) = changing(body);
         // What a fact about may fold something: a test, the enum whose
         // tag is read, a tag compared with a constant, or a payload read.
         let mut wanted = vec![false; body.locals.len()];
@@ -64,9 +51,7 @@ pub(crate) fn thread_one(body: &mut Body, types: &Types) {
         if !wanted.iter().any(|&w| w) {
             return;
         }
-        // What may change with no statement that names it, and what facts
-        // are kept about.
-        let changing: Vec<bool> = aliases.iter().zip(&lent).map(|(a, l)| *a || *l).collect();
+        // What facts are kept about.
         let followed: Vec<bool> = changing.iter().zip(&wanted).map(|(c, w)| !*c && *w).collect();
         for _ in 0..3 {
             let copied = duplicate(body);
@@ -77,6 +62,86 @@ pub(crate) fn thread_one(body: &mut Body, types: &Types) {
         }
         unused(body, types, &aliases);
     }
+}
+
+/// The bindings that borrow, and what may change with no statement that
+/// names it: a binding that borrows writes through to what it borrows,
+/// which may change under it, so it is never known, and always written;
+/// nor is what is lent known, which a binding may change.
+fn changing(body: &Body) -> (Vec<bool>, Vec<bool>) {
+    let mut aliases = vec![false; body.locals.len()];
+    let mut lent = vec![false; body.locals.len()];
+    for statement in body.blocks.iter().flat_map(|block| &block.stmts) {
+        match statement {
+            Statement::Lend(alias, place) => {
+                aliases[alias.0 as usize] = true;
+                lent[place.local.0 as usize] = true;
+            }
+            Statement::LendAt(alias, _) => aliases[alias.0 as usize] = true,
+            _ => {}
+        }
+    }
+    let changing = aliases.iter().zip(&lent).map(|(a, l)| *a || *l).collect();
+    (aliases, changing)
+}
+
+/// What `thread` may know of a value.
+pub(crate) enum Fact {
+    Const(Const),
+    Variant(u32),
+}
+
+/// What `thread` knows of the arguments of each call `pick` chooses, by its
+/// block and place there, just before it: the facts a trial may give a
+/// call. The locals passed to those calls that nothing changes unseen are
+/// followed, as `thread` follows each one opened code tests, and an opened
+/// call changes no more of its caller's locals than the call did, so that
+/// once opened the caller's own simplification knows them too.
+pub(crate) fn known_arguments(
+    body: &Body,
+    pick: impl Fn(&Statement) -> bool,
+) -> HashMap<(usize, usize), Vec<Option<Fact>>> {
+    let (_, changing) = changing(body);
+    let mut followed = vec![false; body.locals.len()];
+    for statement in body.blocks.iter().flat_map(|block| &block.stmts) {
+        if pick(statement)
+            && let Statement::Assign(_, value, _) = statement
+            && let Rvalue::Call(_, operands) = &**value
+        {
+            for local in operands.iter().filter_map(|operand| match operand {
+                Operand::Copy(place) => whole(place),
+                Operand::Const(_) => None,
+            }) {
+                followed[local.0 as usize] = !changing[local.0 as usize];
+            }
+        }
+    }
+    let (blocks, entry) = entries(body, &changing, &followed);
+    let mut found = HashMap::new();
+    for block in blocks {
+        let Some(mut known) = entry[block].clone() else { continue };
+        for (at, statement) in body.blocks[block].stmts.iter().enumerate() {
+            if pick(statement)
+                && let Statement::Assign(_, value, _) = statement
+                && let Rvalue::Call(_, operands) = &**value
+            {
+                let facts = operands
+                    .iter()
+                    .map(|operand| match operand {
+                        Operand::Const(constant) => Some(Fact::Const(constant.clone())),
+                        Operand::Copy(place) => match whole(place).and_then(|local| known.get(&local)) {
+                            Some(Known::Const(constant)) => Some(Fact::Const(constant.clone())),
+                            Some(Known::Variant(variant, _)) => Some(Fact::Variant(*variant)),
+                            _ => None,
+                        },
+                    })
+                    .collect();
+                found.insert((block, at), facts);
+            }
+            learn(statement, &mut known, &changing, &followed);
+        }
+    }
+    found
 }
 
 /// What a way knows of a local's value.
@@ -289,13 +354,18 @@ fn duplicate(body: &mut Body) -> bool {
     changed
 }
 
-/// Folds what each way knows into the tests and reads it reaches.
-fn fold(body: &mut Body, changing: &[bool], followed: &[bool]) -> bool {
+/// The reachable blocks in the order `fold` walks them, and what each
+/// knows at its start: the same on every way into it.
+#[allow(clippy::type_complexity)]
+fn entries(
+    body: &Body,
+    changing: &[bool],
+    followed: &[bool],
+) -> (Vec<usize>, Vec<Option<crate::hash::FastMap<Local, Known>>>) {
     let count = body.blocks.len();
     let number = order(body);
     let mut blocks: Vec<usize> = (0..count).filter(|&b| number[b] != usize::MAX).collect();
     blocks.sort_by_key(|&b| number[b]);
-    // What each block knows at its start: the same on every way into it.
     let mut entry: Vec<Option<crate::hash::FastMap<Local, Known>>> = vec![None; count];
     entry[0] = Some(crate::hash::FastMap::default());
     let mut changed = true;
@@ -324,6 +394,12 @@ fn fold(body: &mut Body, changing: &[bool], followed: &[bool]) -> bool {
             }
         }
     }
+    (blocks, entry)
+}
+
+/// Folds what each way knows into the tests and reads it reaches.
+fn fold(body: &mut Body, changing: &[bool], followed: &[bool]) -> bool {
+    let (blocks, entry) = entries(body, changing, followed);
     let mut folded = false;
     for &block in &blocks {
         let Some(mut known) = entry[block].clone() else { continue };

@@ -36,16 +36,23 @@ const COPIES: usize = 256;
 /// The largest function a trial opens, in statements and branches on the
 /// ways that do not panic.
 const TRIAL_CEILING: usize = 140;
-/// What an allocation or a call through a `fn` value that an opening drops
-/// is worth, in statements.
+/// What an allocation that an opening drops is worth, in statements.
 const DROPPED: usize = 16;
 /// What one caller may gain by opening calls past `SMALL`: four of what
 /// inlining takes anyway, however large the caller, since a loop opened in a
 /// large one is where registers run out.
 const CALLER_ROOM: usize = 4 * SMALL;
-/// What the whole program may gain so: this much, or a fiftieth of its cost.
+/// What the whole program may gain so: this much, or a fiftieth of its cost
+/// when that is more.
 const PROGRAM_ROOM: usize = 1024;
 const PROGRAM_SHARE: usize = 50;
+/// How many calls one caller weighs by trial, the first in its code: each
+/// trial copies a function and simplifies it.
+const TRIALS: usize = 64;
+/// How far a caller's growth, measured once its calls are opened and
+/// simplified, may pass what their trials foresaw, in statements, before
+/// it keeps its old body: the trials measure each call alone.
+const SLACK: usize = 8;
 
 pub fn inline(bodies: &mut Vec<Body>, types: &crate::types::Types) {
     inline_small(bodies);
@@ -62,9 +69,10 @@ pub fn inline(bodies: &mut Vec<Body>, types: &crate::types::Types) {
 }
 
 /// Notes, in a function whose MIR is to be written, why each call left
-/// stays a call: for one a trial weighed, the reason it gave (`refused`, by
-/// caller, place and callee).
-fn note_calls(bodies: &mut [Body], refused: &HashMap<(usize, Span, usize), String>) {
+/// stays a call: for one a trial weighed, the reason it gave (`refused`).
+/// A call in a block no way reaches, as a test a trial folded leaves, is
+/// not one.
+fn note_calls(bodies: &mut [Body], refused: &HashMap<CallSite, String>) {
     let remarking = crate::mir_text::remarking();
     for index in 0..bodies.len() {
         let noting = crate::mir_text::noting(&bodies[index].name);
@@ -72,7 +80,9 @@ fn note_calls(bodies: &mut [Body], refused: &HashMap<(usize, Span, usize), Strin
             continue;
         }
         let (mut notes, mut remarks) = (Vec::new(), Vec::new());
-        for statement in bodies[index].blocks.iter().flat_map(|block| &block.stmts) {
+        let reached = reachable(&bodies[index]);
+        let blocks = bodies[index].blocks.iter().enumerate().filter(|(block, _)| reached[*block]);
+        for (block, statement) in blocks.flat_map(|(block, data)| data.stmts.iter().map(move |s| (block, s))) {
             let Statement::Assign(_, rvalue, span) = statement else { continue };
             let Rvalue::Call(Callee::Fn(callee), _) = &**rvalue else { continue };
             let callee = callee.0 as usize;
@@ -84,7 +94,7 @@ fn note_calls(bodies: &mut [Body], refused: &HashMap<(usize, Span, usize), Strin
                 false if !fits(&bodies[callee], &bodies[index]) => {
                     "it needs features of the processor this function does not (toolchain 7.8)".to_string()
                 }
-                false => match refused.get(&(index, *span, callee)) {
+                false => match refused.get(&(index, scope_of(&bodies[index], block), *span, callee)) {
                     Some(why) => why.clone(),
                     None => {
                         not_small(&bodies[callee]).unwrap_or_else(|| format!("inlining stops after {ROUNDS} rounds"))
@@ -1337,35 +1347,31 @@ fn reads_index(statement: &Statement) -> bool {
 }
 
 /// What a body costs on the ways that do not panic: its statements and
-/// branches, the values it allocates and its calls through a `fn` value.
+/// branches, and the values it allocates.
 #[derive(Clone, Copy, Debug)]
 struct Metrics {
     cost: usize,
     allocs: usize,
-    indirects: usize,
 }
 
 impl Metrics {
     fn of(body: &Body) -> Metrics {
         let warm = warm(body);
-        let (mut cost, mut allocs, mut indirects) = (0, 0, 0);
+        let (mut cost, mut allocs) = (0, 0);
         for (block, is_warm) in body.blocks.iter().zip(warm) {
             if !is_warm {
                 continue;
             }
             cost += block_cost(block);
             for statement in &block.stmts {
-                if let Statement::Assign(_, rvalue, _) = statement {
-                    if is_alloc(rvalue) {
-                        allocs += 1;
-                    }
-                    if matches!(&**rvalue, Rvalue::CallIndirect(..)) {
-                        indirects += 1;
-                    }
+                if let Statement::Assign(_, rvalue, _) = statement
+                    && is_alloc(rvalue)
+                {
+                    allocs += 1;
                 }
             }
         }
-        Metrics { cost, allocs, indirects }
+        Metrics { cost, allocs }
     }
 }
 
@@ -1389,128 +1395,32 @@ fn is_alloc(rvalue: &Rvalue) -> bool {
     }
 }
 
-/// Whether a function gives back a variant it makes, which a caller that
-/// tests it at once may know.
-fn returns_variant(body: &Body, types: &crate::types::Types) -> bool {
-    use crate::types::TyKind;
-    if !matches!(types.kind(types.repr(body.result)), TyKind::Option(_) | TyKind::Result(..) | TyKind::Adt(_)) {
-        return false;
-    }
-    let warm = warm(body);
-    body.blocks.iter().zip(warm).filter(|(_, w)| *w).any(|(block, _)| {
-        block
-            .stmts
-            .iter()
-            .any(|stmt| matches!(stmt, Statement::Assign(_, rvalue, _) if matches!(&**rvalue, Rvalue::Variant(..))))
-    })
-}
-
-/// Whether a callee returns a counted value where one path returns a parameter
-/// and another returns a fresh allocation (`Stale::Given` in `regions.rs`):
-/// kept as a call, `regions.rs` must leave the allocation on the heap; inlined
-/// into a caller that does not return it, the allocation moves into a region.
-fn is_mixed_return(body: &Body, types: &crate::types::Types) -> bool {
-    if !types.needs_drop(body.result) || body.blocks.is_empty() {
-        return false;
-    }
-    // Bitmask per local: bit 0 = may come from a parameter, bit 1 = may come
-    // from a fresh allocation. Flow-sensitive so overwriting `x = param` with
-    // `x = "{x}..."` kills bit 0 instead of falsely marking `x` mixed.
-    const PARAM: u8 = 1;
-    const ALLOC: u8 = 2;
-
-    let count = body.locals.len();
-    let n_blocks = body.blocks.len();
-    let warm = warm(body);
-    let mut entry: Vec<Option<Vec<u8>>> = vec![None; n_blocks];
-    let mut start = vec![0u8; count];
-    for &p in &body.params {
-        start[p.0 as usize] = PARAM;
-    }
-    entry[0] = Some(start);
-
-    let step = |block: &BlockData, state: &mut [u8]| {
-        for stmt in &block.stmts {
-            match stmt {
-                Statement::Assign(place, rvalue, _) if place.path.is_empty() => {
-                    let d = place.local.0 as usize;
-                    state[d] = match &**rvalue {
-                        Rvalue::Use(Operand::Copy(src)) if src.path.is_empty() => state[src.local.0 as usize],
-                        _ if is_alloc(rvalue) => ALLOC,
-                        _ => 0,
-                    };
-                }
-                Statement::Clear(local) => state[local.0 as usize] = 0,
-                _ => {}
-            }
-        }
-    };
-
-    let mut changed = true;
-    let mut rounds = 0;
-    while changed && rounds < 32 {
-        changed = false;
-        rounds += 1;
-        for b in 0..n_blocks {
-            if !warm[b] {
-                continue;
-            }
-            let Some(mut state) = entry[b].clone() else { continue };
-            step(&body.blocks[b], &mut state);
-            for next in successors(&body.blocks[b].terminator) {
-                if !warm[next] {
-                    continue;
-                }
-                match &mut entry[next] {
-                    None => {
-                        entry[next] = Some(state.clone());
-                        changed = true;
-                    }
-                    Some(old) => {
-                        for (o, &s) in old.iter_mut().zip(&state) {
-                            let merged = *o | s;
-                            if merged != *o {
-                                *o = merged;
-                                changed = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let mut returned = 0u8;
-    for b in 0..n_blocks {
-        if !warm[b] {
-            continue;
-        }
-        let Some(mut state) = entry[b].clone() else { continue };
-        step(&body.blocks[b], &mut state);
-        if let Terminator::Return(Operand::Copy(place)) = &body.blocks[b].terminator
-            && place.path.is_empty()
-        {
-            returned |= state[place.local.0 as usize];
-        }
-    }
-    returned == (PARAM | ALLOC)
-}
-
-/// A function a trial may open, as it is when its callers are weighed, with
-/// what it costs simplified alone, worked out once.
+/// A function a trial may open, as it is when its callers are weighed.
 struct CalleeSlot {
     body: Body,
+    /// What it costs opened at a call that knows nothing, worked out once.
     base: std::sync::OnceLock<Metrics>,
-    returns_variant: bool,
-    mixed_return: bool,
+    /// What it cost opened at calls that knew something, by what they knew:
+    /// calls alike, in every caller, are tried once.
+    tried: std::sync::Mutex<Vec<(Vec<ArgClue>, Metrics)>>,
 }
 
 impl CalleeSlot {
+    fn new(body: &Body) -> CalleeSlot {
+        CalleeSlot { body: body.clone(), base: std::sync::OnceLock::new(), tried: std::sync::Mutex::new(Vec::new()) }
+    }
+
     fn base_metrics(&self, types: &crate::types::Types) -> Metrics {
-        *self.base.get_or_init(|| {
-            let mut simplified = self.body.clone();
-            simplify_trial(&mut simplified, types);
-            Metrics::of(&simplified)
+        *self.base.get_or_init(|| evaluate_trial(&self.body, &vec![ArgClue::Param; self.body.params.len()], types))
+    }
+
+    fn trial_metrics(&self, clues: &[ArgClue], types: &crate::types::Types) -> Metrics {
+        let tried = || self.tried.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let known = tried().iter().find(|(c, _)| c == clues).map(|&(_, metrics)| metrics);
+        known.unwrap_or_else(|| {
+            let metrics = evaluate_trial(&self.body, clues, types);
+            tried().push((clues.to_vec(), metrics));
+            metrics
         })
     }
 }
@@ -1526,7 +1436,6 @@ fn trial_eligible(body: &Body) -> bool {
 fn simplify_trial(body: &mut Body, types: &crate::types::Types) {
     crate::elide::elide_one(body, types);
     crate::thread::thread_one(body, types);
-    crate::elide::drop_dead_pure_in(body);
 }
 
 /// What a call knows of an argument.
@@ -1537,156 +1446,41 @@ enum ArgClue {
     Variant(u32),
 }
 
-/// The callee, what the call knows of its arguments, and whether it tests the
-/// variant given: calls alike are tried once.
-type TrialKey = (usize, Vec<ArgClue>, bool);
+/// A call: its caller, the copy of inlined code its block is of, its place
+/// and its callee, which tell it from another copy of the same call.
+type CallSite = (usize, Option<u32>, Span, usize);
 
-/// What a caller knows of its locals, for its calls' trials.
-struct CallerFacts {
-    reachable: Vec<bool>,
-    /// The constant a local holds, set once and never lent.
-    consts: Vec<Option<Const>>,
-    /// The variant a local holds, so set.
-    variants: Vec<Option<u32>>,
-    /// Whether the caller tests which variant a local holds.
-    matched_variant: Vec<bool>,
-    /// Whether the caller gives a local back.
-    escapes_return: Vec<bool>,
+/// A caller's trials, and why the calls past its bound stay calls.
+type Weighed = (Vec<Trial>, Vec<(CallSite, String)>);
+
+/// The copy of inlined code a block of a body is of.
+fn scope_of(body: &Body, block: usize) -> Option<u32> {
+    body.scopes.get(block).copied().flatten()
 }
 
-impl CallerFacts {
-    fn of(body: &Body) -> CallerFacts {
-        let n_blocks = body.blocks.len();
-        let mut reachable = vec![false; n_blocks];
-        if n_blocks > 0 {
-            let mut stack = vec![0usize];
-            reachable[0] = true;
-            while let Some(b) = stack.pop() {
-                for next in successors(&body.blocks[b].terminator) {
-                    if !reachable[next] {
-                        reachable[next] = true;
-                        stack.push(next);
-                    }
-                }
-            }
-        }
-
-        let count = body.locals.len();
-        let mut defs = vec![0u32; count];
-        let mut lent = vec![false; count];
-        for &p in &body.params {
-            defs[p.0 as usize] += 1;
-        }
-        let mut matched_variant = vec![false; count];
-        let mut escapes_return = vec![false; count];
-        let mut copies: Vec<(Local, Local)> = Vec::new();
-        for (b, block) in body.blocks.iter().enumerate() {
-            if !reachable[b] {
-                continue;
-            }
-            if let Terminator::Return(Operand::Copy(p)) = &block.terminator
-                && p.path.is_empty()
-            {
-                escapes_return[p.local.0 as usize] = true;
-            }
-            for stmt in &block.stmts {
-                match stmt {
-                    Statement::Assign(place, rvalue, _) => {
-                        defs[place.local.0 as usize] += if place.path.is_empty() { 1 } else { 2 };
-                        match &**rvalue {
-                            Rvalue::Use(Operand::Copy(src)) if place.path.is_empty() && src.path.is_empty() => {
-                                if src.local != place.local {
-                                    copies.push((place.local, src.local));
-                                }
-                            }
-                            Rvalue::Discriminant(of) if of.path.is_empty() => {
-                                matched_variant[of.local.0 as usize] = true;
-                            }
-                            Rvalue::Mutate(_, target, ..) | Rvalue::AssignSlice(target, ..) => {
-                                defs[target.local.0 as usize] += 2;
-                            }
-                            _ => {}
-                        }
-                    }
-                    Statement::Lend(alias, place) => {
-                        defs[alias.0 as usize] += 2;
-                        lent[alias.0 as usize] = true;
-                        lent[place.local.0 as usize] = true;
-                    }
-                    Statement::LendAt(alias, op) => {
-                        defs[alias.0 as usize] += 2;
-                        lent[alias.0 as usize] = true;
-                        if let Operand::Copy(place) = op {
-                            lent[place.local.0 as usize] = true;
-                        }
-                    }
-                    Statement::Clear(local) => {
-                        defs[local.0 as usize] += 2;
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        // Propagate single-definition constants and variants.
-        let mut consts: Vec<Option<Const>> = vec![None; count];
-        let mut variants: Vec<Option<u32>> = vec![None; count];
-        for (b, block) in body.blocks.iter().enumerate() {
-            if !reachable[b] {
-                continue;
-            }
-            for stmt in &block.stmts {
-                let Statement::Assign(place, rvalue, _) = stmt else { continue };
-                if !place.path.is_empty() {
-                    continue;
-                }
-                let l = place.local.0 as usize;
-                if defs[l] != 1 || lent[l] {
-                    continue;
-                }
-                match &**rvalue {
-                    Rvalue::Use(Operand::Const(c)) => consts[l] = Some(c.clone()),
-                    Rvalue::Variant(tag, _) => variants[l] = Some(*tag),
-                    _ => {}
-                }
-            }
-        }
-        loop {
-            let mut changed = false;
-            for &(dst, src) in &copies {
-                let (d, s) = (dst.0 as usize, src.0 as usize);
-                if defs[d] == 1 && !lent[d] && defs[s] == 1 && !lent[s] {
-                    if consts[d].is_none() && consts[s].is_some() {
-                        consts[d] = consts[s].clone();
-                        changed = true;
-                    }
-                    if variants[d].is_none() && variants[s].is_some() {
-                        variants[d] = variants[s];
-                        changed = true;
-                    }
-                }
-                if matched_variant[d] && !matched_variant[s] {
-                    matched_variant[s] = true;
-                    changed = true;
-                }
-                if escapes_return[d] && !escapes_return[s] {
-                    escapes_return[s] = true;
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-
-        CallerFacts { reachable, consts, variants, matched_variant, escapes_return }
+/// The blocks a way from the entry reaches.
+fn reachable(body: &Body) -> Vec<bool> {
+    let mut reached = vec![false; body.blocks.len()];
+    let mut stack = Vec::new();
+    if !body.blocks.is_empty() {
+        reached[0] = true;
+        stack.push(0);
     }
+    while let Some(b) = stack.pop() {
+        for next in successors(&body.blocks[b].terminator) {
+            if !reached[next] {
+                reached[next] = true;
+                stack.push(next);
+            }
+        }
+    }
+    reached
 }
 
-/// What `callee` costs opened at a call that knows `arg_clues` and, with
-/// `want_match`, tests the variant it gives at once: a function of one block
-/// that makes the arguments known and calls it, opened and simplified.
-fn evaluate_trial(callee: &Body, arg_clues: &[ArgClue], want_match: bool, types: &crate::types::Types) -> Metrics {
+/// What `callee` costs opened at a call that knows `arg_clues`: a function
+/// of one block that makes the arguments known and calls it, opened and
+/// simplified.
+fn evaluate_trial(callee: &Body, arg_clues: &[ArgClue], types: &crate::types::Types) -> Metrics {
     use crate::types::Ty;
 
     let mut locals: Vec<Ty> = Vec::new();
@@ -1756,21 +1550,9 @@ fn evaluate_trial(callee: &Body, arg_clues: &[ArgClue], want_match: bool, types:
         Span::default(),
     ));
 
-    let (ret_local, result_ty, terminator) = if want_match {
-        let tag = push_local(&mut locals, Ty::INT);
-        stmts.push(Statement::Assign(
-            Place::local(tag),
-            Box::new(Rvalue::Discriminant(Place::local(dest))),
-            Span::default(),
-        ));
-        if types.needs_drop(callee.result) {
-            stmts.push(Statement::Release(Place::local(dest)));
-        }
-        (Some(tag), Ty::INT, Terminator::Return(Operand::local(tag)))
-    } else if crate::verify::nothing(types, callee.result) {
-        (None, callee.result, Terminator::Return(Operand::Const(Const::Unit)))
-    } else {
-        (Some(dest), callee.result, Terminator::Return(Operand::local(dest)))
+    let (ret_local, terminator) = match crate::verify::nothing(types, callee.result) {
+        true => (None, Terminator::Return(Operand::Const(Const::Unit))),
+        false => (Some(dest), Terminator::Return(Operand::local(dest))),
     };
 
     let n_locals = locals.len();
@@ -1788,7 +1570,7 @@ fn evaluate_trial(callee: &Body, arg_clues: &[ArgClue], want_match: bool, types:
         loans,
         takes: Vec::new(),
         ret: ret_local,
-        result: result_ty,
+        result: callee.result,
         blocks: vec![BlockData { stmts, terminator }],
         osr: None,
         points: Vec::new(),
@@ -1822,39 +1604,37 @@ fn evaluate_trial(callee: &Body, arg_clues: &[ArgClue], want_match: bool, types:
 }
 
 /// What a trial found at a call of a function past `SMALL`: the callee
-/// simplified alone and opened at the call, and how many loops hold the
-/// call.
+/// opened at a call that knows nothing and at this one, simplified, and how
+/// many loops hold the call.
 struct Trial {
     caller: usize,
     block: usize,
     at: usize,
     callee: usize,
+    scope: Option<u32>,
     span: Span,
     before: Metrics,
     after: Metrics,
     depth: usize,
-    /// Whether the callee gives back either a new value or one it was
-    /// given, and the caller keeps it no longer than its own frame, so that
-    /// opened, the new one may go in a region of the caller's.
-    region: bool,
 }
 
 impl Trial {
     /// What opening it saves: the statements the call's own code folds, and
-    /// each allocation and each call through a `fn` value it drops, which
-    /// cost more than a statement, as does the heap's allocation of a value
-    /// that may go in a region instead.
+    /// each allocation it drops, which costs more than a statement.
     fn buys(&self) -> usize {
-        let dropped = self.before.allocs.saturating_sub(self.after.allocs)
-            + self.before.indirects.saturating_sub(self.after.indirects)
-            + usize::from(self.region);
+        let dropped = self.before.allocs.saturating_sub(self.after.allocs);
         self.before.cost.saturating_sub(self.after.cost) + DROPPED * dropped
     }
 
-    /// The statements opening it adds to its caller: none when what is left
-    /// is no more than the call it replaces.
+    /// The statements opening it adds to its caller, as the trial measured
+    /// them alone: what the caller gains is measured too, once its calls are
+    /// opened together (`SLACK`).
     fn adds(&self) -> usize {
-        if self.after.cost <= 1 { 0 } else { self.after.cost }
+        self.after.cost
+    }
+
+    fn site(&self) -> CallSite {
+        (self.caller, self.scope, self.span, self.callee)
     }
 
     /// Whether it is worth opening: what is left costs no more than what
@@ -1940,20 +1720,26 @@ fn callees_first(bodies: &[Body]) -> Vec<Vec<usize>> {
 }
 
 /// Weighs each call of a function past `SMALL`, up to `TRIAL_CEILING`, by
-/// opening it alone with what the call site knows: its constant and variant
-/// arguments, and what is done at once with its result (`byteLength()` of
-/// a text, the test of a variant), simplified as `elide` and `thread` would.
+/// opening it alone with what the call site knows, as `thread` knows it: its
+/// constant and variant arguments, simplified as `elide` and `thread` would.
 /// A call is opened when it pays (`Trial::pays`); what it adds is bounded
-/// for each caller and for the program (`CALLER_ROOM`, `PROGRAM_ROOM`),
-/// the calls that save the most for what they add first. The reason each
+/// for each caller and for the program (`CALLER_ROOM`, `PROGRAM_ROOM`), by
+/// what the trials foresaw and again by what each caller grew once its calls
+/// were opened and simplified, which the program's room is charged in the
+/// order of the callers. Functions are weighed callees first; in each round,
+/// the calls that save the most for what they add go first. The reason each
 /// refused call stays a call is returned for its remark.
-fn inline_by_trial(bodies: &mut [Body], types: &crate::types::Types) -> HashMap<(usize, Span, usize), String> {
-    let mut refused: HashMap<(usize, Span, usize), String> = HashMap::new();
+fn inline_by_trial(bodies: &mut [Body], types: &crate::types::Types) -> HashMap<CallSite, String> {
+    let mut refused: HashMap<CallSite, String> = HashMap::new();
     let total: usize = bodies.iter().map(cost).sum();
     let mut program_room = PROGRAM_ROOM.max(total / PROGRAM_SHARE);
     let program_limit = program_room;
+    // The functions a trial may open, made when a caller first calls them:
+    // a function's body changes only when its own calls are opened, which
+    // makes it again.
+    let mut candidates: Vec<Option<CalleeSlot>> = (0..bodies.len()).map(|_| None).collect();
+    let mut made = vec![false; bodies.len()];
     for callers in callees_first(bodies) {
-        // The callees this level's callers call, as they are now.
         let mut wanted = vec![false; bodies.len()];
         for &caller in &callers {
             if !open_to_trial(&bodies[caller]) {
@@ -1968,50 +1754,58 @@ fn inline_by_trial(bodies: &mut [Body], types: &crate::types::Types) -> HashMap<
                 }
             }
         }
-        let indices: Vec<usize> = (0..bodies.len()).filter(|&index| wanted[index]).collect();
+        let indices: Vec<usize> = (0..bodies.len()).filter(|&index| wanted[index] && !made[index]).collect();
         let slots: Vec<Option<CalleeSlot>> = crate::parallel::map(&indices, 16, |&index| {
-            let body = &bodies[index];
-            trial_eligible(body).then(|| CalleeSlot {
-                body: body.clone(),
-                base: std::sync::OnceLock::new(),
-                returns_variant: returns_variant(body, types),
-                mixed_return: is_mixed_return(body, types),
-            })
+            trial_eligible(&bodies[index]).then(|| CalleeSlot::new(&bodies[index]))
         });
-        let mut candidates: Vec<Option<CalleeSlot>> = (0..bodies.len()).map(|_| None).collect();
         for (index, slot) in indices.into_iter().zip(slots) {
             candidates[index] = slot;
+            made[index] = true;
         }
-        if candidates.iter().all(Option::is_none) {
+        if !(0..bodies.len()).any(|index| wanted[index] && candidates[index].is_some()) {
             continue;
         }
-        let tried: Vec<Vec<Trial>> =
+        let tried: Vec<Weighed> =
             crate::parallel::map(&callers, 16, |&caller| trials(bodies, caller, &candidates, types));
-        let mut trials: Vec<Trial> = tried.into_iter().flatten().collect();
+        let mut trials: Vec<Trial> = Vec::new();
+        for (found, unweighed) in tried {
+            trials.extend(found);
+            refused.extend(unweighed);
+        }
         // What saves the most for each statement it adds goes first; the
         // order of the code breaks ties, so that every build is the same.
         trials.sort_by(|a, b| {
             let (a_rate, b_rate) = (a.buys() * (b.adds() + 1), b.buys() * (a.adds() + 1));
             b_rate.cmp(&a_rate).then((a.caller, a.block, a.at).cmp(&(b.caller, b.block, b.at)))
         });
+        // Each caller's room, and the program's: a caller's first call
+        // opened takes `SLACK` of the program's too, which is as far as
+        // what it grows may pass what its trials foresaw.
         let mut caller_room: HashMap<usize, usize> = HashMap::new();
-        let mut accepted: HashMap<usize, HashSet<(usize, usize)>> = HashMap::new();
+        let mut foreseen_room = program_room;
+        let mut accepted: std::collections::BTreeMap<usize, Vec<&Trial>> = std::collections::BTreeMap::new();
         for trial in &trials {
+            let reserve = if accepted.contains_key(&trial.caller) { 0 } else { SLACK };
             let room = caller_room.entry(trial.caller).or_insert(CALLER_ROOM);
-            let callee = &bodies[trial.callee];
             let verdict = if !trial.pays() {
                 Err(match trial.depth {
                     0 => format!(
-                        "its body costs {}, more than the {SMALL} inlining takes, and opened here it would still cost {}: \
-                         out of a loop, a call is opened only when what is left costs {SMALL} or less",
-                        cost(callee),
-                        trial.after.cost
+                        "its body costs {}, more than the {SMALL} inlining takes, and {}: out of a loop, a call is \
+                         opened only when what is left costs {SMALL} or less",
+                        cost(&bodies[trial.callee]),
+                        match trial.before.cost.checked_sub(trial.after.cost).filter(|&saved| saved > 0) {
+                            Some(saved) => format!(
+                                "opened here it would cost {}, {saved} less than at a call that knows nothing",
+                                trial.after.cost
+                            ),
+                            None => "what this call knows of its arguments folds none of it".to_string(),
+                        }
                     ),
                     _ => format!(
                         "its body costs {}, more than the {SMALL} inlining takes, and opened here it would add {} \
                          statements to save {}: in a loop, a call is opened when what is left costs {SMALL} or less, \
                          or when it saves more than it adds",
-                        cost(callee),
+                        cost(&bodies[trial.callee]),
                         trial.adds(),
                         trial.buys()
                     ),
@@ -2024,10 +1818,11 @@ fn inline_by_trial(bodies: &mut [Body], types: &crate::types::Types) -> HashMap<
                     bodies[trial.caller].name,
                     room
                 ))
-            } else if trial.adds() > program_room {
+            } else if trial.adds() + reserve > foreseen_room {
                 Err(format!(
-                    "opened here it would add {} statements, past the {program_limit} the program may gain by opening \
-                     calls, spent on calls that save more",
+                    "opened here it would add {} statements, past what is left of the {program_limit} the program \
+                     may gain by opening calls, which goes first to the functions this one calls, then to the \
+                     calls that save the most for what they add",
                     trial.adds()
                 ))
             } else {
@@ -2036,37 +1831,75 @@ fn inline_by_trial(bodies: &mut [Body], types: &crate::types::Types) -> HashMap<
             match verdict {
                 Ok(()) => {
                     *room -= trial.adds();
-                    program_room -= trial.adds();
-                    accepted.entry(trial.caller).or_default().insert((trial.block, trial.at));
+                    foreseen_room -= trial.adds() + reserve;
+                    accepted.entry(trial.caller).or_default().push(trial);
                 }
                 Err(why) => {
-                    refused.insert((trial.caller, trial.span, trial.callee), why);
+                    refused.insert(trial.site(), why);
                 }
             }
         }
-        let openings: Vec<(usize, HashSet<(usize, usize)>)> = accepted.into_iter().collect();
-        let opened: Vec<Option<Body>> = crate::parallel::map(&openings, 16, |(caller, sites)| {
+        let openings: Vec<(usize, Vec<&Trial>)> = accepted.into_iter().collect();
+        // Each caller with its calls opened and simplified, as `elide` and
+        // `thread` would after, so that a caller of this one weighs it by
+        // what it is, and what that grew it by, against it simplified alone.
+        let opened: Vec<Option<(Body, usize)>> = crate::parallel::map(&openings, 16, |(caller, sites)| {
             let caller_body = &bodies[*caller];
+            let places: HashSet<(usize, usize)> = sites.iter().map(|trial| (trial.block, trial.at)).collect();
             let mut inlined = inline_matching(caller_body, |b, at, statement| {
-                if !sites.contains(&(b, at)) {
+                if !places.contains(&(b, at)) {
                     return None;
                 }
                 let Statement::Assign(_, rvalue, _) = statement else { return None };
                 let Rvalue::Call(Callee::Fn(id), _) = &**rvalue else { return None };
                 candidates[id.0 as usize].as_ref().map(|slot| &slot.body)
             })?;
-            // What the trial measured, folded now, as `elide` and `thread`
-            // would after: so that a caller of this one weighs it by what
-            // it is, not by the copies before they fold.
             simplify_trial(&mut inlined, types);
-            if crate::mir_text::noting(&caller_body.name) {
-                inlined.notes.push(format!("trial inline: {} calls opened", sites.len()));
-            }
-            Some(inlined)
+            let mut alone = caller_body.clone();
+            simplify_trial(&mut alone, types);
+            let grown = cost(&inlined).saturating_sub(cost(&alone));
+            Some((inlined, grown))
         });
-        for ((caller, _), body) in openings.iter().zip(opened) {
-            if let Some(body) = body {
-                bodies[*caller] = body;
+        // What each caller grew is what the program's room is charged, in
+        // the order of the callers; one that grew past what its trials
+        // foresaw keeps its old body.
+        for ((caller, sites), opened) in openings.iter().zip(opened) {
+            let Some((body, grown)) = opened else { continue };
+            let foreseen: usize = sites.iter().map(|trial| trial.adds()).sum();
+            let allowed = (foreseen + SLACK).min(CALLER_ROOM);
+            let name = &bodies[*caller].name;
+            let why = (grown > allowed).then(|| match sites.len() {
+                1 => format!(
+                    "opened here it would grow `{name}` by {grown} statements, past the {allowed} its trial allows: \
+                     in `{name}` it folds less than in a function of its own"
+                ),
+                n => format!(
+                    "opened here with the {} other calls `{name}` would open, they would grow it by {grown} \
+                     statements, past the {allowed} their trials allow: in `{name}` they fold less than each in a \
+                     function of its own",
+                    n - 1
+                ),
+            });
+            match why {
+                Some(why) => {
+                    crate::mir_text::note(&mut bodies[*caller], "inline", || format!("trial inline: kept: {why}"));
+                    for trial in sites {
+                        refused.insert(trial.site(), why.clone());
+                    }
+                }
+                None => {
+                    program_room -= grown;
+                    let mut body = body;
+                    crate::mir_text::note(&mut body, "inline", || {
+                        format!(
+                            "trial inline: {} calls opened, {grown} statements gained of {foreseen} foreseen",
+                            sites.len()
+                        )
+                    });
+                    bodies[*caller] = body;
+                    candidates[*caller] = None;
+                    made[*caller] = false;
+                }
             }
         }
     }
@@ -2079,96 +1912,69 @@ fn open_to_trial(body: &Body) -> bool {
     body.osr.is_none() && body.points.is_empty() && !body.blocks.is_empty()
 }
 
-/// The trials of one caller's calls of functions past `SMALL`.
-fn trials(bodies: &[Body], index: usize, candidates: &[Option<CalleeSlot>], types: &crate::types::Types) -> Vec<Trial> {
+/// The trials of one caller's calls of functions past `SMALL`, the first
+/// `TRIALS` of them in the order of its code, and why the others stay calls.
+fn trials(bodies: &[Body], index: usize, candidates: &[Option<CalleeSlot>], types: &crate::types::Types) -> Weighed {
     let caller = &bodies[index];
     if !open_to_trial(caller) {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
-    let has_candidate = caller.blocks.iter().flat_map(|b| &b.stmts).any(|stmt| {
-        matches!(
-            stmt,
-            Statement::Assign(_, r, _)
-                if matches!(
-                    &**r,
-                    Rvalue::Call(Callee::Fn(id), _)
-                        if id.0 as usize != index
-                            && candidates[id.0 as usize].as_ref().is_some_and(|c| fits(&c.body, caller))
-                )
-        )
-    });
-    if !has_candidate {
-        return Vec::new();
+    let candidate = |rvalue: &Rvalue| match rvalue {
+        Rvalue::Call(Callee::Fn(id), args) if id.0 as usize != index => candidates[id.0 as usize]
+            .as_ref()
+            .filter(|slot| fits(&slot.body, caller) && args.len() == slot.body.params.len())
+            .map(|slot| (id.0 as usize, slot)),
+        _ => None,
+    };
+    let calls =
+        |statement: &Statement| matches!(statement, Statement::Assign(_, rvalue, _) if candidate(rvalue).is_some());
+    if !caller.blocks.iter().flat_map(|block| &block.stmts).any(calls) {
+        return (Vec::new(), Vec::new());
     }
-    let facts = CallerFacts::of(caller);
+    let known = crate::thread::known_arguments(caller, calls);
+    let mut sites: Vec<(usize, usize)> = known.keys().copied().collect();
+    sites.sort_unstable();
     let depth = depths(caller);
-    let mut found = Vec::new();
-    let mut cache: Vec<(TrialKey, Metrics)> = Vec::new();
-    for (b, block) in caller.blocks.iter().enumerate() {
-        if !facts.reachable[b] {
+    let (mut found, mut unweighed) = (Vec::new(), Vec::new());
+    for (b, at) in sites {
+        let Statement::Assign(_, rvalue, span) = &caller.blocks[b].stmts[at] else { continue };
+        let Some((callee, info)) = candidate(rvalue) else { continue };
+        let clues: Vec<ArgClue> = known[&(b, at)]
+            .iter()
+            .enumerate()
+            .map(|(p_idx, fact)| match fact {
+                _ if loan(&info.body, p_idx) => ArgClue::Param,
+                Some(crate::thread::Fact::Const(c)) => ArgClue::Const(c.clone()),
+                Some(crate::thread::Fact::Variant(tag)) => ArgClue::Variant(*tag),
+                None => ArgClue::Param,
+            })
+            .collect();
+        if clues.iter().all(|c| matches!(c, ArgClue::Param)) {
             continue;
         }
-        for (at, stmt) in block.stmts.iter().enumerate() {
-            let Statement::Assign(dest, rvalue, span) = stmt else { continue };
-            let Rvalue::Call(Callee::Fn(id), args) = &**rvalue else { continue };
-            let callee = id.0 as usize;
-            if callee == index {
-                continue;
-            }
-            let Some(info) = &candidates[callee] else { continue };
-            if !fits(&info.body, caller) || args.len() != info.body.params.len() {
-                continue;
-            }
-            let clues: Vec<ArgClue> = args
-                .iter()
-                .enumerate()
-                .map(|(p_idx, arg)| {
-                    if loan(&info.body, p_idx) {
-                        return ArgClue::Param;
-                    }
-                    match arg {
-                        Operand::Const(c) => ArgClue::Const(c.clone()),
-                        Operand::Copy(p) if p.path.is_empty() => {
-                            if let Some(c) = &facts.consts[p.local.0 as usize] {
-                                ArgClue::Const(c.clone())
-                            } else if let Some(tag) = facts.variants[p.local.0 as usize] {
-                                ArgClue::Variant(tag)
-                            } else {
-                                ArgClue::Param
-                            }
-                        }
-                        _ => ArgClue::Param,
-                    }
-                })
-                .collect();
-            let dest_local = dest.path.is_empty().then_some(dest.local);
-            let want_match = info.returns_variant && dest_local.is_some_and(|l| facts.matched_variant[l.0 as usize]);
-            let want_region = info.mixed_return && dest_local.is_none_or(|l| !facts.escapes_return[l.0 as usize]);
-            if clues.iter().all(|c| matches!(c, ArgClue::Param)) && !want_match && !want_region {
-                continue;
-            }
-            let before = info.base_metrics(types);
-            let key = (callee, clues, want_match);
-            let after = match cache.iter().find(|(k, _)| *k == key) {
-                Some((_, metrics)) => *metrics,
-                None => {
-                    let metrics = evaluate_trial(&info.body, &key.1, want_match, types);
-                    cache.push((key, metrics));
-                    metrics
-                }
-            };
-            found.push(Trial {
-                caller: index,
-                block: b,
-                at,
-                callee,
-                span: *span,
-                before,
-                after,
-                depth: depth[b],
-                region: want_region,
-            });
+        let site = (index, scope_of(caller, b), *span, callee);
+        if found.len() == TRIALS {
+            unweighed.push((
+                site,
+                format!(
+                    "`{}` weighs only its first {TRIALS} calls by trial: split into smaller functions, each \
+                     weighs its own",
+                    caller.name
+                ),
+            ));
+            continue;
         }
+        found.push(Trial {
+            caller: index,
+            block: b,
+            at,
+            callee,
+            scope: site.1,
+            span: *span,
+            before: info.base_metrics(types),
+            after: info.trial_metrics(&clues, types),
+            depth: depth[b],
+        });
     }
-    found
+    (found, unweighed)
 }

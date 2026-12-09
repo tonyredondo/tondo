@@ -1,0 +1,25 @@
+// A caller whose calls a trial opened is measured again once they are
+// opened together and simplified: one that grew past what the trials
+// foresaw by more than 8 statements keeps its old body, and those calls
+// say why. Here `files.walk`, opened alone with a `fn` to enter by, costs
+// 29; in `count`, whose `?` then tests the result on each way out, it
+// costs 39.
+
+import std.console
+import std.fs
+
+fn count(root: String): Int ! fs.FsError {
+    let entries =
+        fs.walk(root, enter: some(entry => not entry.path.endsWith(".git")), skipUnreadable: true)?
+    return entries.length()
+}
+
+fn main() {
+    match count("/nonexistent/tondo-trial") {
+        ok(n) => console.println("{n} entries")
+        err(_) => console.println("nothing to walk")
+    }
+}
+
+// expect-stdout: nothing to walk
+// expect-optimization: 13:9 call stays a call of `files.walk`: opened here it would grow `count` by 39 statements, past the 37 its trial allows
