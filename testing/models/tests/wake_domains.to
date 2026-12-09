@@ -16,11 +16,25 @@
 //   checker's seventh rule (16.14) holds the code to it as it runs.
 //
 // And of the timers, read against it on 2026-12-09 (`back_from_wait`,
-// `keep_timers` and `timer_unkept` in work.rs; `add_timer` in timers.rs):
+// `keep_timers`, `timer_unkept` and `leaves` in work.rs; `add_timer` in
+// timers.rs):
 // - A worker at rest keeps the first timer while it wakes by an end no
-//   later than the timer's: one it began with while the timer waited, or a
-//   moment's. The code knows every such end, under the queue's lock, as the
-//   model knows each worker's.
+//   later than the timer's: one it began with while the timer waited, a
+//   moment's, or that of a stall that may be C's, which it looks again at.
+//   The scenarios with a timer have no wait for a moment and no call of C,
+//   so their ends are the timers' only; the unit tests of work.rs hold a
+//   moment's end. The code knows every such end under the queue's lock, as
+//   the model knows each worker's, but takes it out only once the worker
+//   holds the lock again after its wait: the poller's across the events it
+//   wakes and the host it turns, and a sleeper's between the wake and the
+//   lock. The worker then reads whether the timer is kept, as it does here
+//   on its way back, so an end counted meanwhile for a worker no longer at
+//   rest is answered for by that worker.
+// - The first timer in the code may be one whose wait ended another way,
+//   as a sleep cut short leaves its timer among the others until its time:
+//   it is read as a timer, its end kept and fired, which wakes a worker
+//   for nothing at most, and every live timer after it ends later, so an
+//   end that keeps it keeps them. The model's timers are all live.
 // - A wake is one step here, which tells a worker at rest to look. In the
 //   code the count of the workers asleep runs behind, and a wake may land on
 //   one already on its way back, which then reads for itself whether the
@@ -44,7 +58,19 @@
 //   rested: the model does not say which task ended it. The code has such
 //   threads beside the one worker alone, and two of them, as two threads of
 //   C whose calls wait while orders are explored, are the scenario where
-//   one leaves back from a wait that left the timer unkept.
+//   one leaves back from a wait that left the timer unkept. The main thread
+//   leaves the same way once the program ended (`leaves` is both ways
+//   out), so this leave stands for it too.
+// - "leave C" wakes the nearest worker at rest here, where the code wakes
+//   every one (`wake_for_retirement`): each worker woken reads whether the
+//   timer is kept as the one woken here does, so the model's one wake is
+//   the case with fewer of them back to read it.
+//
+// What the checks assume: with a timer, besides that no state is reached
+// where nothing can follow before every task ran, every run gets to one
+// where S has run (`STimeRuns`), with no step made fair, so that a run
+// that goes round a loop of steps for ever, as a worker woken and asleep
+// again and again, fails it.
 import std.model
 
 enum Task {
@@ -216,8 +242,7 @@ fn firstTimer(pool: Pool): Task? {
 // A worker at rest that wakes by S's timer's end: for a moment, or until it;
 // or until any end, where an end past it counts too.
 fn keeps(pool: Pool, each: Worker, change: Change): Bool {
-    rests(each) and
-        (each.timed or each.armed == pool.timer or not change.endsByTimer and each.armed.isSome())
+    rests(each) and (each.armed == pool.timer or not change.endsByTimer and each.armed.isSome())
 }
 
 // Whether the timer is set and no worker at rest but `v` keeps its end,
@@ -765,7 +790,10 @@ fn from(
                 each => each.current.isNone() or not change.cEnds and each.phase == Phase.C,
             )
     }
-    model.check(start, pool => steps(pool, change), holds: [oneWorker], ends: some(allDone))
+    // S runs in the end on every run where a timer is set.
+    let sRuns = model.eventually((pool: Pool) { pool.ran }, name: "STimeRuns")
+    let holds = if timed or polling or leaving { [oneWorker, sRuns] } else { [oneWorker] }
+    model.check(start, pool => steps(pool, change), holds: holds, ends: some(allDone))
 }
 
 // One domain is the protocol of wake.to, as many states as TLC finds there.
