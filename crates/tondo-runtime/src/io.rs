@@ -971,48 +971,72 @@ pub(crate) fn run_until<R: Send + 'static>(
     mut op: impl FnMut(&mut StreamState) -> R + Send,
 ) -> R {
     let shared = Shared(stream);
-    // A host that polls the runtime's futures reads off the thread of a C
-    // host, where `wait_in` would poll them.
-    if crate::library()
-        && unsafe { (*stream).mode } == Mode::Ready
-        && shared.state().host.as_ref().is_some_and(|host| host.in_runtime())
-    {
-        super::tasks::leave_host_thread();
-    }
     match unsafe { (*stream).mode } {
         Mode::Inline => op(&mut shared.state()),
         Mode::Host => host(false, move || op(&mut shared.state())),
         Mode::Long => host(true, move || op(&mut shared.state())),
-        Mode::Ready => loop {
-            let (result, blocked) = {
-                let mut state = shared.state();
-                let result = op(&mut state);
-                (result, state.host.as_mut().and_then(|host| host.blocked()))
-            };
-            let Some(blocked) = blocked else { return result };
-            // A socket's readiness, with no deadline, needs no runtime's
-            // context to wait for.
-            let context = deadline.is_some() || !matches!(blocked, Ready::Socket(_));
-            let waited = wait_in(context, async move {
-                match deadline {
-                    Some(at) => tokio::time::timeout_at(at.into(), blocked).await.is_ok(),
-                    None => {
-                        blocked.await;
-                        true
-                    }
-                }
-            });
-            if waited == Some(true) {
-                continue;
-            }
-            // Cancelled or out of time: the operation fails where it would wait.
-            let kind = if waited.is_none() { ErrorKind::Interrupted } else { ErrorKind::TimedOut };
+        // A host that polls the runtime's futures reads off the thread of a
+        // C host, where `wait_in` would poll them.
+        Mode::Ready if crate::library() && shared.state().host.as_ref().is_some_and(|host| host.in_runtime()) => {
+            super::tasks::leave_host_thread();
+            off_host(stream, deadline, op)
+        }
+        Mode::Ready => ready(stream, deadline, op),
+    }
+}
+
+/// `ready` once the task left the thread of its C host: never inlined, so
+/// that the thread-locals the operation and its waits read are those of the
+/// worker it is on now (`leave_host_thread`). It runs a `ready` of its own,
+/// of the operation borrowed: one shared with the common path would give
+/// the waits there a second caller, which they would be called from rather
+/// than inlined.
+#[inline(never)]
+fn off_host<R: Send + 'static>(
+    stream: *mut StreamObject,
+    deadline: Option<std::time::Instant>,
+    mut op: impl FnMut(&mut StreamState) -> R + Send,
+) -> R {
+    ready(stream, deadline, &mut op)
+}
+
+/// `run_until` on a `Mode::Ready` stream.
+#[inline(always)]
+fn ready<R: Send + 'static>(
+    stream: *mut StreamObject,
+    deadline: Option<std::time::Instant>,
+    mut op: impl FnMut(&mut StreamState) -> R + Send,
+) -> R {
+    let shared = Shared(stream);
+    loop {
+        let (result, blocked) = {
             let mut state = shared.state();
-            state.give_up(Some(kind));
             let result = op(&mut state);
-            state.give_up(None);
-            return result;
-        },
+            (result, state.host.as_mut().and_then(|host| host.blocked()))
+        };
+        let Some(blocked) = blocked else { return result };
+        // A socket's readiness, with no deadline, needs no runtime's
+        // context to wait for.
+        let context = deadline.is_some() || !matches!(blocked, Ready::Socket(_));
+        let waited = wait_in(context, async move {
+            match deadline {
+                Some(at) => tokio::time::timeout_at(at.into(), blocked).await.is_ok(),
+                None => {
+                    blocked.await;
+                    true
+                }
+            }
+        });
+        if waited == Some(true) {
+            continue;
+        }
+        // Cancelled or out of time: the operation fails where it would wait.
+        let kind = if waited.is_none() { ErrorKind::Interrupted } else { ErrorKind::TimedOut };
+        let mut state = shared.state();
+        state.give_up(Some(kind));
+        let result = op(&mut state);
+        state.give_up(None);
+        return result;
     }
 }
 
