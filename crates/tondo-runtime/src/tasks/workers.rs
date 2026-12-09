@@ -114,20 +114,29 @@ impl Next {
 /// takes them, as a task next does: those that end sooner end on the worker
 /// that started them, in the caches where they were made, and the others
 /// are shared out as soon; and `CROSS_WAIT` before one of another domain
-/// does, as crossing to it costs their caches.
+/// does, as crossing to it costs their caches. A worker past the slots,
+/// with no queue of its own to keep the rest in, takes one alone: the one
+/// that waits for the network's events, told to look for them
+/// (`tell_poller`), may be such a worker.
 pub(super) fn steal() -> Result<(*mut Task, bool), bool> {
-    let Some(own) = own_next() else { return Err(false) };
+    steal_from(nexts(), own_next())
+}
+
+/// As `steal`, from the queues of `slots`, for a worker whose own is `own`.
+fn steal_from<'a>(slots: impl Iterator<Item = &'a Next>, own: Option<&'a Next>) -> Result<(*mut Task, bool), bool> {
     // The clock and the domain are read once a worker has tasks to take,
     // which is seldom when this one looks for them.
     let mut clock = None;
     let mut young = false;
-    for other in nexts().filter(|other| !std::ptr::eq(*other, own)) {
+    for other in slots.filter(|other| own.is_none_or(|own| !std::ptr::eq(*other, own))) {
         if other.count.load(Ordering::Relaxed) == 0 {
             continue;
         }
         let (now, here) = *clock.get_or_insert_with(|| {
             let here = super::domains::here();
-            own.domain.store(here, Ordering::Relaxed);
+            if let Some(own) = own {
+                own.domain.store(here, Ordering::Relaxed);
+            }
             (nanos(), here)
         });
         let since = other.waiting.load(Ordering::Relaxed);
@@ -136,7 +145,7 @@ pub(super) fn steal() -> Result<(*mut Task, bool), bool> {
             continue;
         }
         let Ok(mut theirs) = other.tasks.try_lock() else { continue };
-        let count = theirs.0.len().div_ceil(2);
+        let count = if own.is_some() { theirs.0.len().div_ceil(2) } else { theirs.0.len().min(1) };
         if count == 0 {
             continue;
         }
@@ -146,7 +155,9 @@ pub(super) fn steal() -> Result<(*mut Task, bool), bool> {
         other.waiting.store(now, Ordering::Relaxed);
         drop(theirs);
         let Some(first) = taken.pop_front() else { continue };
-        if !taken.is_empty() {
+        if let Some(own) = own
+            && !taken.is_empty()
+        {
             // They waited already: another worker may take some at once.
             let mut mine = own.tasks();
             if mine.0.is_empty() {
@@ -593,8 +604,30 @@ pub(super) fn watch() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Next, clear_slots, take_slot};
+    use super::{Next, Task, clear_slots, steal_from, take_slot};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A worker past the slots, with no queue of its own, takes the tasks
+    /// that another worker started and has not run one at a time, where
+    /// before it took none: the one that waits for the network's events,
+    /// told at every look of the monitor to take them, may be one.
+    #[test]
+    fn a_worker_with_no_slot_takes_another_s_tasks_one_at_a_time() {
+        static SLOTS: [Next; 1] = [const { Next::new() }; 1];
+        let started = &SLOTS[0];
+        let (first, second) =
+            (std::ptr::without_provenance_mut::<Task>(8), std::ptr::without_provenance_mut::<Task>(16));
+        started.tasks().0.extend([first, second]);
+        started.count.store(2, Ordering::Relaxed);
+        // Waiting since the clock's start: past the wait of any domain.
+        started.waiting.store(0, Ordering::Relaxed);
+        assert_eq!(steal_from(SLOTS.iter(), None), Ok((first, true)));
+        assert_eq!(started.count.load(Ordering::Relaxed), 1);
+        started.waiting.store(0, Ordering::Relaxed);
+        assert_eq!(steal_from(SLOTS.iter(), None), Ok((second, false)));
+        assert_eq!(started.count.load(Ordering::Relaxed), 0);
+        assert_eq!(steal_from(SLOTS.iter(), None), Err(false));
+    }
 
     /// A worker that starts takes the slot of one that retired before one
     /// never taken, its count moved so that the monitor does not judge it by
