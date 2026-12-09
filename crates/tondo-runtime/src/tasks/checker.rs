@@ -90,6 +90,13 @@ pub(super) struct Look {
     /// Workers the runtime added, the ones that retire, asleep or in the
     /// network's wait.
     pub(super) resting_added: usize,
+    /// What a wake for tasks goes by (`asleep_in`), read under the same
+    /// lock, against the counts above: how many more workers the domains
+    /// count asleep than `idle` does, or fewer, and how many more added
+    /// ones they count asleep than are added at rest; both 0 when they
+    /// agree.
+    pub(super) asleep_astray: isize,
+    pub(super) added_past_rest: usize,
     pub(super) standing_in: usize,
     /// The marks of slots whose worker runs a task, read under the queue's
     /// lock with the counts above: one for each held worker with another
@@ -168,7 +175,7 @@ fn shown(place: Place) -> String {
     }
 }
 
-/// The nine rules over one look more (16.14), with `given` workers.
+/// The ten rules over one look more (16.14), with `given` workers.
 pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(usize) -> String) -> Option<Broken> {
     watch.look += 1;
     let now = watch.look;
@@ -395,6 +402,26 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
             ),
         });
     }
+
+    // The counts a wake for tasks goes by, which change with `idle` and
+    // `resting_added` under the same hold of the lock: the workers asleep by
+    // domain are all those asleep, and the added ones among them are no
+    // more than the added at rest. A count astray sends a wake where none
+    // sleeps, which waits for a worker's next look, and it stays astray.
+    if look.asleep_astray != 0 || look.added_past_rest > 0 {
+        return Some(Broken {
+            rule: "counts-astray",
+            headline: format!(
+                "the queue counts {} worker{} asleep and {} by domain, and {} added one{} asleep past the {} added at rest: a wake for tasks goes by these counts, and one sent where none sleeps waits for a worker's next look (16.14)",
+                look.idle,
+                plural(look.idle as u64),
+                look.idle as isize + look.asleep_astray,
+                look.added_past_rest,
+                plural(look.added_past_rest as u64),
+                look.resting_added
+            ),
+        });
+    }
     None
 }
 
@@ -479,6 +506,8 @@ pub(super) fn looked() -> Look {
         look.workers = queue.workers;
         look.surplus = queue.surplus;
         look.resting_added = queue.resting_added;
+        look.asleep_astray = queue.idle_in.iter().sum::<usize>() as isize - queue.idle as isize;
+        look.added_past_rest = queue.added_in.iter().sum::<usize>().saturating_sub(queue.resting_added);
         // Under the same lock, as a stand-in's mark and the surplus that
         // gives it back change together under it (`foreign`), and so do a
         // held worker's mark, the surplus it becomes and whether its worker
@@ -782,6 +811,27 @@ mod tests {
         assert_eq!(run(&Look { idle: 2, ..look.clone() }, 600, 2), None);
         assert_eq!(run(&Look { surplus: 0, workers: 2, idle: 2, ..look.clone() }, 600, 2), None);
         assert_eq!(run(&look, 400, 2), None);
+    }
+
+    /// The counts a wake for tasks goes by agree with the workers asleep, at
+    /// once and at every look: one left counting an added worker asleep
+    /// after it woke, or a worker asleep by domain that is not, breaks the
+    /// tenth rule at the first look that reads it.
+    #[test]
+    fn counts_astray_from_the_workers_asleep_break_the_tenth_rule() {
+        let look = Look { idle: 2, workers: 2, resting_added: 1, monitor_looks: 3, ..Look::default() };
+        assert_eq!(run(&look, 600, 2), None);
+        let leaked = Look { added_past_rest: 1, ..look.clone() };
+        let broken = run(&leaked, 1, 2).expect("no rule broke");
+        assert_eq!(broken.rule, "counts-astray");
+        assert!(
+            broken
+                .headline
+                .starts_with("the queue counts 2 workers asleep and 2 by domain, and 1 added one asleep past the 1"),
+            "{broken:?}"
+        );
+        assert_eq!(run(&Look { asleep_astray: -1, ..look.clone() }, 1, 2).map(|b| b.rule), Some("counts-astray"));
+        assert_eq!(run(&Look { asleep_astray: 1, ..look.clone() }, 1, 2).map(|b| b.rule), Some("counts-astray"));
     }
 
     /// A retirement owed while a worker the runtime added sleeps, though

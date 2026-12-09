@@ -258,8 +258,10 @@ it but for those owed retirement, standing in or beside a held one; a
 retirement owed is not left while a worker the runtime added, one of
 those that retire, sleeps or waits for the network's events, nor while
 every worker does; the monitor goes on looking while a task waits beside
-a worker; and no part of the machine counts as searched for tasks while
-every worker sleeps. It judges by what it sees, tasks ready and workers
+a worker; no part of the machine counts as searched for tasks while
+every worker sleeps; and the counts a wake for tasks goes by, of the
+workers asleep and of the added ones among them, agree with the workers
+at rest. It judges by what it sees, tasks ready and workers
 asleep, and takes no word of the scheduler's for it. It counts in looks of
 its own, a millisecond apart, so a machine that stops the whole process
 for a while breaks no rule. It has no effect under `tondo test --schedules` or in a

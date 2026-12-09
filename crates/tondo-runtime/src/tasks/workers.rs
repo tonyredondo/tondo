@@ -507,7 +507,12 @@ fn asleep_in(queue: &Queue, domain: usize) -> &'static Condvar {
     sleeps_on(domain, queue.idle_in[domain] <= queue.added_in[domain])
 }
 
-/// Wakes every worker asleep, wherever it sleeps.
+/// Wakes every worker asleep, wherever it sleeps. Those its callers wait
+/// for are given ones, the main thread and threads of C in calls, and at a
+/// stop (`unload`) every added worker was woken already for the retirement
+/// it owed, as every task ended first: the added ones are woken all the
+/// same, as a stop that waited on one would never end, for a wake that
+/// costs only the added workers at rest.
 pub(super) fn wake_every_sleeper() {
     READY.iter().chain(&READY_ADDED).for_each(Condvar::notify_all);
 }

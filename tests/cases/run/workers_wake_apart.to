@@ -1,0 +1,150 @@
+// A wake for a task goes where the queue's counts say a worker sleeps:
+// among the workers the program was given while one of them sleeps there,
+// else among those the runtime added, which sleep apart (16.14). One worker
+// given: a task holds it in a call of C, and the runtime adds one in its
+// place, which runs main. A thread of C sends main three messages, each
+// once main waits for it: the first while no worker is idle, which the
+// monitor answers; the second while only the added worker sleeps, where
+// its wake must go; and the third once the call returned and the added
+// worker retired, while the given one sleeps, where its wake must go in
+// turn, the count no longer holding the added one. Each is taken within
+// two seconds; after one that is not, the thread ends the call itself and
+// sends the rest without waiting for their shapes, so that the run goes on
+// to say so. Main waits for each at a barrier, whose wake the thread's
+// arrival makes, as a task made ready off a worker.
+
+import std.console
+import std.diagnostics
+import std.ffi
+import std.sync
+import std.time
+
+/// The two ends of a pipe, as `pipe` writes them.
+extern type Ends = {
+    reading: ffi.CInt
+    writing: ffi.CInt
+}
+
+extern fn pipe(ends: Pointer[Ends]): ffi.CInt
+
+extern fn read(fd: ffi.CInt, buffer: Pointer[ffi.CChar], count: ffi.CSize): ffi.CSSize
+
+extern fn write(fd: ffi.CInt, data: ffi.CString, count: ffi.CSize): ffi.CSSize
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+extern fn pthread_join(thread: UInt64, result: Pointer[Pointer[ffi.Void]?]?): ffi.CInt
+
+type Shared = {
+    /// Main and the thread of C meet here for each message.
+    meeting: sync.Barrier
+    /// The message the thread of C sends as it arrives.
+    sent: sync.Atomic[Int]
+    /// The last message main took.
+    taken: sync.Atomic[Int]
+    /// The first message main took late, or 0.
+    late: sync.Atomic[Int]
+    /// The end of the pipe that ends the call.
+    writing: ffi.CInt
+}
+
+/// How long a message may wait for main, in milliseconds.
+const Bound: Int = 2000
+
+fn counted(name: String): Int {
+    diagnostics.metrics().find(each => each.name == name).map(each => each.value) ?? -1
+}
+
+fn opened(): Ends {
+    let made = ffi.allocate[Ends]()
+    unsafe {
+        assert(pipe(made) == 0, "no pipe")
+        let ends = made.read()
+        ffi.free(made)
+        ends
+    }
+}
+
+/// Holds its worker in C until a byte comes.
+fn holds(from: ffi.CInt) {
+    let byte = ffi.allocate[ffi.CChar](1)
+    unsafe {
+        _ = read(from, byte, 1u64)
+        ffi.free(byte)
+    }
+}
+
+/// Sends `message` once `ready` holds, main waiting for it at the barrier,
+/// and waits for main to take it: if it does not in time, says so and ends
+/// the call, which lets main go on. After a message taken late, it sends
+/// at once.
+fn sendsWhen(shared: Shared, message: Int, ready: fn(): Bool) {
+    for shared.late.load() == 0 and not ready() {}
+    shared.sent.store(message)
+    _ = shared.meeting.wait()
+    let since = time.now()
+    for shared.taken.load() < message and since.elapsed().milliseconds() < Bound {}
+    if shared.taken.load() < message and shared.late.load() == 0 {
+        shared.late.store(message)
+        unsafe {
+            _ = write(shared.writing, "x", 1u64)
+        }
+    }
+}
+
+/// A thread of C that sends main its three messages.
+unsafe fn sends(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    let shared = ffi.fromContext[Shared](argument?)
+    // The given worker in the call, and main waiting with no worker idle.
+    sendsWhen(shared, 1, () => counted("workers.in_c") == 1 and counted("workers.idle") == 0)
+    // The added worker asleep, the given one still in the call.
+    sendsWhen(shared, 2, () => counted("workers.total") == 2 and counted("workers.idle") == 1)
+    // The added worker retired, and the given one asleep.
+    sendsWhen(shared, 3, () => counted("workers.total") == 1 and counted("workers.idle") == 1)
+    none
+}
+
+/// Main's turn: waits for the next message and takes it.
+fn takes(shared: Shared) {
+    _ = shared.meeting.wait()
+    shared.taken.store(shared.sent.load())
+}
+
+fn main() {
+    let ends = opened()
+    let shared = Shared {
+        meeting: sync.Barrier(2),
+        sent: sync.Atomic(0),
+        taken: sync.Atomic(0),
+        late: sync.Atomic(0),
+        writing: ends.writing,
+    }
+    let holding = spawn holds(ends.reading)
+    unsafe {
+        let context = ffi.context(shared)
+        let thread = ffi.allocate[UInt64](1)
+        _ = pthread_create(thread, none, sends, context)
+        takes(shared)
+        takes(shared)
+        // The call returns, and the worker added in its place retires.
+        _ = write(ends.writing, "x", 1u64)
+        holding.wait()
+        takes(shared)
+        _ = pthread_join(thread.read(), none)
+        ffi.freeContext[Shared](context)
+        ffi.free(thread)
+    }
+    let late = shared.late.load()
+    assert(late == 0, "message {late} waited {Bound} ms for main, whose wake reached no worker")
+    console.println("each message reached main in time")
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-no-schedule: the explorer runs one worker and adds none, which the case is about
+// expect-no-replay: a recorded run, too, runs its tasks on one worker
+// expect-stdout: each message reached main in time
