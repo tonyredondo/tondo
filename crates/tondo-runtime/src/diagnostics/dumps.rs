@@ -162,6 +162,22 @@ pub(crate) fn held_text(lock: &str, within: std::time::Duration) -> String {
     )
 }
 
+/// Why no copy of the program was made to read the values: the system's
+/// `error`.
+pub(crate) fn no_copy_text(error: &std::io::Error) -> String {
+    format!("the system made no copy of the program to read the values: {error}")
+}
+
+/// Why the values are missing from a copy on: all of them, or, `later`,
+/// those after one whose showing broke the copy before, which gave the
+/// values until then.
+pub(crate) fn missing_text(why: String, later: bool) -> String {
+    match later {
+        false => why,
+        true => format!("the values after one that broke the copy reading them are missing: {why}"),
+    }
+}
+
 /// How long a dump of a debug build waits for the program to stop.
 const OBJECTS_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -325,15 +341,16 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
     let _ = write!(out, ",\"lock_order\":[{}]", orders.join(","));
     let (values, missing) = values;
     let _ = write!(out, ",\"values\":[{}]", values.join(","));
-    if let Some(why) = values_left_out() {
-        let _ = write!(out, ",\"values_left_out\":{}", quoted(why));
-    }
+    // What befell the copy that read these values, or, with none, a fault
+    // that left them out before it was made: one reason, and one field.
     if let Some(missing) = missing {
         let (field, why) = match missing {
             crate::debugger::Missing::Cut(why) => ("values_cut", why),
             crate::debugger::Missing::LeftOut(why) => ("values_left_out", why),
         };
         let _ = write!(out, ",\"{field}\":{}", quoted(&why));
+    } else if let Some(why) = values_left_out().filter(|_| values.is_empty()) {
+        let _ = write!(out, ",\"values_left_out\":{}", quoted(why));
     }
     let _ = write!(out, ",\"frames\":{{{}}}}}", frames.json);
     out
@@ -1055,13 +1072,25 @@ mod tests {
         );
     }
 
-    /// What a dump says when a lock its copy takes stayed held.
+    /// What a dump says when a lock its copy takes stayed held, or the
+    /// system made no copy; and, after a copy that one value broke gave the
+    /// values before it, that those after it are what is missing.
     #[test]
     fn a_lock_that_kept_the_copy_from_being_made_is_told() {
+        let held = held_text("shard 0 of the list of the tasks (TASKS)", std::time::Duration::from_millis(50));
         assert_eq!(
-            held_text("shard 0 of the list of the tasks (TASKS)", std::time::Duration::from_millis(50)),
-            "shard 0 of the list of the tasks (TASKS) stayed held for 50 ms as the copy of the program that reads the values was \
-             to be made, which would have waited for it forever"
+            held,
+            "shard 0 of the list of the tasks (TASKS) stayed held for 50 ms as the copy of the program that reads the \
+             values was to be made, which would have waited for it forever"
+        );
+        assert_eq!(missing_text(held.clone(), false), held);
+        assert_eq!(
+            missing_text(no_copy_text(&std::io::Error::from_raw_os_error(libc::EAGAIN)), true),
+            format!(
+                "the values after one that broke the copy reading them are missing: the system made no copy of the \
+                 program to read the values: {}",
+                std::io::Error::from_raw_os_error(libc::EAGAIN)
+            )
         );
     }
 

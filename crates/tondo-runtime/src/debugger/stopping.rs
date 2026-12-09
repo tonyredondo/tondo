@@ -921,10 +921,11 @@ pub(super) fn rendered(
         if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
             break;
         }
-        // What the copy takes before its first line, held while it is made
-        // so that it finds them free. A logpoint's copy shows its own frame
-        // alone and takes none of them: the condition it reads, the only
-        // lock it takes, is set by this thread, under the logpoints' `HIT`.
+        // What the copy takes before its first line or at a free, held
+        // while it is made so that it finds them free. A logpoint's copy
+        // shows its own frame alone, and takes none of the lists: what it
+        // shows runs while the other threads run, as the program at that
+        // line would.
         let held = match alone {
             true => None,
             false => match crate::tasks::copy_locks(COPY_LOCKS) {
@@ -932,13 +933,21 @@ pub(super) fn rendered(
                 Err(lock) => {
                     unsafe { (libc::close(ends[0]), libc::close(ends[1])) };
                     let lock = crate::tasks::lock_named(lock).unwrap_or_else(|| format!("the lock at {lock:#x}"));
-                    missing = Some(Missing::LeftOut(crate::diagnostics::held_text(&lock, COPY_LOCKS)));
+                    let why = crate::diagnostics::held_text(&lock, COPY_LOCKS);
+                    missing = Some(Missing::LeftOut(crate::diagnostics::missing_text(why, skipped > 0)));
                     break;
                 }
             },
         };
         match copy() {
-            -1 => break,
+            -1 => {
+                let error = std::io::Error::last_os_error();
+                drop(held);
+                unsafe { (libc::close(ends[0]), libc::close(ends[1])) };
+                let why = crate::diagnostics::no_copy_text(&error);
+                missing = Some(Missing::LeftOut(crate::diagnostics::missing_text(why, skipped > 0)));
+                break;
+            }
             0 => {
                 drop(held);
                 unsafe { libc::close(ends[0]) };
@@ -962,15 +971,28 @@ pub(super) fn rendered(
                         Err(_) => ended = true,
                     }
                 }
-                // Still at it past the deadline: what it does says why.
-                if !ended {
+                // It may have ended as the deadline passed, while this
+                // thread waited for the pipe: what it left there is read to
+                // the end, which its end closed.
+                let mut status = 0;
+                let reaped = !ended && unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) } == pid;
+                if reaped {
+                    while let Ok(read @ 1..) = pipe.read(&mut part) {
+                        text.extend_from_slice(&part[..read]);
+                    }
+                    ended = true;
+                }
+                // Still at it past the deadline: what it does says why, but
+                // to a logpoint, which shows what came and nothing more.
+                if !ended && !alone {
                     let state = crate::diagnostics::copy_state(pid);
                     missing = Some(Missing::Cut(crate::diagnostics::cut_text(DUMPING, state)));
                 }
-                let mut status = 0;
-                unsafe {
-                    libc::kill(pid, libc::SIGKILL);
-                    libc::waitpid(pid, &mut status, 0);
+                if !reaped {
+                    unsafe {
+                        libc::kill(pid, libc::SIGKILL);
+                        libc::waitpid(pid, &mut status, 0);
+                    }
                 }
                 // What came whole: a line cut short has no end.
                 let end = text.iter().rposition(|&b| b == b'\n').map_or(0, |at| at + 1);
