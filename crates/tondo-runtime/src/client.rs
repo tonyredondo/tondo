@@ -714,7 +714,7 @@ impl Client {
             // Its URL, the last of the redirects, is given once they end.
             url: String::new(),
             headers: parts.headers,
-            body: Received { incoming: Some(incoming), decoder, deadline, connection, room: PASSED - 1 },
+            body: Received { incoming: Some(incoming), decoder, deadline, sleep: None, connection, room: PASSED - 1 },
         })
     }
 }
@@ -727,6 +727,9 @@ pub(crate) struct Received {
     /// most responses, that come unencoded, would carry for nothing.
     decoder: Option<Box<Decoder>>,
     deadline: Option<Instant>,
+    /// What wakes a read of the body at the deadline, made at the first
+    /// read that waits.
+    sleep: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
     connection: Arc<crate::server::Turning>,
     /// How many more bytes the body may give once decoded, of the bound its
     /// reader gives (`ClientLimits.maxBodyBytes`, or `Response.limitBody`'s),
@@ -771,44 +774,80 @@ impl Received {
         if failure.0 == "too large" { self.past() } else { failure }
     }
 
-    /// The next chunk, or none once it ended.
-    pub(crate) async fn chunk(&mut self) -> Result<Option<Bytes>, Failure> {
+    /// The next chunk, or none once it ended, if it is there now; if not,
+    /// the waker is woken when it comes or when the request's time is up.
+    /// Polled by hand, so that a read of the body's stream tries it in
+    /// place, on its task, and the body keeps one timer: a future of
+    /// `frame()` under `timeout_at` for each chunk made one for each.
+    pub(crate) fn poll_chunk(
+        &mut self,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<Option<Bytes>, Failure>> {
+        use std::task::Poll;
         if self.passed() {
-            return Err(failed("too large", ""));
+            return Poll::Ready(Err(failed("too large", "")));
         }
         loop {
-            let Some(incoming) = self.incoming.as_mut() else { return Ok(None) };
-            let next = driven(&self.connection, incoming.frame());
-            let frame = match self.deadline {
-                Some(deadline) => tokio::time::timeout_at(deadline.into(), next)
-                    .await
-                    .map_err(|_| failed("timeout", "the request timed out"))?,
-                None => next.await,
+            let Some(incoming) = self.incoming.as_mut() else { return Poll::Ready(Ok(None)) };
+            // What the connection read is there at once, not at a worker's
+            // next turn.
+            self.connection.run();
+            let frame = match hyper::body::Body::poll_frame(std::pin::Pin::new(incoming), context) {
+                Poll::Ready(frame) => frame,
+                Poll::Pending => return self.timed_out(context),
             };
-            let data = match frame {
-                Some(Ok(frame)) => match frame.into_data() {
-                    Ok(data) => data,
-                    // Trailers.
-                    Err(_) => continue,
-                },
-                Some(Err(error)) => return Err(failed("body", with_causes(&error))),
-                None => {
-                    self.incoming = None;
-                    let Some(decoder) = self.decoder.take() else { return Ok(None) };
-                    let rest = (*decoder).finish(self.room).map_err(|f| self.refused(f))?;
-                    return Ok(Some(self.counted(rest)?).filter(|rest| !rest.is_empty()));
-                }
-            };
-            let room = self.room;
-            let decoded = match &mut self.decoder {
-                None => return self.counted(data).map(Some),
-                Some(decoder) => decoder.feed(&data, room),
-            };
-            let decoded = decoded.map_err(|f| self.refused(f))?;
-            if !decoded.is_empty() {
-                return self.counted(decoded).map(Some);
+            if let Some(chunk) = self.decoded(frame).transpose() {
+                return Poll::Ready(chunk);
             }
         }
+    }
+
+    /// Past the request's deadline, the body fails; until then its read
+    /// waits for that too.
+    fn timed_out(&mut self, context: &mut std::task::Context<'_>) -> std::task::Poll<Result<Option<Bytes>, Failure>> {
+        use std::future::Future;
+        let Some(deadline) = self.deadline else { return std::task::Poll::Pending };
+        // Its timer is the runtime's.
+        let _context = crate::http::runtime().enter();
+        let sleep = self.sleep.get_or_insert_with(|| Box::pin(tokio::time::sleep_until(deadline.into())));
+        sleep.as_mut().poll(context).map(|()| Err(failed("timeout", "the request timed out")))
+    }
+
+    /// What a frame gives: a chunk or the end, or nothing yet when it had
+    /// trailers or the decoder keeps its bytes until more come.
+    fn decoded(
+        &mut self,
+        frame: Option<Result<hyper::body::Frame<Bytes>, hyper::Error>>,
+    ) -> Result<Option<Option<Bytes>>, Failure> {
+        let data = match frame {
+            Some(Ok(frame)) => match frame.into_data() {
+                Ok(data) => data,
+                // Trailers.
+                Err(_) => return Ok(None),
+            },
+            Some(Err(error)) => return Err(failed("body", with_causes(&error))),
+            None => {
+                self.incoming = None;
+                let Some(decoder) = self.decoder.take() else { return Ok(Some(None)) };
+                let rest = (*decoder).finish(self.room).map_err(|f| self.refused(f))?;
+                return Ok(Some(Some(self.counted(rest)?).filter(|rest| !rest.is_empty())));
+            }
+        };
+        let room = self.room;
+        let decoded = match &mut self.decoder {
+            None => return self.counted(data).map(|data| Some(Some(data))),
+            Some(decoder) => decoder.feed(&data, room),
+        };
+        let decoded = decoded.map_err(|f| self.refused(f))?;
+        if decoded.is_empty() {
+            return Ok(None);
+        }
+        self.counted(decoded).map(|decoded| Some(Some(decoded)))
+    }
+
+    /// The next chunk, or none once it ended.
+    pub(crate) async fn chunk(&mut self) -> Result<Option<Bytes>, Failure> {
+        std::future::poll_fn(|context| self.poll_chunk(context)).await
     }
 
     /// How many bytes of the body are still to come, when its length is

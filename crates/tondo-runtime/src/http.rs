@@ -731,14 +731,32 @@ pub extern "C" fn tondo_rt_http_read_all(
     }
 }
 
-/// A response's body as the host of a stream: chunks as they arrive.
+/// A response's body as the host of a stream: chunks as they arrive, read
+/// on the task that reads the stream, which waits for them with the task,
+/// not a thread.
 struct Chunks {
-    body: Option<super::client::Received>,
+    body: crate::io::Arriving<Option<super::client::Received>>,
     chunk: Bytes,
     /// Whether another read took the body before this one.
     taken: bool,
     /// Whether to give the body's Windows-1252 as UTF-8.
     windows_1252: bool,
+    waiting: bool,
+    gave_up: Option<std::io::ErrorKind>,
+}
+
+/// The body's chunks, until its end, when the body is let go.
+impl crate::io::Pieces for Option<super::client::Received> {
+    type Piece = Result<Option<Bytes>, super::client::Failure>;
+
+    fn poll_piece(&mut self, context: &mut std::task::Context<'_>) -> std::task::Poll<Self::Piece> {
+        let Some(body) = self.as_mut() else { return std::task::Poll::Ready(Ok(None)) };
+        let chunk = std::task::ready!(body.poll_chunk(context));
+        if matches!(chunk, Ok(None)) {
+            *self = None;
+        }
+        std::task::Poll::Ready(chunk)
+    }
 }
 
 impl Host for Chunks {
@@ -747,11 +765,14 @@ impl Host for Chunks {
             return Err(std::io::Error::other(ALREADY_READ));
         }
         while self.chunk.is_empty() {
-            let Some(body) = self.body.as_mut() else { return Ok(0) };
-            match runtime().block_on(body.chunk()) {
+            let Some(next) = self.body.next() else {
+                self.waiting = true;
+                return Err(self.gave_up.unwrap_or(std::io::ErrorKind::WouldBlock).into());
+            };
+            match next {
                 Ok(Some(chunk)) if self.windows_1252 => self.chunk = windows_1252(&chunk).into_bytes().into(),
                 Ok(Some(chunk)) => self.chunk = chunk,
-                Ok(None) => self.body = None,
+                Ok(None) => return Ok(0),
                 // `json()`, which gave the bound, asks `passed` and says it.
                 Err(failure) if failure.0 == "too large" => {
                     return Err(std::io::Error::other("the body is larger than its bound"));
@@ -766,18 +787,29 @@ impl Host for Chunks {
     }
 
     fn passed(&self) -> bool {
-        self.body.as_ref().is_some_and(super::client::Received::passed)
+        self.body.look(|body, _| body.as_ref().is_some_and(super::client::Received::passed))
     }
 
     fn left(&self) -> Option<usize> {
         if self.windows_1252 || self.taken {
             return None;
         }
-        let rest = match &self.body {
-            Some(body) => body.left()?,
-            None => 0,
-        };
-        Some(self.chunk.len() + rest)
+        let (came, rest) = self.body.look(|body, came| {
+            let came = match came {
+                Some(Ok(Some(chunk))) => chunk.len(),
+                _ => 0,
+            };
+            (came, body.as_ref().map_or(Some(0), super::client::Received::left))
+        });
+        Some(self.chunk.len() + came + rest?)
+    }
+
+    fn blocked(&mut self) -> Option<crate::io::Ready> {
+        std::mem::take(&mut self.waiting).then(|| self.body.ready())
+    }
+
+    fn give_up(&mut self, kind: Option<std::io::ErrorKind>) {
+        self.gave_up = kind;
     }
 }
 
@@ -800,11 +832,15 @@ pub extern "C" fn tondo_rt_http_body(object: *mut NativeObject, windows_1252: u8
     if taken {
         *response.failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(("body", ALREADY_READ.into()));
     }
-    crate::io::stream(
-        Box::new(Chunks { body, chunk: Bytes::new(), taken, windows_1252: windows_1252 != 0 }),
-        Mode::Long,
-        false,
-    )
+    let chunks = Chunks {
+        body: crate::io::Arriving::Alone(body),
+        chunk: Bytes::new(),
+        taken,
+        windows_1252: windows_1252 != 0,
+        waiting: false,
+        gave_up: None,
+    };
+    crate::io::stream(Box::new(chunks), Mode::Ready, false)
 }
 
 /// Windows-1252 as text, as browsers read the labels of Latin-1 and ASCII

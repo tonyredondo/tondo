@@ -854,21 +854,26 @@ impl Turning {
                 Err(now) => seen = now,
             }
         }
-        loop {
-            let mut future = lock(&self.future);
-            if let Some(polled) = future.as_mut()
-                && polled.as_mut().poll(&mut Context::from_waker(&self.waker)).is_ready()
-            {
-                *future = None;
-                self.done.store(true, SeqCst);
-                lock(&self.held).take();
+        // The task must not wait in the middle of the poll, wherever it is
+        // polled: a stream let go there, as the body of a request the
+        // connection no longer sends, closes after it, as closing may wait.
+        super::io::held(|| {
+            loop {
+                let mut future = lock(&self.future);
+                if let Some(polled) = future.as_mut()
+                    && polled.as_mut().poll(&mut Context::from_waker(&self.waker)).is_ready()
+                {
+                    *future = None;
+                    self.done.store(true, SeqCst);
+                    lock(&self.held).take();
+                }
+                drop(future);
+                if self.polling.compare_exchange(POLLING, IDLE, AcqRel, Acquire).is_ok() {
+                    return;
+                }
+                self.polling.store(POLLING, SeqCst);
             }
-            drop(future);
-            if self.polling.compare_exchange(POLLING, IDLE, AcqRel, Acquire).is_ok() {
-                return;
-            }
-            self.polling.store(POLLING, SeqCst);
-        }
+        });
     }
 
     /// Polls it at a worker's next turn.
@@ -912,7 +917,8 @@ impl std::task::Wake for Woken {
 impl super::tasks::Turned for Turning {
     fn turn(self: Arc<Self>) {
         self.queued.store(false, std::sync::atomic::Ordering::SeqCst);
-        super::io::polled_here(|| self.run());
+        let _context = super::http::runtime().enter();
+        self.run();
     }
 }
 

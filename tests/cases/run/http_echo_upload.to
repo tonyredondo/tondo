@@ -1,0 +1,37 @@
+// A body sent from a file as it is read, which the server sends back as it
+// reads it, is read by the client, with `json()`, while its upload still
+// goes: the read polls the connection on its task, and the file's stream,
+// which the connection lets go once it sent it, closes after that poll.
+import std.console
+import std.fs
+import std.http
+import std.json
+import std.time
+
+fn main(): !(http.HttpError | fs.FsError) {
+    let path = fs.createTemporaryFile(pattern: "upload-*.json")?
+    var numbers: Array[Int] = []
+    for number in 0..200_000 {
+        numbers.push(number)
+    }
+    fs.writeText(path, json.encode(numbers))?
+    var app = http.App()
+    app.post("/echo", request => http.Reply.stream(request.body(), contentType: "application/json"))
+    let server = app.start()?
+    let client = http.Client(baseUrl: server.url(), timeout: time.seconds(60))
+    for _ in 0..3 {
+        let file = fs.open(path, fs.OpenMode.Read)?
+        let back: Array[Int] = client.post("/echo", body: http.Body.stream(file.reader()))?.json()?
+        var sum = 0
+        for number in back {
+            sum += number
+        }
+        console.println("{back.length()} numbers, {sum}")
+    }
+    server.stop()
+    fs.remove(path)?
+}
+
+// expect-stdout: 200000 numbers, 19999900000
+// expect-stdout: 200000 numbers, 19999900000
+// expect-stdout: 200000 numbers, 19999900000

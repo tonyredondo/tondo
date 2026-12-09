@@ -1102,14 +1102,12 @@ fn polled<F: std::future::Future>(
     holding(|| future.poll(&mut std::task::Context::from_waker(waker)))
 }
 
-/// Runs the poll of a future of the host at a worker's turn, in the
-/// runtime's context; the streams it let go are closed on a thread of the
-/// pool, as closing may wait.
-pub(crate) fn polled_here(poll: impl FnOnce()) {
-    let ((), let_go) = {
-        let _context = super::http::runtime().enter();
-        holding(poll)
-    };
+/// Runs the poll of a future of the host, at a worker's turn or in place
+/// on a task: the streams it let go are closed after it, on a thread of the
+/// pool, as closing may wait, and the task must not wait in the middle of
+/// the poll.
+pub(crate) fn held(poll: impl FnOnce()) {
+    let ((), let_go) = holding(poll);
     close_later(let_go);
 }
 
