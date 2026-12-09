@@ -11,19 +11,30 @@ use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 /// The mean number of bytes between two samples, which
 /// `profile.startMemory(every:)` sets.
-pub(crate) static RATE: AtomicU64 = AtomicU64::new(512 * 1024);
+static RATE: AtomicU64 = AtomicU64::new(512 * 1024);
+
+/// How many times the rate was set.
+static RATES: AtomicU64 = AtomicU64::new(0);
 
 /// The mean number of bytes between two samples.
 pub(crate) fn rate() -> u64 {
     RATE.load(Ordering::Relaxed)
 }
 
+/// Sets the mean number of bytes between two samples, from each thread's
+/// next allocation: the bytes it had left before its next sample, drawn at
+/// the rate before, could outlast what it allocates.
+pub(crate) fn set_rate(rate: u64) {
+    RATE.store(rate, Ordering::Relaxed);
+    RATES.fetch_add(1, Ordering::Relaxed);
+}
+
 thread_local! {
     /// Bytes this thread allocates before its next sample, 0 before its
-    /// first allocation, on the heap and in regions; and the state of its
-    /// random numbers.
-    static UNTIL: Cell<i64> = const { Cell::new(0) };
-    static REGION_UNTIL: Cell<i64> = const { Cell::new(0) };
+    /// first allocation, on the heap and in regions, with the times the
+    /// rate was set as it drew them; and the state of its random numbers.
+    static UNTIL: Cell<(i64, u64)> = const { Cell::new((0, 0)) };
+    static REGION_UNTIL: Cell<(i64, u64)> = const { Cell::new((0, 0)) };
     static SEED: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -82,7 +93,7 @@ pub(crate) fn prepare() {
     // `TONDO_HEAP_RATE`: bytes between two samples, for a closer count.
     let asked = super::config::config().heap_rate.as_deref().and_then(|rate| rate.parse::<u64>().ok());
     if let Some(rate) = asked.filter(|&rate| rate > 0) {
-        RATE.store(rate, Ordering::Relaxed);
+        set_rate(rate);
     }
     if SAMPLES.load(Ordering::Acquire).is_null() {
         SAMPLES.store(super::zeroed(BUCKETS * WAYS), Ordering::Release);
@@ -188,14 +199,15 @@ pub(crate) fn region_allocated(address: usize, size: usize) -> bool {
 
 /// Whether the bytes until the next sample are spent, counting `size`.
 #[inline]
-fn due(until: &'static std::thread::LocalKey<Cell<i64>>, size: usize) -> bool {
+fn due(until: &'static std::thread::LocalKey<Cell<(i64, u64)>>, size: usize) -> bool {
+    let rates = RATES.load(Ordering::Relaxed);
     until.with(|until| {
-        let mut left = until.get();
-        if left == 0 {
+        let (mut left, drawn) = until.get();
+        if left == 0 || drawn != rates {
             left = interval();
         }
         left -= size as i64;
-        until.set(if left > 0 { left } else { interval() });
+        until.set((if left > 0 { left } else { interval() }, rates));
         left <= 0
     })
 }
@@ -524,5 +536,24 @@ mod tests {
             );
         }
         assert_eq!(super::objects_shard_at(0x10), None);
+    }
+
+    /// A rate set while a thread waits for its next sample, as
+    /// `profile.startMemory(every:)` sets it in a program the tools watch
+    /// from its start, holds from that thread's next allocation.
+    #[test]
+    fn a_rate_set_holds_from_the_next_allocation() {
+        std::thread::spawn(|| {
+            let before = super::rate();
+            super::set_rate(1 << 50);
+            let first = super::due(&super::UNTIL, 1);
+            super::set_rate(1);
+            let then = super::due(&super::UNTIL, 64);
+            super::set_rate(before);
+            assert!(!first);
+            assert!(then, "the bytes drawn at the rate before still had to be spent");
+        })
+        .join()
+        .unwrap();
     }
 }

@@ -550,7 +550,7 @@ fn kept_samples(samples: &[Sample]) -> Vec<(u32, u32, Vec<usize>, u64)> {
 /// now on, one allocation for about each `every` bytes.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_profile_memory_start(every: i64) {
-    super::heap::RATE.store(every.max(1) as u64, Ordering::Relaxed);
+    super::heap::set_rate(every.max(1) as u64);
     super::heap::prepare();
     super::diagnostics::hook(super::diagnostics::WATCHED);
 }
