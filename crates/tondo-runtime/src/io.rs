@@ -355,8 +355,7 @@ impl<P: Pieces> Arriving<P> {
             *self = Arriving::Shared(Arc::new(Waited { pieces: Mutex::new((pieces, None)), tasks }));
         }
         let Arriving::Shared(waited) = self else { unreachable!("the pieces were shared") };
-        let waited = waited.clone();
-        Ready::Other(Box::pin(std::future::poll_fn(move |context| waited.wait(context))))
+        Ready::Other(Box::pin(Next { waited: waited.clone(), task: None }))
     }
 
     /// What `look` says of the pieces and of a piece that came as a task
@@ -396,6 +395,34 @@ impl<P: Pieces> Waited<P> {
         // Its waker, kept, would make the task's next wait a new one.
         self.tasks.lock().unwrap_or_else(|e| e.into_inner()).retain(|waiting| !waiting.will_wake(task));
         std::task::Poll::Ready(())
+    }
+}
+
+/// A read's wait for the next piece. One that ends before a piece came,
+/// as a cancel or a deadline ends it, takes its task's waker back: kept,
+/// the wakers of the waits given up would pile up while no piece comes.
+struct Next<P: Pieces> {
+    waited: Arc<Waited<P>>,
+    /// The waker it gave the pieces' tasks, while it waits.
+    task: Option<std::task::Waker>,
+}
+
+impl<P: Pieces> std::future::Future for Next<P> {
+    type Output = ();
+
+    fn poll(self: std::pin::Pin<&mut Self>, context: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        let next = self.get_mut();
+        let polled = next.waited.wait(context);
+        next.task = polled.is_pending().then(|| context.waker().clone());
+        polled
+    }
+}
+
+impl<P: Pieces> Drop for Next<P> {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            self.waited.tasks.lock().unwrap_or_else(|e| e.into_inner()).retain(|waiting| !waiting.will_wake(&task));
+        }
     }
 }
 
@@ -1737,5 +1764,23 @@ mod tests {
         }
         assert_eq!(arriving.take(&mut waiting, None).unwrap(), 7);
         assert!(!waiting);
+    }
+
+    /// A wait that ends before a piece came, as a cancel ends it, keeps no
+    /// waker of its task: those of the waits given up, each a new one,
+    /// would pile up while no piece comes.
+    #[test]
+    fn a_wait_given_up_keeps_no_waker() {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::sync::Arc;
+        use std::task::{Context, Waker};
+        let mut arriving = super::Arriving::Alone(Line::default());
+        let tasks: Vec<Arc<Woken>> = (0..3).map(|_| Arc::default()).collect();
+        for task in &tasks {
+            let mut ready = arriving.ready();
+            assert!(Pin::new(&mut ready).poll(&mut Context::from_waker(&Waker::from(task.clone()))).is_pending());
+        }
+        assert!(tasks.iter().all(|task| Arc::strong_count(task) == 1));
     }
 }
