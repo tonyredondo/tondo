@@ -301,7 +301,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     continue;
                 }
                 // What the host has ready to poll comes first.
-                if HOST_READY_COUNT.load(Ordering::SeqCst) > 0 {
+                if host_waits() {
                     drop(queue);
                     turn_host();
                     queue = self::queue();
@@ -489,11 +489,13 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 (looked, rested, unkept) = (false, true, back_from_wait(&mut queue, next));
             }
         };
-        // Found: the next worker looks, if more wait anywhere.
+        // Found: the next worker looks, if more wait anywhere, the host's
+        // futures too: the one it was woken for may have been one of them,
+        // whose wake went where none waited (`asleep_in`).
         let mut more = more;
         if let Some(domain) = seeker.take() {
             SEEKING[domain].store(false, Ordering::SeqCst);
-            more = more || waiting_somewhere() || !queue().runnable.is_empty();
+            more = more || waiting_somewhere() || !queue().runnable.is_empty() || host_waits();
         }
         if more {
             wake_idle();
@@ -529,7 +531,7 @@ fn leaves(queue: MutexGuard<'static, Queue>, sought: Option<usize>, rested: bool
     if let Some(domain) = sought {
         SEEKING[domain].store(false, Ordering::SeqCst);
     }
-    let waits = waiting_somewhere() || !queue.runnable.is_empty() || !queue.timers.is_empty();
+    let waits = waiting_somewhere() || !queue.runnable.is_empty() || !queue.timers.is_empty() || host_waits();
     if (sought.is_some() || rested) && waits {
         wake_one(queue);
     } else if unkept {
@@ -726,9 +728,14 @@ pub(crate) fn poll_soon(future: Arc<dyn Turned>) {
     }
 }
 
+/// Whether the host has futures ready that no worker turned yet.
+fn host_waits() -> bool {
+    HOST_READY_COUNT.load(Ordering::SeqCst) > 0
+}
+
 /// Polls what the host has ready.
 pub(super) fn turn_host() {
-    if HOST_READY_COUNT.load(Ordering::SeqCst) == 0 {
+    if !host_waits() {
         return;
     }
     // What they allocate is sampled with this thread's stack, which a
