@@ -1,9 +1,10 @@
 // A read of a body that gives up, at the deadline of the `within` it
 // waits in, leaves the body as it was: the line that comes after it is the
-// next read's, of a response's body and of a request's. The sleeps after
-// each line is sent only let it arrive before the read that follows,
-// which reads it however late it comes; the ends that come late end a
-// read that would wait for nothing.
+// next read's, of a response's body and of a request's. The read that
+// follows must find the line there, as a read that waits for it would get
+// it however the give-up left the body: the sleeps after each line is sent
+// let it arrive, 200 ms, as the cases keep between the events they order.
+// The ends that come late end a read that would wait for nothing.
 import std.console
 import std.http
 import std.io
@@ -42,7 +43,7 @@ fn main(): !(http.HttpError | io.IoError) {
     console.println("the response's read gave up: {given.isErr()}")
     _ = lines.writeLine("second")
     spawn detached closeLater(lines, time.seconds(1))
-    time.sleep(time.milliseconds(100))
+    time.sleep(time.milliseconds(200))
     console.println(response.readLine()? ?? "none")
     console.println(response.readLine()? ?? "the end")
 
@@ -52,7 +53,7 @@ fn main(): !(http.HttpError | io.IoError) {
     console.println("the request's read gave up: {heard.receive() ?? false}")
     _ = upload.writeLine("second")
     spawn detached closeLater(upload, time.seconds(1))
-    time.sleep(time.milliseconds(100))
+    time.sleep(time.milliseconds(200))
     sent.send(true)
     console.println(posted.wait()?.text()?)
     server.stop()

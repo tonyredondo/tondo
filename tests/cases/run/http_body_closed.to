@@ -4,7 +4,10 @@
 // body let go closes its connection, which the server sees. A read that
 // waits is bounded by a receive with a timeout, not by a `within` around
 // the wait for its task, which crashes when its deadline ends that wait:
-// with that mended, the bound can be the task's wait again.
+// with that mended, the bound can be the task's wait again. On one worker,
+// a task that neither runs, as the one that closes does, nor is ready to
+// run waits: the close comes once the reader said its first line and no
+// task is ready, so as its second read waits.
 import std.console
 import std.diagnostics
 import std.http
@@ -25,11 +28,24 @@ fn reader(body: io.Reader, said: Sender[String]) {
     said.send(readOne(body))
 }
 
+fn readyTasks(): Int {
+    var ready = 0
+    for metric in diagnostics.metrics() {
+        if metric.name == "tasks.ready" {
+            ready = metric.value
+        }
+    }
+    ready
+}
+
 // Closes a body as a read of it waits, after that read's first line.
 fn closedAsItWaits(body: io.Reader): String {
     let (said, heard) = channel[String](2)
     spawn detached reader(body, said)
     _ = heard.receive()
+    for readyTasks() > 0 {
+        time.sleep(time.milliseconds(1))
+    }
     _ = body.close()
     heard.receive(timeout: time.seconds(5)) ?? "still waiting"
 }
@@ -100,6 +116,7 @@ fn main(): !(http.HttpError | io.IoError) {
     server.stop()
 }
 
+// expect-env: TONDO_WORKERS=1
 // expect-stdout: a response's body closed before a read: closed
 // expect-stdout: a response's body closed as a read waits: closed
 // expect-stdout: their connections closed: true

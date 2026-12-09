@@ -50,6 +50,9 @@ fn main(): !(http.HttpError | net.NetError | fs.FsError) {
             let body = request.body()
             let (one, two) = (spawn failedAt(body), spawn failedAt(body)).wait()
             let gap = if one < two { two.since(one) } else { one.since(two) }
+            // The second fails as the first does, where it waited a whole
+            // bodyTimeout more, a second, before: half of that tells the
+            // two apart, past a stop of the program of up to 150 ms.
             http.Reply.text(
                 if gap < time.milliseconds(500) {
                     "the second at once\n"
