@@ -11011,9 +11011,22 @@ sets no timer, in 15 runs of 15. Read as the worker comes back, against
 5c6d8618 in three runs, the benchmarks of the tasks, the runtime, HTTP
 and the network moved by -0.1% to +0.4% in instructions, `net echo
 1x1000` by 0.3% to 0.4% and `spawn 1000` within its own noise, -1.0% to
-+0.9%: the keeper's bookkeeping at each wait. `net echo 1MiB`'s bytes
-take one of a few values from run to run, the higher in 5 runs of 15 with
-5c6d8618 and 7 with the first form of the mend.
++0.9%. That is not the keeper's bookkeeping: a wait for a moment, as of
+a worker that looks again in 20 µs, took a ticket too, and taking one
+only while a timer waits left `net echo 1x1000` at +0.4%; nor the wake
+for the timer, as `keep_timers` taken out of the loop left it at +0.3 to
++0.4%. Of the runtime's functions only `work_loop` runs more: the read of
+the first timer as a worker comes back, the test after its pick, and the
+code made of the function, 176 instructions longer, where the others
+changed only where the queue's fields are. Neither change went in, as
+neither moved the count. Against Go, measured the same morning, `net
+echo 1x1000` took 11.46 to 11.55 ms with the mend, 11.61 to 11.72 with
+5c6d8618, and 11.60 to 11.77 with Go, and `net tls echo 1x1000` 13.11 to
+13.71, 13.16 to 13.48, and 12.44 to 12.67: the first is even with Go on
+both sides of its noise, and the second was behind Go before the mend.
+`net echo 1MiB`'s bytes take one of a few values from run to run, the
+higher in 5 runs of 15 with 5c6d8618 and 7 with the first form of the
+mend.
 
 workers_timer_domains.to ends with P0020 in 20 runs of 20 at 5c6d8618,
 and in as many on two cores, where the three share the first and the two
