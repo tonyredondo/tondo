@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type payload struct {
@@ -247,6 +248,21 @@ func BenchmarkNet(b *testing.B) {
 	defer connection.Close()
 	lines := bufio.NewReader(connection)
 	b.Run("echo 1x1000", func(b *testing.B) {
+		for b.Loop() {
+			sinkInt = roundTrips(connection, lines, 1000)
+		}
+	})
+	// The same while a goroutine waits for an hour, as a server always has
+	// a timer pending.
+	b.Run("echo 1x1000 with a timer", func(b *testing.B) {
+		stop := make(chan struct{})
+		defer close(stop)
+		go func() {
+			select {
+			case <-time.After(time.Hour):
+			case <-stop:
+			}
+		}()
 		for b.Loop() {
 			sinkInt = roundTrips(connection, lines, 1000)
 		}

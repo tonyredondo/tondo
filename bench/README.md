@@ -46,7 +46,10 @@ The rows of `http/` and `net/` run a server and its clients in one
 process, so a row mixes the two sides of each request, which a profile
 tells apart: HTTP/1.1 in the clear and HTTP/2 over TLS, as Tondo's client
 and server negotiate them, with the certificate in `tondo/src/tls`, made
-for these benchmarks alone.
+for these benchmarks alone. `net/echo 1x1000 with a timer` is `net/echo
+1x1000` while a task sleeps for an hour, a goroutine in Go, as a server
+always has a timer pending: the only row with one, where what the
+scheduler does to keep a timer while its workers wait shows.
 
 The rows of `programs/` are small programs, each a shape programs have,
 that combine what the other rows measure alone, so that a change is judged

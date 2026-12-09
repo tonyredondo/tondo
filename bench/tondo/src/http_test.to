@@ -1,7 +1,9 @@
+import std.diagnostics
 import std.embed
 import std.http
 import std.net
 import std.testing
+import std.time
 
 type Payload = {
     name: String
@@ -160,12 +162,27 @@ fn roundTrips(stream: net.Stream, count: Int): Int ! net.NetError {
     total
 }
 
+fn sleepsLong() {
+    time.sleep(time.hours(1))
+}
+
+/// Once the timer of a task asleep is set.
+fn timerSet() {
+    for not diagnostics.metrics().any(each => each.name == "timers.pending" and each.value > 0) {}
+}
+
 test net {
     let listener = net.listen("127.0.0.1", 0)?
     let server = spawn serve(listener)
     let stream = net.connect("127.0.0.1", listener.address().port)?
     // bench/go gives the same.
     assert(testing.bench("echo 1x1000", () => roundTrips(stream, 1000))? == 7890)
+    // The same while a task sleeps for an hour, as a server always has a
+    // timer pending.
+    let sleeper = spawn sleepsLong()
+    timerSet()
+    assert(testing.bench("echo 1x1000 with a timer", () => roundTrips(stream, 1000))? == 7890)
+    sleeper.cancel()
     stream.close()?
     server.cancel()
     // A mebibyte written to a server that reads it whole and sends it back.
