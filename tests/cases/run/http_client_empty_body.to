@@ -1,0 +1,45 @@
+// A client keeps one empty body for its requests that have none, which
+// many tasks share as they send through it at once: each such request goes
+// with no body, and a request with a body between them sends its own.
+import std.console
+import std.http
+
+fn sized(request: http.Request): http.Reply ! http.Problem {
+    http.Reply.text("{request.method()} {request.bytes()?.length()}")
+}
+
+fn ask(client: http.Client, task: Int): Int ! http.HttpError {
+    var right = 0
+    for index in 0..20 {
+        let (reply, expected) = match index % 4 {
+            0 => {
+                let text = "task {task}"
+                (client.post("/size", body: http.Body.text(text))?.text()?, "POST {text.length()}")
+            }
+            1 => (client.delete("/size")?.text()?, "DELETE 0")
+            _ => (client.get("/size")?.text()?, "GET 0")
+        }
+        if reply == expected {
+            right += 1
+        }
+    }
+    right
+}
+
+fn main(): !http.HttpError {
+    var app = http.App()
+    app.get("/size", sized)
+    app.post("/size", sized)
+    app.delete("/size", sized)
+    let server = app.start()?
+    let client = http.Client(baseUrl: server.url())
+    let tasks = for task in 0..64 { spawn ask(client, task) }
+    var right = 0
+    for answered in tasks.waitOrCancel()? {
+        right += answered
+    }
+    console.println("{right} of 1280 requests sent as they were made")
+    server.stop()
+}
+
+// expect-stdout: 1280 of 1280 requests sent as they were made

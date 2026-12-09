@@ -200,11 +200,12 @@ fn withQuery(url: String, query: Map[String, String]): String {
     "{url}{separator}{pairs.join("&")}"
 }
 
-/// The runtime's body for a request.
-fn native(body: Body?): httpNative.Native ! HttpError {
+/// The runtime's body for a request; `empty` for one without, which the
+/// runtime never takes.
+fn native(body: Body?, empty: httpNative.Native): httpNative.Native ! HttpError {
     let content = match body {
         some(given) => given.content
-        none => return httpNative.bodyEmpty()
+        none => return empty
     }
     match content {
         Content.Data(bytes, contentType) => httpNative.bodyBytes(bytes, contentType)

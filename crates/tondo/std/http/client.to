@@ -368,6 +368,8 @@ impl Iterator[Event ! HttpError] for Events {
 /// ```
 pub type Client = {
     priv native: httpNative.Native
+    // The body of its requests that have none, which they share.
+    priv empty: httpNative.Native
     priv base: String
     priv defaults: Map[String, String]
     priv limit: __time.Duration?
@@ -467,6 +469,7 @@ pub fn Client(
     )
     Client {
         native: connection
+        empty: httpNative.bodyEmpty()
         base: baseUrl
         defaults: headers
         limit: timeout
@@ -572,11 +575,11 @@ pub fn Client.request(
     }
     // Without hooks, no chain of closures to make for each request.
     if self.hooks.isEmpty() {
-        return deliver(self.native, request, limit, self.most)?
+        return deliver(self.native, self.empty, request, limit, self.most)?
     }
-    let (connection, most) = (self.native, self.most)
+    let (connection, empty, most) = (self.native, self.empty, self.most)
     var outgoing: fn(ClientRequest): Response ! HttpError = given =>
-        deliver(connection, given, limit, most)?
+        deliver(connection, empty, given, limit, most)?
     for hook in self.hooks.reversed() {
         outgoing = hooked(hook, outgoing)
     }
@@ -605,6 +608,7 @@ fn hooked(
 /// Sends a request, with a limit in milliseconds, or 0 for none.
 fn deliver(
     connection: httpNative.Native,
+    empty: httpNative.Native,
     request: ClientRequest,
     limit: Int,
     most: Int,
@@ -619,7 +623,7 @@ fn deliver(
         request.method,
         request.url,
         pairs,
-        native(request.body)?,
+        native(request.body, empty)?,
         limit,
     )
     failed(sent)?
