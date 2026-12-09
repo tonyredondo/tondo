@@ -259,11 +259,14 @@ pub(crate) fn text(s: *const Str) -> String {
 }
 
 pub(crate) fn strings(array: *mut ArrayHeader) -> Vec<String> {
-    if array.is_null() {
-        return Vec::new();
-    }
-    let count = unsafe { (*array).len };
-    (0..count).map(|i| text(unsafe { *(element(array, 8, i) as *const *const Str) })).collect()
+    texts(array).map(str::to_owned).collect()
+}
+
+/// The texts of an array of the program's where they are, for as long as
+/// the call that was given the array, which holds it.
+pub(crate) fn texts<'a>(array: *mut ArrayHeader) -> impl Iterator<Item = &'a str> {
+    let count = if array.is_null() { 0 } else { unsafe { (*array).len } };
+    (0..count).map(move |i| unsafe { crate::str_text(&*(element(array, 8, i) as *const *const Str)) })
 }
 
 /// The roots TLS trusts: the system's, or Mozilla's when the system has

@@ -7,7 +7,7 @@
 //! out with ranges, so a download can resume, and uploads go to disk as they
 //! arrive.
 
-use super::http::{Failure, Source, blocking, runtime, socket, stream_of, strings, text, wait};
+use super::http::{Failure, Source, blocking, runtime, socket, stream_of, strings, text, texts, wait};
 use super::native::{self, NativeObject};
 use super::net::{Polled, Wire};
 use super::poll::{Direction, Registered};
@@ -442,17 +442,17 @@ fn plain(status: u16, message: &str) -> hyper::Response<Body> {
     response
 }
 
-/// A response with the status and headers, names and values in turn.
-fn response(status: i64, headers: &[String], body: Body) -> hyper::Response<Body> {
+/// A response with the status and headers, names and values in turn, read
+/// where they are: a handler's come from the array of its reply.
+fn response<'a>(status: i64, headers: impl IntoIterator<Item = &'a str>, body: Body) -> hyper::Response<Body> {
     let mut builder = hyper::Response::builder().status(u16::try_from(status).unwrap_or(500));
-    for pair in headers.chunks(2) {
-        if let [name, value] = pair {
-            builder = match (hyper::header::HeaderName::try_from(name.as_str()), super::client::header_value(value)) {
-                (Ok(name), Ok(value)) => builder.header(name, value),
-                // The builder keeps what is wrong with them, which the reply says.
-                _ => builder.header(name.as_str(), value.as_str()),
-            };
-        }
+    let mut headers = headers.into_iter();
+    while let (Some(name), Some(value)) = (headers.next(), headers.next()) {
+        builder = match (hyper::header::HeaderName::try_from(name), super::client::header_value(value)) {
+            (Ok(name), Ok(value)) => builder.header(name, value),
+            // The builder keeps what is wrong with them, which the reply says.
+            _ => builder.header(name, value),
+        };
     }
     builder.body(body).unwrap_or_else(|error| plain(500, &format!("a header is not valid: {error}")))
 }
@@ -1566,7 +1566,8 @@ pub extern "C" fn tondo_rt_http_respond(
     headers: *mut ArrayHeader,
     data: *mut ArrayHeader,
 ) {
-    request(object).send(response(status, &strings(headers), full(unsafe { array_items::<u8>(data) }.to_vec())));
+    let body = full(Bytes::copy_from_slice(unsafe { array_items::<u8>(data) }));
+    request(object).send(response(status, texts(headers), body));
 }
 
 /// Responds with a text, which the body reads where it is, without a copy.
@@ -1577,9 +1578,16 @@ pub unsafe extern "C" fn tondo_rt_http_respond_text(
     headers: *mut ArrayHeader,
     text: *mut Str,
 ) {
-    unsafe { super::strings::tondo_rt_str_retain(text) };
-    let body = full(Bytes::from_owner(Held(text)));
-    request(object).send(response(status, &strings(headers), body));
+    // A short text is in its word, and a copy of it costs less than holding it.
+    let body = match unsafe { super::strings::str_bytes(&text) } {
+        [] => Body::Empty,
+        bytes if super::strings::short(text) => full(Bytes::copy_from_slice(bytes)),
+        _ => {
+            unsafe { super::strings::tondo_rt_str_retain(text) };
+            full(Bytes::from_owner(Held(text)))
+        }
+    };
+    request(object).send(response(status, texts(headers), body));
 }
 
 /// A text of the program that a reply's body reads where it is, held until
@@ -1614,7 +1622,7 @@ pub unsafe extern "C" fn tondo_rt_http_respond_stream(
     let frames = stream_of(Source(input)).map(|chunk| chunk.map(Frame::data));
     request(object).send(response(
         status,
-        &strings(headers),
+        texts(headers),
         Body::Stream(BodyExt::boxed_unsync(StreamBody::new(frames))),
     ));
 }
@@ -1680,7 +1688,7 @@ pub unsafe extern "C" fn tondo_rt_http_respond_trailed(
     });
     request(object).send(response(
         status,
-        &strings(headers),
+        texts(headers),
         Body::Stream(BodyExt::boxed_unsync(StreamBody::new(frames.chain(last)))),
     ));
 }
@@ -1871,7 +1879,7 @@ fn respond_entity(r: &Request, mut extra: Vec<String>, entity: Entity, body: imp
         extra.extend(["last-modified".into(), last_modified.clone()]);
     }
     if unchanged {
-        r.send(response(304, &extra, Body::Empty));
+        r.send(response(304, extra.iter().map(String::as_str), Body::Empty));
         return;
     }
     // A range holds only while the file is the one `If-Range` names.
@@ -1880,7 +1888,7 @@ fn respond_entity(r: &Request, mut extra: Vec<String>, entity: Entity, body: imp
         Some(Ok(Some((first, last)))) => (206, first, last),
         Some(Err(())) => {
             extra.extend(["content-range".into(), format!("bytes */{length}")]);
-            r.send(response(416, &extra, Body::Empty));
+            r.send(response(416, extra.iter().map(String::as_str), Body::Empty));
             return;
         }
         _ => (200, 0, length.saturating_sub(1)),
@@ -1891,10 +1899,10 @@ fn respond_entity(r: &Request, mut extra: Vec<String>, entity: Entity, body: imp
         extra.extend(["content-range".into(), format!("bytes {first}-{last}/{length}")]);
     }
     if r.method == hyper::Method::HEAD || size == 0 {
-        r.send(response(status, &extra, Body::Empty));
+        r.send(response(status, extra.iter().map(String::as_str), Body::Empty));
         return;
     }
-    r.send(response(status, &extra, body(first, size)));
+    r.send(response(status, extra.iter().map(String::as_str), body(first, size)));
 }
 
 /// Writes the body to a file as it arrives, from `offset` on, which keeps
@@ -2148,18 +2156,8 @@ pub extern "C" fn tondo_rt_http_accept_websocket(object: *mut NativeObject) -> *
         return failed("the request does not open a WebSocket");
     };
     let accept = derive_accept_key(key.as_bytes());
-    r.send(response(
-        101,
-        &[
-            "upgrade".into(),
-            "websocket".into(),
-            "connection".into(),
-            "Upgrade".into(),
-            "sec-websocket-accept".into(),
-            accept,
-        ],
-        Body::Empty,
-    ));
+    let headers = ["upgrade", "websocket", "connection", "Upgrade", "sec-websocket-accept", accept.as_str()];
+    r.send(response(101, headers, Body::Empty));
     let upgraded = wait(async move {
         let upgraded = upgrade.await?;
         let io = hyper_util::rt::TokioIo::new(upgraded);

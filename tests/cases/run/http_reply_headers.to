@@ -1,0 +1,32 @@
+// A reply's headers go out as its handler gave them, a common value and
+// any other alike; one that is not valid makes the reply a `500` that says
+// so.
+
+import std.console
+import std.http
+
+fn main(): !http.HttpError {
+    var app = http.App()
+    app.get(
+        "/given",
+        _ => http.Reply
+            .json([1, 2])
+            .header("X-Kind", "text/plain; charset=utf-8")
+            .header("X-Other", "ä value"),
+    )
+    app.get("/bad", _ => http.Reply.text("never sent").header("X-Bad", "one\ntwo"))
+    let server = app.start(port: 0)?
+    let web = http.Client(baseUrl: server.url())
+    let given = web.get("/given")?
+    console.println(
+        "{given.status()} {given.header("content-type") ?? ""}, {given.header("x-kind") ?? ""}, {given.header("x-other") ?? ""}",
+    )
+    match web.get("/bad") {
+        err(http.HttpError.Status(bad)) => console.println("{bad.status()} {bad.text() ?? ""}")
+        other => console.println("not a status: {other.isOk()}")
+    }
+    server.stop()
+}
+
+// expect-stdout: 200 application/json, text/plain; charset=utf-8, ä value
+// expect-stdout: 500 a header is not valid: failed to parse header value
