@@ -292,8 +292,9 @@ fn domain_to_wake(queue: &Queue, here: usize) -> Option<usize> {
 fn wake_in(mut queue: MutexGuard<'static, Queue>, domain: usize) {
     queue.waking[domain] = true;
     SEEKING[domain].store(true, Ordering::SeqCst);
+    let asleep = asleep_in(&queue, domain);
     drop(queue);
-    READY[domain].notify_one();
+    asleep.notify_one();
 }
 
 /// A domain where a worker sleeps, `here` first.
@@ -459,24 +460,47 @@ pub(crate) fn host_work_ended() {
     }
 }
 
-/// A retirement became owed, under the queue's lock: every worker that
-/// sleeps looks, and the one in the network's wait, as only a worker the
-/// runtime added pays it and which of them sleeps is not known. One that was
-/// given finds nothing to do and sleeps again, as after a stray wake: this
-/// wake neither takes nor sets `waking` and `SEEKING`, which are the tasks'.
-/// A worker that cannot pay wakes nobody for it on its way to sleep, so that
-/// two given ones never wake each other in turn.
+/// A retirement became owed, under the queue's lock: the workers that may
+/// pay it look, those the runtime added, every one asleep, as which of them
+/// pays is not known, and the one in the network's wait if it is one. The
+/// given ones sleep apart and are not woken, as they would only sleep
+/// again. This wake neither takes nor sets `waking` and `SEEKING`, which
+/// are the tasks'. A worker that cannot pay wakes nobody for it on its way
+/// to sleep.
 pub(super) fn wake_for_retirement(queue: &Queue) {
-    for (ready, &idle) in READY.iter().zip(&queue.idle_in).take(super::domains::count()) {
-        if idle > 0 {
+    for (ready, &added) in READY_ADDED.iter().zip(&queue.added_in).take(super::domains::count()) {
+        if added > 0 {
             ready.notify_all();
         }
     }
     if queue.polling
+        && queue.poller_added
         && let Some(poller) = crate::poll::poller()
     {
         poller.wake();
     }
+}
+
+/// Where a worker of `domain` sleeps, apart if the runtime `added` it.
+pub(super) fn sleeps_on(domain: usize, added: bool) -> &'static Condvar {
+    if added { &READY_ADDED[domain] } else { &READY[domain] }
+}
+
+/// Where to wake one worker asleep in `domain` for tasks: one the program
+/// was given while the count says one sleeps there, else one the runtime
+/// added. A count that holds one woken already, not yet back under the
+/// lock, may send the wake where none waits while one sleeps in the other
+/// place: the one woken looks in its stead, takes a task and wakes another
+/// if more wait, or retires and wakes one; a thread that works until
+/// something and leaves instead wakes one while anything waits (`work_loop`,
+/// testing/models/tests/wake.to).
+fn asleep_in(queue: &Queue, domain: usize) -> &'static Condvar {
+    sleeps_on(domain, queue.idle_in[domain] <= queue.added_in[domain])
+}
+
+/// Wakes every worker asleep, wherever it sleeps.
+pub(super) fn wake_every_sleeper() {
+    READY.iter().chain(&READY_ADDED).for_each(Condvar::notify_all);
 }
 
 /// Wakes a worker to look at the queue, as for a signal that came.
@@ -487,10 +511,11 @@ pub(crate) fn wake_worker() {
 /// Wakes a worker to look at the queue: one that sleeps, or the one that
 /// waits for the network's events if none sleeps.
 pub(super) fn wake_one(queue: MutexGuard<'static, Queue>) {
-    let (sleeping, polling, busy) = (domain_asleep(&queue, super::domains::here()), queue.polling, queue.idle == 0);
+    let sleeping = domain_asleep(&queue, super::domains::here()).map(|domain| asleep_in(&queue, domain));
+    let (polling, busy) = (queue.polling, queue.idle == 0);
     drop(queue);
-    if let Some(domain) = sleeping {
-        READY[domain].notify_one();
+    if let Some(asleep) = sleeping {
+        asleep.notify_one();
     } else if polling && let Some(poller) = crate::poll::poller() {
         poller.wake();
     } else if busy {
@@ -506,6 +531,7 @@ pub(super) fn claim(
     let poller = crate::poll::poller().filter(|_| !queue.polling)?;
     let poll = poller.claim()?;
     queue.polling = true;
+    queue.poller_added = worker(|w| w.added.get());
     queue.polls += 1;
     // One worker, exploring orders, waits for the events itself: nothing
     // else wakes it.
@@ -594,10 +620,10 @@ pub(super) fn watch() {
             }
             continue;
         }
-        let asleep = domain_asleep(&queue, 0);
+        let asleep = domain_asleep(&queue, 0).map(|domain| asleep_in(&queue, domain));
         drop(queue);
-        if unattended && let Some(domain) = asleep {
-            READY[domain].notify_one();
+        if unattended && let Some(asleep) = asleep {
+            asleep.notify_one();
         }
     }
 }

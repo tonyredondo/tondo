@@ -48,8 +48,10 @@
 //   keeps becoming possible, as only one pick in sixty-one is one; and one
 //   that does not look again from the top goes on as after a look that
 //   found nothing, as `looked` set has it.
-// - The wake for a retirement wakes every worker that sleeps and the one in
-//   the network's wait, which look as after a stray wake, not told.
+// - The wake for a retirement wakes the workers the runtime added that
+//   sleep, which sleep apart from the given ones, and the one in the
+//   network's wait if the runtime added it; they look as after a stray
+//   wake, not told.
 // - The monitor reads under the lock that no worker is idle (asleep) and
 //   something waits, tells the worker in the network's wait to look as a
 //   woken one does, lets the lock go, judges a slot, passes over one whose
@@ -177,6 +179,22 @@ type Fixes = {
     /// The monitor puts no worker beside a held one once the program has
     /// twice the workers given.
     bounded: Bool = true
+    /// With `added`, whom the wakes for a retirement wake.
+    woken: Woken = Woken.Payers
+}
+
+/// Whom a wake for a retirement wakes, of the workers that rest.
+enum Woken {
+    /// Those the runtime added, asleep or in the network's wait: the code.
+    Payers
+    /// Those the runtime added that sleep, not the one in the network's
+    /// wait.
+    PayersAsleep
+    /// Every one, given or added: the code before, where a given worker
+    /// looked and slept again.
+    Resting
+    /// The given ones alone, none that may pay.
+    Given
 }
 
 /// Where a check starts.
@@ -230,17 +248,27 @@ fn put(state: State, w: Int, after: Worker): State {
     state with { workers: state.workers.replaced(w, after) }
 }
 
-/// The wake for a retirement: every worker that sleeps or waits for the
-/// network looks, not told.
-fn wakeAll(state: State): State {
+/// The wake for a retirement: the workers it reaches of those that sleep or
+/// wait for the network look, not told.
+fn wakeFor(state: State, fixes: Fixes): State {
     let woken = state.workers.map(
-        each => if each.phase == Phase.Asleep or each.phase == Phase.Polling {
+        each => if reaches(fixes.woken, each) {
             each with { phase: Phase.Looking, told: false }
         } else {
             each
         },
     )
     state with { workers: woken }
+}
+
+/// Whether a wake for a retirement reaches a worker.
+fn reaches(woken: Woken, each: Worker): Bool {
+    match woken {
+        Woken.Payers => each.added and rests(each.phase)
+        Woken.PayersAsleep => each.added and each.phase == Phase.Asleep
+        Woken.Resting => rests(each.phase)
+        Woken.Given => not each.added and rests(each.phase)
+    }
 }
 
 /// The code before: one that sleeps or waits for the network, told to look:
@@ -298,7 +326,7 @@ fn steps(state: State, fixes: Fixes, shape: Shape): Array[model.Step[State]] {
                 } else if fixes.wakes == Wakes.NotAtReturn {
                     owed
                 } else {
-                    wakeAll(owed)
+                    wakeFor(owed, fixes)
                 }
                 next.push(model.step("return {w}", woken))
             }
@@ -329,7 +357,7 @@ fn steps(state: State, fixes: Fixes, shape: Shape): Array[model.Step[State]] {
                     let unwoken =
                         fixes.wakes == Wakes.NotAtExit or
                             (fixes.wakes == Wakes.NotAtAddedExit and each.added)
-                    if fixes.added and not unwoken { wakeAll(owed) } else { owed }
+                    if fixes.added and not unwoken { wakeFor(owed, fixes) } else { owed }
                 } else {
                     put(base, w, each with { phase: goes })
                 }
@@ -365,7 +393,7 @@ fn steps(state: State, fixes: Fixes, shape: Shape): Array[model.Step[State]] {
                     )
                     let wakes =
                         fixes.added and not pays(each, fixes) and fixes.wakes != Wakes.NotAtIdle
-                    if wakes { wakeAll(owed) } else { owed }
+                    if wakes { wakeFor(owed, fixes) } else { owed }
                 } else {
                     let polls =
                         shape.sockets and not state.workers.any(one => one.phase == Phase.Polling)
@@ -402,7 +430,7 @@ fn steps(state: State, fixes: Fixes, shape: Shape): Array[model.Step[State]] {
                     if not fixes.added {
                         wakeOne(gone)
                     } else if owed > 0 and fixes.wakes != Wakes.NotRetiring {
-                        wakeAll(gone)
+                        wakeFor(gone, fixes)
                     } else {
                         gone
                     }
@@ -424,7 +452,7 @@ fn steps(state: State, fixes: Fixes, shape: Shape): Array[model.Step[State]] {
                     )
                     let wakes =
                         fixes.added and not pays(each, fixes) and fixes.wakes != Wakes.NotAtIdle
-                    if wakes { wakeAll(owed) } else { owed }
+                    if wakes { wakeFor(owed, fixes) } else { owed }
                 } else {
                     // Before: the main thread's worker, which never retires,
                     // wakes one that can for a retirement owed before it waits.
@@ -773,8 +801,13 @@ test askingWhetherAnyWorkerPollsStarvesTheTaskBesideAHeldOne {
 // 43,549 to 24,729. In the other shapes the worker added sits earlier in
 // the monitor's round of the slots, which goes with the workers' steps in
 // a few more orders: `BothHeld` 5,917 to 6,061, `OnePolls` 1,054 both.
+// A wake for a retirement that reaches the added workers alone, the given
+// ones sleeping apart, makes 89,457 of the 92,802: `OnePolls` 964,
+// `OnePollsSecond` 10,141 to 9,371 and `RunsOn` 24,729 to 22,016, where a
+// given worker no longer looks for nothing, and `BothHeldSockets` 9,323 to
+// 9,551.
 test theMendedWorkersComeBackAndTheTaskRuns {
-    assert(holdsInEveryShape(Mended) == 92802)
+    assert(holdsInEveryShape(Mended) == 89457)
     assert(givenStay(Mended))
 }
 
@@ -844,4 +877,18 @@ test eachPromiseButTheSettlingCanFail {
     assert(fails(Mended with { bounded: false }, StandsIn) == "at most twice the workers")
     assert(breaks(Mended with { wakes: Wakes.NotAtReturn }, StandsIn, 4))
     assert(not breaks(Mended with { wakes: Wakes.NotAtReturn }, StandsIn, 3))
+}
+
+// The wake for a retirement reaches the workers the runtime added that
+// rest, and no given one, which cannot pay it and would only sleep again:
+// waking every one at rest, as the code did before, holds too. Waking only
+// those asleep leaves the retirement owed wherever sockets are open, as an
+// added worker in the network's wait may be the one to pay it; waking only
+// the given ones leaves it owed in every shape.
+test theWakeForARetirementReachesTheAddedWorkersThatRest {
+    assert(fails(Mended with { woken: Woken.Resting }, OnePolls) == "")
+    for shape in [BothHeldSockets, OnePolls, OnePollsSecond, RunsOn] {
+        assert(fails(Mended with { woken: Woken.PayersAsleep }, shape) == Back)
+    }
+    assert(shapes().all(shape => fails(Mended with { woken: Woken.Given }, shape) == Back))
 }

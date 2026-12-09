@@ -44,7 +44,7 @@ pub(crate) fn end_all(status: i32) -> ! {
             (*(*me).foreign).end();
             // Its thread may be working for it, and sleep.
             drop(queue());
-            READY.iter().for_each(std::sync::Condvar::notify_all);
+            wake_every_sleeper();
         } else if !join.is_null() {
             // Its join completes without a result, so whoever waits for
             // it goes on and nothing releases what it never made.

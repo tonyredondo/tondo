@@ -31,7 +31,7 @@ pub(crate) fn stop_runtime() {
     STOPPING.store(true, Ordering::Release);
     // Every worker leaves as a surplus one does.
     queue().surplus = usize::MAX / 2;
-    READY.iter().for_each(Condvar::notify_all);
+    wake_every_sleeper();
     if let Some(poller) = crate::poll::poller() {
         poller.wake();
     }
@@ -58,8 +58,10 @@ pub(crate) fn stop_runtime() {
         queue.workers = 1;
         queue.idle = 0;
         queue.idle_in = [0; domains::MOST];
+        queue.added_in = [0; domains::MOST];
         queue.waking = [false; domains::MOST];
         queue.polling = false;
+        queue.poller_added = false;
         queue.ends.clear();
         queue.monitor_until = None;
         queue.timers.clear();

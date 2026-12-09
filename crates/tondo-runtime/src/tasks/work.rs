@@ -162,16 +162,21 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
         let mut unkept = false;
         let (task, more) = {
             let mut queue = queue();
-            let (mut looked, mut stealing) = (false, false);
+            // `rested`: back from a wait, it has not looked since.
+            let (mut looked, mut stealing, mut rested) = (false, false, false);
             loop {
                 if main && program_ended(&queue) {
-                    leaves(queue, seeker.take(), unkept);
+                    leaves(queue, seeker.take(), false, unkept);
                     return Some(MAIN_STATUS.load(Ordering::SeqCst) as i32);
                 }
                 if until.is_some_and(|until| until()) {
-                    leaves(queue, seeker.take(), unkept);
+                    // Back from a wait, it may hold a wake sent to it for
+                    // another, as a timer's (`asleep_in`), which goes on
+                    // while anything waits (testing/models/tests/wake.to).
+                    leaves(queue, seeker.take(), rested, unkept);
                     return Some(0);
                 }
+                rested = false;
                 // Only a worker the runtime added retires, or every worker as
                 // the runtime stops (`unload`).
                 if !main && queue.surplus > 0 && (added || stopping()) {
@@ -360,6 +365,9 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 let sleeps_in = seeker.unwrap_or(here);
                 if polling.is_none() {
                     queue.idle_in[sleeps_in] += 1;
+                    if added {
+                        queue.added_in[sleeps_in] += 1;
+                    }
                 }
                 if waited {
                     let soon = Instant::now() + NEXT_WAIT;
@@ -410,7 +418,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     if let Some(next) = own {
                         next.free.store(false, Ordering::Relaxed);
                     }
-                    (looked, unkept) = (false, back_from_wait(&mut queue, next));
+                    (looked, rested, unkept) = (false, true, back_from_wait(&mut queue, next));
                     // With none asleep, the task it may take leaves the
                     // timer to nobody: the monitor is told, as by the last
                     // worker back from a sleep.
@@ -431,16 +439,14 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     // The wait's own reading of the clock is not the
                     // program's.
                     let outside = crate::replay::Outside::enter();
+                    let ready = sleeps_on(sleeps_in, added);
                     let woken = match (delay, until) {
-                        (Some(delay), _) => {
-                            READY[sleeps_in].wait_timeout(queue, delay).unwrap_or_else(|e| e.into_inner()).0
-                        }
-                        (None, None) => READY[sleeps_in].wait(queue).unwrap_or_else(|e| e.into_inner()),
+                        (Some(delay), _) => ready.wait_timeout(queue, delay).unwrap_or_else(|e| e.into_inner()).0,
+                        (None, None) => ready.wait(queue).unwrap_or_else(|e| e.into_inner()),
                         // What it waits for may come without a wake, and
                         // looking again is no turn of the worker's.
                         (None, Some(until)) => loop {
-                            let (woken, waited) =
-                                READY[sleeps_in].wait_timeout(queue, RECHECK).unwrap_or_else(|e| e.into_inner());
+                            let (woken, waited) = ready.wait_timeout(queue, RECHECK).unwrap_or_else(|e| e.into_inner());
                             if !waited.timed_out() || until() {
                                 break woken;
                             }
@@ -461,6 +467,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 queue.idle_in[sleeps_in] -= 1;
                 IDLE.fetch_sub(1, Ordering::SeqCst);
                 if added {
+                    queue.added_in[sleeps_in] -= 1;
                     queue.resting_added -= 1;
                 }
                 if let Some(next) = own {
@@ -477,7 +484,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 if std::mem::take(&mut queue.waking[sleeps_in]) {
                     seeker = Some(sleeps_in);
                 }
-                (looked, unkept) = (false, back_from_wait(&mut queue, next));
+                (looked, rested, unkept) = (false, true, back_from_wait(&mut queue, next));
             }
         };
         // Found: the next worker looks, if more wait anywhere.
@@ -503,8 +510,10 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
 
 /// A thread that leaves the loop: the main thread once the program ended, or
 /// one whose `until` came. It lets another look for what it looked for, as
-/// a `SEEKING` left set wakes nobody again; or, back from a wait that left
-/// the first timer unkept, it wakes one to keep it, as it fires nothing.
+/// a `SEEKING` left set wakes nobody again; one whose `until` came as it
+/// came back from a wait (`rested`) passes on a wake that may have been for
+/// another, while anything waits; or, back from a wait that left the first
+/// timer unkept, it wakes one to keep it, as it fires nothing.
 /// Threads with an `until` run beside one worker alone, where orders are
 /// explored or a run is recorded or replayed (`exploring`): a thread of C
 /// whose call waits (foreign.rs) and the stand-in for a worker that waits
@@ -514,11 +523,12 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
 /// other, whose call the first ends before it leaves, and which then leaves
 /// as it comes back, with the worker asleep with no end
 /// (testing/models/tests/wake_domains.to, whose leave is both ways out).
-fn leaves(queue: MutexGuard<'static, Queue>, sought: Option<usize>, unkept: bool) {
+fn leaves(queue: MutexGuard<'static, Queue>, sought: Option<usize>, rested: bool, unkept: bool) {
     if let Some(domain) = sought {
         SEEKING[domain].store(false, Ordering::SeqCst);
     }
-    if sought.is_some() && (waiting_somewhere() || !queue.runnable.is_empty()) {
+    let waits = waiting_somewhere() || !queue.runnable.is_empty() || !queue.timers.is_empty();
+    if (sought.is_some() || rested) && waits {
         wake_one(queue);
     } else if unkept {
         keep_timers(queue);
@@ -676,7 +686,7 @@ pub(super) fn run(task: *mut Task) {
                 // Take the queue's lock so the main thread cannot miss
                 // the notification between its check and its wait.
                 drop(queue());
-                READY.iter().for_each(Condvar::notify_all);
+                wake_every_sleeper();
                 if let Some(poller) = crate::poll::poller() {
                     poller.wake();
                 }

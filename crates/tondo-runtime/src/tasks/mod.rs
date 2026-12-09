@@ -358,8 +358,14 @@ struct Queue {
     idle: usize,
     /// A worker waits for the network's events instead (`poll`).
     polling: bool,
+    /// That worker is one the runtime added, which may pay a retirement
+    /// owed (`claim`).
+    poller_added: bool,
     /// How many of those wait in each domain of cores (`domains`).
     idle_in: [usize; domains::MOST],
+    /// Of those, the workers the runtime added, which sleep apart
+    /// (`READY_ADDED`).
+    added_in: [usize; domains::MOST],
     /// A worker of the domain was woken for the tasks scheduled and has not
     /// looked at the queue yet: the first of the domain that looks takes
     /// over its `SEEKING`.
@@ -403,7 +409,9 @@ impl Queue {
             workers: 1,
             idle: 0,
             idle_in: [0; domains::MOST],
+            added_in: [0; domains::MOST],
             polling: false,
+            poller_added: false,
             waking: [false; domains::MOST],
             polls: 0,
             picks: 0,
@@ -417,8 +425,12 @@ impl Queue {
 }
 
 static QUEUE: Mutex<Queue> = Mutex::new(Queue::new());
-/// Where the idle workers of each domain sleep.
+/// Where the idle workers of each domain sleep: those the program was
+/// given here, those the runtime added in `READY_ADDED`, so that a
+/// retirement owed wakes only workers that may pay it
+/// (`wake_for_retirement`).
 static READY: [Condvar; domains::MOST] = [const { Condvar::new() }; domains::MOST];
+static READY_ADDED: [Condvar; domains::MOST] = [const { Condvar::new() }; domains::MOST];
 static STARTED: AtomicBool = AtomicBool::new(false);
 static MAIN_STATUS: AtomicUsize = AtomicUsize::new(0);
 static MAIN_DONE: AtomicBool = AtomicBool::new(false);

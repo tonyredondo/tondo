@@ -10734,9 +10734,11 @@ queue's lock as it comes to owe a retirement, and a thread that cannot
 start is a fault of the runtime, so a retirement owed always has an added
 worker alive to pay it, with no order of who pays which.
 
-The wake goes where the retirement becomes owed: to every domain with a
-worker asleep and to the worker in the network's wait, and again from a
-worker that retires leaving more owed. A worker that lets its mark go as
+The wake goes where the retirement becomes owed: to the workers the
+runtime added that sleep, and to the worker in the network's wait if it is
+one, since "The given and the added workers sleep apart" (before, to every
+domain with a worker asleep and to the worker in the network's wait), and
+again from a worker that retires leaving more owed. A worker that lets its mark go as
 its task leaves wakes them too, added or given, as it runs its next task
 before it looks again. One that looks at the network's events between
 two tasks, letting the queue's lock go to do so, looks again from the
@@ -10747,8 +10749,8 @@ clock and take the recorded signals twice in one pick: a run given its
 choices asked the clock once more at every sixty-first pick, an order
 more for `--schedules all` and an `at:` string of another build led
 elsewhere (scheduler.rs holds it). The main thread's wake before it
-sleeps is gone. A given worker woken so looks as after a stray wake and
-sleeps again; one that cannot pay wakes nobody for it on its way to sleep,
+sleeps is gone. A given worker is not woken for it; one that cannot pay
+wakes nobody for it on its way to sleep,
 so two given workers never wake each other in turn, and the tasks' own
 wakes (`waking`, `SEEKING`) are not touched. The model in
 testing/models/tests/retire.to holds it, with a call of C that returns
@@ -10879,8 +10881,8 @@ which is implied while the count of added workers is right. The queue
 counts those workers at rest under its lock, beside `idle`, as a counter
 and not by slot, as a stand-in past the slots has none. In a run
 without fault this is brief: every place that makes a retirement owed
-wakes every worker asleep and the one in the network's wait under the
-same hold, and the woken worker pays as it takes the lock. The count
+wakes the added workers asleep and the one in the network's wait if it is
+one under the same hold, and the woken worker pays as it takes the lock. The count
 runs a step behind for a worker back from the network's wait, which
 counts as at rest until it takes the lock again after waking what it
 found, so the rule counts no more added workers at rest than sleep or
@@ -12306,3 +12308,71 @@ the network's wait with none asleep, would wake it for the timer's own
 wake too, before any task holds that worker, and leave out a task the
 worker finds on its own as it comes back; the way back is where the
 worker knows it holds nobody's end.
+
+## The given and the added workers sleep apart
+
+A retirement owed woke every worker asleep and the one in the network's
+wait, as only a worker the runtime added pays it and which of them slept
+was not known: each given worker so woken looked, found nothing and slept
+again. In a program whose calls of C hold every worker, as many as its
+cores, each round of returns woke all the others for one or two
+retirements. Now the workers the runtime added sleep on condition
+variables of their own, one for each domain beside the given workers'
+(`READY_ADDED` beside `READY`); the queue counts them asleep in each
+domain (`added_in`) and says whether the worker in the network's wait is
+one (`poller_added`); and the wake for a retirement wakes only those, every
+added worker asleep and that one. The wakes that end the program or the
+runtime wake both.
+
+A wake for tasks goes, under the queue's lock, to a given worker while the
+domain's count holds one, else to an added one (`asleep_in`). The counts
+hold a worker woken until it takes the lock again, so such a wake may go
+where none waits while one sleeps in the other place, which one condition
+variable never did. The worker woken first then looks in its stead: back
+under the lock it takes `waking` and looks, takes a task and wakes another
+if more wait, or retires and wakes one. A thread that works until
+something may instead leave, and woke one only as the seeker: a wake that
+came to it without `waking`, as a timer's, was lost while another worker
+slept, with one place to sleep as with two. Back from a wait, it now
+wakes one while anything waits, tasks or timers. No run is known to have
+lost one: such a thread works exploring orders, as a recorded run does,
+where the runtime adds no worker, or as the only worker after a panic,
+until no task lives.
+
+The models hold both. retire.to wakes the added workers that rest, for
+89,457 states where waking every one at rest made 92,802; a wake that
+reaches only those asleep, not an added one in the network's wait, leaves
+the retirement owed in the four shapes with sockets, and one that reaches
+only the given ones in every shape. wake.to has a variant for the code as
+it is since "Only a worker the runtime added retires" (`Change.apart`):
+added workers that alone retire and that a retirement wakes, two places to
+sleep, counts that hold a worker woken until it is back, and what comes
+from outside, a stray wake as a timer's or a signal's, a task made ready
+by a thread of its own, and a timer's task due. It holds where it starts
+as Wake.tla does (3,613 states; 182 with the call of C that never
+returns), and where `main`'s worker and an added one sleep and a stray
+wake comes before the task from outside or the timer's (26 and 24), two
+shapes in which the counts send the second wake where none waits while
+the added worker sleeps. With `main`'s worker leaving as a thread that
+works until something, neither is lost (10 and 12); as that thread woke
+one only as the seeker, the timer's task stayed due with the added worker
+asleep, and the task from outside did not, as the leaving thread took its
+`waking` and passed it on.
+
+The cost is held by `bench/workers` (decision 324), rows of the runtime
+alone, judged against the `tondo` before a change and never against Go,
+as no Go program does the same work. Its `a round of stand-ins` holds
+every worker in a call of C, lets every call return and waits until the
+workers are back to their number. Against the `tondo` before this change
+(0ed895bb, sha256 100196d6…), the change's own (76114c7c…) ran
+9.2% and 11.6% fewer instructions in two runs and 17.5% and 27.7% fewer
+cycles, in the same time, which the round's waits make. The program the
+row was taken from, 300 rounds six times on each side under `perf stat`,
+ran with 16 workers 201.1 million instructions for 213.3 million and
+233.8 ms of processor time for 314.3, and with 32 workers 248.4 million
+for 284.6 million and 347.2 ms for 559.4: medians, whose ranges do not
+meet. The row sees the slots taken again too: "Take the slot of a worker
+that retired for one that starts" took it from 2.63 million instructions
+to 885.5 thousand. The `tondo` before "Only a worker the runtime added
+retires" never ends it: some hundreds of rounds in, one round did not end
+before the test's time ran out, in each of three runs.

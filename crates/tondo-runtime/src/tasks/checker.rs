@@ -367,9 +367,10 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
     // sleeps or waits for the network's events, as nothing but a wake ends
     // that wait either: the place that made it owed woke none that may pay
     // it, which an added worker does at its next look. Every place that
-    // makes one owed wakes every worker asleep and the one in the network's
-    // wait under the same hold, so in a run without fault this lasts only
-    // until the woken one takes the lock. Or while every worker rests,
+    // makes one owed wakes the added workers asleep, which sleep apart, and
+    // the one in the network's wait if it is one, under the same hold, so
+    // in a run without fault this lasts only until the woken one takes the
+    // lock. Or while every worker rests,
     // which is implied while the count of added workers is right, as one is
     // alive for each retirement owed. A worker woken late by the system is
     // not a wake lost, so this waits as long as the rule above.
