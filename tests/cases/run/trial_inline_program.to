@@ -1,7 +1,9 @@
 // What a program may gain by opening calls past 31 statements is bounded:
 // 1024 statements, or a fiftieth of its cost when that is more. Each of the
 // callers here opens four calls that a variant folds, until what is left
-// of the program's room is too little for the next.
+// of the program's room is too little for the next. The last six call
+// `spent1` too, so they are weighed after the first five, with what is left
+// once those were charged what they grew.
 
 import std.console
 import std.env
@@ -176,6 +178,7 @@ fn spent6(n: Int): Int {
     t += light(Mode.A, n + 1)
     t += light(Mode.A, n + 2)
     t += light(Mode.A, n + 3)
+    t += spent1(n)
     return t
 }
 
@@ -201,6 +204,7 @@ fn spent7(n: Int): Int {
     t += light(Mode.A, n + 1)
     t += light(Mode.A, n + 2)
     t += light(Mode.A, n + 3)
+    t += spent1(n)
     return t
 }
 
@@ -226,6 +230,7 @@ fn spent8(n: Int): Int {
     t += light(Mode.A, n + 1)
     t += light(Mode.A, n + 2)
     t += light(Mode.A, n + 3)
+    t += spent1(n)
     return t
 }
 
@@ -251,6 +256,7 @@ fn spent9(n: Int): Int {
     t += light(Mode.A, n + 1)
     t += light(Mode.A, n + 2)
     t += light(Mode.A, n + 3)
+    t += spent1(n)
     return t
 }
 
@@ -276,6 +282,33 @@ fn spent10(n: Int): Int {
     t += light(Mode.A, n + 1)
     t += light(Mode.A, n + 2)
     t += light(Mode.A, n + 3)
+    t += spent1(n)
+    return t
+}
+
+fn spent11(n: Int): Int {
+    var t =
+        n * 16 +
+            n * 18 +
+            n * 20 +
+            n * 22 +
+            n * 24 +
+            n * 26 +
+            n * 28 +
+            n * 30 +
+            n * 32 +
+            n * 34 +
+            n * 36 +
+            n * 38 +
+            n * 40 +
+            n * 42 +
+            n * 44 +
+            n * 46
+    t += light(Mode.A, n)
+    t += light(Mode.A, n + 1)
+    t += light(Mode.A, n + 2)
+    t += light(Mode.A, n + 3)
+    t += spent1(n)
     return t
 }
 
@@ -292,9 +325,10 @@ fn main() {
     total += spent8(n)
     total += spent9(n)
     total += spent10(n)
+    total += spent11(n)
     console.println("{total}")
 }
 
-// expect-stdout: 28180
-// expect-optimization: 253:10 inlined is inlined: the body of `light` is copied here
-// expect-optimization: 278:10 call stays a call of `light`: opened here it would add 24 statements, past what is left of the 1024 the program may gain by opening calls
+// expect-stdout: 47218
+// expect-optimization: 308:10 inlined is inlined: the body of `light` is copied here
+// expect-optimization: 309:10 call stays a call of `light`: opened here it would add 24 statements, past what is left of the 1024 the program may gain by opening calls

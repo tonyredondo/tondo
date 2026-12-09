@@ -1,36 +1,26 @@
 // A call that a trial weighs is opened only on what its caller's own
 // simplification will fold too: a value lent to a call, as `flip(var m)`
-// takes `m`, is not known after it, and a copy of a known value made apart
-// from its use is known only where the passes after inlining follow it. Each
-// call of `heavy` here stays a call, where once a trial took its argument
-// for the variant `A` it was set to, foresaw that one opening adds nothing,
-// and opened all twelve, which grew the caller tenfold.
+// takes `m`, is not known after it, and a copy of a known value is not
+// known, as the passes after inlining do not follow it. No trial weighs the
+// calls of `heavy` given `m` or `b`: one that took either for the 0 it
+// holds would foresee that opening adds nothing, where the caller, which
+// knows neither, would grow by the whole of `heavy` at each call opened.
 
 import std.console
 import std.env
 
-enum Mode {
-    A
-    B
-    C
-    D
-}
-
-// Its arm for A is `x`; the others are long sums.
-fn heavy(mode: Mode, x: Int): Int {
+// Its arm for 0 is `x`; the others are long sums.
+fn heavy(mode: Int, x: Int): Int {
     match mode {
-        Mode.A => x
-        Mode.B =>
-            x * 3 + x * 5 + x * 7 + x * 9 + x * 11 + x * 13 + x * 15 + x * 17 + x * 19 + x * 21
-        Mode.C =>
-            x * 4 + x * 7 + x * 10 + x * 13 + x * 16 + x * 19 + x * 22 + x * 25 + x * 28 + x * 31
-        Mode.D =>
-            x * 6 + x * 11 + x * 16 + x * 21 + x * 26 + x * 31 + x * 36 + x * 41 + x * 46 + x * 51
+        0 => x
+        1 => x * 3 + x * 5 + x * 7 + x * 9 + x * 11 + x * 13 + x * 15 + x * 17 + x * 19 + x * 21
+        2 => x * 4 + x * 7 + x * 10 + x * 13 + x * 16 + x * 19 + x * 22 + x * 25 + x * 28 + x * 31
+        _ => x * 6 + x * 11 + x * 16 + x * 21 + x * 26 + x * 31 + x * 36 + x * 41 + x * 46 + x * 51
     }
 }
 
 // Too large to inline: it stays a call that may change `m`.
-fn flip(m: var Mode, n: Int) {
+fn flip(m: var Int, n: Int) {
     var t = n
     for i in 0..n {
         t = (t * 31 + i + 0) % 1000003
@@ -49,14 +39,14 @@ fn flip(m: var Mode, n: Int) {
         t = (t * 31 + i + 13) % 1000003
     }
     if t % 2 == 0 {
-        m = Mode.B
+        m = 1
     } else {
-        m = Mode.C
+        m = 2
     }
 }
 
 fn lent(n: Int): Int {
-    var m = Mode.A
+    var m = 0
     flip(var m, n)
     var total = 0
     total += heavy(m, n + 0)
@@ -75,7 +65,7 @@ fn lent(n: Int): Int {
 }
 
 fn copied(n: Int): Int {
-    let a = Mode.A
+    let a = 0
     var total = 0
     if n > 3 {
         total = 1
@@ -93,7 +83,7 @@ fn copied(n: Int): Int {
     total += heavy(b, n + 9)
     total += heavy(b, n + 10)
     total += heavy(b, n + 11)
-    console.println("{a}")
+    total += heavy(a, n)
     return total
 }
 
@@ -104,13 +94,20 @@ fn main() {
 }
 
 // expect-stdout: 9360
-// expect-stdout: A
-// expect-stdout: 78
-// expect-optimization: 62:14 call stays a call of `heavy`
-// expect-optimization: 73:14 call stays a call of `heavy`
-// expect-no-optimization: 62:14 inlined
-// expect-no-optimization: 73:14 inlined
-// expect-optimization: 84:14 call stays a call of `heavy`
-// expect-optimization: 95:14 call stays a call of `heavy`
-// expect-no-optimization: 84:14 inlined
-// expect-no-optimization: 95:14 inlined
+// expect-stdout: 79
+// expect-optimization: 52:14 call stays a call of `heavy`: its body costs 68, more than the 31 inlining takes
+// expect-no-optimization: 52:14 inlined
+// expect-no-optimization: 52:14 inlining takes, and
+// expect-no-optimization: 52:14 opened here
+// expect-optimization: 63:14 call stays a call of `heavy`: its body costs 68, more than the 31 inlining takes
+// expect-no-optimization: 63:14 inlined
+// expect-no-optimization: 63:14 inlining takes, and
+// expect-no-optimization: 63:14 opened here
+// expect-optimization: 74:14 call stays a call of `heavy`: its body costs 68, more than the 31 inlining takes
+// expect-no-optimization: 74:14 inlined
+// expect-no-optimization: 74:14 inlining takes, and
+// expect-no-optimization: 74:14 opened here
+// expect-optimization: 85:14 call stays a call of `heavy`: its body costs 68, more than the 31 inlining takes
+// expect-no-optimization: 85:14 inlined
+// expect-no-optimization: 85:14 inlining takes, and
+// expect-no-optimization: 85:14 opened here

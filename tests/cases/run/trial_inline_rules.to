@@ -1,10 +1,14 @@
 // Each rule of the trial that weighs a call of a function past 31
 // statements, with a call it decides: in a loop a call is opened when it
-// saves more than it adds; a constant argument folds a test; a caller's room
-// goes first to what saves the most; a function past 140 is not weighed; an
-// allocation a call drops counts for more than a statement; two copies of
-// a call say each its own reason; a call in an arm a trial folded away is
-// not told; a caller weighs at most 64 calls.
+// saves more than it adds; a constant argument folds a test, and so does a
+// local that holds one; a caller's room goes first to what saves the most;
+// a function past 140 is not weighed; an allocation a call drops counts for
+// more than a statement, of each kind: an array, a text joined or made by
+// the runtime, a map, an array made empty and a closure; two copies of a
+// call say each its own reason; a call in an arm a trial folded away is not
+// told; a caller weighs at most 64 calls; a function with a `defer`, one
+// that lends what it takes as an index, and a call of itself are not
+// weighed.
 
 import std.console
 import std.env
@@ -610,24 +614,326 @@ fn many(n: Int): Int {
     return t + pad
 }
 
+fn concatenates(mode: Mode, x: Int, s: String): Int {
+    match mode {
+        Mode.A =>
+            x * 3 +
+                x * 5 +
+                x * 7 +
+                x * 9 +
+                x * 11 +
+                x * 13 +
+                x * 15 +
+                x * 17 +
+                x * 19 +
+                x * 21 +
+                x * 23 +
+                x * 25 +
+                x * 27 +
+                x * 29 +
+                x * 31 +
+                x * 33
+        Mode.B => "{s}{s}".length() + x
+        Mode.C => x * 5 + x * 8 + x * 11
+        Mode.D => x * 6 + x * 9 + x * 12
+    }
+}
+
+fn callsNative(mode: Mode, x: Int, s: String): Int {
+    match mode {
+        Mode.A =>
+            x * 3 +
+                x * 5 +
+                x * 7 +
+                x * 9 +
+                x * 11 +
+                x * 13 +
+                x * 15 +
+                x * 17 +
+                x * 19 +
+                x * 21 +
+                x * 23 +
+                x * 25 +
+                x * 27 +
+                x * 29 +
+                x * 31 +
+                x * 33 +
+                x * 35 +
+                x * 37
+        Mode.B => s.toUpper().length() + x
+        Mode.C => x * 5 + x * 8 + x * 11
+        Mode.D => x * 6 + x * 9 + x * 12
+    }
+}
+
+fn makesMap(mode: Mode, x: Int): Int {
+    match mode {
+        Mode.A =>
+            x * 3 +
+                x * 5 +
+                x * 7 +
+                x * 9 +
+                x * 11 +
+                x * 13 +
+                x * 15 +
+                x * 17 +
+                x * 19 +
+                x * 21 +
+                x * 23 +
+                x * 25 +
+                x * 27 +
+                x * 29 +
+                x * 31 +
+                x * 33 +
+                x * 35 +
+                x * 37
+        Mode.B => [x: 1, x + 1: 2].length() + x
+        Mode.C => x * 5 + x * 8 + x * 11
+        Mode.D => x * 6 + x * 9 + x * 12
+    }
+}
+
+fn makesArray(mode: Mode, x: Int): Int {
+    match mode {
+        Mode.A =>
+            x * 3 +
+                x * 5 +
+                x * 7 +
+                x * 9 +
+                x * 11 +
+                x * 13 +
+                x * 15 +
+                x * 17 +
+                x * 19 +
+                x * 21 +
+                x * 23 +
+                x * 25 +
+                x * 27 +
+                x * 29 +
+                x * 31 +
+                x * 33
+        Mode.B => Array[Int]().length() + x
+        Mode.C => x * 5 + x * 8 + x * 11
+        Mode.D => x * 6 + x * 9 + x * 12
+    }
+}
+
+fn twice(f: fn(Int): Int, x: Int): Int {
+    f(f(x))
+}
+
+fn makesClosure(mode: Mode, x: Int): Int {
+    match mode {
+        Mode.A =>
+            x * 3 +
+                x * 5 +
+                x * 7 +
+                x * 9 +
+                x * 11 +
+                x * 13 +
+                x * 15 +
+                x * 17 +
+                x * 19 +
+                x * 21 +
+                x * 23 +
+                x * 25 +
+                x * 27 +
+                x * 29 +
+                x * 31 +
+                x * 33 +
+                x * 35 +
+                x * 37 +
+                x * 39 +
+                x * 41 +
+                x * 43 +
+                x * 45
+        Mode.B => twice(y => y + x, x)
+        Mode.C => x * 5 + x * 8 + x * 11
+        Mode.D => x * 6 + x * 9 + x * 12
+    }
+}
+
+fn droppedKinds(n: Int, s: String): Int {
+    var total = n * 5 + n * 7 + n * 9 + n * 11 + n * 13 + n * 15 + n * 17 + n * 19
+    for i in 0..n {
+        total += concatenates(Mode.A, i, s)
+    }
+    for i in 0..n {
+        total += callsNative(Mode.A, i, s)
+    }
+    for i in 0..n {
+        total += makesMap(Mode.A, i)
+    }
+    return total
+}
+
+fn droppedMore(n: Int): Int {
+    var total = n * 5 + n * 7 + n * 9 + n * 11 + n * 13 + n * 15 + n * 17 + n * 19
+    for i in 0..n {
+        total += makesArray(Mode.A, i)
+    }
+    for i in 0..n {
+        total += makesClosure(Mode.A, i)
+    }
+    return total
+}
+
+fn deferring(fast: Bool, x: Int): Int {
+    defer console.println("left")
+    if fast {
+        return x + 1
+    }
+    return x * 3 +
+        x * 5 +
+        x * 7 +
+        x * 9 +
+        x * 11 +
+        x * 13 +
+        x * 15 +
+        x * 17 +
+        x * 19 +
+        x * 21 +
+        x * 23 +
+        x * 25 +
+        x * 27 +
+        x * 29 +
+        x * 31 +
+        x * 33 +
+        x * 35 +
+        x * 37 +
+        x * 39 +
+        x * 41
+}
+
+fn indexed(at: var Int, xs: Array[Int], fast: Bool): Int {
+    if fast {
+        return xs[at]
+    }
+    let x = xs[at]
+    return x * 3 +
+        x * 5 +
+        x * 7 +
+        x * 9 +
+        x * 11 +
+        x * 13 +
+        x * 15 +
+        x * 17 +
+        x * 19 +
+        x * 21 +
+        x * 23 +
+        x * 25 +
+        x * 27 +
+        x * 29 +
+        x * 31 +
+        x * 33 +
+        x * 35 +
+        x * 37 +
+        x * 39 +
+        x * 41
+}
+
+fn again(fast: Bool, x: Int): Int {
+    if x <= 0 {
+        return 0
+    }
+    if fast {
+        return pick(true, x) + again(true, x - 1)
+    }
+    return x * 3 +
+        x * 5 +
+        x * 7 +
+        x * 9 +
+        x * 11 +
+        x * 13 +
+        x * 15 +
+        x * 17 +
+        x * 19 +
+        x * 21 +
+        x * 23 +
+        x * 25 +
+        x * 27 +
+        x * 29 +
+        x * 31 +
+        x * 33 +
+        x * 35 +
+        x * 37 +
+        x * 39 +
+        x * 41 +
+        back(x - 1)
+}
+
+// It calls `again` back, which makes `again`'s slot before `again` opens
+// `pick`: `main` copies it with `pick` opened and its own call kept, at 58.
+fn back(x: Int): Int {
+    return x * 2 +
+        x * 4 +
+        x * 6 +
+        x * 8 +
+        x * 10 +
+        x * 12 +
+        x * 14 +
+        x * 16 +
+        x * 18 +
+        x * 20 +
+        x * 22 +
+        x * 24 +
+        x * 26 +
+        x * 28 +
+        x * 30 +
+        x * 32 +
+        x * 34 +
+        x * 36 +
+        x * 38 +
+        x * 40 +
+        again(false, x)
+}
+
+fn named(n: Int): Int {
+    let fast = true
+    return pick(fast, n)
+}
+
 fn main() {
     let n = env.args().length() + 2
     console.println("{looped(n)} {constant(n)} {ranked(n)} {ceiling(n)}")
     console.println("{dropped(n)} {folded(n)} {twin(n)} {many(n)}")
+    console.println("{droppedKinds(n, "ab".repeat(n))} {droppedMore(n)}")
+    var at = 2
+    let xs = [n, n + 1, n + 2]
+    console.println(
+        "{deferring(true, n)} {indexed(var at, xs, true)} {again(true, n + 2)} {named(n + 3)}",
+    )
 }
 
 // expect-stdout: 1504 643 3812 642
 // expect-stdout: 928 643 1720 47050
-// expect-optimization: 98:17 call stays a call of `wide`: its body costs 118, more than the 31 inlining takes, and opened here it would cost 34, 85 less than at a call that knows nothing: out of a loop
-// expect-optimization: 100:18 inlined is inlined: the body of `wide` is copied here
-// expect-optimization: 149:12 inlined is inlined: the body of `pick` is copied here
-// expect-optimization: 260:10 inlined is inlined: the body of `dense` is copied here
-// expect-optimization: 259:10 call stays a call of `light`: opened here it would add 28 statements, and `ranked` may gain only 12 more by opening calls
-// expect-optimization: 363:12 call stays a call of `vast`: its body costs 159, more than the 31 inlining takes
-// expect-no-optimization: 363:12 inlined
-// expect-optimization: 411:18 inlined is inlined: the body of `boxed` is copied here
-// expect-optimization: 442:19 call stays a call of `rare`: opened here it would add 30 statements, and `branchy` may gain only 12 more
-// expect-no-optimization: 442:19 call stays a call of `rare`: its body costs
-// expect-optimization: 498:12 call stays a call of `lopsided`: its body costs 60, more than the 31 inlining takes, and opened here it would cost 38, 23 less than at a call that knows nothing: out of a loop
-// expect-optimization: 498:12 call stays a call of `lopsided`: its body costs 60, more than the 31 inlining takes, and opened here it would add 38 statements to save 23: in a loop
-// expect-optimization: 609:10 call stays a call of `light`: `many` weighs only its first 64 calls by trial
+// expect-stdout: 1200 1008
+// expect-stdout: left
+// expect-stdout: 3 4 14 6
+// expect-optimization: 102:17 call stays a call of `wide`: its body costs 118, more than the 31 inlining takes, and opened here it would cost 34, 85 less than at a call that knows nothing: out of a loop
+// expect-optimization: 104:18 inlined is inlined: the body of `wide` is copied here
+// expect-optimization: 153:12 inlined is inlined: the body of `pick` is copied here
+// expect-optimization: 264:10 inlined is inlined: the body of `dense` is copied here
+// expect-optimization: 263:10 call stays a call of `light`: opened here it would add 28 statements, and `ranked` may gain only 12 more by opening calls
+// expect-optimization: 367:12 call stays a call of `vast`: its body costs 159, more than the 31 inlining takes
+// expect-no-optimization: 367:12 inlined
+// expect-optimization: 415:18 inlined is inlined: the body of `boxed` is copied here
+// expect-optimization: 446:19 call stays a call of `rare`: opened here it would add 30 statements, and `branchy` may gain only 12 more
+// expect-no-optimization: 446:19 call stays a call of `rare`: its body costs
+// expect-optimization: 502:12 call stays a call of `lopsided`: its body costs 60, more than the 31 inlining takes, and opened here it would cost 38, 23 less than at a call that knows nothing: out of a loop
+// expect-optimization: 502:12 call stays a call of `lopsided`: its body costs 60, more than the 31 inlining takes, and opened here it would add 38 statements to save 23: in a loop
+// expect-optimization: 613:10 call stays a call of `light`: `many` weighs only its first 64 calls by trial
+// expect-optimization: 759:18 inlined is inlined: the body of `concatenates` is copied here
+// expect-optimization: 762:18 inlined is inlined: the body of `callsNative` is copied here
+// expect-optimization: 765:18 inlined is inlined: the body of `makesMap` is copied here
+// expect-optimization: 773:18 inlined is inlined: the body of `makesArray` is copied here
+// expect-optimization: 776:18 inlined is inlined: the body of `makesClosure` is copied here
+// expect-optimization: 840:16 inlined is inlined: the body of `pick` is copied here
+// expect-no-optimization: 840:16 call stays a call of `pick`
+// expect-optimization: 840:32 call stays a call of `again`: the function calls itself
+// expect-optimization: 840:32 call stays a call of `again`: its body costs 58, more than the 31 inlining takes
+// expect-optimization: 893:12 inlined is inlined: the body of `pick` is copied here
+// expect-optimization: 904:11 call stays a call of `deferring`: it has a `defer`
+// expect-no-optimization: 904:11 inlined
+// expect-optimization: 904:32 call stays a call of `indexed`: its body costs 43, more than the 31 inlining takes
+// expect-no-optimization: 904:32 inlined

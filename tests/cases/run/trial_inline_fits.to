@@ -1,0 +1,76 @@
+// A trial does not weigh a call whose callee's code cannot go into its
+// caller's (toolchain 7.8): one that needs a feature of the processor the
+// caller does not, and one whose `Vector[T]` has the width of the code it
+// runs in, in a caller of one width. Given `true`, each would fold to a line.
+// expect-platform: x86_64
+
+import std.console
+import std.cpu
+import std.cpu.x64
+import std.env
+import std.simd
+
+fn spread(fast: Bool, value: UInt, mask: UInt): UInt {
+    if fast {
+        return x64.depositBits(value, mask)
+    }
+    return value * 3 +
+        value * 5 +
+        value * 7 +
+        value * 9 +
+        value * 11 +
+        value * 13 +
+        value * 15 +
+        value * 17 +
+        value * 19 +
+        value * 21 +
+        value * 23 +
+        value * 25 +
+        value * 27 +
+        value * 29 +
+        value * 31 +
+        value * 33 +
+        value * 35 +
+        value * 37 +
+        value * 39 +
+        value * 41
+}
+
+fn wide(fast: Bool, x: Int): Int {
+    if fast {
+        return simd.Vector[Int].all(x).lane(0)
+    }
+    return x * 3 +
+        x * 5 +
+        x * 7 +
+        x * 9 +
+        x * 11 +
+        x * 13 +
+        x * 15 +
+        x * 17 +
+        x * 19 +
+        x * 21 +
+        x * 23 +
+        x * 25 +
+        x * 27 +
+        x * 29 +
+        x * 31 +
+        x * 33 +
+        x * 35 +
+        x * 37 +
+        x * 39 +
+        x * 41 +
+        simd.Vector[Int].all(x).lane(0)
+}
+
+fn main() {
+    let n = env.args().length() + 2
+    let spreadOut = if cpu.has(cpu.Feature.Bmi2) { spread(true, 0b101, 0xF0) } else { 0b1010000 }
+    console.println("{spreadOut} {wide(true, n)}")
+}
+
+// expect-stdout: 80 2
+// expect-optimization: 68:52 call stays a call of `spread`: it needs features of the processor this function does not
+// expect-no-optimization: 68:52 inlined
+// expect-optimization: 69:35 call stays a call of `wide`: its `Vector[T]` has the width of the code it runs in
+// expect-no-optimization: 69:35 inlined

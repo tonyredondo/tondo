@@ -1739,7 +1739,7 @@ fn callees_first(bodies: &[Body]) -> Vec<Vec<usize>> {
 fn inline_by_trial(bodies: &mut [Body], types: &crate::types::Types) -> HashMap<CallSite, String> {
     let mut refused: HashMap<CallSite, String> = HashMap::new();
     let total: usize = bodies.iter().map(cost).sum();
-    let mut program_room = PROGRAM_ROOM.max(total / PROGRAM_SHARE);
+    let mut program_room = room_for_program(total);
     let program_limit = program_room;
     // The functions a trial may open, made when a caller first calls them:
     // a function's body changes only when its own calls are opened, which
@@ -1870,7 +1870,7 @@ fn inline_by_trial(bodies: &mut [Body], types: &crate::types::Types) -> HashMap<
         for ((caller, sites), opened) in openings.iter().zip(opened) {
             let Some((body, grown)) = opened else { continue };
             let foreseen: usize = sites.iter().map(|trial| trial.adds()).sum();
-            let allowed = (foreseen + SLACK).min(CALLER_ROOM);
+            let allowed = growth_allowed(foreseen);
             let name = &bodies[*caller].name;
             let why = (grown > allowed).then(|| match sites.len() {
                 1 => format!(
@@ -1908,6 +1908,17 @@ fn inline_by_trial(bodies: &mut [Body], types: &crate::types::Types) -> HashMap<
         }
     }
     refused
+}
+
+/// What a program may gain by opening calls past `SMALL`, by what it costs.
+fn room_for_program(total: usize) -> usize {
+    PROGRAM_ROOM.max(total / PROGRAM_SHARE)
+}
+
+/// What a caller may grow by once its calls are opened, by what their
+/// trials foresaw.
+fn growth_allowed(foreseen: usize) -> usize {
+    (foreseen + SLACK).min(CALLER_ROOM)
 }
 
 /// The trials of one caller's calls of functions past `SMALL`, the first
@@ -1974,4 +1985,23 @@ fn trials(bodies: &[Body], index: usize, candidates: &[Option<CalleeSlot>], type
         });
     }
     (found, unweighed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_caller_grows_by_its_forecast_and_the_slack_but_never_past_its_room() {
+        assert_eq!(growth_allowed(29), 37);
+        assert_eq!(growth_allowed(116), 124);
+        assert_eq!(growth_allowed(120), 124);
+    }
+
+    #[test]
+    fn a_large_program_may_gain_a_fiftieth_of_its_cost() {
+        assert_eq!(room_for_program(1_000), 1024);
+        assert_eq!(room_for_program(51_200), 1024);
+        assert_eq!(room_for_program(102_400), 2048);
+    }
 }
