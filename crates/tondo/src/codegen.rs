@@ -1358,7 +1358,14 @@ fn compile_one(
             _ => None,
         })
         .collect();
-    let in_latent = |at: u32| latent.iter().any(|&(start, length, _)| (start..start + length).contains(&at));
+    // A function of many lines has as many sites as relocations: each is
+    // looked for among the sites in order, which never overlap.
+    let mut spans: Vec<(u32, u32)> = latent.iter().map(|&(start, length, _)| (start, start + length)).collect();
+    spans.sort_unstable();
+    let in_latent = |at: u32| {
+        let after = spans.partition_point(|&(start, _)| start <= at);
+        after > 0 && at < spans[after - 1].1
+    };
     let relocs = code
         .buffer
         .relocs()
