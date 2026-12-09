@@ -4000,12 +4000,17 @@ fn a_dump_of_a_build_without_probes_has_its_bindings() {
     let tasks = common::command(tondo).args(args).output().unwrap();
     assert!(String::from_utf8_lossy(&tasks.stdout).contains("in measure"), "{tasks:?}");
     // A dump of such a build whose task kept no value where it stopped, as
-    // at a check that fails: why there are none.
+    // at a check that fails: why there are none. Nor does it say why it
+    // left them out, as the faults program's does on macOS, whose fault is
+    // outside the program's own code.
     let mut kept: Value = serde_json::from_slice(&std::fs::read(&dump).unwrap()).unwrap();
     for task in kept["tasks"].as_array_mut().unwrap() {
         task["frames"] = json!([]);
     }
     kept["values"] = json!([]);
+    let fields = kept.as_object_mut().unwrap();
+    fields.remove("values_cut");
+    fields.remove("values_left_out");
     assert_eq!(kept["info"]["probes"], false);
     std::fs::write(dir.join("none.dump.json"), kept.to_string()).unwrap();
     let locals = common::command(tondo).args(["dump", "read", "none.dump.json", "locals"]).current_dir(&dir).output();
