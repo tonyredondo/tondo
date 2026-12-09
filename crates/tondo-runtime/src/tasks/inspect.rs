@@ -529,6 +529,13 @@ pub(crate) fn copy_locks(within: Duration, lists: bool) -> Result<impl Sized, us
     fn held<T>(lock: &'static Mutex<T>, waiting: Waiting) -> Result<MutexGuard<'static, T>, usize> {
         held_within(lock, waiting).ok_or(lock as *const Mutex<T> as usize)
     }
+    // A `Mutex` that makes its lock the first time it is taken, as on
+    // macOS, allocates at its first try here, and the heap of a debug build
+    // would follow that allocation in a shard of the objects, which it
+    // takes with no deadline while the lists are held: it follows nothing
+    // this thread allocates meanwhile, which is one line where taking each
+    // lock once before the first would be a loop over all of them.
+    let _quiet = crate::heap::Quiet::enter();
     let waiting = Waiting::Until(Instant::now() + within);
     let mut shards: [Option<MutexGuard<'static, Tasks>>; SHARDS] = [const { None }; SHARDS];
     let (mut in_tondo, mut callers) = (None, None);
