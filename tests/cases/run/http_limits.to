@@ -4,9 +4,11 @@
 // to megabytes stops at its bound, as `HttpError.TooLarge` with the bound;
 // `Response.limitBody` raises it for one response, and `body()` reads as
 // it is asked, unbounded. A server's 413 says its bound and the route's
-// way around it. And a document nested as deep as JSON's default bound is
+// way around it, whether the body is read whole, saved to a file or read
+// by its parts. And a document nested as deep as JSON's default bound is
 // read inside a handler, whose stack is a task's.
 import std.console
+import std.fs
 import std.gzip
 import std.http
 import std.json
@@ -19,7 +21,7 @@ fn deep(depth: Int): String {
     "[".repeat(depth).concat("]".repeat(depth))
 }
 
-fn main(): !http.HttpError {
+fn main(): !(http.HttpError | fs.FsError) {
     var app = http.App()
     let zeros = gzip.compress("a".repeat(5 * 1024 * 1024).bytes())
     app.get("/bomb", _ => http.Reply.bytes(zeros).header("Content-Encoding", "gzip"))
@@ -27,6 +29,18 @@ fn main(): !http.HttpError {
     app.get("/json", _ => http.Reply.text("{{\"a\": \"{"c".repeat(3000)}\"}}"))
     app.post("/upload", request => http.Reply.text("{request.bytes()?.length()}"))
     app.post("/large", request => http.Reply.text("{request.limitBody(6000).bytes()?.length()}"))
+    let saved = fs.createTemporaryFile(pattern: "limit-*")?
+    app.post("/save", request => http.Reply.text("{request.saveTo(saved)?}"))
+    app.post(
+        "/parts",
+        (request) {
+            var sizes: Array[Int] = []
+            for part in request.limitBody(10).uploads() {
+                sizes.push(part?.bytes()?.length())
+            }
+            http.Reply.text("{sizes}")
+        },
+    )
     app.post(
         "/nested",
         (request) {
@@ -65,7 +79,15 @@ fn main(): !http.HttpError {
     let streamed = tiny.get("/plain")?.body().readText() ?? ""
     console.println("a stream: {streamed.length()}")
     let client = http.Client(baseUrl: server.url())
-    for (path, size) in [("/upload", 2000), ("/upload", 2001), ("/large", 6000), ("/large", 6001)] {
+    let posted = [
+        ("/upload", 2000),
+        ("/upload", 2001),
+        ("/large", 6000),
+        ("/large", 6001),
+        ("/save", 2000),
+        ("/save", 2001),
+    ]
+    for (path, size) in posted {
         match client.post(path, body: http.Body.text("u".repeat(size))) {
             ok(reply) => console.println("{path} {size}: {reply.text()?}")
             err(http.HttpError.Status(reply)) => console.println(
@@ -74,6 +96,14 @@ fn main(): !http.HttpError {
             err(error) => console.println("{path} {size}: {error}")
         }
     }
+    match client.post("/parts", body: http.Body.multipart([http.Part.field("f", "u")])) {
+        ok(reply) => console.println("/parts: {reply.text()?}")
+        err(http.HttpError.Status(reply)) => console.println(
+            "/parts: {reply.status()} {reply.text()?}",
+        )
+        err(error) => console.println("/parts: {error}")
+    }
+    fs.remove(saved)?
     let nested = http.Client(baseUrl: server.url())
     for depth in [128, 129] {
         let body = http.Body.text(deep(depth))
@@ -93,5 +123,8 @@ fn main(): !http.HttpError {
 // expect-stdout: /upload 2001: 413 {"status":413,"detail":"the body is larger than 2000 bytes, the most `ServerLimits.maxBodyBytes` allows: raise it with `limits: http.ServerLimits.Default with { maxBodyBytes: … }`, or for one route with `request.limitBody(bytes)`"}
 // expect-stdout: /large 6000: 6000
 // expect-stdout: /large 6001: 413 {"status":413,"detail":"the body is larger than 6000 bytes, the most `ServerLimits.maxBodyBytes` allows: raise it with `limits: http.ServerLimits.Default with { maxBodyBytes: … }`, or for one route with `request.limitBody(bytes)`"}
+// expect-stdout: /save 2000: 2000
+// expect-stdout: /save 2001: 413 {"status":413,"detail":"the body is larger than 2000 bytes, the most `ServerLimits.maxBodyBytes` allows: raise it with `limits: http.ServerLimits.Default with { maxBodyBytes: … }`, or for one route with `request.limitBody(bytes)`"}
+// expect-stdout: /parts: 413 {"status":413,"detail":"the body is larger than 10 bytes, the most `ServerLimits.maxBodyBytes` allows: raise it with `limits: http.ServerLimits.Default with { maxBodyBytes: … }`, or for one route with `request.limitBody(bytes)`"}
 // expect-stdout: nested 128: read
 // expect-stdout: nested 129: refused

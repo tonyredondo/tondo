@@ -2099,6 +2099,18 @@ where
     }
 }
 
+/// The reader of a form's parts from its body, whose end it defers
+/// (`DeferEnd`).
+fn form_reader<B>(body: B, boundary: String) -> multer::Multipart<'static>
+where
+    B: hyper::body::Body + Unpin + Send + 'static,
+    B::Data: Into<Bytes> + Send + 'static,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>> + 'static,
+{
+    let data = http_body_util::BodyDataStream::new(body);
+    multer::Multipart::new(DeferEnd { data, came: false, ended: false }, boundary)
+}
+
 /// The parts of a `multipart/form-data` body, read as they arrive.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_http_request_form(object: *mut NativeObject) -> *mut NativeObject {
@@ -2112,8 +2124,7 @@ pub extern "C" fn tondo_rt_http_request_form(object: *mut NativeObject) -> *mut 
                 note_exceeded(error.as_ref(), &answering.exceeded);
                 error
             });
-            let stream = DeferEnd { data: http_body_util::BodyDataStream::new(body), came: false, ended: false };
-            let reader = multer::Multipart::new(stream, boundary);
+            let reader = form_reader(body, boundary);
             native::new(Form { failure: Mutex::new(None), reader: Some(Arc::new(tokio::sync::Mutex::new(reader))) })
         }
         (Some(Ok(_)), None) => {
@@ -2266,6 +2277,39 @@ pub extern "C" fn tondo_rt_http_accept_websocket(object: *mut NativeObject) -> *
 
 #[cfg(test)]
 mod tests {
+    /// A stream that a connection lets go as it is polled, as the file a
+    /// request's body came from once it is sent, closes after the poll, not
+    /// in it, wherever the poll runs: closing may wait, and a task that
+    /// polls a connection in place must not wait in the middle of the poll.
+    #[test]
+    fn a_stream_let_go_in_a_connections_poll_closes_after_it() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        struct Closing(Arc<AtomicBool>);
+        impl crate::io::Host for Closing {
+            fn finish(&mut self) -> std::io::Result<()> {
+                self.0.store(true, SeqCst);
+                Ok(())
+            }
+        }
+        let closed = Arc::new(AtomicBool::new(false));
+        let stream = crate::io::stream(Box::new(Closing(closed.clone())), crate::io::Mode::Host, false) as usize;
+        let (in_poll, seen) = (Arc::new(AtomicBool::new(true)), closed.clone());
+        let polled = in_poll.clone();
+        let connection = super::Turning::new();
+        connection.start(async move {
+            unsafe { crate::io::tondo_rt_stream_release(stream as *mut crate::io::StreamObject) };
+            polled.store(seen.load(SeqCst), SeqCst);
+        });
+        connection.run();
+        assert!(!in_poll.load(SeqCst), "the stream closed in the poll");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !closed.load(SeqCst) {
+            assert!(std::time::Instant::now() < deadline, "the stream never closed");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     /// A request's head, read into one buffer as hyper reads it, is copied
     /// out of it as it was, sensitive values still so, and the buffer is
     /// left to its reader alone; a request with a body keeps its head there.
@@ -2304,34 +2348,41 @@ mod tests {
     }
 
     /// A body that makes its reader wait, then gives a whole form and its
-    /// end in one poll of multer 3.1: multer alone fails, and reads the
-    /// form when the end comes a poll later; a body with no form, or with
-    /// one cut short, still fails.
+    /// end in one poll of multer 3.1: multer alone fails, and the server's
+    /// reader of a form, which gives the end a poll later, reads it; a body
+    /// with no form, or with one cut short, still fails.
     #[test]
     fn a_form_whose_end_comes_with_its_last_bytes() {
         use super::{Bytes, Context, Pin, Poll};
-        /// Waits once, then gives `data` and its end.
+        /// Waits once, then gives `data` and its end, after which it is
+        /// not to be polled: 0 before it waits, 1 after, 2 at its end.
         struct Late(u8, Option<Bytes>);
         impl futures_util::Stream for Late {
             type Item = Result<Bytes, std::convert::Infallible>;
             fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-                self.0 += 1;
-                match self.0 {
-                    1 => {
-                        context.waker().wake_by_ref();
-                        Poll::Pending
+                assert!(self.0 < 2, "the body was polled past its end");
+                if self.0 == 0 {
+                    self.0 = 1;
+                    context.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                match self.1.take() {
+                    Some(data) => Poll::Ready(Some(Ok(data))),
+                    None => {
+                        self.0 = 2;
+                        Poll::Ready(None)
                     }
-                    2 => Poll::Ready(self.1.take().map(Ok)),
-                    _ => Poll::Ready(None),
                 }
             }
         }
-        let deferred = |data: Option<&str>| super::DeferEnd {
-            data: Late(0, data.map(|data| Bytes::from(data.to_owned()))),
-            came: false,
-            ended: false,
-        };
         let boundary = "b52b17c9721c3e709a76f8fc53428cbf";
+        let deferred = |data: Option<&str>| {
+            let late = Late(0, data.map(|data| Bytes::from(data.to_owned())));
+            let body = http_body_util::StreamBody::new(futures_util::StreamExt::map(late, |data| {
+                data.map(hyper::body::Frame::data)
+            }));
+            super::form_reader(body, boundary.to_owned())
+        };
         let form =
             format!("--{boundary}\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nBo\r\n--{boundary}--\r\n");
         let cut = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nBo");
@@ -2340,14 +2391,14 @@ mod tests {
             let mut alone = multer::Multipart::new(Late(0, Some(Bytes::from(form.clone()))), boundary);
             assert!(matches!(alone.next_field().await, Err(multer::Error::IncompleteStream)));
 
-            let mut read = multer::Multipart::new(deferred(Some(&form)), boundary);
+            let mut read = deferred(Some(&form));
             let field = read.next_field().await.unwrap().unwrap();
             assert_eq!(field.name(), Some("name"));
             assert_eq!(field.text().await.unwrap(), "Bo");
             assert!(read.next_field().await.unwrap().is_none());
 
-            assert!(multer::Multipart::new(deferred(None), boundary).next_field().await.is_err());
-            let mut short = multer::Multipart::new(deferred(Some(&cut)), boundary);
+            assert!(deferred(None).next_field().await.is_err());
+            let mut short = deferred(Some(&cut));
             assert!(short.next_field().await.unwrap().unwrap().bytes().await.is_err());
         });
     }

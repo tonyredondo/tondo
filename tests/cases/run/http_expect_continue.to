@@ -1,0 +1,29 @@
+// A client that asks for `100 Continue` gets it once the route first reads
+// the body, and sends the body only then; the route reads it whole.
+import std.console
+import std.http
+import std.net
+
+fn main(): !(http.HttpError | net.NetError) {
+    var app = http.App()
+    app.post("/echo", request => http.Reply.text(request.text()?))
+    let server = app.start(port: 0)?
+    let port = server.address().splitOnce(":").map(parts => Int.parse(parts.1) ?? 0) ?? 0
+    let body = "the body, sent once asked for"
+    let stream = net.connect("127.0.0.1", port)?
+    stream.write(
+        "POST /echo HTTP/1.1\r\nhost: here\r\ncontent-length: {body.length()}\r\nexpect: 100-continue\r\nconnection: close\r\n\r\n",
+    )?
+    console.println(stream.readLine()? ?? "no answer")
+    _ = stream.readLine()?
+    stream.write(body)?
+    let status = stream.readLine()? ?? "no answer"
+    let whole = stream.readText()?
+    let (_, echoed) = whole.splitOnce("\r\n\r\n") ?? (whole, "")
+    console.println("{status}: {echoed}")
+    stream.close()?
+    server.stop()
+}
+
+// expect-stdout: HTTP/1.1 100 Continue
+// expect-stdout: HTTP/1.1 200 OK: the body, sent once asked for
