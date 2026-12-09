@@ -504,7 +504,10 @@ fn a_body_read_from_a_thread_of_the_host_lets_the_library_unload() {
     let compiled = common::command("cc").args(["host.c", "-o", "host"]).current_dir(&dir).output().unwrap();
     assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
     let shared = dir.join(if cfg!(target_os = "macos") { "out/libbodies.dylib" } else { "out/libbodies.so" });
-    let run = common::command(dir.join("host")).arg(&shared).output().unwrap();
+    // A worker besides the thread of the host, which spins without waiting
+    // until the task it started sends: with one alone, as on a machine of
+    // one processor, the library starts no worker and that task never runs.
+    let run = common::command(dir.join("host")).arg(&shared).env("TONDO_WORKERS", "2").output().unwrap();
     // As in `a_library_that_tondo_built_ends_and_unloads`.
     let kept = cfg!(any(target_os = "macos", target_env = "musl"));
     let unloaded = if kept { "loaded" } else { "unloaded" };
