@@ -524,14 +524,16 @@ pub(super) fn wake_one(queue: MutexGuard<'static, Queue>) {
 }
 
 /// The wait for the network's events, unless no socket needs it or another
-/// worker has it.
+/// worker has it; `added` says whether the worker that claims it is one the
+/// runtime added.
 pub(super) fn claim(
     queue: &mut Queue,
+    added: bool,
 ) -> Option<(&'static crate::poll::Poller, MutexGuard<'static, crate::poll::Polling>)> {
     let poller = crate::poll::poller().filter(|_| !queue.polling)?;
     let poll = poller.claim()?;
     queue.polling = true;
-    queue.poller_added = worker(|w| w.added.get());
+    queue.poller_added = added;
     queue.polls += 1;
     // One worker, exploring orders, waits for the events itself: nothing
     // else wakes it.

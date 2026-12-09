@@ -235,7 +235,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 queue.picks = queue.picks.wrapping_add(1);
                 if queue.picks.is_multiple_of(61)
                     && !queue.runnable.is_empty()
-                    && let Some((poller, polled)) = claim(&mut queue)
+                    && let Some((poller, polled)) = claim(&mut queue, added)
                 {
                     drop(queue);
                     super::stalls::here(super::stalls::Point::Pick);
@@ -322,7 +322,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     }
                     continue;
                 }
-                let polling = claim(&mut queue);
+                let polling = claim(&mut queue, added);
                 if polling.is_none() {
                     queue.idle += 1;
                     IDLE.fetch_add(1, Ordering::SeqCst);
