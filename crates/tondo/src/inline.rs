@@ -33,8 +33,23 @@ const GUARD: usize = 4;
 const SPECIALIZED: usize = 400;
 const COPIES: usize = 256;
 
-pub fn inline(bodies: &mut Vec<Body>) {
+/// The largest function a trial opens, in statements and branches on the
+/// ways that do not panic.
+const TRIAL_CEILING: usize = 140;
+/// What an allocation or a call through a `fn` value that an opening drops
+/// is worth, in statements.
+const DROPPED: usize = 16;
+/// What one caller may gain by opening calls past `SMALL`: four of what
+/// inlining takes anyway, however large the caller, since a loop opened in a
+/// large one is where registers run out.
+const CALLER_ROOM: usize = 4 * SMALL;
+/// What the whole program may gain so: this much, or a fiftieth of its cost.
+const PROGRAM_ROOM: usize = 1024;
+const PROGRAM_SHARE: usize = 50;
+
+pub fn inline(bodies: &mut Vec<Body>, types: &crate::types::Types) {
     inline_small(bodies);
+    let refused = inline_by_trial(bodies, types);
     let guards: Vec<Option<Guard>> = bodies.iter().map(Guard::of).collect();
     if guards.iter().any(Option::is_some) {
         crate::parallel::each_mut(bodies, |body| {
@@ -43,12 +58,13 @@ pub fn inline(bodies: &mut Vec<Body>) {
             }
         });
     }
-    note_calls(bodies);
+    note_calls(bodies, &refused);
 }
 
 /// Notes, in a function whose MIR is to be written, why each call left
-/// stays a call.
-fn note_calls(bodies: &mut [Body]) {
+/// stays a call: for one a trial weighed, the reason it gave (`refused`, by
+/// caller, place and callee).
+fn note_calls(bodies: &mut [Body], refused: &HashMap<(usize, Span, usize), String>) {
     let remarking = crate::mir_text::remarking();
     for index in 0..bodies.len() {
         let noting = crate::mir_text::noting(&bodies[index].name);
@@ -68,7 +84,12 @@ fn note_calls(bodies: &mut [Body]) {
                 false if !fits(&bodies[callee], &bodies[index]) => {
                     "it needs features of the processor this function does not (toolchain 7.8)".to_string()
                 }
-                false => not_small(&bodies[callee]).unwrap_or_else(|| format!("inlining stops after {ROUNDS} rounds")),
+                false => match refused.get(&(index, *span, callee)) {
+                    Some(why) => why.clone(),
+                    None => {
+                        not_small(&bodies[callee]).unwrap_or_else(|| format!("inlining stops after {ROUNDS} rounds"))
+                    }
+                },
             };
             let name = &bodies[callee].name;
             if noting {
@@ -536,10 +557,17 @@ fn small(body: &Body) -> bool {
 
 /// Why a function is not inlined, or none when it is small enough.
 fn not_small(body: &Body) -> Option<String> {
+    let cost = self::cost(body);
+    never_inlined(body)
+        .or_else(|| (cost > SMALL).then(|| format!("its body costs {cost}, more than the {SMALL} inlining takes")))
+        .or_else(|| loans_misplaced(body))
+}
+
+/// Why a function is never inlined, whatever it costs.
+fn never_inlined(body: &Body) -> Option<String> {
     if body.osr.is_some() || !body.points.is_empty() {
         return Some("it is a live build's".to_string());
     }
-    let cost = self::cost(body);
     for block in &body.blocks {
         for statement in &block.stmts {
             match statement {
@@ -556,12 +584,13 @@ fn not_small(body: &Body) -> Option<String> {
             }
         }
     }
-    if cost > SMALL {
-        return Some(format!("its body costs {cost}, more than the {SMALL} inlining takes"));
-    }
-    // A loan becomes the place lent, which cannot be an index or a local
-    // a statement defines whole; a place can be assigned, as
-    // `(count) { count += 1 }` does a cell's value.
+    None
+}
+
+/// Why the loans a function takes cannot become the places lent, which
+/// cannot be an index or a local a statement defines whole; a place can be
+/// assigned, as `(count) { count += 1 }` does a cell's value.
+fn loans_misplaced(body: &Body) -> Option<String> {
     let mut named = bound(body);
     let mut copy = body.blocks.clone();
     for block in &mut copy {
@@ -621,7 +650,7 @@ fn defined(body: &Body) -> HashSet<Local> {
 /// The caller with its calls of small functions inlined, unless it has
 /// none.
 fn inline_into(caller: &Body, index: usize, small: &[Option<Body>]) -> Option<Body> {
-    let callee_of = |statement: &Statement| match statement {
+    inline_matching(caller, |_, _, statement| match statement {
         Statement::Assign(_, rvalue, _) => match &**rvalue {
             Rvalue::Call(Callee::Fn(id), _) if id.0 as usize != index => {
                 small[id.0 as usize].as_ref().filter(|callee| fits(callee, caller))
@@ -629,8 +658,20 @@ fn inline_into(caller: &Body, index: usize, small: &[Option<Body>]) -> Option<Bo
             _ => None,
         },
         _ => None,
-    };
-    if !caller.blocks.iter().flat_map(|block| &block.stmts).any(|statement| callee_of(statement).is_some()) {
+    })
+}
+
+/// The caller with the calls `callee_at` selects inlined, unless none match.
+fn inline_matching<'b>(
+    caller: &Body,
+    callee_at: impl Fn(usize, usize, &Statement) -> Option<&'b Body>,
+) -> Option<Body> {
+    let any = caller
+        .blocks
+        .iter()
+        .enumerate()
+        .any(|(b, block)| block.stmts.iter().enumerate().any(|(at, stmt)| callee_at(b, at, stmt).is_some()));
+    if !any {
         return None;
     }
     let mut body = caller.clone();
@@ -646,7 +687,10 @@ fn inline_into(caller: &Body, index: usize, small: &[Option<Body>]) -> Option<Bo
     let mut checks = Vec::new();
     let mut unwound = Vec::new();
     for (index, block) in caller.blocks.iter().enumerate() {
-        let quiet = quieted(block, &callee_of);
+        // The call `quieted` looks at is the third statement from the end,
+        // before the check for a cancellation.
+        let last_call = block.stmts.len().saturating_sub(3);
+        let quiet = quieted(block, &|stmt| callee_at(index, last_call, stmt));
         let block = quiet.as_ref().unwrap_or(block);
         starts.push(BlockId(blocks.len() as u32));
         let scope = caller.scopes.get(index).copied().flatten();
@@ -659,7 +703,7 @@ fn inline_into(caller: &Body, index: usize, small: &[Option<Body>]) -> Option<Bo
             if then.is_some() {
                 break;
             }
-            let Some(callee) = callee_of(statement) else {
+            let Some(callee) = callee_at(index, at, statement) else {
                 current.push(statement.clone());
                 continue;
             };
@@ -1290,4 +1334,841 @@ fn indexed(arguments: &[Operand]) -> bool {
 /// Whether a parameter's assignment reads its argument by an index.
 fn reads_index(statement: &Statement) -> bool {
     matches!(statement, Statement::Assign(_, rvalue, _) if matches!(&**rvalue, Rvalue::Use(argument) if indexed(std::slice::from_ref(argument))))
+}
+
+/// What a body costs on the ways that do not panic: its statements and
+/// branches, the values it allocates and its calls through a `fn` value.
+#[derive(Clone, Copy, Debug)]
+struct Metrics {
+    cost: usize,
+    allocs: usize,
+    indirects: usize,
+}
+
+impl Metrics {
+    fn of(body: &Body) -> Metrics {
+        let warm = warm(body);
+        let (mut cost, mut allocs, mut indirects) = (0, 0, 0);
+        for (block, is_warm) in body.blocks.iter().zip(warm) {
+            if !is_warm {
+                continue;
+            }
+            cost += block_cost(block);
+            for statement in &block.stmts {
+                if let Statement::Assign(_, rvalue, _) = statement {
+                    if is_alloc(rvalue) {
+                        allocs += 1;
+                    }
+                    if matches!(&**rvalue, Rvalue::CallIndirect(..)) {
+                        indirects += 1;
+                    }
+                }
+            }
+        }
+        Metrics { cost, allocs, indirects }
+    }
+}
+
+/// Whether a value is made on the heap or in a region.
+fn is_alloc(rvalue: &Rvalue) -> bool {
+    match rvalue {
+        Rvalue::Array(..) | Rvalue::Concat(..) | Rvalue::Erase(..) => true,
+        Rvalue::ArrayOp(
+            crate::hir::ArrayOp::New
+            | crate::hir::ArrayOp::WithCapacity
+            | crate::hir::ArrayOp::Concat
+            | crate::hir::ArrayOp::Repeat
+            | crate::hir::ArrayOp::Join,
+            ..,
+        )
+        | Rvalue::MapOp(crate::hir::MapOp::New, ..) => true,
+        Rvalue::Call(Callee::Std(crate::hir::StdFn::Native(n)), _) => {
+            crate::hir::NATIVES[*n as usize].makes_in_region()
+        }
+        _ => false,
+    }
+}
+
+/// Whether a function gives back a variant it makes, which a caller that
+/// tests it at once may know.
+fn returns_variant(body: &Body, types: &crate::types::Types) -> bool {
+    use crate::types::TyKind;
+    if !matches!(types.kind(types.repr(body.result)), TyKind::Option(_) | TyKind::Result(..) | TyKind::Adt(_)) {
+        return false;
+    }
+    let warm = warm(body);
+    body.blocks.iter().zip(warm).filter(|(_, w)| *w).any(|(block, _)| {
+        block
+            .stmts
+            .iter()
+            .any(|stmt| matches!(stmt, Statement::Assign(_, rvalue, _) if matches!(&**rvalue, Rvalue::Variant(..))))
+    })
+}
+
+/// Whether a callee returns a counted value where one path returns a parameter
+/// and another returns a fresh allocation (`Stale::Given` in `regions.rs`):
+/// kept as a call, `regions.rs` must leave the allocation on the heap; inlined
+/// into a caller that does not return it, the allocation moves into a region.
+fn is_mixed_return(body: &Body, types: &crate::types::Types) -> bool {
+    if !types.needs_drop(body.result) || body.blocks.is_empty() {
+        return false;
+    }
+    // Bitmask per local: bit 0 = may come from a parameter, bit 1 = may come
+    // from a fresh allocation. Flow-sensitive so overwriting `x = param` with
+    // `x = "{x}..."` kills bit 0 instead of falsely marking `x` mixed.
+    const PARAM: u8 = 1;
+    const ALLOC: u8 = 2;
+
+    let count = body.locals.len();
+    let n_blocks = body.blocks.len();
+    let warm = warm(body);
+    let mut entry: Vec<Option<Vec<u8>>> = vec![None; n_blocks];
+    let mut start = vec![0u8; count];
+    for &p in &body.params {
+        start[p.0 as usize] = PARAM;
+    }
+    entry[0] = Some(start);
+
+    let step = |block: &BlockData, state: &mut [u8]| {
+        for stmt in &block.stmts {
+            match stmt {
+                Statement::Assign(place, rvalue, _) if place.path.is_empty() => {
+                    let d = place.local.0 as usize;
+                    state[d] = match &**rvalue {
+                        Rvalue::Use(Operand::Copy(src)) if src.path.is_empty() => state[src.local.0 as usize],
+                        _ if is_alloc(rvalue) => ALLOC,
+                        _ => 0,
+                    };
+                }
+                Statement::Clear(local) => state[local.0 as usize] = 0,
+                _ => {}
+            }
+        }
+    };
+
+    let mut changed = true;
+    let mut rounds = 0;
+    while changed && rounds < 32 {
+        changed = false;
+        rounds += 1;
+        for b in 0..n_blocks {
+            if !warm[b] {
+                continue;
+            }
+            let Some(mut state) = entry[b].clone() else { continue };
+            step(&body.blocks[b], &mut state);
+            for next in successors(&body.blocks[b].terminator) {
+                if !warm[next] {
+                    continue;
+                }
+                match &mut entry[next] {
+                    None => {
+                        entry[next] = Some(state.clone());
+                        changed = true;
+                    }
+                    Some(old) => {
+                        for (o, &s) in old.iter_mut().zip(&state) {
+                            let merged = *o | s;
+                            if merged != *o {
+                                *o = merged;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut returned = 0u8;
+    for b in 0..n_blocks {
+        if !warm[b] {
+            continue;
+        }
+        let Some(mut state) = entry[b].clone() else { continue };
+        step(&body.blocks[b], &mut state);
+        if let Terminator::Return(Operand::Copy(place)) = &body.blocks[b].terminator
+            && place.path.is_empty()
+        {
+            returned |= state[place.local.0 as usize];
+        }
+    }
+    returned == (PARAM | ALLOC)
+}
+
+/// A function a trial may open, as it is when its callers are weighed, with
+/// what it costs simplified alone, worked out once.
+struct CalleeSlot {
+    body: Body,
+    base: std::sync::OnceLock<Metrics>,
+    returns_variant: bool,
+    mixed_return: bool,
+}
+
+impl CalleeSlot {
+    fn base_metrics(&self, types: &crate::types::Types) -> Metrics {
+        *self.base.get_or_init(|| {
+            let mut simplified = self.body.clone();
+            simplify_trial(&mut simplified, types);
+            Metrics::of(&simplified)
+        })
+    }
+}
+
+/// Whether a trial may open a function: past `SMALL`, up to `TRIAL_CEILING`,
+/// and of a shape inlining takes.
+fn trial_eligible(body: &Body) -> bool {
+    let c = cost(body);
+    c > SMALL && c <= TRIAL_CEILING && never_inlined(body).is_none() && loans_misplaced(body).is_none()
+}
+
+/// What `elide` and `thread` fold of a body, done to it alone.
+fn simplify_trial(body: &mut Body, types: &crate::types::Types) {
+    crate::elide::elide_one(body, types);
+    crate::thread::thread_one(body, types);
+    crate::elide::drop_dead_pure_in(body);
+}
+
+/// What a call knows of an argument.
+#[derive(Clone, PartialEq)]
+enum ArgClue {
+    Param,
+    Const(Const),
+    Variant(u32),
+}
+
+/// The callee, what the call knows of its arguments, and whether it tests the
+/// variant given: calls alike are tried once.
+type TrialKey = (usize, Vec<ArgClue>, bool);
+
+/// What a caller knows of its locals, for its calls' trials.
+struct CallerFacts {
+    reachable: Vec<bool>,
+    /// The constant a local holds, set once and never lent.
+    consts: Vec<Option<Const>>,
+    /// The variant a local holds, so set.
+    variants: Vec<Option<u32>>,
+    /// Whether the caller tests which variant a local holds.
+    matched_variant: Vec<bool>,
+    /// Whether the caller gives a local back.
+    escapes_return: Vec<bool>,
+}
+
+impl CallerFacts {
+    fn of(body: &Body) -> CallerFacts {
+        let n_blocks = body.blocks.len();
+        let mut reachable = vec![false; n_blocks];
+        if n_blocks > 0 {
+            let mut stack = vec![0usize];
+            reachable[0] = true;
+            while let Some(b) = stack.pop() {
+                for next in successors(&body.blocks[b].terminator) {
+                    if !reachable[next] {
+                        reachable[next] = true;
+                        stack.push(next);
+                    }
+                }
+            }
+        }
+
+        let count = body.locals.len();
+        let mut defs = vec![0u32; count];
+        let mut lent = vec![false; count];
+        for &p in &body.params {
+            defs[p.0 as usize] += 1;
+        }
+        let mut matched_variant = vec![false; count];
+        let mut escapes_return = vec![false; count];
+        let mut copies: Vec<(Local, Local)> = Vec::new();
+        for (b, block) in body.blocks.iter().enumerate() {
+            if !reachable[b] {
+                continue;
+            }
+            if let Terminator::Return(Operand::Copy(p)) = &block.terminator
+                && p.path.is_empty()
+            {
+                escapes_return[p.local.0 as usize] = true;
+            }
+            for stmt in &block.stmts {
+                match stmt {
+                    Statement::Assign(place, rvalue, _) => {
+                        defs[place.local.0 as usize] += if place.path.is_empty() { 1 } else { 2 };
+                        match &**rvalue {
+                            Rvalue::Use(Operand::Copy(src)) if place.path.is_empty() && src.path.is_empty() => {
+                                if src.local != place.local {
+                                    copies.push((place.local, src.local));
+                                }
+                            }
+                            Rvalue::Discriminant(of) if of.path.is_empty() => {
+                                matched_variant[of.local.0 as usize] = true;
+                            }
+                            Rvalue::Mutate(_, target, ..) | Rvalue::AssignSlice(target, ..) => {
+                                defs[target.local.0 as usize] += 2;
+                            }
+                            _ => {}
+                        }
+                    }
+                    Statement::Lend(alias, place) => {
+                        defs[alias.0 as usize] += 2;
+                        lent[alias.0 as usize] = true;
+                        lent[place.local.0 as usize] = true;
+                    }
+                    Statement::LendAt(alias, op) => {
+                        defs[alias.0 as usize] += 2;
+                        lent[alias.0 as usize] = true;
+                        if let Operand::Copy(place) = op {
+                            lent[place.local.0 as usize] = true;
+                        }
+                    }
+                    Statement::Clear(local) => {
+                        defs[local.0 as usize] += 2;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Propagate single-definition constants and variants.
+        let mut consts: Vec<Option<Const>> = vec![None; count];
+        let mut variants: Vec<Option<u32>> = vec![None; count];
+        for (b, block) in body.blocks.iter().enumerate() {
+            if !reachable[b] {
+                continue;
+            }
+            for stmt in &block.stmts {
+                let Statement::Assign(place, rvalue, _) = stmt else { continue };
+                if !place.path.is_empty() {
+                    continue;
+                }
+                let l = place.local.0 as usize;
+                if defs[l] != 1 || lent[l] {
+                    continue;
+                }
+                match &**rvalue {
+                    Rvalue::Use(Operand::Const(c)) => consts[l] = Some(c.clone()),
+                    Rvalue::Variant(tag, _) => variants[l] = Some(*tag),
+                    _ => {}
+                }
+            }
+        }
+        loop {
+            let mut changed = false;
+            for &(dst, src) in &copies {
+                let (d, s) = (dst.0 as usize, src.0 as usize);
+                if defs[d] == 1 && !lent[d] && defs[s] == 1 && !lent[s] {
+                    if consts[d].is_none() && consts[s].is_some() {
+                        consts[d] = consts[s].clone();
+                        changed = true;
+                    }
+                    if variants[d].is_none() && variants[s].is_some() {
+                        variants[d] = variants[s];
+                        changed = true;
+                    }
+                }
+                if matched_variant[d] && !matched_variant[s] {
+                    matched_variant[s] = true;
+                    changed = true;
+                }
+                if escapes_return[d] && !escapes_return[s] {
+                    escapes_return[s] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        CallerFacts { reachable, consts, variants, matched_variant, escapes_return }
+    }
+}
+
+/// What `callee` costs opened at a call that knows `arg_clues` and, with
+/// `want_match`, tests the variant it gives at once: a function of one block
+/// that makes the arguments known and calls it, opened and simplified.
+fn evaluate_trial(callee: &Body, arg_clues: &[ArgClue], want_match: bool, types: &crate::types::Types) -> Metrics {
+    use crate::types::Ty;
+
+    let mut locals: Vec<Ty> = Vec::new();
+    let mut params: Vec<Local> = Vec::new();
+    let mut loans: Vec<bool> = Vec::new();
+    let mut stmts: Vec<Statement> = Vec::new();
+    let mut call_args: Vec<Operand> = Vec::with_capacity(callee.params.len());
+
+    let push_local = |locals: &mut Vec<Ty>, ty: Ty| -> Local {
+        let local = Local(locals.len() as u32);
+        locals.push(ty);
+        local
+    };
+
+    for (idx, (&callee_param, clue)) in callee.params.iter().zip(arg_clues).enumerate() {
+        let param_ty = callee.locals[callee_param.0 as usize];
+        let is_loan = loan(callee, idx);
+        match clue {
+            ArgClue::Const(c) if !is_loan => {
+                let local = push_local(&mut locals, param_ty);
+                stmts.push(Statement::Assign(
+                    Place::local(local),
+                    Box::new(Rvalue::Use(Operand::Const(c.clone()))),
+                    Span::default(),
+                ));
+                call_args.push(Operand::local(local));
+            }
+            ArgClue::Variant(tag) if !is_loan => {
+                if let Some(variants) = types.variants(param_ty)
+                    && let Some(payload_tys) = variants.get(*tag as usize)
+                {
+                    let mut payload = Vec::with_capacity(payload_tys.len());
+                    for &ty in payload_tys {
+                        let p = push_local(&mut locals, ty);
+                        params.push(p);
+                        loans.push(false);
+                        payload.push(Operand::local(p));
+                    }
+                    let local = push_local(&mut locals, param_ty);
+                    stmts.push(Statement::Assign(
+                        Place::local(local),
+                        Box::new(Rvalue::Variant(*tag, payload)),
+                        Span::default(),
+                    ));
+                    call_args.push(Operand::local(local));
+                } else {
+                    let p = push_local(&mut locals, param_ty);
+                    params.push(p);
+                    loans.push(false);
+                    call_args.push(Operand::local(p));
+                }
+            }
+            _ => {
+                let p = push_local(&mut locals, param_ty);
+                params.push(p);
+                loans.push(is_loan);
+                call_args.push(Operand::local(p));
+            }
+        }
+    }
+
+    let sentinel = crate::hir::FnId(u32::MAX);
+    let dest = push_local(&mut locals, callee.result);
+    stmts.push(Statement::Assign(
+        Place::local(dest),
+        Box::new(Rvalue::Call(Callee::Fn(sentinel), call_args)),
+        Span::default(),
+    ));
+
+    let (ret_local, result_ty, terminator) = if want_match {
+        let tag = push_local(&mut locals, Ty::INT);
+        stmts.push(Statement::Assign(
+            Place::local(tag),
+            Box::new(Rvalue::Discriminant(Place::local(dest))),
+            Span::default(),
+        ));
+        if types.needs_drop(callee.result) {
+            stmts.push(Statement::Release(Place::local(dest)));
+        }
+        (Some(tag), Ty::INT, Terminator::Return(Operand::local(tag)))
+    } else if crate::verify::nothing(types, callee.result) {
+        (None, callee.result, Terminator::Return(Operand::Const(Const::Unit)))
+    } else {
+        (Some(dest), callee.result, Terminator::Return(Operand::local(dest)))
+    };
+
+    let n_locals = locals.len();
+    let wrapper = Body {
+        name: format!("<trial:{}>", callee.name),
+        notes: Vec::new(),
+        remarks: Vec::new(),
+        locals,
+        framed: Vec::new(),
+        names: vec![None; n_locals],
+        scoped: Vec::new(),
+        arguments: Vec::new(),
+        split: Vec::new(),
+        params,
+        loans,
+        takes: Vec::new(),
+        ret: ret_local,
+        result: result_ty,
+        blocks: vec![BlockData { stmts, terminator }],
+        osr: None,
+        points: Vec::new(),
+        origins: vec![Origin::Made(Vec::new(), 0); n_locals],
+        pauses: Vec::new(),
+        span: callee.span,
+        starts: Vec::new(),
+        loop_spans: Vec::new(),
+        ways: Vec::new(),
+        inlined: Vec::new(),
+        scopes: vec![None],
+        needs: callee.needs,
+        widest: callee.widest,
+        lasting: None,
+        region: Vec::new(),
+        loops: Vec::new(),
+        copy_of: None,
+        given: Vec::new(),
+        region_calls: Vec::new(),
+        growable: Vec::new(),
+    };
+
+    let Some(mut inlined) = inline_matching(&wrapper, |_, _, stmt| {
+        matches!(stmt, Statement::Assign(_, r, _) if matches!(&**r, Rvalue::Call(Callee::Fn(id), _) if *id == sentinel))
+            .then_some(callee)
+    }) else {
+        return Metrics::of(callee);
+    };
+    simplify_trial(&mut inlined, types);
+    Metrics::of(&inlined)
+}
+
+/// What a trial found at a call of a function past `SMALL`: the callee
+/// simplified alone and opened at the call, and how many loops hold the
+/// call.
+struct Trial {
+    caller: usize,
+    block: usize,
+    at: usize,
+    callee: usize,
+    span: Span,
+    before: Metrics,
+    after: Metrics,
+    depth: usize,
+    /// Whether the callee gives back either a new value or one it was
+    /// given, and the caller keeps it no longer than its own frame, so that
+    /// opened, the new one may go in a region of the caller's.
+    region: bool,
+}
+
+impl Trial {
+    /// What opening it saves: the statements the call's own code folds, and
+    /// each allocation and each call through a `fn` value it drops, which
+    /// cost more than a statement, as does the heap's allocation of a value
+    /// that may go in a region instead.
+    fn buys(&self) -> usize {
+        let dropped = self.before.allocs.saturating_sub(self.after.allocs)
+            + self.before.indirects.saturating_sub(self.after.indirects)
+            + usize::from(self.region);
+        self.before.cost.saturating_sub(self.after.cost) + DROPPED * dropped
+    }
+
+    /// The statements opening it adds to its caller: none when what is left
+    /// is no more than the call it replaces.
+    fn adds(&self) -> usize {
+        if self.after.cost <= 1 { 0 } else { self.after.cost }
+    }
+
+    /// Whether it is worth opening: what is left costs no more than what
+    /// inlining takes anyway, or, in a loop, it saves more than it adds.
+    fn pays(&self) -> bool {
+        self.after.cost <= SMALL || (self.depth > 0 && self.buys() > self.adds())
+    }
+}
+
+/// How many loops hold each block.
+fn depths(body: &Body) -> Vec<usize> {
+    let mut depth = vec![0; body.blocks.len()];
+    for (_, inside) in crate::regions::loops(body) {
+        for (block, within) in inside.into_iter().enumerate() {
+            depth[block] += usize::from(within);
+        }
+    }
+    depth
+}
+
+/// The order in which callers are weighed: a function after every function
+/// it calls, so that a trial copies a callee whose own calls are decided; a
+/// function in a cycle of calls takes the others as they are then.
+fn callees_first(bodies: &[Body]) -> Vec<Vec<usize>> {
+    let calls: Vec<Vec<usize>> = bodies
+        .iter()
+        .enumerate()
+        .map(|(index, body)| {
+            let mut callees: Vec<usize> = body
+                .blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .filter_map(|statement| match statement {
+                    Statement::Assign(_, rvalue, _) => match &**rvalue {
+                        Rvalue::Call(Callee::Fn(id), _) if id.0 as usize != index => Some(id.0 as usize),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            callees.sort_unstable();
+            callees.dedup();
+            callees
+        })
+        .collect();
+    // Each function's height: one more than its highest callee's, a callee
+    // still being walked counting as none.
+    const WALKING: usize = usize::MAX;
+    let mut height: Vec<Option<usize>> = vec![None; bodies.len()];
+    for root in 0..bodies.len() {
+        if height[root].is_some() {
+            continue;
+        }
+        let mut stack = vec![(root, 0usize)];
+        height[root] = Some(WALKING);
+        while let Some(&mut (function, ref mut next)) = stack.last_mut() {
+            match calls[function].get(*next).copied() {
+                Some(callee) => {
+                    *next += 1;
+                    if height[callee].is_none() {
+                        height[callee] = Some(WALKING);
+                        stack.push((callee, 0));
+                    }
+                }
+                None => {
+                    let highest =
+                        calls[function].iter().filter_map(|&callee| height[callee].filter(|&h| h != WALKING)).max();
+                    height[function] = Some(highest.map_or(0, |h| h + 1));
+                    stack.pop();
+                }
+            }
+        }
+    }
+    let mut levels: Vec<Vec<usize>> = Vec::new();
+    for (function, height) in height.into_iter().enumerate() {
+        let height = height.unwrap_or(0);
+        if levels.len() <= height {
+            levels.resize(height + 1, Vec::new());
+        }
+        levels[height].push(function);
+    }
+    levels
+}
+
+/// Weighs each call of a function past `SMALL`, up to `TRIAL_CEILING`, by
+/// opening it alone with what the call site knows: its constant and variant
+/// arguments, and what is done at once with its result (`byteLength()` of
+/// a text, the test of a variant), simplified as `elide` and `thread` would.
+/// A call is opened when it pays (`Trial::pays`); what it adds is bounded
+/// for each caller and for the program (`CALLER_ROOM`, `PROGRAM_ROOM`),
+/// the calls that save the most for what they add first. The reason each
+/// refused call stays a call is returned for its remark.
+fn inline_by_trial(bodies: &mut [Body], types: &crate::types::Types) -> HashMap<(usize, Span, usize), String> {
+    let mut refused: HashMap<(usize, Span, usize), String> = HashMap::new();
+    let total: usize = bodies.iter().map(cost).sum();
+    let mut program_room = PROGRAM_ROOM.max(total / PROGRAM_SHARE);
+    let program_limit = program_room;
+    for callers in callees_first(bodies) {
+        // The callees this level's callers call, as they are now.
+        let mut wanted = vec![false; bodies.len()];
+        for &caller in &callers {
+            if !open_to_trial(&bodies[caller]) {
+                continue;
+            }
+            for statement in bodies[caller].blocks.iter().flat_map(|block| &block.stmts) {
+                if let Statement::Assign(_, rvalue, _) = statement
+                    && let Rvalue::Call(Callee::Fn(id), _) = &**rvalue
+                    && id.0 as usize != caller
+                {
+                    wanted[id.0 as usize] = true;
+                }
+            }
+        }
+        let indices: Vec<usize> = (0..bodies.len()).filter(|&index| wanted[index]).collect();
+        let slots: Vec<Option<CalleeSlot>> = crate::parallel::map(&indices, 16, |&index| {
+            let body = &bodies[index];
+            trial_eligible(body).then(|| CalleeSlot {
+                body: body.clone(),
+                base: std::sync::OnceLock::new(),
+                returns_variant: returns_variant(body, types),
+                mixed_return: is_mixed_return(body, types),
+            })
+        });
+        let mut candidates: Vec<Option<CalleeSlot>> = (0..bodies.len()).map(|_| None).collect();
+        for (index, slot) in indices.into_iter().zip(slots) {
+            candidates[index] = slot;
+        }
+        if candidates.iter().all(Option::is_none) {
+            continue;
+        }
+        let tried: Vec<Vec<Trial>> =
+            crate::parallel::map(&callers, 16, |&caller| trials(bodies, caller, &candidates, types));
+        let mut trials: Vec<Trial> = tried.into_iter().flatten().collect();
+        // What saves the most for each statement it adds goes first; the
+        // order of the code breaks ties, so that every build is the same.
+        trials.sort_by(|a, b| {
+            let (a_rate, b_rate) = (a.buys() * (b.adds() + 1), b.buys() * (a.adds() + 1));
+            b_rate.cmp(&a_rate).then((a.caller, a.block, a.at).cmp(&(b.caller, b.block, b.at)))
+        });
+        let mut caller_room: HashMap<usize, usize> = HashMap::new();
+        let mut accepted: HashMap<usize, HashSet<(usize, usize)>> = HashMap::new();
+        for trial in &trials {
+            let room = caller_room.entry(trial.caller).or_insert(CALLER_ROOM);
+            let callee = &bodies[trial.callee];
+            let verdict = if !trial.pays() {
+                Err(match trial.depth {
+                    0 => format!(
+                        "its body costs {}, more than the {SMALL} inlining takes, and opened here it would still cost {}: \
+                         out of a loop, a call is opened only when what is left costs {SMALL} or less",
+                        cost(callee),
+                        trial.after.cost
+                    ),
+                    _ => format!(
+                        "its body costs {}, more than the {SMALL} inlining takes, and opened here it would add {} \
+                         statements to save {}: in a loop, a call is opened when what is left costs {SMALL} or less, \
+                         or when it saves more than it adds",
+                        cost(callee),
+                        trial.adds(),
+                        trial.buys()
+                    ),
+                })
+            } else if trial.adds() > *room {
+                Err(format!(
+                    "opened here it would add {} statements, and `{}` may gain only {} more by opening calls: \
+                     split into smaller functions, each has room of its own",
+                    trial.adds(),
+                    bodies[trial.caller].name,
+                    room
+                ))
+            } else if trial.adds() > program_room {
+                Err(format!(
+                    "opened here it would add {} statements, past the {program_limit} the program may gain by opening \
+                     calls, spent on calls that save more",
+                    trial.adds()
+                ))
+            } else {
+                Ok(())
+            };
+            match verdict {
+                Ok(()) => {
+                    *room -= trial.adds();
+                    program_room -= trial.adds();
+                    accepted.entry(trial.caller).or_default().insert((trial.block, trial.at));
+                }
+                Err(why) => {
+                    refused.insert((trial.caller, trial.span, trial.callee), why);
+                }
+            }
+        }
+        let openings: Vec<(usize, HashSet<(usize, usize)>)> = accepted.into_iter().collect();
+        let opened: Vec<Option<Body>> = crate::parallel::map(&openings, 16, |(caller, sites)| {
+            let caller_body = &bodies[*caller];
+            let mut inlined = inline_matching(caller_body, |b, at, statement| {
+                if !sites.contains(&(b, at)) {
+                    return None;
+                }
+                let Statement::Assign(_, rvalue, _) = statement else { return None };
+                let Rvalue::Call(Callee::Fn(id), _) = &**rvalue else { return None };
+                candidates[id.0 as usize].as_ref().map(|slot| &slot.body)
+            })?;
+            // What the trial measured, folded now, as `elide` and `thread`
+            // would after: so that a caller of this one weighs it by what
+            // it is, not by the copies before they fold.
+            simplify_trial(&mut inlined, types);
+            if crate::mir_text::noting(&caller_body.name) {
+                inlined.notes.push(format!("trial inline: {} calls opened", sites.len()));
+            }
+            Some(inlined)
+        });
+        for ((caller, _), body) in openings.iter().zip(opened) {
+            if let Some(body) = body {
+                bodies[*caller] = body;
+            }
+        }
+    }
+    refused
+}
+
+/// Whether calls may be opened in a body: not one of a live build, whose
+/// frames move to new code at its points (toolchain 7.10).
+fn open_to_trial(body: &Body) -> bool {
+    body.osr.is_none() && body.points.is_empty() && !body.blocks.is_empty()
+}
+
+/// The trials of one caller's calls of functions past `SMALL`.
+fn trials(bodies: &[Body], index: usize, candidates: &[Option<CalleeSlot>], types: &crate::types::Types) -> Vec<Trial> {
+    let caller = &bodies[index];
+    if !open_to_trial(caller) {
+        return Vec::new();
+    }
+    let has_candidate = caller.blocks.iter().flat_map(|b| &b.stmts).any(|stmt| {
+        matches!(
+            stmt,
+            Statement::Assign(_, r, _)
+                if matches!(
+                    &**r,
+                    Rvalue::Call(Callee::Fn(id), _)
+                        if id.0 as usize != index
+                            && candidates[id.0 as usize].as_ref().is_some_and(|c| fits(&c.body, caller))
+                )
+        )
+    });
+    if !has_candidate {
+        return Vec::new();
+    }
+    let facts = CallerFacts::of(caller);
+    let depth = depths(caller);
+    let mut found = Vec::new();
+    let mut cache: Vec<(TrialKey, Metrics)> = Vec::new();
+    for (b, block) in caller.blocks.iter().enumerate() {
+        if !facts.reachable[b] {
+            continue;
+        }
+        for (at, stmt) in block.stmts.iter().enumerate() {
+            let Statement::Assign(dest, rvalue, span) = stmt else { continue };
+            let Rvalue::Call(Callee::Fn(id), args) = &**rvalue else { continue };
+            let callee = id.0 as usize;
+            if callee == index {
+                continue;
+            }
+            let Some(info) = &candidates[callee] else { continue };
+            if !fits(&info.body, caller) || args.len() != info.body.params.len() {
+                continue;
+            }
+            let clues: Vec<ArgClue> = args
+                .iter()
+                .enumerate()
+                .map(|(p_idx, arg)| {
+                    if loan(&info.body, p_idx) {
+                        return ArgClue::Param;
+                    }
+                    match arg {
+                        Operand::Const(c) => ArgClue::Const(c.clone()),
+                        Operand::Copy(p) if p.path.is_empty() => {
+                            if let Some(c) = &facts.consts[p.local.0 as usize] {
+                                ArgClue::Const(c.clone())
+                            } else if let Some(tag) = facts.variants[p.local.0 as usize] {
+                                ArgClue::Variant(tag)
+                            } else {
+                                ArgClue::Param
+                            }
+                        }
+                        _ => ArgClue::Param,
+                    }
+                })
+                .collect();
+            let dest_local = dest.path.is_empty().then_some(dest.local);
+            let want_match = info.returns_variant && dest_local.is_some_and(|l| facts.matched_variant[l.0 as usize]);
+            let want_region = info.mixed_return && dest_local.is_none_or(|l| !facts.escapes_return[l.0 as usize]);
+            if clues.iter().all(|c| matches!(c, ArgClue::Param)) && !want_match && !want_region {
+                continue;
+            }
+            let before = info.base_metrics(types);
+            let key = (callee, clues, want_match);
+            let after = match cache.iter().find(|(k, _)| *k == key) {
+                Some((_, metrics)) => *metrics,
+                None => {
+                    let metrics = evaluate_trial(&info.body, &key.1, want_match, types);
+                    cache.push((key, metrics));
+                    metrics
+                }
+            };
+            found.push(Trial {
+                caller: index,
+                block: b,
+                at,
+                callee,
+                span: *span,
+                before,
+                after,
+                depth: depth[b],
+                region: want_region,
+            });
+        }
+    }
+    found
 }

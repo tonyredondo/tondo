@@ -11,17 +11,21 @@ use crate::mir::*;
 use crate::types::{TyKind, Types};
 
 pub fn elide(bodies: &mut [Body], types: &Types) {
-    crate::parallel::each_mut(bodies, |body| {
-        // A chain of copies goes in one round; a second finds what the
-        // first made possible.
-        for _ in 0..2 {
-            if !elide_once(body, types) {
-                break;
-            }
+    crate::parallel::each_mut(bodies, |body| elide_one(body, types));
+}
+
+/// What `elide` does to one body, which a trial does to a call opened
+/// alone, and to a caller whose calls it opened.
+pub(crate) fn elide_one(body: &mut Body, types: &Types) {
+    // A chain of copies goes in one round; a second finds what the first
+    // made possible.
+    for _ in 0..2 {
+        if !elide_once(body, types) {
+            break;
         }
-        forward_captures(body, types);
-        signs(body, types);
-    });
+    }
+    forward_captures(body, types);
+    signs(body, types);
 }
 
 /// A comparison with zero of a `Float` converted from an `Int` compares the
@@ -433,7 +437,8 @@ fn pure_rvalue(rvalue: &Rvalue) -> bool {
     }
 }
 
-fn drop_dead_pure_in(body: &mut Body) {
+/// What `drop_dead_pure` does to one body.
+pub(crate) fn drop_dead_pure_in(body: &mut Body) {
     if body.osr.is_some() || !body.starts.is_empty() || body.blocks.is_empty() {
         return;
     }

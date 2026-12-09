@@ -1,0 +1,148 @@
+// A call of a function past 31 statements is weighed by a trial: the body
+// is opened alone with what the call knows, its constant and variant
+// arguments, and simplified. It is opened when what is left costs 31 or
+// less, or, in a loop, when it saves more than it adds; what each caller
+// and the program may gain so is bounded, and a call refused says why. A
+// function's calls are weighed before the calls of it, so that a caller
+// copies what they left; a call that knows nothing stays a call, as those
+// of `sumBy` and `maxBy` with a closure.
+
+import std.console
+
+enum Mode {
+    A
+    B
+    C
+    D
+    E
+    F
+    G
+    H
+}
+
+fn scaled(mode: Mode, x: Int): Int {
+    match mode {
+        Mode.A => x + 1
+        Mode.B => x * 2 + 3
+        Mode.C => x * 3 + 5
+        Mode.D => x * 4 + 7
+        Mode.E => x * 5 + 11
+        Mode.F => x * 6 + 13
+        Mode.G => x * 7 + 17
+        Mode.H => x * 8 + 19
+    }
+}
+
+// Each arm calls `scaled` with a constant mode: those calls are opened
+// here first, so that a call of `twice` copies the body they leave.
+fn twice(mode: Mode, x: Int): Int {
+    match mode {
+        Mode.A => scaled(Mode.H, x) - scaled(Mode.A, x)
+        Mode.B => scaled(Mode.G, x) - scaled(Mode.B, x)
+        Mode.C => scaled(Mode.F, x) - scaled(Mode.C, x)
+        Mode.D => scaled(Mode.E, x) - scaled(Mode.D, x)
+        Mode.E => scaled(Mode.D, x) - scaled(Mode.E, x)
+        Mode.F => scaled(Mode.C, x) - scaled(Mode.F, x)
+        Mode.G => scaled(Mode.B, x) - scaled(Mode.G, x)
+        Mode.H => scaled(Mode.A, x) - scaled(Mode.H, x)
+    }
+}
+
+fn mixed(values: Array[Int]): Int {
+    var a = 0
+    var b = 1
+    var c = 2
+    for v in values {
+        if v % 2 == 0 {
+            a += v * 3 + 1
+        } else if v % 3 == 0 {
+            b += v * 5 - 2
+        } else if v % 5 == 0 {
+            c += v * 7 + 3
+        } else {
+            a += v
+            b += 1
+        }
+    }
+    for k in 0..4 {
+        if (a + k) % 2 == 0 {
+            c += k + 1
+        } else {
+            b += k + 2
+        }
+    }
+    a + b + c
+}
+
+// Each arm folds to a long sum: a call with a constant mode leaves about
+// twenty statements, and a caller may gain only so many.
+fn spread(mode: Mode, x: Int): Int {
+    match mode {
+        Mode.A =>
+            x * 3 + x * 5 + x * 7 + x * 11 + x * 13 + x * 17 + x * 19 + x * 23 + x * 29 + x * 31
+        Mode.B =>
+            x * 2 + x * 4 + x * 6 + x * 8 + x * 10 + x * 12 + x * 14 + x * 16 + x * 18 + x * 20
+        _ => x
+    }
+}
+
+// The mode decides only the last statement: a constant mode saves little.
+fn tally(mode: Mode, values: Array[Int]): Int {
+    var a = 0
+    var b = 1
+    for v in values {
+        if v % 2 == 0 {
+            a += v * 3 + 1
+        } else if v % 3 == 0 {
+            b += v * 5 - 2
+        } else {
+            a += v
+            b += 1
+        }
+    }
+    for k in 0..4 {
+        if (a + k) % 2 == 0 {
+            a += k + 1
+        } else {
+            b += k + 2
+        }
+    }
+    if mode == Mode.A { a } else { b }
+}
+
+fn main() {
+    let values = [1, 2, 3, 4, 5, 6]
+    console.println("{scaled(Mode.C, 10)} {twice(Mode.B, 10)} {mixed(values)}")
+    let evens = values.iter().filter(v => v % 2 == 0).sumBy(v => v * 2)
+    console.println("{evens} {values.iter().maxBy((v) => -v)}")
+    let x = values.length()
+    let spreads = [
+        spread(Mode.A, x),
+        spread(Mode.B, x),
+        spread(Mode.A, x + 1),
+        spread(Mode.B, x + 1),
+        spread(Mode.A, x + 2),
+        spread(Mode.B, x + 2),
+    ]
+    console.println("{spreads}")
+    var total = tally(Mode.A, values)
+    for _ in 0..3 {
+        total += tally(Mode.B, values)
+    }
+    console.println("{total}")
+}
+
+// expect-stdout: 35 64 107
+// expect-stdout: 24 some(1)
+// expect-stdout: [948, 660, 1106, 770, 1264, 880]
+// expect-stdout: 117
+// expect-optimization: 40:19 inlined is inlined: the body of `scaled` is copied here
+// expect-no-optimization: 40:19 call stays a call of `scaled`
+// expect-optimization: 115:23 inlined is inlined: the body of `scaled` is copied here
+// expect-optimization: 115:44 inlined is inlined: the body of `twice` is copied here
+// expect-optimization: 116:17 call stays a call of `Iterator.sumBy
+// expect-optimization: 117:31 call stays a call of `Iterator.maxBy
+// expect-optimization: 123:9 inlined is inlined: the body of `spread` is copied here
+// expect-optimization: 124:9 call stays a call of `spread`: opened here it would add 22 statements, and `main` may gain only 15 more by opening calls: split into smaller functions, each has room of its own
+// expect-optimization: 128:17 call stays a call of `tally`: its body costs 45, more than the 31 inlining takes, and opened here it would still cost 47: out of a loop, a call is opened only when what is left costs 31 or less
+// expect-optimization: 130:18 call stays a call of `tally`: its body costs 45, more than the 31 inlining takes, and opened here it would add 47 statements to save 0: in a loop, a call is opened when what is left costs 31 or less, or when it saves more than it adds

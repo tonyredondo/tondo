@@ -11444,3 +11444,95 @@ build to 14 times, not 10. Its counts moved less than 0.1% in five runs,
 so 14 is not for noise: it leaves the steps that grow with the length
 room to grow by a fifth, and a step that grew as the square and cost a
 quarter of the long function's build today would cross it.
+
+## A call past 31 is opened where a trial shows it pays, within a bound
+
+A call is inlined when its function costs at most 31; past that it stayed
+a call, whatever the call knew. "The inliner takes a function of cost 31"
+left the weighing of each call by what opening it buys to take that
+number's place, and asked of it a bound: what a caller may gain, checked
+at each call, the calls that buy most first, a ceiling for the program,
+and a remark where a call is refused.
+
+Each call of a function that costs from 32 to 140 is now weighed once
+inlining by size is done, if the call knows something its callee could
+use: a constant or a variant as an argument, the variant it gives tested
+at once, or a value the callee either makes or was given that the caller
+keeps no longer than its frame. The callee is opened alone in a function
+of one block that makes those arguments known, and simplified as `elide`
+and `thread` would. The call is opened when what is left costs 31 or
+less, or, in a loop, when it saves more than it adds, counting each
+allocation and each call through a `fn` value it drops as 16 statements,
+and a value that may go in a region instead of the heap as one dropped
+allocation. A caller gains at most 124 statements so, four times what
+inlining takes, however large it is: a loop opened into a test of 37 KB
+spilled a register three times a turn. The program gains at most a
+fiftieth of its cost, or 1024. Within that, the calls that save the most
+for each statement they add go first, and the order of the code breaks
+ties, so that two builds are the same. A function's calls are weighed
+before the calls of it, and a caller that opened a call is simplified at
+once, so that a caller of it copies what the calls left: without that, a
+function that opened sixteen calls of a match on a constant measured 858
+statements and was past the ceiling for its own caller. A debug build
+weighs nothing, as it inlines nothing.
+
+A call refused says why in `tondo optimizations`, with the numbers. Out
+of a loop: "its body costs 45, more than the 31 inlining takes, and
+opened here it would still cost 47: out of a loop, a call is opened only
+when what is left costs 31 or less". In a loop: "… opened here it would
+add 47 statements to save 0: in a loop, a call is opened when what is
+left costs 31 or less, or when it saves more than it adds". Past a
+caller's room: "opened here it would add 22 statements, and `main` may
+gain only 15 more by opening calls: split into smaller functions, each
+has room of its own". Past the program's: "… past the 1024 the program
+may gain by opening calls, spent on calls that save more".
+run/trial_inline.to holds them, and a chain opened callees first.
+
+Over 688 programs, bench/tondo's tests, the examples' projects and their
+tests, examples/scripts, the cases of run and the 26 projects, 23,207
+calls past 31 were counted. 11,806 knew something and were weighed, and
+352 were opened, 129 distinct by caller, callee and terms: 347 because
+what was left cost 31 or less, and 5 in a loop because they saved more
+than they added, `formats.formatInteger[Int]` (102 statements to 65,
+five allocations to two) and `formats.formatFloat` (82 to 49). 65
+openings drop an allocation, none a call through a `fn` value. 95
+programs open something, adding 50 statements at the median and 589 at
+most (regions/natives_files.to, over 26 calls); of the examples, chat's
+tests add 294 and todo-api 260. Measured with a caller's room of half its
+cost, the rooms refused 2 calls, in fs_temporary.to's `main`, and the
+program's none; the flat room holds three callers more to 124:
+archive_damaged_numbers.to's `main`, which would gain 160, and
+`sql.Postgres.start` in two cases, 130.
+
+Where the numbers come from. 31 is what inlining takes. 140 is the
+ceiling of the trial as first written, kept: each call and set of what it
+knows copies and simplifies the callee once, and the ceiling bounds that
+work. 16 is a starting value that the programs do not move: any value
+from 10 to 21 opens the same calls; under 10 `formatInteger` stays a
+call, and from 22 it opens where it drops only two allocations. 124 is
+four times what inlining takes, room for a small function in a loop to
+open a call or two, and flat because a large caller is where an opened
+loop spilled. 1024 and a fiftieth bind no program measured, whose largest
+growth is 589: a fiftieth is 2%, past the 0.41% that raising inlining to
+31 cost, so they stop only what nothing measured did.
+
+Forms not taken. The room as half the caller's cost, the first form, let a
+large caller open loops in proportion, and a large caller is where they
+spilled. Our own trial of 2026-11-23 copied the whole caller at each call
+to weigh it, closer to what the code generator sees; it cost more to
+compile, and no row was measured with it. `thread` following a copy to its source
+into a local that is tested, which shrank 8 of 12 programs in that
+trial, is a change to `thread` of its own, not part of this bound.
+Weighing a call by eight to the power of its loops' depth gave way to the
+rule above, which needs no factor.
+
+The limit: a call inside a body that was copied is not weighed again in
+its new caller, where the caller's arguments might fold it further; it
+was weighed in its first caller, with what that caller knew.
+
+The trial as first written took tests/cases/run/tensor_definitions.to
+from 2.29 s at its base to 10.0 s in a release build, 83% of it in
+`mir::assigned_at_end`, which looked at every block and local once for
+each panic, over a `main` that the trial let grow from 2,478 blocks to
+4,474. Main had already made that look once per function (0641f666), so
+the step showed only on the older base the trial was written on.

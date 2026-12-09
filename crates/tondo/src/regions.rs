@@ -1279,7 +1279,7 @@ fn growable(bodies: &[Body], types: &Types, flows: &[Flow]) -> Vec<Vec<(u32, u32
 /// it: a loop inside another is a loop of its own, as a turn of the outer
 /// one is many of the inner's, though the blocks on a cycle through either
 /// head are the same.
-fn loops(body: &Body) -> Vec<(usize, Vec<bool>)> {
+pub(crate) fn loops(body: &Body) -> Vec<(usize, Vec<bool>)> {
     let count = body.blocks.len();
     let successors: Vec<Vec<usize>> = body.blocks.iter().map(|data| crate::hoist::targets(&data.terminator)).collect();
     let mut predecessors = vec![Vec::new(); count];

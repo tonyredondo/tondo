@@ -1761,7 +1761,7 @@ fn optimize(bodies: &mut Vec<crate::mir::Body>, program: &crate::hir::Program, s
     let types = &program.types;
     crate::captured::captured(bodies, types);
     after("captured", bodies, types, sources);
-    crate::inline::inline(bodies);
+    crate::inline::inline(bodies, types);
     lower::drop_dead_cancellations(bodies);
     after("inline", bodies, types, sources);
     crate::elide::elide(bodies, types);
