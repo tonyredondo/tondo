@@ -446,10 +446,14 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                         (Some(delay), _) => ready.wait_timeout(queue, delay).unwrap_or_else(|e| e.into_inner()).0,
                         (None, None) => ready.wait(queue).unwrap_or_else(|e| e.into_inner()),
                         // What it waits for may come without a wake, and
-                        // looking again is no turn of the worker's.
+                        // looking again is no turn of the worker's, unless
+                        // there is something to look at: a wake that came
+                        // as the wait ended, before the lock was its again,
+                        // reached nobody, and the time is the one way back
+                        // for what it was sent for.
                         (None, Some(until)) => loop {
                             let (woken, waited) = ready.wait_timeout(queue, RECHECK).unwrap_or_else(|e| e.into_inner());
-                            if !waited.timed_out() || until() {
+                            if !waited.timed_out() || until() || worth_a_look(&woken, sleeps_in) {
                                 break woken;
                             }
                             queue = woken;
@@ -510,6 +514,17 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
         super::stalls::here(super::stalls::Point::Take);
         run(task);
     }
+}
+
+/// Whether a thread at rest in `domain` has something to look at, which a
+/// wake may have been sent to it for: a wake for tasks there not taken yet,
+/// a task in the queue or in a worker's own, a timer, or the host's futures.
+fn worth_a_look(queue: &Queue, domain: usize) -> bool {
+    queue.waking[domain]
+        || !queue.runnable.is_empty()
+        || !queue.timers.is_empty()
+        || waiting_somewhere()
+        || host_waits()
 }
 
 /// A thread that leaves the loop: the main thread once the program ended, or
