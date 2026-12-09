@@ -12364,13 +12364,13 @@ alone, judged against the `tondo` before a change and never against Go,
 as no Go program does the same work. Its `a round of stand-ins` holds
 every worker in a call of C, lets every call return and waits until the
 workers are back to their number. Against the `tondo` before this change
-(0ed895bb, sha256 100196d6…), the change's own (76114c7c…) ran
-9.2% and 11.6% fewer instructions in two runs and 17.5% and 27.7% fewer
+(0ed895bb, sha256 100196d6…), the change's own (b502e960, 7fdc1c17…) ran
+10.3% and 9.6% fewer instructions in two runs and 16.2% and 22.4% fewer
 cycles, in the same time, which the round's waits make. The program the
 row was taken from, 300 rounds six times on each side under `perf stat`,
-ran with 16 workers 201.1 million instructions for 213.3 million and
-233.8 ms of processor time for 314.3, and with 32 workers 248.4 million
-for 284.6 million and 347.2 ms for 559.4: medians, whose ranges do not
+ran with 16 workers 201.5 million instructions for 215.5 million and
+227.0 ms of processor time for 322.9, and with 32 workers 249.5 million
+for 285.9 million and 351.0 ms for 560.8: medians, whose ranges do not
 meet. The row sees the slots taken again too: "Take the slot of a worker
 that retired for one that starts" took it from 2.63 million instructions
 to 885.5 thousand. The `tondo` before "Only a worker the runtime added
