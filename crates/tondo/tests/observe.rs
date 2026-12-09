@@ -6687,10 +6687,15 @@ fn total(): Int {
 
 /// A thread of C that starts the program's first task, and with it the
 /// workers, once a worker stands in the place of `main`, which the tool
-/// holds: until then the only worker is `main`'s.
+/// holds: until then the only worker is `main`'s. A minute without one
+/// says so, rather than hold the test until its cap.
 unsafe fn first(_: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
-    for total() < 2 {
+    let start = time.now()
+    for total() < 2 and start.elapsed() < time.minutes(1) {
         _ = usleep(1000u32)
+    }
+    if total() < 2 {
+        console.println("no worker stood in for main")
     }
     _ = (spawn one()).wait()
     none
@@ -6706,7 +6711,8 @@ fn main() {
         _ = pthread_join(thread.read(), none)
         ffi.free(thread)
     }
-    for total() > env.workers() {
+    let start = time.now()
+    for total() > env.workers() and start.elapsed() < time.minutes(1) {
         time.sleep(time.milliseconds(1))
     }
     console.println("workers at their number: {total() == env.workers()}, {total()} of {env.workers()}")
@@ -6738,8 +6744,9 @@ fn a_task_held_before_the_workers_start_keeps_their_number() {
         format!("break held.to:{line}\ncontinue\nfreeze 1\nbreak on spawn\ncontinue\nthaw 1\ndelete 2\ncontinue\n");
     std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
     drop(child.stdin.take());
-    let output = child.wait_with_output().unwrap();
+    let output = common::ended(child, "the debugger of a task held first");
     let (text, said) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success() && !text.contains("no worker stood in"), "{text}{said}");
     assert!(text.contains("\nworkers at their number: true, 2 of 2\n"), "{text}{said}");
 }
 
