@@ -939,8 +939,11 @@ en el acto, por la señal del primero, y un informe que no acaba en 30 s lo
 termina igual, con la línea `tondo runtime: the crash report did not finish in
 30 s`. En macOS, un fallo fuera del código del programa deja el volcado sin los
 valores, porque la copia que los lee tomaría allí los locks que ese fallo puede
-tener; el volcado lo dice en `values_left_out` y el informe en una línea. En un
-contenedor, que se reconoce por `/.dockerenv`, `/run/.containerenv` o
+tener; el volcado lo dice en `values_left_out` y el informe en una línea. Si
+la copia no acaba a su plazo, el volcado dice en `values_cut` qué hacía al
+terminarla; si uno de los locks que toma sigue tomado 50 ms antes de hacerla,
+no la hace y `values_left_out` dice cuál. En un contenedor, que se reconoce
+por `/.dockerenv`, `/run/.containerenv` o
 `KUBERNETES_SERVICE_HOST`, dice también cómo sale de él: con `docker cp`, con
 `TONDO_DUMP` en un volumen o en los logs; de un tmpfs, al que `docker cp` no
 llega y que se va con el contenedor, dice cómo guardar el siguiente. Con `TONDO_DUMP=stderr` el volcado no va a un archivo sino a

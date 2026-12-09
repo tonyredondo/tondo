@@ -11303,3 +11303,61 @@ E1001. It holds for the ten prelude types a module may take (`Range`,
 today; the other prelude types they spell no module can declare. A
 public alias, as `process.Command`, would have done it too, at the
 price of a second name for one type in the library.
+
+## A dump's copy takes its locks before it is made
+
+On 2026-12-09 a panic's dump came out with no values, in a gate's run of
+`a_panic_and_its_dump_keep_their_formats` at a commit that did not change
+the runtime, with the machine at a load of about 70 on 32 processors. The
+panic came 4 ms into the run and the dump was written 3,006 ms after it:
+the copy of the process that reads the values wrote no line in its three
+seconds and was ended, and the dump said only `"values": []`. The workers
+had stood, as `stopped: true` said.
+
+The copy is a fork, and in it `render` calls `tasks::standing()`, which
+takes the list of the threads that run Tondo code (IN_TONDO), the list of
+those in calls of C (CALLERS) and the sixteen shards of the list of the
+tasks (TASKS) before it writes a line. Only the thread that forked lives
+in the copy, so a lock another thread held at that moment stays held there
+for ever. The stop of the world does not reach every thread that takes
+them: a worker made at the first spawn adds itself to IN_TONDO when it
+first runs, with no look at the stop (`first_running_here` in stop.rs),
+and 29 of the 32 had not at that dump; the monitor clones CALLERS every
+millisecond (foreign.rs); and a thread the stop does not reach takes a
+shard when it starts, ends or lists a task. Nothing that ran showed which
+it was: 7,500 runs of a program that panics, with 32 workers and more, on
+another machine as it was, under busy loops and held to one processor, and
+490 runs on this one gave none without values. The mend is by that
+reading.
+
+`rendered` now takes the three before the copy is made, each with
+`try_lock` against one wait of 50 ms that all of them share, holds them
+across the fork and lets them go on both sides, as `fork_copy` does with
+the scheduler's. In the copy they are held by its one thread, which lets
+them go before `standing()` takes them again. The wait is shared because
+nothing on the crash path waits for a lock without a deadline, and
+eighteen locks with 50 ms each would make it 900; 50 ms is what `soon()`
+gives `fork_copy`, long for a thread that holds a list while it pushes to
+it or clones it. A lock still held at the end makes no copy, and the dump
+says at once in `values_left_out` which one, rather than three seconds
+later nothing.
+
+A copy that is made and still does not end in three seconds is ended as
+before, but first the parent reads what it was doing: on Linux its state
+and the processor time it took, in `/proc/<pid>/stat`, and in
+`/proc/<pid>/syscall` the call it waits in. When that call is a futex its
+first argument is the lock's address, which `tasks::lock_named` turns into
+the runtime's name for it: a dump read later says which list, and so who
+could have held it, where an address would say nothing. The sentence goes
+in `values_cut`, and `tondo dump read` gives either field as `no values:`.
+On macOS there is nothing to read, and the field says only that the copy
+was ended.
+
+With the three taken first, the one lock of the runtime a cut copy can
+still be found waiting for is the scheduler's queue (QUEUE), which the
+copy takes only when a value's `Display` or `debug.View` starts or wakes a
+task; `lock_named` keeps its name for that. The copy a logpoint makes
+takes none of the three, as it shows its own frame alone, without
+`standing()`; the one lock it takes is the condition it reads, which the
+thread that forks set under the logpoints' `HIT`, so no other thread holds
+it then.
