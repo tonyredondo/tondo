@@ -165,7 +165,10 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     // A thread that leaves lets another look for what it
                     // looked for: a `SEEKING` left set wakes nobody again.
                     // Or, back from a wait, another keep the first timer's
-                    // end.
+                    // end. Few threads leave so, each beside one worker,
+                    // which may sleep with no end: one that runs a call's
+                    // task while exploring orders, a recorded run's stand-in,
+                    // and the main thread after a panic with one worker.
                     let sought = seeker.take();
                     if let Some(domain) = sought {
                         SEEKING[domain].store(false, Ordering::SeqCst);
@@ -379,14 +382,10 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     Stalled::MaybeC => next = Some(Instant::now() + RECHECK),
                     Stalled::No => {}
                 }
-                // The last to begin waiting with an end no later than the
-                // first timer's keeps it, which those woken for tasks first
-                // may then leave to it (`keep_timers`).
-                let kept = next.filter(|&at| queue.keeper.is_none_or(|(_, end)| at <= end)).map(|at| {
-                    queue.keepers += 1;
-                    queue.keeper = Some((queue.keepers, at));
-                    queue.keepers
-                });
+                // Its end, among those that keep the timers (`timer_unkept`).
+                if let Some(end) = next {
+                    queue.ends.push(end);
+                }
                 if let Some((poller, polled)) = polling {
                     drop(queue);
                     crate::replay::waits();
@@ -405,7 +404,6 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                         None => poll(poller, polled, next),
                     };
                     queue = polled_queue;
-                    lets_the_end_go(&mut queue, kept);
                     if added {
                         queue.resting_added -= 1;
                     }
@@ -420,7 +418,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     if let Some(next) = own {
                         next.free.store(false, Ordering::Relaxed);
                     }
-                    (looked, unkept) = (false, timer_unkept(&queue));
+                    (looked, unkept) = (false, back_from_wait(&mut queue, next));
                     continue;
                 }
                 let delay = next.map(|at| at.saturating_duration_since(Instant::now()));
@@ -461,7 +459,6 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                         false => woken,
                     }
                 };
-                lets_the_end_go(&mut queue, kept);
                 queue.idle -= 1;
                 queue.idle_in[sleeps_in] -= 1;
                 IDLE.fetch_sub(1, Ordering::SeqCst);
@@ -482,7 +479,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 if std::mem::take(&mut queue.waking[sleeps_in]) {
                     seeker = Some(sleeps_in);
                 }
-                (looked, unkept) = (false, timer_unkept(&queue));
+                (looked, unkept) = (false, back_from_wait(&mut queue, next));
             }
         };
         // Found: the next worker looks, if more wait anywhere.
@@ -503,12 +500,17 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
     }
 }
 
-/// A worker back from its wait lets the first timer's end go, if it kept it
-/// still, as `kept` says by its ticket.
-fn lets_the_end_go(queue: &mut Queue, kept: Option<u64>) {
-    if kept.is_some() && queue.keeper.map(|(ticket, _)| ticket) == kept {
-        queue.keeper = None;
+/// A worker back from its wait, which had `end` if it waited until one, takes
+/// it from the ends that keep the timers, and says whether it left a timer
+/// unkept, which it then keeps if it takes a task: under the lock it holds
+/// as it comes back, so that what it reads is what it left.
+fn back_from_wait(queue: &mut Queue, end: Option<Instant>) -> bool {
+    if let Some(end) = end
+        && let Some(at) = queue.ends.iter().position(|&each| each == end)
+    {
+        queue.ends.swap_remove(at);
     }
+    timer_unkept(queue)
 }
 
 /// A worker back from a wait that takes a task or leaves: while a timer
@@ -523,15 +525,17 @@ fn keep_timers(queue: MutexGuard<'static, Queue>) {
     }
 }
 
-/// Whether a timer waits whose end no worker keeps, with a worker asleep or
-/// in the network's wait to wake for it. A worker reads it as it comes back
-/// from its wait, under the lock it holds then, and takes the lock again
-/// after its pick only if so: with no timer, or every one kept, it takes it
-/// no more. A timer is left unkept by the keeper's coming back, which reads
-/// it then, or by an earlier one set, whose setting wakes a worker that
-/// reads it as it comes back.
+/// Whether the first timer waits with no worker asleep or in the network's
+/// wait that wakes by its end, while one rests there to wake for it. A
+/// worker reads it as it comes back from its wait, and takes the lock again
+/// after its pick only if so: with no timer, or the first one kept, it
+/// takes it no more. A timer is left unkept by the last worker with an end
+/// by it coming back, which reads it then, or by an earlier one set, whose
+/// setting wakes a worker that reads it as it comes back. With no worker
+/// at rest there is nobody to wake, and the first to look again fires it:
+/// that clause saves the wake that would find nobody, no more.
 fn timer_unkept(queue: &Queue) -> bool {
-    queue.timers.peek().is_some_and(|timer| queue.keeper.is_none_or(|(_, end)| end > timer.at))
+    queue.timers.peek().is_some_and(|timer| queue.ends.iter().all(|&end| end > timer.at))
         && (queue.idle > 0 || queue.polling)
 }
 
@@ -787,3 +791,77 @@ pub(super) fn start_worker(started: Started, seeks: Option<usize>) {
 }
 
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A queue whose first timer ends at `at`, with `asleep` workers asleep
+    /// and none in the network's wait.
+    fn queue_with_timer(at: Instant, asleep: usize) -> Queue {
+        let mut queue = Queue::new();
+        queue.timers.push(Timer { at, sequence: 1, wait: Wait::new(), index: 0 });
+        queue.idle = asleep;
+        queue
+    }
+
+    /// A worker that wakes by the timer's end, back while another that
+    /// does still rests, leaves it kept and wakes nobody: where one keeper
+    /// was kept, the one in the network's wait woke the other at each event
+    /// with a timer pending. The last of them back leaves it unkept.
+    #[test]
+    fn a_timer_is_kept_while_any_worker_at_rest_wakes_by_its_end() {
+        let at = Instant::now() + Duration::from_secs(60);
+        let mut queue = queue_with_timer(at, 2);
+        queue.ends = vec![at, at];
+        assert!(!back_from_wait(&mut queue, Some(at)), "unkept with another at rest that wakes by its end");
+        assert!(back_from_wait(&mut queue, Some(at)), "kept with no end at rest by it");
+        assert!(queue.ends.is_empty(), "an end left behind: {:?}", queue.ends);
+    }
+
+    /// An earlier timer set while the workers at rest wake later, as a
+    /// server's long wait kept and then a short one: it is unkept, though
+    /// ends are there; one that wakes for a moment keeps it.
+    #[test]
+    fn an_end_past_the_first_timer_does_not_keep_it() {
+        let now = Instant::now();
+        let mut queue = queue_with_timer(now + Duration::from_millis(10), 1);
+        queue.ends = vec![now + Duration::from_secs(30)];
+        assert!(timer_unkept(&queue), "kept by an end past it");
+        queue.ends.push(now + NEXT_WAIT);
+        assert!(!timer_unkept(&queue), "unkept with an end before it");
+    }
+
+    /// The worker in the network's wait is one to wake for a timer, and
+    /// once it is back its end keeps no later one: an end left behind
+    /// would keep every timer after it, and the rule would wake nobody
+    /// again.
+    #[test]
+    fn the_network_wait_is_one_to_wake_and_lets_its_end_go() {
+        let first = Instant::now() + Duration::from_millis(10);
+        let mut queue = queue_with_timer(first, 0);
+        assert!(!timer_unkept(&queue), "unkept with nobody at rest to wake");
+        queue.polling = true;
+        assert!(timer_unkept(&queue), "kept with the network's wait with no end");
+        queue.ends.push(first);
+        assert!(!timer_unkept(&queue), "unkept with the network's wait by its end");
+        // Back from it, the timer fired and a later one set.
+        queue.polling = false;
+        back_from_wait(&mut queue, Some(first));
+        queue.timers.clear();
+        queue.timers.push(Timer { at: first + Duration::from_secs(1), sequence: 2, wait: Wait::new(), index: 0 });
+        queue.idle = 1;
+        assert!(timer_unkept(&queue), "a later timer kept by an end gone");
+    }
+
+    /// With no timer nothing is unkept, whoever rests.
+    #[test]
+    fn no_timer_is_never_unkept() {
+        let mut queue = Queue::new();
+        (queue.idle, queue.polling) = (3, true);
+        assert!(!back_from_wait(&mut queue, None));
+        let soon = Instant::now() + NEXT_WAIT;
+        queue.ends.push(soon);
+        assert!(!back_from_wait(&mut queue, Some(soon)));
+    }
+}

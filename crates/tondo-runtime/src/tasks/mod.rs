@@ -375,36 +375,40 @@ struct Queue {
     /// added, which are the ones that retire: the checker's ninth rule
     /// reads it beside `surplus`.
     resting_added: usize,
-    /// The worker asleep or in the network's wait that keeps the first
-    /// timer's end, by the ticket it took as it began, and the time it
-    /// wakes at: the last to begin with an end no later than the keeper's
-    /// takes it over (`work_loop`). And the tickets given.
-    keeper: Option<(u64, Instant)>,
-    keepers: u64,
+    /// When each worker asleep or in the network's wait with an end wakes,
+    /// in no order: a timer is kept while one of them wakes by its end
+    /// (`timer_unkept`).
+    ends: Vec<Instant>,
     /// The tasks that wait inside a function C called, each on its worker.
     pinned: Vec<*mut Task>,
 }
 
 unsafe impl Send for Queue {}
 
-static QUEUE: Mutex<Queue> = Mutex::new(Queue {
-    runnable: VecDeque::new(),
-    timers: BinaryHeap::new(),
-    stale: 0,
-    sequence: 0,
-    workers: 1,
-    idle: 0,
-    idle_in: [0; domains::MOST],
-    polling: false,
-    waking: [false; domains::MOST],
-    polls: 0,
-    picks: 0,
-    surplus: 0,
-    resting_added: 0,
-    keeper: None,
-    keepers: 0,
-    pinned: Vec::new(),
-});
+impl Queue {
+    /// A queue with no task, no timer and the one worker of `main`.
+    const fn new() -> Queue {
+        Queue {
+            runnable: VecDeque::new(),
+            timers: BinaryHeap::new(),
+            stale: 0,
+            sequence: 0,
+            workers: 1,
+            idle: 0,
+            idle_in: [0; domains::MOST],
+            polling: false,
+            waking: [false; domains::MOST],
+            polls: 0,
+            picks: 0,
+            surplus: 0,
+            resting_added: 0,
+            ends: Vec::new(),
+            pinned: Vec::new(),
+        }
+    }
+}
+
+static QUEUE: Mutex<Queue> = Mutex::new(Queue::new());
 /// Where the idle workers of each domain sleep.
 static READY: [Condvar; domains::MOST] = [const { Condvar::new() }; domains::MOST];
 static STARTED: AtomicBool = AtomicBool::new(false);
