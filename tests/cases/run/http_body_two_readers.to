@@ -1,0 +1,49 @@
+// Two tasks that read one request's body as it arrives, a line at a time,
+// are each woken when a line comes and at the body's end: between them
+// they read every line, and both end.
+import std.console
+import std.http
+import std.io
+import std.time
+
+fn send(out: io.Writer) {
+    for index in 1..6 {
+        _ = out.writeLine("line {index}")
+        time.sleep(time.milliseconds(30))
+    }
+    _ = out.close()
+}
+
+fn count(body: io.Reader): Int ! io.IoError {
+    var lines = 0
+    for {
+        match body.readLine()? {
+            some(_) => lines += 1
+            none => return lines
+        }
+    }
+}
+
+fn main(): !(http.HttpError | io.IoError) {
+    var app = http.App()
+    app.post(
+        "/two",
+        (request) {
+            let body = request.body()
+            match (spawn count(body), spawn count(body)).waitOrCancel() {
+                ok((first, second)) => http.Reply.text(
+                    "{first + second} lines, both readers at the end",
+                )
+                err(error) => http.Reply.text("{error}")
+            }
+        },
+    )
+    let server = app.start()?
+    let (out, body) = io.pipe()
+    spawn detached send(out)
+    let client = http.Client(baseUrl: server.url())
+    console.println(client.post("/two", body: http.Body.stream(body))?.text()?)
+    server.stop()
+}
+
+// expect-stdout: 5 lines, both readers at the end

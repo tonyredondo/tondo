@@ -290,6 +290,118 @@ impl std::future::Future for Ready {
     }
 }
 
+/// What a `Mode::Ready` host reads that comes in pieces and keeps one
+/// waker, as a body of HTTP; `Default` is what has no more.
+pub(crate) trait Pieces: Default + Send + 'static {
+    type Piece: Send + 'static;
+    fn poll_piece(&mut self, context: &mut std::task::Context<'_>) -> std::task::Poll<Self::Piece>;
+}
+
+/// Pieces that tasks wait for, held by their host alone until a read waits,
+/// then shared with the waits. From then on they are polled with a waker
+/// that wakes every task that waits: they keep one waker, and one task's
+/// would leave the others parked when two tasks read one stream.
+pub(crate) enum Arriving<P: Pieces> {
+    Alone(P),
+    Shared(Arc<Waited<P>>),
+}
+
+/// Pieces shared with the tasks that wait for them.
+pub(crate) struct Waited<P: Pieces> {
+    /// The pieces, and one that came as a task waited, for the next read.
+    pieces: Mutex<(P, Option<P::Piece>)>,
+    /// The tasks that wait, which the pieces' one waker wakes all of. Not
+    /// held as the pieces are polled, which may wake that waker.
+    tasks: Mutex<Vec<std::task::Waker>>,
+}
+
+impl<P: Pieces> Arriving<P> {
+    /// The next piece, if one is there now.
+    pub(crate) fn next(&mut self) -> Option<P::Piece> {
+        let polled = match self {
+            // No task waits for it.
+            Arriving::Alone(pieces) => pieces.poll_piece(&mut std::task::Context::from_waker(std::task::Waker::noop())),
+            Arriving::Shared(waited) => {
+                let mut held = waited.pieces.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(piece) = held.1.take() {
+                    return Some(piece);
+                }
+                let waker = std::task::Waker::from(waited.clone());
+                held.0.poll_piece(&mut std::task::Context::from_waker(&waker))
+            }
+        };
+        match polled {
+            std::task::Poll::Ready(piece) => Some(piece),
+            std::task::Poll::Pending => None,
+        }
+    }
+
+    /// What a read that found no piece waits for: a piece, or the end.
+    pub(crate) fn ready(&mut self) -> Ready {
+        if let Arriving::Alone(pieces) = self {
+            let pieces = std::mem::take(pieces);
+            let tasks = Mutex::new(Vec::new());
+            *self = Arriving::Shared(Arc::new(Waited { pieces: Mutex::new((pieces, None)), tasks }));
+        }
+        let Arriving::Shared(waited) = self else { unreachable!("the pieces were shared") };
+        let waited = waited.clone();
+        Ready::Other(Box::pin(std::future::poll_fn(move |context| waited.wait(context))))
+    }
+
+    /// What `look` says of the pieces and of a piece that came as a task
+    /// waited.
+    pub(crate) fn look<T>(&self, look: impl FnOnce(&P, Option<&P::Piece>) -> T) -> T {
+        match self {
+            Arriving::Alone(pieces) => look(pieces, None),
+            Arriving::Shared(waited) => {
+                let held = waited.pieces.lock().unwrap_or_else(|e| e.into_inner());
+                look(&held.0, held.1.as_ref())
+            }
+        }
+    }
+}
+
+impl<P: Pieces> Waited<P> {
+    fn wait(self: &Arc<Self>, context: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        let task = context.waker();
+        // The task waits before the poll, so that a piece that comes
+        // between the two wakes it.
+        {
+            let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            if !tasks.iter().any(|waiting| waiting.will_wake(task)) {
+                tasks.push(task.clone());
+            }
+        }
+        let mut held = self.pieces.lock().unwrap_or_else(|e| e.into_inner());
+        // A piece another wait took is the next read's too.
+        if held.1.is_none() {
+            let waker = std::task::Waker::from(self.clone());
+            match held.0.poll_piece(&mut std::task::Context::from_waker(&waker)) {
+                std::task::Poll::Ready(piece) => held.1 = Some(piece),
+                std::task::Poll::Pending => return std::task::Poll::Pending,
+            }
+        }
+        drop(held);
+        // Its waker, kept, would make the task's next wait a new one.
+        self.tasks.lock().unwrap_or_else(|e| e.into_inner()).retain(|waiting| !waiting.will_wake(task));
+        std::task::Poll::Ready(())
+    }
+}
+
+impl<P: Pieces> std::task::Wake for Waited<P> {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        // A waker queues its task and polls nothing, so none takes this
+        // lock again.
+        for task in self.tasks.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+            task.wake();
+        }
+    }
+}
+
 impl Host for std::fs::File {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         Read::read(self, buffer)
@@ -1511,5 +1623,87 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Pieces that keep one waker, as hyper's body does.
+    #[derive(Default)]
+    struct Line(std::sync::Arc<std::sync::Mutex<(Option<u8>, Option<std::task::Waker>)>>);
+
+    impl super::Pieces for Line {
+        type Piece = u8;
+
+        fn poll_piece(&mut self, context: &mut std::task::Context<'_>) -> std::task::Poll<u8> {
+            let mut line = self.0.lock().unwrap();
+            match line.0.take() {
+                Some(piece) => std::task::Poll::Ready(piece),
+                None => {
+                    line.1 = Some(context.waker().clone());
+                    std::task::Poll::Pending
+                }
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Woken(std::sync::atomic::AtomicUsize);
+
+    impl std::task::Wake for Woken {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Two tasks wait on one stream's pieces: a piece wakes both, when it
+    /// comes after their waits and when a read that gave up polled the
+    /// pieces between; the wait that polls first keeps the piece for the
+    /// next read, and a wait that ends keeps no task's waker.
+    #[test]
+    fn a_piece_wakes_every_wait() {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+        use std::task::{Context, Waker};
+        let line = Line::default();
+        let sent = line.0.clone();
+        let send = |piece| {
+            let waker = {
+                let mut line = sent.lock().unwrap();
+                line.0 = Some(piece);
+                line.1.take().unwrap()
+            };
+            waker.wake();
+        };
+        let mut arriving = super::Arriving::Alone(line);
+        let (one, two, three) = (Arc::new(Woken::default()), Arc::new(Woken::default()), Arc::new(Woken::default()));
+        let wakers = [Waker::from(one.clone()), Waker::from(two.clone()), Waker::from(three.clone())];
+        let woken = || (one.0.load(Ordering::SeqCst), two.0.load(Ordering::SeqCst));
+        let wait = |arriving: &mut super::Arriving<Line>, task: usize| {
+            let mut ready = arriving.ready();
+            let polled = Pin::new(&mut ready).poll(&mut Context::from_waker(&wakers[task]));
+            (ready, polled.is_ready())
+        };
+        assert!(arriving.next().is_none());
+        let (mut first, ended) = wait(&mut arriving, 0);
+        assert!(!ended);
+        let (mut second, ended) = wait(&mut arriving, 1);
+        assert!(!ended);
+        send(7);
+        assert_eq!(woken(), (1, 1));
+        assert!(Pin::new(&mut first).poll(&mut Context::from_waker(&wakers[0])).is_ready());
+        assert!(Pin::new(&mut second).poll(&mut Context::from_waker(&wakers[1])).is_ready());
+        assert_eq!(arriving.next(), Some(7));
+        let (_first, ended) = wait(&mut arriving, 0);
+        assert!(!ended);
+        let (_second, ended) = wait(&mut arriving, 1);
+        assert!(!ended);
+        assert!(arriving.next().is_none());
+        send(8);
+        assert_eq!(woken(), (2, 2));
+        let (_third, ended) = wait(&mut arriving, 2);
+        assert!(ended);
+        assert_eq!(Arc::strong_count(&three), 2);
+        assert_eq!(arriving.next(), Some(8));
+        assert!(arriving.next().is_none());
     }
 }

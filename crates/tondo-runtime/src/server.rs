@@ -1389,36 +1389,33 @@ type BodyFrame = Option<Result<Frame<Bytes>, Box<dyn std::error::Error + Send + 
 /// its task, not its thread: the connection that brings it is polled by
 /// the workers, which a thread that waited could be.
 struct RequestBody {
-    body: Arc<Mutex<Option<http_body_util::Limited<Idle>>>>,
-    /// A frame that came as it waited.
-    came: Arc<Mutex<Option<BodyFrame>>>,
+    body: crate::io::Arriving<Option<http_body_util::Limited<Idle>>>,
     chunk: Bytes,
     answering: Arc<Answering>,
     waiting: bool,
     gave_up: Option<std::io::ErrorKind>,
 }
 
-impl RequestBody {
-    /// The next frame, if one is there now.
-    fn frame(&mut self) -> Option<BodyFrame> {
-        if let Some(frame) = lock(&self.came).take() {
-            return Some(frame);
-        }
-        let mut body = lock(&self.body);
-        let Some(body) = body.as_mut() else { return Some(None) };
+/// The body's frames, until its end, when the body is let go.
+impl crate::io::Pieces for Option<http_body_util::Limited<Idle>> {
+    type Piece = BodyFrame;
+
+    fn poll_piece(&mut self, context: &mut Context<'_>) -> Poll<BodyFrame> {
+        let Some(body) = self.as_mut() else { return Poll::Ready(None) };
         // Its timer is the runtime's.
         let _context = runtime().enter();
-        match hyper::body::Body::poll_frame(Pin::new(body), &mut Context::from_waker(std::task::Waker::noop())) {
-            Poll::Ready(frame) => Some(frame),
-            Poll::Pending => None,
+        let frame = std::task::ready!(hyper::body::Body::poll_frame(Pin::new(body), context));
+        if frame.is_none() {
+            *self = None;
         }
+        Poll::Ready(frame)
     }
 }
 
 impl Host for RequestBody {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         while self.chunk.is_empty() {
-            let Some(frame) = self.frame() else {
+            let Some(frame) = self.body.next() else {
                 self.waiting = true;
                 return Err(self.gave_up.unwrap_or(std::io::ErrorKind::WouldBlock).into());
             };
@@ -1432,10 +1429,7 @@ impl Host for RequestBody {
                     note_exceeded(error.as_ref(), &self.answering.exceeded);
                     return Err(std::io::Error::other(error));
                 }
-                None => {
-                    *lock(&self.body) = None;
-                    return Ok(0);
-                }
+                None => return Ok(0),
             }
         }
         let count = buffer.len().min(self.chunk.len());
@@ -1445,36 +1439,25 @@ impl Host for RequestBody {
     }
 
     fn left(&self) -> Option<usize> {
-        let came = match &*lock(&self.came) {
-            Some(Some(Ok(frame))) => frame.data_ref().map_or(0, Bytes::len),
-            _ => 0,
-        };
-        // Past its limit, the body says it has as much left as the limit
-        // lets in, and none once read: known only at its end.
-        let rest = match &*lock(&self.body) {
-            Some(body) if hyper::body::Body::is_end_stream(body) => 0,
-            Some(body) => hyper::body::Body::size_hint(body).exact().filter(|&rest| rest > 0)?,
-            None => 0,
-        };
-        Some(self.chunk.len() + came + usize::try_from(rest).ok()?)
+        let (came, rest) = self.body.look(|body, came| {
+            let came = match came {
+                Some(Some(Ok(frame))) => frame.data_ref().map_or(0, Bytes::len),
+                _ => 0,
+            };
+            // Past its limit, the body says it has as much left as the
+            // limit lets in, and none once read: known only at its end.
+            let rest = match body {
+                Some(body) if hyper::body::Body::is_end_stream(body) => Some(0),
+                Some(body) => hyper::body::Body::size_hint(body).exact().filter(|&rest| rest > 0),
+                None => Some(0),
+            };
+            (came, rest)
+        });
+        Some(self.chunk.len() + came + usize::try_from(rest?).ok()?)
     }
 
     fn blocked(&mut self) -> Option<crate::io::Ready> {
-        if !std::mem::take(&mut self.waiting) {
-            return None;
-        }
-        let (body, came) = (self.body.clone(), self.came.clone());
-        Some(crate::io::Ready::Other(Box::pin(std::future::poll_fn(move |context| {
-            let mut body = lock(&body);
-            let Some(body) = body.as_mut() else { return Poll::Ready(()) };
-            match hyper::body::Body::poll_frame(Pin::new(body), context) {
-                Poll::Ready(frame) => {
-                    *lock(&came) = Some(frame);
-                    Poll::Ready(())
-                }
-                Poll::Pending => Poll::Pending,
-            }
-        }))))
+        std::mem::take(&mut self.waiting).then(|| self.body.ready())
     }
 
     fn give_up(&mut self, kind: Option<std::io::ErrorKind>) {
@@ -1525,8 +1508,7 @@ pub extern "C" fn tondo_rt_http_request_stalled(object: *mut NativeObject) -> u8
 pub extern "C" fn tondo_rt_http_request_body(object: *mut NativeObject) -> *mut StreamObject {
     let r = request(object);
     let body = RequestBody {
-        body: Arc::new(Mutex::new(r.take_body())),
-        came: Arc::default(),
+        body: crate::io::Arriving::Alone(r.take_body()),
         chunk: Bytes::new(),
         answering: r.answering.clone(),
         waiting: false,
