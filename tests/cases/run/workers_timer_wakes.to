@@ -4,17 +4,22 @@
 // to take its place: bench/tondo's echo of 1000 lines with a task asleep
 // made 167 to 264 voluntary switches of the process's threads, against 1.2
 // to 1.4 at 5c6d8618, and took 60% longer, while every test passed. This
-// case counts those switches, from /proc/self/task, over round trips on
-// loopback with no timer and then with a task asleep for an hour, and holds
-// that with the timer they are at most twice those with none and one more
-// for every 20 round trips. What a busy or slow machine adds, as the
-// watcher of the network looking every 10 ms while sockets are open, it
-// adds to both alike: no duration is held.
+// case counts those switches, from /proc/self/task, over turns of round
+// trips on loopback, ten with no timer and ten with a task asleep, the two
+// kinds alternating so that neither gets the quiet half of the run, and
+// holds that the fewest with the timer are at most twice the fewest with
+// none and one more for every 20 round trips. A busy machine adds a burst
+// of switches to a turn now and then, of either kind: with one turn of
+// each, 4 runs of 20 beside a gate's cases failed so. A burst only adds
+// switches, so the fewest of ten is a turn the machine left alone, while
+// the first form made about two switches a round trip in every turn with
+// the timer. No duration is held.
 
 import std.console
 import std.diagnostics
 import std.fs
 import std.net
+import std.sync
 import std.time
 
 /// The voluntary switches of the process's threads so far.
@@ -61,11 +66,18 @@ fn roundTrips(stream: net.Stream, count: Int): Int ! net.NetError {
     total
 }
 
-fn sleepsLong() {
-    time.sleep(time.hours(1))
+/// A timer always pending until `stop`: each sleep ends by its time, the
+/// last one too, as one cut short would leave its timer among the others,
+/// for the next turn with none.
+fn keepsATimer(stop: sync.Atomic[Bool]) {
+    for not stop.load() {
+        time.sleep(time.milliseconds(100))
+    }
 }
 
-const RoundTrips: Int = 2000
+const RoundTrips: Int = 1000
+
+const Turns: Int = 10
 
 /// The switches over the round trips.
 fn counted(stream: net.Stream): Int {
@@ -80,17 +92,25 @@ fn main() {
     let stream = net.connect("127.0.0.1", listener.address().port) ?? panic("no connection")
     // The workers started and the connection served once first.
     _ = roundTrips(stream, 100) ?? panic("the echo failed")
-    let untimed = counted(stream)
-    let sleeper = spawn sleepsLong()
-    for not diagnostics.metrics().any(each => each.name == "timers.pending" and each.value > 0) {}
-    let timed = counted(stream)
-    sleeper.cancel()
+    var untimed: Array[Int] = []
+    var timed: Array[Int] = []
+    for _ in 0..Turns {
+        untimed.push(counted(stream))
+        let stop = sync.Atomic(false)
+        let sleeper = spawn keepsATimer(stop)
+        for not diagnostics.metrics().any(each => each.name == "timers.pending" and each.value > 0) {}
+        timed.push(counted(stream))
+        stop.store(true)
+        sleeper.wait()
+    }
+    let fewestTimed = timed.min() ?? 0
+    let fewestUntimed = untimed.min() ?? 0
     console.eprintln(
-        "{timed} voluntary switches over {RoundTrips} round trips with a timer pending, {untimed} with none",
+        "{fewestTimed} voluntary switches at fewest over {RoundTrips} round trips with a timer pending, {fewestUntimed} with none: {timed} and {untimed}",
     )
     assert(
-        timed <= 2 * untimed + RoundTrips / 20,
-        "a pending timer made {timed} voluntary switches over {RoundTrips} round trips, against {untimed} with none",
+        fewestTimed <= 2 * fewestUntimed + RoundTrips / 20,
+        "a pending timer made {timed} voluntary switches over turns of {RoundTrips} round trips, against {untimed} with none",
     )
     _ = stream.close()
     server.cancel()

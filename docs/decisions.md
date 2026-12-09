@@ -11115,14 +11115,23 @@ each did in about a second.
 
 A third holds what the first form cost, which every test passed:
 workers_timer_wakes.to counts the voluntary switches of the process's
-threads over 2000 round trips on loopback, with no timer and then with a
-task asleep for an hour, and holds the second at most twice the first
-and one more for every 20 round trips. With the first form it fails 10
-runs of 10, 3,642 to 3,962 switches with the timer against 25 to 28
-without; at 5c6d8618 it passes 5 runs of 5, with 26 to 31 against 20 to
-28, and with the mend 10 runs of 10, with 22 to 27 against 25 to 30. It
-passes in every mode of the cases, and under emulation 10 runs of 10,
-with 216 to 251 against 195 to 521.
+threads over turns of 1000 round trips on loopback, ten with no timer and
+ten with a task that sleeps a tenth of a second at a time, each sleep
+ending by its time, as one cut short would leave its timer for the turns
+with none. The two kinds alternate, and the case holds the fewest with
+the timer at most twice the fewest without and one more for every 20
+round trips: a burst only adds switches, so the fewest of ten is a turn
+the machine left alone. Its first form compared one turn of each kind,
+of 2000 round trips, and failed beside a gate's cases in 4 runs of 20,
+and once in that gate's STATIC step, by bursts of a few hundred switches
+that the load gave 5c6d8618's runtime as well, on either kind of turn.
+With the first form of the mend it now fails 10 runs of 10, with 1,645
+to 1,961 switches at fewest with the timer against 19 to 26 without; at
+5c6d8618 it passes 10 runs of 10, with 18 to 24 against 21 to 26, and
+with the mend 10 of 10, with 21 to 26 against 18 to 27, each run in
+about 1.2 s. It passes in every mode of the cases, and under qemu's
+emulation of arm64 at 4 CPUs 10 runs of 10, with 70 to 140 at fewest
+against 67 to 89.
 
 Nine mutants of the rule were run against them. Leaving an end in `ends`
 as its worker came back, counting an end past the timer's as keeping it,
