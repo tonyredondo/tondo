@@ -588,7 +588,7 @@ pub unsafe extern "C" fn tondo_rt_http_send(
     let Ok(method) = hyper::Method::from_bytes(method_text.as_bytes()) else {
         return native::new(Response::failed("protocol", format!("`{method_text}` is not an HTTP method")));
     };
-    // Before the body is taken: a request that cannot go leaves a stream
+    // Before the body is taken: a URL that does not parse leaves a stream
     // or a form to send with another.
     let url_text = unsafe { crate::str_text(&url) };
     let url = match url::Url::parse(url_text) {
