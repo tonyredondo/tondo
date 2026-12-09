@@ -504,6 +504,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
 /// it from the ends that keep the timers, and says whether it left a timer
 /// unkept, which it then keeps if it takes a task: under the lock it holds
 /// as it comes back, so that what it reads is what it left.
+#[must_use = "a timer it left unkept is kept by a wake, once it takes a task or leaves"]
 fn back_from_wait(queue: &mut Queue, end: Option<Instant>) -> bool {
     if let Some(end) = end
         && let Some(at) = queue.ends.iter().position(|&each| each == end)
@@ -847,7 +848,7 @@ mod tests {
         assert!(!timer_unkept(&queue), "unkept with the network's wait by its end");
         // Back from it, the timer fired and a later one set.
         queue.polling = false;
-        back_from_wait(&mut queue, Some(first));
+        assert!(!back_from_wait(&mut queue, Some(first)), "unkept with nobody at rest to wake");
         queue.timers.clear();
         queue.timers.push(Timer { at: first + Duration::from_secs(1), sequence: 2, wait: Wait::new(), index: 0 });
         queue.idle = 1;
