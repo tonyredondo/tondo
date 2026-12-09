@@ -3,7 +3,9 @@
 // that code bound before, and the interface's method, declared in another
 // module, names its parameter as a function of the module that implements
 // it. The functions it writes for the contract and the interface keep their
-// parameters' names, which the modules' functions share (7.4).
+// parameters' names, which the modules' functions share (7.4), and the
+// `Command` that `start` takes is the prelude's, though the module declares
+// its own.
 
 import derived_names.counting
 import derived_names.kinds
@@ -21,4 +23,4 @@ fn main() {
 // expect-stdout: Ada [1, 2] [x: 1] some(5) some(n) Unspecified
 // expect-stdout: {"name":"Ada","scores":[1,2],"tags":{"x":1},"inner":{"number":"5"},"email":"e","nickname":"n"} Ada some(Email(e))
 // expect-stdout: ok(42) true
-// expect-stdout: 26
+// expect-stdout: 26 own

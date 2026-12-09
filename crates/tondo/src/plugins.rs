@@ -132,7 +132,7 @@ fn declarations(contract: &ast::TraitDecl, plugin: &str, module: &str, sources: 
         methods.push(Method { name: f.name.name.clone(), params: named, result, own });
     }
     let name = contract.name.name.rsplit('.').next().unwrap_or(&contract.name.name).to_string();
-    let p = plugin;
+    let (p, prelude) = (plugin, crate::modules::PRELUDE);
     let qualified = format!("{module}.{name}");
     let names: Vec<String> = methods.iter().map(|m| format!("{:?}", m.name)).collect();
     let mut out = format!(
@@ -154,7 +154,7 @@ pub fn {name}Plugin.load(path: String): {name}Plugin ! {p}.Error {{
 
 /// Starts `command`, which must serve `{name}`, and talks to the plugin
 /// it serves.
-pub fn {name}Plugin.start(command: Command): {name}Plugin ! {p}.Error {{
+pub fn {name}Plugin.start(command: {prelude}.Command): {name}Plugin ! {p}.Error {{
     {name}Plugin {{ link: {p}.Link.start(command, {name}Plugin.contract())? }}
 }}
 

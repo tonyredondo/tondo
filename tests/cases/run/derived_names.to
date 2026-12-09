@@ -5,7 +5,9 @@
 // contract names a parameter as a function of the module. The functions it
 // writes for the contract and the interface, `load(path)`, `start(command)`,
 // `answer(implementation, method, given)` and `of(pointer)`, keep their
-// parameters' names, which the module's functions share (7.4).
+// parameters' names, which the module's functions share (7.4), and the
+// `Command` that `start` takes is the prelude's, though the module declares
+// its own.
 
 import std.console
 import std.ffi
@@ -13,6 +15,10 @@ import std.json
 import std.plugin
 import std.protobuf
 import std.reflect
+
+type Command = {
+    name: String
+}
 
 type Point = {
     x: Int
@@ -240,11 +246,12 @@ fn main() {
         id(),
     ]
     let kept = [path(), command(), implementation(), method(), given(), pointer()]
-    console.println("{first([names.length() + more.length() + kept.length()])}")
+    let own = Command { name: "own" }
+    console.println("{first([names.length() + more.length() + kept.length()])} {own.name}")
 }
 
 // expect-stdout: {"x":1,"y":null} {"Rect":{"w":2,"h":3}} Point { x: 1, y: none } some(Rect)
 // expect-stdout: Ada [1, 2] [x: 1] some(5) some(n) Unspecified
 // expect-stdout: {"name":"Ada","scores":[1,2],"tags":{"x":1},"inner":{"number":"5"},"email":"e","nickname":"n"} Ada some(Email(e))
 // expect-stdout: ok(42) true
-// expect-stdout: 26
+// expect-stdout: 26 own

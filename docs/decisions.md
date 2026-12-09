@@ -11283,3 +11283,21 @@ first name is one of its parameters. Nothing else changes: a parameter
 the program writes still cannot take the name, as
 parameter_named_as_a_function.to and the project shadowing show in the
 root module and in another.
+
+## The written code names the prelude's `Command` as no program can
+
+`NamePlugin.start(command: Command)` takes the prelude's `Command`, the
+plan of a process. A module may declare a type `Command` of its own,
+which then wins in the module, and the written `start` took that one:
+a module with a domain's `Command` and a plugin's contract did not
+compile, and said "expected `Command`, found `Command`".
+
+The written code now spells it `__prelude.Command`, which the linker
+turns into the prelude's name, left unrenamed, only inside a function
+the compiler writes; in a program's code the path names nothing and is
+E1001. It holds for the ten prelude types a module may take (`Range`,
+`Group`, `Command`, `Pipeline`, `Key`, `Join`, `Sender`, `Receiver`,
+`ByteOrder`, `Contexts`), of which the writers spell only `Command`
+today; the other prelude types they spell no module can declare. A
+public alias, as `process.Command`, would have done it too, at the
+price of a second name for one type in the library.

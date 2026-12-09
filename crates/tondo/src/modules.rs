@@ -584,6 +584,11 @@ struct Linker<'a> {
 /// What sets apart a type of the root module that takes a prelude's name.
 pub(crate) const OWN_PREFIX: &str = "root.";
 
+/// How a function the compiler writes names a type of the prelude that the
+/// module's own may hide, `__prelude.Command`: a path no program's code
+/// resolves.
+pub(crate) const PRELUDE: &str = "__prelude";
+
 impl Linker<'_> {
     fn renamed(&self, module: usize, name: &str) -> String {
         match &self.prefixes[module] {
@@ -919,7 +924,16 @@ impl Linker<'_> {
     fn ty(&mut self, ty: &mut TypeExpr) {
         match &mut ty.kind {
             TypeKind::Path { segments, args } => {
-                self.path(segments, Position::Any);
+                match segments.as_slice() {
+                    [prelude, name]
+                        if self.written.is_some()
+                            && prelude.name == PRELUDE
+                            && crate::check::OWN_NAMES.contains(&name.name.as_str()) =>
+                    {
+                        segments.remove(0);
+                    }
+                    _ => self.path(segments, Position::Any),
+                }
                 args.iter_mut().for_each(|a| self.ty(a));
             }
             TypeKind::Optional(inner) => self.ty(inner),

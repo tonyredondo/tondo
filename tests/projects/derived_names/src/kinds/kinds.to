@@ -5,6 +5,10 @@ import std.plugin
 import std.protobuf
 import std.reflect
 
+pub type Command = {
+    name: String
+}
+
 type Point = {
     x: Int
     y: Int? = none
@@ -228,6 +232,7 @@ pub fn report(): Array[String] {
         amount(),
     ]
     let kept = [path(), command(), implementation(), method(), given()]
-    lines.push("{first([names.length() + more.length() + kept.length()])}")
+    let own = Command { name: "own" }
+    lines.push("{first([names.length() + more.length() + kept.length()])} {own.name}")
     lines
 }
