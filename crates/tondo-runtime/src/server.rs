@@ -1475,6 +1475,23 @@ impl crate::io::Pieces for Option<http_body_util::Limited<Idle>> {
         }
         Poll::Ready(frame)
     }
+
+    fn size(piece: &BodyFrame) -> usize {
+        match piece {
+            Some(Ok(frame)) => frame.data_ref().map_or(0, Bytes::len),
+            _ => 0,
+        }
+    }
+
+    // Past its limit, the body says it has as much left as the limit lets
+    // in, and none once read: known only at its end.
+    fn rest(&self) -> Option<usize> {
+        match self {
+            Some(body) if hyper::body::Body::is_end_stream(body) => Some(0),
+            Some(body) => usize::try_from(hyper::body::Body::size_hint(body).exact().filter(|&rest| rest > 0)?).ok(),
+            None => Some(0),
+        }
+    }
 }
 
 impl Host for RequestBody {
@@ -1500,21 +1517,7 @@ impl Host for RequestBody {
     }
 
     fn left(&self) -> Option<usize> {
-        let (came, rest) = self.body.look(|body, came| {
-            let came = match came {
-                Some(Some(Ok(frame))) => frame.data_ref().map_or(0, Bytes::len),
-                _ => 0,
-            };
-            // Past its limit, the body says it has as much left as the
-            // limit lets in, and none once read: known only at its end.
-            let rest = match body {
-                Some(body) if hyper::body::Body::is_end_stream(body) => Some(0),
-                Some(body) => hyper::body::Body::size_hint(body).exact().filter(|&rest| rest > 0),
-                None => Some(0),
-            };
-            (came, rest)
-        });
-        Some(self.chunk.len() + came + usize::try_from(rest?).ok()?)
+        Some(self.chunk.len() + self.body.left()?)
     }
 
     fn blocked(&mut self) -> Option<crate::io::Ready> {
@@ -2347,5 +2350,18 @@ mod tests {
             let mut short = multer::Multipart::new(deferred(Some(&cut)), boundary);
             assert!(short.next_field().await.unwrap().unwrap().bytes().await.is_err());
         });
+    }
+
+    /// A frame of a request's body counts its bytes in what is left of the
+    /// body; trailers, a failure and the end count none.
+    #[test]
+    fn a_frame_counts_its_bytes() {
+        use crate::io::Pieces;
+        type Body = Option<http_body_util::Limited<super::Idle>>;
+        let data = hyper::body::Frame::data(bytes::Bytes::from_static(b"hello"));
+        assert_eq!(Body::size(&Some(Ok(data))), 5);
+        assert_eq!(Body::size(&Some(Ok(hyper::body::Frame::trailers(hyper::HeaderMap::new())))), 0);
+        assert_eq!(Body::size(&Some(Err("failed".into()))), 0);
+        assert_eq!(Body::size(&None), 0);
     }
 }

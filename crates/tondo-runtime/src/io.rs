@@ -302,6 +302,10 @@ impl std::future::Future for Ready {
 pub(crate) trait Pieces: Default + Send + 'static {
     type Piece: Send + 'static;
     fn poll_piece(&mut self, context: &mut std::task::Context<'_>) -> std::task::Poll<Self::Piece>;
+    /// The bytes a piece holds.
+    fn size(piece: &Self::Piece) -> usize;
+    /// The bytes still to come, when known.
+    fn rest(&self) -> Option<usize>;
 }
 
 /// Pieces that tasks wait for, held by their host alone until a read waits,
@@ -323,6 +327,12 @@ pub(crate) struct Waited<P: Pieces> {
 }
 
 impl<P: Pieces> Arriving<P> {
+    /// The bytes still to come, when known: a piece that came as a task
+    /// waited, which the next read takes, and the pieces' rest.
+    pub(crate) fn left(&self) -> Option<usize> {
+        self.look(|pieces, came| Some(came.map_or(0, P::size) + pieces.rest()?))
+    }
+
     /// The next piece, if one is there now.
     pub(crate) fn next(&mut self) -> Option<P::Piece> {
         let polled = match self {
@@ -1709,6 +1719,14 @@ mod tests {
                 }
             }
         }
+
+        fn size(_: &u8) -> usize {
+            1
+        }
+
+        fn rest(&self) -> Option<usize> {
+            None
+        }
     }
 
     #[derive(Default)]
@@ -1813,5 +1831,42 @@ mod tests {
             assert!(Pin::new(&mut ready).poll(&mut Context::from_waker(&Waker::from(task.clone()))).is_pending());
         }
         assert!(tasks.iter().all(|task| Arc::strong_count(task) == 1));
+    }
+
+    /// A piece of 4 bytes there at once, then 3 bytes to come.
+    #[derive(Default)]
+    struct Counted(bool);
+
+    impl super::Pieces for Counted {
+        type Piece = usize;
+
+        fn poll_piece(&mut self, _: &mut std::task::Context<'_>) -> std::task::Poll<usize> {
+            if std::mem::replace(&mut self.0, true) { std::task::Poll::Pending } else { std::task::Poll::Ready(4) }
+        }
+
+        fn size(piece: &usize) -> usize {
+            *piece
+        }
+
+        fn rest(&self) -> Option<usize> {
+            Some(3)
+        }
+    }
+
+    /// A piece that came as a task waited is still to be read, by the next
+    /// read: what is left counts it, so that a read of a body of a known
+    /// length does not take its end for there.
+    #[test]
+    fn a_piece_that_came_as_a_task_waited_is_left() {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::{Context, Waker};
+        let mut arriving = super::Arriving::Alone(Counted::default());
+        assert_eq!(arriving.left(), Some(3));
+        let mut ready = arriving.ready();
+        assert!(Pin::new(&mut ready).poll(&mut Context::from_waker(Waker::noop())).is_ready());
+        assert_eq!(arriving.left(), Some(7));
+        assert_eq!(arriving.next(), Some(4));
+        assert_eq!(arriving.left(), Some(3));
     }
 }

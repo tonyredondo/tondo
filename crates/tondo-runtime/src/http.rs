@@ -759,6 +759,17 @@ impl crate::io::Pieces for Option<super::client::Received> {
         }
         std::task::Poll::Ready(chunk)
     }
+
+    fn size(piece: &Self::Piece) -> usize {
+        match piece {
+            Ok(Some(chunk)) => chunk.len(),
+            _ => 0,
+        }
+    }
+
+    fn rest(&self) -> Option<usize> {
+        self.as_ref().map_or(Some(0), super::client::Received::left)
+    }
 }
 
 impl Host for Chunks {
@@ -792,14 +803,7 @@ impl Host for Chunks {
         if self.windows_1252 || self.taken {
             return None;
         }
-        let (came, rest) = self.body.look(|body, came| {
-            let came = match came {
-                Some(Ok(Some(chunk))) => chunk.len(),
-                _ => 0,
-            };
-            (came, body.as_ref().map_or(Some(0), super::client::Received::left))
-        });
-        Some(self.chunk.len() + came + rest?)
+        Some(self.chunk.len() + self.body.left()?)
     }
 
     fn blocked(&mut self) -> Option<crate::io::Ready> {
@@ -1098,5 +1102,19 @@ pub extern "C" fn tondo_rt_http_ws_close(socket: *mut NativeObject, region: *mut
         Some(Err(error)) => crate::strings::str_in(region, error.to_string().as_bytes()),
         None if super::panics::unwinds() => std::ptr::null_mut(),
         None => crate::strings::str_in(region, b"the task was cancelled"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A chunk of a response's body counts its bytes in what is left of the
+    /// body; its end and a failure count none.
+    #[test]
+    fn a_chunk_counts_its_bytes() {
+        use crate::io::Pieces;
+        type Body = Option<crate::client::Received>;
+        assert_eq!(Body::size(&Ok(Some(bytes::Bytes::from_static(b"hello")))), 5);
+        assert_eq!(Body::size(&Ok(None)), 0);
+        assert_eq!(Body::size(&Err(("body", String::new()))), 0);
     }
 }
