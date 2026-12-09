@@ -1025,6 +1025,10 @@ fn main(): !http.HttpError {
 ///   headers read where the handler's array holds them taking off the most
 ///   (f0610bd7).
 ///
+/// The copy of a request's head out of hyper's buffer (0c9a1e56) takes off
+/// bytes, some 8 KiB a request, and no allocation: without it the counts
+/// are these.
+///
 /// On Linux, with glibc or musl. macOS allocates more, as there the first
 /// lock of a mutex allocates the system's.
 #[cfg(target_os = "linux")]
