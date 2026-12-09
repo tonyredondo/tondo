@@ -24,6 +24,9 @@ pub(super) fn stalled(queue: &Queue) -> Stalled {
     if !queue.runnable.is_empty()
         || queue.timers.peek().is_some()
         || queue.idle + pinned.count() + usize::from(queue.polling) < queue.workers
+        // A library's tasks are its host's to wake, by a call from any of
+        // its threads at any time: no deadlock is judged there.
+        || crate::library()
     {
         return Stalled::No;
     }
@@ -833,7 +836,11 @@ fn start_workers_now() {
     // would leave the count short of the workers there are once it retired,
     // and the program would see a deadlock with every worker counted idle.
     queue().workers += count - 1;
-    for _ in 1..count {
+    // A library has none that runs: the thread of its host that calls it
+    // runs the call only until it waits (`tondo_rt_callback`), so every
+    // worker starts here, the first in the place counted for the one.
+    let running = usize::from(!crate::library());
+    for _ in running..count {
         start_worker(Started::Given, None);
     }
     super::checker::start();

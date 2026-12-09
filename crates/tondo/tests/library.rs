@@ -6,6 +6,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 const LIBRARY: &str = r#"import std.console
 import std.ffi
@@ -514,6 +515,61 @@ fn a_body_read_from_a_thread_of_the_host_lets_the_library_unload() {
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
         format!("read 0: 0\n{unloaded}\nread 1: 6\n{unloaded}\nread 2: 0\n{unloaded}\n"),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(run.status.success());
+}
+
+const NAPS: &str = r#"import std.time
+
+/// Gives `n` back after `n` milliseconds: the call waits, and a worker
+/// ends it.
+pub extern fn naps_nap(n: Int64): Int64 {
+    time.sleep(time.milliseconds(n))
+    n
+}
+"#;
+
+const NAPPER: &str = r#"#include <dlfcn.h>
+#include <stdio.h>
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    long long (*nap)(long long) = (long long (*)(long long))dlsym(library, "naps_nap");
+    void (*stop)(void) = (void (*)(void))dlsym(library, "naps_stop");
+    for (int life = 0; life < 2; life++) {
+        printf("life %d: %lld\n", life, nap(1));
+        stop();
+    }
+    return 0;
+}
+"#;
+
+/// A library's runtime starts every worker it is given, as the thread of
+/// its host that calls it is none of them: with one, a call that waits
+/// ends, in each life of the runtime.
+#[test]
+fn a_library_given_one_worker_ends_a_call_that_waits() {
+    let dir = project("naps", NAPS);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("napper.c"), NAPPER).unwrap();
+    let compiled = common::command("cc").args(["napper.c", "-o", "napper"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let shared = dir.join(if cfg!(target_os = "macos") { "out/libnaps.dylib" } else { "out/libnaps.so" });
+    let child = common::command(dir.join("napper"))
+        .arg(&shared)
+        .env("TONDO_WORKERS", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let run = common::ended(child, "a call that waits, in a library given one worker,");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "life 0: 1\nlife 1: 1\n",
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
