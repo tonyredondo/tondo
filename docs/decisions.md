@@ -11558,17 +11558,17 @@ What the first form weighed and this one does not. It weighed four kinds
 of what a call knows: a constant, a variant, the variant the callee gives
 tested at once by the caller, and a value the caller keeps no longer than
 its frame, which a region could hold; and it counted each call through a
-`fn` value an opening drops as an allocation. Its distribution, over 690
+`fn` value an opening drops as an allocation. Its distribution, over 688
 programs (bench/tondo's tests, the examples' projects and their tests,
-examples/scripts, the cases of run and the projects), opened 352 calls,
-129 distinct by caller, callee and what each knew. Taking each kind away
-alone, in a build of that form: 86 needed a variant, 4 a constant
-(`chosen` three times and `formats.formatFloat`), 3 both of their two
-constants (`formats.formatInteger[Int]`), 2 a constant or a variant
-(`rules.length`), 34 none alone, none the tested variant, none the
-region, and no opening dropped a call through a `fn` value. Those three
-went, and with them a step of `elide` that the trial ran and that changed
-no opening.
+examples/scripts, the cases of run but the trial's own, and the
+projects), opened 352 calls, 129 distinct by caller, callee and what each
+knew. Taking each kind away alone, in a build of that form: 86 needed a
+variant, 4 a constant (`chosen` three times and `formats.formatFloat`), 3
+both of their two constants (`formats.formatInteger[Int]`), 2 a constant
+or a variant (`rules.length`), 34 none alone, none the tested variant,
+none the region, and no opening dropped a call through a `fn` value.
+Those three went, and with them a step of `elide` that the trial ran and
+that changed no opening.
 
 The 34 that needed nothing are callees that cost 31 or less once
 simplified with nothing known: the call knew a region's value, or a
@@ -11584,16 +11584,17 @@ Weighing a call that knows nothing when its callee costs 31 or less
 simplified alone is a rule of its own, judged on its own rows, the
 iterators' chains and `Iterator.sumBy` first.
 
-Over the same 690 programs, 5,999 calls knew a constant or a variant and
-were weighed, and 251 were opened, 93 distinct by caller and callee: 246
-because what was left cost 31 or less, and 5 in a loop because they saved
-more than they added, `formats.formatInteger[Int]` four times and
-`formats.formatFloat` once, each by the allocations it drops:
-`formatInteger` by the text the runtime makes in `toUpper`, which it drops
-where it knows `upper` is false, and `formatFloat` by a text it joins and
-one the runtime makes, either of which is enough. Of the kinds of
-allocation counted, an array, a text joined, a text the runtime makes, a
-map, an array an operation makes, and a closure, the last three open
+Over the same programs and two of the trial's cases, trial_inline.to and
+trial_inline_bound.to, 690 in all, 5,999 calls knew a constant or a
+variant and were weighed, and 251 were opened, 93 distinct by caller and
+callee: 246 because what was left cost 31 or less, and 5 in a loop
+because they saved more than they added, `formats.formatInteger[Int]`
+four times and `formats.formatFloat` once, each by the allocations it
+drops: `formatInteger` by the text the runtime makes in `toUpper`, which
+it drops where it knows `upper` is false, and `formatFloat` by a text it
+joins and one the runtime makes, either of which is enough. Of the kinds
+of allocation counted, an array, a text joined, a text the runtime makes,
+a map, an array an operation makes, and a closure, the last three open
 nothing here; trial_inline_rules.to has a line for each kind. 88 programs
 open something, adding 30 statements at the median and 318 at most
 (regions/natives_files.to); of the examples, chat's tests add 154,
