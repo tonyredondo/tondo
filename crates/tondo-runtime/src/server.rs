@@ -1135,7 +1135,9 @@ async fn serving(
     // Weak: the exchange holds this future, which would keep it alive.
     let exchange = Arc::downgrade(&exchange);
     let streams = Streams(exchange.clone());
-    let serve = hyper::service::service_fn(move |request| {
+    let serve = hyper::service::service_fn(move |mut request| {
+        // Here, not in `handle`: hyper reads again before it polls that.
+        detach_head(&mut request);
         handle(request, exchange.clone(), remote.clone(), secure, client.clone(), limits, answering.clone())
     });
     let mut builder = hyper_util::server::conn::auto::Builder::new(streams);
@@ -1161,6 +1163,53 @@ async fn serving(
                 } => {}
             }
         }
+    }
+}
+
+/// Copies the head of an HTTP/1 request that has no body, its target and
+/// the values of its headers, out of the buffer hyper read it into. hyper
+/// reads the next request into that buffer, in place when nothing else
+/// holds it; while the handler held the head, it made a new one of 8 KiB
+/// for each request. A body comes into that buffer too, so a request with
+/// one keeps its head there, as does a target that is a whole URL, which
+/// only a proxy is sent. A common value is the static one.
+fn detach_head<B: hyper::body::Body>(request: &mut hyper::Request<B>) {
+    let uri = request.uri();
+    if request.version() >= hyper::Version::HTTP_2
+        || !hyper::body::Body::is_end_stream(request.body())
+        || uri.scheme().is_some()
+        || uri.authority().is_some()
+    {
+        return;
+    }
+    let Some(target) = uri.path_and_query().map(|target| target.as_str()) else { return };
+    let uncommon = |value: &&hyper::header::HeaderValue| super::client::common_header_value(value.as_bytes()).is_none();
+    let values: usize = request.headers().values().filter(uncommon).map(hyper::header::HeaderValue::len).sum();
+    let mut copy = Vec::with_capacity(target.len() + values);
+    copy.extend_from_slice(target.as_bytes());
+    for value in request.headers().values().filter(uncommon) {
+        copy.extend_from_slice(value.as_bytes());
+    }
+    let (target, copy) = (target.len(), Bytes::from(copy));
+    // What fails to parse again keeps the buffer, as before.
+    if let Ok(uri) = hyper::Uri::from_maybe_shared(copy.slice(..target)) {
+        *request.uri_mut() = uri;
+    }
+    let mut at = target;
+    for value in request.headers_mut().values_mut() {
+        let detached = match super::client::common_header_value(value.as_bytes()) {
+            Some(common) => common,
+            None => {
+                let end = at + value.len();
+                let copied = hyper::header::HeaderValue::from_maybe_shared(copy.slice(at..end));
+                at = end;
+                let Ok(copied) = copied else { continue };
+                copied
+            }
+        };
+        let sensitive = value.is_sensitive();
+        *value = detached;
+        value.set_sensitive(sensitive);
     }
 }
 
@@ -2155,5 +2204,45 @@ pub extern "C" fn tondo_rt_http_accept_websocket(object: *mut NativeObject) -> *
         Some(Err(error)) => failed(&error.to_string()),
         None if super::panics::unwinds() => std::ptr::null_mut(),
         None => failed("the task was cancelled"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A request's head, read into one buffer as hyper reads it, is copied
+    /// out of it as it was, sensitive values still so, and the buffer is
+    /// left to its reader alone; a request with a body keeps its head there.
+    #[test]
+    fn a_head_detached_leaves_the_read_buffer() {
+        use hyper::header::HeaderValue;
+        let read = bytes::Bytes::from(b"/items?id=7x-trace-1application/jsonBearer secret".to_vec());
+        // As hyper reads it: each part a slice of the buffer.
+        let head = || {
+            let mut headers = hyper::HeaderMap::new();
+            headers.insert("x-trace", HeaderValue::from_maybe_shared(read.slice(11..20)).unwrap());
+            headers.insert("accept", HeaderValue::from_maybe_shared(read.slice(20..36)).unwrap());
+            let mut secret = HeaderValue::from_maybe_shared(read.slice(36..)).unwrap();
+            secret.set_sensitive(true);
+            headers.insert("authorization", secret);
+            (hyper::Uri::from_maybe_shared(read.slice(..11)).unwrap(), headers)
+        };
+        let mut request = hyper::Request::new(http_body_util::Empty::<bytes::Bytes>::new());
+        (*request.uri_mut(), *request.headers_mut()) = head();
+        assert!(!read.is_unique());
+        super::detach_head(&mut request);
+        assert!(read.is_unique());
+        assert_eq!(request.uri(), "/items?id=7");
+        let headers = request.headers();
+        assert_eq!(
+            (headers["x-trace"].to_str().unwrap(), headers["accept"].to_str().unwrap()),
+            ("x-trace-1", "application/json")
+        );
+        assert_eq!(headers["authorization"].to_str().unwrap(), "Bearer secret");
+        assert!(headers["authorization"].is_sensitive() && !headers["x-trace"].is_sensitive());
+
+        let mut posted = hyper::Request::new(http_body_util::Full::new(bytes::Bytes::from_static(b"body")));
+        (*posted.uri_mut(), *posted.headers_mut()) = head();
+        super::detach_head(&mut posted);
+        assert!(!read.is_unique());
     }
 }
