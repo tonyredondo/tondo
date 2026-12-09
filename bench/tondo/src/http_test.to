@@ -2,6 +2,7 @@ import std.diagnostics
 import std.embed
 import std.http
 import std.net
+import std.sync
 import std.testing
 import std.time
 
@@ -162,8 +163,13 @@ fn roundTrips(stream: net.Stream, count: Int): Int ! net.NetError {
     total
 }
 
-fn sleepsLong() {
-    time.sleep(time.hours(1))
+/// A timer always pending, as a server has one, until `stop`: each sleep
+/// ends by its time, the last one too, as one cut short would leave its
+/// timer among the others, for the rows after it.
+fn keepsATimer(stop: sync.Atomic[Bool]) {
+    for not stop.load() {
+        time.sleep(time.milliseconds(250))
+    }
 }
 
 /// Once the timer of a task asleep is set.
@@ -177,12 +183,13 @@ test net {
     let stream = net.connect("127.0.0.1", listener.address().port)?
     // bench/go gives the same.
     assert(testing.bench("echo 1x1000", () => roundTrips(stream, 1000))? == 7890)
-    // The same while a task sleeps for an hour, as a server always has a
-    // timer pending.
-    let sleeper = spawn sleepsLong()
+    // The same with a timer pending all along.
+    let stop = sync.Atomic(false)
+    let sleeper = spawn keepsATimer(stop)
     timerSet()
     assert(testing.bench("echo 1x1000 with a timer", () => roundTrips(stream, 1000))? == 7890)
-    sleeper.cancel()
+    stop.store(true)
+    sleeper.wait()
     stream.close()?
     server.cancel()
     // A mebibyte written to a server that reads it whole and sends it back.

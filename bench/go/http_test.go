@@ -252,20 +252,22 @@ func BenchmarkNet(b *testing.B) {
 			sinkInt = roundTrips(connection, lines, 1000)
 		}
 	})
-	// The same while a goroutine waits for an hour, as a server always has
-	// a timer pending.
+	// The same with a timer pending all along, as a server has one: a
+	// goroutine sleeps a quarter of a second at a time until told to stop.
 	b.Run("echo 1x1000 with a timer", func(b *testing.B) {
-		stop := make(chan struct{})
-		defer close(stop)
+		var stop atomic.Bool
+		stopped := make(chan struct{})
 		go func() {
-			select {
-			case <-time.After(time.Hour):
-			case <-stop:
+			defer close(stopped)
+			for !stop.Load() {
+				time.Sleep(250 * time.Millisecond)
 			}
 		}()
 		for b.Loop() {
 			sinkInt = roundTrips(connection, lines, 1000)
 		}
+		stop.Store(true)
+		<-stopped
 	})
 	// A mebibyte written to a server that reads it whole and sends it back;
 	// what comes back is read into a buffer made once.

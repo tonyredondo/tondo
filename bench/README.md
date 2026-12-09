@@ -47,9 +47,12 @@ process, so a row mixes the two sides of each request, which a profile
 tells apart: HTTP/1.1 in the clear and HTTP/2 over TLS, as Tondo's client
 and server negotiate them, with the certificate in `tondo/src/tls`, made
 for these benchmarks alone. `net/echo 1x1000 with a timer` is `net/echo
-1x1000` while a task sleeps for an hour, a goroutine in Go, as a server
-always has a timer pending: the only row with one, where what the
-scheduler does to keep a timer while its workers wait shows.
+1x1000` with a timer pending all along, as a server has one: a task, a
+goroutine in Go, sleeps a quarter of a second at a time until the row
+ends. It is the only row with one, where what the scheduler does to keep
+a timer while its workers wait shows. Its last sleep ends by its time,
+as in Tondo a sleep cut short leaves its timer among the others, and
+the rows after it, in the same process, would have one too.
 
 The rows of `programs/` are small programs, each a shape programs have,
 that combine what the other rows measure alone, so that a change is judged
