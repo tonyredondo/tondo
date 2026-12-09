@@ -193,7 +193,7 @@ import std.time
 extern fn access(path: ffi.CString, mode: ffi.CInt): ffi.CInt
 
 /// Wakes `main`, next to this worker, then holds the worker until the
-/// file `note` is there, or for 400 ms: when it began and when it saw the
+/// file `note` is there, or for 10 s: when it began and when it saw the
 /// note, -1 if it did not, in microseconds of the system's clock.
 fn hold(began: Sender[Unit], note: String): (Int, Int) {
     let marking = ffi.toCString(note)
@@ -201,7 +201,7 @@ fn hold(began: Sender[Unit], note: String): (Int, Int) {
     let start = time.unixTime().microseconds()
     let first = time.now()
     var seen = false
-    for not seen and first.elapsed() < time.milliseconds(400) {
+    for not seen and first.elapsed() < time.seconds(10) {
         let turn = time.now()
         for turn.elapsed() < time.milliseconds(1) {}
         seen = unsafe { access(marking, 0) } == 0
@@ -239,11 +239,17 @@ fn the_monitor_marks_no_worker_gone_free_while_it_stopped() {
         common::command(tondo).args(["build", "marked.to", "--output", "marked"]).current_dir(&dir).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     // A round where the monitor refused adds no worker; one where the hold
-    // outlived the stop, as a busy machine may make it, adds one, rightly,
-    // and the checker judges both. What each saw is kept for a failure to
-    // say, as it shows on a busy machine alone.
-    let (mut refused, mut seen) = (0, Vec::new());
-    for round in 1..=3 {
+    // outlived the stop adds one, rightly, and the checker judges both. A
+    // quarter of a processor holds the program's threads off up to 75 ms at
+    // a time, past the stop's 50 ms, and the monitor, woken first, then
+    // finds the hold still on: one round in five to one in two there, each
+    // on its own, so rounds go on until one refuses, for a minute at most.
+    // What each saw is kept for a failure to say, as it shows on a busy
+    // machine alone.
+    let since = std::time::Instant::now();
+    let (mut refused, mut seen, mut round) = (false, Vec::new(), 0);
+    while !refused && (round == 0 || since.elapsed() < std::time::Duration::from_secs(60)) {
+        round += 1;
         let notes = dir.join(format!("notes-{round}"));
         let _ = std::fs::remove_dir_all(&notes);
         std::fs::create_dir_all(&notes).unwrap();
@@ -263,7 +269,7 @@ fn the_monitor_marks_no_worker_gone_free_while_it_stopped() {
         let lines: Vec<&str> = stdout.lines().collect();
         assert!(lines.len() == 2 && lines[0].starts_with("began "), "round {round}: {stdout}{stderr}");
         if notes.join("refused").exists() {
-            refused += 1;
+            refused = true;
             assert_eq!(lines[1], "added: 0", "round {round}, where the monitor refused: {stderr}");
         } else {
             assert!(lines[1] == "added: 0" || lines[1] == "added: 1", "round {round}: {stdout}{stderr}");
@@ -271,8 +277,9 @@ fn the_monitor_marks_no_worker_gone_free_while_it_stopped() {
         seen.push(format!("round {round}: {}", marked_round(start, &notes, lines[0], lines[1], &stderr)));
     }
     assert!(
-        refused > 0,
-        "in no round of three did the monitor, stopped before its mark, find the worker free:\n{}",
+        refused,
+        "in no round of {round}, over {} s, did the monitor, stopped before its mark, find the worker free:\n{}",
+        since.elapsed().as_secs(),
         seen.join("\n")
     );
 }
@@ -307,10 +314,16 @@ fn marked_round(start: std::time::SystemTime, notes: &Path, times: &str, added: 
             "did not hold: the monitor's look inside the hold; it never stopped before a mark".to_string()
         }
         (Some(_), None, None) => {
-            "did not hold: the monitor's look inside the hold; the hold ended at 400 ms without `marking`".to_string()
+            "did not hold: the monitor's look inside the hold; the hold ended after 10 s without `marking`".to_string()
         }
         // The first stop before a mark lasts 50 ms with this seed.
         (Some(_), Some(saw), None) => match slept.map(|slept| slept - saw) {
+            // Main ran before the hold ended, on a worker put beside it.
+            Some(after) if after < 0.0 => format!(
+                "did not hold: the hold, held off past the stop, saw `marking` {:.1} ms after main went to sleep \
+                 on the worker put beside it",
+                -after
+            ),
             Some(after) if after < 50.0 => format!(
                 "did not hold: the idle path inside the stop; main went to sleep {after:.1} ms after the hold saw \
                  `marking`, and the monitor still found the worker held"
