@@ -1815,6 +1815,47 @@ mod tests {
         assert!(!waiting);
     }
 
+    /// Pieces whose first poll wakes their waker as it gives nothing, as a
+    /// piece that comes as the poll looks does.
+    #[derive(Default)]
+    struct Racing(bool);
+
+    impl super::Pieces for Racing {
+        type Piece = u8;
+
+        fn poll_piece(&mut self, context: &mut std::task::Context<'_>) -> std::task::Poll<u8> {
+            if std::mem::replace(&mut self.0, true) {
+                return std::task::Poll::Ready(1);
+            }
+            context.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+
+        fn size(_: &u8) -> usize {
+            1
+        }
+
+        fn rest(&self) -> Option<usize> {
+            None
+        }
+    }
+
+    /// A wait gives its task's waker before it polls the pieces, so that a
+    /// piece that comes as it polls them wakes it.
+    #[test]
+    fn a_piece_that_comes_as_a_wait_polls_wakes_it() {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+        use std::task::{Context, Waker};
+        let mut arriving = super::Arriving::Alone(Racing::default());
+        let woken = Arc::new(Woken::default());
+        let mut ready = arriving.ready();
+        assert!(Pin::new(&mut ready).poll(&mut Context::from_waker(&Waker::from(woken.clone()))).is_pending());
+        assert_eq!(woken.0.load(Ordering::SeqCst), 1);
+    }
+
     /// A wait that ends before a piece came, as a cancel ends it, keeps no
     /// waker of its task: those of the waits given up, each a new one,
     /// would pile up while no piece comes.
