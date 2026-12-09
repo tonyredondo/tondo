@@ -322,9 +322,12 @@ pub(crate) enum Arriving<P: Pieces> {
 pub(crate) struct Waited<P: Pieces> {
     /// The pieces, and one that came as a task waited, for the next read.
     pieces: Mutex<(P, Option<P::Piece>)>,
-    /// The tasks that wait, which the pieces' one waker wakes all of. Not
-    /// held as the pieces are polled, which may wake that waker.
-    tasks: Mutex<Vec<std::task::Waker>>,
+    /// The tasks that wait, which the pieces' one waker wakes all of, each
+    /// by the number of its wait (`Next`). Not held as the pieces are
+    /// polled, which may wake that waker.
+    tasks: Mutex<Vec<(u64, std::task::Waker)>>,
+    /// The number of the next wait.
+    waits: std::sync::atomic::AtomicU64,
 }
 
 impl<P: Pieces> Arriving<P> {
@@ -371,11 +374,12 @@ impl<P: Pieces> Arriving<P> {
     pub(crate) fn ready(&mut self) -> Ready {
         if let Arriving::Alone(pieces) = self {
             let pieces = std::mem::take(pieces);
-            let tasks = Mutex::new(Vec::new());
-            *self = Arriving::Shared(Arc::new(Waited { pieces: Mutex::new((pieces, None)), tasks }));
+            let (tasks, waits) = (Mutex::new(Vec::new()), std::sync::atomic::AtomicU64::new(0));
+            *self = Arriving::Shared(Arc::new(Waited { pieces: Mutex::new((pieces, None)), tasks, waits }));
         }
         let Arriving::Shared(waited) = self else { unreachable!("the pieces were shared") };
-        Ready::Other(Box::pin(Next { waited: waited.clone(), task: None }))
+        let number = waited.waits.fetch_add(1, Ordering::Relaxed);
+        Ready::Other(Box::pin(Next { waited: waited.clone(), number }))
     }
 
     /// What `look` says of the pieces and of a piece that came as a task
@@ -408,14 +412,17 @@ impl<P: Pieces> Drop for Arriving<P> {
 }
 
 impl<P: Pieces> Waited<P> {
-    fn wait(self: &Arc<Self>, context: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+    /// The wait numbered `number` for the next piece, with the waker of its
+    /// context: the one it gave before, for a poll with another, goes.
+    fn wait(self: &Arc<Self>, number: u64, context: &mut std::task::Context<'_>) -> std::task::Poll<()> {
         let task = context.waker();
         // The task waits before the poll, so that a piece that comes
         // between the two wakes it.
         {
             let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
-            if !tasks.iter().any(|waiting| waiting.will_wake(task)) {
-                tasks.push(task.clone());
+            match tasks.iter_mut().find(|(waiting, _)| *waiting == number) {
+                Some((_, given)) => given.clone_from(task),
+                None => tasks.push((number, task.clone())),
             }
         }
         let mut held = self.pieces.lock().unwrap_or_else(|e| e.into_inner());
@@ -428,37 +435,38 @@ impl<P: Pieces> Waited<P> {
             }
         }
         drop(held);
-        // Its waker, kept, would make the task's next wait a new one.
-        self.tasks.lock().unwrap_or_else(|e| e.into_inner()).retain(|waiting| !waiting.will_wake(task));
+        self.forget(number);
         std::task::Poll::Ready(())
+    }
+
+    /// Takes back the waker a wait gave: kept, it would hold the task's
+    /// wait, which the task waits with again only when nothing else holds it
+    /// (`tasks::Wait::new`), and a loop of waits given up would pile them up.
+    fn forget(&self, number: u64) {
+        self.tasks.lock().unwrap_or_else(|e| e.into_inner()).retain(|(waiting, _)| *waiting != number);
     }
 }
 
-/// A read's wait for the next piece. One that ends before a piece came,
-/// as a cancel or a deadline ends it, takes its task's waker back: kept,
-/// the wakers of the waits given up would pile up while no piece comes.
+/// A read's wait for the next piece, by its number among the pieces' tasks.
+/// One that ends before a piece came, as a cancel or a deadline ends it,
+/// takes its task's waker back. It keeps no waker of its own: one woken
+/// leaves the pieces' tasks, and nothing holds its task's wait then.
 struct Next<P: Pieces> {
     waited: Arc<Waited<P>>,
-    /// The waker it gave the pieces' tasks, while it waits.
-    task: Option<std::task::Waker>,
+    number: u64,
 }
 
 impl<P: Pieces> std::future::Future for Next<P> {
     type Output = ();
 
     fn poll(self: std::pin::Pin<&mut Self>, context: &mut std::task::Context<'_>) -> std::task::Poll<()> {
-        let next = self.get_mut();
-        let polled = next.waited.wait(context);
-        next.task = polled.is_pending().then(|| context.waker().clone());
-        polled
+        self.waited.wait(self.number, context)
     }
 }
 
 impl<P: Pieces> Drop for Next<P> {
     fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            self.waited.tasks.lock().unwrap_or_else(|e| e.into_inner()).retain(|waiting| !waiting.will_wake(&task));
-        }
+        self.waited.forget(self.number);
     }
 }
 
@@ -470,7 +478,7 @@ impl<P: Pieces> std::task::Wake for Waited<P> {
     fn wake_by_ref(self: &Arc<Self>) {
         // A waker queues its task and polls nothing, so none takes this
         // lock again.
-        for task in self.tasks.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+        for (_, task) in self.tasks.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
             task.wake();
         }
     }
@@ -1903,6 +1911,47 @@ mod tests {
             assert!(Pin::new(&mut ready).poll(&mut Context::from_waker(&Waker::from(task.clone()))).is_pending());
         }
         assert!(tasks.iter().all(|task| Arc::strong_count(task) == 1));
+    }
+
+    /// A wait polled again with another waker, as a deadline's timeout
+    /// polls it with the next wait of its task, gives the pieces' tasks that
+    /// one in place of the one before.
+    #[test]
+    fn a_wait_polled_with_another_waker_keeps_the_last() {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::sync::Arc;
+        use std::task::{Context, Waker};
+        let mut arriving = super::Arriving::Alone(Line::default());
+        let (before, last): (Arc<Woken>, Arc<Woken>) = (Arc::default(), Arc::default());
+        let mut ready = arriving.ready();
+        assert!(Pin::new(&mut ready).poll(&mut Context::from_waker(&Waker::from(before.clone()))).is_pending());
+        assert!(Pin::new(&mut ready).poll(&mut Context::from_waker(&Waker::from(last.clone()))).is_pending());
+        assert_eq!(Arc::strong_count(&before), 1, "the wait kept the waker of its poll before");
+        drop(ready);
+        assert_eq!(Arc::strong_count(&last), 1);
+    }
+
+    /// A wait woken by its piece holds its task's waker no more, while it
+    /// is still to be polled: the task's next wait can be the one it waited
+    /// with (`tasks::Wait::new`).
+    #[test]
+    fn a_wait_woken_holds_no_waker() {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::sync::Arc;
+        use std::task::{Context, Waker};
+        let line = Line::default();
+        let pieces = line.0.clone();
+        let mut arriving = super::Arriving::Alone(line);
+        let task: Arc<Woken> = Arc::default();
+        let mut ready = arriving.ready();
+        assert!(Pin::new(&mut ready).poll(&mut Context::from_waker(&Waker::from(task.clone()))).is_pending());
+        let waker = pieces.lock().unwrap().1.take().expect("the pieces' waker");
+        waker.wake();
+        assert_eq!(task.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(Arc::strong_count(&task), 1, "the woken wait held its task's waker");
+        drop(ready);
     }
 
     /// A piece of 4 bytes there at once, then 3 bytes to come.
