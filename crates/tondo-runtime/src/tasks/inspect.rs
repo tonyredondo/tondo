@@ -572,9 +572,8 @@ mod tests {
         // `after`, and otherwise once the copy's thread is seen waiting for
         // it: what they gave, with whether they answered after it let go.
         // Only Linux says a thread waits, as asleep between its tries, as
-        // nothing else on its way sleeps: elsewhere the copy's thread is let
-        // run 20 ms first, and a copy that took the first lock without
-        // waiting, the holder slow to take it, passes there.
+        // nothing else on its way sleeps: elsewhere the lock is let go at
+        // once, and the half holds only that the copy's locks come after.
         fn kept(within: Duration, after: bool) -> (Result<(), usize>, bool) {
             let (taken, go) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
             let holder = std::thread::spawn(move || {
@@ -603,9 +602,6 @@ mod tests {
                     && Instant::now() < deadline
                 {
                     std::thread::yield_now();
-                }
-                if cfg!(not(target_os = "linux")) {
-                    std::thread::sleep(Duration::from_millis(20));
                 }
                 go.0.send(()).unwrap();
             }
@@ -776,7 +772,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut state = crate::diagnostics::copy_state(pid);
         while !(state.0 == Some('S') && (!told || named(&state))) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(1));
+            std::thread::yield_now();
             state = crate::diagnostics::copy_state(pid);
         }
         drop(copy);
