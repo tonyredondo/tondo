@@ -20,6 +20,7 @@ import std.diagnostics
 import std.fs
 import std.net
 import std.sync
+import std.tasks
 import std.time
 
 /// The voluntary switches of the process's threads so far.
@@ -98,7 +99,12 @@ fn main() {
         untimed.push(counted(stream))
         let stop = sync.Atomic(false)
         let sleeper = spawn keepsATimer(stop)
-        for not diagnostics.metrics().any(each => each.name == "timers.pending" and each.value > 0) {}
+        // Asking at a checkpoint lets the sleeper run where one worker runs
+        // every task in a seed's order (`TONDO_CASES_SCHEDULE`): there a loop
+        // that never asks keeps it from its sleep, and so from the timer.
+        for not diagnostics.metrics().any(each => each.name == "timers.pending" and each.value > 0) {
+            tasks.checkpoint()
+        }
         timed.push(counted(stream))
         stop.store(true)
         sleeper.wait()
