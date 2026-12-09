@@ -695,6 +695,9 @@ mod tests {
     fn a_checked_chunk_cannot_be_read_once_it_went() {
         unsafe {
             match libc::fork() {
+                // Never -1 to `waitpid` below, which would reap another
+                // test's child.
+                -1 => panic!("no child was made: {}", std::io::Error::last_os_error()),
                 0 => {
                     checked::reserve();
                     let Some(at) = checked::take(CHUNK) else { libc::_exit(2) };

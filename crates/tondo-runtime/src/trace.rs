@@ -1402,6 +1402,9 @@ mod tests {
             let mut ends = [0; 2];
             assert_eq!(libc::pipe(ends.as_mut_ptr()), 0);
             match libc::fork() {
+                // Never a child's pid of -1 to `kill` below, which would end
+                // every process of the user.
+                -1 => panic!("no child was made: {}", std::io::Error::last_os_error()),
                 0 => {
                     libc::setrlimit(libc::RLIMIT_CORE, &libc::rlimit { rlim_cur: 0, rlim_max: 0 });
                     libc::dup2(ends[1], 2);
