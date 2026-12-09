@@ -41,12 +41,16 @@ pub(super) struct Next {
     /// while its call waits; not one that retired.
     pub(super) alive: AtomicBool,
     /// Its worker runs no task: it sleeps counted idle, waits for the
-    /// network's events, or retired. Set and cleared under the queue's lock
-    /// where it does so, and read under it by the monitor, which marks a
-    /// worker held only while this is false (testing/models/tests/retire.to).
-    /// A thread that takes the slot clears it without the lock, after it
-    /// moved `turns`: the monitor, which reads the count again under the
-    /// lock, marks no worker that took the slot since it judged it.
+    /// network's events, or retired; or no worker took the slot yet. Set and
+    /// cleared under the queue's lock where it does so, and read under it by
+    /// the monitor, which marks a worker held only while this is false
+    /// (testing/models/tests/retire.to). A thread that takes the slot clears
+    /// it without the lock, after it moved `turns` and said whether it was
+    /// put beside another: the monitor, which reads the count again under
+    /// the lock, marks no worker that took the slot since it judged it, and
+    /// judges no slot whose worker has not said yet that it was put beside
+    /// one, which a slot never taken, shown when the count of slots moved,
+    /// would otherwise seem to be.
     pub(super) free: AtomicBool,
     /// Its worker's calls of C, which the monitor watches on their own.
     pub(super) in_c: AtomicPtr<InC>,
@@ -75,7 +79,7 @@ impl Next {
             held: AtomicBool::new(false),
             beside: AtomicBool::new(false),
             alive: AtomicBool::new(false),
-            free: AtomicBool::new(false),
+            free: AtomicBool::new(true),
             in_c: AtomicPtr::new(std::ptr::null_mut()),
             runner: AtomicPtr::new(std::ptr::null_mut()),
             retired: AtomicBool::new(false),
@@ -96,7 +100,7 @@ impl Next {
         self.held.store(false, Ordering::Relaxed);
         self.beside.store(false, Ordering::Relaxed);
         self.alive.store(false, Ordering::Relaxed);
-        self.free.store(false, Ordering::Relaxed);
+        self.free.store(true, Ordering::Relaxed);
         self.in_c.store(std::ptr::null_mut(), Ordering::Relaxed);
         self.runner.store(std::ptr::null_mut(), Ordering::Relaxed);
         self.retired.store(false, Ordering::Relaxed);
@@ -661,14 +665,19 @@ mod tests {
     /// never taken, its count moved so that the monitor does not judge it by
     /// the task the last one stayed on; and once the runtime clears its
     /// slots as it starts again, every worker having retired as it stopped,
-    /// two workers that start take two, with nothing of the last ones.
+    /// two workers that start take two, with nothing of the last ones. A
+    /// slot no worker took, or cleared, runs nothing, which the monitor
+    /// does not judge.
     #[test]
     fn a_retired_workers_slot_is_taken_again_and_cleared_with_the_runtime() {
         static SLOTS: [Next; 3] = [const { Next::new() }; 3];
         static TAKEN: AtomicUsize = AtomicUsize::new(0);
         let take = |beside| take_slot(&SLOTS, &TAKEN, beside).map(|next| next as *const Next);
+        let free = |next: &Next| next.free.load(Ordering::Relaxed);
+        assert!(SLOTS.iter().all(free), "a slot no worker took runs a task");
         let (first, second) = (take(false), take(false));
         assert!(first.is_some() && second.is_some() && first != second);
+        assert!(!free(&SLOTS[0]) && !free(&SLOTS[1]) && free(&SLOTS[2]));
         let again = &SLOTS[1];
         again.turns.store(7, Ordering::Relaxed);
         again.give_up();
@@ -679,6 +688,7 @@ mod tests {
         SLOTS[0].held.store(true, Ordering::Relaxed);
         SLOTS.iter().take(2).for_each(Next::give_up);
         clear_slots(&SLOTS, &TAKEN);
+        assert!(SLOTS.iter().all(free), "a slot cleared runs a task");
         let (first, second) = (take(false), take(false));
         assert!(first != second, "two workers took one slot");
         assert!(SLOTS.iter().all(|next| !next.held.load(Ordering::Relaxed) && !next.retired.load(Ordering::Relaxed)));
