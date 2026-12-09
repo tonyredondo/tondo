@@ -11767,9 +11767,17 @@ stack, as a thread does as it starts, counts in the profile as
 
 Outside a task the walk starts where the allocation is: no compiled code
 is above there, and the search that finds a task's code under frames
-without frame pointers would start the walk at any stray word that names
-compiled code. No test can hold that, as no program puts such a word
-there.
+without frame pointers could only find a word that a call left. No test
+can hold that, as no program puts such a word there.
+
+That search takes a return to compiled code only where the frame record
+below it links to its caller's: past it on the stack, and returning to
+compiled code too or the trampoline's, the first record of a task's
+stack. A return that a call left in a frame of the library, which had
+not written over it, otherwise started the walk at a record of no frame:
+a debug build of a program that profiles every allocation while the
+host's futures run on its main task gave 124 such stacks, whose addresses
+a replay did not repeat.
 
 ## What a request allocates is held by a test
 

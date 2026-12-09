@@ -723,7 +723,7 @@ fn queue() -> MutexGuard<'static, Queue> {
 
 /// Where every task starts: runs its body, completes its `Join` and
 /// switches back to its worker for good.
-extern "C" fn trampoline() -> ! {
+pub(crate) extern "C" fn trampoline() -> ! {
     unsafe {
         let task = current();
         let (body, code, kind, join) = ((*task).body, (*task).code, (*task).kind, (*task).join);

@@ -89,6 +89,28 @@ pub(super) unsafe fn initial_stack(top: *mut u8) -> *mut u8 {
     }
 }
 
+/// Whether the frame record at `record`, on a task's stack that ends at
+/// `top`, is the stack's first: the trampoline's, which keeps the frame
+/// pointer of 0 that `switch` gives it from `initial_stack`, as the
+/// runtime's code keeps frame pointers (`crates/tondo/build.rs`). On x86-64
+/// the trampoline's first instruction pushes it where `ret` took the
+/// trampoline's address from; on arm64 its prologue keeps it beside the
+/// address `switch` returned to, the trampoline's own, wherever its frame
+/// puts the two: 96 bytes under the top on Linux and 16 on macOS, as it is
+/// built now.
+///
+/// # Safety
+///
+/// The 16 bytes at `record` lie on the stack.
+pub(crate) unsafe fn first_record(record: usize, top: usize) -> bool {
+    let (frame, address) = unsafe { (*(record as *const usize), *((record + 8) as *const usize)) };
+    let placed = match cfg!(target_arch = "x86_64") {
+        true => record == (top & !15) - 16,
+        false => address == trampoline as *const () as usize,
+    };
+    frame == 0 && placed
+}
+
 // ---------------------------------------------------------------------------
 // Stacks
 // ---------------------------------------------------------------------------

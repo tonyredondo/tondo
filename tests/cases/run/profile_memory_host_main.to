@@ -25,5 +25,4 @@ fn main(): !http.HttpError {
 }
 
 // expect-env: TONDO_WORKERS=1
-// expect-no-replay: a replay's profile of every allocation is not its recording's, as 172 stacks where the recording had 166, and its thread's turns after it differ
 // expect-stdout: 100 bytes read, the host's futures sampled with their stacks: true
