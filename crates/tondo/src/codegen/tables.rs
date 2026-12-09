@@ -206,31 +206,55 @@ impl Codegen<'_> {
         for ty in shaped {
             self.shape(ty, &mut shapes, &mut known);
         }
+        // What a function's sites and bindings look up, by key: the first of
+        // each, as a search from the start found it, in one look rather than a
+        // walk of a list as long as the function, which a long function paid
+        // as the square of its length. Each is emptied for the next function.
+        let mut follows: HashMap<u32, usize> = HashMap::new();
+        let mut starts: HashMap<u32, u32> = HashMap::new();
+        let mut names: HashMap<u32, usize> = HashMap::new();
+        let mut ranges: HashMap<u32, Vec<usize>> = HashMap::new();
+        let mut slots: HashMap<u32, i64> = HashMap::new();
         for index in declared {
             let function = &self.traced[index];
             text.push_str(&format!("F\t{index}\n"));
             for (register, at) in &function.saved {
                 text.push_str(&format!("C\t{register}\t{at}\n"));
             }
+            let bound = self.dump_bindings.get(&(function.body, function.version)).map_or(&[][..], Vec::as_slice);
+            follows.clear();
+            starts.clear();
+            names.clear();
+            ranges.clear();
+            slots.clear();
+            for (place, follow) in function.follows.iter().enumerate() {
+                follows.entry(follow.0).or_insert(place);
+            }
+            for &(at, _, site) in &function.latent {
+                starts.entry(site).or_insert(at);
+            }
+            for (place, binding) in bound.iter().enumerate() {
+                if let DumpPlace::Value(of) = binding.3 {
+                    names.entry(of).or_insert(place);
+                }
+            }
+            for (place, &(of, ..)) in function.labelled.iter().enumerate() {
+                ranges.entry(of).or_default().push(place);
+            }
+            for &(slot, at) in &function.slots {
+                slots.entry(slot).or_insert(at);
+            }
             // Each latent site, and the next of its block with the bindings
             // the code between them gives values, by their names.
-            let bound = self.dump_bindings.get(&(function.body, function.version));
-            let named = |label: u32| {
-                let found = bound
-                    .into_iter()
-                    .flatten()
-                    .find(|binding| matches!(binding.3, DumpPlace::Value(of) if of == label));
-                found.map(|binding| binding.0.clone())
-            };
             for &(at, length, site) in &function.latent {
                 let Some(&(start, ..)) = function.sites.get((site as usize).wrapping_sub(1)) else { continue };
                 let (file, line, _) = self.sources.position(start);
-                let follow = function.follows.iter().find(|follow| follow.0 == site);
-                let next = follow.and_then(|follow| function.latent.iter().find(|latent| latent.2 == follow.1));
+                let follow = follows.get(&site).map(|&place| &function.follows[place]);
+                let next = follow.and_then(|follow| starts.get(&follow.1));
                 let next = match (follow, next) {
-                    (Some((_, _, assigned)), Some(&(next, ..))) => {
-                        let names: Vec<String> = assigned.iter().filter_map(|&label| named(label)).collect();
-                        format!("\t{next}\t{}", names.join(","))
+                    (Some((_, _, assigned)), Some(next)) => {
+                        let named = assigned.iter().filter_map(|label| names.get(label).map(|&place| &*bound[place].0));
+                        format!("\t{next}\t{}", named.collect::<Vec<&str>>().join(","))
                     }
                     _ => String::new(),
                 };
@@ -270,7 +294,7 @@ impl Codegen<'_> {
                 let keep = format!("{keep}\t{scope_text}\t{from}\t{shape}");
                 match *place {
                     DumpPlace::Slot(slot) => {
-                        let Some((_, at)) = function.slots.iter().find(|(s, _)| *s == slot) else {
+                        let Some(at) = slots.get(&slot) else {
                             glues.pop();
                             continue;
                         };
@@ -287,7 +311,8 @@ impl Codegen<'_> {
                     DumpPlace::Value(label) | DumpPlace::Pointer(label) => {
                         let pointer = u8::from(matches!(place, DumpPlace::Pointer(_)));
                         text.push_str(&format!("B\t{name}\t{ty}\tv\t{pointer}\t{keep}\n"));
-                        for &(_, start, end, located) in function.labelled.iter().filter(|l| l.0 == label) {
+                        let places = ranges.get(&label).map_or(&[][..], Vec::as_slice);
+                        for &(_, start, end, located) in places.iter().map(|&place| &function.labelled[place]) {
                             match located {
                                 Located::Frame(at) => text.push_str(&format!("R\t{start}\t{end}\tf\t{at}\n")),
                                 Located::Register(number, true) => {
