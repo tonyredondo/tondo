@@ -539,14 +539,43 @@ fn fuzz_search_finds_inputs_that_fail() {
     assert!(call["search"]["corpus"].as_u64().unwrap() > 0, "{call}");
     assert!(call["search"]["coverage"]["reached"].as_u64().unwrap() > 0, "{call}");
     assert_eq!(call["input"], serde_json::Value::Null, "{call}");
-    // It searched until its time, by the clock `tondo test` and its workers
-    // share, and not until a time already past.
-    assert!(call["search"]["elapsed_ms"].as_u64().unwrap() >= 500, "{call}");
     // Its flags go with --fuzz, and --fuzz goes alone.
     let (_, stderr, _) = tondo(&dir, &["test", "--fuzz-time", "1"]);
     assert!(stderr.contains("--fuzz-time is about the search of fuzz tests: it goes with --fuzz"), "{stderr}");
     let (_, stderr, _) = tondo(&dir, &["test", "--fuzz", "--bench"]);
     assert!(stderr.contains("--fuzz searches for inputs that fail; it does not go with --bench"), "{stderr}");
+}
+
+/// A worker that searches looks at the clock every 64 inputs, and a timed
+/// search goes on past that first look until its time ends, by the clock
+/// `tondo test` and its workers share (testing 10.6). The body counts its
+/// calls instead of reading its input: it holds the search's clock, not
+/// how far the search reaches, and fails at its 199th input on any machine.
+/// A worker that took its time as already past stops at the look, at 64
+/// inputs, with nothing found. A failure that is no timeout is taken as
+/// the worker found it, and its reduction keeps it when no fresh worker,
+/// whose count starts again, fails with it.
+#[test]
+fn a_timed_search_goes_on_past_its_first_look_of_the_clock() {
+    let tests = "\
+import std.sync
+import std.testing
+
+test counts {
+    let calls = sync.Atomic(0)
+    testing.fuzz(\"count\", [\"a\"], (_: String) {
+        assert(calls.add(1) < 199)
+    })
+}
+";
+    let dir = project("fuzz-past-a-look", tests);
+    let args = ["test", "--fuzz", "--fuzz-time", "60", "--test-format", "json"];
+    let (stdout, _, status) = tondo(&dir, &args);
+    assert_eq!(status, 1, "{stdout}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let call = &report["tests"][0]["attempts"][0]["fuzz"][0];
+    assert!(call["input"]["json"].is_string(), "{call}");
+    assert!(call["inputs"].as_u64().unwrap() > 64, "{call}");
 }
 
 /// A reduction takes out runs of a text, halves before single characters,
