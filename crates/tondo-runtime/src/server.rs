@@ -1188,10 +1188,10 @@ fn detach_head<B: hyper::body::Body>(request: &mut hyper::Request<B>) {
     if request.version() >= hyper::Version::HTTP_2
         || !hyper::body::Body::is_end_stream(request.body())
         || uri.scheme().is_some()
-        || uri.authority().is_some()
     {
         return;
     }
+    // A target of only an authority, as `CONNECT`'s, has no path either.
     let Some(target) = uri.path_and_query().map(|target| target.as_str()) else { return };
     let uncommon = |value: &&hyper::header::HeaderValue| super::client::common_header_value(value.as_bytes()).is_none();
     let values: usize = request.headers().values().filter(uncommon).map(hyper::header::HeaderValue::len).sum();
@@ -2345,6 +2345,23 @@ mod tests {
         (*posted.uri_mut(), *posted.headers_mut()) = head();
         super::detach_head(&mut posted);
         assert!(!read.is_unique());
+
+        // A target that is a whole URL, as a proxy is sent, or a host and a
+        // port, as CONNECT's, keeps its head as it came, as does a request
+        // of HTTP/2, whose head is no slice of a buffer of the next.
+        let targets = [
+            ("http://example.com/items?id=7", hyper::Version::HTTP_11),
+            ("example.com:443", hyper::Version::HTTP_11),
+            ("/items?id=7", hyper::Version::HTTP_2),
+        ];
+        for (target, version) in targets {
+            let read = bytes::Bytes::from(target.as_bytes().to_vec());
+            let mut kept = hyper::Request::new(http_body_util::Empty::<bytes::Bytes>::new());
+            (*kept.uri_mut(), *kept.version_mut()) = (hyper::Uri::from_maybe_shared(read.clone()).unwrap(), version);
+            super::detach_head(&mut kept);
+            assert!(!read.is_unique(), "{target}");
+            assert_eq!(kept.uri(), target);
+        }
     }
 
     /// A body that makes its reader wait, then gives a whole form and its
