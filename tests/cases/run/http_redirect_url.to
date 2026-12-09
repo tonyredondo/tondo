@@ -1,0 +1,40 @@
+// The URL of a response is the one that answered: the last of the
+// redirects a client followed, or the first, when it follows none or
+// cannot follow a 307 or 308, which sends the body again and a stream was
+// sent once.
+import std.console
+import std.http
+import std.io
+
+fn main(): !http.HttpError {
+    var app = http.App()
+    app.post("/temporary", _ => http.Reply.redirect("/new", status: 307))
+    app.post("/permanent", _ => http.Reply.redirect("/new", status: 308))
+    app.post("/new", request => http.Reply.text(request.text()?))
+    let server = app.start()?
+    let base = server.url()
+    let follows = http.Client(baseUrl: base)
+    let stays = http.Client(baseUrl: base, redirects: 0)
+    for path in ["/temporary", "/permanent"] {
+        let bytes = follows.post(path, body: http.Body.text("hello"))?
+        console.println(
+            "{path}, bytes: {bytes.status()} from {bytes.url().removePrefix(base)}, {bytes.text()?}",
+        )
+        let stream = follows.post(path, body: http.Body.stream(io.reader("hello")))?
+        console.println(
+            "{path}, a stream: {stream.status()} from {stream.url().removePrefix(base)}",
+        )
+        let first = stays.post(path, body: http.Body.text("hello"))?
+        console.println(
+            "{path}, no redirects: {first.status()} from {first.url().removePrefix(base)}",
+        )
+    }
+    server.stop()
+}
+
+// expect-stdout: /temporary, bytes: 200 from /new, hello
+// expect-stdout: /temporary, a stream: 307 from /temporary
+// expect-stdout: /temporary, no redirects: 307 from /temporary
+// expect-stdout: /permanent, bytes: 200 from /new, hello
+// expect-stdout: /permanent, a stream: 308 from /permanent
+// expect-stdout: /permanent, no redirects: 308 from /permanent

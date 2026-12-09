@@ -1,0 +1,47 @@
+// A response's body read whole, whatever the chunks it came in: none, one,
+// two or more. A raw server sends them, and each chunk on the wire is one
+// that the body gives the client, even when they come in one write.
+
+import std.console
+import std.http
+import std.net
+
+fn main(): !(http.HttpError | net.NetError) {
+    let bodies: Array[Array[String]] = [
+        [],
+        ["one"],
+        ["one", "two"],
+        ["one", "two", "three", "four"],
+    ]
+    let listener = net.listen("127.0.0.1", 0)?
+    let web = http.Client(baseUrl: "http://127.0.0.1:{listener.address().port}")
+    let server = spawn serve(listener, bodies)
+    for chunks in bodies {
+        console.println("{chunks.length()} on the wire, read whole: '{web.get("/")?.text()?}'")
+    }
+    server.wait()?
+}
+
+/// Answers a request a connection with each body, chunk by chunk.
+fn serve(listener: net.Listener, bodies: Array[Array[String]]): !net.NetError {
+    for chunks in bodies {
+        let stream = listener.accept()?
+        for {
+            let line = stream.readLine()? ?? ""
+            if line.isEmpty() {
+                break
+            }
+        }
+        // Each chunk is shorter than 10 bytes, whose length in hex is the same.
+        let body = chunks.map(chunk => "{chunk.length()}\r\n{chunk}\r\n").join("")
+        stream.write(
+            "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n{body}0\r\n\r\n",
+        )?
+        stream.close()?
+    }
+}
+
+// expect-stdout: 0 on the wire, read whole: ''
+// expect-stdout: 1 on the wire, read whole: 'one'
+// expect-stdout: 2 on the wire, read whole: 'onetwo'
+// expect-stdout: 4 on the wire, read whole: 'onetwothreefour'

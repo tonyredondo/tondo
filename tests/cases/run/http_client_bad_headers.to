@@ -1,0 +1,40 @@
+// A request with a header or a content type that HTTP cannot carry fails
+// before it is sent, saying what is wrong: it is not sent without them.
+import std.console
+import std.http
+
+fn main(): !http.HttpError {
+    var app = http.App()
+    app.post(
+        "/echo",
+        request => http.Reply.text("sent, with {request.header("x-note") ?? "no note"}"),
+    )
+    let server = app.start(port: 0)?
+    let web = http.Client(baseUrl: server.url())
+    let tries = [
+        (
+            "a header's value",
+            web.post("/echo", headers: ["X-Note": "one\ntwo"], body: http.Body.text("hi")),
+        ),
+        (
+            "a header's name",
+            web.post("/echo", headers: ["X Note": "one"], body: http.Body.text("hi")),
+        ),
+        (
+            "a content type",
+            web.post("/echo", body: http.Body.text("hi", contentType: "text/plain\nx")),
+        ),
+    ]
+    for (what, sent) in tries {
+        match sent {
+            ok(response) => console.println("{what}: {response.text()?}")
+            err(http.HttpError.InvalidUrl(why)) => console.println("{what}: {why}")
+            err(error) => console.println("{what}: not an invalid request: {error}")
+        }
+    }
+    server.stop()
+}
+
+// expect-stdout: a header's value: failed to parse header value
+// expect-stdout: a header's name: invalid HTTP header name
+// expect-stdout: a content type: failed to parse header value

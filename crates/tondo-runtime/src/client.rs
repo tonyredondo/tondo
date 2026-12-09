@@ -1068,4 +1068,36 @@ mod tests {
         assert_eq!(header_value("text/x-other").unwrap(), "text/x-other");
         assert!(header_value("bad\nvalue").is_err());
     }
+
+    /// A body all there says what hyper frames by as `Empty` and `Full`
+    /// say it, before its frame and after: its exact length and whether it
+    /// ended. Its bytes are one frame, and empty bytes none, as `Empty`.
+    #[test]
+    fn a_body_all_there_frames_as_empty_and_full() {
+        use hyper::body::Body;
+        use std::task::{Context, Poll, Waker};
+        fn said<B: Body>(body: &B) -> (bool, Option<u64>) {
+            (body.is_end_stream(), body.size_hint().exact())
+        }
+        fn frame<B: Body<Data = Bytes> + Unpin>(body: &mut B) -> Option<Bytes> {
+            match std::pin::Pin::new(body).poll_frame(&mut Context::from_waker(Waker::noop())) {
+                Poll::Ready(Some(Ok(frame))) => frame.into_data().ok(),
+                Poll::Ready(None) => None,
+                _ => panic!("a body all there neither waits nor fails"),
+            }
+        }
+        let mut empty = Outgoing::Empty;
+        let mut theirs = http_body_util::Empty::<Bytes>::new();
+        assert_eq!(said(&empty), said(&theirs));
+        assert_eq!((frame(&mut empty), frame(&mut theirs)), (None, None));
+        for bytes in [Bytes::new(), Bytes::from_static(b"hello")] {
+            let (mut ours, mut theirs) = (full(bytes.clone()), http_body_util::Full::new(bytes.clone()));
+            assert_eq!(said(&ours), said(&theirs), "{bytes:?}");
+            let given = frame(&mut ours);
+            assert_eq!(given, frame(&mut theirs));
+            assert_eq!(given, Some(bytes.clone()).filter(|bytes| !bytes.is_empty()));
+            assert_eq!(said(&ours), said(&theirs), "{bytes:?}");
+            assert_eq!((frame(&mut ours), frame(&mut theirs)), (None, None));
+        }
+    }
 }
