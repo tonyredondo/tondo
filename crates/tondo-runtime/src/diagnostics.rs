@@ -375,6 +375,16 @@ fn block() -> Option<&'static Block> {
     (block != UNCOUNTED).then(|| unsafe { &*block })
 }
 
+/// Gives this thread its block now, if the program is watched: before a
+/// copy of the process is made, whose first allocation would otherwise make
+/// it there and take the spare blocks' lock, or the system's allocator's,
+/// which another thread may hold as the copy is made.
+pub(crate) fn hold_block() {
+    if enabled() {
+        let _ = block();
+    }
+}
+
 /// A spare block, or one from the system's allocator, which counts
 /// nothing.
 #[cold]

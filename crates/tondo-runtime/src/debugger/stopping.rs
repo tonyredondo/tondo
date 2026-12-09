@@ -915,6 +915,7 @@ pub(super) fn rendered(
         return (Vec::new(), None);
     }
     let _outside = crate::replay::Outside::enter();
+    crate::diagnostics::hold_block();
     let deadline = std::time::Instant::now() + DUMPING;
     let (mut lines, mut skipped, mut missing) = (Vec::new(), 0, None);
     for _ in 0..BROKEN {

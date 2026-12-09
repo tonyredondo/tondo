@@ -11369,11 +11369,21 @@ when there are none and `values cut short:` when a cut copy gave some, and
 so do its `locals` and `print`. On macOS there is nothing to read, and the
 field says only that the copy was ended.
 
-With those taken first, the one lock of the runtime a cut copy can still
-be found waiting for is the scheduler's queue (QUEUE), which the copy
-takes only when a value's `debug.View` starts or wakes a task: a value
-shows its structure, and no `Display` of the program runs there.
-`lock_named` keeps its name for that. The copy a logpoint makes takes
+What a cut copy can still be found waiting for is of three kinds. Held
+across its making, so that it finds them free: for a dump's copy the
+shards of the tasks, IN_TONDO and CALLERS, and for a dump's and a
+logpoint's the slots of the positions of long texts, the objects' shards
+where a debug build follows them, and the chunks' lock of regions; and
+the thread makes its block of diagnostics before, so that the copy's
+first allocation does not take the spare blocks' lock to make it there.
+Named and not held: the scheduler's queue (QUEUE), which the copy takes
+only when a value's `debug.View` starts or wakes a task, as a value shows
+its structure and no `Display` of the program runs there; and the lists,
+in a logpoint's copy, where a `debug.View` may read them. Neither held
+nor named, so that a cut copy says only the address its call waits on:
+the locks inside the allocators, mimalloc's and the system's, the
+collector's, which an allocation that finds no memory waits for, and
+whatever else a `debug.View` takes. The copy a logpoint makes takes
 none of the lists: it shows its own frame alone, without `standing()`,
 and what it shows runs while the other threads run, as the program at
 that line would. What a free or an allocation takes is held for it as
