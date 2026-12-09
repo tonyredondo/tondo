@@ -509,12 +509,16 @@ mod tests {
     /// lock, as a copy that waits for it tells.
     #[test]
     fn a_shard_of_the_objects_is_named_by_its_lock() {
-        let at = &super::OBJECTS[5] as *const _ as usize;
-        assert_eq!(super::objects_shard_at(at), Some(5));
-        assert_eq!(
-            crate::tasks::lock_named(at).as_deref(),
-            Some("shard 5 of the objects a debug build follows (OBJECTS)")
-        );
+        // Its first place and its last: a lock's word may lie anywhere in it.
+        let start = &super::OBJECTS[5] as *const _ as usize;
+        for at in [start, start + std::mem::size_of_val(&super::OBJECTS[5]) - 1] {
+            assert_eq!(super::objects_shard_at(at), Some(5), "{at:#x}");
+            assert_eq!(
+                crate::tasks::lock_named(at).as_deref(),
+                Some("shard 5 of the objects a debug build follows (OBJECTS)"),
+                "{at:#x}"
+            );
+        }
         assert_eq!(super::objects_shard_at(0x10), None);
     }
 }

@@ -304,6 +304,12 @@ pub(crate) fn resume_world() {
     STOPPER.store(false, Ordering::SeqCst);
 }
 
+/// The tests that keep a lock a copy takes, or take them all: one at a
+/// time, as one's copy would wait for what another keeps, or fail on it and
+/// name a lock that is not the one it kept.
+#[cfg(test)]
+pub(super) static COPY_TESTS: Mutex<()> = Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -344,8 +350,7 @@ mod tests {
     /// answers, however long its waits take on a busy machine. One at a
     /// time, as a fork takes what the others hold.
     fn no_copy_while<G>(hold: impl FnOnce() -> G + Send + 'static) {
-        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = super::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let (held, taken) = std::sync::mpsc::channel();
         let (answered, heard) = std::sync::mpsc::channel::<()>();
         let holder = std::thread::spawn(move || {
