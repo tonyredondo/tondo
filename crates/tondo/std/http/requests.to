@@ -727,8 +727,8 @@ pub fn Request.limitBody(self, bytes: Int): Request {
     self
 }
 
-/// The problem of a body, or a part of one, that could not be read: `413`
-/// past its limit, else `400`.
+/// The problem of a body, or a part of one, that could not be read: `408`
+/// when it stopped arriving, `413` past its limit, else `400`.
 fn bodyProblem(request: httpNative.Native, what: String, failure: String): Problem {
     if httpNative.requestStalled(request) {
         return Problem(
@@ -823,7 +823,8 @@ pub fn Request.json[T: __serialization.Decode](self): T ! Problem {
         err(error) if error.kind == __serialization.ErrorKind.Invalid => {
             fail Problem.invalid(error.violations)
         }
-        err(error) if httpNative.requestExceeded(self.native) => fail bodyProblem(
+        err(error) if httpNative.requestExceeded(self.native) or
+            httpNative.requestStalled(self.native) => fail bodyProblem(
             self.native,
             "the body",
             "{error}",
@@ -971,7 +972,7 @@ pub fn Upload.saveTo(self, path: String): Int ! Problem {
     let size = httpNative.uploadSave(self.native, path)
     if size < 0 {
         let failure = httpNative.failure(self.native)
-        if httpNative.requestExceeded(self.request) {
+        if httpNative.requestExceeded(self.request) or httpNative.requestStalled(self.request) {
             fail bodyProblem(self.request, "the part `{self.field}`", failure)
         }
         fail Problem.from(failure.removePrefix("body\t"))

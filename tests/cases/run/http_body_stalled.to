@@ -1,8 +1,8 @@
 // A request's body that stops arriving for longer than `bodyTimeout`
 // fails, and stays failed: of two tasks that read it, the second fails at
 // once after the first, rather than wait as long again. A reader of
-// `body()` fails with `IoError.Host`, and `saveTo` and `uploads` answer a
-// 408.
+// `body()` fails with `IoError.Host`, and `saveTo`, `json`, `uploads` and
+// an upload's `saveTo` answer a 408.
 import std.console
 import std.fs
 import std.http
@@ -62,12 +62,28 @@ fn main(): !(http.HttpError | net.NetError | fs.FsError) {
     app.post("/body", request => http.Reply.text("{read(request.body())}\n"))
     app.post("/save", request => http.Reply.text("saved {request.saveTo(saved)?}\n"))
     app.post(
+        "/json",
+        (request) {
+            _ = request.json[Array[Int]]()?
+            http.Reply.text("decoded\n")
+        },
+    )
+    app.post(
         "/uploads",
         (request) {
             for upload in request.uploads() {
                 _ = upload?.bytes()?
             }
             http.Reply.text("read\n")
+        },
+    )
+    app.post(
+        "/upload",
+        (request) {
+            for upload in request.uploads() {
+                _ = upload?.saveTo(saved)?
+            }
+            http.Reply.text("saved\n")
         },
     )
     let limits = http.ServerLimits.Default with { bodyTimeout: time.seconds(1) }
@@ -80,7 +96,9 @@ fn main(): !(http.HttpError | net.NetError | fs.FsError) {
         spawn post(port, "/two", promised, "abc\n"),
         spawn post(port, "/body", promised, "abc"),
         spawn post(port, "/save", promised, "abc"),
+        spawn post(port, "/json", promised, "[1, 2"),
         spawn post(port, "/uploads", form, part),
+        spawn post(port, "/upload", form, part),
     ]
     for answer in answers {
         console.println(answer.wait()?)
@@ -92,4 +110,6 @@ fn main(): !(http.HttpError | net.NetError | fs.FsError) {
 // expect-stdout: HTTP/1.1 200 OK: the second at once
 // expect-stdout: HTTP/1.1 200 OK: host
 // expect-stdout: HTTP/1.1 408 Request Timeout: {"status":408,"detail":"the body stopped arriving for longer than this server waits, `ServerLimits.bodyTimeout`"}
+// expect-stdout: HTTP/1.1 408 Request Timeout: {"status":408,"detail":"the body stopped arriving for longer than this server waits, `ServerLimits.bodyTimeout`"}
+// expect-stdout: HTTP/1.1 408 Request Timeout: {"status":408,"detail":"the part `f` stopped arriving for longer than this server waits, `ServerLimits.bodyTimeout`"}
 // expect-stdout: HTTP/1.1 408 Request Timeout: {"status":408,"detail":"the part `f` stopped arriving for longer than this server waits, `ServerLimits.bodyTimeout`"}
