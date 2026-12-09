@@ -4098,6 +4098,23 @@ mod tests {
         let read = |view| super::read(&file, view, false);
         assert_eq!(read(super::View::Locals(None, 0)), Err("this dump has no values: why".into()));
         assert_eq!(read(super::View::Print("a".into(), None, 0)), Err("this dump has no values: why".into()));
+        // With some values, what is not among them says why after its own.
+        let some = serde_json::json!({
+            "dump": 1, "tasks": [{ "id": 1, "stack": [] }], "values_left_out": "why",
+            "values": [{ "task": 1, "frame": 0, "at": "main.to:3", "name": "a", "type": "Int", "value": "1" }],
+        });
+        std::fs::write(&file, some.to_string()).unwrap();
+        assert_eq!(read(super::View::Locals(None, 0)), Ok(()));
+        assert_eq!(
+            read(super::View::Locals(None, 1)),
+            Err("that task has bindings in these frames: main.to:3; values cut short: why".into())
+        );
+        assert_eq!(read(super::View::Locals(Some(2), 0)), Err("the dump has no task 2; values cut short: why".into()));
+        assert_eq!(read(super::View::Print("a".into(), None, 0)), Ok(()));
+        assert_eq!(
+            read(super::View::Print("b".into(), None, 0)),
+            Err("no binding or part `b` in main.to:3; values cut short: why".into())
+        );
         let _ = std::fs::remove_file(&file);
     }
 
