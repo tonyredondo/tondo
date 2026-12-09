@@ -156,7 +156,12 @@ fn steal_from<'a>(slots: impl Iterator<Item = &'a Next>, own: Option<&'a Next>) 
         let more = theirs.0.len() > 1;
         let mut taken: VecDeque<*mut Task> = theirs.0.drain(..count).collect();
         other.count.fetch_sub(count, Ordering::Relaxed);
-        other.waiting.store(now, Ordering::Relaxed);
+        // The half it leaves stays with its worker a while more; one past
+        // the slots takes one only as it has no queue for the rest, which
+        // stay as takeable as they were, for the worker its `more` wakes.
+        if own.is_some() {
+            other.waiting.store(now, Ordering::Relaxed);
+        }
         drop(theirs);
         let Some(first) = taken.pop_front() else { continue };
         if let Some(own) = own
@@ -642,7 +647,8 @@ mod tests {
     /// A worker past the slots, with no queue of its own, takes the tasks
     /// that another worker started and has not run one at a time, where
     /// before it took none: the one that waits for the network's events,
-    /// told at every look of the monitor to take them, may be one.
+    /// told at every look of the monitor to take them, may be one. Those it
+    /// leaves waited as long as the one it took, and are taken as soon.
     #[test]
     fn a_worker_with_no_slot_takes_another_s_tasks_one_at_a_time() {
         static SLOTS: [Next; 1] = [const { Next::new() }; 1];
@@ -655,7 +661,6 @@ mod tests {
         started.waiting.store(0, Ordering::Relaxed);
         assert_eq!(steal_from(SLOTS.iter(), None), Ok((first, true)));
         assert_eq!(started.count.load(Ordering::Relaxed), 1);
-        started.waiting.store(0, Ordering::Relaxed);
         assert_eq!(steal_from(SLOTS.iter(), None), Ok((second, false)));
         assert_eq!(started.count.load(Ordering::Relaxed), 0);
         assert_eq!(steal_from(SLOTS.iter(), None), Err(false));
