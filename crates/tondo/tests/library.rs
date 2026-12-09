@@ -576,6 +576,64 @@ fn a_library_given_one_worker_ends_a_call_that_waits() {
     assert!(run.status.success());
 }
 
+const CHECKED: &str = r#"import std.diagnostics
+import std.time
+
+/// The process's threads after a call that waits, whose wait starts the
+/// workers, and the scheduler's checker when it is asked for.
+pub extern fn checked_threads(): Int64 {
+    time.sleep(time.milliseconds(1))
+    diagnostics.metrics().find(each => each.name == "os.threads").map(each => each.value) ?? -1
+}
+"#;
+
+const CHECKER: &str = r#"#include <dlfcn.h>
+#include <stdio.h>
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    long long (*threads)(void) = (long long (*)(void))dlsym(library, "checked_threads");
+    void (*stop)(void) = (void (*)(void))dlsym(library, "checked_stop");
+    for (int life = 0; life < 3; life++) {
+        printf("%lld\n", threads());
+        stop();
+    }
+    return 0;
+}
+"#;
+
+/// The scheduler's checker, asked for, runs in each life of a library's
+/// runtime: its thread is the one a run with it has beyond a run without.
+#[test]
+fn a_library_s_runtime_is_checked_in_each_of_its_lives() {
+    let dir = project("checked", CHECKED);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("checker.c"), CHECKER).unwrap();
+    let compiled = common::command("cc").args(["checker.c", "-o", "checker"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let shared = dir.join(if cfg!(target_os = "macos") { "out/libchecked.dylib" } else { "out/libchecked.so" });
+    let threads = |checked: bool| {
+        let mut command = common::command(dir.join("checker"));
+        command.arg(&shared).env("TONDO_WORKERS", "1").env_remove("TONDO_CHECK_SCHEDULER");
+        if checked {
+            command.env("TONDO_CHECK_SCHEDULER", "1");
+        }
+        let child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let run = common::ended(child, "a library's three lives");
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        String::from_utf8_lossy(&run.stdout).lines().map(|line| line.parse::<i64>().unwrap()).collect::<Vec<_>>()
+    };
+    let (unchecked, checked) = (threads(false), threads(true));
+    assert_eq!(unchecked.len(), 3, "{unchecked:?}");
+    assert_eq!(
+        checked,
+        unchecked.iter().map(|count| count + 1).collect::<Vec<_>>(),
+        "the threads of each life, checked and not: one more in each when the checker runs in each"
+    );
+}
+
 /// A program loads a library as it runs (standard library 19.3): by its
 /// path from the current directory, or by its name where the system looks;
 /// it calls a function of it, asks for what it publishes, closes it, and

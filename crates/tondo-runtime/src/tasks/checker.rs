@@ -405,10 +405,12 @@ fn asked() -> bool {
         && !crate::replay::on()
 }
 
+/// Set once the checker started, until a library's runtime ends.
+static CHECKING: AtomicBool = AtomicBool::new(false);
+
 /// Starts the checker once, when the workers start.
 pub(super) fn start() {
-    static STARTED: AtomicBool = AtomicBool::new(false);
-    if !asked() || STARTED.swap(true, Ordering::SeqCst) {
+    if !asked() || CHECKING.swap(true, Ordering::SeqCst) {
         return;
     }
     super::stalls::start();
@@ -431,6 +433,12 @@ pub(super) fn start() {
             }
         }
     });
+}
+
+/// Once a library's runtime ended, whose checker's thread ended with it:
+/// the workers' next start starts it again.
+pub(super) fn restart() {
+    CHECKING.store(false, Ordering::SeqCst);
 }
 
 /// A task as the report names it.

@@ -69,6 +69,7 @@ pub(crate) fn stop_runtime() {
     SEEKING.iter().for_each(|seeking| seeking.store(false, Ordering::SeqCst));
     clear_slots(&NEXTS, &NEXT_COUNT);
     STARTED.store(false, Ordering::SeqCst);
+    super::checker::restart();
     crate::cycles::restart();
     crate::profiling::restart();
     STOPPING.store(false, Ordering::Release);
