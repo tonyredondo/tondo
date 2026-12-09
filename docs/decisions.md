@@ -12273,3 +12273,38 @@ The row of docs/pending.md about one `Wait` for every round of a wait
 goes: its ground was the reading this entry corrects. In its place, a row
 for `tondo profile show --callers`: only who called `Wait::new` told the
 runs apart, which took Go's `pprof -peek`.
+
+## The worker back from the network's wait tells the monitor of a timer
+
+A timer that fell due while every worker computed could wait for a task
+to end. A task made ready off a worker, with one worker in the network's
+wait and none asleep, wakes that worker (`wake_one`), which came back,
+took the task, and told nobody, where the last worker back from a sleep
+tells the monitor (`watch_busy`). The monitor, parked with no end since
+before the timer was set, as nothing waited then, slept on, and nothing
+fired the timer until a task ended or waited, never if those tasks spun
+waiting for the one asleep. workers_timer_monitor.to makes it with two
+threads of C, one whose sleep wakes the worker in the network's wait and
+one that starts a task that computes, which that worker takes: at
+f74b6ba3 its sleep of 300 ms took 2,952 ms in five runs of five, and
+ended as main stopped computing.
+
+That worker now tells the monitor as it comes back, under the queue's
+lock, when no worker sleeps, no end keeps the first timer, and the
+monitor parks with no end or past the timer (`timer_unwatched`). Each
+look of the monitor records under the same lock what it parks until if
+it parks after it: the first timer's end when nothing waits, no end
+otherwise (`monitor_until`). Telling it at every return with none
+asleep, as the way back from a sleep does, would wake it at every event
+of a server whose workers are all busy while a timer waits, two
+switches of a thread each, which workers_timer_wakes.to counts; read
+so, it is woken once for each timer. A monitor parked until a later
+timer's end is told too: told only when it parks with no end, it slept
+past the timer (testing/models/tests/timer_monitor.to, whose third test
+holds that, and whose second the code before).
+
+Waking the monitor from `wake_one` instead, when it wakes the worker in
+the network's wait with none asleep, would wake it for the timer's own
+wake too, before any task holds that worker, and leave out a task the
+worker finds on its own as it comes back; the way back is where the
+worker knows it holds nobody's end.

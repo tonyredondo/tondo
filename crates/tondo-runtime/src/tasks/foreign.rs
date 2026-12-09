@@ -338,7 +338,11 @@ fn watch_held(held: &mut Vec<(u64, Instant)>) -> Watched {
         held.clear();
         return Watched::Idle;
     }
-    let shared = queue();
+    let mut shared = queue();
+    // What it parks until if it parks after this look, for the workers back
+    // from the network's wait (`timer_unwatched`): no end, but in a look
+    // that finds nothing waiting.
+    shared.monitor_until = None;
     if watches_nexts(shared.idle) {
         held.clear();
         drop(shared);
@@ -346,7 +350,8 @@ fn watch_held(held: &mut Vec<(u64, Instant)>) -> Watched {
     }
     if !tasks_wait(&shared) {
         held.clear();
-        return Watched::Until(shared.timers.peek().map(|timer| timer.at));
+        shared.monitor_until = shared.timers.peek().map(|timer| timer.at);
+        return Watched::Until(shared.monitor_until);
     }
     // Tasks wait and no worker is idle: the one that waits for the network's
     // events, which nothing else wakes for them, is told to look as a woken

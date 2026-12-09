@@ -405,6 +405,12 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                         next.free.store(false, Ordering::Relaxed);
                     }
                     (looked, unkept) = (false, back_from_wait(&mut queue, next));
+                    // With none asleep, the task it may take leaves the
+                    // timer to nobody: the monitor is told, as by the last
+                    // worker back from a sleep.
+                    if timer_unwatched(&queue) {
+                        watch_busy();
+                    }
                     continue;
                 }
                 let delay = next.map(|at| at.saturating_duration_since(Instant::now()));
@@ -553,12 +559,30 @@ fn keep_timers(queue: MutexGuard<'static, Queue>) {
 /// setting wakes a worker that reads it as it comes back. With no worker
 /// at rest there is none to wake, and the first to look again fires it:
 /// `wake_one` would only tell the monitor (`watch_busy`), as the last
-/// worker back from a sleep did already, and the clause saves that and the
-/// lock at every pick while all are busy. One back from the network's wait
-/// does not tell it (docs/pending.md).
+/// worker back from a sleep did already, and one back from the network's
+/// wait does as `timer_unwatched` says; the clause saves that and the lock
+/// at every pick while all are busy.
 fn timer_unkept(queue: &Queue) -> bool {
     queue.timers.peek().is_some_and(|timer| queue.ends.iter().all(|&end| end > timer.at))
         && (queue.idle > 0 || queue.polling)
+}
+
+/// Whether a worker back from the network's wait tells the monitor of the
+/// first timer: none sleeps, no end keeps it, and the monitor, if it parks,
+/// parks with no end or one past it. The task the worker may take then
+/// leaves the timer to nobody but the monitor, which parks until it is due
+/// and then has a held worker give way or puts one beside it; parked with
+/// no end since before the timer was set, the monitor would sleep on, and
+/// the timer wait for a task to end or wait, while a task that made the
+/// worker come back, as one made ready off a worker by a thread of C, ran
+/// (testing/models/tests/timer_monitor.to, workers_timer_monitor.to). With
+/// the monitor's end by the timer it is not told again, so a server's
+/// worker back at every event while a timer waits wakes it once a timer.
+fn timer_unwatched(queue: &Queue) -> bool {
+    queue.idle == 0
+        && queue.timers.peek().is_some_and(|timer| {
+            queue.ends.iter().all(|&end| end > timer.at) && queue.monitor_until.is_none_or(|until| until > timer.at)
+        })
 }
 
 /// A worker the monitor put another beside, `next` its slot, owes one
@@ -956,5 +980,32 @@ mod tests {
         assert!(queue.ends.is_empty(), "an end left behind: {:?}", queue.ends);
         queue.timers.push(Timer { at: soon + Duration::from_secs(1), sequence: 1, wait: Wait::new(), index: 0 });
         assert!(timer_unkept(&queue), "a timer set later kept by an end gone");
+    }
+
+    /// The worker back from the network's wait with none asleep tells the
+    /// monitor of a timer no end keeps, unless the monitor parks until it or
+    /// before: parked with no end, or until a later timer's end, as when an
+    /// earlier one was set after its look, it would sleep past it.
+    #[test]
+    fn the_monitor_is_told_of_a_timer_only_it_would_fire() {
+        let now = Instant::now();
+        let at = now + Duration::from_millis(300);
+        let mut queue = queue_with_timer(at);
+        rests(&mut queue, Some(at), true);
+        assert!(!back(&mut queue, Some(at), true), "unkept with nobody at rest to wake");
+        assert!(timer_unwatched(&queue), "not told with the monitor parked with no end");
+        for (until, told) in [(at, false), (now, false), (at + Duration::from_secs(1), true)] {
+            queue.monitor_until = Some(until);
+            assert_eq!(timer_unwatched(&queue), told, "the monitor parked until {:?} after the timer", until - now);
+        }
+        queue.monitor_until = None;
+        rests(&mut queue, None, false);
+        assert!(!timer_unwatched(&queue), "told with a worker asleep, which the timer's keep wakes");
+        assert!(!back(&mut queue, None, false), "unkept with nobody at rest to wake");
+        rests(&mut queue, Some(at), true);
+        assert!(!timer_unwatched(&queue), "told with the network's wait by its end");
+        assert!(!back(&mut queue, Some(at), true), "unkept with nobody at rest to wake");
+        queue.timers.clear();
+        assert!(!timer_unwatched(&queue), "told with no timer");
     }
 }

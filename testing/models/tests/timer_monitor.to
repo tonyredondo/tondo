@@ -1,0 +1,272 @@
+// A timer that falls due while every worker computes (language 16.14;
+// crates/tondo-runtime/src/tasks: the way back from the network's wait and
+// `timer_unwatched` in work.rs, `wake_one` in workers.rs, the monitor and
+// `watch_held` in foreign.rs). One worker computes and never looks again;
+// the other waits for the network's events, which no event ends here. A
+// thread of C sets a timer, whose wake goes to the worker in the network's
+// wait, as none sleeps; another makes ready a task that computes, whose
+// wake goes there too. Once that worker took the task, only the monitor
+// fires the timer: awake with the timer due, it has a held worker give way
+// or puts one beside it. The timer fires on every run with what the code
+// does: the worker back from the network's wait tells the monitor
+// (`watch_busy`) when no end keeps the first timer and the monitor parks
+// with no end or past it. Without that, a monitor parked with no end since
+// before the timer was set sleeps on, and the timer waits for a task to end
+// (workers_timer_monitor.to); telling only a monitor parked with no end
+// misses one parked until a later timer's end.
+//
+// What it assumes of the code, read against it on 2026-12-09:
+// - The monitor's look is a step under the queue's lock, which records what
+//   it parks until if it parks after it (`monitor_until`): the first
+//   timer's end when nothing waits, and no end otherwise. It says it sleeps
+//   (`MONITOR_ASLEEP`) in another step, looks again under the lock in a
+//   third, and parks in a fourth, which an unpark since it said it sleeps
+//   ends at once, as the park's token does. A monitor not started yet is
+//   one parked with no end: `watch_busy` starts it.
+// - Awake with the timer due, it has a worker give way or puts one beside
+//   within the watcher's intervals, here a step that fires the timer. With
+//   the task ready it looks again in a moment, which the model leaves until
+//   the worker in the network's wait took it.
+// - A wake with no worker asleep goes to the worker in the network's wait,
+//   or, with none there and none idle, to the monitor (`wake_one`).
+// - The worker back from the network's wait takes its end from those that
+//   keep the timers and reads `timer_unwatched` in one step, under the
+//   lock; with no worker asleep here, and the worker that computes at rest
+//   with no end, a timer not yet fired is kept by no end then. Then it
+//   looks: it fires a due timer, takes the ready task, or waits for the
+//   network's events again, until the timer's end if one waits.
+// - One timer is set here. A later one, set before it and ending past it,
+//   stands for any end past it the monitor may park until; that end never
+//   comes here.
+// - The workers that compute never look again: their tasks neither end nor
+//   wait.
+import std.model
+
+enum Timer {
+    Unset
+    Set
+    Due
+    Fired
+}
+
+enum Monitor {
+    /// Awake: it looks once a millisecond.
+    Looks
+    /// It looked and found nothing waiting.
+    Quiet
+    /// It said it sleeps, and looks once more before it parks.
+    Sleeps
+    /// It parks, unless it was unparked since it said it sleeps.
+    Parking
+    Parked
+}
+
+/// What the monitor parks until, as its last look recorded it.
+enum Until {
+    NoEnd
+    TheTimer
+    /// The end of a later timer, past this one's.
+    Later
+}
+
+/// The worker that waits for the network's events.
+enum Poller {
+    Polls
+    /// Back from the wait, it looks for what to do.
+    Looks
+    /// It took the task, which computes.
+    Runs
+}
+
+type State = {
+    timer: Timer
+    /// A later timer waits, set before this one.
+    later: Bool
+    /// The thread of C made the task ready.
+    readied: Bool
+    /// The task is ready, and no worker took it.
+    ready: Bool
+    poller: Poller
+    /// It waits for the network's events until the timer's end.
+    armed: Bool
+    /// It was woken in the network's wait.
+    woken: Bool
+    monitor: Monitor
+    /// `MONITOR_ASLEEP`.
+    asleep: Bool
+    /// An unpark its park has not taken.
+    token: Bool
+    until: Until
+}
+
+/// When the worker back from the network's wait tells the monitor.
+enum Tells {
+    /// Never, as before the mend.
+    Never
+    /// When the monitor parks with no end or past the timer: the code.
+    PastIt
+    /// Only when the monitor parks with no end.
+    NoEnd
+}
+
+/// Where the monitor is as the threads of C begin.
+enum Start {
+    /// Parked with no end, or not started.
+    ParkedWithNoEnd
+    /// Parked until the later timer's end.
+    ParkedLater
+    Awake
+}
+
+/// `watch_busy`: a monitor that said it sleeps is unparked.
+fn watchBusy(state: State): State {
+    if not state.asleep {
+        return state
+    }
+    if state.monitor == Monitor.Parked {
+        state with { asleep: false, monitor: Monitor.Looks }
+    } else {
+        state with { asleep: false, token: true }
+    }
+}
+
+/// `wake_one` with no worker asleep.
+fn wakeOne(state: State): State {
+    if state.poller == Poller.Polls {
+        state with { woken: true }
+    } else {
+        watchBusy(state)
+    }
+}
+
+/// What a look of the monitor that finds nothing waiting records.
+fn record(state: State): Until {
+    if state.timer == Timer.Set {
+        Until.TheTimer
+    } else if state.later {
+        Until.Later
+    } else {
+        Until.NoEnd
+    }
+}
+
+fn steps(state: State, tells: Tells): Array[model.Step[State]] {
+    var next: Array[model.Step[State]] = []
+    if state.timer == Timer.Unset {
+        next.push(model.step("set the timer", wakeOne(state with { timer: Timer.Set })))
+    }
+    if not state.readied {
+        next.push(model.step("make the task ready", wakeOne(state with { readied: true, ready: true })))
+    }
+    if state.timer == Timer.Set {
+        next.push(model.step("the timer falls due", state with { timer: Timer.Due }))
+    }
+    let unfired = state.timer == Timer.Set or state.timer == Timer.Due
+    match state.poller {
+        Poller.Polls => {
+            if state.woken or (state.armed and state.timer == Timer.Due) {
+                let back = state with { poller: Poller.Looks, woken: false, armed: false }
+                let told = match tells {
+                    Tells.Never => false
+                    Tells.PastIt => state.until != Until.TheTimer
+                    Tells.NoEnd => state.until == Until.NoEnd
+                }
+                let after = if unfired and told { watchBusy(back) } else { back }
+                next.push(model.step("back from the network's wait", after))
+            }
+        }
+        Poller.Looks => {
+            if state.timer == Timer.Due {
+                next.push(model.step("fire the timer", state with { timer: Timer.Fired }))
+            } else if state.ready {
+                next.push(model.step("take the task", state with { poller: Poller.Runs, ready: false }))
+            } else {
+                let waits = state with { poller: Poller.Polls, armed: state.timer == Timer.Set }
+                next.push(model.step("wait for the network's events", waits))
+            }
+        }
+        Poller.Runs => {}
+    }
+    let waiting = state.timer == Timer.Due or state.ready
+    match state.monitor {
+        Monitor.Looks => {
+            if state.timer == Timer.Due {
+                let fires = state with { timer: Timer.Fired, until: Until.NoEnd }
+                next.push(model.step("the monitor puts a worker beside", fires))
+            } else if not state.ready {
+                next.push(model.step("the monitor looks", state with { monitor: Monitor.Quiet, until: record(state) }))
+            }
+        }
+        Monitor.Quiet => {
+            next.push(model.step("the monitor says it sleeps", state with { monitor: Monitor.Sleeps, asleep: true }))
+        }
+        Monitor.Sleeps => {
+            if waiting {
+                let looks = state with { monitor: Monitor.Looks, asleep: false, until: Until.NoEnd }
+                next.push(model.step("the monitor looks again", looks))
+            } else {
+                let parks = state with { monitor: Monitor.Parking, until: record(state) }
+                next.push(model.step("the monitor looks before it parks", parks))
+            }
+        }
+        Monitor.Parking => {
+            if state.token {
+                let back = state with { monitor: Monitor.Looks, asleep: false, token: false }
+                next.push(model.step("the monitor's park ends at once", back))
+            } else {
+                next.push(model.step("the monitor parks", state with { monitor: Monitor.Parked }))
+            }
+        }
+        Monitor.Parked => {
+            if state.until == Until.TheTimer and state.timer == Timer.Due {
+                next.push(model.step("the monitor's end comes", state with { monitor: Monitor.Looks, asleep: false }))
+            }
+        }
+    }
+    next
+}
+
+fn check(tells: Tells, start: Start): model.Checked ! model.Violation {
+    let parked = start != Start.Awake
+    let first = State {
+        timer: Timer.Unset
+        later: start == Start.ParkedLater
+        readied: false
+        ready: false
+        poller: Poller.Polls
+        armed: false
+        woken: false
+        monitor: if parked { Monitor.Parked } else { Monitor.Looks }
+        asleep: parked
+        token: false
+        until: if start == Start.ParkedLater { Until.Later } else { Until.NoEnd }
+    }
+    let fires = model.eventually((now: State) { now.timer == Timer.Fired }, name: "the timer fires")
+    model.check(first, now => steps(now, tells), holds: [fires])
+}
+
+// What the code does: wherever the monitor is, the timer fires.
+test theTimerFiresWithWhatTheCodeDoes {
+    assert(model.expect(check(Tells.PastIt, Start.ParkedWithNoEnd)).states == 156)
+    assert(model.expect(check(Tells.PastIt, Start.ParkedLater)).states == 169)
+    assert(model.expect(check(Tells.PastIt, Start.Awake)).states == 296)
+}
+
+// The code before the mend: the worker back from the network's wait takes
+// the task and tells nobody, and the monitor, parked with no end, sleeps on.
+test toldByNobodyTheTimerWaitsForATaskToEnd {
+    match check(Tells.Never, Start.ParkedWithNoEnd) {
+        ok(_) => panic("the timer fired with the monitor told by nobody")
+        err(stopped) => assert(stopped.property == "the timer fires")
+    }
+}
+
+// A monitor parked until a later timer's end must be told too: it would
+// wake past this one.
+test aMonitorParkedPastTheTimerIsToldToo {
+    assert(model.expect(check(Tells.NoEnd, Start.ParkedWithNoEnd)).states == 156)
+    match check(Tells.NoEnd, Start.ParkedLater) {
+        ok(_) => panic("the timer fired with the monitor parked past it and not told")
+        err(stopped) => assert(stopped.property == "the timer fires")
+    }
+}

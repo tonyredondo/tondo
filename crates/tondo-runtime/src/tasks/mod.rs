@@ -381,6 +381,11 @@ struct Queue {
     /// start of its worker's wait until that worker holds the lock again
     /// after it, and answers then for what it kept (`back_from_wait`).
     ends: Vec<Instant>,
+    /// The end the monitor parks until if it parks after its last look,
+    /// which read the timers under this lock: none if it parks with no end,
+    /// or has not looked. A worker back from the network's wait reads it to
+    /// tell the monitor of a timer before it (`timer_unwatched`).
+    monitor_until: Option<Instant>,
     /// The tasks that wait inside a function C called, each on its worker.
     pinned: Vec<*mut Task>,
 }
@@ -405,6 +410,7 @@ impl Queue {
             surplus: 0,
             resting_added: 0,
             ends: Vec::new(),
+            monitor_until: None,
             pinned: Vec::new(),
         }
     }

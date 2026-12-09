@@ -1,0 +1,128 @@
+// A timer that falls due while every worker computes fires (16.14). Two
+// workers: main computes on one, and the other waits for the network's
+// events, as a task reads a connection nobody writes. A thread of C sleeps:
+// its timer's wake goes to the worker in the network's wait, as none
+// sleeps, which comes back, finds nothing to run and waits there again,
+// until the timer's end. Then another thread of C starts a task that
+// computes, whose wake goes to that worker again, which takes it. Both
+// workers compute and no end keeps the timer: only the monitor can fire it
+// now, by having a held worker give way once it is due, or putting one
+// beside it. Parked with no end since before the timer was set, as nothing
+// waited then, it was told by nobody, as the worker back from the
+// network's wait took the task and said nothing, and the timer waited for
+// main to stop computing: at f74b6ba3 the sleep of 300 ms ended only then,
+// after 2,952 ms, in five runs of five. That worker tells the monitor now,
+// unless the monitor parks until the timer or before
+// (testing/models/tests/timer_monitor.to).
+//
+// The run makes the shape only if the timer was set while the worker
+// waited for the network's events and before the task started, and the
+// task started before the timer fired, which the case holds.
+
+import std.console
+import std.diagnostics
+import std.ffi
+import std.net
+import std.sync
+import std.time
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+extern fn pthread_join(thread: UInt64, result: Pointer[Pointer[ffi.Void]?]?): ffi.CInt
+
+type Shared = {
+    done: sync.Atomic[Bool]
+    slept: sync.Atomic[Int]
+    computing: sync.Atomic[Bool]
+    /// The task computed as the sleep ended.
+    shaped: sync.Atomic[Bool]
+}
+
+const Sleep: Int = 300
+
+/// How long main computes at most: ten sleeps.
+const Bound: Int = 3000
+
+fn counted(name: String): Int {
+    diagnostics.metrics().find(each => each.name == name).map(each => each.value) ?? -1
+}
+
+/// Computes until the sleep ended, or the bound passed.
+fn computes(shared: Shared) {
+    shared.computing.store(true)
+    let since = time.now()
+    for not shared.done.load() and since.elapsed().milliseconds() < Bound {}
+}
+
+/// A thread of C that sleeps, once the monitor had a moment to park.
+unsafe fn sleeps(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    let shared = ffi.fromContext[Shared](argument?)
+    // The monitor, which looks every millisecond, parks meanwhile with no
+    // end: nothing waits, and no timer is set yet.
+    let pause = time.now()
+    for pause.elapsed().milliseconds() < 50 {}
+    let started = time.now()
+    time.sleep(time.milliseconds(Sleep))
+    shared.slept.store(started.elapsed().milliseconds())
+    shared.shaped.store(shared.computing.load())
+    shared.done.store(true)
+    none
+}
+
+/// A thread of C that starts the task that computes, once the worker woken
+/// for the timer is back in the network's wait, until the timer's end.
+unsafe fn startsATask(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    let shared = ffi.fromContext[Shared](argument?)
+    for counted("timers.pending") < 1 or counted("workers.polling") < 1 {}
+    let since = time.now()
+    for since.elapsed().milliseconds() < 20 {}
+    spawn detached computes(shared)
+    none
+}
+
+fn reads(server: net.Stream) {
+    _ = server.readLine()
+}
+
+fn main() {
+    let listener = net.listen("127.0.0.1", 0) ?? panic("no listener")
+    let client = net.connect("127.0.0.1", listener.address().port) ?? panic("no connection")
+    let server = listener.accept() ?? panic("no connection accepted")
+    let reading = spawn reads(server)
+    for counted("workers.polling") < 1 {}
+    let shared = Shared {
+        done: sync.Atomic(false),
+        slept: sync.Atomic(-1),
+        computing: sync.Atomic(false),
+        shaped: sync.Atomic(false),
+    }
+    var ended = false
+    unsafe {
+        let context = ffi.context(shared)
+        let threads = ffi.allocate[UInt64](2)
+        _ = pthread_create(threads, none, sleeps, context)
+        _ = pthread_create(threads.offset(1), none, startsATask, context)
+        computes(shared)
+        ended = shared.done.load()
+        _ = pthread_join(threads.read(), none)
+        _ = pthread_join(threads.offset(1).read(), none)
+        ffi.freeContext[Shared](context)
+        ffi.free(threads)
+    }
+    console.eprintln("a sleep of {Sleep} ms took {shared.slept.load()} ms")
+    assert(shared.shaped.load(), "the task that computes had not started when the sleep ended: no shape")
+    assert(ended, "the sleep of {Sleep} ms ended only after main stopped computing, {Bound} ms after it began")
+    _ = client.close()
+    reading.wait()
+    console.println("the sleep ended while both workers computed")
+}
+
+// expect-env: TONDO_WORKERS=2
+// expect-no-schedule: the explorer runs one worker, which main keeps while it computes, by design
+// expect-no-replay: a recorded run, too, runs its tasks on one worker
+// expect-stdout: the sleep ended while both workers computed
