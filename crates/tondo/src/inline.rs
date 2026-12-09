@@ -1400,8 +1400,8 @@ struct CalleeSlot {
     body: Body,
     /// What it costs opened at a call that knows nothing, worked out once.
     base: std::sync::OnceLock<Metrics>,
-    /// What it cost opened at calls that knew something, by what they knew:
-    /// calls alike, in every caller, are tried once.
+    /// What it cost opened at calls that knew something, by what they knew,
+    /// kept once for calls alike in every caller.
     tried: std::sync::Mutex<Vec<(Vec<ArgClue>, Metrics)>>,
 }
 
@@ -1416,10 +1416,17 @@ impl CalleeSlot {
 
     fn trial_metrics(&self, clues: &[ArgClue], types: &crate::types::Types) -> Metrics {
         let tried = || self.tried.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let known = tried().iter().find(|(c, _)| c == clues).map(|&(_, metrics)| metrics);
-        known.unwrap_or_else(|| {
-            let metrics = evaluate_trial(&self.body, clues, types);
-            tried().push((clues.to_vec(), metrics));
+        let find =
+            |list: &[(Vec<ArgClue>, Metrics)]| list.iter().find(|(c, _)| c == clues).map(|&(_, metrics)| metrics);
+        if let Some(metrics) = find(&tried()) {
+            return metrics;
+        }
+        // Worked out without the lock, which a caller weighed on another
+        // thread may take meanwhile for the same call: the first kept stays.
+        let metrics = evaluate_trial(&self.body, clues, types);
+        let mut list = tried();
+        find(&list).unwrap_or_else(|| {
+            list.push((clues.to_vec(), metrics));
             metrics
         })
     }
