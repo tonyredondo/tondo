@@ -46,8 +46,8 @@ const CALLER_ROOM: usize = 4 * SMALL;
 /// when that is more.
 const PROGRAM_ROOM: usize = 1024;
 const PROGRAM_SHARE: usize = 50;
-/// How many calls one caller weighs by trial, the first in its code: each
-/// trial copies a function and simplifies it.
+/// How many calls one caller weighs by trial, the first in the order of its
+/// blocks: each trial copies a function and simplifies it.
 const TRIALS: usize = 64;
 /// How far a caller's growth, measured once its calls are opened and
 /// simplified, may pass what their trials foresaw, in statements, before
@@ -1749,9 +1749,6 @@ fn inline_by_trial(bodies: &mut [Body], types: &crate::types::Types) -> HashMap<
     for callers in callees_first(bodies) {
         let mut wanted = vec![false; bodies.len()];
         for &caller in &callers {
-            if !open_to_trial(&bodies[caller]) {
-                continue;
-            }
             for statement in bodies[caller].blocks.iter().flat_map(|block| &block.stmts) {
                 if let Statement::Assign(_, rvalue, _) = statement
                     && let Rvalue::Call(Callee::Fn(id), _) = &**rvalue
@@ -1913,19 +1910,12 @@ fn inline_by_trial(bodies: &mut [Body], types: &crate::types::Types) -> HashMap<
     refused
 }
 
-/// Whether calls may be opened in a body: not one of a live build, whose
-/// frames move to new code at its points (toolchain 7.10).
-fn open_to_trial(body: &Body) -> bool {
-    body.osr.is_none() && body.points.is_empty() && !body.blocks.is_empty()
-}
-
 /// The trials of one caller's calls of functions past `SMALL`, the first
-/// `TRIALS` of them in the order of its code, and why the others stay calls.
+/// `TRIALS` of them in the order of its blocks, and why the others stay
+/// calls. A live build, whose frames move to new code at its points
+/// (toolchain 7.10), is a debug build and is never weighed.
 fn trials(bodies: &[Body], index: usize, candidates: &[Option<CalleeSlot>], types: &crate::types::Types) -> Weighed {
     let caller = &bodies[index];
-    if !open_to_trial(caller) {
-        return (Vec::new(), Vec::new());
-    }
     let candidate = |rvalue: &Rvalue| match rvalue {
         Rvalue::Call(Callee::Fn(id), args) if id.0 as usize != index => candidates[id.0 as usize]
             .as_ref()
