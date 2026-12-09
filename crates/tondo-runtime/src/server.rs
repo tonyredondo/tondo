@@ -2285,15 +2285,17 @@ mod tests {
     fn a_stream_let_go_in_a_connections_poll_closes_after_it() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-        struct Closing(Arc<AtomicBool>);
+        struct Closing(Arc<AtomicBool>, std::sync::mpsc::Sender<()>);
         impl crate::io::Host for Closing {
             fn finish(&mut self) -> std::io::Result<()> {
                 self.0.store(true, SeqCst);
+                let _ = self.1.send(());
                 Ok(())
             }
         }
-        let closed = Arc::new(AtomicBool::new(false));
-        let stream = crate::io::stream(Box::new(Closing(closed.clone())), crate::io::Mode::Host, false) as usize;
+        let (closed, done) = (Arc::new(AtomicBool::new(false)), std::sync::mpsc::channel());
+        let stream =
+            crate::io::stream(Box::new(Closing(closed.clone(), done.0)), crate::io::Mode::Host, false) as usize;
         let (in_poll, seen) = (Arc::new(AtomicBool::new(true)), closed.clone());
         let polled = in_poll.clone();
         let connection = super::Turning::new();
@@ -2303,11 +2305,7 @@ mod tests {
         });
         connection.run();
         assert!(!in_poll.load(SeqCst), "the stream closed in the poll");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !closed.load(SeqCst) {
-            assert!(std::time::Instant::now() < deadline, "the stream never closed");
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        assert!(done.1.recv_timeout(std::time::Duration::from_secs(10)).is_ok(), "the stream never closed");
     }
 
     /// A request's head, read into one buffer as hyper reads it, is copied
