@@ -290,14 +290,21 @@ fault holds: the report says so in a line, and the dump in
 `values_left_out`.
 
 A lock held by another thread as the copy is made would stay held in the
-copy for ever. So the runtime first takes the locks the copy needs, and
-waits 50 ms for them at most: when a thread keeps one that long, no copy is
-made, and `values_left_out` names the lock. A copy that has not ended at
-its deadline is ended: the dump keeps the values that came whole and says
-in `values_cut` what the copy was doing then, which on Linux is whether it
-ran or slept, the processor time it had, and the lock or the system call it
-waited in. `tondo dump read` gives either reason in a line that begins `no
-values:`.
+copy for ever. So the runtime first takes the locks the copy needs, those of
+the lists of tasks and threads it reads and those a free or an allocation
+takes, and waits 50 ms for them at most: when a thread keeps one that long,
+no copy is made, and `values_left_out` names the lock. It says so too when
+the system could make no copy, with the system's error. A copy that has not
+ended at its deadline is ended: the dump keeps the values that came whole
+and says in `values_cut` what the copy was doing then, which on Linux is
+whether it ran or slept, the processor time it had, and the lock or the
+system call it waited in; under an emulator the call is the emulator's, and
+is not told.
+
+`tondo dump read` gives either reason in a line that begins `no values:`,
+or `values cut short:` when the dump kept some of them. `locals` and `print`
+give it as well: as their answer when the dump has no values, and after
+their own when a binding is not among those it kept.
 
 ## A release build that gives another result
 
