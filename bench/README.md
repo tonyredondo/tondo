@@ -78,12 +78,13 @@ for the task left ready; then every call returns, and the round waits
 until the workers are back to their number, so that no retirement is left
 for the next. What the wake for a retirement owed costs, with every other
 worker asleep, shows in its instructions and cycles; its time is mostly
-the waits'. The counters count the threads there as the samples start,
-the workers given among them, not those the runtime adds after. A
-`tondo` before "Only a worker the runtime added retires" cannot run it:
-it lost a retirement some hundreds of rounds in, and the round waited
-for good, so `--compiler` with such a revision ends in a timeout that is
-that loss, not the tool's.
+the waits'. The counters count the threads there as their round starts,
+after the samples: the workers given among them, not those the runtime
+adds after. A `tondo` before "Only a worker the runtime added retires"
+cannot run it: it lost a retirement some hundreds of rounds in, and the
+round, whose workers never came back to their number, failed after its
+ten seconds, so `--compiler` with such a revision ends in that failure,
+which is that loss, not the tool's.
 
 `bench/baselines/table.json` holds what `bench/tondo` measured with the
 release tondo of this table's commit, on its machine and in its

@@ -499,10 +499,10 @@ pub(super) fn sleeps_on(domain: usize, added: bool) -> &'static Condvar {
 /// was given while the count says one sleeps there, else one the runtime
 /// added. A count that holds one woken already, not yet back under the
 /// lock, may send the wake where none waits while one sleeps in the other
-/// place: the one woken looks in its stead, takes a task and wakes another
-/// if more wait, or retires and wakes one; a thread that works until
-/// something and leaves instead wakes one while anything waits (`work_loop`,
-/// testing/models/tests/wake.to).
+/// place: the one woken stands for it, as it looks once back, passes the
+/// wake on while anything waits as it leaves the loop instead (`leaves`),
+/// or looks if anything waits when its RECHECK ended as the wake came
+/// (`work_loop`, testing/models/tests/wake.to).
 fn asleep_in(queue: &Queue, domain: usize) -> &'static Condvar {
     sleeps_on(domain, queue.idle_in[domain] <= queue.added_in[domain])
 }

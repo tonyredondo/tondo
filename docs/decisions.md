@@ -10727,9 +10727,10 @@ one before it went to sleep. Now each worker the runtime starts, beside a
 held one or in the place of one in C or held by a tool, says so, and
 only such a worker retires: the workers left are the ones the program was
 given. It says so on its own thread, not in its slot, as the slots are
-1,024 and no worker takes one another left until the runtime unloads:
-past them a stand-in has none, and still retires
-(workers_past_the_slots.to). Each of the three adds its worker under the
+1,024: past them a stand-in has none, and still retires
+(workers_past_the_slots.to); and a worker that starts takes the slot of
+one that retired ("Take the slot of a worker that retired for one that
+starts"), which may be given. Each of the three adds its worker under the
 queue's lock as it comes to owe a retirement, and a thread that cannot
 start is a fault of the runtime, so a retirement owed always has an added
 worker alive to pay it, with no order of who pays which.
@@ -12328,16 +12329,28 @@ A wake for tasks goes, under the queue's lock, to a given worker while the
 domain's count holds one, else to an added one (`asleep_in`). The counts
 hold a worker woken until it takes the lock again, so such a wake may go
 where none waits while one sleeps in the other place, which one condition
-variable never did. The worker woken first then looks in its stead: back
-under the lock it takes `waking` and looks, takes a task and wakes another
-if more wait, or retires and wakes one. A thread that works until
-something may instead leave, and woke one only as the seeker: a wake that
-came to it without `waking`, as a timer's, was lost while another worker
-slept, with one place to sleep as with two. Back from a wait, it now
-wakes one while anything waits, tasks or timers. No run is known to have
-lost one: such a thread works exploring orders, as a recorded run does,
-where the runtime adds no worker, or as the only worker after a panic,
-until no task lives.
+variable never did. The worker woken first then stands for it. Back under
+the lock it looks: it takes `waking` and a task, and wakes another if
+more wait, tasks or the host's futures, or retires and wakes one; what it
+leaves waits for its next look, or for the monitor, which counts the
+host's futures as it counts tasks (`tasks_wait`). A thread that leaves the
+loop instead, one whose end came or `main`'s once the program ended, wakes
+one while anything waits: a task in the queue, in a worker's own or next
+to one, a timer, or a future of the host. One whose end has not come
+sleeps a RECHECK at a time, which no wake ends, and a wake that came as
+one ended, before the lock was its again, reached nobody: back under the
+lock, it looks if anything waits. Before, a thread that left woke one only
+as the seeker or to keep a timer it left unkept, and `main`'s still did
+until this was reviewed: a task that a worker that retires left in the
+queue, or a future of the host, was lost while another worker slept, with
+one place to sleep as with two; and a thread whose RECHECK ended looked at
+nothing but its end. No run is known to have lost one: threads with an
+end work exploring orders, as a recorded run does, where the runtime adds
+no worker, and after a panic with one worker, there or with
+`TONDO_WORKERS=1` or one core, where the monitor may add workers beside
+the main thread; and `main`'s leave, once the program ended, comes while
+its end waits for the other tasks' cleanups or for their memory to be
+freed.
 
 The models hold both. retire.to wakes the added workers that rest, for
 89,457 states where waking every one at rest made 92,802; a wake that
@@ -12359,7 +12372,7 @@ one only as the seeker, the timer's task stayed due with the added worker
 asleep, and the task from outside did not, as the leaving thread took its
 `waking` and passed it on.
 
-The cost is held by `bench/workers` (decision 324), rows of the runtime
+The cost is held by `bench/workers`, rows of the runtime
 alone, judged against the `tondo` before a change and never against Go,
 as no Go program does the same work. Its `a round of stand-ins` holds
 every worker in a call of C, lets every call return and waits until the

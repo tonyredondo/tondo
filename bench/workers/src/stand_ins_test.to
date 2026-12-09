@@ -71,12 +71,13 @@ fn round(pipes: Array[Ends]): Bool {
 }
 
 // What the wake for a retirement costs with every other worker asleep
-// shows in the instructions of a round. A tondo before "Only a worker the
-// runtime added retires" (docs/decisions.md) cannot run it: some hundreds of
-// rounds in, a retirement was lost and a round waited for good, so that
-// `--compiler` with such a revision ends in a timeout, which is that loss
-// and not the tool's.
+// shows in the instructions of a round, each of which must end with the
+// workers back to their number. A tondo before "Only a worker the runtime
+// added retires" (docs/decisions.md) cannot run it: some hundreds of rounds
+// in, a retirement was lost, and the round failed after its ten seconds,
+// so that `--compiler` with such a revision ends in that failure, which is
+// that loss and not the tool's.
 test standIns {
     let pipes = (0..env.workers()).map(_ => opened()).collect()
-    assert(testing.bench("a round of stand-ins", () => round(pipes)))
+    testing.bench("a round of stand-ins", () => assert(round(pipes), "the workers were not back to their number"))
 }

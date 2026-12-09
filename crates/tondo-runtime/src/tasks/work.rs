@@ -535,18 +535,19 @@ fn anything_waits(queue: &Queue) -> bool {
 
 /// A thread that leaves the loop: the main thread once the program ended, or
 /// one whose `until` came. It lets another look for what it looked for, as
-/// a `SEEKING` left set wakes nobody again; one whose `until` came as it
-/// came back from a wait (`rested`) passes on a wake that may have been for
-/// another, while anything waits; or, back from a wait that left the first
-/// timer unkept, it wakes one to keep it, as it fires nothing.
+/// a `SEEKING` left set wakes nobody again; back from a wait (`rested`), it
+/// passes on a wake that may have been for another, while anything waits;
+/// or, back from a wait that left the first timer unkept, it wakes one to
+/// keep it, as it fires nothing.
 /// Threads with an `until` run beside one worker alone, where orders are
 /// explored or a run is recorded or replayed (`exploring`): a thread of C
 /// whose call waits (foreign.rs) and the stand-in for a worker that waits
-/// in a call of C (park.rs); and, after a panic with one worker, the main
-/// thread, that worker itself, which runs the other tasks' cleanups. Two
-/// threads of C in calls need the wake: the timer one sets may wake the
-/// other, whose call the first ends before it leaves, and which then leaves
-/// as it comes back, with the worker asleep with no end
+/// in a call of C (park.rs); and, after a panic with one worker, there or
+/// with `TONDO_WORKERS=1` or one core, the main thread, that worker itself,
+/// which runs the other tasks' cleanups, and beside which the monitor may
+/// add workers. Two threads of C in calls need the wake: the timer one sets
+/// may wake the other, whose call the first ends before it leaves, and
+/// which then leaves as it comes back, with the worker asleep with no end
 /// (testing/models/tests/wake_domains.to, whose leave is both ways out).
 fn leaves(queue: MutexGuard<'static, Queue>, sought: Option<usize>, rested: bool, unkept: bool) {
     if let Some(domain) = sought {
