@@ -11394,3 +11394,53 @@ held 50 ms now gives the logpoint no values, as a copy that gives none
 did, at once; any other lock it meets held, as one a value's
 `debug.View` takes, still waits until the copy's deadline, and the
 logpoint shows what came.
+
+## A logpoint's checks of a block's bindings are kept as runs
+
+A Release build has a latent site at each line, whose call a logpoint
+writes, and a binding that a line before it in its block gave a value
+shows there only where that value is (89ef337c). Lowering kept one entry
+for each site and each binding its block had given a value before it,
+and the code generator's `fresh` looked through every site and every
+label's ranges for each entry: the square of a long block's lines in
+entries, the cube in time. A function of 3,000 calls, a binding and a
+call on each two lines, took 73.4 s to build at 3484f297, 73.2 s of it
+in the code generator, and a timer around `fresh` found 96 to 99% of
+such builds in it.
+
+Lowering keeps one run for each value now: the binding, the label of
+that value alone, and the sites from the first after it to the binding's
+next value or the block's end. `fresh` cuts a binding's ranges only at
+the sites of its runs whose calls lie in them, found among the sites in
+the order of where their calls are, and reads only the ranges of the
+labels it cuts and checks. A site cuts a range only where its call lies
+in it, and the calls of two sites never overlap: the sites left out cut
+nothing, and cutting at the others in the order of the sites leaves each
+binding's ranges as checking every site did, in the same order. The
+relocations of the sites' calls, which a build leaves out, are found
+among the sites in their order too, and the table of bindings that dumps
+read looks a function's sites, labels and slots up by key, where it
+searched its lists from the start, the square of its length again.
+
+Every program that builds among the cases of run, the projects, and the
+examples' projects and scripts gives the same bytes as before, normal
+and with `--debug`, and so do the functions of 750, 1,500 and 3,000
+calls, the one of 750 alone with `--debug`: a `--debug` build of it
+took 3.5 GB and about two minutes, as it did before the change
+(docs/pending.md), and those of 1,500 and 3,000 calls, made beside it,
+took the run past the 24 GB it was given.
+
+That function of 3,000 calls builds in 0.44 s now, and one of 6,000 in
+1.14 to 1.18 s, measured before the table's lookups by key, which took
+3.5% of the latter. `bench/compile.to --guard` holds it with one
+function of 1,504 lines and of 12,004: by instructions, the build grew
+463 times from the one to the other with the step as it was, 20.9 times
+with the entries still the square of the lines, and 11.7 times now.
+Three other steps still grow as the square of such a function's length,
+the regions pass's `Flow::holders_in`, and Cranelift's
+`VCode::extend_into_cold_blocks` and what grows in `VCode::emit`, in
+docs/pending.md; until the last of them is mended the guard holds that
+build to 14 times, not 10. Its counts moved less than 0.1% in five runs,
+so 14 is not for noise: it leaves the steps that grow with the length
+room to grow by a fifth, and a step that grew as the square and cost a
+quarter of the long function's build today would cross it.

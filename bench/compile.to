@@ -283,7 +283,7 @@ fn guard(tondo: String, size: Int, runs: Int, counting: Bool, scratch: String): 
     // One function of many lines, a binding and a call on each two: a step
     // that checked each binding at each later line's latent site grew as the
     // cube of its length, 463 times from the one to the other, and grows with
-    // it now (docs/decisions.md). Building it still grows 12.0 times, as three
+    // it now (docs/decisions.md). Building it still grows 11.7 times, as three
     // steps grow as the square of its length: the regions pass's
     // `Flow::holders_in`, and Cranelift's `VCode::extend_into_cold_blocks` and
     // what grows in `VCode::emit` (docs/pending.md). Its bound is 14 until the
