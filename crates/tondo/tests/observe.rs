@@ -6660,6 +6660,89 @@ fn debugger_stops_at_events_and_freezes_tasks() {
     adapter.stop();
 }
 
+const HELD_FIRST: &str = r#"import std.console
+import std.diagnostics
+import std.env
+import std.ffi
+import std.time
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+extern fn pthread_join(thread: UInt64, result: Pointer[Pointer[ffi.Void]?]?): ffi.CInt
+
+extern fn usleep(microseconds: UInt32): ffi.CInt
+
+fn one(): Int {
+    1
+}
+
+fn total(): Int {
+    diagnostics.metrics().find(each => each.name == "workers.total").map(each => each.value) ?? -1
+}
+
+/// A thread of C that starts the program's first task, and with it the
+/// workers, once a worker stands in the place of `main`, which the tool
+/// holds: until then the only worker is `main`'s.
+unsafe fn first(_: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    for total() < 2 {
+        _ = usleep(1000u32)
+    }
+    _ = (spawn one()).wait()
+    none
+}
+
+fn main() {
+    let thread = ffi.allocate[UInt64]()
+    unsafe {
+        _ = pthread_create(thread, none, first, none)
+    }
+    console.println("held here")
+    unsafe {
+        _ = pthread_join(thread.read(), none)
+        ffi.free(thread)
+    }
+    for total() > env.workers() {
+        time.sleep(time.milliseconds(1))
+    }
+    console.println("workers at their number: {total() == env.workers()}, {total()} of {env.workers()}")
+}
+"#;
+
+/// A task a tool holds before the workers start has a worker in its place,
+/// which their start counts beside those given; the one that stood in
+/// retires once the tool lets the task go, and the program keeps its
+/// number. Counted as only those given, the workers were one short once it
+/// retired, and the program saw a deadlock with a worker still running a
+/// task.
+#[test]
+fn a_task_held_before_the_workers_start_keeps_their_number() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-held-first");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("held.to"), HELD_FIRST).unwrap();
+    let line = HELD_FIRST.lines().position(|line| line.contains("\"held here\"")).unwrap() + 1;
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--json", "held.to"])
+        .env("TONDO_WORKERS", "2")
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let script =
+        format!("break held.to:{line}\ncontinue\nfreeze 1\nbreak on spawn\ncontinue\nthaw 1\ndelete 2\ncontinue\n");
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    let (text, said) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(text.contains("\nworkers at their number: true, 2 of 2\n"), "{text}{said}");
+}
+
 const RETAINED: &str = r#"import std.console
 
 type Entry = { name: String, data: Array[Int] }

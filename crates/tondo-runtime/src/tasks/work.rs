@@ -827,7 +827,12 @@ fn start_workers_now() {
         return;
     }
     let count = crate::config::workers();
-    queue().workers = count;
+    // Added to those counted already: the one that runs, and any put in the
+    // place of a task a tool held before the first start (`step_aside`),
+    // which retires when the tool lets it go. Counting only those given
+    // would leave the count short of the workers there are once it retired,
+    // and the program would see a deadlock with every worker counted idle.
+    queue().workers += count - 1;
     for _ in 1..count {
         start_worker(Started::Given, None);
     }
