@@ -693,6 +693,8 @@ fn sample() -> Vec<Sample> {
     add("workers.replaced", false, "", WORKERS_REPLACED.get());
     add("workers.added", false, "", WORKERS_ADDED.get());
     add("workers.c_calls", false, "", scheduler.c_calls as i64);
+    // The looks of the scheduler's checker, `TONDO_CHECK_SCHEDULER`.
+    add("scheduler.checks", false, "", super::tasks::checks() as i64);
     add("timers.pending", true, "", scheduler.timers as i64);
     add("net.connections", false, "", NET_CONNECTIONS.get());
     add("net.read", false, "bytes", NET_READ.get());

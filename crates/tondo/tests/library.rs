@@ -521,7 +521,8 @@ fn a_body_read_from_a_thread_of_the_host_lets_the_library_unload() {
     assert!(run.status.success());
 }
 
-const NAPS: &str = r#"import std.time
+const NAPS: &str = r#"import std.diagnostics
+import std.time
 
 /// Gives `n` back after `n` milliseconds: the call waits, and a worker
 /// ends it.
@@ -529,18 +530,29 @@ pub extern fn naps_nap(n: Int64): Int64 {
     time.sleep(time.milliseconds(n))
     n
 }
+
+/// The workers idle, read under the queue's lock, under which a worker
+/// that goes to sleep judges whether the program can go on: a call that
+/// does not wait, which needs none.
+pub extern fn naps_idle(): Int64 {
+    diagnostics.metrics().find(each => each.name == "workers.idle").map(each => each.value) ?? -1
+}
 "#;
 
 const NAPPER: &str = r#"#include <dlfcn.h>
 #include <stdio.h>
+#include <unistd.h>
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     long long (*nap)(long long) = (long long (*)(long long))dlsym(library, "naps_nap");
+    long long (*idle)(void) = (long long (*)(void))dlsym(library, "naps_idle");
     void (*stop)(void) = (void (*)(void))dlsym(library, "naps_stop");
     for (int life = 0; life < 2; life++) {
         printf("life %d: %lld\n", life, nap(1));
+        // The worker asleep, having judged as it went: then the end.
+        while (idle() < 1) usleep(100);
         stop();
     }
     return 0;
@@ -549,7 +561,14 @@ int main(int argc, char **argv) {
 
 /// A library's runtime starts every worker it is given, as the thread of
 /// its host that calls it is none of them: with one, a call that waits
-/// ends, in each life of the runtime.
+/// ends, in each life of the runtime. The worker then goes to sleep, and
+/// the end of the life waits for it to: as it went, it judged whether the
+/// program can go on, which in a library, whose host may call it at any
+/// time, is never a deadlock (`stalled`). Natively, judged as a program's,
+/// it was one when the worker judged before the host's thread, back from
+/// its wait, stopped counting among the threads that wait for a call; under
+/// an emulator, whose own threads count as threads of C that may call back,
+/// it is not one either way, and the test shows the call's end alone.
 #[test]
 fn a_library_given_one_worker_ends_a_call_that_waits() {
     let dir = project("naps", NAPS);
@@ -622,7 +641,7 @@ int main(int argc, char **argv) {
 /// none runs as the runtime ends under it.
 #[test]
 fn a_library_stopped_as_its_host_calls_it_ends_every_call() {
-    let dir = project("stops", &NAPS.replace("naps_nap", "stops_nap"));
+    let dir = project("stops", &NAPS.replace("naps_", "stops_"));
     let built = tondo(&dir, &["build", "--library", "--output", "out"]);
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     std::fs::write(dir.join("stopper.c"), STOPPER).unwrap();
@@ -640,24 +659,34 @@ fn a_library_stopped_as_its_host_calls_it_ends_every_call() {
 const CHECKED: &str = r#"import std.diagnostics
 import std.time
 
-/// The process's threads after a call that waits, whose wait starts the
-/// workers, and the scheduler's checker when it is asked for.
-pub extern fn checked_threads(): Int64 {
-    time.sleep(time.milliseconds(1))
-    diagnostics.metrics().find(each => each.name == "os.threads").map(each => each.value) ?? -1
+fn checks(): Int {
+    diagnostics.metrics().find(each => each.name == "scheduler.checks").map(each => each.value) ?? -1
+}
+
+/// Whether the scheduler's checker looks in this life of the runtime: the
+/// call waits, which starts the workers and the checker with them, until
+/// the checker's looks move, for ten seconds at most.
+pub extern fn checked_looks(): Bool {
+    let before = checks()
+    let deadline = time.now()
+    for checks() == before and deadline.elapsed() < time.seconds(10) {
+        time.sleep(time.milliseconds(1))
+    }
+    checks() > before
 }
 "#;
 
 const CHECKER: &str = r#"#include <dlfcn.h>
+#include <stdbool.h>
 #include <stdio.h>
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-    long long (*threads)(void) = (long long (*)(void))dlsym(library, "checked_threads");
+    bool (*looks)(void) = (bool (*)(void))dlsym(library, "checked_looks");
     void (*stop)(void) = (void (*)(void))dlsym(library, "checked_stop");
     for (int life = 0; life < 3; life++) {
-        printf("%lld\n", threads());
+        printf("%s\n", looks() ? "checked" : "not checked");
         stop();
     }
     return 0;
@@ -665,7 +694,7 @@ int main(int argc, char **argv) {
 "#;
 
 /// The scheduler's checker, asked for, runs in each life of a library's
-/// runtime: its thread is the one a run with it has beyond a run without.
+/// runtime: its looks, which only it makes, move in each.
 #[test]
 fn a_library_s_runtime_is_checked_in_each_of_its_lives() {
     let dir = project("checked", CHECKED);
@@ -675,24 +704,22 @@ fn a_library_s_runtime_is_checked_in_each_of_its_lives() {
     let compiled = common::command("cc").args(["checker.c", "-o", "checker"]).current_dir(&dir).output().unwrap();
     assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
     let shared = dir.join(if cfg!(target_os = "macos") { "out/libchecked.dylib" } else { "out/libchecked.so" });
-    let threads = |checked: bool| {
-        let mut command = common::command(dir.join("checker"));
-        command.arg(&shared).env("TONDO_WORKERS", "1").env_remove("TONDO_CHECK_SCHEDULER");
-        if checked {
-            command.env("TONDO_CHECK_SCHEDULER", "1");
-        }
-        let child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        let run = common::ended(child, "a library's three lives");
-        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
-        String::from_utf8_lossy(&run.stdout).lines().map(|line| line.parse::<i64>().unwrap()).collect::<Vec<_>>()
-    };
-    let (unchecked, checked) = (threads(false), threads(true));
-    assert_eq!(unchecked.len(), 3, "{unchecked:?}");
+    let child = common::command(dir.join("checker"))
+        .arg(&shared)
+        .env("TONDO_WORKERS", "1")
+        .env("TONDO_CHECK_SCHEDULER", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let run = common::ended(child, "a library's three lives");
     assert_eq!(
-        checked,
-        unchecked.iter().map(|count| count + 1).collect::<Vec<_>>(),
-        "the threads of each life, checked and not: one more in each when the checker runs in each"
+        String::from_utf8_lossy(&run.stdout),
+        "checked\nchecked\nchecked\n",
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
     );
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
 }
 
 /// A program loads a library as it runs (standard library 19.3): by its

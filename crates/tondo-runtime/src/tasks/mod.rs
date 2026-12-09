@@ -61,6 +61,7 @@ mod foreign;
 pub(crate) use foreign::*;
 
 mod checker;
+pub(crate) use checker::checks;
 pub(crate) mod stalls;
 pub(crate) mod views;
 

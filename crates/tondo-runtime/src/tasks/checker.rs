@@ -409,6 +409,14 @@ fn asked() -> bool {
 /// Set once the checker started, until a library's runtime ends.
 static CHECKING: AtomicBool = AtomicBool::new(false);
 
+/// The checker's looks since the process began (`scheduler.checks`).
+static CHECKS: AtomicU64 = AtomicU64::new(0);
+
+/// How many times the checker looked, in every life of the runtime.
+pub(crate) fn checks() -> u64 {
+    CHECKS.load(Ordering::Relaxed)
+}
+
 /// Starts the checker once, when the workers start.
 pub(super) fn start() {
     if !asked() || CHECKING.swap(true, Ordering::SeqCst) {
@@ -424,6 +432,7 @@ pub(super) fn start() {
                 return;
             }
             let look = looked();
+            CHECKS.fetch_add(1, Ordering::Relaxed);
             if let Some(broken) = judge(&mut watch, &look, given, &named) {
                 // What it counted of each ready task, which its dump shows.
                 if broken.rule == "ready-while-idle" {

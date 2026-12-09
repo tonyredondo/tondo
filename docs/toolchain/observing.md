@@ -91,6 +91,9 @@ workers
   added                              0.0/s   total 0
   c_calls                            0.0/s   total 0
 
+scheduler
+  checks                             0.0/s   total 0
+
 timers
   pending                                0
 
