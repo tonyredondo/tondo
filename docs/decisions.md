@@ -11223,7 +11223,7 @@ the runtime that can come back so:
 | a group's `wait()` and `waitOrCancel()`, and an array's `waitOrCancel()` through them (`tondo_rt_group_settle`) | an index | no | -2 | no: the plain check, before any value is taken |
 | `Barrier.wait()` (`tondo_rt_barrier_wait`) | `Bool` | no | false | no: the plain check |
 | `time.sleep`, a virtual clock's waits | nothing | | | no: the plain check |
-| a live build's: a panic held for a fix (`live::wait_for_patch`), a statement held for a reload (`live::park`) | whether a fix came; nothing | no | false | no: the held panic goes on unwinding; past the statement's probe, the next check takes the deadline, as after `tasks.checkpoint()` |
+| a live build's: a panic held for a fix (`live::wait_for_patch`), a statement held for a reload (`live::park`) | whether a fix came; nothing | no | false; nothing | no: the held panic goes on unwinding; past the statement's probe, the next check takes the deadline, as after `tasks.checkpoint()` |
 | a host thread's, the poller's and the runtime's futures' waits (`io::host_cancellable`, `io::wait_in`, `http::wait`) | | | null | yes, since the decision above |
 | a `spawn` within a limit, waiting for a place (`limits::taken`) | a `Join` | yes | a task that holds no place | not mended here: the task is made though the wait ended, and no check follows a spawn; the next series |
 
@@ -11333,14 +11333,27 @@ reading.
 `rendered` now takes the three before the copy is made, each with
 `try_lock` against one wait of 50 ms that all of them share, holds them
 across the fork and lets them go on both sides, as `fork_copy` does with
-the scheduler's. In the copy they are held by its one thread, which lets
-them go before `standing()` takes them again. The wait is shared because
-nothing on the crash path waits for a lock without a deadline, and
-eighteen locks with 50 ms each would make it 900; 50 ms is what `soon()`
-gives `fork_copy`, long for a thread that holds a list while it pushes to
-it or clones it. A lock still held at the end makes no copy, and the dump
-says at once in `values_left_out` which one, rather than three seconds
-later nothing.
+the scheduler's. With them it takes what the copy takes at a free or an
+allocation, which it makes from its first line: the slots of the
+positions of long texts, the shards of the objects where a debug build
+follows them, which every free there takes, and the chunks the threads
+share for regions. In the copy they are held by its one thread, which
+lets them go before `standing()` takes the lists again. They come in the
+order the runtime takes them elsewhere, so that holding some while
+waiting for the next closes no ring with another thread: the tasks'
+shards first, which `cancel_by_id` and `abandon` hold as they take the
+scheduler's queue; then IN_TONDO and CALLERS, which the queue's holders
+take, and whose own holders take neither a shard nor the queue; then what
+a free takes, which a holder of any of those may do. The guards are kept
+in arrays, as an allocation while a shard of the objects is held could
+track itself in it. The wait is shared because nothing on the crash path
+waits for a lock without a deadline, and fifty-one locks with 50 ms each
+would make it more than two seconds and a half; 50 ms is what `soon()`
+gives each of `fork_copy`'s, long for a thread that holds a list while it
+pushes to it or clones it. A lock still held at the end makes no copy,
+and the dump says at once in `values_left_out` which one, rather than
+three seconds later nothing; after a value that broke a copy, which gave
+the values before it, it says that those after it are missing.
 
 A copy that is made and still does not end in three seconds is ended as
 before, but first the parent reads what it was doing: on Linux its state
@@ -11348,16 +11361,20 @@ and the processor time it took, in `/proc/<pid>/stat`, and in
 `/proc/<pid>/syscall` the call it waits in. When that call is a futex its
 first argument is the lock's address, which `tasks::lock_named` turns into
 the runtime's name for it: a dump read later says which list, and so who
-could have held it, where an address would say nothing. The sentence goes
-in `values_cut`, and `tondo dump read` gives either field as `no values:`.
-On macOS there is nothing to read, and the field says only that the copy
-was ended.
+could have held it, where an address would say nothing. Under an
+emulator, as qemu's, the calls in `/proc` are the emulator's: the call is
+read only when the copy's executable is this one. The sentence goes in
+`values_cut`, and `tondo dump read` gives either field, as `no values:`
+when there are none and `values cut short:` when a cut copy gave some, and
+so do its `locals` and `print`. On macOS there is nothing to read, and the
+field says only that the copy was ended.
 
-With the three taken first, the one lock of the runtime a cut copy can
-still be found waiting for is the scheduler's queue (QUEUE), which the
-copy takes only when a value's `Display` or `debug.View` starts or wakes a
-task; `lock_named` keeps its name for that. The copy a logpoint makes
-takes none of the three, as it shows its own frame alone, without
-`standing()`; the one lock it takes is the condition it reads, which the
-thread that forks set under the logpoints' `HIT`, so no other thread holds
-it then.
+With those taken first, the one lock of the runtime a cut copy can still
+be found waiting for is the scheduler's queue (QUEUE), which the copy
+takes only when a value's `debug.View` starts or wakes a task: a value
+shows its structure, and no `Display` of the program runs there.
+`lock_named` keeps its name for that. The copy a logpoint makes takes
+none of these: it shows its own frame alone, without `standing()`, and
+what it shows runs while the other threads run, as the program at that
+line would; a lock it meets held waits until its deadline, and the
+logpoint shows what came.
