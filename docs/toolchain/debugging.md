@@ -289,6 +289,16 @@ values of the bindings, since reading them there could wait for a lock the
 fault holds: the report says so in a line, and the dump in
 `values_left_out`.
 
+A lock held by another thread as the copy is made would stay held in the
+copy for ever. So the runtime first takes the locks the copy needs, and
+waits 50 ms for them at most: when a thread keeps one that long, no copy is
+made, and `values_left_out` names the lock. A copy that has not ended at
+its deadline is ended: the dump keeps the values that came whole and says
+in `values_cut` what the copy was doing then, which on Linux is whether it
+ran or slept, the processor time it had, and the lock or the system call it
+waited in. `tondo dump read` gives either reason in a line that begins `no
+values:`.
+
 ## A release build that gives another result
 
 A debug build and a release build are the same program: what one prints
