@@ -214,14 +214,44 @@ pub(crate) fn stop_world(timeout: Duration) -> bool {
 /// A lock if it comes soon: another thread may be in what it guards, and
 /// a fork does not wait for long.
 pub(crate) fn soon<T>(lock: &'static Mutex<T>) -> Option<MutexGuard<'static, T>> {
-    for _ in 0..50 {
+    held_within(lock, Waiting::Each)
+}
+
+/// How long a fork waits for the locks another thread may keep: fifty
+/// tries a millisecond apart for each, or until one time for all of them.
+#[derive(Clone, Copy)]
+pub(crate) enum Waiting {
+    Each,
+    Until(Instant),
+}
+
+impl Waiting {
+    /// After the `tries`-th try that failed: a millisecond, and whether to
+    /// try again.
+    pub(crate) fn again(self, tries: u32) -> bool {
+        std::thread::sleep(Duration::from_millis(1));
+        match self {
+            Waiting::Each => tries < 50,
+            Waiting::Until(until) => Instant::now() < until,
+        }
+    }
+}
+
+/// A lock if it comes within `waiting`.
+pub(crate) fn held_within<T>(lock: &'static Mutex<T>, waiting: Waiting) -> Option<MutexGuard<'static, T>> {
+    let mut tries = 0;
+    loop {
         match lock.try_lock() {
             Ok(held) => return Some(held),
             Err(std::sync::TryLockError::Poisoned(held)) => return Some(held.into_inner()),
-            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                tries += 1;
+                if !waiting.again(tries) {
+                    return None;
+                }
+            }
         }
     }
-    None
 }
 
 /// Forks a copy of the process that goes on running, on this thread alone.
@@ -239,9 +269,9 @@ pub(crate) fn fork_copy() -> std::io::Result<i32> {
             soon(&QUEUE)?,
             soon(&IN_TONDO)?,
             soon(crate::cycles::wanted())?,
-            crate::strings::positions_held()?,
-            crate::heap::objects_held()?,
-            crate::regions::shared_held()?,
+            crate::strings::positions_held(Waiting::Each).ok()?,
+            crate::heap::objects_held(Waiting::Each).ok()?,
+            crate::regions::shared_held(Waiting::Each).ok()?,
         ))
     })();
     let Some(held) = held else {
@@ -293,14 +323,14 @@ mod tests {
     /// The same while another thread keeps the objects a tool follows.
     #[test]
     fn a_fork_makes_no_copy_while_the_objects_are_held() {
-        no_copy_while(|| crate::heap::objects_held().expect("the objects' shards"));
+        no_copy_while(|| crate::heap::objects_held(super::Waiting::Each).expect("the objects' shards"));
     }
 
     /// The same while another thread takes or gives back one of the chunks
     /// regions share: the copy would spin for their lock forever.
     #[test]
     fn a_fork_makes_no_copy_while_the_chunks_of_regions_are_held() {
-        no_copy_while(|| crate::regions::shared_held().expect("the chunks' lock"));
+        no_copy_while(|| crate::regions::shared_held(super::Waiting::Each).expect("the chunks' lock"));
     }
 
     /// The same while another thread indexes or frees a long text: the copy

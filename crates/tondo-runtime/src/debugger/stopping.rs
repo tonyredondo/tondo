@@ -931,6 +931,7 @@ pub(super) fn rendered(
                 Ok(held) => Some(held),
                 Err(lock) => {
                     unsafe { (libc::close(ends[0]), libc::close(ends[1])) };
+                    let lock = crate::tasks::lock_named(lock).unwrap_or_else(|| format!("the lock at {lock:#x}"));
                     missing = Some(Missing::LeftOut(crate::diagnostics::held_text(&lock, COPY_LOCKS)));
                     break;
                 }

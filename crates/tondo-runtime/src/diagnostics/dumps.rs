@@ -1059,8 +1059,8 @@ mod tests {
     #[test]
     fn a_lock_that_kept_the_copy_from_being_made_is_told() {
         assert_eq!(
-            held_text("the scheduler's queue (QUEUE)", std::time::Duration::from_millis(50)),
-            "the scheduler's queue (QUEUE) stayed held for 50 ms as the copy of the program that reads the values was \
+            held_text("shard 0 of the list of the tasks (TASKS)", std::time::Duration::from_millis(50)),
+            "shard 0 of the list of the tasks (TASKS) stayed held for 50 ms as the copy of the program that reads the values was \
              to be made, which would have waited for it forever"
         );
     }

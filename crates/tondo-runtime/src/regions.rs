@@ -157,17 +157,24 @@ fn shared<R>(f: impl FnOnce(&mut Kept) -> R) -> R {
 }
 
 /// The threads' chunks, held across a fork so that the copy has them free
-/// (`tasks::fork_copy`): a copy that found them taken by a thread it does
-/// not have would spin for them forever when a region of its own needs one.
-/// None when another thread keeps them longer than a fork waits.
-pub(crate) fn shared_held() -> Option<SharedHeld> {
-    for _ in 0..50 {
-        if !FREE.locked.swap(true, Ordering::Acquire) {
-            return Some(SharedHeld);
+/// (`tasks::fork_copy`, a dump's copy): a copy that found them taken by a
+/// thread it does not have would spin for them forever when a region of
+/// its own needs one. Otherwise the address of their lock, which another
+/// thread kept past `waiting`.
+pub(crate) fn shared_held(waiting: super::tasks::Waiting) -> Result<SharedHeld, usize> {
+    let mut tries = 0;
+    while FREE.locked.swap(true, Ordering::Acquire) {
+        tries += 1;
+        if !waiting.again(tries) {
+            return Err(shared_lock());
         }
-        std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    None
+    Ok(SharedHeld)
+}
+
+/// The address of the lock of the threads' chunks.
+pub(crate) fn shared_lock() -> usize {
+    &FREE.locked as *const _ as usize
 }
 
 pub(crate) struct SharedHeld;

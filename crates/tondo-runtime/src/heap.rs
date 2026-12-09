@@ -390,10 +390,12 @@ fn shard(address: usize) -> std::sync::MutexGuard<'static, Shard> {
 }
 
 /// The shards of the objects, held across a fork so that the copy has them
-/// free (`tasks::fork_copy`); none when another thread keeps one longer than
-/// a fork waits. In an array, as an allocation while a shard is held could
-/// want to track itself in it.
-pub(crate) fn objects_held() -> Option<[std::sync::MutexGuard<'static, Shard>; SHARDS]> {
+/// free (`tasks::fork_copy`, a dump's copy); otherwise the address of the
+/// one another thread kept past `waiting`. In an array, as an allocation
+/// while a shard is held could want to track itself in it.
+pub(crate) fn objects_held(
+    waiting: super::tasks::Waiting,
+) -> Result<[std::sync::MutexGuard<'static, Shard>; SHARDS], usize> {
     // On some systems, as macOS, a `Mutex` makes its lock the first time it
     // is taken, which allocates: each shard is taken alone first, as an
     // allocation while another is held would track itself in it, and wait
@@ -403,9 +405,17 @@ pub(crate) fn objects_held() -> Option<[std::sync::MutexGuard<'static, Shard>; S
     }
     let mut held: [Option<std::sync::MutexGuard<'static, Shard>>; SHARDS] = [const { None }; SHARDS];
     for (slot, shard) in held.iter_mut().zip(&OBJECTS) {
-        *slot = Some(super::tasks::soon(shard)?);
+        *slot = Some(super::tasks::held_within(shard, waiting).ok_or(shard as *const _ as usize)?);
     }
-    Some(held.map(|guard| guard.expect("every shard is held")))
+    Ok(held.map(|guard| guard.expect("every shard is held")))
+}
+
+/// Which shard of the objects the lock at `address` is, if one is.
+pub(crate) fn objects_shard_at(address: usize) -> Option<usize> {
+    OBJECTS.iter().position(|shard| {
+        let start = shard as *const _ as usize;
+        (start..start + std::mem::size_of_val(shard)).contains(&address)
+    })
 }
 
 pub(crate) fn track(address: usize, size: usize) {
@@ -491,4 +501,20 @@ pub(crate) fn objects() -> Option<Objects> {
     roots.dedup();
     TRACKING.with(|t| t.set(false));
     Some(Objects { list, edges, roots })
+}
+
+#[cfg(test)]
+mod tests {
+    /// A shard of the objects is found, and named, by the address of its
+    /// lock, as a copy that waits for it tells.
+    #[test]
+    fn a_shard_of_the_objects_is_named_by_its_lock() {
+        let at = &super::OBJECTS[5] as *const _ as usize;
+        assert_eq!(super::objects_shard_at(at), Some(5));
+        assert_eq!(
+            crate::tasks::lock_named(at).as_deref(),
+            Some("shard 5 of the objects a debug build follows (OBJECTS)")
+        );
+        assert_eq!(super::objects_shard_at(0x10), None);
+    }
 }

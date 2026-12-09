@@ -473,7 +473,7 @@ pub(crate) fn waiting() -> Vec<(u64, &'static str, usize, (usize, usize))> {
 }
 
 /// The runtime's lock at `address`, of those a copy of the process may wait
-/// for (`crate::debugger::copy`): the lists `standing` takes, and the
+/// for (`crate::debugger::copy`): those `copy_locks` takes, and the
 /// scheduler's queue.
 pub(crate) fn lock_named(address: usize) -> Option<String> {
     fn at<T>(lock: &'static T, address: usize) -> bool {
@@ -489,67 +489,126 @@ pub(crate) fn lock_named(address: usize) -> Option<String> {
     if at(&QUEUE, address) {
         return Some("the scheduler's queue (QUEUE)".to_string());
     }
-    let shard = TASKS.iter().position(|shard| at(shard, address))?;
-    Some(format!("shard {shard} of the list of the tasks (TASKS)"))
+    if let Some(shard) = TASKS.iter().position(|shard| at(shard, address)) {
+        return Some(format!("shard {shard} of the list of the tasks (TASKS)"));
+    }
+    if let Some(slot) = crate::strings::POSITIONS.iter().position(|slot| at(slot, address)) {
+        return Some(format!("slot {slot} of the positions of long texts (POSITIONS)"));
+    }
+    if let Some(shard) = crate::heap::objects_shard_at(address) {
+        return Some(format!("shard {shard} of the objects a debug build follows (OBJECTS)"));
+    }
+    (address == crate::regions::shared_lock())
+        .then(|| "the list of the chunks the threads share for regions (FREE)".to_string())
 }
 
-/// The locks the copy that reads a dump's values takes before its first
-/// line (`standing`), held across its making so that it finds them free,
-/// as `fork_copy` holds the scheduler's: each let go on both sides. One
-/// that another thread keeps past `within`, all of them together, makes no
-/// copy, which would wait for it forever: its name says which.
-pub(crate) fn copy_locks(within: Duration) -> Result<impl Sized, String> {
-    fn taken<T>(lock: &'static Mutex<T>, until: Instant) -> Result<MutexGuard<'static, T>, String> {
-        loop {
-            match lock.try_lock() {
-                Ok(held) => return Ok(held),
-                Err(std::sync::TryLockError::Poisoned(held)) => return Ok(held.into_inner()),
-                Err(std::sync::TryLockError::WouldBlock) if Instant::now() < until => {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                Err(_) => return Err(lock_named(lock as *const Mutex<T> as usize).unwrap_or_default()),
-            }
-        }
+/// The locks the copy that reads a dump's values may take, held across
+/// its making so that it finds them free, as `fork_copy` holds its own:
+/// the lists `standing` takes before the copy's first line, and what a
+/// free or an allocation of the copy takes, the positions of long texts,
+/// the objects a debug build follows and the chunks the threads share for
+/// regions. Each is let go on both sides. All come within one wait,
+/// `within`, as nothing on a crash's path waits for a lock without a
+/// deadline; one that another thread keeps past it makes no copy, which
+/// would wait for it forever, and its address says which, to be named
+/// once all are let go.
+///
+/// In the order the runtime takes them elsewhere, so that holding some
+/// while waiting for the next closes no ring with another thread: the
+/// tasks' shards first, which `cancel_by_id` and `abandon` hold as they
+/// take the scheduler's queue; then the lists of the threads that run
+/// Tondo code and of those in calls of C, which the queue's holders take
+/// (`fork_copy`, the checker's look), and whose own holders take neither a
+/// shard nor the queue; then what a free or an allocation takes, which a
+/// holder of any of those may do. In arrays, as an allocation while a
+/// shard of the objects is held could want to track itself in it.
+pub(crate) fn copy_locks(within: Duration) -> Result<impl Sized, usize> {
+    fn held<T>(lock: &'static Mutex<T>, waiting: Waiting) -> Result<MutexGuard<'static, T>, usize> {
+        held_within(lock, waiting).ok_or(lock as *const Mutex<T> as usize)
     }
-    let until = Instant::now() + within;
-    let (in_tondo, callers) = (taken(&IN_TONDO, until)?, taken(&CALLERS, until)?);
-    let shards = TASKS.iter().map(|shard| taken(&shard.0, until)).collect::<Result<Vec<_>, _>>()?;
-    Ok((in_tondo, callers, shards))
+    let waiting = Waiting::Until(Instant::now() + within);
+    let mut shards: [Option<MutexGuard<'static, Tasks>>; SHARDS] = [const { None }; SHARDS];
+    for (slot, shard) in shards.iter_mut().zip(&TASKS) {
+        *slot = Some(held(&shard.0, waiting)?);
+    }
+    let in_tondo = held(&IN_TONDO, waiting)?;
+    let callers = held(&CALLERS, waiting)?;
+    let positions = crate::strings::positions_held(waiting)?;
+    let objects = match crate::heap::tracks_objects() {
+        true => Some(crate::heap::objects_held(waiting)?),
+        false => None,
+    };
+    let chunks = crate::regions::shared_held(waiting)?;
+    Ok((shards, in_tondo, callers, positions, objects, chunks))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The locks a dump's copy takes come while another thread keeps one
-    /// a while; one kept past the time they are waited for makes no copy,
-    /// and is named. The one kept is the first the copy takes: other tests
-    /// of the runtime take the others too, and those of stop.rs keep the
-    /// first through a wait of `fork_copy`'s, so that a later one named
-    /// could be theirs.
+    /// The locks a dump's copy takes wait for one another thread keeps, and
+    /// come once it lets go; one kept past their wait makes no copy, and is
+    /// named; and what was taken before it is let go. The one kept to be
+    /// named is the first the copy takes, so that no other test of the
+    /// runtime, which take the others too, can be named instead.
     #[test]
     fn a_lock_kept_past_the_copys_wait_is_named() {
-        let kept = |within: Duration, while_waiting: bool| {
-            let (taken, done) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+        // Whether the copy's locks come within `within` while another thread
+        // keeps the first, which it lets go once they came or not when
+        // `after`, and as soon as the copy's thread runs otherwise: what
+        // they gave, with whether they answered after it let go.
+        fn kept(within: Duration, after: bool) -> (Result<(), usize>, bool) {
+            let (taken, go) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
             let holder = std::thread::spawn(move || {
-                let _held = IN_TONDO.lock().unwrap_or_else(|e| e.into_inner());
+                let held = TASKS[0].0.lock().unwrap_or_else(|e| e.into_inner());
                 taken.0.send(()).unwrap();
-                match while_waiting {
-                    true => std::thread::sleep(Duration::from_millis(5)),
-                    false => drop(done.1.recv()),
-                }
+                let _ = go.1.recv();
+                let at = Instant::now();
+                drop(held);
+                at
             });
             taken.1.recv().unwrap();
-            let got = copy_locks(within).map(drop);
-            let _ = done.0.send(());
-            holder.join().unwrap();
-            got
-        };
-        assert_eq!(kept(Duration::from_secs(10), true), Ok(()));
-        assert_eq!(
-            kept(Duration::from_millis(50), false),
-            Err("the list of the threads that run Tondo code (IN_TONDO)".into())
-        );
+            let running = std::sync::mpsc::channel();
+            let copier = std::thread::spawn(move || {
+                running.0.send(()).unwrap();
+                let got = copy_locks(within);
+                (Instant::now(), got.map(drop))
+            });
+            running.1.recv().unwrap();
+            if !after {
+                go.0.send(()).unwrap();
+            }
+            let (answered, got) = copier.join().unwrap();
+            let _ = go.0.send(());
+            let let_go = holder.join().unwrap();
+            (got, answered >= let_go)
+        }
+        assert_eq!(kept(Duration::from_secs(10), false), (Ok(()), true));
+        let (got, _) = kept(Duration::from_millis(50), true);
+        assert_eq!(got.map_err(lock_named), Err(Some("shard 0 of the list of the tasks (TASKS)".to_string())));
+        // Kept past their wait, a lock the copy takes late: those taken
+        // before it are let go, which a wait longer than any other test
+        // keeps them shows, as one held for ever would not come.
+        let late = &crate::strings::POSITIONS[crate::strings::POSITION_SLOTS - 1];
+        let (taken, go) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+        let holder = std::thread::spawn(move || {
+            let _held = late.lock().unwrap_or_else(|e| e.into_inner());
+            taken.0.send(()).unwrap();
+            let _ = go.1.recv();
+        });
+        taken.1.recv().unwrap();
+        assert!(copy_locks(Duration::from_millis(50)).is_err());
+        let waiting = Waiting::Until(Instant::now() + Duration::from_secs(10));
+        for shard in &TASKS {
+            assert!(held_within(&shard.0, waiting).is_some(), "a shard of the tasks stayed held");
+        }
+        assert!(held_within(&IN_TONDO, waiting).is_some(), "IN_TONDO stayed held");
+        assert!(held_within(&CALLERS, waiting).is_some(), "CALLERS stayed held");
+        for slot in &crate::strings::POSITIONS[..crate::strings::POSITION_SLOTS - 1] {
+            assert!(held_within(slot, waiting).is_some(), "a slot of the positions stayed held");
+        }
+        go.0.send(()).unwrap();
+        holder.join().unwrap();
     }
 
     /// The system's word for a wait on one of the runtime's locks names it.
@@ -563,6 +622,13 @@ mod tests {
         );
         assert!(said(&raw const IN_TONDO as usize).contains("(IN_TONDO)"));
         assert!(said(&raw const TASKS[3] as usize).starts_with("shard 3 of the list of the tasks (TASKS)"));
+        let slot = &raw const crate::strings::POSITIONS[2] as usize;
+        assert!(said(slot).starts_with("slot 2 of the positions of long texts (POSITIONS)"));
+        // The chunks' lock spins, and is waited for as one that runs.
+        assert_eq!(
+            lock_named(crate::regions::shared_lock()).as_deref(),
+            Some("the list of the chunks the threads share for regions (FREE)")
+        );
     }
 
     /// A copy of the process made while another thread held one of the
