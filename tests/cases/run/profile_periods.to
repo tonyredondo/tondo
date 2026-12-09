@@ -13,41 +13,49 @@ fn fib(n: Int): Int {
     fib(n - 1) + fib(n - 2)
 }
 
-fn first(): Int {
+// Each computes for `window`, however fast the build and the machine.
+fn first(window: time.Duration): Int {
+    let until = time.now().add(window)
     var total = 0
-    for _ in 0..300 {
+    for time.now() < until {
         total += fib(24)
     }
     total
 }
 
-fn second(): Int {
+fn second(window: time.Duration): Int {
+    let until = time.now().add(window)
     var total = 0
-    for _ in 0..300 {
+    for time.now() < until {
         total += fib(24)
     }
     total
 }
 
 // Each waits for its work, from a function of its own.
-fn runFirst(): Int {
-    let job = spawn first()
+fn runFirst(window: time.Duration): Int {
+    let job = spawn first(window)
     job.wait()
 }
 
-fn runSecond(): Int {
-    let job = spawn second()
+fn runSecond(window: time.Duration): Int {
+    let job = spawn second(window)
     job.wait()
 }
 
 fn main() {
+    // Ten times the stall of the sampling thread that left a profile of
+    // 60 ms with no sample on CI's virtual Macs, so that each period holds
+    // samples. Made before the profile starts: no sample before `second`
+    // runs may hold the word `second`, and `milliseconds` does.
+    let window = time.milliseconds(600)
     // Every wait, sampled.
     profile.startBlocking(every: time.nanoseconds(1))
     let cpu = profile.startCpu(every: time.milliseconds(2))
-    _ = runFirst()
+    _ = runFirst(window)
     let early = cpu.period()
     let waitedEarly = profile.blocking()
-    _ = runSecond()
+    _ = runSecond(window)
     let late = cpu.stop()
     let waited = profile.blocking().since(waitedEarly)
     // Each task's samples start at its `spawn`, and no frame of the early
