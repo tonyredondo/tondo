@@ -151,12 +151,12 @@ impl Limits {
 }
 
 /// A request's body that fails when none of it arrives for `idle`
-/// (`http.ServerLimits.bodyTimeout`), and marks `stalled`.
+/// (`http.ServerLimits.bodyTimeout`), and marks its request `stalled`.
 struct Idle {
     inner: Incoming,
     idle: std::time::Duration,
     sleep: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
-    stalled: Arc<std::sync::atomic::AtomicBool>,
+    answering: Arc<Answering>,
 }
 
 impl hyper::body::Body for Idle {
@@ -181,7 +181,7 @@ impl hyper::body::Body for Idle {
                 match sleep.as_mut().poll(cx) {
                     Poll::Ready(()) => {
                         this.sleep = None;
-                        this.stalled.store(true, std::sync::atomic::Ordering::Release);
+                        this.answering.stalled.store(true, std::sync::atomic::Ordering::Release);
                         let message = format!("the body stopped arriving for {} seconds", idle.as_secs());
                         Poll::Ready(Some(Err(message.into())))
                     }
@@ -287,12 +287,16 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Unhurried<S> {
 }
 
 /// Who answers a request: the task, which goes on only while its client
-/// waits, whether the response went out, and whether the client is gone.
+/// waits, whether the response went out, and whether the client is gone;
+/// and of its body, which the reading of it shares, whether it went past
+/// its limit or stopped arriving for longer than the server allows.
 #[derive(Default)]
 struct Answering {
     task: std::sync::atomic::AtomicU64,
     answered: std::sync::atomic::AtomicBool,
     gone: std::sync::atomic::AtomicBool,
+    exceeded: std::sync::atomic::AtomicBool,
+    stalled: std::sync::atomic::AtomicBool,
 }
 
 impl Answering {
@@ -351,12 +355,11 @@ struct Request {
     /// Whether the body was taken to be read, which happens once.
     taken: std::sync::atomic::AtomicBool,
     /// The bytes its body may have, which the program may change before
-    /// it reads it, and whether a reading went past them.
+    /// it reads it; whether a reading went past them is `answering`'s.
     limit: std::sync::atomic::AtomicUsize,
-    exceeded: Arc<std::sync::atomic::AtomicBool>,
-    /// The longest its body may stop arriving, and whether it did.
+    /// The longest its body may stop arriving; whether it did is
+    /// `answering`'s.
     body_timeout: std::time::Duration,
-    stalled: Arc<std::sync::atomic::AtomicBool>,
     reply: Mutex<Option<oneshot::Sender<hyper::Response<Body>>>>,
     upgrade: Mutex<Option<hyper::upgrade::OnUpgrade>>,
     answering: Arc<Answering>,
@@ -380,9 +383,7 @@ impl Request {
             body: Mutex::new(None),
             taken: Default::default(),
             limit: Default::default(),
-            exceeded: Arc::default(),
             body_timeout: std::time::Duration::MAX,
-            stalled: Arc::default(),
             reply: Mutex::new(None),
             upgrade: Mutex::new(None),
             answering: Arc::default(),
@@ -395,14 +396,14 @@ impl Request {
         let limit = self.limit.load(std::sync::atomic::Ordering::Acquire);
         self.taken.store(true, std::sync::atomic::Ordering::Release);
         lock(&self.body).take().map(|body| {
-            let idle = Idle { inner: body, idle: self.body_timeout, sleep: None, stalled: self.stalled.clone() };
+            let idle = Idle { inner: body, idle: self.body_timeout, sleep: None, answering: self.answering.clone() };
             http_body_util::Limited::new(idle, limit)
         })
     }
 
     /// Records a failure to read the body: past its limit, or another.
     fn body_failed(&self, error: &(dyn std::error::Error + 'static)) -> String {
-        note_exceeded(error, &self.exceeded);
+        note_exceeded(error, &self.answering.exceeded);
         error.to_string()
     }
 
@@ -1192,9 +1193,7 @@ async fn handle(
         body: Mutex::new(Some(body)),
         taken: Default::default(),
         limit: std::sync::atomic::AtomicUsize::new(limits.body),
-        exceeded: Arc::default(),
         body_timeout: limits.body_timeout,
-        stalled: Arc::default(),
         reply: Mutex::new(Some(reply)),
         upgrade: Mutex::new(upgrade),
         answering: Arc::default(),
@@ -1394,7 +1393,7 @@ struct RequestBody {
     /// A frame that came as it waited.
     came: Arc<Mutex<Option<BodyFrame>>>,
     chunk: Bytes,
-    exceeded: Arc<std::sync::atomic::AtomicBool>,
+    answering: Arc<Answering>,
     waiting: bool,
     gave_up: Option<std::io::ErrorKind>,
 }
@@ -1430,7 +1429,7 @@ impl Host for RequestBody {
                     }
                 }
                 Some(Err(error)) => {
-                    note_exceeded(error.as_ref(), &self.exceeded);
+                    note_exceeded(error.as_ref(), &self.answering.exceeded);
                     return Err(std::io::Error::other(error));
                 }
                 None => {
@@ -1512,13 +1511,13 @@ pub extern "C" fn tondo_rt_http_request_limit_of(object: *mut NativeObject) -> i
 /// Whether a reading of the body went past its limit.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_http_request_exceeded(object: *mut NativeObject) -> u8 {
-    request(object).exceeded.load(std::sync::atomic::Ordering::Acquire) as u8
+    request(object).answering.exceeded.load(std::sync::atomic::Ordering::Acquire) as u8
 }
 
 /// Whether the body stopped arriving for longer than the server allows.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_http_request_stalled(object: *mut NativeObject) -> u8 {
-    request(object).stalled.load(std::sync::atomic::Ordering::Acquire) as u8
+    request(object).answering.stalled.load(std::sync::atomic::Ordering::Acquire) as u8
 }
 
 /// The body as a stream of `std.io`; an empty one once taken.
@@ -1529,7 +1528,7 @@ pub extern "C" fn tondo_rt_http_request_body(object: *mut NativeObject) -> *mut 
         body: Arc::new(Mutex::new(r.take_body())),
         came: Arc::default(),
         chunk: Bytes::new(),
-        exceeded: r.exceeded.clone(),
+        answering: r.answering.clone(),
         waiting: false,
         gave_up: None,
     };
@@ -1911,7 +1910,7 @@ fn respond_entity(r: &Request, mut extra: Vec<String>, entity: Entity, body: imp
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_http_save_body(object: *mut NativeObject, path: *const Str, offset: i64) -> i64 {
     let r = request(object);
-    let (path, body, exceeded) = (text(path), r.take_body(), r.exceeded.clone());
+    let (path, body, answering) = (text(path), r.take_body(), r.answering.clone());
     let saved = wait(async move {
         let offset = u64::try_from(offset).unwrap_or(0);
         let opened = blocking(false, move || -> std::io::Result<_> {
@@ -1935,7 +1934,7 @@ pub unsafe extern "C" fn tondo_rt_http_save_body(object: *mut NativeObject, path
         if let Some(mut body) = body {
             while let Some(frame) = body.frame().await {
                 let frame = frame.map_err(|error| {
-                    note_exceeded(error.as_ref(), &exceeded);
+                    note_exceeded(error.as_ref(), &answering.exceeded);
                     std::io::Error::other(error)
                 })?;
                 if let Ok(data) = frame.into_data() {
@@ -2014,9 +2013,9 @@ pub extern "C" fn tondo_rt_http_request_form(object: *mut NativeObject) -> *mut 
     let body = r.take_body();
     match (boundary, body) {
         (Some(Ok(boundary)), Some(body)) => {
-            let exceeded = r.exceeded.clone();
+            let answering = r.answering.clone();
             let body = body.map_err(move |error| {
-                note_exceeded(error.as_ref(), &exceeded);
+                note_exceeded(error.as_ref(), &answering.exceeded);
                 error
             });
             let stream = http_body_util::BodyDataStream::new(body);
