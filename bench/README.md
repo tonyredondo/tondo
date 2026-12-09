@@ -68,6 +68,23 @@ that waits once, for a task or a goroutine it starts. Each side compiles
 the same `callers.c` with the system's C compiler, Go's through cgo; without
 one, Tondo's test skips them and Go builds without them.
 
+`workers/` holds rows of the runtime alone, which have no twin in Go and
+are never compared with it: each is judged against the `tondo` before a
+change, `tondo test bench/workers --bench --compiler <revision>
+--regression-by instructions --max-regression <percent>`, and in a
+`--series`. `a round of stand-ins` holds every worker in a call of C on a
+pipe of its own, so that the runtime adds one in the place of a held one
+for the task left ready; then every call returns, and the round waits
+until the workers are back to their number, so that no retirement is left
+for the next. What the wake for a retirement owed costs, with every other
+worker asleep, shows in its instructions and cycles; its time is mostly
+the waits'. The counters count the threads there as the samples start,
+the workers given among them, not those the runtime adds after. A
+`tondo` before "Only a worker the runtime added retires" cannot run it:
+it lost a retirement some hundreds of rounds in, and the round waited
+for good, so `--compiler` with such a revision ends in a timeout that is
+that loss, not the tool's.
+
 `bench/baselines/table.json` holds what `bench/tondo` measured with the
 release tondo of this table's commit, on its machine and in its
 environment, with the instructions of each row: a change is judged

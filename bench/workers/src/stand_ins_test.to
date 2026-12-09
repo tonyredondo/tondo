@@ -1,0 +1,82 @@
+import std.diagnostics
+import std.env
+import std.ffi
+import std.testing
+import std.time
+
+/// The two ends of a pipe, as `pipe` writes them.
+extern type Ends = {
+    reading: ffi.CInt
+    writing: ffi.CInt
+}
+
+extern fn pipe(ends: Pointer[Ends]): ffi.CInt
+
+extern fn read(fd: ffi.CInt, buffer: Pointer[ffi.CChar], count: ffi.CSize): ffi.CSSize
+
+extern fn write(fd: ffi.CInt, data: ffi.CString, count: ffi.CSize): ffi.CSSize
+
+fn counted(name: String): Int {
+    diagnostics.metrics().find(each => each.name == name).map(each => each.value) ?? -1
+}
+
+fn opened(): Ends {
+    let made = ffi.allocate[Ends]()
+    unsafe {
+        assert(pipe(made) == 0, "no pipe")
+        let ends = made.read()
+        ffi.free(made)
+        ends
+    }
+}
+
+/// Says it began, then holds its worker in C until a byte comes.
+fn calls(ready: Sender[Unit], from: ffi.CInt) {
+    ready.send(())
+    let byte = ffi.allocate[ffi.CChar](1)
+    unsafe {
+        _ = read(from, byte, 1u64)
+        ffi.free(byte)
+    }
+}
+
+/// A round: every worker held in a call of C on a pipe of its own, so that
+/// the task that waits for them, ready, gets a stand-in; then every call
+/// returns, each that a stand-in took the place of owing a retirement,
+/// made while the other workers go to sleep; and the round ends once the
+/// workers are back to their number, so that no retirement is left for
+/// the next. Whether they came back within ten seconds.
+fn round(pipes: Array[Ends]): Bool {
+    let (ready, begun) = channel[Unit](pipes.length())
+    var calling: Array[Join[Unit]] = []
+    for each in pipes {
+        calling.push(spawn calls(ready.copy(), each.reading))
+    }
+    for _ in pipes {
+        _ = begun.receive()
+    }
+    for each in pipes {
+        unsafe {
+            _ = write(each.writing, "x", 1u64)
+        }
+    }
+    for each in calling {
+        each.wait()
+    }
+    let deadline = time.now()
+    for counted("workers.total") > pipes.length() and deadline.elapsed() < time.seconds(10) {
+        time.sleep(time.microseconds(100))
+    }
+    counted("workers.total") <= pipes.length()
+}
+
+// What the wake for a retirement costs with every other worker asleep
+// shows in the instructions of a round. A tondo before "Only a worker the
+// runtime added retires" (docs/decisions.md) cannot run it: some hundreds of
+// rounds in, a retirement was lost and a round waited for good, so that
+// `--compiler` with such a revision ends in a timeout, which is that loss
+// and not the tool's.
+test standIns {
+    let pipes = (0..env.workers()).map(_ => opened()).collect()
+    assert(testing.bench("a round of stand-ins", () => round(pipes)))
+}

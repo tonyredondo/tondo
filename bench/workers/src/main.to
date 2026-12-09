@@ -1,0 +1,6 @@
+// Rows of the runtime alone, which have no twin in Go: its benchmarks are
+// the tests of this project, each judged against the tondo before a change
+// (`tondo test bench/workers --bench --compiler HEAD --regression-by
+// instructions`), never against Go.
+
+fn main() {}
