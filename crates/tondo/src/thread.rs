@@ -14,7 +14,6 @@
 use crate::ast::BinOp;
 use crate::mir::*;
 use crate::types::Types;
-use std::collections::HashMap;
 
 /// The statements a block may hold to be copied into the ways into it.
 const SHORT: usize = 4;
@@ -297,8 +296,8 @@ fn fold(body: &mut Body, changing: &[bool], followed: &[bool]) -> bool {
     let mut blocks: Vec<usize> = (0..count).filter(|&b| number[b] != usize::MAX).collect();
     blocks.sort_by_key(|&b| number[b]);
     // What each block knows at its start: the same on every way into it.
-    let mut entry: Vec<Option<HashMap<Local, Known>>> = vec![None; count];
-    entry[0] = Some(HashMap::new());
+    let mut entry: Vec<Option<crate::hash::FastMap<Local, Known>>> = vec![None; count];
+    entry[0] = Some(crate::hash::FastMap::default());
     let mut changed = true;
     let mut rounds = 0;
     while changed && rounds < 20 {
@@ -360,7 +359,7 @@ fn fold(body: &mut Body, changing: &[bool], followed: &[bool]) -> bool {
 
 /// What a statement teaches of the locals followed, and what it makes
 /// stale; a fact never rests on what may change unseen.
-fn learn(statement: &Statement, known: &mut HashMap<Local, Known>, changing: &[bool], followed: &[bool]) {
+fn learn(statement: &Statement, known: &mut crate::hash::FastMap<Local, Known>, changing: &[bool], followed: &[bool]) {
     let (mut used, mut defined) = (Vec::new(), Vec::new());
     statement_locals(statement, &mut used, &mut defined);
     // A loan of a local may change it, as a call it is passed to.
@@ -436,7 +435,7 @@ fn mentions(fact: &Known, local: Local) -> bool {
 
 /// Folds what is known into a statement: a known variant's tag and the
 /// components of its payload, and tests of known constants.
-fn rewrite(statement: &mut Statement, known: &HashMap<Local, Known>, locals: &[crate::types::Ty]) -> bool {
+fn rewrite(statement: &mut Statement, known: &crate::hash::FastMap<Local, Known>, locals: &[crate::types::Ty]) -> bool {
     let mut folded = false;
     let Statement::Assign(place, value, _) = statement else { return false };
     match &mut **value {
