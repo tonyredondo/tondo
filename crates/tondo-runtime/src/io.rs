@@ -371,6 +371,22 @@ impl<P: Pieces> Arriving<P> {
     }
 }
 
+/// The host lets its pieces go, as its stream closes: they go at once, as a
+/// body of HTTP that tells its connection it is not wanted, and every read
+/// that waits for them wakes, to fail as the stream is closed.
+impl<P: Pieces> Drop for Arriving<P> {
+    fn drop(&mut self) {
+        let Arriving::Shared(waited) = self else { return };
+        let let_go = {
+            let mut held = waited.pieces.lock().unwrap_or_else(|e| e.into_inner());
+            (std::mem::take(&mut held.0), held.1.take())
+        };
+        // Dropped with no lock held, as dropping them may wake.
+        drop(let_go);
+        std::task::Wake::wake_by_ref(&*waited);
+    }
+}
+
 impl<P: Pieces> Waited<P> {
     fn wait(self: &Arc<Self>, context: &mut std::task::Context<'_>) -> std::task::Poll<()> {
         let task = context.waker();

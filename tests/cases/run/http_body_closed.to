@@ -1,0 +1,107 @@
+// Closing the stream of a body ends the reads that wait on it, at once,
+// with `closed`, and lets the body go: of a response's and of a request's,
+// whether the close comes before a read or as one waits. A response's
+// body let go closes its connection, which the server sees. A read that
+// waits is bounded by a receive with a timeout, not by a `within` around
+// the wait for its task, which crashes when its deadline ends that wait:
+// with that mended, the bound can be the task's wait again.
+import std.console
+import std.diagnostics
+import std.http
+import std.io
+import std.time
+
+fn readOne(body: io.Reader): String {
+    match body.readLine() {
+        ok(some(line)) => "the line {line}"
+        ok(none) => "the end"
+        err(error) => "{error}"
+    }
+}
+
+// Reads the first line, says so, and says what the next read gives.
+fn reader(body: io.Reader, said: Sender[String]) {
+    said.send(readOne(body))
+    said.send(readOne(body))
+}
+
+// Closes a body as a read of it waits, after that read's first line.
+fn closedAsItWaits(body: io.Reader): String {
+    let (said, heard) = channel[String](2)
+    spawn detached reader(body, said)
+    _ = heard.receive()
+    _ = body.close()
+    heard.receive(timeout: time.seconds(5)) ?? "still waiting"
+}
+
+// The TCP connections open, both of their ends counted.
+fn connections(): Int {
+    for metric in diagnostics.metrics() {
+        if metric.name == "sockets.tcp" {
+            return metric.value
+        }
+    }
+    -1
+}
+
+// Whether no more than `open` connections are left within 5 seconds.
+fn closedDownTo(open: Int): Bool {
+    let started = time.now()
+    for {
+        if connections() <= open {
+            return true
+        }
+        if started.elapsed() > time.seconds(5) {
+            return false
+        }
+        time.sleep(time.milliseconds(10))
+    }
+}
+
+fn main(): !(http.HttpError | io.IoError) {
+    let (silent, silentBody) = io.pipe()
+    let (lines, linesBody) = io.pipe()
+    var app = http.App()
+    app.get("/silent", _ => http.Reply.stream(silentBody, contentType: "text/plain"))
+    app.get("/lines", _ => http.Reply.stream(linesBody, contentType: "text/plain"))
+    app.post(
+        "/before",
+        (request) {
+            let body = request.body()
+            _ = body.close()
+            http.Reply.text(readOne(body))
+        },
+    )
+    app.post("/waiting", request => http.Reply.text(closedAsItWaits(request.body())))
+    let server = app.start()?
+    let client = http.Client(baseUrl: server.url())
+
+    let open = connections()
+    let before = client.get("/silent")?.body()
+    _ = before.close()
+    console.println("a response's body closed before a read: {readOne(before)}")
+    _ = lines.writeLine("first")
+    let waiting = client.get("/lines")?.body()
+    console.println("a response's body closed as a read waits: {closedAsItWaits(waiting)}")
+    console.println("their connections closed: {closedDownTo(open)}")
+
+    let (sending, sent) = io.pipe()
+    let (more, moreSent) = io.pipe()
+    _ = sending.writeLine("first")
+    _ = more.writeLine("first")
+    let closedBefore = client.post("/before", body: http.Body.stream(sent))?.text()?
+    console.println("a request's body closed before a read: {closedBefore}")
+    let closedWaiting = client.post("/waiting", body: http.Body.stream(moreSent))?.text()?
+    console.println("a request's body closed as a read waits: {closedWaiting}")
+    _ = sending.close()
+    _ = more.close()
+    _ = silent.close()
+    _ = lines.close()
+    server.stop()
+}
+
+// expect-stdout: a response's body closed before a read: closed
+// expect-stdout: a response's body closed as a read waits: closed
+// expect-stdout: their connections closed: true
+// expect-stdout: a request's body closed before a read: closed
+// expect-stdout: a request's body closed as a read waits: closed
