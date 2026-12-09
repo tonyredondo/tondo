@@ -594,5 +594,8 @@ TONDO=target/release/tondo tondo run bench/compile.to -- --guard
 `--old` measures another `tondo` in turns with this one, and fails on a row
 that costs more than 5% more. `--guard`, which the Nightly runs, fails when
 the generated project of 8 times the lines costs more than 10 times as
-much, and names the part of the compiler that grew the most:
+much, or a program of one function of 8 times the lines, 1,500 and
+12,000, does, but for that function's build, held to 14 times until three
+steps that grow as the square of its length are mended (docs/pending.md);
+it names the part of the compiler that grew the most:
 `TONDO_COMPILE_TIMES=1` makes `tondo` say how long each part takes.

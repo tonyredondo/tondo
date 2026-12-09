@@ -18,9 +18,11 @@
 // when both are one executable, which compares nothing, unless `--same`.
 //
 // With `--guard` it checks and builds the generated project of `--size`
-// lines, 24,000 by default, and of 8 times as many, and fails when either
-// costs more than 10 times as much, naming the part of the compiler that
-// grew the most, which `TONDO_COMPILE_TIMES` times (A2).
+// lines, 24,000 by default, and of 8 times as many, and a program of one
+// function of 1,500 lines and of 8 times as many, and fails when any costs
+// more than 10 times as much, or the one function's build 14 times, naming
+// the part of the compiler that grew the most, which `TONDO_COMPILE_TIMES`
+// times (A2).
 //
 // It runs from the repository's root; `TONDO` names the `tondo` to measure,
 // `tondo` on PATH by default.
@@ -230,53 +232,133 @@ fn timed(
     (measured, parts(once(tondo, case, cache, false, true)?))
 }
 
-/// A2: the generated project at `size` lines and at 8 times as many, each
-/// command at most 10 times as costly.
+/// Writes a program of one function of about `lines` lines in `file`: a
+/// binding and a call on each two, all in one block, where a logpoint's
+/// site at each line checks every binding the lines before it gave a value.
+/// How many lines the function has.
+fn oneFunction(lines: Int, file: String): Int ! String {
+    var terms: Array[String] = []
+    for i in 1..21 {
+        terms.push("x * {2 * i + 1}")
+    }
+    var text = [
+        "import std.console",
+        "import std.env",
+        "",
+        "fn pick(k: Int, x: Int): Int {{",
+        "    if k == 0 {{",
+        "        return x + 1",
+        "    }}",
+        "    return {terms.join(" + ")}",
+        "}}",
+        "",
+        "fn many(n: Int): Int {{",
+        "    var t = 0",
+    ]
+    let calls = lines / 2
+    for k in 0..calls {
+        text.push("    let c{k} = {k}")
+        text.push("    t += pick(c{k}, n)")
+    }
+    for line in [
+        "    return t",
+        "}}",
+        "",
+        "fn main() {{",
+        "    console.println(\"{{many(env.args().length())}}\")",
+        "}}",
+    ] {
+        text.push(line)
+    }
+    fs.writeText(file, "{text.join("\n")}\n").mapErr(e => "cannot write {file}: {e}")?
+    calls * 2 + 4
+}
+
+/// A2: the generated project at `size` lines and at 8 times as many, and
+/// one function of 1,500 lines and of 8 times as many, each command at most
+/// 10 times as costly, but the one function's build, at most 14 times.
 fn guard(tondo: String, size: Int, runs: Int, counting: Bool, scratch: String): !String {
     let (small, large) = (path.join(scratch, "small"), path.join(scratch, "large"))
-    let smallLines = generated(tondo, size, small)?
-    let largeLines = generated(tondo, size * 8, large)?
+    let (shortFile, longFile) = (path.join(scratch, "short.to"), path.join(scratch, "long.to"))
+    // One function of many lines, a binding and a call on each two: a step
+    // that checked each binding at each later line's latent site grew as the
+    // cube of its length, 463 times from the one to the other, and grows with
+    // it now (docs/decisions.md). Building it still grows 12.0 times, as three
+    // steps grow as the square of its length: the regions pass's
+    // `Flow::holders_in`, and Cranelift's `VCode::extend_into_cold_blocks` and
+    // what grows in `VCode::emit` (docs/pending.md). Its bound is 14 until the
+    // last of them is mended, and then 10, as the others'.
+    let pairs = [
+        (
+            "generated project",
+            small,
+            large,
+            generated(tondo, size, small)?,
+            generated(tondo, size * 8, large)?,
+            10.0,
+        ),
+        (
+            "one function",
+            shortFile,
+            longFile,
+            oneFunction(1500, shortFile)?,
+            oneFunction(1500 * 8, longFile)?,
+            14.0,
+        ),
+    ]
     var lines: Array[String] = [
-        "| Command | {smallLines} lines | {largeLines} lines | Growth | Part that grew the most |",
-        "|---|---:|---:|---:|---|",
+        "| Program | Command | Lines | Cost | 8 times the lines | Cost | Growth | Part that grew the most |",
+        "|---|---|---:|---:|---:|---:|---:|---|",
     ]
     var failed: Array[String] = []
-    for (index, kind) in [Kind.Check, Kind.Build].enumerate() {
-        let smaller = Case { program: "generated", kind, target: small }
-        let larger = Case { program: "generated", kind, target: large }
-        let (before, beforeParts) =
-            timed(tondo, smaller, path.join(scratch, "small-{index}"), runs, counting)?
-        let (after, afterParts) =
-            timed(tondo, larger, path.join(scratch, "large-{index}"), runs, counting)?
-        let growth = if counting {
-            after.instructions / before.instructions
-        } else {
-            after.nanoseconds / before.nanoseconds
-        }
-        var (worst, worstGrowth) = ("", 0.0)
-        for (name, ms) in afterParts {
-            let grew = ms / (beforeParts.get(name) ?? ms).max(0.01)
-            // Parts that take a few milliseconds even when large grow by noise.
-            if ms > 50.0 and grew > worstGrowth {
-                (worst, worstGrowth) = (name, grew)
+    var index = 0
+    for (program, smallTarget, largeTarget, smallLines, largeLines, bound) in pairs {
+        for kind in [Kind.Check, Kind.Build] {
+            let smaller = Case { program, kind, target: smallTarget }
+            let larger = Case { program, kind, target: largeTarget }
+            let (before, beforeParts) =
+                timed(tondo, smaller, path.join(scratch, "small-{index}"), runs, counting)?
+            let (after, afterParts) =
+                timed(tondo, larger, path.join(scratch, "large-{index}"), runs, counting)?
+            index += 1
+            let growth = if counting {
+                after.instructions / before.instructions
+            } else {
+                after.nanoseconds / before.nanoseconds
             }
+            var (worst, worstGrowth) = ("", 0.0)
+            for (name, ms) in afterParts {
+                let grew = ms / (beforeParts.get(name) ?? ms).max(0.01)
+                // Parts that take a few milliseconds even when large grow by noise.
+                if ms > 50.0 and grew > worstGrowth {
+                    (worst, worstGrowth) = (name, grew)
+                }
+            }
+            // A command whose parts all take a few milliseconds names none.
+            let most = if worst == "" { "—" } else { "{worst}, {worstGrowth.toFixed(1)}×" }
+            let limit = match kind {
+                Kind.Build => bound
+                _ => 10.0
+            }
+            let mark = if growth > limit { " ⚠" } else { "" }
+            if mark != "" {
+                failed.push(
+                    "{program}: {command(kind)} grew {growth.toFixed(1)} times, past {limit.toFixed(0)}, most in {most}",
+                )
+            }
+            let (shownBefore, shownAfter) = if counting {
+                (millions(before.instructions), millions(after.instructions))
+            } else {
+                (shown(before.nanoseconds), shown(after.nanoseconds))
+            }
+            lines.push(
+                "| {program} | {command(kind)} | {smallLines} | {shownBefore} | {largeLines} | {shownAfter} | {growth.toFixed(1)}×{mark} | {most} |",
+            )
         }
-        let mark = if growth > 10.0 { " ⚠" } else { "" }
-        if mark != "" {
-            failed.push("{command(kind)} grew {growth.toFixed(1)} times, most in {worst}")
-        }
-        let (shownBefore, shownAfter) = if counting {
-            (millions(before.instructions), millions(after.instructions))
-        } else {
-            (shown(before.nanoseconds), shown(after.nanoseconds))
-        }
-        lines.push(
-            "| {command(kind)} | {shownBefore} | {shownAfter} | {growth.toFixed(1)}×{mark} | {worst}, {worstGrowth.toFixed(1)}× |",
-        )
     }
     report(lines, "")?
     if not failed.isEmpty() {
-        fail "grew more than 10 times for 8 times the lines: {failed.join("; ")}"
+        fail "grew past its bound for 8 times the lines: {failed.join("; ")}"
     }
 }
 
