@@ -165,14 +165,16 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
             // `rested`: back from a wait, it has not looked since.
             let (mut looked, mut stealing, mut rested) = (false, false, false);
             loop {
+                // Back from a wait, either may hold a wake sent to it for
+                // another, as a task's or a timer's (`asleep_in`), which goes
+                // on while anything waits (testing/models/tests/wake.to):
+                // main, once the program ended, while the ending waits for
+                // the other tasks' cleanups, as much as a thread with an end.
                 if main && program_ended(&queue) {
-                    leaves(queue, seeker.take(), false, unkept);
+                    leaves(queue, seeker.take(), rested, unkept);
                     return Some(MAIN_STATUS.load(Ordering::SeqCst) as i32);
                 }
                 if until.is_some_and(|until| until()) {
-                    // Back from a wait, it may hold a wake sent to it for
-                    // another, as a timer's (`asleep_in`), which goes on
-                    // while anything waits (testing/models/tests/wake.to).
                     leaves(queue, seeker.take(), rested, unkept);
                     return Some(0);
                 }
