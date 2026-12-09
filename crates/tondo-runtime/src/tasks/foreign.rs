@@ -376,8 +376,11 @@ fn watch_held(held: &mut Vec<(u64, Instant)>) -> Watched {
         // retired, stays on no task: nobody is asked to give way for it, and
         // it is passed over before the lock, as a hint the look under the
         // lock confirms, which would only refuse it and use up the passes
-        // over which a seed draws the stops at `Point::Mark`.
-        let runs = !next.free.load(Ordering::Relaxed);
+        // over which a seed draws the stops at `Point::Mark`. Read as the
+        // look under the lock reads it: a worker that took the slot of one
+        // that retired cleared `free` after it moved the count, and the count
+        // read after is the one it moved, not the old worker's.
+        let runs = !next.free.load(Ordering::Acquire);
         let mut look = (*seen, *since);
         let still = stayed(&mut look, next.turns.load(Ordering::Relaxed), runs, now);
         (*seen, *since) = look;
