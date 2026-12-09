@@ -255,3 +255,4 @@ fn main() {
 // expect-stdout: {"name":"Ada","scores":[1,2],"tags":{"x":1},"inner":{"number":"5"},"email":"e","nickname":"n"} Ada some(Email(e))
 // expect-stdout: ok(42) true
 // expect-stdout: 26 own
+// expect-no-static: it loads libraries, which a static executable cannot
