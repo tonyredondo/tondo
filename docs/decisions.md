@@ -11191,8 +11191,9 @@ answers only for an unwinding begun (a check with a value in hand
 delivers no other task's panic, above), the cancellation's check answers
 only for the task's own cancel, and the `within`, ending with the mark
 still set, let it go as a deadline that passed with no check after it:
-the block gave its `ok` with the zeros. The natives of the library had been mended for this (a wait that a
-deadline ends gives back nothing, above); those of the tasks had not.
+the block gave its `ok` with the zeros. The natives of the library had
+been mended for this (a wait that a deadline ends gives back nothing,
+above); those of the tasks had not.
 
 Past a deadline, a join of a text, an array's `wait()`, a lock's `update`
 and a context's computed value crashed; `wait(timeout:)`, `receive()` and
@@ -11222,6 +11223,7 @@ the runtime that can come back so:
 | a group's `wait()` and `waitOrCancel()`, and an array's `waitOrCancel()` through them (`tondo_rt_group_settle`) | an index | no | -2 | no: the plain check, before any value is taken |
 | `Barrier.wait()` (`tondo_rt_barrier_wait`) | `Bool` | no | false | no: the plain check |
 | `time.sleep`, a virtual clock's waits | nothing | | | no: the plain check |
+| a live build's: a panic held for a fix (`live::wait_for_patch`), a statement held for a reload (`live::park`) | whether a fix came; nothing | no | false | no: the held panic goes on unwinding; past the statement's probe, the next check takes the deadline, as after `tasks.checkpoint()` |
 | a host thread's, the poller's and the runtime's futures' waits (`io::host_cancellable`, `io::wait_in`, `http::wait`) | | | null | yes, since the decision above |
 | a `spawn` within a limit, waiting for a place (`limits::taken`) | a `Join` | yes | a task that holds no place | not mended here: the task is made though the wait ended, and no check follows a spawn; the next series |
 
