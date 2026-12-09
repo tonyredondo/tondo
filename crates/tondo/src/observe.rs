@@ -2178,8 +2178,11 @@ pub fn read(path: &std::path::Path, view: View, json: bool) -> Result<(), String
         View::Locals(..) | View::Print(..) if dump["values_off"] == true => {
             return Err("this dump has no values: the program ran with TONDO_DUMP_VALUES=off".into());
         }
+        View::Locals(..) | View::Print(..) if kept_values(&dump) == 0 && values_missing(&dump).is_some() => {
+            return Err(format!("this dump has no values: {}", values_missing(&dump).unwrap_or_default()));
+        }
         View::Locals(task, frame) => {
-            let frame = dump_frame(&dump, &tasks, task, frame)?;
+            let frame = dump_frame(&dump, &tasks, task, frame).map_err(|e| with_values_missing(&dump, e))?;
             if json {
                 return shown("locals", frame.clone());
             }
@@ -2192,9 +2195,11 @@ pub fn read(path: &std::path::Path, view: View, json: bool) -> Result<(), String
             format!("{}\n{}", frame["at"].as_str().unwrap_or_default(), lines.join("\n"))
         }
         View::Print(path_of, task, frame) => {
-            let frame = dump_frame(&dump, &tasks, task, frame)?;
-            let value = dumped_value(frame, &path_of)
-                .ok_or(format!("no binding or part `{path_of}` in {}", frame["at"].as_str().unwrap_or_default()))?;
+            let frame = dump_frame(&dump, &tasks, task, frame).map_err(|e| with_values_missing(&dump, e))?;
+            let value = dumped_value(frame, &path_of).ok_or_else(|| {
+                let missing = format!("no binding or part `{path_of}` in {}", frame["at"].as_str().unwrap_or_default());
+                with_values_missing(&dump, missing)
+            })?;
             if json {
                 return shown("value", value.clone());
             }
@@ -3052,6 +3057,7 @@ fn why(dump: &Value) -> Value {
     found["bytes"] = heap["bytes"].clone();
     if let Some(why) = values_missing(dump) {
         found["values_missing"] = json!(why);
+        found["values_kept"] = json!(kept_values(dump));
     }
     found
 }
@@ -3059,6 +3065,28 @@ fn why(dump: &Value) -> Value {
 /// Why a dump has no values of the bindings, or fewer than its frames hold.
 fn values_missing(dump: &Value) -> Option<&str> {
     dump["values_cut"].as_str().or(dump["values_left_out"].as_str())
+}
+
+/// How many values of the bindings a dump kept.
+fn kept_values(dump: &Value) -> usize {
+    dump["values"].as_array().map_or(0, Vec::len)
+}
+
+/// What a dump says of the values it is missing, in a line: that it has
+/// none, or that those it has stop short, and why.
+fn values_line(why: &str, kept: usize) -> String {
+    match kept {
+        0 => format!("no values: {why}"),
+        _ => format!("values cut short: {why}"),
+    }
+}
+
+/// A binding not found in a dump, with why when its values stop short.
+fn with_values_missing(dump: &Value, error: String) -> String {
+    match values_missing(dump) {
+        Some(why) => format!("{error}; {}", values_line(why, kept_values(dump))),
+        None => error,
+    }
 }
 
 /// The tasks that ended with an error that their handle holds and nobody
@@ -3468,7 +3496,8 @@ fn why_text(found: &Value) -> String {
         }
     }
     if let Some(why) = found["values_missing"].as_str() {
-        out.push_str(&format!("no values: {why}\n"));
+        let kept = found["values_kept"].as_u64().unwrap_or(0) as usize;
+        out.push_str(&format!("{}\n", values_line(why, kept)));
     }
     let list = |key: &str| found[key].as_array().map_or(&[][..], Vec::as_slice);
     // The scheduler's, which no change to the program mends.
@@ -3785,7 +3814,7 @@ fn summary(dump: &Value) -> String {
         out.push_str(&format!("no objects: {why}\n"));
     }
     if let Some(why) = values_missing(dump) {
-        out.push_str(&format!("no values: {why}\n"));
+        out.push_str(&format!("{}\n", values_line(why, kept_values(dump))));
     }
     let tasks = tasks(dump);
     let mut states: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
@@ -4045,18 +4074,31 @@ fn object_text(object: &Value) -> String {
 #[cfg(test)]
 mod tests {
     /// A dump whose values were cut short or left out says why, in `why`
-    /// and in its summary: no real dump of the tests has either.
+    /// and in its summary, and as `locals` and `print` find none: that it
+    /// has none, or that those it has stop short. No real dump of the tests
+    /// has either.
     #[test]
     fn a_dump_says_why_its_values_are_missing() {
         for field in ["values_cut", "values_left_out"] {
-            let dump =
-                serde_json::json!({ "reason": "panic", "message": "panic[P0001]: a", "tasks": [], field: "why" });
-            let found = super::why(&dump);
-            assert_eq!(found["values_missing"], "why");
-            assert!(super::why_text(&found).lines().any(|line| line == "no values: why"));
-            assert!(super::summary(&dump).lines().any(|line| line == "no values: why"));
+            for (values, line) in [(vec![], "no values: why"), (vec!["a value"], "values cut short: why")] {
+                let dump = serde_json::json!({
+                    "reason": "panic", "message": "panic[P0001]: a", "tasks": [], "values": values, field: "why"
+                });
+                let found = super::why(&dump);
+                assert_eq!(found["values_missing"], "why");
+                assert!(super::why_text(&found).lines().any(|said| said == line));
+                assert!(super::summary(&dump).lines().any(|said| said == line));
+            }
         }
         assert!(super::why(&serde_json::json!({ "tasks": [] })).get("values_missing").is_none());
+        let none = serde_json::json!({ "dump": 1, "tasks": [], "values": [], "values_cut": "why" });
+        assert_eq!(super::with_values_missing(&none, "not found".into()), "not found; no values: why");
+        let file = std::env::temp_dir().join(format!("tondo-values-missing-{}.json", std::process::id()));
+        std::fs::write(&file, none.to_string()).unwrap();
+        let read = |view| super::read(&file, view, false);
+        assert_eq!(read(super::View::Locals(None, 0)), Err("this dump has no values: why".into()));
+        assert_eq!(read(super::View::Print("a".into(), None, 0)), Err("this dump has no values: why".into()));
+        let _ = std::fs::remove_file(&file);
     }
 
     #[cfg(target_os = "linux")]
