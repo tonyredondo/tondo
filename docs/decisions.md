@@ -11744,9 +11744,12 @@ time within one `poll_next_field` and, at the body's end, fails with
 `IncompleteStream` before it looks at the bytes it just took: a form
 whose last bytes came with the body's end failed. The server's reader of
 a form (`form_reader`) gives the end a poll after the data it came with.
-No case can bring that order about through hyper, whose channel for a
-request's body gives the end a turn of its connection after the data; a
-unit test drives it, with multer alone failing it. Nothing is reported
+The first of multer's two polls takes what the body has until it waits,
+so the last bytes and the end must both come between the two: hyper,
+which ends a body of a known length in the turn of its connection that
+sends its last bytes, sends them so only when another worker polls the
+connection in that moment. No case brings that race about; a unit test
+drives the order, with multer alone failing it. Nothing is reported
 upstream now.
 
 ## A thread looks its stack up only while memory is sampled
