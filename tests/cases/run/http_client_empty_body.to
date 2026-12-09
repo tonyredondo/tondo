@@ -48,10 +48,15 @@ fn main(): !http.HttpError {
         right += answered
     }
     console.println("{right} of 1280 requests sent as they were made")
-    var hooked = http.Client(baseUrl: server.url(), timeout: time.milliseconds(100))
+    // The request that must be answered has no timeout, which a stop of the
+    // whole program, as the cases make for up to 150 ms, could pass; the
+    // one that must not be has 100 ms, against a second.
+    var hooked = http.Client(baseUrl: server.url())
     hooked.use((request, next) => next(request)?)
     console.println("hooked: {hooked.get("/size")?.text()?}")
-    match hooked.get("/slow") {
+    var hasty = http.Client(baseUrl: server.url(), timeout: time.milliseconds(100))
+    hasty.use((request, next) => next(request)?)
+    match hasty.get("/slow") {
         ok(response) => console.println("hooked, slow: {response.text()?}")
         err(error) => console.println("hooked, slow: {error}")
     }
