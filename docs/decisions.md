@@ -11374,7 +11374,13 @@ be found waiting for is the scheduler's queue (QUEUE), which the copy
 takes only when a value's `debug.View` starts or wakes a task: a value
 shows its structure, and no `Display` of the program runs there.
 `lock_named` keeps its name for that. The copy a logpoint makes takes
-none of these: it shows its own frame alone, without `standing()`, and
-what it shows runs while the other threads run, as the program at that
-line would; a lock it meets held waits until its deadline, and the
+none of the lists: it shows its own frame alone, without `standing()`,
+and what it shows runs while the other threads run, as the program at
+that line would. What a free or an allocation takes is held for it as
+for a dump's copy, since in a debug build every free takes a shard of the
+objects: one that another thread held as the copy was made kept the copy,
+and the program's thread that waits for it, three seconds. One that stays
+held 50 ms now gives the logpoint no values, as a copy that gives none
+did, at once; any other lock it meets held, as one a value's
+`debug.View` takes, still waits until the copy's deadline, and the
 logpoint shows what came.

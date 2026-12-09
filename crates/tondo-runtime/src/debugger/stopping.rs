@@ -925,19 +925,20 @@ pub(super) fn rendered(
         // while it is made so that it finds them free. A logpoint's copy
         // shows its own frame alone, and takes none of the lists: what it
         // shows runs while the other threads run, as the program at that
-        // line would.
-        let held = match alone {
-            true => None,
-            false => match crate::tasks::copy_locks(COPY_LOCKS) {
-                Ok(held) => Some(held),
-                Err(lock) => {
-                    unsafe { (libc::close(ends[0]), libc::close(ends[1])) };
-                    let lock = crate::tasks::lock_named(lock).unwrap_or_else(|| format!("the lock at {lock:#x}"));
-                    let why = crate::diagnostics::held_text(&lock, COPY_LOCKS);
-                    missing = Some(Missing::LeftOut(crate::diagnostics::missing_text(why, skipped > 0)));
-                    break;
-                }
-            },
+        // line would. What a free takes it does take, as a debug build's
+        // frees each take a shard of the objects: one held by another
+        // thread as the copy was made would keep the copy, and the program's
+        // thread that waits for it, until the deadline. One that stays held
+        // gives a logpoint no values, as a copy that gives none.
+        let held = match crate::tasks::copy_locks(COPY_LOCKS, !alone) {
+            Ok(held) => held,
+            Err(lock) => {
+                unsafe { (libc::close(ends[0]), libc::close(ends[1])) };
+                let lock = crate::tasks::lock_named(lock).unwrap_or_else(|| format!("the lock at {lock:#x}"));
+                let why = crate::diagnostics::held_text(&lock, COPY_LOCKS);
+                missing = Some(Missing::LeftOut(crate::diagnostics::missing_text(why, skipped > 0)));
+                break;
+            }
         };
         match copy() {
             -1 => {

@@ -522,17 +522,23 @@ pub(crate) fn lock_named(address: usize) -> Option<String> {
 /// shard nor the queue; then what a free or an allocation takes, which a
 /// holder of any of those may do. In arrays, as an allocation while a
 /// shard of the objects is held could want to track itself in it.
-pub(crate) fn copy_locks(within: Duration) -> Result<impl Sized, usize> {
+///
+/// The lists only with `lists`: a logpoint's copy shows its own frame
+/// alone, and takes what a free or an allocation takes, not the lists.
+pub(crate) fn copy_locks(within: Duration, lists: bool) -> Result<impl Sized, usize> {
     fn held<T>(lock: &'static Mutex<T>, waiting: Waiting) -> Result<MutexGuard<'static, T>, usize> {
         held_within(lock, waiting).ok_or(lock as *const Mutex<T> as usize)
     }
     let waiting = Waiting::Until(Instant::now() + within);
     let mut shards: [Option<MutexGuard<'static, Tasks>>; SHARDS] = [const { None }; SHARDS];
-    for (slot, shard) in shards.iter_mut().zip(&TASKS) {
-        *slot = Some(held(&shard.0, waiting)?);
+    let (mut in_tondo, mut callers) = (None, None);
+    if lists {
+        for (slot, shard) in shards.iter_mut().zip(&TASKS) {
+            *slot = Some(held(&shard.0, waiting)?);
+        }
+        in_tondo = Some(held(&IN_TONDO, waiting)?);
+        callers = Some(held(&CALLERS, waiting)?);
     }
-    let in_tondo = held(&IN_TONDO, waiting)?;
-    let callers = held(&CALLERS, waiting)?;
     let positions = crate::strings::positions_held(waiting)?;
     let objects = match crate::heap::tracks_objects() {
         true => Some(crate::heap::objects_held(waiting)?),
@@ -571,7 +577,7 @@ mod tests {
             let running = std::sync::mpsc::channel();
             let copier = std::thread::spawn(move || {
                 running.0.send(()).unwrap();
-                let got = copy_locks(within);
+                let got = copy_locks(within, true);
                 (Instant::now(), got.map(drop))
             });
             running.1.recv().unwrap();
@@ -597,7 +603,7 @@ mod tests {
             let _ = go.1.recv();
         });
         taken.1.recv().unwrap();
-        assert!(copy_locks(Duration::from_millis(50)).is_err());
+        assert!(copy_locks(Duration::from_millis(50), true).is_err());
         let waiting = Waiting::Until(Instant::now() + Duration::from_secs(10));
         for shard in &TASKS {
             assert!(held_within(&shard.0, waiting).is_some(), "a shard of the tasks stayed held");
@@ -609,6 +615,36 @@ mod tests {
         }
         go.0.send(()).unwrap();
         holder.join().unwrap();
+    }
+
+    /// A logpoint's copy takes none of the lists, which another thread may
+    /// keep the while, and what a free takes as a dump's copy does: one of
+    /// those kept past the wait makes no copy, rather than a copy that would
+    /// wait for it, and the program's thread with it, until its deadline.
+    #[test]
+    fn a_logpoints_copy_takes_what_a_free_takes_and_none_of_the_lists() {
+        // Whether the locks of a logpoint's copy come within `within` while
+        // another thread keeps `lock` throughout.
+        fn while_kept<T: Send>(lock: &'static Mutex<T>, within: Duration) -> bool {
+            let (taken, go) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+            let holder = std::thread::spawn(move || {
+                let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+                taken.0.send(()).unwrap();
+                let _ = go.1.recv();
+            });
+            taken.1.recv().unwrap();
+            let came = copy_locks(within, false).is_ok();
+            go.0.send(()).unwrap();
+            holder.join().unwrap();
+            came
+        }
+        assert!(while_kept(&CALLERS, Duration::from_secs(10)), "a logpoint's copy waited for CALLERS");
+        assert!(while_kept(&TASKS[1].0, Duration::from_secs(10)), "a logpoint's copy waited for a shard of the tasks");
+        let slot = &crate::strings::POSITIONS[crate::strings::POSITION_SLOTS - 2];
+        assert!(
+            !while_kept(slot, Duration::from_millis(50)),
+            "a logpoint's copy did not wait for a slot of the positions"
+        );
     }
 
     /// The system's word for a wait on one of the runtime's locks names it.
