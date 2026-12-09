@@ -33,9 +33,27 @@
 //   none waits while one sleeps in the other place; the one woken takes the
 //   wake's `waking` as it comes back and looks. A thread that works until
 //   something, which leaves instead of looking, is here only as `leaves`
-//   says. What comes from outside the workers wakes one
-//   too, as a timer or a signal (`wake_one`), not asking whether one looks,
-//   and a task made ready by a thread of its own (`enqueue`).
+//   says, and `main`'s once the program ended leaves as it does
+//   (`program_ended`); one whose end has not come waits a RECHECK at a time
+//   (`rechecks`), back under the lock with no wake, counted meanwhile and
+//   reached by none. What comes from outside the workers wakes one too,
+//   not asking whether one looks (`wake_one`): a stray wake, a timer set, a
+//   task a worker that retires left, a future of the host made ready by a
+//   thread not a worker (`poll_soon`); and a task made ready by a thread of
+//   its own (`enqueue`).
+// - Apart, a timer is Task A's, and with no time it may be due whenever a
+//   worker looks, which fires it, or sleeps until it, which keeps it
+//   (`queue.ends`); an end set before the timer is taken to come after it.
+//   A worker back from a wait that left the timer kept by none at rest
+//   wakes one to keep it once it takes a task or leaves (`keep_timers`).
+//   The monitor counts a timer as due, as it will be.
+// - Apart, a future of the host is turned by a worker at its next turn,
+//   after the task it runs or when it finds nothing else to run, and is
+//   work for the monitor as a task is (`tasks_wait`).
+// - Left out: a second domain (wake_domains.to), the network's wait
+//   (workers_timer_network.to), stray wakes but those of `outside`, the
+//   wake of a worker that retires leaving nothing, and a leave but back
+//   from a wait.
 import std.model
 
 enum Task {
@@ -56,6 +74,11 @@ enum Phase {
     Woken
     // Apart, a thread that worked until something, gone.
     Gone
+    // Apart, its RECHECK over and not yet back under the lock: counted idle
+    // as `Woken` is, and reached by no wake.
+    Rechecks
+    // Apart, it took a task, and first keeps the timer it left unkept.
+    Keeps
 }
 
 type Worker = {
@@ -68,6 +91,14 @@ type Worker = {
     replaced: Bool
     // Apart, started by the monitor: one that retires.
     added: Bool = false
+    // Apart, at rest with an end by the timer (`queue.ends`).
+    keeps: Bool = false
+    // Apart, back from a wait that left the timer kept by none at rest
+    // (`back_from_wait`).
+    unkept: Bool = false
+    // With `rechecks`, a RECHECK came with nothing to look at since it
+    // slept: one such is taken per sleep, as the next would find the same.
+    rechecked: Bool = false
 }
 
 type Pool = {
@@ -82,17 +113,26 @@ type Pool = {
     waking: Bool = false
     // Apart, what comes from outside yet.
     outside: Array[Outside] = []
+    // Apart, a timer waits, Task A's (`queue.timers`).
+    timer: Bool = false
+    // Apart, a future of the host is ready that no worker turned
+    // (`HOST_READY_COUNT`).
+    host: Bool = false
 }
 
 // Apart, what comes from outside the workers, in turn.
 enum Outside {
-    // A wake for nothing yet, as a timer's or a signal's (`wake_one`).
+    // A wake for nothing yet, as a signal's (`wake_one`), or every
+    // sleeper's as the main task ends.
     Stray
     // Task A made ready by a thread of its own (`enqueue`).
     Arrives
-    // Task A due, as a timer's, which a worker that looks finds: its wake
-    // is `wake_one`'s.
-    Due
+    // A timer set, Task A's (`add_timer`).
+    Timer
+    // Task A left in the queue by a worker that retires (`wake_one`).
+    Left
+    // A future of the host made ready by a thread not a worker (`poll_soon`).
+    Host
 }
 
 // What the model leaves out or puts in, to see that the check finds it.
@@ -107,8 +147,19 @@ type Change = {
     // from a wake it leaves, as `work_until`'s thread does, and wakes one
     // with work waiting.
     leaves: Bool = false
-    // With `leaves`, it wakes one only as the seeker, as the code did before.
+    // With `leaves`, it wakes one only as the seeker, or to keep a timer,
+    // as `main`'s leave did until "The wakes a thread takes as it leaves are
+    // passed on".
     seekerPasses: Bool = false
+    // Apart, `main`'s worker works until something that does not come in the
+    // run: it waits a RECHECK at a time when it sleeps with no end.
+    rechecks: Bool = false
+    // With `rechecks`, a RECHECK over looks at nothing but its end, as the
+    // code did before.
+    recheckBlind: Bool = false
+    // Apart, the host's futures are not counted where a wake is passed on,
+    // nor by the monitor, as the code did before.
+    hostUnseen: Bool = false
 }
 
 // The tasks of both, once each.
@@ -134,13 +185,11 @@ fn idle(pool: Pool): Array[Int] {
     pool.workers.enumerate().filter(pair => pair.1.phase == Phase.Asleep).map(pair => pair.0)
 }
 
-// Asleep, or woken and not yet back under the lock: those the queue counts
-// idle.
+// Asleep, or woken or its RECHECK over and not yet back under the lock:
+// those the queue counts idle.
 fn counted(pool: Pool): Array[Int] {
-    pool.workers
-        .enumerate()
-        .filter(pair => pair.1.phase == Phase.Asleep or pair.1.phase == Phase.Woken)
-        .map(pair => pair.0)
+    let rests = [Phase.Asleep, Phase.Woken, Phase.Rechecks]
+    pool.workers.enumerate().filter(pair => rests.contains(pair.1.phase)).map(pair => pair.0)
 }
 
 // Apart, whom a wake for tasks may reach: those asleep among the given
@@ -185,8 +234,53 @@ fn nexts(pool: Pool): Array[Int] {
     pool.workers.enumerate().filter(pair => pair.1.next.isSome()).map(pair => pair.0)
 }
 
-fn work(pool: Pool): Bool {
-    not pool.queue.isEmpty() or waiting(pool) or not nexts(pool).isEmpty()
+// What waits for a worker, as the monitor sees it and as a worker that
+// passes a wake on does (`tasks_wait`, `anything_waits`).
+fn work(pool: Pool, change: Change): Bool {
+    not pool.queue.isEmpty() or
+        waiting(pool) or
+        not nexts(pool).isEmpty() or
+        pool.timer or
+        pool.host and not change.hostUnseen
+}
+
+// Apart, a wake as `wake_one` sends it: where the counts say one sleeps, if
+// any is counted.
+fn wakeOne(pool: Pool): Array[Pool] {
+    if counted(pool).isEmpty() { [pool] } else { notified(pool) }
+}
+
+// Apart, the timer waits with none at rest that keeps it, while one rests
+// to wake for it (`timer_unkept`).
+fn timerUnkept(pool: Pool): Bool {
+    pool.timer and not pool.workers.any(each => each.keeps) and not counted(pool).isEmpty()
+}
+
+// Apart, `keep_timers`: one woken if the timer is still unkept.
+fn keepTimers(pool: Pool): Array[Pool] {
+    if timerUnkept(pool) { wakeOne(pool) } else { [pool] }
+}
+
+// What a worker that took a task does next: keeps the timer it left
+// unkept, first, or runs it.
+fn onward(it: Worker): Phase {
+    if it.unkept { Phase.Keeps } else { Phase.Run }
+}
+
+// Apart, back under the lock after a wait: it takes its end from those that
+// keep the timer, a wake for tasks made meanwhile, and whether it left the
+// timer unkept.
+fn comesBack(pool: Pool, w: Int): Pool {
+    let it = worker(pool, w)
+    let came = it with {
+        phase: Phase.Look
+        timed: false
+        keeps: false
+        rechecked: false
+        seeker: it.seeker or pool.waking
+    }
+    let taken = changed(pool, w, came) with { waking: false }
+    changed(taken, w, came with { unkept: timerUnkept(taken) })
 }
 
 // One that sleeps, told to look.
@@ -194,14 +288,18 @@ fn told(pool: Pool, v: Int, seeker: Bool): Pool {
     changed(pool, v, worker(pool, v) with { phase: Phase.Look, timed: false, seeker })
 }
 
-// Found in the queue, or taken from another worker's: if it was the one
-// looking, it stops, and the next looks if more wait.
-fn found(pool: Pool, w: Int, task: Task, more: Bool): Pool {
+// Found in the queue, or taken from another worker's, `pool` what is left:
+// if it was the one looking, it stops, and the next looks if more wait;
+// apart, as the code does, the seeker counts what waits in the queue, in a
+// worker's own and the host's, however it found its task.
+fn found(pool: Pool, w: Int, task: Task, more: Bool, change: Change): Pool {
     let it = worker(pool, w)
+    let host = pool.host and not change.hostUnseen
+    let waits = waiting(pool) or not pool.queue.isEmpty() or host
     let after = it with {
         current: task
         seeker: false
-        phase: if more { Phase.WakeIdle } else { Phase.Run }
+        phase: if more or change.apart and it.seeker and waits { Phase.WakeIdle } else { onward(it) }
     }
     changed(pool, w, after) with { seeking: if it.seeker { false } else { pool.seeking } }
 }
@@ -223,7 +321,7 @@ fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
                                 it with {
                                     own: it.own.remove(task)
                                     current: some(task)
-                                    phase: Phase.Run
+                                    phase: onward(it)
                                 },
                             ),
                         ),
@@ -252,7 +350,8 @@ fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
                         own: model.Bag([])
                         next: none
                         seeker: false
-                        phase: if pool.queue.isEmpty() and left.isEmpty() {
+                        unkept: false
+                        phase: if pool.queue.isEmpty() and left.isEmpty() and not it.unkept {
                             Phase.Spare
                         } else {
                             Phase.Retiring
@@ -273,11 +372,12 @@ fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
                             model.step(
                                 "pop",
                                 found(
-                                    pool,
+                                    pool with { queue: rest },
                                     w,
                                     task,
                                     not rest.isEmpty() or it.seeker and waiting(pool),
-                                ) with { queue: rest },
+                                    change,
+                                ),
                             ),
                         )
                     }
@@ -290,7 +390,7 @@ fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
                                         v,
                                         other with { own: other.own.remove(task) },
                                     )
-                                    next.push(model.step("steal", found(stolen, w, task, false)))
+                                    next.push(model.step("steal", found(stolen, w, task, false, change)))
                                 }
                             }
                         }
@@ -299,21 +399,34 @@ fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
                 // Nothing found, or tasks too young to take: it counts itself
                 // idle, stops looking, and sleeps; for a moment only if tasks
                 // wait and nobody looks.
-                if pool.queue.isEmpty() and
+                let idles = pool.queue.isEmpty() and
                     it.own.isEmpty() and
                     it.next.isNone() and
                     not (it.seeker and not nexts(pool).isEmpty()) and
-                    free {
+                    free
+                // What the host has ready comes first.
+                if idles and pool.host {
+                    next.push(model.step("turn host", pool with { host: false }))
+                }
+                if idles and not pool.host {
                     let stopped = if it.seeker { false } else { pool.seeking }
                     let again = waiting(pool) and not stopped
+                    let after = it with {
+                        seeker: again
+                        timed: again or pool.timer
+                        keeps: pool.timer
+                        phase: Phase.Asleep
+                    }
+                    next.push(
+                        model.step("sleep", changed(pool, w, after) with { seeking: stopped or again }),
+                    )
+                }
+                // The timer, due.
+                if pool.timer and free {
                     next.push(
                         model.step(
-                            "sleep",
-                            changed(
-                                pool,
-                                w,
-                                it with { seeker: again, timed: again, phase: Phase.Asleep },
-                            ) with { seeking: stopped or again },
+                            "fire",
+                            pool with { timer: false, queue: union(pool.queue, [Task.A]) },
                         ),
                     )
                 }
@@ -324,7 +437,7 @@ fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
                             changed(
                                 pool,
                                 w,
-                                it with { current: some(task), next: none, phase: Phase.Run },
+                                it with { current: some(task), next: none, phase: onward(it) },
                             ),
                         ),
                     )
@@ -344,6 +457,7 @@ fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
                                             w,
                                             task,
                                             false,
+                                            change,
                                         ),
                                     ),
                                 )
@@ -381,31 +495,59 @@ fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
                     ),
                 )
             }
+            // Apart, a thread whose end has not come and that sleeps with no
+            // end: its RECHECK over, it waits for the lock.
+            Phase.Asleep if change.rechecks and w == 0 and not it.rechecked => {
+                next.push(model.step("recheck", changed(pool, w, it with { phase: Phase.Rechecks })))
+            }
+            // Back under the lock: it looks if there is something to look at,
+            // which a wake that reached nobody may have been sent for, or
+            // sleeps again.
+            Phase.Rechecks => {
+                let worth = pool.waking or work(pool, change)
+                let after = if worth and not change.recheckBlind {
+                    comesBack(pool, w)
+                } else {
+                    changed(pool, w, it with { phase: Phase.Asleep, rechecked: true })
+                }
+                next.push(model.step("recheck back", after))
+            }
             // Apart, back under the lock: it takes a wake for tasks made
             // meanwhile, and looks.
             Phase.Woken => {
-                let back = it with {
-                    phase: Phase.Look
-                    timed: false
-                    seeker: it.seeker or pool.waking
-                }
-                let taken = changed(pool, w, back) with { waking: false }
+                let taken = comesBack(pool, w)
                 if not (change.leaves and w == 0) {
                     next.push(model.step("back", taken))
                     continue
                 }
                 // Or it leaves: as the seeker it stops, and it wakes one if
-                // work waits, as the wake it took may have been another's.
+                // work waits, as the wake it took may have been another's;
+                // else it keeps the timer it left unkept.
+                let back = worker(taken, w)
                 let gone = changed(taken, w, back with { phase: Phase.Gone, seeker: false })
-                let passes = (back.seeker or not change.seekerPasses) and work(gone)
+                let passes = (back.seeker or not change.seekerPasses) and work(gone, change)
                 let after = if back.seeker { gone with { seeking: false } } else { gone }
-                for each in if passes { notified(after) } else { [after] } {
+                let woken = if passes {
+                    wakeOne(after)
+                } else if back.unkept {
+                    keepTimers(after)
+                } else {
+                    [after]
+                }
+                for each in woken {
                     next.push(model.step("back", each))
+                }
+            }
+            // Apart, `keep_timers` once it took a task.
+            Phase.Keeps => {
+                let runs = changed(pool, w, it with { phase: Phase.Run, unkept: false })
+                for after in keepTimers(runs) {
+                    next.push(model.step("keep timers", after))
                 }
             }
             // `wake_idle`, whose worker then goes on.
             Phase.WakeIdle => {
-                let runs = changed(pool, w, it with { phase: Phase.Run })
+                let runs = changed(pool, w, it with { phase: onward(it) })
                 if change.apart {
                     let wakes = not pool.seeking and not counted(pool).isEmpty()
                     let woken = if wakes {
@@ -464,10 +606,14 @@ fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
                         ),
                     )
                 }
+                // The task ends, and the worker's next turn begins with what
+                // the host has ready.
                 next.push(
                     model.step(
                         "finish",
-                        changed(pool, w, it with { current: none, phase: Phase.Look }),
+                        changed(pool, w, it with { current: none, phase: Phase.Look }) with {
+                            host: false
+                        },
                     ),
                 )
                 // A long call of C, or a task a tool holds: the worker runs nothing else.
@@ -477,7 +623,7 @@ fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
                 // The monitor starts another when tasks wait and nobody is
                 // idle, which is told to look.
                 let resting = if change.apart { counted(pool) } else { idle(pool) }
-                if not it.replaced and resting.isEmpty() and work(pool) {
+                if not it.replaced and resting.isEmpty() and work(pool, change) {
                     for (v, other) in pool.workers.enumerate() {
                         if other.phase == Phase.Spare {
                             let replaced = changed(pool, w, it with { replaced: true })
@@ -499,12 +645,12 @@ fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
                     }
                 }
                 // And one that sleeps is told to look, even if it replaced this one already.
-                if change.apart and not pool.seeking and work(pool) and not resting.isEmpty() {
+                if change.apart and not pool.seeking and work(pool, change) and not resting.isEmpty() {
                     for after in notified(pool with { seeking: true, waking: true }) {
                         next.push(model.step("monitor wakes", after))
                     }
                 }
-                if not change.apart and not pool.seeking and work(pool) {
+                if not change.apart and not pool.seeking and work(pool, change) {
                     for v in idle(pool) {
                         next.push(
                             model.step("monitor wakes", told(pool, v, true) with { seeking: true }),
@@ -535,16 +681,15 @@ fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
     match pool.outside.first() {
         some(event) => {
             let rest = pool with { outside: pool.outside.iter().skip(1).collect() }
-            let counts = not counted(pool).isEmpty()
+            let anyCounted = not counted(pool).isEmpty()
             let woken = match event {
-                Outside.Stray => if counts { notified(rest) } else { [rest] }
-                Outside.Due => {
-                    let queued = rest with { queue: union(rest.queue, [Task.A]) }
-                    if counts { notified(queued) } else { [queued] }
-                }
+                Outside.Stray => wakeOne(rest)
+                Outside.Timer => wakeOne(rest with { timer: true })
+                Outside.Left => wakeOne(rest with { queue: union(rest.queue, [Task.A]) })
+                Outside.Host => wakeOne(rest with { host: true })
                 Outside.Arrives => {
                     let queued = rest with { queue: union(rest.queue, [Task.A]) }
-                    if not pool.seeking and counts {
+                    if not pool.seeking and anyCounted {
                         notified(queued with { seeking: true, waking: true })
                     } else {
                         [queued]
@@ -587,10 +732,10 @@ fn begun(): Pool {
     }
 }
 
-// Apart, `main`'s worker asleep and one the monitor added asleep too, as
-// after a call of C that returned and the retirement it owed: a stray wake
-// comes, then `then`.
-fn strayThen(then: Outside): Pool {
+// Apart, `main`'s worker asleep and one the monitor added asleep too, with
+// no retirement owed, as while the call of C it was added for still runs,
+// a worker left out here: then what comes from outside.
+fn asleepThen(outside: Array[Outside]): Pool {
     Pool {
         workers: [
             notStarted() with { phase: Phase.Asleep },
@@ -602,9 +747,16 @@ fn strayThen(then: Outside): Pool {
         todo: model.Bag([])
         seeking: false
         surplus: 0
-        outside: [Outside.Stray, then]
+        outside
     }
 }
+
+// A stray wake first, as the wake of every sleeper when the main task ends,
+// then `then`.
+fn strayThen(then: Outside): Pool {
+    asleepThen([Outside.Stray, then])
+}
+
 
 fn check(change: Change, start: Pool): model.Checked ! model.Violation {
     // A task runs on one worker at a time.
@@ -621,11 +773,28 @@ fn check(change: Change, start: Pool): model.Checked ! model.Violation {
         pool.queue.isEmpty() and
             nexts(pool).isEmpty() and
             not waiting(pool) and
+            not pool.timer and
+            not pool.host and
             pool.workers.all(
                 each => each.current.isNone() or not change.cEnds and each.phase == Phase.C,
             )
     }
     model.check(start, pool => steps(pool, change), holds: [oneWorker], ends: some(allDone))
+}
+
+// The states of each start, or the first that breaks.
+fn counts(change: Change, starts: Array[Pool]): Array[Int] {
+    starts.map(start => model.expect(check(change, start)).states)
+}
+
+// Each start breaks, with work left that nothing can reach.
+fn eachBreaks(change: Change, starts: Array[Pool]) {
+    for start in starts {
+        match check(change, start) {
+            ok(_) => panic("a wake lost went unseen, from {start.outside}")
+            err(broken) => assert(broken.what.contains("nothing can follow"))
+        }
+    }
 }
 
 test wakeAsTlcDoes {
@@ -650,21 +819,22 @@ test wakeFindsATaskNobodyRuns {
 // tasks going where the counts say one sleeps, and only the added retire.
 // Where it starts as Wake.tla does, no task waits for a worker forever.
 // Nor where `main`'s worker and an added one sleep and a stray wake comes,
-// then a task from outside or one due: there the counts, still holding
-// `main`'s worker woken by the stray wake, send the second wake to the given
-// workers, where none waits, while the added one sleeps.
+// then a task from outside, a timer, a task a worker that retires left or
+// a future of the host: there the counts, still holding `main`'s worker
+// woken by the stray wake, send the second wake to the given workers, where
+// none waits, while the added one sleeps.
 test wakeApartLosesNoTask {
     let apart = Change { cEnds: true, retiringWakes: true, apart: true }
-    assert(model.expect(check(apart, begun())).states == 3613)
-    assert(model.expect(check(apart with { cEnds: false }, begun())).states == 182)
-    assert(model.expect(check(apart, strayThen(Outside.Arrives))).states == 26)
-    assert(model.expect(check(apart, strayThen(Outside.Due))).states == 24)
+    assert(model.expect(check(apart, begun())).states == 3687)
+    assert(model.expect(check(apart with { cEnds: false }, begun())).states == 184)
+    let starts = [Outside.Arrives, Outside.Timer, Outside.Left, Outside.Host].map(strayThen)
+    assert(counts(apart, starts) == [26, 98, 24, 14])
     let reached = model.always(
         (pool: Pool) { routed(pool).isEmpty() == idle(pool).isEmpty() or counted(pool).isEmpty() },
         name: "a wake goes where one sleeps",
     )
-    for then in [Outside.Arrives, Outside.Due] {
-        match model.check(strayThen(then), pool => steps(pool, apart), holds: [reached]) {
+    for start in starts {
+        match model.check(start, pool => steps(pool, apart), holds: [reached]) {
             ok(_) => panic("the shape never sends a wake where none waits")
             err(broken) => assert(broken.property == "a wake goes where one sleeps")
         }
@@ -672,20 +842,46 @@ test wakeApartLosesNoTask {
 }
 
 // The worker woken first must look in the stead of the wake that went where
-// none waited, or pass it on. A thread that works until something and
-// leaves, back from its wait, wakes one while work waits: with it, neither
-// the task from outside nor the timer's is lost. As the code was before, it
-// woke one only as the seeker: the task's wake it took as `waking`, and
-// passed on, but the timer's it lost, and the added worker slept with the
-// task due.
+// none waited, or pass it on. A thread that works until something, or
+// `main`'s once the program ended, leaves back from its wait, and wakes one
+// while work waits: with it, nothing from outside is lost. As `main`'s
+// thread did before, it woke one only as the seeker, or to keep a timer it
+// left unkept: the task from outside it passed on as the seeker, as it took
+// its `waking`, and the timer it kept, but the task a worker that retires
+// left, and the future of the host, it lost, with the added worker asleep.
 test aThreadThatLeavesPassesOnTheWakeItTook {
     let leaves = Change { cEnds: true, retiringWakes: true, apart: true, leaves: true }
-    assert(model.expect(check(leaves, strayThen(Outside.Due))).states == 10)
-    assert(model.expect(check(leaves, strayThen(Outside.Arrives))).states == 12)
+    let starts = [Outside.Arrives, Outside.Timer, Outside.Left, Outside.Host].map(strayThen)
+    assert(counts(leaves, starts) == [12, 22, 10, 8])
     let before = leaves with { seekerPasses: true }
-    match check(before, strayThen(Outside.Due)) {
-        ok(_) => panic("a wake lost went unseen")
-        err(broken) => assert(broken.what.contains("nothing can follow"))
-    }
-    assert(model.expect(check(before, strayThen(Outside.Arrives))).states == 12)
+    assert(counts(before, [strayThen(Outside.Arrives), strayThen(Outside.Timer)]) == [12, 22])
+    eachBreaks(before, [strayThen(Outside.Left), strayThen(Outside.Host)])
+}
+
+// A thread whose end has not come sleeps with no end a RECHECK at a time,
+// and a wake that came as one ended, before the lock was its again, reached
+// nobody: the counts held it there. Back under the lock with something to
+// look at, it looks. As the code was before, it looked at nothing but its
+// end, and slept again with the work the wake was for left to none.
+test aThreadThatRechecksLooksAtWhatCame {
+    let rechecks = Change { cEnds: true, retiringWakes: true, apart: true, rechecks: true }
+    let starts = [Outside.Arrives, Outside.Timer, Outside.Left, Outside.Host].map(then => asleepThen([then]))
+    assert(counts(rechecks, starts) == [13, 17, 13, 11])
+    eachBreaks(rechecks with { recheckBlind: true }, starts)
+}
+
+// A future of the host is work as a task is: made ready by a thread not a
+// worker as the first worker woken for a task from outside takes it, its
+// wake goes where none waits, and that worker, the seeker, wakes the next
+// for it. As the code was before, the seeker counted only the tasks, and
+// its task went into a call of C that never returns with the future
+// waiting and the added worker asleep, the monitor not counting it either;
+// as a thread that leaves did not, back from the wake of the future.
+test theHostsFuturesAreWork {
+    let apart = Change { cEnds: false, retiringWakes: true, apart: true }
+    let taken = asleepThen([Outside.Arrives, Outside.Host])
+    assert(model.expect(check(apart, taken)).states == 68)
+    eachBreaks(apart with { hostUnseen: true }, [taken])
+    let leaves = Change { cEnds: true, retiringWakes: true, apart: true, leaves: true }
+    eachBreaks(leaves with { hostUnseen: true }, [strayThen(Outside.Host)])
 }

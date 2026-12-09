@@ -12360,17 +12360,26 @@ only the given ones in every shape. wake.to has a variant for the code as
 it is since "Only a worker the runtime added retires" (`Change.apart`):
 added workers that alone retire and that a retirement wakes, two places to
 sleep, counts that hold a worker woken until it is back, and what comes
-from outside, a stray wake as a timer's or a signal's, a task made ready
-by a thread of its own, and a timer's task due. It holds where it starts
-as Wake.tla does (3,613 states; 182 with the call of C that never
-returns), and where `main`'s worker and an added one sleep and a stray
-wake comes before the task from outside or the timer's (26 and 24), two
-shapes in which the counts send the second wake where none waits while
-the added worker sleeps. With `main`'s worker leaving as a thread that
-works until something, neither is lost (10 and 12); as that thread woke
-one only as the seeker, the timer's task stayed due with the added worker
-asleep, and the task from outside did not, as the leaving thread took its
-`waking` and passed it on.
+from outside: a stray wake as a signal's, a task made ready by a thread of
+its own, a timer due, a task a worker that retires left in the queue, and
+a future of the host made ready (`poll_soon`). It holds where it starts as
+Wake.tla does (3,687 states; 184 with the call of C that never returns),
+and where `main`'s worker and an added one sleep and a stray wake comes
+before each of the other four (26, 98, 24 and 14 states), shapes in which
+the counts send the second wake where none waits while the added worker
+sleeps. With `main`'s worker leaving as a thread that works until
+something, none is lost (12, 22, 10 and 8); as that thread woke one only
+as the seeker or to keep a timer, the task from outside and the timer
+were kept, and the task a worker that retires left, and the host's
+future, stayed with the added worker asleep. A thread that sleeps a
+recheck at a time and comes back under the lock with work to look at
+looks (13, 17, 13 and 11 states, as the four come while it sleeps); as it
+looked only at its end, each of the four stayed with none to take it. And
+a future of the host counts as work where a task does: the first worker
+woken for a task from outside, with the future made ready as it takes the
+task, wakes the next for it (68 states, with the call of C that never
+returns); counting only the tasks, it left the future waiting and the
+added worker asleep, as a leaving thread did.
 
 The cost is held by `bench/workers`, rows of the runtime
 alone, judged against the `tondo` before a change and never against Go,
