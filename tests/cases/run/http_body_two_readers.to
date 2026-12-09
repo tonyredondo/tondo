@@ -1,36 +1,53 @@
 // Two tasks that read one request's body as it arrives, a line at a time,
-// are each woken when a line comes and at the body's end: between them
-// they read every line, and both end.
+// are each woken when a line comes and at the body's end: each waits for
+// a line, between them they read every line, and both end.
 import std.console
 import std.http
 import std.io
-import std.time
 
-fn send(out: io.Writer) {
-    for index in 1..6 {
-        _ = out.writeLine("line {index}")
-        time.sleep(time.milliseconds(30))
-    }
-    _ = out.close()
-}
-
-fn count(body: io.Reader): Int ! io.IoError {
+// Reads a line, says so, and once told reads to the end: how many lines.
+fn count(body: io.Reader, got: Sender[Bool], told: Receiver[Bool]): Int ! io.IoError {
     var lines = 0
     for {
         match body.readLine()? {
             some(_) => lines += 1
             none => return lines
         }
+        if lines == 1 {
+            got.send(true)
+            _ = told.receive()
+        }
     }
 }
 
+// Gives each of the first two lines to a reader that waits for it: the
+// second to the reader that did not take the first, which holds until
+// told; then the rest.
+fn feed(out: io.Writer, gotten: Receiver[Bool], tell: Sender[Bool]) {
+    for index in 1..3 {
+        _ = out.writeLine("line {index}")
+        _ = gotten.receive()
+    }
+    tell.send(true)
+    tell.send(true)
+    for index in 3..6 {
+        _ = out.writeLine("line {index}")
+    }
+    _ = out.close()
+}
+
 fn main(): !(http.HttpError | io.IoError) {
+    let (got, gotten) = channel[Bool](2)
+    let (tells, toTell) = channel[Sender[Bool]](1)
     var app = http.App()
     app.post(
         "/two",
         (request) {
             let body = request.body()
-            match (spawn count(body), spawn count(body)).waitOrCancel() {
+            let (tell, told) = channel[Bool](2)
+            tells.send(tell)
+            let readers = (spawn count(body, got.copy(), told), spawn count(body, got.copy(), told))
+            match readers.waitOrCancel() {
                 ok((first, second)) => http.Reply.text(
                     "{first + second} lines, both readers at the end",
                 )
@@ -40,9 +57,13 @@ fn main(): !(http.HttpError | io.IoError) {
     )
     let server = app.start()?
     let (out, body) = io.pipe()
-    spawn detached send(out)
     let client = http.Client(baseUrl: server.url())
-    console.println(client.post("/two", body: http.Body.stream(body))?.text()?)
+    let posted = spawn client.post("/two", body: http.Body.stream(body))
+    match toTell.receive() {
+        some(tell) => feed(out, gotten, tell)
+        none => _ = out.close()
+    }
+    console.println(posted.wait()?.text()?)
     server.stop()
 }
 

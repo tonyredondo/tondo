@@ -1,75 +1,68 @@
 // A response's body read as a stream waits with its task. Two tasks that
-// read one body as it comes, a line at a time, each end, and read every
-// line between them; a body that stops arriving fails at the request's
-// deadline, read by `json()` too; and a task cancelled as it waits for a
-// body that stopped ends at once.
+// read one body as it comes, a line at a time, each wait for a line, and
+// read every line between them, and each ends; and a body that stops
+// arriving fails at the request's deadline, read by `json()` too. A task
+// cancelled as it waits for one is in http_response_body_cancelled.to.
 import std.console
 import std.http
 import std.io
 import std.time
 
-fn send(out: io.Writer) {
-    for index in 1..6 {
-        _ = out.writeLine("line {index}")
-        time.sleep(time.milliseconds(30))
-    }
-    _ = out.close()
-}
-
-fn count(body: io.Reader): Int ! io.IoError {
+// Reads a line, says so, and once told reads to the end: how many lines.
+fn count(body: io.Reader, got: Sender[Bool], told: Receiver[Bool]): Int ! io.IoError {
     var lines = 0
     for {
         match body.readLine()? {
             some(_) => lines += 1
             none => return lines
         }
+        if lines == 1 {
+            got.send(true)
+            _ = told.receive()
+        }
     }
 }
 
 fn main(): !(http.HttpError | io.IoError) {
-    // The bodies that stop arriving stay open until the end.
+    let (lines, linesBody) = io.pipe()
+    // The body that stops arriving stays open until the end.
     let (stalledJson, stalledJsonBody) = io.pipe()
-    let (stalledLines, stalledLinesBody) = io.pipe()
     var app = http.App()
-    app.get(
-        "/lines",
-        (_) {
-            let (out, body) = io.pipe()
-            spawn detached send(out)
-            http.Reply.stream(body, contentType: "text/plain")
-        },
-    )
+    app.get("/lines", _ => http.Reply.stream(linesBody, contentType: "text/plain"))
     app.get("/json", _ => http.Reply.stream(stalledJsonBody, contentType: "application/json"))
-    app.get("/stops", _ => http.Reply.stream(stalledLinesBody, contentType: "text/plain"))
     let server = app.start()?
     let client = http.Client(baseUrl: server.url())
 
+    // Each line goes to a reader that waits for it: the second to the
+    // reader that did not take the first, which holds until told.
     let body = client.get("/lines")?.body()
-    match (spawn count(body), spawn count(body)).waitOrCancel() {
+    let (got, gotten) = channel[Bool](2)
+    let (tell, told) = channel[Bool](2)
+    let readers = (spawn count(body, got.copy(), told), spawn count(body, got, told))
+    for index in 1..3 {
+        _ = lines.writeLine("line {index}")
+        _ = gotten.receive()
+    }
+    tell.send(true)
+    tell.send(true)
+    for index in 3..6 {
+        _ = lines.writeLine("line {index}")
+    }
+    _ = lines.close()
+    match readers.waitOrCancel() {
         ok((first, second)) => console.println("{first + second} lines, both readers at the end")
         err(error) => console.println("{error}")
     }
 
     _ = stalledJson.write("{{\"count\": ")
-    match client.get("/json", timeout: time.milliseconds(300))?.json[Map[String, Int]]() {
+    match client.get("/json", timeout: time.seconds(1))?.json[Map[String, Int]]() {
         ok(value) => console.println("unexpected: {value}")
         err(error) => console.println("json: {error}")
     }
 
-    _ = stalledLines.writeLine("first")
-    let stops = client.get("/stops")?.body()
-    console.println(stops.readLine()? ?? "none")
-    let reading = spawn stops.readLine()
-    time.sleep(time.milliseconds(200))
-    reading.cancel()
-    console.println("the cancelled read ended")
-
     _ = stalledJson.close()
-    _ = stalledLines.close()
     server.stop()
 }
 
 // expect-stdout: 5 lines, both readers at the end
 // expect-stdout: json: the body: cannot read the stream: the request timed out at $.count (line 1, column 11)
-// expect-stdout: first
-// expect-stdout: the cancelled read ended

@@ -1,0 +1,59 @@
+// A task cancelled as it waits for a response's body that stopped arriving
+// ends at once. On one worker, a task that neither runs, as `main` does,
+// nor is ready to run waits: the cancel lands once the reader said its
+// first line and no task is ready.
+import std.console
+import std.diagnostics
+import std.http
+import std.io
+import std.time
+
+fn readyTasks(): Int {
+    var ready = 0
+    for metric in diagnostics.metrics() {
+        if metric.name == "tasks.ready" {
+            ready = metric.value
+        }
+    }
+    ready
+}
+
+// Reads a line, says so, and waits for the next, saying when it ends.
+fn reading(body: io.Reader, said: Sender[String]) {
+    let ended = said.copy()
+    defer {
+        ended.send("the cancelled read ended")
+    }
+    said.send(
+        match body.readLine() {
+            ok(some(line)) => line
+            _ => "none"
+        },
+    )
+    _ = body.readLine()
+}
+
+fn main(): !(http.HttpError | io.IoError) {
+    // The body stops arriving and stays open until the end.
+    let (stalled, stalledBody) = io.pipe()
+    var app = http.App()
+    app.get("/stops", _ => http.Reply.stream(stalledBody, contentType: "text/plain"))
+    let server = app.start()?
+    let client = http.Client(baseUrl: server.url())
+    _ = stalled.writeLine("first")
+    let body = client.get("/stops")?.body()
+    let (said, heard) = channel[String](2)
+    let reader = spawn reading(body, said)
+    console.println(heard.receive() ?? "none")
+    for readyTasks() > 0 {
+        time.sleep(time.milliseconds(1))
+    }
+    reader.cancel()
+    console.println(heard.receive(timeout: time.seconds(5)) ?? "the cancelled read still waits")
+    _ = stalled.close()
+    server.stop()
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-stdout: first
+// expect-stdout: the cancelled read ended
