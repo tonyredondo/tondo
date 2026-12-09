@@ -260,6 +260,13 @@ pub(crate) trait Host: Send {
     fn left(&self) -> Option<usize> {
         None
     }
+    /// Whether a `Mode::Ready` host polls futures of the runtime as it
+    /// reads, as a body of HTTP does: what keeps thread-locals that drop,
+    /// which a task of a call from C does off the thread of its host
+    /// (`leave_host_thread`).
+    fn in_runtime(&self) -> bool {
+        false
+    }
 }
 
 /// What `Host::other_end_gone` waits for.
@@ -951,6 +958,14 @@ pub(crate) fn run_until<R: Send + 'static>(
     mut op: impl FnMut(&mut StreamState) -> R + Send,
 ) -> R {
     let shared = Shared(stream);
+    // A host that polls the runtime's futures reads off the thread of a C
+    // host, where `wait_in` would poll them.
+    if crate::library()
+        && unsafe { (*stream).mode } == Mode::Ready
+        && shared.state().host.as_ref().is_some_and(|host| host.in_runtime())
+    {
+        super::tasks::leave_host_thread();
+    }
     match unsafe { (*stream).mode } {
         Mode::Inline => op(&mut shared.state()),
         Mode::Host => host(false, move || op(&mut shared.state())),

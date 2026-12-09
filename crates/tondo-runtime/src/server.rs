@@ -1524,6 +1524,10 @@ impl Host for RequestBody {
     fn give_up(&mut self, kind: Option<std::io::ErrorKind>) {
         self.gave_up = kind;
     }
+
+    fn in_runtime(&self) -> bool {
+        true
+    }
 }
 
 /// The task that answers the request, which a client that goes away before

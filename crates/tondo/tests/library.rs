@@ -425,6 +425,93 @@ fn main(): !ffi.LibraryError {
 }
 "#;
 
+const BODIES: &str = r#"import std.http
+
+fn fetch(sent: Sender[http.Response]) {
+    var app = http.App()
+    app.get("/line", _ => http.Reply.text("a line\n"))
+    match app.start() {
+        ok(server) => {
+            match http.Client(baseUrl: server.url()).get("/line") {
+                ok(response) => sent.send(response)
+                err(_) => {}
+            }
+        }
+        err(_) => {}
+    }
+    sent.close()
+}
+
+/// Takes a response that a task got, and with `read` reads its body: on
+/// the thread of the caller, as it takes the response without waiting.
+pub extern fn bodies_read(read: Int64): Int64 {
+    let (sent, got) = channel[http.Response](1)
+    spawn detached fetch(sent)
+    for {
+        if got.isClosed() {
+            break
+        }
+    }
+    match got.receive() {
+        some(response) => {
+            if read == 0 {
+                return 0
+            }
+            match response.body().readLine() {
+                ok(some(line)) => line.length()
+                _ => -1
+            }
+        }
+        none => -2
+    }
+}
+"#;
+
+const BODIES_HOST: &str = r#"#include <dlfcn.h>
+#include <stdio.h>
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    for (int read = 0; read < 2; read++) {
+        void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+        long long (*bodies)(long long) = (long long (*)(long long))dlsym(library, "bodies_read");
+        void (*stop)(void) = (void (*)(void))dlsym(library, "bodies_stop");
+        printf("read %d: %lld\n", read, bodies(read));
+        stop();
+        dlclose(library);
+        printf("%s\n", dlopen(argv[1], RTLD_NOW | RTLD_NOLOAD) ? "loaded" : "unloaded");
+    }
+    return 0;
+}
+"#;
+
+/// A body of HTTP read on the thread of the C host that called, as a call
+/// that takes a response without waiting reads it there, is read off that
+/// thread, as the runtime's futures are polled: what that keeps on the
+/// thread, of tokio and of the runtime, would keep the library loaded
+/// while the thread lives.
+#[test]
+fn a_body_read_from_a_thread_of_the_host_lets_the_library_unload() {
+    let dir = project("bodies", BODIES);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("host.c"), BODIES_HOST).unwrap();
+    let compiled = common::command("cc").args(["host.c", "-o", "host"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let shared = dir.join(if cfg!(target_os = "macos") { "out/libbodies.dylib" } else { "out/libbodies.so" });
+    let run = common::command(dir.join("host")).arg(&shared).output().unwrap();
+    // As in `a_library_that_tondo_built_ends_and_unloads`.
+    let kept = cfg!(any(target_os = "macos", target_env = "musl"));
+    let unloaded = if kept { "loaded" } else { "unloaded" };
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        format!("read 0: 0\n{unloaded}\nread 1: 6\n{unloaded}\n"),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(run.status.success());
+}
+
 /// A program loads a library as it runs (standard library 19.3): by its
 /// path from the current directory, or by its name where the system looks;
 /// it calls a function of it, asks for what it publishes, closes it, and

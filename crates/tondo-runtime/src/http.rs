@@ -809,6 +809,10 @@ impl Host for Chunks {
     fn give_up(&mut self, kind: Option<std::io::ErrorKind>) {
         self.gave_up = kind;
     }
+
+    fn in_runtime(&self) -> bool {
+        true
+    }
 }
 
 /// Whether a stream of a response's body went past its bound, as `json()`
