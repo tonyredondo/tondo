@@ -702,7 +702,7 @@ impl Client {
         }
         let (mut parts, incoming) = response.into_parts();
         let encoding = parts.headers.get(hyper::header::CONTENT_ENCODING).and_then(|value| value.to_str().ok());
-        let decoder = encoding.filter(|_| decodes).and_then(Decoder::of);
+        let decoder = encoding.filter(|_| decodes).and_then(Decoder::of).map(Box::new);
         if decoder.is_some() {
             // The program reads what was decoded, which has other lengths.
             parts.headers.remove(hyper::header::CONTENT_ENCODING);
@@ -723,7 +723,9 @@ impl Client {
 /// encoded them for this client, until the request's time is up.
 pub(crate) struct Received {
     incoming: Option<hyper::body::Incoming>,
-    decoder: Option<Decoder>,
+    /// Boxed: a decoder is far larger than the rest of a response, which
+    /// most responses, that come unencoded, would carry for nothing.
+    decoder: Option<Box<Decoder>>,
     deadline: Option<Instant>,
     connection: Arc<crate::server::Turning>,
     /// How many more bytes the body may give once decoded, of the bound its
@@ -793,7 +795,7 @@ impl Received {
                 None => {
                     self.incoming = None;
                     let Some(decoder) = self.decoder.take() else { return Ok(None) };
-                    let rest = decoder.finish(self.room).map_err(|f| self.refused(f))?;
+                    let rest = (*decoder).finish(self.room).map_err(|f| self.refused(f))?;
                     return Ok(Some(self.counted(rest)?).filter(|rest| !rest.is_empty()));
                 }
             };
@@ -819,9 +821,13 @@ impl Received {
         }
     }
 
-    /// The whole body.
+    /// The whole body: as it came when it came in one chunk, as most do.
     pub(crate) async fn all(mut self) -> Result<Bytes, Failure> {
-        let mut whole = bytes::BytesMut::new();
+        let Some(first) = self.chunk().await? else { return Ok(Bytes::new()) };
+        let Some(second) = self.chunk().await? else { return Ok(first) };
+        let mut whole = bytes::BytesMut::with_capacity(first.len() + second.len());
+        whole.extend_from_slice(&first);
+        whole.extend_from_slice(&second);
         while let Some(chunk) = self.chunk().await? {
             whole.extend_from_slice(&chunk);
         }
