@@ -9,17 +9,22 @@
 // passed, with no end. Then a task sleeps longer, whose worker wakes the
 // other of the first domain as it sets the timer, and both sleep until its
 // end; and two tasks that compute take both, which leaves no worker at rest
-// with an end by the timer's. Before, nobody fired it: the checker of the
-// scheduler ended the first round with P0020, as the watcher of the network
-// wakes nobody while a worker waits there. Now the last of the two to take
-// a task wakes the one asleep to keep it; an end of the worker in the
-// network's wait kept past its return would count as one, and leave it
-// unkept.
+// with an end by the timer's. Before, nobody fired it: at 5c6d8618 the
+// checker of the scheduler ended 5 runs of 5 with P0020, as the watcher of
+// the network wakes nobody while a worker waits there. Now the last of the
+// two to take a task wakes the one asleep to keep it; an end of the worker
+// in the network's wait kept past its return would count as one, and leave
+// it unkept.
 //
 // A round holds the shape only if both computations started before the
-// timer fired: the rounds go on until 20 did, and the case fails if none of
-// 400 does. A process kept to the cores of one domain cannot make the shape,
-// and runs 20 rounds, saying so.
+// timer fired, a worker was seen in the network's wait while the moment's
+// timer waited, which it then began with, and no worker was added
+// meanwhile, as the monitor does when a stop holds `holds` past its bound:
+// the rounds go on until 20 did, and the case fails if none of 400 does.
+// Which domain's worker waits for the network is not seen: in a round where
+// the watcher gave that wait to one of the first, both of the second sleep
+// with no end, the shape of workers_timer_domains.to. A process kept to the
+// cores of one domain cannot make the shape, and runs 20 rounds, saying so.
 
 import std.console
 import std.diagnostics
@@ -142,6 +147,7 @@ fn until(round: Round, ready: fn(): Bool): Bool {
 /// It waits by computing, which keeps it on its worker, and gives whether
 /// the round made the shape.
 fn holds(cores: Array[Int], client: net.Stream, round: Round): Bool {
+    let added = counted("workers.added")
     round.sleeping.store(false)
     round.started.store(0)
     round.ran.store(false)
@@ -155,7 +161,10 @@ fn holds(cores: Array[Int], client: net.Stream, round: Round): Bool {
     for not resting() {}
     let ticks = round.ticks.load()
     _ = client.write("t")
-    for round.ticks.load() == ticks or counted("timers.pending") > 0 or not resting() {}
+    var began = false
+    for round.ticks.load() == ticks or counted("timers.pending") > 0 or not resting() {
+        began = began or counted("timers.pending") >= 1 and counted("workers.polling") >= 1
+    }
     let sleeps = spawn sleeper(round)
     for not until(round, () { round.sleeping.load() and counted("timers.pending") >= 1 and resting() }) {}
     let computing = [spawn spins(round), spawn spins(round)]
@@ -164,7 +173,7 @@ fn holds(cores: Array[Int], client: net.Stream, round: Round): Bool {
     for each in computing.concat(kept) {
         each.wait()
     }
-    round.shaped.load()
+    round.shaped.load() and began and counted("workers.added") == added
 }
 
 fn main() {
