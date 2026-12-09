@@ -788,7 +788,8 @@ pub(crate) fn values(here: Option<(Option<usize>, usize, (usize, usize))>) -> (V
 
 /// Why a dump's values are missing, or fewer than its frames hold: the
 /// copy that read them was ended at its deadline (`values_cut`), or none
-/// could be made (`values_left_out`).
+/// was made to read them, with no values or after those a copy before it
+/// gave (`values_left_out`).
 pub(crate) enum Missing {
     Cut(String),
     LeftOut(String),
@@ -919,6 +920,8 @@ pub(super) fn rendered(
     for _ in 0..BROKEN {
         let mut ends = [0; 2];
         if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
+            let why = crate::diagnostics::no_pipe_text(&std::io::Error::last_os_error());
+            missing = Some(Missing::LeftOut(crate::diagnostics::missing_text(why, skipped > 0)));
             break;
         }
         // What the copy takes before its first line or at a free, held
@@ -1006,6 +1009,12 @@ pub(super) fn rendered(
                     break;
                 }
                 skipped += 1;
+                // Broken as its time ended: no copy starts past it.
+                if std::time::Instant::now() >= deadline {
+                    let why = crate::diagnostics::out_of_time_text(DUMPING);
+                    missing = Some(Missing::LeftOut(crate::diagnostics::missing_text(why, true)));
+                    break;
+                }
             }
         }
     }

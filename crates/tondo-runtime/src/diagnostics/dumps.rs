@@ -175,6 +175,18 @@ pub(crate) fn no_copy_text(error: &std::io::Error) -> String {
     format!("the system made no copy of the program to read the values: {error}")
 }
 
+/// Why no copy of the program was made to read the values: the system gave
+/// no pipe to read them through, with its `error`.
+pub(crate) fn no_pipe_text(error: &std::io::Error) -> String {
+    format!("the system gave no pipe to read the values through: {error}")
+}
+
+/// Why no copy was made after one whose showing of a value broke it: the
+/// time given to read the values, `within`, had passed.
+pub(crate) fn out_of_time_text(within: std::time::Duration) -> String {
+    format!("the {} ms given to read them had passed", within.as_millis())
+}
+
 /// Why the values are missing from a copy on: all of them, or, `later`,
 /// those after one whose showing broke the copy before, which gave the
 /// values until then.
@@ -1097,6 +1109,18 @@ mod tests {
                 "the values after one that broke the copy reading them are missing: the system made no copy of the \
                  program to read the values: {}",
                 std::io::Error::from_raw_os_error(libc::EAGAIN)
+            )
+        );
+        assert_eq!(
+            missing_text(out_of_time_text(std::time::Duration::from_secs(3)), true),
+            "the values after one that broke the copy reading them are missing: the 3000 ms given to read them had \
+             passed"
+        );
+        assert_eq!(
+            no_pipe_text(&std::io::Error::from_raw_os_error(libc::EMFILE)),
+            format!(
+                "the system gave no pipe to read the values through: {}",
+                std::io::Error::from_raw_os_error(libc::EMFILE)
             )
         );
     }
