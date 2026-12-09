@@ -523,13 +523,16 @@ mod tests {
 
     /// The locks a dump's copy takes come while another thread keeps one
     /// a while; one kept past the time they are waited for makes no copy,
-    /// and is named.
+    /// and is named. The one kept is the first the copy takes: other tests
+    /// of the runtime take the others too, and those of stop.rs keep the
+    /// first through a wait of `fork_copy`'s, so that a later one named
+    /// could be theirs.
     #[test]
     fn a_lock_kept_past_the_copys_wait_is_named() {
         let kept = |within: Duration, while_waiting: bool| {
             let (taken, done) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
             let holder = std::thread::spawn(move || {
-                let _held = CALLERS.lock().unwrap_or_else(|e| e.into_inner());
+                let _held = IN_TONDO.lock().unwrap_or_else(|e| e.into_inner());
                 taken.0.send(()).unwrap();
                 match while_waiting {
                     true => std::thread::sleep(Duration::from_millis(5)),
@@ -545,7 +548,7 @@ mod tests {
         assert_eq!(kept(Duration::from_secs(10), true), Ok(()));
         assert_eq!(
             kept(Duration::from_millis(50), false),
-            Err("the list of the threads in calls of C (CALLERS)".into())
+            Err("the list of the threads that run Tondo code (IN_TONDO)".into())
         );
     }
 
