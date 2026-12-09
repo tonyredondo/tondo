@@ -1030,10 +1030,13 @@ struct Traced {
 /// assigns, and the inlined call it comes from (`Body::inlined`).
 type Site = (u32, Option<Ty>, Option<u32>);
 
-/// A latent site, by its source location, and a binding that a line before
-/// it in its block gave a value, with the label of that value alone: the
-/// binding is shown there only where that value is (`fresh`).
-type Stale = (u32, u32, u32);
+/// A binding that a line of a block gave a value, by its label, the label
+/// of that value alone, and the latent sites of the block after it, until
+/// the binding's next value or the block's end, as a run of their places
+/// in `Latent::sites`: the binding is shown at those only where that value
+/// is (`fresh`). One run for each value, not one for each site and binding,
+/// which in a long block would be as many as the square of its lines.
+type Stale = (u32, u32, u32, u32);
 
 /// Where the labels of single values start, past those of bindings.
 const GENERATIONS: u32 = 1 << 31;
@@ -1043,9 +1046,11 @@ const GENERATIONS: u32 = 1 << 31;
 /// a logpoint takes there what its own site did not know yet.
 type Follow = (u32, u32, Vec<u32>);
 
-/// What a function's latent sites tell of its bindings.
+/// What a function's latent sites tell of its bindings: the sites, by their
+/// source locations, in the order they were made.
 #[derive(Default)]
 struct Latent {
+    sites: Vec<u32>,
     stale: Vec<Stale>,
     follows: Vec<Follow>,
 }
@@ -1164,33 +1169,63 @@ fn saved_registers(
 /// block only where that value is: the optimizer may make the value after
 /// the site, where the binding's place still holds the one before, which
 /// would show as if it were the binding's now. There it is not known.
-/// A long block checks each of its bindings at each of its later sites, as
-/// many checks as the square of its lines: each reads only the ranges of
-/// the two labels it names, kept apart, each label's in the order they
-/// would have in one list.
-fn fresh(labelled: &mut Vec<(u32, u32, u32, Located)>, latent: &[(u32, u32, u32)], stale: &[Stale]) {
-    let mut sites: HashMap<u32, (u32, u32)> = HashMap::new();
+/// A site cuts a binding's ranges only where its call lies in one, and the
+/// calls of two sites never overlap: so each binding is cut at the sites of
+/// its runs that lie in its ranges, in the order of the sites, as it would
+/// be by checking every site of every run, and a long block costs as much
+/// as its ranges hold sites, not as the square of its lines. Each label's
+/// ranges are kept apart, in the order they would have in one list.
+fn fresh(labelled: &mut Vec<(u32, u32, u32, Located)>, latent: &[(u32, u32, u32)], stale: &Latent) {
+    let mut code: HashMap<u32, (u32, u32)> = HashMap::new();
     for &(at, length, site) in latent {
-        sites.entry(site).or_insert((at, length));
+        code.entry(site).or_insert((at, length));
     }
+    // Each site's call by the site's place, and the places by where their
+    // calls are.
+    let calls: Vec<Option<(u32, u32)>> = stale.sites.iter().map(|site| code.get(site).copied()).collect();
+    let mut placed: Vec<(u32, u32)> =
+        calls.iter().enumerate().filter_map(|(place, call)| call.map(|(at, _)| (at, place as u32))).collect();
+    placed.sort_unstable();
     let mut ranges: HashMap<u32, Vec<(u32, u32, Located)>> = HashMap::new();
     for (of, start, end, located) in labelled.drain(..) {
         ranges.entry(of).or_default().push((start, end, located));
     }
-    for &(site, label, generation) in stale {
-        let Some(&(at, length)) = sites.get(&site) else { continue };
-        let covers = |&(start, end, _): &(u32, u32, Located)| start <= at && at < end;
-        if ranges.get(&generation).is_some_and(|of| of.iter().any(covers)) {
-            continue;
+    let mut runs: HashMap<u32, Vec<(u32, u32, u32)>> = HashMap::new();
+    for &(label, generation, from, to) in &stale.stale {
+        runs.entry(label).or_default().push((from, to, generation));
+    }
+    for (label, mut its) in runs {
+        its.sort_unstable();
+        let Some(of) = ranges.get(&label) else { continue };
+        let mut cuts: Vec<(u32, u32)> = Vec::new();
+        for &(start, end, _) in of {
+            let first = placed.partition_point(|&(at, _)| at < start);
+            for &(_, place) in placed[first..].iter().take_while(|&&(at, _)| at < end) {
+                let run = its.partition_point(|&(_, to, _)| to <= place);
+                if let Some(&(from, _, generation)) = its.get(run)
+                    && from <= place
+                {
+                    cuts.push((place, generation));
+                }
+            }
         }
-        let Some(of) = ranges.get_mut(&label) else { continue };
-        let mut kept = Vec::new();
-        for &(start, end, located) in of.iter().filter(|range| covers(range)) {
-            kept.extend((start < at).then_some((start, at, located)));
-            kept.extend((at + length < end).then_some((at + length, end, located)));
+        cuts.sort_unstable();
+        cuts.dedup();
+        for (place, generation) in cuts {
+            let Some((at, length)) = calls[place as usize] else { continue };
+            let covers = |&(start, end, _): &(u32, u32, Located)| start <= at && at < end;
+            if ranges.get(&generation).is_some_and(|of| of.iter().any(covers)) {
+                continue;
+            }
+            let Some(of) = ranges.get_mut(&label) else { continue };
+            let mut kept = Vec::new();
+            for &(start, end, located) in of.iter().filter(|range| covers(range)) {
+                kept.extend((start < at).then_some((start, at, located)));
+                kept.extend((at + length < end).then_some((at + length, end, located)));
+            }
+            of.retain(|range| !covers(range));
+            of.extend(kept);
         }
-        of.retain(|range| !covers(range));
-        of.extend(kept);
     }
     let mut labels: Vec<u32> = ranges.keys().copied().filter(|&of| of < GENERATIONS).collect();
     labels.sort_unstable();
@@ -2208,7 +2243,7 @@ impl Codegen<'_> {
                 let (size, calls, lines, sites, inlined) = (code.size, code.calls, code.lines, job.sites, job.inlined);
                 let (handlers, mut labelled, slots, body) = (code.handlers, code.labelled, code.slots, job.body);
                 let (saved, latent) = (code.saved, code.latent);
-                fresh(&mut labelled, &latent, &job.latent.stale);
+                fresh(&mut labelled, &latent, &job.latent);
                 let follows = job.latent.follows;
                 self.traced.push(Traced {
                     version: job.needs & VERSION != 0,
@@ -3934,10 +3969,11 @@ struct FnCodegen<'a, 'b> {
     latent_lines: LatentLines,
     latent_callee: Option<ir::FuncRef>,
     /// Whether the block has had a latent site; the bindings given a value
-    /// since, by the label of the value; what each latent site checks of
-    /// them (`fresh`); and how many such labels there are.
+    /// since, by the label of the value and the place of the first site
+    /// after it, where its run starts (`Stale`); and how many such labels
+    /// there are.
     latent_here: bool,
-    defined_here: HashMap<u32, u32>,
+    defined_here: HashMap<u32, (u32, u32)>,
     generations: u32,
     /// The block's last latent site, by its source location, and the
     /// bindings given values since; what the function's sites tell.
@@ -4265,7 +4301,12 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 let generation = GENERATIONS + self.generations;
                 self.generations += 1;
                 self.e.fb.set_val_label(value, ir::ValueLabel::from_u32(generation));
-                self.defined_here.insert(label, generation);
+                let next = self.latent.sites.len() as u32;
+                if let Some((before, from)) = self.defined_here.insert(label, (generation, next))
+                    && from < next
+                {
+                    self.latent.stale.push((label, before, from, next));
+                }
             }
             if let Some((_, assigned)) = &mut self.latent_previous {
                 assigned.insert(label);
@@ -4427,7 +4468,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             self.counted = None;
             self.block = index;
             self.latent_here = false;
-            self.defined_here.clear();
+            self.end_runs();
             self.latent_previous = None;
             // Code that only follows that of one line goes on in it, as after
             // a call that may panic: a logpoint's site there would count the
@@ -4578,11 +4619,23 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 self.e.cg.site_goes_on(site);
             }
         }
+        self.end_runs();
         self.e.fb.seal_all_blocks();
         self.describe_dump();
         let config = self.e.cg.isa().frontend_config();
         self.e.fb.finalize(config);
         (self.sites, self.latent)
+    }
+
+    /// The block ends: the last value each binding was given in it holds
+    /// to its last latent site.
+    fn end_runs(&mut self) {
+        let to = self.latent.sites.len() as u32;
+        for (label, (generation, from)) in self.defined_here.drain() {
+            if from < to {
+                self.latent.stale.push((label, generation, from, to));
+            }
+        }
     }
 
     // ---- places and values ---------------------------------------------------

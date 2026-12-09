@@ -584,19 +584,14 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             }
         };
         // A source location of its own, of the same line, which `fresh`
-        // finds it by, with what it checks of the bindings the block's
-        // lines gave values since its first site.
+        // finds it by: the runs of the bindings the block's lines gave
+        // values since its first site take it in (`Stale`).
         let statement = self.e.fb.srcloc();
         let own = self.site(span.start, None);
         self.e.fb.set_srcloc(own);
         self.e.fb.ins().call(callee, &[]);
         self.e.fb.set_srcloc(statement);
-        // In the order of their labels, which a hash's would not keep from
-        // one build to the next, as the table of bindings must.
-        let mut checks: Vec<Stale> =
-            self.defined_here.iter().map(|(&label, &generation)| (own.bits(), label, generation)).collect();
-        checks.sort_unstable();
-        self.latent.stale.extend(checks);
+        self.latent.sites.push(own.bits());
         self.latent_here = true;
         // This site follows the block's last one.
         if let Some((previous, assigned)) = self.latent_previous.take() {
