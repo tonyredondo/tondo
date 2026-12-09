@@ -1,0 +1,26 @@
+// A memory profile begun as the program runs samples what the host's
+// futures allocate, polled outside any task, with their stacks: here on
+// the main thread, the one worker, which looks its stack up as it polls
+// them, never in the allocator.
+import std.console
+import std.http
+import std.profile
+
+fn main(): !http.HttpError {
+    profile.startMemory(every: 1)
+    var app = http.App()
+    app.get("/hello", () => "hello")
+    let server = app.start()?
+    let client = http.Client(baseUrl: server.url())
+    var length = 0
+    for _ in 0..20 {
+        length += client.get("/hello")?.text()?.length()
+    }
+    server.stop()
+    let polled = profile.memory().folded().lines().filter(line => line.contains("turn_host"))
+    let onMain = polled.filter(line => line.contains("tondo_rt_main")).length() > 0
+    console.println("{length} bytes read, the host's futures sampled with their stacks: {onMain}")
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-stdout: 100 bytes read, the host's futures sampled with their stacks: true

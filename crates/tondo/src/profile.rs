@@ -656,12 +656,21 @@ pub fn hot(profile: &Profile, kind: Option<&str>) -> Result<Hot, String> {
     };
     for (frames, values, labels) in &profile.samples {
         let value = values.get(index).copied().unwrap_or(0);
-        if value == 0 || frames.is_empty() {
+        if value == 0 {
             continue;
         }
         total += value;
         for (key, label) in labels.iter().filter(|(key, _)| key != "thread") {
             *labeled.entry((key.clone(), label.clone())).or_default() += value;
+        }
+        // A sample of no stack counts, where nothing places it.
+        if frames.is_empty() {
+            let unknown = "<unknown>".to_string();
+            let entry = functions.entry((unknown.clone(), String::new())).or_default();
+            entry.0 += value;
+            entry.1 += value;
+            *stacks.entry(vec![unknown]).or_default() += value;
+            continue;
         }
         let mut seen_functions = std::collections::HashSet::new();
         let mut seen_lines = std::collections::HashSet::new();
@@ -1303,5 +1312,26 @@ mod tests {
             hot(&read, None).unwrap().functions.into_iter().map(|(f, file, flat, _)| (f, file, flat)).collect();
         assert_eq!(functions[0], ("fib".to_string(), "src/main.to".to_string(), 2 * PERIOD));
         assert_eq!(functions.len(), 2);
+    }
+
+    /// A sample of no stack, as one of a thread whose stack the sampler
+    /// did not know, counts in the total, as `<unknown>`: a profile adds up
+    /// to what was measured.
+    #[test]
+    fn a_sample_of_no_stack_counts_as_unknown() {
+        let mut builder =
+            Builder::new("app", &[("alloc_objects", "count"), ("alloc_space", "bytes")], ("space", "bytes"), 1);
+        builder.sample(&[Frame { address: 0x10, function: "main", file: "src/main.to", line: 4 }], &[1, 32], &[]);
+        builder.sample(&[], &[1, 16], &[]);
+        let path = std::env::temp_dir().join(format!("tondo-profile-unknown-{}.pprof", std::process::id()));
+        std::fs::write(&path, builder.finish(0, 0)).unwrap();
+        let read = read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let hot = hot(&read, Some("alloc_space")).unwrap();
+        assert_eq!(hot.total, 48);
+        let functions: Vec<(&str, i64, i64)> =
+            hot.functions.iter().map(|(f, _, flat, cum)| (f.as_str(), *flat, *cum)).collect();
+        assert_eq!(functions, [("main", 32, 32), ("<unknown>", 16, 16)]);
+        assert_eq!(hot.stacks, [(vec!["<unknown>".to_string()], 16), (vec!["main".to_string()], 32)]);
     }
 }

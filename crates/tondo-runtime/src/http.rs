@@ -59,7 +59,9 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
                 false => std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).max(2)),
             };
             let mut builder = tokio::runtime::Builder::new_multi_thread();
-            builder.worker_threads(workers).thread_name("tondo-http");
+            // What its threads allocate is sampled with their stacks, if
+            // the sampling began before they started.
+            builder.worker_threads(workers).thread_name("tondo-http").on_thread_start(crate::tasks::find_thread_stack);
             builder
         }
     };

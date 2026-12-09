@@ -619,6 +619,28 @@ pub(crate) fn stack_bounds() -> Option<(usize, usize)> {
     Some((stack.base as usize + GUARD, stack.top() as usize))
 }
 
+/// The bounds of the stack that allocates: the running task's, and outside
+/// a task, as where the host's futures are polled, the thread's own, if
+/// `find_thread_stack` found them. Read without allocating, as the
+/// allocator's sampler reads them.
+pub(crate) fn allocating_stack_bounds() -> Option<(usize, usize)> {
+    match current().is_null() {
+        true => thread_stack(),
+        false => stack_bounds(),
+    }
+}
+
+/// Looks up the bounds of this thread's own stack, once, while what the
+/// program allocates is sampled: before the futures of the host are polled
+/// here, as the sampler cannot look them up in the allocator, where the
+/// system's answer may allocate (glibc's `pthread_getattr_np`). Only then,
+/// as glibc reads the main thread's from `/proc/self/maps`, in some 35 µs.
+pub(crate) fn find_thread_stack() {
+    if crate::diagnostics::enabled() {
+        kept().find_stack();
+    }
+}
+
 /// Whether the running task stays on its thread: C's frames are on its
 /// stack, or it runs on the thread's own.
 pub(super) fn stays(task: *mut Task) -> bool {

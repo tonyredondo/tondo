@@ -228,7 +228,7 @@ fn interval() -> i64 {
 /// The stack that allocates, innermost first.
 fn stack() -> [usize; FRAMES] {
     let mut frames = [0; FRAMES];
-    let bounds = super::tasks::stack_bounds().unwrap_or((0, 0));
+    let bounds = super::tasks::allocating_stack_bounds().unwrap_or((0, 0));
     let walk = super::trace::walk(super::trace::through(super::trace::frame_pointer(), bounds), bounds);
     for (slot, frame) in frames.iter_mut().zip(walk) {
         *slot = frame;
@@ -422,7 +422,7 @@ pub(crate) fn track(address: usize, size: usize) {
     if !OBJECTS_ON.load(Ordering::Relaxed) || QUIET.get() || TRACKING.with(|t| t.replace(true)) {
         return;
     }
-    let bounds = super::tasks::stack_bounds().unwrap_or((0, 0));
+    let bounds = super::tasks::allocating_stack_bounds().unwrap_or((0, 0));
     let fp = super::trace::through(super::trace::frame_pointer(), bounds);
     let site = super::trace::walk(fp, bounds).find(|&a| super::trace::describe(a).is_some_and(|d| d.at.is_some()));
     if let Some(site) = site {

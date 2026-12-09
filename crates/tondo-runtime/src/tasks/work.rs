@@ -689,6 +689,9 @@ pub(super) fn turn_host() {
     if HOST_READY_COUNT.load(Ordering::SeqCst) == 0 {
         return;
     }
+    // What they allocate is sampled with this thread's stack, which a
+    // worker started before the sampling began looks up now.
+    super::find_thread_stack();
     // Swapped with the worker's own list, which keeps its room for the next
     // wake: taken whole, the list left the next wake to allocate another.
     let turns = worker(|w| {

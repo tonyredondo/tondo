@@ -2127,7 +2127,10 @@ nothing chosen in the source.
 
 A memory profile samples allocations. `TONDO_HEAP_RATE=1` in the program's
 environment records every one, for a benchmark where each allocation is to
-be accounted for.
+be accounted for. What the runtime allocates where it has no stack to name,
+as a thread does as it starts, counts as `<unknown>`, so that the profile
+adds up to what `--bench` counts; what the host's futures allocate, as a
+server's connections, has its stack.
 
 Memory is counted, so most of it is freed the moment its last holder goes,
 and there is no collector to tune. What a server holds follows what its
