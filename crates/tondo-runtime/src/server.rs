@@ -1470,11 +1470,7 @@ impl crate::io::Pieces for Option<http_body_util::Limited<Idle>> {
 impl Host for RequestBody {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         while self.chunk.is_empty() {
-            let Some(frame) = self.body.next() else {
-                self.waiting = true;
-                return Err(self.gave_up.unwrap_or(std::io::ErrorKind::WouldBlock).into());
-            };
-            match frame {
+            match self.body.take(&mut self.waiting, self.gave_up)? {
                 Some(Ok(frame)) => {
                     if let Ok(data) = frame.into_data() {
                         self.chunk = data;

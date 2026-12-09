@@ -1,0 +1,66 @@
+// A read of a body that gives up, at the deadline of the `within` it
+// waits in, leaves the body as it was: the line that comes after it is the
+// next read's, of a response's body and of a request's. The sleeps after
+// each line is sent only let it arrive before the read that follows,
+// which reads it however late it comes; the ends that come late end a
+// read that would wait for nothing.
+import std.console
+import std.http
+import std.io
+import std.time
+
+fn closeLater(out: io.Writer, after: time.Duration) {
+    time.sleep(after)
+    _ = out.close()
+}
+
+fn main(): !(http.HttpError | io.IoError) {
+    let (lines, linesBody) = io.pipe()
+    let (gaveUp, heard) = channel[Bool](1)
+    let (sent, sentHeard) = channel[Bool](1)
+    var app = http.App()
+    app.get("/lines", _ => http.Reply.stream(linesBody, contentType: "text/plain"))
+    app.post(
+        "/upload",
+        (request) {
+            let body = request.body()
+            let first = body.readLine() ?? none
+            let given = within time.milliseconds(50) { body.readLine() }
+            gaveUp.send(given.isErr())
+            _ = sentHeard.receive()
+            let next = body.readLine() ?? none
+            http.Reply.text("{first ?? "none"}, {next ?? "none"}")
+        },
+    )
+    let server = app.start()?
+    let client = http.Client(baseUrl: server.url())
+
+    _ = lines.writeLine("first")
+    let response = client.get("/lines")?.body()
+    console.println(response.readLine()? ?? "none")
+    let given = within time.milliseconds(50) { response.readLine() }
+    console.println("the response's read gave up: {given.isErr()}")
+    _ = lines.writeLine("second")
+    spawn detached closeLater(lines, time.seconds(1))
+    time.sleep(time.milliseconds(100))
+    console.println(response.readLine()? ?? "none")
+    console.println(response.readLine()? ?? "the end")
+
+    let (upload, uploadBody) = io.pipe()
+    _ = upload.writeLine("first")
+    let posted = spawn client.post("/upload", body: http.Body.stream(uploadBody))
+    console.println("the request's read gave up: {heard.receive() ?? false}")
+    _ = upload.writeLine("second")
+    spawn detached closeLater(upload, time.seconds(1))
+    time.sleep(time.milliseconds(100))
+    sent.send(true)
+    console.println(posted.wait()?.text()?)
+    server.stop()
+}
+
+// expect-stdout: first
+// expect-stdout: the response's read gave up: true
+// expect-stdout: second
+// expect-stdout: the end
+// expect-stdout: the request's read gave up: true
+// expect-stdout: first, second

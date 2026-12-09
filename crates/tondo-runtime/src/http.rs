@@ -767,11 +767,7 @@ impl Host for Chunks {
             return Err(std::io::Error::other(ALREADY_READ));
         }
         while self.chunk.is_empty() {
-            let Some(next) = self.body.next() else {
-                self.waiting = true;
-                return Err(self.gave_up.unwrap_or(std::io::ErrorKind::WouldBlock).into());
-            };
-            match next {
+            match self.body.take(&mut self.waiting, self.gave_up)? {
                 Ok(Some(chunk)) if self.windows_1252 => self.chunk = windows_1252(&chunk).into_bytes().into(),
                 Ok(Some(chunk)) => self.chunk = chunk,
                 Ok(None) => return Ok(0),

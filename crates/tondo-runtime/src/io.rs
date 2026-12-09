@@ -336,6 +336,17 @@ impl<P: Pieces> Arriving<P> {
         }
     }
 
+    /// The next piece for a read of a host, or its failure where it would
+    /// wait: `WouldBlock`, once `waiting` notes it, or what it gave up
+    /// with. One that gave up takes no piece: a piece that came as it gave
+    /// up is the next read's, which a cancelled task would lose.
+    pub(crate) fn take(&mut self, waiting: &mut bool, gave_up: Option<ErrorKind>) -> std::io::Result<P::Piece> {
+        if let Some(kind) = gave_up {
+            return Err(kind.into());
+        }
+        self.next().ok_or_else(|| super::net::would_block(waiting, None))
+    }
+
     /// What a read that found no piece waits for: a piece, or the end.
     pub(crate) fn ready(&mut self) -> Ready {
         if let Arriving::Alone(pieces) = self {
@@ -1703,5 +1714,28 @@ mod tests {
         assert_eq!(Arc::strong_count(&three), 2);
         assert_eq!(arriving.next(), Some(8));
         assert!(arriving.next().is_none());
+    }
+
+    /// A read that gives up takes no piece and notes no wait, so that the
+    /// operation after it, which a stream's host waits for when it was
+    /// noted, keeps what it read; the piece that came as it gave up is the
+    /// next read's.
+    #[test]
+    fn a_read_that_gave_up_takes_nothing() {
+        use std::io::ErrorKind;
+        let line = Line::default();
+        let sent = line.0.clone();
+        let mut arriving = super::Arriving::Alone(line);
+        let mut waiting = false;
+        assert_eq!(arriving.take(&mut waiting, None).unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert!(std::mem::take(&mut waiting));
+        let _ready = arriving.ready();
+        sent.lock().unwrap().0 = Some(7);
+        for kind in [ErrorKind::Interrupted, ErrorKind::TimedOut] {
+            assert_eq!(arriving.take(&mut waiting, Some(kind)).unwrap_err().kind(), kind);
+            assert!(!waiting);
+        }
+        assert_eq!(arriving.take(&mut waiting, None).unwrap(), 7);
+        assert!(!waiting);
     }
 }
