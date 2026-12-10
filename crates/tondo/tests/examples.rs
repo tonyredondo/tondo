@@ -104,3 +104,17 @@ fn the_examples_are_checked_formatted_and_pass_their_tests() {
     });
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
+
+/// The programs of `bench/`, its scripts and the projects of its rows, are
+/// in the canonical format too.
+#[test]
+fn the_benchmarks_are_formatted() {
+    let bench = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench").canonicalize().unwrap();
+    let mut files = Vec::new();
+    sources(&bench, &mut files);
+    let paths: Vec<String> = files.iter().map(|file| file.to_string_lossy().into_owned()).collect();
+    let mut args = vec!["fmt", "--check"];
+    args.extend(paths.iter().map(String::as_str));
+    let (said, ok) = tondo(&bench, &args);
+    assert!(ok, "bench/ is not in the canonical format: `tondo fmt` writes it\n{said}");
+}
