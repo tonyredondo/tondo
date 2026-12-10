@@ -1,0 +1,56 @@
+// A thread of C and main meet at a barrier, round after round. The
+// deadlock check must not take the thread of C for a waiting one while it
+// can run. Its task waits pinned to it, on no worker, so the task is not
+// one of the workers that wait: counted as one, the idle workers judged
+// every task stuck while main ran on another. And once main wakes it, the
+// thread counts among those waiting for their task until it is back from
+// its wait, while its task already runs: main, waiting at the next round
+// first, left its worker idle and judged the same. Either way the program
+// ended in a deadlock that was not one. One worker shows the second, more
+// the first as well.
+
+import std.console
+import std.ffi
+import std.sync
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+extern fn pthread_join(thread: UInt64, result: Pointer[Pointer[ffi.Void]?]?): ffi.CInt
+
+type Shared = {
+    meeting: sync.Barrier
+    /// How many times the two meet.
+    rounds: Int
+}
+
+/// The thread of C's side of each round.
+unsafe fn meets(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    let shared = ffi.fromContext[Shared](argument?)
+    for _ in 0..shared.rounds {
+        _ = shared.meeting.wait()
+    }
+    none
+}
+
+fn main() {
+    let shared = Shared { meeting: sync.Barrier(2), rounds: 10000 }
+    unsafe {
+        let context = ffi.context(shared)
+        let thread = ffi.allocate[UInt64](1)
+        _ = pthread_create(thread, none, meets, context)
+        for _ in 0..shared.rounds {
+            _ = shared.meeting.wait()
+        }
+        _ = pthread_join(thread.read(), none)
+        ffi.freeContext[Shared](context)
+        ffi.free(thread)
+    }
+    console.println("they met {shared.rounds} times")
+}
+
+// expect-stdout: they met 10000 times

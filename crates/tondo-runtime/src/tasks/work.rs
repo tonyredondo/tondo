@@ -19,8 +19,14 @@ pub(super) const RECHECK: Duration = Duration::from_millis(100);
 /// is due and no host work runs. That is a deadlock unless a thread the
 /// runtime did not start exists, which C could use to call back.
 pub(super) fn stalled(queue: &Queue) -> Stalled {
-    // A notified task about to wake on its thread is running.
-    let pinned = queue.pinned.iter().filter(|&&task| unsafe { (*task).state.load(Ordering::Acquire) } == PINNED);
+    // Workers that wait with their task pinned to them count as idle ones:
+    // a task notified and about to wake on its thread is running, and one
+    // pinned to the thread of C that called (`native`) waits on no worker,
+    // which the count of threads below judges.
+    let pinned = queue
+        .pinned
+        .iter()
+        .filter(|&&task| unsafe { !(*task).native && (*task).state.load(Ordering::Acquire) == PINNED });
     if !queue.runnable.is_empty()
         || queue.timers.peek().is_some()
         || queue.idle + pinned.count() + usize::from(queue.polling) < queue.workers
@@ -51,6 +57,12 @@ pub(super) fn stalled(queue: &Queue) -> Stalled {
         || nexts().any(|next| !next.task.load(Ordering::Acquire).is_null() || !next.tasks().0.is_empty())
     {
         return Stalled::No;
+    }
+    // A task notified on its thread of C goes on there, and that thread
+    // counts among those waiting for their task until it is back from its
+    // wait: then, counted again, the thread is one that may call back.
+    if queue.pinned.iter().any(|&task| unsafe { (*task).state.load(Ordering::Acquire) } != PINNED) {
+        return Stalled::MaybeC;
     }
     // Threads of C that wait for a callback's task cannot call back, nor
     // can those there were before the program, as qemu's own.
