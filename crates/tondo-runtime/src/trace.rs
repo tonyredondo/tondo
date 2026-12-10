@@ -459,18 +459,22 @@ fn past_own(fp: usize, (bottom, top): (usize, usize)) -> usize {
 /// program loaded (`unwinding::in_code`), and links to the next past it
 /// within the stack, up to one whose frame pointer is 0. There the frames
 /// that start a thread return into code, and the trampoline's record, the
-/// first of a task's stack, into none on x86-64 (`tasks::first_record`). A
-/// word left from a call that returned links to a frame that has gone, or
-/// to none, sooner or later.
+/// first of a task's stack, into none (`tasks::first_record`): on x86-64
+/// nothing wrote one beside it, and on arm64 its address is the
+/// trampoline's own, which follows no call. A word left from a call that
+/// returned links to a frame that has gone, or to none, sooner or later.
 fn holds(record: usize, (_, top): (usize, usize), compiled: impl Fn(usize) -> bool) -> bool {
     let mut at = record;
     loop {
         let (next, address) = unsafe { (*(at as *const usize), *((at + 8) as *const usize)) };
+        if next == 0 && unsafe { crate::tasks::first_record(at, top) } {
+            return true;
+        }
         if address != 0 && !compiled(address) && !super::unwinding::in_code(address) {
             return false;
         }
         if next == 0 {
-            return address != 0 || unsafe { crate::tasks::first_record(at, top) };
+            return address != 0;
         }
         let within = next > at && next.is_multiple_of(8) && next.checked_add(16).is_some_and(|end| end <= top);
         if address == 0 || !within {
@@ -1538,14 +1542,28 @@ mod tests {
     /// record, or to a frame pointer below it. And over one left inside the
     /// frames the chain from where it starts reaches, which would link to
     /// them, where no compiled code calls the runtime.
+    ///
+    /// The word into the statics is read-only data, which GNU ld on arm64
+    /// keeps in the segment that runs.
     #[test]
     fn a_search_of_the_stack_takes_only_a_record_whose_chain_holds() {
-        static WORD: usize = 0;
+        #[repr(align(8))]
+        struct Words([u32; 4]);
+        static WORDS: Words = Words([0; 4]);
         let compiled = |address: usize| (0x1000..0x1100).contains(&address);
         crate::heap::prepare();
-        let runtime = super::walk as fn(usize, (usize, usize)) -> super::Walk as usize + 4;
-        let library = libc::getpid as unsafe extern "C" fn() -> libc::pid_t as usize + 4;
-        let data = &WORD as *const usize as usize;
+        // A return into a function: past a call in its code on arm64,
+        // where only such an address is one; past its start elsewhere.
+        let into = |function: usize| match cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+            true => (function + 4..function + 1024)
+                .step_by(4)
+                .find(|&at| crate::unwinding::after_a_call(at, function))
+                .expect("a call"),
+            false => function + 4,
+        };
+        let runtime = into(crate::unwinding::find_code as fn() as usize);
+        let library = into(libc::printf as unsafe extern "C" fn(*const libc::c_char, ...) -> libc::c_int as usize);
+        let data = &WORDS.0[2] as *const u32 as usize;
         let trampoline = crate::tasks::trampoline as *const () as usize;
         #[repr(align(16))]
         struct Stack([usize; 64]);

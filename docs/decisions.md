@@ -11785,6 +11785,15 @@ the next record or two still took such words, as a frame that had gone
 links to others that have gone too; over every case of a debug build,
 the whole chain took none, and kept more frames of compiled code.
 
+Code there is an address of a segment that runs, of the executable or of
+a library it loaded, and on arm64 one that follows a `bl` or a `blr`, as
+every return does. GNU ld on arm64 keeps read-only data in the segment
+that runs, as CI's native runners link the runtime's tests and as Debian
+builds its libraries, where lld, which links them across, and tondo's own
+linker keep it apart: there a word into a constant counted as code, and
+the search's test took a record whose chain ended at one. On x86-64 GNU
+ld keeps it apart too, since 2.31 (`-z separate-code`).
+
 ## What a request allocates is held by a test
 
 PR #51's server and client part took 19, 19 and 23 allocations off a

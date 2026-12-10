@@ -141,9 +141,27 @@ static FINDING: AtomicBool = AtomicBool::new(false);
 /// thread or, in a copy, by none, for good.
 pub(crate) fn in_code(address: usize) -> bool {
     let count = CODES.load(Ordering::Acquire);
-    CODE[..count]
-        .iter()
-        .any(|[start, end]| (start.load(Ordering::Relaxed)..end.load(Ordering::Relaxed)).contains(&address))
+    CODE[..count].iter().any(|[start, end]| {
+        let (start, end) = (start.load(Ordering::Relaxed), end.load(Ordering::Relaxed));
+        (start..end).contains(&address) && after_a_call(address, start)
+    })
+}
+
+/// Whether `address`, in a part of code from `start`, follows a call, as a
+/// return does. On arm64, GNU ld keeps read-only data in the segment that
+/// runs, as Debian's libraries have it: a word that points there follows
+/// no `bl` nor `blr`. On x86-64 the linkers keep it apart, GNU ld's
+/// `-z separate-code`, lld and tondo's own, and macOS's sections hold only
+/// code.
+pub(crate) fn after_a_call(address: usize, start: usize) -> bool {
+    if !cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        return true;
+    }
+    if !address.is_multiple_of(4) || address < start + 4 {
+        return false;
+    }
+    let call = unsafe { ((address - 4) as *const u32).read() };
+    call & 0xfc00_0000 == 0x9400_0000 || call & 0xffff_fc1f == 0xd63f_0000
 }
 
 /// Keeps a part of code at `count`, if there is room.
