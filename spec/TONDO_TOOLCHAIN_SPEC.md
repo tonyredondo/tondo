@@ -1355,13 +1355,13 @@ compilador anota junto a cada llamada sin coste al ejecutar.
 optimizar, con una sonda donde empieza cada línea y lo que el depurador
 necesita para leer los bindings de cada función. El ejecutable tiene además
 su DWARF, que gdb y lldb leen, en macOS en un segmento `__DWARF` del propio
-ejecutable, sin `dsymutil` (salvo con `--strip`): cada función del programa, con
-su nombre y su código, y la línea de la que viene cada parte de su código,
-una por sentencia, así que paran en `archivo.to:línea`, avanzan por líneas
-y nombran en sus pilas la línea de cada marco. Una línea empieza para ellos
-después de su sonda, que guarda dónde están sus bindings, para que los
-lean al parar. Un build sin `--debug` no
-tiene nada de eso, ni su coste.
+ejecutable, sin `dsymutil` (salvo con `--strip`): cada función del programa,
+con su nombre y su código, y la línea de la que viene cada parte de su
+código, una por sentencia, así que paran en `archivo.to:línea`, avanzan por
+líneas y nombran en sus pilas la línea de cada marco. Una línea empieza para
+ellos después de su sonda, y cada binding está en su sitio desde donde se
+define, para que lo lean al parar. Un build sin `--debug` no tiene nada de
+eso, ni su coste.
 
 `tondo debug` depura un build de depuración: compila con `--debug` un archivo
 `.to` o un proyecto, o arranca un ejecutable, y el programa espera antes de
