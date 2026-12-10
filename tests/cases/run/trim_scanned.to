@@ -1,0 +1,27 @@
+// `trim` reads ASCII's whitespace a byte at a time, in a call that gives
+// where the text starts and ends, and cuts the text where `trim` is called:
+// the cut goes in the caller's region, here a turn of the loop. A byte past
+// ASCII at an end it trims sends it to the runtime's Unicode path, which
+// takes off whitespace such as U+3000 and U+00A0.
+import std.console
+
+fn main() {
+    var total = 0
+    for line in ["  a b \t", "plain", "", " \t\n ", "  ñ  ", "\u{3000}x ", " y\u{A0}"] {
+        let trimmed = line.trim()
+        total += trimmed.length()
+        console.println("[{trimmed}] {line.trimStart().byteLength()} {line.trimEnd().byteLength()}")
+    }
+    console.println("{total}")
+}
+
+// expect-stdout: [a b] 5 5
+// expect-stdout: [plain] 5 5
+// expect-stdout: [] 0 0
+// expect-stdout: [] 0 0
+// expect-stdout: [ñ] 4 4
+// expect-stdout: [x] 2 4
+// expect-stdout: [y] 3 2
+// expect-stdout: 11
+// expect-optimization: 11:23 call stays a call of `prelude.asciiTrimmed`
+// expect-optimization: 11:23 region `textNative.betweenWithin(text, start, end)` goes in the region of a turn of the loop at line 10

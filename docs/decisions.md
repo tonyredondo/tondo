@@ -12776,3 +12776,35 @@ instructions; 4e2c8034, the wake still before the mark, read the same
 too, 633.4 µs from 551.4 to 655.5, so the 7.7% over four orders did not
 hold. Measured alone under `perf stat`, the row's executable took 0.3%
 more cycles at 9bd5757d than at 35e9b1d9, 700.1 µs a round against 698.7.
+
+## Trim reads ASCII's whitespace in Tondo
+
+`trim`, `trimStart` and `trimEnd` without `characters` called two
+natives: `textNative.untrimmed`, which read the first and last
+characters, then, when one was whitespace, `textNative.trim`, which
+scanned the ends again and copied what was left. A native is a call the
+compiler cannot see into. The scan is now written in Tondo:
+`asciiTrimmed` reads the bytes at each end the call asks for with
+`textNative.byteAt`, while they are ASCII's whitespace, and gives where
+the text starts and ends without them; `trimmed`, small enough to be
+inlined where `trim` is called, gives the text itself when there is
+nothing to take off, and otherwise cuts it there with
+`textNative.betweenWithin`, so that the cut goes in the caller's region,
+as the native's copy did. A byte past ASCII at an end the scan reads
+gives `(-1, -1)`, and the text goes to the two natives as before, whose
+table knows Unicode's whitespace.
+
+`betweenWithin` is `between`, the same function of the runtime, at
+offsets known to start characters of the text, so that the length in
+bytes of what it gives is `end - start`. Only the prelude calls it.
+
+Two other forms were built and set aside, measured by the same debug
+`tondo` on the two rows of `texts/trim`, whose numbers compare only with
+each other: the form of the second pull request on trial inlining, which
+scanned and cut in one function, `trimWhitespace`, of cost 78, stays a
+call, as the trial finds that opening it would add 96 statements to save
+8; and since it returns its cut beside the text it was given, the cut
+goes on the heap, an allocation of 67 bytes a call and 408 instructions
+against main's 331. The scan in two small functions, one for each end,
+is copied by inlining into `trimmed`, which then costs 103 and stays a
+call itself: 305. This form gave 294.

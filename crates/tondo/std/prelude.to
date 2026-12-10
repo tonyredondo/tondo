@@ -386,10 +386,59 @@ pub fn String.trimEnd(self, characters: String? = none): String {
 fn trimmed(text: String, characters: String?, ends: Int): String {
     match characters {
         some(set) => textNative.trim(text, set, false, ends)
-        // Nothing to take off: the text itself, without a copy.
-        none if textNative.untrimmed(text, ends) => text
-        none => textNative.trim(text, "", true, ends)
+        none => {
+            let (start, end) = asciiTrimmed(text, ends)
+            if start < 0 {
+                trimUnicode(text, ends)
+            } else if start == 0 and end == text.byteLength() {
+                text
+            } else {
+                textNative.betweenWithin(text, start, end)
+            }
+        }
     }
+}
+
+/// Where `text` starts and ends without ASCII's whitespace at the ends
+/// `ends` says (0 both, 1 start, 2 end), or `(-1, -1)` at a byte past
+/// ASCII there, whose whitespace the runtime's table knows.
+fn asciiTrimmed(text: String, ends: Int): (Int, Int) {
+    var start = 0
+    var end = text.byteLength()
+    if ends != 2 {
+        for start < end {
+            let b = textNative.byteAt(text, start)
+            if b != 32 and (b < 9 or b > 13) {
+                if b >= 128 {
+                    return (-1, -1)
+                }
+                break
+            }
+            start += 1
+        }
+    }
+    if ends != 1 {
+        for end > start {
+            let b = textNative.byteAt(text, end - 1)
+            if b != 32 and (b < 9 or b > 13) {
+                if b >= 128 {
+                    return (-1, -1)
+                }
+                break
+            }
+            end -= 1
+        }
+    }
+    (start, end)
+}
+
+/// `text` without Unicode's whitespace at the ends `ends` says, by the
+/// runtime's table: itself when there is none to take off.
+fn trimUnicode(text: String, ends: Int): String {
+    if textNative.untrimmed(text, ends) {
+        return text
+    }
+    textNative.trim(text, "", true, ends)
 }
 
 /// The text without `prefix` at its start, if it has it.
