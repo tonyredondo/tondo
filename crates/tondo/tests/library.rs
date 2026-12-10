@@ -639,8 +639,12 @@ int main(int argc, char **argv) {
 /// during it, which no host may make (toolchain 7.7) and the runtime still
 /// tolerates: a call counts itself before it looks whether the runtime
 /// runs, so that the stop waits for it, or it sees the stop, waits for its
-/// end and starts the runtime again, as a later call does. None runs as
-/// the runtime ends under it, and every one ends.
+/// end and starts the runtime again, as a later call does. Every one ends
+/// here; that none runs on a runtime a stop ends, in every order of its two
+/// reads and the stop's steps, testing/models/tests/library_stop.to holds,
+/// as no run makes those orders on demand. Two workers, so that each of the
+/// hundreds of stops and starts joins and starts few threads where cores are
+/// many and slow.
 #[test]
 fn a_library_stopped_as_its_host_calls_it_ends_every_call() {
     let dir = project("stops", &NAPS.replace("naps_", "stops_"));
@@ -653,6 +657,7 @@ fn a_library_stopped_as_its_host_calls_it_ends_every_call() {
     let shared = dir.join(if cfg!(target_os = "macos") { "out/libstops.dylib" } else { "out/libstops.so" });
     let child = common::command(dir.join("stopper"))
         .arg(&shared)
+        .env("TONDO_WORKERS", "2")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

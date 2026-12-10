@@ -1,0 +1,113 @@
+// A library's call from C as its stop runs (toolchain 7.7;
+// crates/tondo-runtime/src: `running`, `start_library` and
+// `tondo_rt_library_stop` in unloading.rs, the call's loop in
+// `tondo_rt_callback` in tasks/foreign.rs, the wait for the calls counted in
+// `stop_runtime` in tasks/unload.rs). The call counts itself, then reads
+// whether the runtime runs: when it does, it runs, and the stop waits for
+// it; when not, it uncounts itself and starts the runtime, once the stop
+// ends. The stop marks itself, waits for the calls counted, ends the
+// runtime, clears `STARTED` and then its mark. No call runs on a runtime a
+// stop ends or ended, with the mark read before `STARTED`, as the code
+// does; read after, a call reads `STARTED` before a stop ends and the mark
+// after, and runs on the runtime that stop ended.
+//
+// What it assumes of the code, read against it on 2026-12-10:
+// - The call's count, its two reads, the stop's mark and its reads of the
+//   count are sequentially consistent, each one step: the model's
+//   interleavings are every order they take.
+// - A stop holds the lock of starts and ends (`STATE`) from before its mark
+//   until it cleared it: a start waits for it, and finds the runtime ended.
+// - One call and one stop, of a runtime that runs as they begin.
+import std.model
+
+enum Call {
+    Out
+    Counted
+    /// It read the first of the two, `first` its value.
+    ReadOne
+    Runs
+    /// It found the runtime not running and starts it, after the stop.
+    Starts
+    Ended
+}
+
+enum Stop {
+    Idle
+    /// It marked itself (`STOPS`) and waits for the calls counted.
+    Marked
+    /// The calls counted returned: it ends the runtime.
+    Ends
+    /// It cleared `STARTED`.
+    Unstarted
+    Done
+}
+
+type State = {
+    started: Bool
+    stops: Bool
+    calls: Int
+    call: Call
+    first: Bool
+    stop: Stop
+}
+
+fn steps(state: State, marksFirst: Bool): Array[model.Step[State]] {
+    var next: Array[model.Step[State]] = []
+    match state.call {
+        Call.Out => next.push(model.step("the call counts itself", state with { calls: state.calls + 1, call: Call.Counted })),
+        Call.Counted => {
+            let first = if marksFirst { state.stops } else { state.started }
+            next.push(model.step("the call reads one", state with { call: Call.ReadOne, first }))
+        }
+        Call.ReadOne => {
+            let running = if marksFirst { not state.first and state.started } else { state.first and not state.stops }
+            if running {
+                next.push(model.step("the call runs", state with { call: Call.Runs }))
+            } else {
+                next.push(model.step("the call uncounts itself", state with { calls: state.calls - 1, call: Call.Starts }))
+            }
+        }
+        Call.Runs => next.push(model.step("the call returns", state with { calls: state.calls - 1, call: Call.Ended })),
+        Call.Starts => {
+            if state.stop == Stop.Idle or state.stop == Stop.Done {
+                next.push(model.step("the call starts the runtime", state with { started: true, call: Call.Out }))
+            }
+        }
+        Call.Ended => {}
+    }
+    match state.stop {
+        Stop.Idle => next.push(model.step("the stop marks itself", state with { stops: true, stop: Stop.Marked })),
+        Stop.Marked => {
+            if state.calls == 0 {
+                next.push(model.step("the stop ends the runtime", state with { stop: Stop.Ends }))
+            }
+        }
+        Stop.Ends => next.push(model.step("the stop clears STARTED", state with { started: false, stop: Stop.Unstarted })),
+        Stop.Unstarted => next.push(model.step("the stop clears its mark", state with { stops: false, stop: Stop.Done })),
+        Stop.Done => {}
+    }
+    next
+}
+
+fn check(marksFirst: Bool): model.Checked ! model.Violation {
+    let first = State { started: true, stops: false, calls: 0, call: Call.Out, first: false, stop: Stop.Idle }
+    let safe = model.always(
+        (now: State) { now.call != Call.Runs or (now.started and now.stop != Stop.Ends and now.stop != Stop.Unstarted) },
+        name: "no call runs on a runtime a stop ends",
+    )
+    model.check(first, now => steps(now, marksFirst), holds: [safe])
+}
+
+// What the code does: the mark first.
+test noCallRunsOnAStoppedRuntime {
+    assert(model.expect(check(true)).states == 36)
+}
+
+// `STARTED` read first, as before: the call reads it as the stop ends the
+// runtime, and the mark once the stop cleared it.
+test readingStartedFirstRunsACallOnAStoppedRuntime {
+    match check(false) {
+        ok(_) => panic("no call ran on a stopped runtime with STARTED read first")
+        err(stopped) => assert(stopped.property == "no call runs on a runtime a stop ends")
+    }
+}

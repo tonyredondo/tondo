@@ -27,10 +27,16 @@ struct State {
 
 /// Whether the runtime runs and no stop has begun. A call from C counts
 /// itself (`FOREIGN_CALLS`) before it reads this, and a stop marks itself
-/// before it waits for the calls counted: either the stop waits for the
-/// call, or the call sees the stop and waits for its end (`start_library`).
+/// before it waits for the calls counted, all sequentially consistent:
+/// either the stop waits for the call, or the call sees the stop and waits
+/// for its end (`start_library`). The mark is read first. A call that finds
+/// it clear read it before the stop marked itself, and that stop waits for
+/// it, or after a stop cleared it, which cleared `STARTED` before, so that
+/// the call finds the runtime stopped. Read the other way, a call could
+/// read `STARTED` before a stop ended and the mark after, and run on the
+/// runtime that stop ended (testing/models/tests/library_stop.to).
 pub(crate) fn running() -> bool {
-    STARTED.load(Ordering::SeqCst) && !STOPS.load(Ordering::SeqCst)
+    !STOPS.load(Ordering::SeqCst) && STARTED.load(Ordering::SeqCst)
 }
 
 /// Starts a library at the first call from C, and at the first after its
