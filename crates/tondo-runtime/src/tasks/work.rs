@@ -58,17 +58,22 @@ pub(super) fn stalled(queue: &Queue) -> Stalled {
     {
         return Stalled::No;
     }
+    // Threads of C that wait for a callback's task cannot call back, nor
+    // can those there were before the program, as qemu's own. They are
+    // counted before the tasks pinned to them are read: a thread of C that
+    // notifies one of them and then ends did so before it left the count,
+    // so a count without it finds the task notified.
+    let known =
+        RUNTIME_THREADS.load(Ordering::SeqCst) + FOREIGN_WAITING.load(Ordering::SeqCst) + BEFORE.load(Ordering::SeqCst);
+    let unknown_thread = os_threads().is_some_and(|count| count > known);
     // A task notified on its thread of C goes on there, and that thread
     // counts among those waiting for their task until it is back from its
     // wait: then, counted again, the thread is one that may call back.
-    if queue.pinned.iter().any(|&task| unsafe { (*task).state.load(Ordering::Acquire) } != PINNED) {
-        return Stalled::MaybeC;
+    if unknown_thread || queue.pinned.iter().any(|&task| unsafe { (*task).state.load(Ordering::Acquire) } != PINNED) {
+        Stalled::MaybeC
+    } else {
+        Stalled::Deadlock
     }
-    // Threads of C that wait for a callback's task cannot call back, nor
-    // can those there were before the program, as qemu's own.
-    let known =
-        RUNTIME_THREADS.load(Ordering::SeqCst) + FOREIGN_WAITING.load(Ordering::SeqCst) + BEFORE.load(Ordering::SeqCst);
-    if os_threads().is_some_and(|count| count > known) { Stalled::MaybeC } else { Stalled::Deadlock }
 }
 
 /// Runs tasks; on the main thread, until the main task finishes, wherever
