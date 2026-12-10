@@ -13,7 +13,16 @@
 // each, 4 runs of 20 beside a gate's cases failed so. A burst only adds
 // switches, so the fewest of ten is a turn the machine left alone, while
 // the first form made about two switches a round trip in every turn with
-// the timer. No duration is held.
+// the timer. A timed turn counts only if the timer was pending throughout,
+// with none of the sleeper's sleeps ending in it: on a runner slow and busy
+// enough that a turn outlasts a sleep, the sleep that ends in it wakes a
+// worker that then waits for the network's events beside the one that runs
+// the echo, and the round trips cost a switch each until one of the two
+// sleeps again. That is a firing's cost, not a pending timer's, and it failed
+// the case on CI's arm64 with musl. After a turn in which a sleep ended, the
+// pair is dropped and the sleeps are made twice as long, so that the turns
+// fit in them; the pairs go on until ten counted, a hundred at most, and the
+// case fails if none did. No duration is held.
 
 import std.console
 import std.diagnostics
@@ -67,18 +76,22 @@ fn roundTrips(stream: net.Stream, count: Int): Int ! net.NetError {
     total
 }
 
-/// A timer always pending until `stop`: each sleep ends by its time, the
-/// last one too, as one cut short would leave its timer among the others,
-/// for the next turn with none.
-fn keepsATimer(stop: sync.Atomic[Bool]) {
+/// A timer always pending until `stop`, each sleep of `sleep` ms counted in
+/// `ended` as it ends: each ends by its time, the last one too, as one cut
+/// short would leave its timer among the others, for the next turn with none.
+fn keepsATimer(stop: sync.Atomic[Bool], ended: sync.Atomic[Int], sleep: Int) {
     for not stop.load() {
-        time.sleep(time.milliseconds(100))
+        time.sleep(time.milliseconds(sleep))
+        _ = ended.add(1)
     }
 }
 
 const RoundTrips: Int = 1000
 
 const Turns: Int = 10
+
+/// The pairs of turns run at most.
+const Pairs: Int = 100
 
 /// The switches over the round trips.
 fn counted(stream: net.Stream): Int {
@@ -95,20 +108,31 @@ fn main() {
     _ = roundTrips(stream, 100) ?? panic("the echo failed")
     var untimed: Array[Int] = []
     var timed: Array[Int] = []
-    for _ in 0..Turns {
-        untimed.push(counted(stream))
+    var sleep = 100
+    var pairs = 0
+    for timed.length() < Turns and pairs < Pairs {
+        pairs += 1
+        let alone = counted(stream)
         let stop = sync.Atomic(false)
-        let sleeper = spawn keepsATimer(stop)
+        let ended = sync.Atomic(0)
+        let sleeper = spawn keepsATimer(stop, ended, sleep)
         // Asking at a checkpoint lets the sleeper run where one worker runs
         // every task in a seed's order (`TONDO_CASES_SCHEDULE`): there a loop
         // that never asks keeps it from its sleep, and so from the timer.
         for not diagnostics.metrics().any(each => each.name == "timers.pending" and each.value > 0) {
             tasks.checkpoint()
         }
-        timed.push(counted(stream))
+        let beside = counted(stream)
+        if ended.load() == 0 {
+            untimed.push(alone)
+            timed.push(beside)
+        } else {
+            sleep *= 2
+        }
         stop.store(true)
         sleeper.wait()
     }
+    assert(not timed.isEmpty(), "in none of {Pairs} pairs of turns was the timer pending throughout one")
     let fewestTimed = timed.min() ?? 0
     let fewestUntimed = untimed.min() ?? 0
     console.eprintln(

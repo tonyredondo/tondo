@@ -11132,7 +11132,19 @@ to 1,961 switches at fewest with the timer against 19 to 26 without; at
 with the mend 10 of 10, with 21 to 26 against 18 to 27, each run in
 about 1.2 s. It passes in every mode of the cases, and under qemu's
 emulation of arm64 at 4 CPUs 10 runs of 10, with 70 to 140 at fewest
-against 67 to 89.
+against 67 to 89. On CI's arm64 with musl, beside the other cases on
+four cores, it then failed at 511ca0e9 with 279 at fewest against 19,
+the turns with no timer quiet three times in ten and near 1,000 the
+others. A sleep that ends in a turn is a firing, not a timer pending: it
+wakes a worker, which waits for the network's events beside the one that
+runs the echo, and under load each round trip then costs a switch until
+one of them sleeps again. Here, beside four loops that spin on its four
+cores, the case passed 10 runs of 10, its turns of 12 to 28 ms ending
+before any sleep did; with sleeps of 5 ms ending in every timed turn, the
+timed turns made 312 to 633 switches on average against 76 to 216, and
+one run in five failed. A turn on that runner outlasted the sleep. A
+timed turn now counts only with the timer pending throughout, its pair
+dropped and the sleeps made twice as long when one ended in it.
 
 Nine mutants of the rule were run against them. Leaving an end in `ends`
 as its worker came back, counting an end past the timer's as keeping it,
