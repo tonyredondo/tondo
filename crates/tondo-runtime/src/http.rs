@@ -227,11 +227,14 @@ pub(crate) fn wait<T: Send + 'static>(future: impl Future<Output = T> + Send + '
                 Some(wait) => (wait.task, wait.claim(0)),
                 None => (std::ptr::null_mut(), false),
             };
-            *self.ended.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
-            self.ended.1.notify_all();
+            // The notify comes before the end: a task that a notification
+            // meant for another of its waits let out of this one once claimed
+            // waits in `wait` for the end, so it is there until notified.
             if claimed {
                 notify(task);
             }
+            *self.ended.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            self.ended.1.notify_all();
             if self.virtual_clock {
                 super::clock::external(false);
             }

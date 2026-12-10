@@ -12282,25 +12282,13 @@ where a thread that is woken takes the core of the one that woke it, the
 task came to its wait for the next request with the `Wait` still held, and
 made a new one.
 
-`Done` now claims the wait, lets go of it, and only then marks the end and
-notifies. Nothing reads the `Wait` after that: `notify` reaches the task
-through its pointer, which `Done` read from the `Wait` while it held it.
-And the `Wait` lives on until the notify all the same. Every notify of a
-task follows a claim that succeeded (`clock.rs`, `contexts.rs`, `io.rs`,
-`process.rs`, `live.rs`, `tasks/reload.rs`, `tasks/cancel.rs`,
-`tasks/timers.rs`, `http.rs`), and a claim is one compare-and-swap from
-nothing, so one claim ends a wait. Once `Done` has claimed, a cancel or
-the deadline of a `within` fails its own claim and notifies nothing; the
-task's own yields notify it only while it runs, and it takes them before
-it goes on; and `block_fully` leaves the wait only when a park returns
-and the wait is claimed. A parked task runs no code, so nothing in it
-panics or unwinds there, and the check for a deadlock says nothing while
-the work on the host is counted, which `Done` ends after its notify. So
-the task stays in the wait until `Done`'s notify lands, and with it its
-two holds of the `Wait`: the one it keeps and the one of `http::wait`.
-testing/models/tests/let_go.to holds this with a cancel and a deadline
-that may claim first; it finds the new `Wait` of the old order, and it
-fails a task that may leave a wait once claimed, without its notify.
+`Done` now claims the wait and lets go of it before it wakes the task.
+Nothing reads the `Wait` after that: `notify` reaches the task through
+its pointer, which `Done` read from the `Wait` while it held it. This
+entry had `Done` mark the end before its notify, which let a task go on
+before it was notified: the next entry says why, and in which order
+`Done` notifies and marks the end now. testing/models/tests/let_go.to
+finds the new `Wait` of the old order.
 
 The test's program, built by 7da5355c's `tondo` and by this one's, ran on
 one worker pinned to cores with taskset: 30 times on 2 cores, 30 on 4,
@@ -12316,6 +12304,38 @@ The row of docs/pending.md about one `Wait` for every round of a wait
 goes: its ground was the reading this entry corrects. In its place, a row
 for `tondo profile show --callers`: only who called `Wait::new` told the
 runs apart, which took Go's `pprof -peek`.
+
+## Done notifies the task before it marks the end of its wait
+
+A review of the entry before showed that a task can leave a wait that
+`Done` has claimed before `Done` notifies it. Its park returns on any
+notification the task holds, and `block_fully` then leaves once the wait
+is claimed; and two places leave a task a notification that is for no
+wait it is in. `io::wait_in` returns when its future is ready without
+claiming its `Wait`, so a wake during that poll leaves the task notified,
+and a waker the future kept may notify it later, in whatever wait it is
+in then. `live::park` may be let go between putting its wait in the list
+and reading the barrier, and then not wait. `http::wait` goes on once
+`Done` marks the end, which `Done` did before its notify: the task could
+go on, end, and its `Task` be freed or given to another task before
+`Done` notified it through its pointer. The order before the entry before
+had that window too, between its claim and its notify; the entry before
+made it wider, across letting go of the `Wait` and the lock of the end.
+
+`Done` now claims, lets go of the `Wait`, notifies, and only then marks
+the end. A task that a stray let out of the wait waits in `http::wait`
+for the end, so it is still there when the notify reaches it, and that
+notify is one more stray, which a wait that loops on its claim, as
+`block_fully` does, takes as nothing. A task notified as it should be
+waits for the end only if the runtime's thread stops between the notify
+and the end, which comes right after it. testing/models/tests/let_go.to
+now gives the task a stray at any time: in this order the task never goes
+past the end while `Done` owes its notify, in 351 states with a cancel
+and a deadline that may claim first, and its next wait is still the one
+it kept; in the order of the entry before, and in the one before that, it
+goes past. Every wait that counts on its task staying parked until what
+claimed it notifies is to be checked against such strays: a row of
+docs/pending.md.
 
 ## The worker back from the network's wait tells the monitor of a timer
 
