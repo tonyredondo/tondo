@@ -12482,25 +12482,36 @@ worker the runtime added retires" cannot run it: in each of three runs,
 some hundreds of rounds in, a retirement was lost, and the round, whose
 workers never came back to their number, failed after its ten seconds.
 
-The worker back from the network's wait passes no wake on, but as the
-seeker. As "Pass on a wake from any wait" first made it, it did as one
-back from a sleep does, and read every worker's count of tasks and the
-host's at each return, which in bench/tondo's echo rows is each round
-trip: against main (8184947e, sha256 282d581c…), the branch's head then
-(39fc7cf3, 160d1c60…) ran 3.4% more instructions on `net echo 1x1000`
-and 3.0% more with a timer, in the same time. The counts never hold that
-worker at rest, so a wake reaches it only when none rests: for a task in
+The worker back from the network's wait passes no wake on as one back
+from a sleep does; as the seeker, as it leaves, for a timer it left
+unkept, or when `more` says the queue holds more, it does as before, and
+for a future that a turn of its queued it wakes one as its turns end, as
+every worker does ("A turn that queues a future of the host wakes one").
+As "Pass on a wake from any wait" first made it, it read every worker's
+count of tasks and the host's at each return that took a task for none
+of those, which in bench/tondo's echo rows is each round trip: against
+main (8184947e, sha256 282d581c…), the branch's head then (39fc7cf3,
+160d1c60…) ran 3.4% more instructions on `net echo 1x1000` and 3.0% more
+with a timer, in the same time. The counts never hold that worker at
+rest, so `wake_one` sends it a wake only when none rests: for a task in
 the queue, which it takes or `more` counts; a future of the host, which
-`poll` turns as it comes back; a timer, which it fires or keeps; or the
-monitor's word to look, sent only while none rests. A worker that comes
-to rest after it looks first. wake.to holds it with `Change.network`:
-the wait claimed where a worker would sleep, the wakes `wake_one`, a
-retirement and the monitor send it, and the return. With the pass-on or
-without, no task is lost: without it 11,293 states from Wake.tla's
-start, 256 with calls of C that never return, and, from `main`'s worker
-in the network's wait beside one that runs a task and then each event
-from outside, 1,875 to 50,346 states, 408 to 4,380 with such calls and
-91 to 1,398 with tasks that compute; a wait that drops the wake
+`poll` turns as it comes back; a timer, which it fires or keeps; or a
+recorded run's signals, which it takes at its look; and the monitor's
+word to look comes only while none rests. The network's events, a return
+with nothing ready, as an interrupted wait or the end of the program,
+and, for one the runtime added, a retirement's wake bring it back
+whatever the counts say: what the events woke it takes itself, and the
+retirement it pays. A worker that comes to rest after it looks first.
+wake.to holds it with `Change.network`: the wait claimed where a worker
+would sleep, the wakes `wake_one`, a retirement and the monitor send it,
+the events and a bare return, and the way back, the turns with the lock
+let go and the lock taken again. With the pass-on or without, no task is
+lost: without it 15,008 states from Wake.tla's start, 278 with calls of
+C that never return, and, from `main`'s worker in the network's wait
+beside one that runs a task and then each event from outside, 1,577 to
+104,498 states, 236 to 7,367 with such calls and 34 to 2,701 with tasks
+that compute; with a third worker asleep beside them, 25 to 20,257, and
+34 to 9,215 with tasks that compute. A wait that drops the wake
 `wake_one` sends it leaves each event with none to look. Over four
 orders of the code, against main, "Pass no wake on from the network's
 wait" (1fb0247e, 696ec5cf…) runs 0.9% fewer instructions on
@@ -12531,3 +12542,53 @@ start no monitor (`foreign`), and another worker would take the signal
 at another turn than the one recorded. wake.to says so where those
 starts leave signals out, and `a_second_signal_ends_a_recorded_run`
 holds the end: it fails at its two minutes without the change.
+
+## A turn that queues a future of the host wakes one
+
+A turn of the host's futures may queue another: HTTP/2's stream after
+its connection's turn (`Streams::execute`), a connection of the client
+that `server::detach` starts, or a future that wakes itself. On a
+worker, `poll_soon` puts it in the host's list and wakes nobody, as the
+worker turns the list again before it waits. But it may take a task
+first, and the task may compute: back from the network's wait with
+events that make ready a task and a future, the worker turns the future,
+whose turn queues another, takes the lock again and pops the task,
+neither the seeker nor back from a sleep, so it passes nothing on; the
+monitor watches no worker held while one rests, and another sleeps. The
+future waits for that task, for good if the task never waits. Main
+(8184947e) has the same path, as has the look at the network every 61
+picks; "Pass on a wake from any wait" closed it by chance, reading the
+host's list at each return, and "Pass no wake on from the network's
+wait" opened it again.
+
+`turn_host`, when it turned any, now wakes one that sleeps if the host's
+futures still wait, as `wake_idle` does. Every worker turns them there,
+at the top of its loop, at its look before the lock and back from the
+network's wait; when none waits, it costs one load. A pass-on as the
+worker takes its next task, as the review proposed, carried whether it
+turned any through `work_loop` and the result of `poll`, which moved the
+loop's code: over four orders of the code, against "Pass no wake on from
+the network's wait" (1fb0247e, 696ec5cf…), that form ran 1.2% more
+instructions on `net echo 1x1000`, 1.3% more with a timer and 0.8% more
+on `tls echo 1x1000`, where this one runs the net and http rows within
+0.2%.
+
+wake.to holds it: a turn may queue a future (`Phase.Turned`), the lock
+is taken again after the turns, and a worker whose turn did so wakes one
+before its next step (`Worker.wakes`). From `main`'s worker in the
+network's wait beside one that runs a task that computes and a third
+asleep (`besideThen`), with events that make ready a task and a future,
+no task is lost in 1,883 states; with a turn that wakes nobody
+(`Change.turnSilent`), the model finds the path above. No test of the
+code shows it: the runtime's unit tests run no scheduler, which runs
+only in a compiled program, and a case cannot place the three workers,
+as the kernel picks the worker that takes the events.
+
+Over four orders of the code, against main (8184947e, 282d581c…), the
+branch with it (7b05f92a, afbdd2de…) runs 0.9% fewer instructions on
+`net echo 1x1000`, 1.0% fewer with a timer, 0.5% fewer on
+`tls echo 1x1000` and the same on `net echo 1MiB`, in the same time; the
+http rows within 0.4%, but `http echo 1MiB` at 1.5% more, a row whose
+instructions read 1.2% fewer against the same main at 9aeac39a, in the
+same time; and bench/workers' round of stand-ins 70.6% fewer, 3.4%
+faster.
