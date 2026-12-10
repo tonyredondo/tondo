@@ -2335,10 +2335,11 @@ impl Codegen<'_> {
             let (path, line, column) = self.sources.position(function.sites[site as usize - 1].0);
             let (line, column) = (line as u32, column as u32);
             let new = rows.last().is_none_or(|row| (&row.file, row.line) != (&path, line));
-            // A line starts with its probe, which stores where its bindings
-            // are: the line's code for a debugger starts after it.
+            // A line starts with its probe, which tells the runtime the line:
+            // the line's code for a debugger starts after it. The probe's
+            // call may end its run, as the statement's code follows it.
             let probe =
-                new.then(|| function.calls.iter().find(|&&(at, of)| of == site && at > start && at < end)).flatten();
+                new.then(|| function.calls.iter().find(|&&(at, of)| of == site && at > start && at <= end)).flatten();
             let row = crate::debuginfo::Row { offset: start, file: path, line, column, statement: probe.is_none() };
             match probe {
                 Some(&(after, _)) => {
