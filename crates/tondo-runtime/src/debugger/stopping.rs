@@ -2592,7 +2592,10 @@ pub(crate) fn stop_for_good(why: String) -> ! {
     // standard error, whose lock it holds.
     let message = format!("tondo: {why}\n");
     unsafe { libc::write(2, message.as_ptr().cast(), message.len()) };
-    std::process::exit(70);
+    // The C library's exit runs what the runtime registered for the end,
+    // and not Rust's, which takes standard output's buffer again: a replay
+    // that ends inside a write to it would panic there.
+    unsafe { libc::exit(70) }
 }
 
 /// Stops the running task, from inside the runtime, where the program's

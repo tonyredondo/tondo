@@ -12140,3 +12140,19 @@ the group after, in `kill_all` and so where a grace ends in `stop_all`,
 which costs nothing and closes that sequence, whether or not it was the
 one: the failure was never seen again, in 31,000 runs of the shell and the
 case on an arm64 Mac. A unit test holds the order.
+
+## A replayed write longer than its buffer ends the replay
+
+A replayed `write` gave back the count its recording wrote. When the
+program went another way and wrote less, the standard library cut its
+buffer at that count and panicked, `range start index 52803 out of range
+for slice of length 49735`, without a word of where the run diverged. A
+replayed `write`, `writev`, `pwrite`, `pwrite64`, `pwritev`, `send`,
+`sendto` or `sendmsg` whose recorded count passes the bytes it is given
+now ends the replay there, as a call the recording does not have does:
+`the replay ends here: the program writes 6 bytes where the recording
+wrote 600`. Such an end comes inside the write, and to standard output
+it comes with Rust's buffer of it taken: the replay now ends through the
+C library's `exit`, which runs what the runtime registered for the end,
+where Rust's took that buffer again and panicked, `RefCell already
+borrowed`. A test replays a recording whose write of six bytes says 600.

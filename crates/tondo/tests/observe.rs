@@ -3266,6 +3266,85 @@ fn a_recording_replays_elsewhere() {
     assert!(output.contains("`roll` was "), "{output}");
 }
 
+/// A replay whose program writes fewer bytes than the recording says the
+/// call wrote ends there, saying so, where the program cut its buffer at
+/// the recorded count and panicked inside the standard library; the end,
+/// inside a write to standard output, panics no more on its way out. The
+/// recording's one write of `hello\n` is made to say it wrote 600.
+#[test]
+fn a_replay_of_a_shorter_write_ends_there() {
+    use std::io::Read;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-shorter-write");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("hello.to"), "import std.console\n\nfn main() {\n    console.println(\"hello\")\n}\n")
+        .unwrap();
+    let recorded = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["run", "--record", "run", "hello.to"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(recorded.status.success(), "{}", String::from_utf8_lossy(&recorded.stderr));
+    // The calls, as the runtime writes them: after its magic, blocks of
+    // their length, their stored length and their bytes, deflated where
+    // the two differ; each call a head of 25 bytes, its function's FNV-1a
+    // hash, the probe, the result, `errno` and how many outputs follow,
+    // each its length and its bytes.
+    let file = std::fs::read(dir.join("run/calls")).unwrap();
+    let (magic, mut blocks) = file.split_at(8);
+    let mut calls = Vec::new();
+    while let Some((head, rest)) = blocks.split_first_chunk::<8>() {
+        let length = u32::from_le_bytes(head[..4].try_into().unwrap()) as usize;
+        let stored = u32::from_le_bytes(head[4..].try_into().unwrap()) as usize;
+        let (block, rest) = rest.split_at(stored);
+        match stored == length {
+            true => calls.extend_from_slice(block),
+            false => {
+                flate2::read::DeflateDecoder::new(block).read_to_end(&mut calls).unwrap();
+            }
+        }
+        blocks = rest;
+    }
+    let write = b"write".iter().fold(0x811c_9dc5u32, |hash, &byte| (hash ^ byte as u32).wrapping_mul(0x0100_0193));
+    let (mut at, mut found) = (0, false);
+    while at + 25 <= calls.len() {
+        let id = u32::from_le_bytes(calls[at..at + 4].try_into().unwrap());
+        let result = i64::from_le_bytes(calls[at + 12..at + 20].try_into().unwrap());
+        if id == write && result == 6 && !found {
+            calls[at + 12..at + 20].copy_from_slice(&600i64.to_le_bytes());
+            found = true;
+        }
+        let outputs = calls[at + 24];
+        at += 25;
+        for _ in 0..outputs {
+            at += 4 + u32::from_le_bytes(calls[at..at + 4].try_into().unwrap()) as usize;
+        }
+    }
+    assert!(found, "no write of 6 bytes in the recording");
+    let mut doctored = magic.to_vec();
+    doctored.extend_from_slice(&(calls.len() as u32).to_le_bytes());
+    doctored.extend_from_slice(&(calls.len() as u32).to_le_bytes());
+    doctored.extend_from_slice(&calls);
+    std::fs::write(dir.join("run/calls"), doctored).unwrap();
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--replay", "run"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"continue\n").unwrap();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(said.contains("the replay ends here: the program writes 6 bytes where the recording wrote 600"), "{said}");
+    assert!(!said.contains("panicked"), "{said}");
+}
+
 /// Two threads of C that call the program in whichever order they get to
 /// it, with what each sees of the other in what it prints.
 const RACING: &str = r#"import std.console

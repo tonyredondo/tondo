@@ -504,6 +504,20 @@ fn none(_: i64) -> [(*mut u8, usize); 0] {
     []
 }
 
+/// A replayed write of `room` bytes that the recording says wrote more:
+/// the program diverged from its recording, and would cut its buffer past
+/// its end at the count the call gives back.
+fn wrote(written: i64, room: usize) {
+    if written > room as i64 {
+        ended(&format!("the program writes {room} bytes where the recording wrote {written}"));
+    }
+}
+
+/// How many bytes the parts of `iov` hold.
+fn room(iov: *const libc::iovec, count: c_int) -> usize {
+    (0..count.max(0) as usize).map(|index| unsafe { (*iov.add(index)).iov_len }).sum()
+}
+
 /// Writing to the standard output or error shows in a replay too.
 fn shown(fd: c_int, write: impl FnOnce()) {
     if (fd == 1 || fd == 2) && TICKS.load(Ordering::Relaxed) >= SHOWN_FROM.load(Ordering::Relaxed) {
@@ -539,17 +553,30 @@ wrap!(recvmsg(fd: c_int, message: *mut libc::msghdr, flags: c_int) -> ssize_t, |
     outs.push(of(&mut m.msg_flags));
     outs
 });
-wrap!(write(fd: c_int, buf: *const c_void, count: size_t) -> ssize_t, |r| none(r), |_r| shown(fd, || {
-    unsafe { real(fd, buf, count) };
-}));
-wrap!(writev(fd: c_int, iov: *const libc::iovec, count: c_int) -> ssize_t, |r| none(r), |_r| shown(fd, || {
-    unsafe { real(fd, iov, count) };
-}));
-wrap!(pwrite(fd: c_int, buf: *const c_void, count: size_t, offset: libc::off_t) -> ssize_t, |r| none(r));
+wrap!(write(fd: c_int, buf: *const c_void, count: size_t) -> ssize_t, |r| none(r), |r| {
+    wrote(r, count);
+    shown(fd, || {
+        unsafe { real(fd, buf, count) };
+    })
+});
+wrap!(writev(fd: c_int, iov: *const libc::iovec, count: c_int) -> ssize_t, |r| none(r), |r| {
+    wrote(r, room(iov, count));
+    shown(fd, || {
+        unsafe { real(fd, iov, count) };
+    })
+});
+wrap!(pwrite(fd: c_int, buf: *const c_void, count: size_t, offset: libc::off_t) -> ssize_t, |r| none(r), |r| wrote(
+    r, count
+));
 #[cfg(target_os = "linux")]
-wrap!(pwrite64(fd: c_int, buf: *const c_void, count: size_t, offset: libc::off_t) -> ssize_t, |r| none(r));
-wrap!(pwritev(fd: c_int, iov: *const libc::iovec, count: c_int, offset: libc::off_t) -> ssize_t, |r| none(r));
-wrap!(send(fd: c_int, buf: *const c_void, length: size_t, flags: c_int) -> ssize_t, |r| none(r));
+wrap!(pwrite64(fd: c_int, buf: *const c_void, count: size_t, offset: libc::off_t) -> ssize_t, |r| none(r), |r| wrote(
+    r, count
+));
+wrap!(pwritev(fd: c_int, iov: *const libc::iovec, count: c_int, offset: libc::off_t) -> ssize_t, |r| none(r), |r| wrote(
+    r,
+    room(iov, count)
+));
+wrap!(send(fd: c_int, buf: *const c_void, length: size_t, flags: c_int) -> ssize_t, |r| none(r), |r| wrote(r, length));
 wrap!(
     sendto(
         fd: c_int,
@@ -559,9 +586,13 @@ wrap!(
         to: *const libc::sockaddr,
         to_length: libc::socklen_t
     ) -> ssize_t,
-    |r| none(r)
+    |r| none(r),
+    |r| wrote(r, length)
 );
-wrap!(sendmsg(fd: c_int, message: *const libc::msghdr, flags: c_int) -> ssize_t, |r| none(r));
+wrap!(sendmsg(fd: c_int, message: *const libc::msghdr, flags: c_int) -> ssize_t, |r| none(r), |r| {
+    let message = unsafe { &*message };
+    wrote(r, room(message.msg_iov, message.msg_iovlen as c_int))
+});
 #[cfg(target_os = "linux")]
 wrap!(sendfile(out: c_int, input: c_int, offset: *mut libc::off_t, count: size_t) -> ssize_t, |r| [of(offset)]);
 #[cfg(target_os = "linux")]
