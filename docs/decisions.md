@@ -11865,14 +11865,14 @@ series' run, each against the one before it.
 
 A group's last reference freed every join added to it, whatever else
 held one. `waitOrCancel()` and `cancel()` of an array of tasks add to a
-group joins the array keeps, retained for the group as `group.add`
-takes over its operand: when the array went after the group, its
-release let go of joins already freed, taking one from the first word
-of each block. A thread keeps up to 64 freed blocks for its next
-spawns; past those, the block was mimalloc's, whose first word is the
-next free block, and the free list then pointed a byte before one.
-mimalloc crashed on it when it next gathered the page, most often as
-the program ended. CI showed it on aarch64 musl, as
+group joins the array keeps: the loop over the array retains each, and
+`group.add` takes that reference over, so that both hold it. When the
+array went after the group, its release let go of joins already freed,
+taking one from the first word of each block. A thread keeps up to 64
+freed blocks for its next spawns; past those, the block was mimalloc's,
+whose first word is the next free block, and the free list then pointed
+a byte before one. mimalloc crashed on it when it next gathered the
+page, most often as the program ended. CI showed it on aarch64 musl, as
 `http_client_empty_body` killed in `_mi_page_free_collect` after its 64
 tasks; it is older than the series that case came with.
 
@@ -11880,10 +11880,14 @@ So the group's last reference cancels and finishes each task as before
 and lets go of its own reference only: whichever of the group and the
 array goes last frees the join. `free_join` has no other caller but a
 join's last release. A tuple's `waitOrCancel()` and `cancel()`, which
-the compiler writes, let go of the tuple before the group is made, so
-that the group holds the only reference unless something else holds
-the tuple; the callers of `group.add` in the standard library add a
-`spawn` of their own, which nothing else holds.
+the compiler writes, let go of a tuple that is a temporary or a local
+before the group is made, so that the group holds the only reference
+to each join. A tuple that a function takes as a parameter is its
+caller's until the call returns, and holds them beside the group as an
+array does: a debug build of `tasks_tuple_parameter` lets the group go
+first, and the caller's tuple after it. The callers of `group.add` in
+the standard library add a `spawn` of their own, which nothing else
+holds.
 
 `tasks_wait_or_cancel_rounds` gathers 200 tasks fifty times; main's
 `tondo` crashed it in each of 20 runs, linked dynamically or

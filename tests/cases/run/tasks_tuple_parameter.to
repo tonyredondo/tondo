@@ -1,0 +1,32 @@
+// A tuple of tasks that a function takes as a parameter stays its caller's
+// until the call returns: `cancel()` and `waitOrCancel()` of it gather its
+// tasks in a group beside the caller's hold, and the group lets go of its
+// own reference to each join, the caller's freeing it.
+import std.console
+
+fn square(n: Int): Int ! String {
+    if n < 0 {
+        fail "negative"
+    }
+    n * n
+}
+
+fn halt(pair: (Join[Int ! String], Join[Int ! String])) {
+    pair.cancel()
+}
+
+fn sum(pair: (Join[Int ! String], Join[Int ! String])): Int ! String {
+    let (a, b) = pair.waitOrCancel()?
+    a + b
+}
+
+fn main(): !String {
+    var total = 0
+    for n in 0..100 {
+        halt((spawn square(n), spawn square(n + 1)))
+        total += sum((spawn square(n), spawn square(n + 1)))?
+    }
+    console.println("{total}")
+}
+
+// expect-stdout: 666700
