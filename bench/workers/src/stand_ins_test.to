@@ -79,5 +79,8 @@ fn round(pipes: Array[Ends]): Bool {
 // that loss and not the tool's.
 test standIns {
     let pipes = (0..env.workers()).map(_ => opened()).collect()
-    testing.bench("a round of stand-ins", () => assert(round(pipes), "the workers were not back to their number"))
+    testing.bench(
+        "a round of stand-ins",
+        () => assert(round(pipes), "the workers were not back to their number"),
+    )
 }
