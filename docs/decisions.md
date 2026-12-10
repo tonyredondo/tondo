@@ -12320,10 +12320,14 @@ timer's end is told too: told only when it parks with no end, it slept
 past the timer (testing/models/tests/timer_monitor.to, whose third test
 holds that, and whose second the code before).
 
-A worker at a pick, with tasks in the queue, looks at the network's
-events too, with no end, and a timer set then wakes that look, not the
-monitor: back with a task to take, it tells the monitor as one back from
-the network's wait does (the model's fourth test).
+A worker at a pick, with tasks in the queue, holds the network's wait too
+and looks at its events, back at once, with no end among those that keep
+the timers. A timer set then wakes that look, not the monitor: back with a
+task to take, it tells the monitor as one back from the network's wait
+does (the model's fourth test). Only the model holds it: the timer would
+have to be set between the worker's claim and its look, and the stall at a
+pick (`TONDO_RT_STALLS`) comes where a seed says, with no note a test
+could wait for.
 
 Waking the monitor from `wake_one` instead, when it wakes the worker in
 the network's wait with none asleep, would wake it for the timer's own
@@ -12412,8 +12416,10 @@ another reason, by a task a worker that retires left or by its timer's
 end, the future made ready as it comes back, and its task then computing,
 which the monitor does not watch while the added worker rests (108 and
 207 states); passing a wake on only as the seeker, it left the future
-waiting. A recorded run's signals are work too, for a thread that leaves
-(8 states) as for one back from a RECHECK; counted by neither, they
+waiting. Only the model holds it: the future would have to be made ready
+between the worker's wake and its look under the lock, where no stall
+point lies. A recorded run's signals are work too, for a thread that
+leaves (8 states) as for one back from a RECHECK; counted by neither, they
 waited with the added worker asleep.
 
 The cost is held by `bench/workers`, rows of the runtime
