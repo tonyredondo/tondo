@@ -12304,6 +12304,11 @@ timer's end is told too: told only when it parks with no end, it slept
 past the timer (testing/models/tests/timer_monitor.to, whose third test
 holds that, and whose second the code before).
 
+A worker at a pick, with tasks in the queue, looks at the network's
+events too, with no end, and a timer set then wakes that look, not the
+monitor: back with a task to take, it tells the monitor as one back from
+the network's wait does (the model's fourth test).
+
 Waking the monitor from `wake_one` instead, when it wakes the worker in
 the network's wait with none asleep, would wake it for the timer's own
 wake too, before any task holds that worker, and leave out a task the

@@ -13,7 +13,11 @@
 // with no end or past it. Without that, a monitor parked with no end since
 // before the timer was set sleeps on, and the timer waits for a task to end
 // (workers_timer_monitor.to); telling only a monitor parked with no end
-// misses one parked until a later timer's end.
+// misses one parked until a later timer's end. A worker at a pick, with a
+// task in the queue, claims the network's wait too and looks at its events
+// with no end: a timer set meanwhile wakes that look, not the monitor, and
+// the worker, back with the task to take, tells the monitor as one back from
+// the network's wait does.
 //
 // What it assumes of the code, read against it on 2026-12-09:
 // - The monitor's look is a step under the queue's lock, which records what
@@ -29,6 +33,9 @@
 //   the worker in the network's wait took it.
 // - A wake with no worker asleep goes to the worker in the network's wait,
 //   or, with none there and none idle, to the monitor (`wake_one`).
+// - A worker at a pick, the task in the queue, holds the network's wait as
+//   one in it does for `wake_one`, and comes back from it at once, with no
+//   end of its own among those that keep the timers.
 // - The worker back from the network's wait takes its end from those that
 //   keep the timers and reads `timer_unwatched` in one step, under the
 //   lock; with no worker asleep here, and the worker that computes at rest
@@ -72,6 +79,9 @@ enum Until {
 /// The worker that waits for the network's events.
 enum Poller {
     Polls
+    /// At a pick, with the task in the queue, it looks at the network's
+    /// events with no end, which comes back at once.
+    Picks
     /// Back from the wait, it looks for what to do.
     Looks
     /// It took the task, which computes.
@@ -132,7 +142,7 @@ fn watchBusy(state: State): State {
 
 /// `wake_one` with no worker asleep.
 fn wakeOne(state: State): State {
-    if state.poller == Poller.Polls {
+    if state.poller == Poller.Polls or state.poller == Poller.Picks {
         state with { woken: true }
     } else {
         watchBusy(state)
@@ -150,7 +160,16 @@ fn record(state: State): Until {
     }
 }
 
-fn steps(state: State, tells: Tells): Array[model.Step[State]] {
+/// Whether the worker back from the network's wait tells the monitor.
+fn told(state: State, tells: Tells): Bool {
+    match tells {
+        Tells.Never => false
+        Tells.PastIt => state.until != Until.TheTimer
+        Tells.NoEnd => state.until == Until.NoEnd
+    }
+}
+
+fn steps(state: State, tells: Tells, pickTells: Bool): Array[model.Step[State]] {
     var next: Array[model.Step[State]] = []
     if state.timer == Timer.Unset {
         next.push(model.step("set the timer", wakeOne(state with { timer: Timer.Set })))
@@ -166,14 +185,14 @@ fn steps(state: State, tells: Tells): Array[model.Step[State]] {
         Poller.Polls => {
             if state.woken or (state.armed and state.timer == Timer.Due) {
                 let back = state with { poller: Poller.Looks, woken: false, armed: false }
-                let told = match tells {
-                    Tells.Never => false
-                    Tells.PastIt => state.until != Until.TheTimer
-                    Tells.NoEnd => state.until == Until.NoEnd
-                }
-                let after = if unfired and told { watchBusy(back) } else { back }
+                let after = if unfired and told(state, tells) { watchBusy(back) } else { back }
                 next.push(model.step("back from the network's wait", after))
             }
+        }
+        Poller.Picks => {
+            let back = state with { poller: Poller.Looks, woken: false }
+            let after = if unfired and pickTells and told(state, tells) { watchBusy(back) } else { back }
+            next.push(model.step("back from the pick's look", after))
         }
         Poller.Looks => {
             if state.timer == Timer.Due {
@@ -226,14 +245,17 @@ fn steps(state: State, tells: Tells): Array[model.Step[State]] {
     next
 }
 
-fn check(tells: Tells, start: Start): model.Checked ! model.Violation {
+/// From `start`, the worker in the network's wait, or at a pick with the
+/// task in the queue (`picks`), which tells the monitor as it comes back as
+/// one back from the network's wait does, or not (`pickTells`).
+fn check(tells: Tells, start: Start, picks: Bool = false, pickTells: Bool = true): model.Checked ! model.Violation {
     let parked = start != Start.Awake
     let first = State {
         timer: Timer.Unset
         later: start == Start.ParkedLater
-        readied: false
-        ready: false
-        poller: Poller.Polls
+        readied: picks
+        ready: picks
+        poller: if picks { Poller.Picks } else { Poller.Polls }
         armed: false
         woken: false
         monitor: if parked { Monitor.Parked } else { Monitor.Looks }
@@ -242,7 +264,7 @@ fn check(tells: Tells, start: Start): model.Checked ! model.Violation {
         until: if start == Start.ParkedLater { Until.Later } else { Until.NoEnd }
     }
     let fires = model.eventually((now: State) { now.timer == Timer.Fired }, name: "the timer fires")
-    model.check(first, now => steps(now, tells), holds: [fires])
+    model.check(first, now => steps(now, tells, pickTells), holds: [fires])
 }
 
 // What the code does: wherever the monitor is, the timer fires.
@@ -268,5 +290,22 @@ test aMonitorParkedPastTheTimerIsToldToo {
     match check(Tells.NoEnd, Start.ParkedLater) {
         ok(_) => panic("the timer fired with the monitor parked past it and not told")
         err(stopped) => assert(stopped.property == "the timer fires")
+    }
+}
+
+// A worker at a pick looks at the network's events with the task in the
+// queue, and a timer set then wakes that look, not the monitor: back, it
+// takes the task, and tells the monitor as one back from the network's wait
+// does. As before, it told nobody, and the monitor, parked with no end or
+// past the timer, slept on.
+test aWorkerBackFromAPickTellsTheMonitorToo {
+    let starts = [Start.ParkedWithNoEnd, Start.ParkedLater, Start.Awake]
+    let counts = starts.map(start => model.expect(check(Tells.PastIt, start, picks: true)).states)
+    assert(counts == [24, 27, 45])
+    for start in [Start.ParkedWithNoEnd, Start.ParkedLater] {
+        match check(Tells.PastIt, start, picks: true, pickTells: false) {
+            ok(_) => panic("the timer fired with the worker back from a pick telling nobody")
+            err(stopped) => assert(stopped.property == "the timer fires")
+        }
     }
 }

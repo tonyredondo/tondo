@@ -245,6 +245,13 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     }
                     // Told to look, it does as it takes the queue's tasks.
                     queue = poll(poller, polled, Some(Instant::now())).0;
+                    // A timer set meanwhile woke this poll, not the monitor:
+                    // as back from the network's wait, the monitor is told
+                    // when none sleeps and no end keeps the timer, as the
+                    // task this worker takes may leave it to nobody.
+                    if timer_unwatched(&queue) {
+                        watch_busy();
+                    }
                     // The lock was let go: what the top reads, a retirement
                     // owed meanwhile among it, is read again under this hold.
                     // Not while exploring orders, recording or replaying, as
