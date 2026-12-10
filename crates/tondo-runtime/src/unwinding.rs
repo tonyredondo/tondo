@@ -6,7 +6,7 @@
 
 #![cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The registers of a frame, by their DWARF numbers.
 pub(crate) type Registers = [Option<usize>; 32];
@@ -138,7 +138,8 @@ fn index() -> Option<usize> {
 static CODE: [[AtomicUsize; 3]; 256] = [const { [const { AtomicUsize::new(0) }; 3] }; 256];
 /// How many parts of `CODE` hold code; none until `find_code` looked.
 static CODES: AtomicUsize = AtomicUsize::new(0);
-static FINDING: AtomicBool = AtomicBool::new(false);
+/// Looked once: a caller while another looks waits for it.
+static FOUND: std::sync::Once = std::sync::Once::new();
 
 /// Whether `address` is in the code of an object the program had loaded
 /// when `find_code` looked: never looked up here, as an allocation or a
@@ -190,15 +191,13 @@ fn keep(count: &mut usize, start: usize, end: usize, readable: bool) {
     }
 }
 
-/// Whether this call is the one to look for the code: the first.
-fn first_to_find() -> bool {
-    CODES.load(Ordering::Acquire) == 0 && !FINDING.swap(true, Ordering::AcqRel)
-}
-
 /// Looks for the code of every object in the loader's list, once, in the
 /// program's own course: before what samples its allocations or tracks its
 /// objects, and so before a dump of a program that is watched or of a
-/// debug build makes its copy. Each object's segments that run.
+/// debug build makes its copy. Each object's segments that run. A call
+/// while another looks returns when it has: what it starts next, as a
+/// profile, searches stacks with the code found. The one that looks takes
+/// no lock but the loader's, and calls nothing that comes here.
 ///
 /// A static build, with glibc or musl, loads no library: its code is its
 /// own and the vDSO's, from the headers the kernel gave it. glibc's
@@ -220,7 +219,7 @@ pub(crate) fn find_code() {
         }
         0
     }
-    if first_to_find() {
+    FOUND.call_once(|| {
         let mut count = 0usize;
         let (headers, base) = own_headers();
         if headers.iter().any(|h| h.p_type == libc::PT_INTERP) {
@@ -238,7 +237,7 @@ pub(crate) fn find_code() {
             }
         }
         CODES.store(count, Ordering::Release);
-    }
+    });
 }
 
 /// Keeps the segments that run of an object loaded at `base`.
@@ -258,7 +257,7 @@ pub(crate) fn find_code() {
         fn _dyld_get_image_header(index: u32) -> *const u8;
         fn getsectiondata(header: *const u8, segment: *const i8, section: *const i8, size: *mut u64) -> *const u8;
     }
-    if first_to_find() {
+    FOUND.call_once(|| {
         let mut count = 0usize;
         for index in 0..unsafe { _dyld_image_count() } {
             let header = unsafe { _dyld_get_image_header(index) };
@@ -272,7 +271,7 @@ pub(crate) fn find_code() {
             }
         }
         CODES.store(count, Ordering::Release);
-    }
+    });
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -535,11 +534,12 @@ fn run(
 mod tests {
     /// The code kept is where the program was loaded: it holds the
     /// program's entry, as the kernel says where it is, and this module's
-    /// code, whether the program is position-independent or not.
+    /// code, whether the program is position-independent or not. And it is
+    /// there when `find_code` returns, to callers at once too, which wait
+    /// for the one that looks.
     #[test]
     #[cfg(target_os = "linux")]
     fn the_program_s_own_code_is_kept_where_it_was_loaded() {
-        super::find_code();
         let kept = |address: usize| {
             let count = super::CODES.load(std::sync::atomic::Ordering::Acquire);
             super::CODE[..count].iter().any(|[start, end, _]| {
@@ -548,9 +548,18 @@ mod tests {
             })
         };
         let entry = unsafe { libc::getauxval(libc::AT_ENTRY) } as usize;
-        assert!(kept(entry), "the entry {entry:#x}");
         let own = super::find_code as fn() as usize;
-        assert!(kept(own), "find_code at {own:#x}");
+        let ready = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    ready.wait();
+                    super::find_code();
+                    assert!(kept(entry), "the entry {entry:#x}");
+                    assert!(kept(own), "find_code at {own:#x}");
+                });
+            }
+        });
     }
 
     /// A return on arm64 follows a call: a `bl`, a `blr`, or one that
