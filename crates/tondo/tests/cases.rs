@@ -68,10 +68,12 @@
 //! runs one thread late while the others go on. With
 //! `TONDO_CASES_BUILD_AGAINST`, the path of another `tondo`, as the one of
 //! `main` (`tondo compiler <revision>`), each case is built with it too, and
-//! fails if its own build took more than twice as long and over a second:
-//! the line says both times and how many times longer, so that a slower
-//! compiler is named by the case it slows and never reads as a timeout.
-//! Both are release compilers, so it is run with `cargo test --release`.
+//! fails if its own build took more than twice as long and over a second,
+//! among the other cases' builds and again alone once they are done, as a
+//! machine full of them slows some builds by twice: the line says both
+//! times of each and how many times longer, so that a slower compiler is
+//! named by the case it slows and never reads as a timeout. Both are
+//! release compilers, so it is run with `cargo test --release`.
 //!
 //! Each directory under `tests/projects` is a project built as a whole,
 //! with the expectations written in any of its files.
@@ -80,6 +82,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::Duration;
 
 #[derive(Default)]
@@ -166,9 +169,46 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The build of the case at `path` by `compiler` into `binary`, with `extra`
+/// beside what the variables of the modes ask; from its directory, so that
+/// locations read `case.to:4:5`.
+fn case_build(
+    compiler: &Path,
+    path: &Path,
+    binary: &Path,
+    scratch: &Path,
+    extra: &[String],
+    no_static: bool,
+) -> Command {
+    let mut build = common::command(compiler);
+    build
+        .current_dir(path.parent().unwrap())
+        .arg("build")
+        .arg(path.file_name().unwrap())
+        .arg("--output")
+        .arg(binary)
+        .args(std::env::var_os("TONDO_CASES_STATIC").filter(|_| !no_static).map(|_| "--static"))
+        .args(std::env::var_os("TONDO_CASES_DEBUG").or(std::env::var_os("TONDO_CASES_REPLAY")).map(|_| "--debug"))
+        .args(std::env::var_os("TONDO_CASES_LIVE").map(|_| "--live"))
+        .args(extra)
+        .env("XDG_CACHE_HOME", scratch.join("cache"));
+    build
+}
+
+/// A case whose build by this `tondo` took more than twice as long as by
+/// the other (`TONDO_CASES_BUILD_AGAINST`) among the other cases' builds:
+/// what it is built into, and the line that says both times.
+struct Slower {
+    path: PathBuf,
+    binary: PathBuf,
+    no_static: bool,
+    among: String,
+}
+
 /// Runs one case, built with `extra` beside what the variables of the
-/// modes ask.
-fn run_case(path: &Path, scratch: &Path, extra: &[String]) -> Result<(), String> {
+/// modes ask; a build slower than the other compiler's goes to `slower`,
+/// to be built again alone once the other cases are done.
+fn run_case(path: &Path, scratch: &Path, extra: &[String], slower: &Mutex<Vec<Slower>>) -> Result<(), String> {
     let mut sources = Vec::new();
     if path.is_dir() {
         collect(path, &mut sources);
@@ -184,22 +224,7 @@ fn run_case(path: &Path, scratch: &Path, extra: &[String]) -> Result<(), String>
     let compiler = env!("CARGO_BIN_EXE_tondo");
     let binary = scratch.join(own(path)).join(path.file_stem().unwrap());
     std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
-    // From its directory, so that locations read `case.to:4:5`.
-    let builds = |compiler: &Path, binary: &Path| {
-        let mut build = common::command(compiler);
-        build
-            .current_dir(path.parent().unwrap())
-            .arg("build")
-            .arg(path.file_name().unwrap())
-            .arg("--output")
-            .arg(binary)
-            .args(std::env::var_os("TONDO_CASES_STATIC").filter(|_| !expect.no_static).map(|_| "--static"))
-            .args(std::env::var_os("TONDO_CASES_DEBUG").or(std::env::var_os("TONDO_CASES_REPLAY")).map(|_| "--debug"))
-            .args(std::env::var_os("TONDO_CASES_LIVE").map(|_| "--live"))
-            .args(extra)
-            .env("XDG_CACHE_HOME", scratch.join("cache"));
-        build
-    };
+    let builds = |compiler: &Path, binary: &Path| case_build(compiler, path, binary, scratch, extra, expect.no_static);
     let mut build = builds(Path::new(compiler), &binary);
     let coverage = std::env::var_os("TONDO_CASES_COVERAGE")
         .map(|dir| Path::new(&dir).join(scratch.file_name().unwrap()).join(own(path)));
@@ -267,8 +292,10 @@ fn run_case(path: &Path, scratch: &Path, extra: &[String]) -> Result<(), String>
             let mut ours = builds(Path::new(compiler), &binary);
             let started = std::time::Instant::now();
             run_with_timeout(&mut ours, 1200, &[]).map_err(|e| format!("its build: {e}"))?;
-            if let Some(slower) = slower_build(took.min(started.elapsed()), their_took) {
-                return Err(format!("{slower}, by {}", against.to_string_lossy()));
+            if let Some(among) = slower_build(took.min(started.elapsed()), their_took) {
+                let binary = binary.clone();
+                let case = Slower { path: path.to_path_buf(), binary, no_static: expect.no_static, among };
+                slower.lock().unwrap_or_else(|e| e.into_inner()).push(case);
             }
         }
     }
@@ -397,6 +424,75 @@ fn slower_build(ours: std::time::Duration, theirs: std::time::Duration) -> Optio
     let (ours, theirs) = (ours.as_secs_f64(), theirs.as_secs_f64());
     (ours > 1.0 && ours > 2.0 * theirs)
         .then(|| format!("its build took {ours:.2} s, {:.1} times the {theirs:.2} s of the build", ours / theirs))
+}
+
+/// The build of a case `slower` among the others again, alone, by this
+/// `tondo` and by `against` as among them, its own twice around theirs:
+/// whether it is still slower, and how much.
+fn built_alone(case: &Slower, against: &Path, scratch: &Path, extra: &[String]) -> Result<Option<String>, String> {
+    let timed = |compiler: &Path, binary: &Path| {
+        let mut build = case_build(compiler, &case.path, binary, scratch, extra, case.no_static);
+        let started = std::time::Instant::now();
+        let built = run_with_timeout(&mut build, 1200, &[]).map_err(|e| format!("its build alone: {e}"))?;
+        match built.status.success() {
+            true => Ok(started.elapsed()),
+            false => Err(format!("its build alone by {} failed", compiler.display())),
+        }
+    };
+    let ours = Path::new(env!("CARGO_BIN_EXE_tondo"));
+    let first = timed(ours, &case.binary)?;
+    let theirs = timed(against, &case.binary.with_extension("against"))?;
+    let again = timed(ours, &case.binary)?;
+    Ok(slower_build(first.min(again), theirs))
+}
+
+/// The failures of the cases `slower` among the others, each built again
+/// alone by `alone`: only those still slower, with both lines.
+fn still_slower(
+    slower: Vec<Slower>,
+    against: &Path,
+    alone: impl Fn(&Slower) -> Result<Option<String>, String>,
+) -> Vec<String> {
+    slower
+        .into_iter()
+        .filter_map(|case| {
+            let path = case.path.display();
+            match alone(&case) {
+                Ok(still) => {
+                    let against = against.display();
+                    Some(format!("{path}: {} alone, and {} among the other cases, by {against}", still?, case.among))
+                }
+                Err(error) => Some(format!("{path}: {error}")),
+            }
+        })
+        .collect()
+}
+
+/// A case built twice as slowly among the others fails only if it is so
+/// alone too, its line giving both times; one whose build alone fails
+/// says so.
+#[test]
+fn a_build_slower_among_the_others_fails_only_if_slower_alone() {
+    let case = |name: &str| Slower {
+        path: PathBuf::from(name),
+        binary: PathBuf::from(name).with_extension(""),
+        no_static: false,
+        among: "its build took 1.89 s, 2.0 times the 0.92 s of the build".to_string(),
+    };
+    let slower = vec![case("level.to"), case("slower.to"), case("broken.to")];
+    let failures = still_slower(slower, Path::new("main/tondo"), |case| match case.path.to_str() {
+        Some("level.to") => Ok(None),
+        Some("slower.to") => Ok(Some("its build took 1.20 s, 2.4 times the 0.50 s of the build".to_string())),
+        _ => Err("its build alone by main/tondo failed".to_string()),
+    });
+    assert_eq!(
+        failures,
+        [
+            "slower.to: its build took 1.20 s, 2.4 times the 0.50 s of the build alone, and its build took 1.89 s, \
+             2.0 times the 0.92 s of the build among the other cases, by main/tondo",
+            "broken.to: its build alone by main/tondo failed",
+        ]
+    );
 }
 
 #[test]
@@ -809,16 +905,17 @@ fn run_all(mut paths: Vec<PathBuf>, name: &str, extra: &[String]) {
 
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
     let chunks: Vec<&[PathBuf]> = paths.chunks(paths.len().div_ceil(workers)).collect();
-    let failures: Vec<String> = std::thread::scope(|scope| {
+    let slower = Mutex::new(Vec::new());
+    let mut failures: Vec<String> = std::thread::scope(|scope| {
         let handles: Vec<_> = chunks
             .iter()
             .map(|chunk| {
-                let scratch = &scratch;
+                let (scratch, slower) = (&scratch, &slower);
                 scope.spawn(move || {
                     chunk
                         .iter()
                         .filter_map(|path| {
-                            run_case(path, scratch, extra).err().map(|e| format!("{}: {e}", path.display()))
+                            run_case(path, scratch, extra, slower).err().map(|e| format!("{}: {e}", path.display()))
                         })
                         .collect::<Vec<_>>()
                 })
@@ -826,6 +923,12 @@ fn run_all(mut paths: Vec<PathBuf>, name: &str, extra: &[String]) {
             .collect();
         handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
     });
+    // Built slower among the others: again alone, now that they are done.
+    if let Some(against) = std::env::var_os("TONDO_CASES_BUILD_AGAINST").filter(|against| !against.is_empty()) {
+        let slower = slower.into_inner().unwrap_or_else(|e| e.into_inner());
+        let against = Path::new(&against);
+        failures.extend(still_slower(slower, against, |case| built_alone(case, against, &scratch, extra)));
+    }
     assert!(failures.is_empty(), "{} of {} cases failed:\n\n{}", failures.len(), paths.len(), failures.join("\n\n"));
 }
 

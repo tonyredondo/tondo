@@ -12173,3 +12173,15 @@ read. A slot with no code says so, `slot 12 of the live build has no
 code: no patch of this process filled it`, where it said the program was
 not a live build. A test puts an earlier process's manifest under the pid
 of the next, which evaluates as before.
+
+## A build slower among the cases is built again alone
+
+The gate's step of build times failed main-mends' gate on two cases built
+in 1.89 and 1.69 s against 0.92 and 0.81 by main's tondo, which built
+alone, ten rounds each, took no longer than main's: the step's own
+builds had raised the load from 5.7 to 74 on 32 cores. With
+`TONDO_CASES_BUILD_AGAINST`, a case whose build among the others takes
+more than a second and twice the other compiler's is now built again once
+they are done, alone: ours, theirs, and ours again. It fails only if the
+shorter of its own two is still more than a second and twice theirs, and
+its line gives both measures. CI's build-times job runs the same test.
