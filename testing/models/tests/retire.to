@@ -797,15 +797,17 @@ test askingWhetherAnyWorkerPollsStarvesTheTaskBesideAHeldOne {
 // is ever short of a slot for a worker to add, and in every shape a worker
 // retires. In `StandsIn` and `RunsOn`, where workers are added after others
 // retired, a worker that retired no longer stays in its slot with what it
-// last held beside those added after it: 36,515 states to 35,433, and
-// 43,549 to 24,729. In the other shapes the worker added sits earlier in
-// the monitor's round of the slots, which goes with the workers' steps in
-// a few more orders: `BothHeld` 5,917 to 6,061, `OnePolls` 1,054 both.
-// A wake for a retirement that reaches the added workers alone, the given
-// ones sleeping apart, makes 89,457 of the 92,802: `OnePolls` 964,
-// `OnePollsSecond` 10,141 to 9,371 and `RunsOn` 24,729 to 22,016, where a
-// given worker no longer looks for nothing, and `BothHeldSockets` 9,323 to
-// 9,551.
+// last held beside those added after it: 36,515 states to 35,433, and 43,549
+// to 24,729. In the other shapes the worker added sits earlier in the
+// monitor's round of the slots, which goes with the workers' steps in a few
+// more orders: `BothHeld` and `BothHeldWokenNext` 5,917 to 6,061 each,
+// `BothHeldSockets` 9,143 to 9,323 and `OnePollsSecond` 9,941 to 10,141, and
+// `OnePolls` 1,054 both. A wake for a retirement that reaches the added
+// workers alone, the given ones sleeping apart, makes 89,457 of the 92,802:
+// `OnePolls` 1,054 to 964, `OnePollsSecond` 10,141 to 9,371 and `RunsOn`
+// 24,729 to 22,016, where a given worker no longer looks for nothing, and
+// `BothHeldSockets` 9,323 to 9,551; `BothHeld`, `BothHeldWokenNext` and
+// `StandsIn` keep 6,061, 6,061 and 35,433.
 test theMendedWorkersComeBackAndTheTaskRuns {
     assert(holdsInEveryShape(Mended) == 89457)
     assert(givenStay(Mended))
