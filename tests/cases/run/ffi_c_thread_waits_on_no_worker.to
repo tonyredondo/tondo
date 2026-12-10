@@ -1,0 +1,82 @@
+// A thread of C waits at a barrier for main, its task pinned to it, on no
+// worker. Main, on one of two workers, has a task run on the other, which
+// then goes idle and judges whether any task can run. The task pinned to
+// the thread of C was counted as a worker that waits, so the idle worker
+// and it made two, and every task was judged stuck while main ran: a
+// deadlock that was not one. Each round, main waits for the thread of C
+// to be on its way to the barrier and for the other worker to be idle
+// again before it meets the thread there. ffi_c_thread_meets_main.to holds
+// the other half of that check, on one worker.
+
+import std.console
+import std.diagnostics
+import std.ffi
+import std.sync
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+extern fn pthread_join(thread: UInt64, result: Pointer[Pointer[ffi.Void]?]?): ffi.CInt
+
+type Shared = {
+    meeting: sync.Barrier
+    /// The last round the thread of C came to, on its way to the barrier.
+    arrived: sync.Atomic[Int]
+    /// The last round whose task ran on the other worker.
+    helped: sync.Atomic[Int]
+    /// How many times the two meet.
+    rounds: Int
+}
+
+fn counted(name: String): Int {
+    diagnostics.metrics().find(each => each.name == name).map(each => each.value) ?? -1
+}
+
+/// The thread of C's side of each round.
+unsafe fn meets(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    let shared = ffi.fromContext[Shared](argument?)
+    for round in 1..=shared.rounds {
+        shared.arrived.store(round)
+        _ = shared.meeting.wait()
+    }
+    none
+}
+
+/// The task the other worker runs before it goes idle.
+fn helps(shared: Shared, round: Int) {
+    shared.helped.store(round)
+}
+
+fn main() {
+    let shared = Shared {
+        meeting: sync.Barrier(2)
+        arrived: sync.Atomic(0)
+        helped: sync.Atomic(0)
+        rounds: 1000
+    }
+    unsafe {
+        let context = ffi.context(shared)
+        let thread = ffi.allocate[UInt64](1)
+        _ = pthread_create(thread, none, meets, context)
+        for round in 1..=shared.rounds {
+            for shared.arrived.load() < round {}
+            let helper = spawn helps(shared, round)
+            for shared.helped.load() < round or counted("workers.idle") == 0 {}
+            _ = shared.meeting.wait()
+            helper.wait()
+        }
+        _ = pthread_join(thread.read(), none)
+        ffi.freeContext[Shared](context)
+        ffi.free(thread)
+    }
+    console.println("they met {shared.rounds} times")
+}
+
+// expect-env: TONDO_WORKERS=2
+// expect-no-schedule: exploring, a callback of C runs on a worker and not on its thread, which the case is about, and the one worker is never idle beside main
+// expect-no-replay: a recorded run, too, runs a callback of C on a worker and not on its thread
+// expect-stdout: they met 1000 times

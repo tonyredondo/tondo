@@ -1,13 +1,10 @@
-// A thread of C and main meet at a barrier, round after round. The
-// deadlock check must not take the thread of C for a waiting one while it
-// can run. Its task waits pinned to it, on no worker, so the task is not
-// one of the workers that wait: counted as one, the idle workers judged
-// every task stuck while main ran on another. And once main wakes it, the
-// thread counts among those waiting for their task until it is back from
-// its wait, while its task already runs: main, waiting at the next round
-// first, left its worker idle and judged the same. Either way the program
-// ended in a deadlock that was not one. One worker shows the second, more
-// the first as well.
+// A thread of C and main meet at a barrier, round after round, on one
+// worker. Once main wakes the thread, it counts among those waiting for
+// their task until it is back from its wait, while its task already runs:
+// main, waiting at the next round first, left its worker idle, and the
+// deadlock check judged every task stuck, a deadlock that was not one.
+// ffi_c_thread_waits_on_no_worker.to holds the other half of that check,
+// which takes two workers.
 
 import std.console
 import std.ffi
@@ -53,4 +50,7 @@ fn main() {
     console.println("they met {shared.rounds} times")
 }
 
+// expect-env: TONDO_WORKERS=1
+// expect-no-schedule: exploring, a callback of C runs on a worker and not on its thread, which the case is about
+// expect-no-replay: a recorded run, too, runs a callback of C on a worker and not on its thread
 // expect-stdout: they met 10000 times
