@@ -12481,3 +12481,29 @@ again too: "Take the slot of a worker that retired for one that starts"
 worker the runtime added retires" cannot run it: in each of three runs,
 some hundreds of rounds in, a retirement was lost, and the round, whose
 workers never came back to their number, failed after its ten seconds.
+
+The worker back from the network's wait passes no wake on, but as the
+seeker. As "Pass on a wake from any wait" first made it, it did as one
+back from a sleep does, and read every worker's count of tasks and the
+host's at each return, which in bench/tondo's echo rows is each round
+trip: against main (8184947e, sha256 282d581c…), the branch's head then
+(39fc7cf3, 160d1c60…) ran 3.4% more instructions on `net echo 1x1000`
+and 3.0% more with a timer, in the same time. The counts never hold that
+worker at rest, so a wake reaches it only when none rests: for a task in
+the queue, which it takes or `more` counts; a future of the host, which
+`poll` turns as it comes back; a timer, which it fires or keeps; or the
+monitor's word to look, sent only while none rests. A worker that comes
+to rest after it looks first. wake.to holds it with `Change.network`:
+the wait claimed where a worker would sleep, the wakes `wake_one`, a
+retirement and the monitor send it, and the return. With the pass-on or
+without, no task is lost: without it 11,293 states from Wake.tla's
+start, 256 with calls of C that never return, and, from `main`'s worker
+in the network's wait beside one that runs a task and then each event
+from outside, 1,875 to 50,346 states, 408 to 4,380 with such calls and
+91 to 1,398 with tasks that compute; a wait that drops the wake
+`wake_one` sends it leaves each event with none to look. Over four
+orders of the code, against main, "Pass no wake on from the network's
+wait" (1fb0247e, 696ec5cf…) runs 0.9% fewer instructions on
+`net echo 1x1000`, 1.0% fewer with a timer and 0.6% fewer on
+`tls echo 1x1000`, in the same time, and the http rows within 1%;
+against 39fc7cf3, 4.2%, 3.8% and 2.3% fewer.
