@@ -11844,29 +11844,34 @@ series' run, each against the one before it.
 ## A group lets go of the joins it holds
 
 A group's last reference freed every join added to it, whatever else
-held one. `waitOrCancel()` and `cancel()` of an array or a tuple of
-tasks add to a group joins the array or the tuple keeps, retained for
-the group as `group.add` takes over its operand: the array's release
-then let go of joins already freed, taking one from the first word of
-each block. A thread keeps up to 64 freed blocks for its next spawns;
-past those, the block was mimalloc's, whose first word is the next free
-block, and the free list then pointed a byte before one. mimalloc
-crashed on it when it next gathered the page, most often as the program
-ended. CI showed it on aarch64 musl, as `http_client_empty_body` killed
-in `_mi_page_free_collect` after its 64 tasks; it is older than the
-series that case came with.
+held one. `waitOrCancel()` and `cancel()` of an array of tasks add to a
+group joins the array keeps, retained for the group as `group.add`
+takes over its operand: when the array went after the group, its
+release let go of joins already freed, taking one from the first word
+of each block. A thread keeps up to 64 freed blocks for its next
+spawns; past those, the block was mimalloc's, whose first word is the
+next free block, and the free list then pointed a byte before one.
+mimalloc crashed on it when it next gathered the page, most often as
+the program ended. CI showed it on aarch64 musl, as
+`http_client_empty_body` killed in `_mi_page_free_collect` after its 64
+tasks; it is older than the series that case came with.
 
 So the group's last reference cancels and finishes each task as before
 and lets go of its own reference only: whichever of the group and the
 array goes last frees the join. `free_join` has no other caller but a
-join's last release. Besides `waitOrCancel()` and `cancel()` of arrays,
-in `std.prelude`, and of tuples, which the compiler writes, the callers
-of `group.add` in the standard library add a `spawn` of their own,
-which nothing else holds.
+join's last release. A tuple's `waitOrCancel()` and `cancel()`, which
+the compiler writes, let go of the tuple before the group is made, so
+that the group holds the only reference unless something else holds
+the tuple; the callers of `group.add` in the standard library add a
+`spawn` of their own, which nothing else holds.
 
 `tasks_wait_or_cancel_rounds` gathers 200 tasks fifty times; main's
 `tondo` crashed it in each of 20 runs, linked dynamically or
-statically, and the mend in none. `http_client_empty_body`, run with
-the cases' environment on x86-64, crashed 9 times in 3,000 and,
-statically linked, 168 times in 3,000, and 42 in 524 with the `tondo`
-from before the HTTP series; with the mend, 0 in 3,000 each way.
+statically, and the mend in none. `tasks_cancel_rounds` stops them with
+`cancel()`, whose array a release build lets go before the group and a
+debug build after it: built for debugging, main's `tondo` crashed it in
+each of 20 runs, either way linked, and the mend in none.
+`http_client_empty_body`, run with the cases' environment on x86-64,
+crashed 9 times in 3,000 and, statically linked, 168 times in 3,000,
+and 42 in 524 with the `tondo` from before the HTTP series; with the
+mend, 0 in 3,000 each way.

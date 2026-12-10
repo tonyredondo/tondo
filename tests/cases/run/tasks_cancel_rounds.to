@@ -1,0 +1,23 @@
+// The tasks of an array that `cancel()` stops stay the array's, as with
+// `waitOrCancel()`: the group that gathers them lets go of its own
+// reference to each, and the array's last one frees them. A debug build
+// lets the array go after the group, so that a block the group freed while
+// the array held it would be the allocator's again when the array let go,
+// in rounds of more tasks than a thread keeps blocks for.
+import std.console
+
+fn square(n: Int): Int {
+    n * n
+}
+
+fn main() {
+    var rounds = 0
+    for _ in 0..50 {
+        let jobs = for n in 0..200 { spawn square(n) }
+        jobs.cancel()
+        rounds += 1
+    }
+    console.println("{rounds}")
+}
+
+// expect-stdout: 50
