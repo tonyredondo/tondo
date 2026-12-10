@@ -11966,7 +11966,7 @@ Go's client 1,000 of 1,000.
 A build with `--debug` of one long function took minutes and gigabytes
 where its release build took a tenth of a second: one function of 750
 calls, each `t += pick(c, n)` with a local of its own, took 61.8 s, 383.7
-billion instructions and 3.8 GB at a6c6b0de, about its length to the power
+billion instructions and 3.8 GB at 0132ceeb, about its length to the power
 2.7, 84% of it in regalloc2's backtracking allocator. The allocator was
 not the cause. The probe at each line stored the value and the address
 of every binding of the function where the debugger reads them, and loaded
@@ -11987,11 +11987,11 @@ one's, is written once where the function starts. The probe says the line
 and nothing else. Release builds, and those with the tables of dumps, keep
 their code: `tondo asm --all --compiler HEAD` over bench/tondo and every
 example, programs and tests, said a release build makes the same code as
-a6c6b0de's.
+0132ceeb's.
 
-Built with `--debug`, by instructions, at a6c6b0de (426d1fb1) and now
-(9a631eab): the function of 188 calls 13.43 G and 0.79 G; of 375, 65.86 G
-and 0.94 G; of 750, 383.7 G and 1.27 G, in 0.14 s and 164 MB; of 1,500,
+Built with `--debug`, by instructions, at 0132ceeb and now: the function
+of 188 calls 13.43 G and 0.79 G; of 375, 65.86 G and 0.94 G; of 750,
+383.7 G and 1.27 G, in 0.14 s and 164 MB; of 1,500,
 2.07 G; of 6,000, 10.42 G, in 0.96 s and 672 MB. `bench/compile.to
 --guard` builds its one function of 1,504 and of 12,004 lines with
 `--debug` too, bounded at 10 times as the others: it grows 8.2 times,
@@ -12008,7 +12008,7 @@ against 10.42 G and 0.96 s), so `--debug` keeps the backtracking one.
 
 The debugger reads each frame as before, and better. Every case of
 tests/cases/run under `tondo debug --json`, the same script of steps and
-`locals` in each frame, run twice with a6c6b0de's compiler and once with
+`locals` in each frame, run twice with 0132ceeb's compiler and once with
 this one: 270 cases stopped at the same 16,192 places with the same
 values, 8 differed only where the base differed from itself, and 32
 differed, each where the base was wrong or by chance. A caller's frame
