@@ -113,12 +113,16 @@ fn own_headers() -> (&'static [libc::Elf64_Phdr], usize) {
     let headers = unsafe { libc::getauxval(libc::AT_PHDR) } as usize;
     let count = unsafe { libc::getauxval(libc::AT_PHNUM) } as usize;
     let headers = unsafe { std::slice::from_raw_parts(headers as *const libc::Elf64_Phdr, count) };
-    // The headers follow the file's, at its start, unless one says where.
-    let own = headers
-        .iter()
-        .find(|h| h.p_type == libc::PT_PHDR)
-        .map_or(size_of::<libc::Elf64_Ehdr>(), |h| h.p_vaddr as usize);
-    (headers, headers.as_ptr() as usize - own)
+    // Where the headers are in the program as it was linked: where one
+    // says, or after the file's own header, in the segment that maps the
+    // file's start. GNU ld writes no such header in an executable that is
+    // not position-independent, as Rust's for musl on arm64 is, whose
+    // segments are at their own addresses, 0x400000 on.
+    let own = headers.iter().find(|h| h.p_type == libc::PT_PHDR).map(|h| h.p_vaddr as usize).or_else(|| {
+        let first = headers.iter().find(|h| h.p_type == libc::PT_LOAD && h.p_offset == 0)?;
+        Some(first.p_vaddr as usize + size_of::<libc::Elf64_Ehdr>())
+    });
+    (headers, headers.as_ptr() as usize - own.unwrap_or(size_of::<libc::Elf64_Ehdr>()))
 }
 
 /// Where the index of the unwind tables is.
@@ -529,6 +533,26 @@ fn run(
 
 #[cfg(test)]
 mod tests {
+    /// The code kept is where the program was loaded: it holds the
+    /// program's entry, as the kernel says where it is, and this module's
+    /// code, whether the program is position-independent or not.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_program_s_own_code_is_kept_where_it_was_loaded() {
+        super::find_code();
+        let kept = |address: usize| {
+            let count = super::CODES.load(std::sync::atomic::Ordering::Acquire);
+            super::CODE[..count].iter().any(|[start, end, _]| {
+                (start.load(std::sync::atomic::Ordering::Relaxed)..end.load(std::sync::atomic::Ordering::Relaxed))
+                    .contains(&address)
+            })
+        };
+        let entry = unsafe { libc::getauxval(libc::AT_ENTRY) } as usize;
+        assert!(kept(entry), "the entry {entry:#x}");
+        let own = super::find_code as fn() as usize;
+        assert!(kept(own), "find_code at {own:#x}");
+    }
+
     /// A return on arm64 follows a call: a `bl`, a `blr`, or one that
     /// authenticates its target. Not the start of a part of code, as
     /// nothing in the part comes before it, nor an address within an
