@@ -435,13 +435,18 @@ fn searched(fp: usize, bounds: (usize, usize), compiled: impl Fn(usize) -> bool)
 }
 
 /// Where the frames that the chain from `fp` reaches end, each returning
-/// into code and linking to the next past it. A word left inside them may
-/// link to them, as they are where a call was; the caller of compiled code
-/// is above them.
+/// into code and linking to the next past it, up to the trampoline's
+/// record, the first of a task's stack, which returns into none
+/// (`tasks::first_record`). A word left inside them may link to them, as
+/// they are where a call was; the caller of compiled code is above them,
+/// and above the trampoline's record nothing is.
 fn past_own(fp: usize, (bottom, top): (usize, usize)) -> usize {
     let (mut at, mut end) = (fp, fp);
     while at >= bottom && at.is_multiple_of(8) && at.checked_add(16).is_some_and(|after| after <= top) {
         let (next, address) = unsafe { (*(at as *const usize), *((at + 8) as *const usize)) };
+        if next == 0 && unsafe { crate::tasks::first_record(at, top) } {
+            return at + 16;
+        }
         if !super::unwinding::in_code(address) {
             break;
         }
@@ -1611,6 +1616,13 @@ mod tests {
         // them, which links to them, is no call of compiled code's.
         record(4, at(62), runtime);
         record(2, at(4), 0x1070);
+        assert_eq!(search(), at(0));
+        // And one left between them and the trampoline's, whose chain holds
+        // through a closure's frame to the trampoline: the runtime's frames
+        // end at the trampoline's record, whatever it returns into, and
+        // nothing above it is a call.
+        record(50, at(56), 0x1080);
+        record(56, at(62), runtime);
         assert_eq!(search(), at(0));
     }
 }

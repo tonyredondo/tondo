@@ -11801,6 +11801,19 @@ as before, since its instructions cannot be read. On x86-64 GNU ld keeps
 data apart too, since 2.31 (`-z separate-code`), and macOS's sections of
 code hold only code: there the segment alone says it.
 
+The trampoline's record, the first of a task's stack, returns into
+nothing a call left: on x86-64 nothing wrote beside it, and on arm64 its
+address is the trampoline's own, which follows no call. So it ends the
+frames the chain from the allocation reaches, whatever is beside it, as
+it ends a chain that holds. A record left between the runtime's frames
+and it, whose chain went on through a closure's frame to it, was
+otherwise taken for a call of compiled code: on x86-64 since the whole
+chain was asked for, and on arm64 once the trampoline's address was no
+return. On x86-64 a record at that place with a frame pointer of 0 is
+the first whatever is beside it, where a word that was not code refused
+it before: nothing writes there on a task's stack, and on a thread's own
+the test is that much looser than it was.
+
 ## What a request allocates is held by a test
 
 PR #51's server and client part took 19, 19 and 23 allocations off a
