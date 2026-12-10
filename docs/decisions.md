@@ -11915,14 +11915,16 @@ of zeros for it, or `cancel()` had ended.
 So the group's last reference takes the panic from each join it lets go
 of and goes on with it there, as freeing the join did before, whichever
 reference to the join is the last: taken from the join, it goes on once.
-`recover_tasks_of_a_parameter` and
-`recover_tasks_cancelled_in_a_parameter` wait inside a `recover` for a
-task that panics after its own `recover` ended, and print the panic they
-stopped, as main's `tondo` does. With the group letting go of its own
-reference and nothing more, the first printed `values [0]` and the
-program ended on the panic, built for release or for debugging; the
-second printed `cancelled` and ended so, built for debugging, where the
-array goes after the group. `recover_group_panic_while_unwinding`
+`recover_tasks_cancelled_in_a_parameter` cancels, inside a `recover`,
+the tasks of an array that a function takes as a parameter, one of which
+panicked after its own `recover` ended, and prints the panic it stopped,
+as main's `tondo` does. With the group letting go of its own reference
+and nothing more, it printed `cancelled` and the program ended on the
+panic, built for debugging, where the array goes after the group, or
+live. The same with `waitOrCancel()` printed `values [0]` and ended so,
+built for release or for debugging; no case holds it yet, as a live
+build of it leaks with main's `tondo` the array that the wait returns
+(`docs/pending.md`). `recover_group_panic_while_unwinding`
 unwinds from one panic through a group that holds another: `recover`
 gives the first, and the other is reported as suppressed (15.7).
 
@@ -11930,4 +11932,5 @@ The rest is as on main and owed, in `docs/pending.md`: a group's waits,
 and `select`'s, give a value of zeros for such a task rather than its
 panic, and `group.next()` gives `some(0)`; and the group's release is
 not a point after which compiled code looks for a panic, so that one set
-there can run on past its `recover`, and a second is dropped.
+there can run on past its `recover`, a live build leaks the value the
+wait returned, and a second is dropped.
