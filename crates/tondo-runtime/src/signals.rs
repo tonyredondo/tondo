@@ -34,9 +34,6 @@ unsafe impl Send for Subscriber {}
 
 /// A signal came that cancels the program: a second one ends it at once.
 static ENDING: AtomicBool = AtomicBool::new(false);
-/// In a recorded run, a signal that cancels the program came, read as each
-/// comes, where `ENDING` is read as each is handled, at the worker's turn.
-static CAME: AtomicBool = AtomicBool::new(false);
 /// In a recorded run, the signals that came and the worker has not taken.
 static PENDING: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 /// Whether `PENDING` holds any, changed under its lock: read without it
@@ -78,25 +75,12 @@ fn handle(signal: i32) {
     if routed(signal) {
         deliver(signal);
     } else if ENDING.swap(true, Ordering::SeqCst) {
-        end_now(signal);
+        super::replay::ending();
+        super::terminal::give_back();
+        unsafe { libc::_exit(128 + signal) };
     } else {
         super::tasks::abandon(128 + signal);
     }
-}
-
-/// Ends the program at once, as a second signal that cancels it does.
-fn end_now(signal: i32) -> ! {
-    super::replay::ending();
-    super::terminal::give_back();
-    unsafe { libc::_exit(128 + signal) }
-}
-
-/// Whether the signal, as it comes, would cancel the program: it is not
-/// the terminal's, and no channel asked for it. Read without letting go of
-/// the channels no longer heard, which a recorded run does at the worker's
-/// turn (`routed`): one of them still counts as asking.
-fn cancels(signal: i32) -> bool {
-    signal != libc::SIGWINCH && signal != libc::SIGCONT && ROUTED.load(Ordering::SeqCst) & (1 << signal) == 0
 }
 
 /// The worker's turn, in a recorded run: the signals that came since
@@ -179,16 +163,9 @@ pub(crate) fn start() {
                     continue;
                 }
                 // A recorded run takes it at the worker's next turn; a
-                // replay, where its recording does. But a second that would
-                // cancel the program ends it here, at once, as in a run not
-                // recorded: the one thread of the run may be held in a call
-                // that takes time, as a read of the input, or in a task that
-                // computes, and not come to its turn.
+                // replay, where its recording does.
                 if super::replay::on() {
                     if !super::replay::replaying() {
-                        if cancels(signal) && CAME.swap(true, Ordering::SeqCst) {
-                            end_now(signal);
-                        }
                         keep(signal);
                         super::tasks::wake_worker();
                     }

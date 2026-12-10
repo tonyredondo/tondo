@@ -3150,46 +3150,6 @@ fn debugger_replays_a_recorded_run() {
     }
 }
 
-/// In a recorded run, a second `SIGINT` ends the program at once, as in a
-/// run not recorded (language 20.10), though its one thread waits in a
-/// read of the input and does not come to the turn that takes the first.
-#[test]
-fn a_second_signal_ends_a_recorded_run() {
-    if !cfg!(any(target_os = "linux", target_os = "macos")) {
-        return;
-    }
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-interrupted");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let reads = "import std.console\n\nfn main() {\n    console.println(\"ready\")\n    let line = console.readLine() ?? \"nothing\"\n    console.println(\"read {line}\")\n}\n";
-    std::fs::write(dir.join("reads.to"), reads).unwrap();
-    let mut tondo = Started::new(
-        common::command(env!("CARGO_BIN_EXE_tondo"))
-            .args(["run", "--record", "run", "reads.to"])
-            .current_dir(&dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let mut output = BufReader::new(tondo.stdout.take().unwrap());
-    let mut said = String::new();
-    output.read_line(&mut said).unwrap();
-    assert_eq!(said, "ready\n");
-    let program = children(tondo.id());
-    assert_eq!(program.len(), 1, "{program:?}");
-    // Ctrl-C again and again, as one presses it, until the program ends:
-    // two that come together are one.
-    soon("the end of the recorded program", || {
-        ended(program[0]) || unsafe { libc::kill(program[0], libc::SIGINT) } != 0
-    });
-    let ran = common::ended(tondo.take(), "tondo run --record");
-    let told = String::from_utf8_lossy(&ran.stderr);
-    assert_eq!(ran.status.code(), Some(130), "{told}");
-    assert!(told.contains("the run is recorded in run"), "{told}");
-}
-
 const ROLLED: &str = r#"import std.console
 import std.random
 

@@ -73,13 +73,7 @@
 //   (`anything_waits`), not for the monitor (`tasks_wait`). A recorded run
 //   adds no worker; the model lets them come as the other wakes from
 //   outside do, an added worker asleep too, which only widens what it
-//   checks. A start whose calls of C may not return, or whose tasks may
-//   compute, has none: a recorded run's one worker held there holds its
-//   signals, as it holds its other tasks (toolchain 7.6), and no monitor
-//   starts there to count them (`foreign`), nor could another worker take
-//   them without changing the turn the recording gives them. A second
-//   that cancels the program ends it at once from the signals' own thread,
-//   with no turn (`signals::end_now`).
+//   checks.
 // - Apart, with `network`, a worker that would sleep while none waits for
 //   the network's events waits for them instead (`claim`), counted idle by
 //   none and with an end as one asleep has. `wake_one` wakes it when the
@@ -1239,12 +1233,11 @@ test aWorkerBackFromAWaitPassesTheWakeOn {
 // Wake.tla starts, with calls of C that return and that do not. From
 // `main`'s worker waiting for the network's events as another runs a task,
 // then what comes from outside, alone or behind a stray wake: with calls of
-// C that return; with calls that do not, but no signals, which a recorded
-// run's worker held in one holds (as the header says); and with tasks that
-// compute, but neither signals nor tasks woken next to them, which would
-// wait for the monitor's watch of the nexts (next.to's). And from the same
-// with the third worker asleep beside them, with calls of C that return,
-// and with tasks that compute.
+// C that return; with calls that do not, but no signals, which the monitor
+// does not count; and with tasks that compute, but none woken next to them,
+// which would wait for the monitor's watch of the nexts (next.to's). And
+// from the same with the third worker asleep beside them, with calls of C
+// that return, and with tasks that compute.
 fn networkCounts(passes: Bool): Array[Array[Int]] {
     let network = Change {
         cEnds: true
