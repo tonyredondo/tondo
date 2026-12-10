@@ -901,11 +901,21 @@ fn stop_all(pids: &[u32], group: Option<u32>, grace: Option<std::time::Duration>
 /// Ends the processes, and every process of their group when they have
 /// one of their own: what they started too.
 fn kill_all(pids: &[u32], group: Option<u32>) {
-    if let Some(group) = group {
-        unsafe { kill(-(group as i32), SIGKILL) };
-    }
+    signal_all(pids, group, |target| unsafe {
+        kill(target, SIGKILL);
+    });
+}
+
+/// Signals each of the processes by `send`, and then their group: a leader
+/// signalled after its group could run once more when a child died, reap
+/// it and end by itself, as a shell that says `Killed: 9` of its `sleep`
+/// and ends with 0.
+fn signal_all(pids: &[u32], group: Option<u32>, mut send: impl FnMut(i32)) {
     for &pid in pids {
-        unsafe { kill(pid as i32, SIGKILL) };
+        send(pid as i32);
+    }
+    if let Some(group) = group {
+        send(-(group as i32));
     }
 }
 
@@ -1757,6 +1767,18 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use std::ffi::CString;
+
+    /// Each process is signalled before its group, so that no leader runs
+    /// on after its children die.
+    #[test]
+    fn each_process_is_signalled_before_its_group() {
+        let mut sent = Vec::new();
+        signal_all(&[7, 8], Some(7), |target| sent.push(target));
+        assert_eq!(sent, [7, 8, -7]);
+        sent.clear();
+        signal_all(&[7], None, |target| sent.push(target));
+        assert_eq!(sent, [7]);
+    }
 
     /// What a child started now prints of its environment, given it as a
     /// stage that fixes nothing is.

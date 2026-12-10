@@ -12128,3 +12128,15 @@ benchmark's own that was on while one ran, what turned it on and where:
 the place of the program that reads its metrics or starts sampling its
 memory, the variable of the environment that asked for the tools, the
 leak check or a budget, or a profile of memory asked of `tondo test`.
+
+## Each process is killed before its group
+
+`kill_all` signalled a group, then each of its processes. A group's
+signal may reach its members one by one, and a leader signalled after
+its child could run once more when the child died: `process_groups.to`
+failed once in CI on arm64 macOS with a shell that said `Killed: 9` of
+its `sleep` and ended with 0. Each process is now signalled first and
+the group after, in `kill_all` and so where a grace ends in `stop_all`,
+which costs nothing and closes that sequence, whether or not it was the
+one: the failure was never seen again, in 31,000 runs of the shell and the
+case on an arm64 Mac. A unit test holds the order.
