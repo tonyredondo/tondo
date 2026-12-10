@@ -160,10 +160,11 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
         // Back from a wait since it last took a task, which left a timer
         // whose end no worker kept: it may have kept it.
         let mut unkept = false;
-        let (task, more) = {
+        let (task, more, back) = {
             let mut queue = queue();
-            // `rested`: back from a wait, it has not looked since.
-            let (mut looked, mut stealing, mut rested) = (false, false, false);
+            // `rested`: back from a wait, it has not looked since; `back`: it
+            // waited since it last took a task.
+            let (mut looked, mut stealing, mut rested, mut back) = (false, false, false, false);
             loop {
                 // Back from a wait, either may hold a wake sent to it for
                 // another, as a task's or a timer's (`asleep_in`), which goes
@@ -270,7 +271,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     _ => queue.runnable.pop_front(),
                 };
                 if let Some(task) = next {
-                    break (task, !queue.runnable.is_empty());
+                    break (task, !queue.runnable.is_empty(), back);
                 }
                 // Tasks another worker started, looked for without the
                 // queue's lock, which the workers that look would otherwise
@@ -282,10 +283,10 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     // Its own first: one of them went to the queue, for
                     // fairness, and another worker may have run it.
                     if let Some(task) = own_started() {
-                        break (task, false);
+                        break (task, false, back);
                     }
                     match steal() {
-                        Ok(found) => break found,
+                        Ok((task, more)) => break (task, more, back),
                         Err(young) => stealing = young,
                     }
                     queue = self::queue();
@@ -297,7 +298,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 // all the time.
                 let (taken, young) = if woken || waited { take_next() } else { (None, false) };
                 if let Some(task) = taken {
-                    break (task, false);
+                    break (task, false, back);
                 }
                 // The last worker to stop: with nothing to do, what the
                 // program wrote goes out, as it may not write again.
@@ -427,7 +428,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     if let Some(next) = own {
                         next.free.store(false, Ordering::Relaxed);
                     }
-                    (looked, rested, unkept) = (false, true, back_from_wait(&mut queue, next));
+                    (looked, rested, back, unkept) = (false, true, true, back_from_wait(&mut queue, next));
                     // With none asleep, the task it may take leaves the
                     // timer to nobody: the monitor is told, as by the last
                     // worker back from a sleep.
@@ -497,16 +498,22 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 if std::mem::take(&mut queue.waking[sleeps_in]) {
                     seeker = Some(sleeps_in);
                 }
-                (looked, rested, unkept) = (false, true, back_from_wait(&mut queue, next));
+                (looked, rested, back, unkept) = (false, true, true, back_from_wait(&mut queue, next));
             }
         };
         // Found: the next worker looks, if more wait anywhere, the host's
         // futures too: the one it was woken for may have been one of them,
-        // whose wake went where none waited (`asleep_in`).
+        // whose wake went where none waited (`asleep_in`). So may one that
+        // came back from a wait for another reason, as a retirement's wake
+        // or its timer's end, while the counts still held it asleep, and
+        // took a task, though it seeks none: it passes such a wake on, as a
+        // thread that leaves does. The queue it read as it took its task.
         let mut more = more;
         if let Some(domain) = seeker.take() {
             SEEKING[domain].store(false, Ordering::SeqCst);
             more = more || waiting_somewhere() || !queue().runnable.is_empty() || host_waits();
+        } else if back {
+            more = more || waiting_somewhere() || host_waits();
         }
         if more {
             wake_idle();
@@ -531,13 +538,15 @@ fn worth_a_look(queue: &Queue, domain: usize) -> bool {
 }
 
 /// Whether anything waits that a wake may have been sent for: a task in the
-/// queue, in a worker's own or next to it, a timer, or the host's futures.
+/// queue, in a worker's own or next to it, a timer, the host's futures, or a
+/// recorded run's signals, which a worker takes at its turn.
 fn anything_waits(queue: &Queue) -> bool {
     !queue.runnable.is_empty()
         || !queue.timers.is_empty()
         || waiting_somewhere()
         || !waiting_next().is_empty()
         || host_waits()
+        || crate::signals::pending()
 }
 
 /// A thread that leaves the loop: the main thread once the program ended, or
@@ -907,6 +916,18 @@ pub(super) fn start_worker(started: Started, seeks: Option<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A recorded run's signals wait for a worker's turn, and their wake
+    /// went to a worker as any other: a thread back from a RECHECK looks,
+    /// and one that leaves passes the wake on, while they wait.
+    #[test]
+    fn a_recorded_runs_signals_are_worth_a_look() {
+        let queue = Queue::new();
+        crate::signals::pend(true);
+        let worth = worth_a_look(&queue, 0);
+        crate::signals::pend(false);
+        assert!(worth, "signals that wait for a worker's turn are not worth a look");
+    }
 
     /// A queue whose first timer ends at `at`, with nobody at rest.
     fn queue_with_timer(at: Instant) -> Queue {

@@ -12336,26 +12336,32 @@ hold a worker woken until it takes the lock again, so such a wake may go
 where none waits while one sleeps in the other place, which one condition
 variable never did. The worker woken first then stands for it. Back under
 the lock it looks: it takes `waking` and a task, and wakes another if
-more wait, tasks or the host's futures, or retires and wakes one; what it
-leaves waits for its next look, or for the monitor, which counts the
-host's futures as it counts tasks (`tasks_wait`). A thread that leaves the
-loop instead, one whose end came or `main`'s once the program ended, wakes
-one while anything waits: a task in the queue, in a worker's own or next
-to one, a timer, or a future of the host. One whose end has not come
-sleeps a RECHECK at a time, which no wake ends, and a wake that came as
-one ended, before the lock was its again, reached nobody: back under the
-lock, it looks if anything waits. Before, a thread that left woke one only
-as the seeker or to keep a timer it left unkept, and `main`'s still did
-until this was reviewed: a task that a worker that retires left in the
-queue, or a future of the host, was lost while another worker slept, with
-one place to sleep as with two; and a thread whose RECHECK ended looked at
-nothing but its end. No run is known to have lost one: threads with an
-end work exploring orders, as a recorded run does, where the runtime adds
-no worker, and after a panic with one worker, there or with
-`TONDO_WORKERS=1` or one core, where the monitor may add workers beside
-the main thread; and `main`'s leave, once the program ended, comes while
-its end waits for the other tasks' cleanups or for their memory to be
-freed.
+more wait, tasks or the host's futures, whether it was woken to seek them
+or for another reason, as a retirement's wake or its timer's end; or it
+retires and wakes one. What it leaves waits for its next look, or for the
+monitor, which counts the host's futures as it counts tasks (`tasks_wait`)
+once no worker rests. A thread that leaves the loop instead, one whose end
+came or `main`'s once the program ended, wakes one while anything waits:
+a task in the queue, in a worker's own or next to one, a timer, a future
+of the host, or a recorded run's signals, which wait for a worker's turn.
+One whose end has not come sleeps a RECHECK at a time, which no wake ends,
+and a wake that came as one ended, before the lock was its again, reached
+nobody: back under the lock, it looks if anything waits. Before, a thread
+that left woke one only as the seeker or to keep a timer it left unkept,
+and `main`'s still did until this was reviewed: a task that a worker that
+retires left in the queue, or a future of the host, was lost while another
+worker slept, with one place to sleep as with two; a thread whose RECHECK
+ended looked at nothing but its end; a worker woken for another reason
+took a task and passed nothing on, so that a future of the host made ready
+as it came back waited, the added worker asleep, for that task to end or
+wait, which a task that computes does not; and where a wake was passed on
+or looked for again, a recorded run's signals did not count. No run is
+known to have lost one: threads with an end work exploring orders, as a
+recorded run does, where the runtime adds no worker, and after a panic
+with one worker, there or with `TONDO_WORKERS=1` or one core, where the
+monitor may add workers beside the main thread; and `main`'s leave, once
+the program ended, comes while its end waits for the other tasks' cleanups
+or for their memory to be freed.
 
 The models hold both. retire.to wakes the added workers that rest, for
 89,457 states where waking every one at rest made 92,802; a wake that
@@ -12368,9 +12374,9 @@ sleep, counts that hold a worker woken until it is back, and what comes
 from outside: a stray wake as a signal's, a task made ready by a thread of
 its own, a timer due, a task a worker that retires left in the queue, and
 a future of the host made ready (`poll_soon`). It holds where it starts as
-Wake.tla does (3,687 states; 184 with the call of C that never returns),
+Wake.tla does (4,803 states; 192 with the call of C that never returns),
 and where `main`'s worker and an added one sleep and a stray wake comes
-before each of the other four (26, 98, 24 and 14 states), shapes in which
+before each of the other four (27, 101, 27 and 14 states), shapes in which
 the counts send the second wake where none waits while the added worker
 sleeps. With `main`'s worker leaving as a thread that works until
 something, none is lost (12, 22, 10 and 8); as that thread woke one only
@@ -12378,13 +12384,21 @@ as the seeker or to keep a timer, the task from outside and the timer
 were kept, and the task a worker that retires left, and the host's
 future, stayed with the added worker asleep. A thread that sleeps a
 recheck at a time and comes back under the lock with work to look at
-looks (13, 17, 13 and 11 states, as the four come while it sleeps); as it
-looked only at its end, each of the four stayed with none to take it. And
+looks (13, 17, 13 and 11 states, as the four come while it sleeps, and
+11 as a recorded run's signals do); as it looked only at its end, each
+of the five stayed with none to take it. And
 a future of the host counts as work where a task does: the first worker
 woken for a task from outside, with the future made ready as it takes the
-task, wakes the next for it (68 states, with the call of C that never
+task, wakes the next for it (77 states, with the call of C that never
 returns); counting only the tasks, it left the future waiting and the
-added worker asleep, as a leaving thread did.
+added worker asleep, as a leaving thread did. So does a worker woken for
+another reason, by a task a worker that retires left or by its timer's
+end, the future made ready as it comes back, and its task then computing,
+which the monitor does not watch while the added worker rests (108 and
+207 states); passing a wake on only as the seeker, it left the future
+waiting. A recorded run's signals are work too, for a thread that leaves
+(8 states) as for one back from a RECHECK; counted by neither, they
+waited with the added worker asleep.
 
 The cost is held by `bench/workers`, rows of the runtime
 alone, judged against the `tondo` before a change and never against Go,

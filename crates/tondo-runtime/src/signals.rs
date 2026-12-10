@@ -36,6 +36,24 @@ unsafe impl Send for Subscriber {}
 static ENDING: AtomicBool = AtomicBool::new(false);
 /// In a recorded run, the signals that came and the worker has not taken.
 static PENDING: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+/// Whether `PENDING` holds any, changed under its lock: read without it
+/// where a worker's wake may have been sent for them (`pending`).
+static PENDS: AtomicBool = AtomicBool::new(false);
+
+/// In a recorded run, whether signals came that wait for a worker's turn,
+/// whose wake (`wake_worker`) went to a worker as any other: one that
+/// passes a wake on, or looks again at what a wake may have been for,
+/// counts them (`anything_waits`). The wake comes after they are stored,
+/// through the queue's lock, under which they are read.
+pub(crate) fn pending() -> bool {
+    PENDS.load(Ordering::SeqCst)
+}
+
+/// Says that signals wait, or not, for the runtime's unit tests.
+#[cfg(test)]
+pub(crate) fn pend(pends: bool) {
+    PENDS.store(pends, Ordering::SeqCst);
+}
 
 /// What a signal does: goes to the channels that take it, or cancels the
 /// program, or ends it.
@@ -69,7 +87,11 @@ pub(crate) fn at_turn() {
         }
         return;
     }
-    let pending = std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()));
+    let pending = {
+        let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        PENDS.store(false, Ordering::SeqCst);
+        std::mem::take(&mut *pending)
+    };
     for signal in pending {
         super::replay::signal_came(turn, signal);
         handle(signal);
@@ -140,7 +162,11 @@ pub(crate) fn start() {
                 // replay, where its recording does.
                 if super::replay::on() {
                     if !super::replay::replaying() {
-                        PENDING.lock().unwrap_or_else(|e| e.into_inner()).push(signal);
+                        {
+                            let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+                            pending.push(signal);
+                            PENDS.store(true, Ordering::SeqCst);
+                        }
                         super::tasks::wake_worker();
                     }
                     continue;
