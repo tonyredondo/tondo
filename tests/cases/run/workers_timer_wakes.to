@@ -1,28 +1,39 @@
 // A pending timer costs a server's workers no wakes (16.14). The first form
-// of the timer's mend kept one worker's end, and the worker in the
-// network's wait, back at each event while a timer waited, woke one asleep
-// to take its place: bench/tondo's echo of 1000 lines with a task asleep
-// made 167 to 264 voluntary switches of the process's threads, against 1.2
-// to 1.4 at 5c6d8618, and took 60% longer, while every test passed. This
-// case counts those switches, from /proc/self/task, over turns of round
-// trips on loopback, ten with no timer and ten with a task asleep, the two
-// kinds alternating so that neither gets the quiet half of the run, and
-// holds that the fewest with the timer are at most twice the fewest with
-// none and one more for every 20 round trips. A busy machine adds a burst
-// of switches to a turn now and then, of either kind: with one turn of
-// each, 4 runs of 20 beside a gate's cases failed so. A burst only adds
-// switches, so the fewest of ten is a turn the machine left alone, while
-// the first form made about two switches a round trip in every turn with
-// the timer. A timed turn counts only if the timer was pending throughout,
-// with none of the sleeper's sleeps ending in it: on a runner slow and busy
-// enough that a turn outlasts a sleep, the sleep that ends in it wakes a
-// worker that then waits for the network's events beside the one that runs
-// the echo, and the round trips cost a switch each until one of the two
-// sleeps again. That is a firing's cost, not a pending timer's, and it failed
-// the case on CI's arm64 with musl. After a turn in which a sleep ended, the
-// pair is dropped and the sleeps are made twice as long, so that the turns
-// fit in them; the pairs go on until ten counted, a hundred at most, and the
-// case fails if none did. No duration is held.
+// of the timer's mend (6eea473e) kept one worker's end, and the worker in
+// the network's wait, back at each event while a timer waited, woke one
+// asleep to take its place: bench/tondo's echo of 1000 lines with a task
+// asleep made 167 to 264 voluntary switches of the process's threads,
+// against 1.2 to 1.4 at 5c6d8618, and took 60% longer, while every test
+// passed. This case counts those switches, from /proc/self/task, over
+// pairs of turns of round trips on loopback, one turn with no timer and the
+// next with a task asleep, and holds that the fewest with the timer are at
+// most twice the fewest with none and one more for every 20 round trips.
+//
+// A timed turn counts only with the timer pending throughout: no sleep of
+// the sleeper ended by the turn's end and the timer still pending then, as
+// a firing whose sleeper has not run yet counts no end. A sleep that ends
+// in a turn wakes a worker that waits for the network's events beside the
+// one that runs the echo, and the round trips cost a switch each until one
+// of them sleeps again: a firing's cost, not a pending timer's, which
+// failed the case on CI's arm64 with musl, where a turn outlasted a sleep
+// of 100 ms. Each sleep lasts three times the pair's turn with no timer,
+// 100 ms at least, and twice as many turns after a pair in which a sleep
+// ended, which is dropped, 48 at most.
+//
+// A loaded machine adds switches to turns of either kind. Beside four loops
+// spinning on its four cores, about half the turns of each kind took 100 or
+// more with every runtime: of 1,500 of each, 791 with no timer and 800 with
+// one with main's runtime, 793 and 821 with the scheduler's piece. About
+// 115 of a turn's switches fell on a worker in the network's wait, 75 on
+// workers asleep and 27 on threads that ran, in both kinds alike. Inferred:
+// the round trips then park and wake workers in turn, at random. Some runs
+// are noisy most of the time, and the fewest of ten timed turns failed the
+// bound when their quiet turns all fell on the untimed side: in 1 run of 150
+// with main's runtime and 2 with the piece's. So the pairs go on until ten
+// are counted and the bound holds, 40 at most: the first form made about
+// two switches a round trip in every turn with the timer and no quiet one,
+// and fails after the 40, while a noisy run needs one quiet timed turn. No
+// verdict rests on a duration.
 
 import std.console
 import std.diagnostics
@@ -88,16 +99,30 @@ fn keepsATimer(stop: sync.Atomic[Bool], ended: sync.Atomic[Int], sleep: Int) {
 
 const RoundTrips: Int = 1000
 
+/// The pairs counted at least.
 const Turns: Int = 10
 
 /// The pairs of turns run at most.
-const Pairs: Int = 100
+const Pairs: Int = 40
 
-/// The switches over the round trips.
-fn counted(stream: net.Stream): Int {
+/// The sleep, in turns with no timer, at most: it doubles after a firing.
+const MostSleepTurns: Int = 48
+
+/// The switches over the round trips, and the milliseconds they took.
+fn counted(stream: net.Stream): (Int, Int) {
+    let began = time.now()
     let before = switches()
     _ = roundTrips(stream, RoundTrips) ?? panic("the echo failed")
-    switches() - before
+    (switches() - before, began.elapsed().milliseconds())
+}
+
+fn timerPending(): Bool {
+    diagnostics.metrics().any(each => each.name == "timers.pending" and each.value > 0)
+}
+
+/// Whether the fewest switches with the timer are within the bound.
+fn holds(timed: Array[Int], untimed: Array[Int]): Bool {
+    (timed.min() ?? 0) <= 2 * (untimed.min() ?? 0) + RoundTrips / 20
 }
 
 fn main() {
@@ -108,39 +133,43 @@ fn main() {
     _ = roundTrips(stream, 100) ?? panic("the echo failed")
     var untimed: Array[Int] = []
     var timed: Array[Int] = []
-    var sleep = 100
+    var sleepTurns = 3
     var pairs = 0
-    for timed.length() < Turns and pairs < Pairs {
+    for pairs < Pairs and not (timed.length() >= Turns and holds(timed, untimed)) {
         pairs += 1
-        let alone = counted(stream)
+        let (alone, took) = counted(stream)
+        let sleep = if sleepTurns * took > 100 { sleepTurns * took } else { 100 }
         let stop = sync.Atomic(false)
         let ended = sync.Atomic(0)
         let sleeper = spawn keepsATimer(stop, ended, sleep)
         // Asking at a checkpoint lets the sleeper run where one worker runs
         // every task in a seed's order (`TONDO_CASES_SCHEDULE`): there a loop
         // that never asks keeps it from its sleep, and so from the timer.
-        for not diagnostics.metrics().any(each => each.name == "timers.pending" and each.value > 0) {
+        for not timerPending() {
             tasks.checkpoint()
         }
-        let beside = counted(stream)
-        if ended.load() == 0 {
+        let (beside, _) = counted(stream)
+        if ended.load() == 0 and timerPending() {
             untimed.push(alone)
             timed.push(beside)
-        } else {
-            sleep *= 2
+        } else if sleepTurns < MostSleepTurns {
+            sleepTurns *= 2
         }
         stop.store(true)
         sleeper.wait()
     }
-    assert(not timed.isEmpty(), "in none of {Pairs} pairs of turns was the timer pending throughout one")
+    assert(
+        not timed.isEmpty(),
+        "in none of {pairs} pairs of turns was the timer pending throughout one",
+    )
     let fewestTimed = timed.min() ?? 0
     let fewestUntimed = untimed.min() ?? 0
     console.eprintln(
-        "{fewestTimed} voluntary switches at fewest over {RoundTrips} round trips with a timer pending, {fewestUntimed} with none: {timed} and {untimed}",
+        "{fewestTimed} voluntary switches at fewest over {RoundTrips} round trips with a timer pending, {fewestUntimed} with none, in {pairs} pairs: {timed} and {untimed}",
     )
     assert(
-        fewestTimed <= 2 * fewestUntimed + RoundTrips / 20,
-        "a pending timer made {timed} voluntary switches over turns of {RoundTrips} round trips, against {untimed} with none",
+        holds(timed, untimed),
+        "a pending timer made {timed} voluntary switches over turns of {RoundTrips} round trips, against {untimed} with none, in {pairs} pairs",
     )
     _ = stream.close()
     server.cancel()

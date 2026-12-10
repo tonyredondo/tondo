@@ -11116,21 +11116,21 @@ each did in about a second.
 
 A third holds what the first form cost, which every test passed:
 workers_timer_wakes.to counts the voluntary switches of the process's
-threads over turns of 1000 round trips on loopback, ten with no timer and
-ten with a task that sleeps a tenth of a second at a time, each sleep
-ending by its time, as one cut short would leave its timer for the turns
-with none. The two kinds alternate, and the case holds the fewest with
-the timer at most twice the fewest without and one more for every 20
-round trips: a burst only adds switches, so the fewest of ten is a turn
-the machine left alone. Its first form compared one turn of each kind,
-of 2000 round trips, and failed beside a gate's cases in 4 runs of 20,
-and once in that gate's STATIC step, by bursts of a few hundred switches
-that the load gave 5c6d8618's runtime as well, on either kind of turn.
-With the first form of the mend it now fails 10 runs of 10, with 1,645
+threads over pairs of turns of 1000 round trips on loopback, one with no
+timer and one with a task asleep, each sleep ending by its time, as one
+cut short would leave its timer for the turns with none. It holds the
+fewest with the timer at most twice the fewest without and one more for
+every 20 round trips: a burst only adds switches, so the fewest of ten
+is a turn the machine left alone. Its first form compared one turn of
+each kind, of 2000 round trips, and failed beside a gate's cases in 4
+runs of 20, and once in that gate's STATIC step, by bursts of a few
+hundred switches that the load gave 5c6d8618's runtime as well, on
+either kind of turn.
+With the first form of the mend it then failed 10 runs of 10, with 1,645
 to 1,961 switches at fewest with the timer against 19 to 26 without; at
-5c6d8618 it passes 10 runs of 10, with 18 to 24 against 21 to 26, and
+5c6d8618 it passed 10 runs of 10, with 18 to 24 against 21 to 26, and
 with the mend 10 of 10, with 21 to 26 against 18 to 27, each run in
-about 1.2 s. It passes in every mode of the cases, and under qemu's
+about 1.2 s. It passed in every mode of the cases, and under qemu's
 emulation of arm64 at 4 CPUs 10 runs of 10, with 70 to 140 at fewest
 against 67 to 89. On CI's arm64 with musl, beside the other cases on
 four cores, it then failed at 511ca0e9 with 279 at fewest against 19,
@@ -11143,8 +11143,38 @@ cores, the case passed 10 runs of 10, its turns of 12 to 28 ms ending
 before any sleep did; with sleeps of 5 ms ending in every timed turn, the
 timed turns made 312 to 633 switches on average against 76 to 216, and
 one run in five failed. A turn on that runner outlasted the sleep. A
-timed turn now counts only with the timer pending throughout, its pair
-dropped and the sleeps made twice as long when one ended in it.
+timed turn now counts only if no sleep ended in it and the timer is
+still pending after it, as a firing whose sleeper has not run yet counts
+no end; each sleep lasts three times the pair's turn with no timer, 100
+ms at least, and twice as many turns after a pair in which one ended, 48
+at most, that pair dropped.
+
+Beside the four loops, the case could still fail on correct code. A
+probe that counted each turn's switches thread by thread ran 150 times
+with each of four runtimes, interleaved: it failed the case once with
+8184947e's, twice with the piece's, and with neither the piece before
+its first mends nor the piece without the tell at a pick. About half the
+turns of each kind made 100 switches or more with every runtime: 800
+with the timer and 791 without, of 1,500 each, with 8184947e's, and 821
+and 793 with the piece's. Of such a turn's switches about 115 fell on a
+worker in the network's wait, 75 on workers asleep and 27 on threads
+that ran, in both kinds alike. Inferred, not shown: under contention the
+round trips park and wake workers in turn, at random. A run noisy most
+of its time failed when its quiet turns all fell on the side with no
+timer. So the pairs go on until ten are counted and the bound holds, 40
+pairs at most: the first form made about two switches a round trip in
+every timed turn and no quiet one, and fails after the 40, while a noisy
+run needs one quiet timed turn. No verdict rests on a duration. The
+first form fails it now 20 runs of 20, by the bound, each in 40 pairs
+and 4.5 s, with 1,991 to 2,007 switches at fewest with the timer against
+21 to 25 without; the piece passes it 10 runs of 10 alone and 10 beside
+the four loops, each in 10 pairs and 1.14 to 1.18 s. At a quarter of a
+core, as local.sh's stress stage gives its tests, it passed 10 runs of
+10, each in 10 pairs and 1.13 to 1.36 s, and the first form failed 3 of
+3 by the bound in 4.5 s, with 1,751 to 1,832 at fewest against 20 to 25;
+under qemu's emulation of arm64 at 4 CPUs, 10 of 10 in 1.52 to 1.61 s,
+and the first form 3 of 3 in 5.6 to 5.8 s, with 3,268 to 3,341 against
+29 to 31.
 
 Nine mutants of the rule were run against them. Leaving an end in `ends`
 as its worker came back, counting an end past the timer's as keeping it,
