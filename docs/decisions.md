@@ -12507,3 +12507,27 @@ wait" (1fb0247e, 696ec5cf…) runs 0.9% fewer instructions on
 `net echo 1x1000`, 1.0% fewer with a timer and 0.6% fewer on
 `tls echo 1x1000`, in the same time, and the http rows within 1%;
 against 39fc7cf3, 4.2%, 3.8% and 2.3% fewer.
+
+## A second signal ends a recorded run at once
+
+A recorded run keeps each signal for the worker's turn, where the
+recording numbers it and a replay gives it at the same turn (toolchain
+7.6). While the run's one thread was held in a call that takes time, as
+a read of the standard input, or in a task that computes without
+waiting, no turn came, and the second `SIGINT`, which ends a program at
+once (language 20.10), did nothing: under `tondo run --record`, a
+program that read a line nothing wrote and one that computed ran on
+after two `SIGINT`s three seconds apart, and only `SIGKILL` ended them,
+where without `--record` the first ended after one and the second after
+two, with 130. The first still waits for its turn, as the run's other
+tasks wait for such a call. A second that would cancel the program, one
+no channel of `process.signals` takes, now ends it from the signals' own
+thread as it comes, with `128 + signal`, writing the recording first, as
+a run not recorded does; a replay of it ends where the recording does,
+saying so. Counting the kept signals as work the monitor wakes a worker
+for, as wake.to's starts with calls of C that never return might
+suggest, cannot do it: a recorded run has one worker, its calls of C
+start no monitor (`foreign`), and another worker would take the signal
+at another turn than the one recorded. wake.to says so where those
+starts leave signals out, and `a_second_signal_ends_a_recorded_run`
+holds the end: it fails at its two minutes without the change.
