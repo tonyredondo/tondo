@@ -937,8 +937,43 @@ pub(crate) fn detach(future: impl std::future::Future<Output = ()> + Send + 'sta
     let turning = Turning::new();
     turning.start(future);
     *lock(&turning.held) = Some(turning.clone());
+    if crate::config::config().check_leaks.is_some() {
+        let mut detached = lock(&DETACHED);
+        if detached.len() == detached.capacity() {
+            detached.retain(|kept| kept.strong_count() > 0);
+        }
+        detached.push(Arc::downgrade(&turning));
+    }
     turning.soon();
     turning
+}
+
+/// The futures `detach` runs, kept while the leaks are checked, for `end`.
+static DETACHED: Mutex<Vec<std::sync::Weak<Turning>>> = Mutex::new(Vec::new());
+
+/// The program ends, for the check of leaks: the futures `detach` runs that
+/// are still turning end too, and let go of what they hold, as a connection
+/// of the client that still sends a request's body when `main` returns
+/// holds the program's stream. Nothing would poll them again: the main
+/// thread leaves the workers' loop when `main` returns, and with it, alone
+/// or the one that waited for the network, the turns they had.
+pub(crate) fn end() {
+    let detached = std::mem::take(&mut *lock(&DETACHED));
+    let turning: Vec<Arc<Turning>> = detached.iter().filter_map(std::sync::Weak::upgrade).collect();
+    let pending: Vec<&Arc<Turning>> =
+        turning.iter().filter(|t| !t.done.load(std::sync::atomic::Ordering::SeqCst)).collect();
+    if pending.is_empty() {
+        return;
+    }
+    let _context = runtime().enter();
+    super::io::held(|| {
+        for turning in pending {
+            let future = lock(&turning.future).take();
+            drop(future);
+            turning.done.store(true, std::sync::atomic::Ordering::SeqCst);
+            lock(&turning.held).take();
+        }
+    });
 }
 
 /// What wakes a future the workers poll at their turns.

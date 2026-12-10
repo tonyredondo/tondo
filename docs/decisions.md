@@ -12185,3 +12185,37 @@ more than a second and twice the other compiler's is now built again once
 they are done, alone: ours, theirs, and ours again. It fails only if the
 shorter of its own two is still more than a second and twice theirs, and
 its line gives both measures. CI's build-times job runs the same test.
+
+## The check of leaks ends what the client's connections leave
+
+A program whose `main` returned while a request's body was still on its
+way could end with 99 under the check of leaks, `1 object(s) leaked`: the
+future of the client's connection, run at the workers' turns, held the
+body's stream, and nothing polled it again. Against a server in another
+process that keeps its connections, a client that posts two streams of
+five bytes and ends at once leaked in 156 runs of 2,000, 16 at once, 31
+with one worker and 29 with two. Wherever such a future was left, in 35
+runs of 2,000 with the workers by default and 38 with two, it was still
+there 500 ms later, made ready and in the list of the workers' turns,
+with no worker to take it: the main thread leaves the loop once `main`
+returns, and the wake of a future made ready off a worker can reach none
+(docs/pending.md, owed with the scheduler's piece). Other workers, which
+still run then, turned such a future now and then; with one worker,
+nothing does, and a body that never ends leaked in every run. A recorded
+run left one more thing: the read of a stream that is not a pipe is work
+its one worker does between its tasks, and that work, never done once
+`main` returned, held the stream as well.
+
+A program that ends sends nothing more, as Go's does not. So when the
+leaks are checked, the end of the program ends the futures `detach` runs
+that are still turning, after the tasks, as it ends the contexts' values
+and the channels of signals, and drops the work left to a recorded run's
+worker; both let go of what they hold. The futures are listed only while
+the leaks are checked: any other run pays one branch for each
+connection. The runs against the other server leaked in none of 2,000,
+in each of the four ways. `http_body_sent_at_exit.to` holds both ends
+with one worker, posting the zeros of `/dev/zero` to a server that
+answers 307 and keeps the connection without reading them. Built by
+main's `tondo` it leaked in 100 runs of 100, in release and recorded, and
+now in none of 100 either way; with the futures ended and that work kept,
+its recorded runs still leaked in 16 of 20.

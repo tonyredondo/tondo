@@ -1,0 +1,46 @@
+// A program may end while a request's body is still on its way: here the
+// zeros of /dev/zero, which never end, sent to a server that answers 307
+// once it has read the head and keeps the connection without reading the
+// rest. With one worker, nothing turns the future of the client's
+// connection once `main` returns, and that future held the body's stream:
+// the check of leaks found it in every run, "1 object(s) leaked". In a
+// recorded run the read of the stream, left to the worker between its
+// tasks, held it too. The end of a program whose leaks are checked ends
+// those futures and drops that work, which let go of what they hold.
+import std.console
+import std.fs
+import std.http
+import std.net
+import std.sync
+
+// The connections the server answered, which live as long as the program.
+context Kept = {
+    connections: sync.Mutex[Array[net.Stream]] = sync.Mutex([])
+}
+
+// Takes one connection, reads the head of its request, answers it and
+// keeps it, without reading the body.
+fn answer(listener: net.Listener): !net.NetError {
+    let connection = listener.accept()?
+    for {
+        match connection.readLine()? {
+            some(line) if not line.isEmpty() => {}
+            _ => break
+        }
+    }
+    connection.write("HTTP/1.1 307 Temporary Redirect\r\nLocation: /new\r\nContent-Length: 0\r\n\r\n")?
+    Kept.connections.update((all) { all.push(connection) })
+}
+
+fn main(): !(http.HttpError | net.NetError | fs.FsError) {
+    let listener = net.listen("127.0.0.1", 0)?
+    let answering = spawn answer(listener)
+    let client = http.Client(baseUrl: "http://127.0.0.1:{listener.address().port}")
+    let zeros = fs.open("/dev/zero", fs.OpenMode.Read)?
+    let response = client.post("/temporary", body: http.Body.stream(zeros.reader()))?
+    answering.wait()?
+    console.println("{response.status()}")
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-stdout: 307

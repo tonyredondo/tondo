@@ -1274,6 +1274,8 @@ pub fn check_leaks() -> Option<usize> {
     let _outside = replay::Outside::enter();
     tasks::wait_foreign_calls();
     tasks::wait_tasks_freed();
+    server::end();
+    http::end();
     // The contexts' initial values live as long as the program, and so do
     // the channels of signals.
     contexts::end();

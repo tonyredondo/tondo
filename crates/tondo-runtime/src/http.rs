@@ -194,6 +194,17 @@ pub(crate) fn deferred() {
     }
 }
 
+/// The program ends, for the check of leaks: the work the worker of a
+/// recorded run would have done between its tasks, which it does no more,
+/// lets go of what it holds, as the program's stream that a read of a
+/// request's body holds.
+pub(crate) fn end() {
+    let left = std::mem::take(&mut *DEFERRED.lock().unwrap_or_else(|e| e.into_inner()));
+    if !left.is_empty() {
+        super::io::held(|| drop(left));
+    }
+}
+
 /// What a future gives when the current task waits for it on the HTTP
 /// runtime; `None` when the task is cancelled, which drops the future.
 pub(crate) fn wait<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> Option<T> {
