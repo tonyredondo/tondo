@@ -11934,3 +11934,25 @@ panic, and `group.next()` gives `some(0)`; and the group's release is
 not a point after which compiled code looks for a panic, so that one set
 there can run on past its `recover`, a live build leaks the value the
 wait returned, and a second is dropped.
+
+## The server reads a body its program did not read
+
+A handler that answers without reading the body of an HTTP/1 request,
+as one that redirects, let hyper read what came with the head and close
+the connection on the rest. A client still sending the body, as a stream
+is sent, in chunks, met the closed connection as a reset, and often
+before it had read the response: `http_redirect_url` failed on CI with
+`error writing a body to connection: Broken pipe` for its stream's 307,
+76 times in 2,000 runs built with the system's `cc` and 61 with
+tondo's linker, 16 at once. Go's client fails so too, against this
+server, 16 times in 1,000: it gives the error when the write's failure
+comes before the response. Go's server reads up to 256 KiB of a body its
+handler did not read, so that the connection stays open, and against it
+neither client failed in 1,000 runs.
+
+So the server does as Go's: when the program lets go of a request whose
+body of HTTP/1 it did not read, a task reads up to 256 KiB of it, within
+the body's time, and the connection takes the next request; past that,
+it closes as before. HTTP/2 ends a stream on its own, and needs none.
+`http_redirect_url` then passed 2,000 runs of 2,000 either way, and
+Go's client 1,000 of 1,000.

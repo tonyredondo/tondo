@@ -430,6 +430,38 @@ impl Request {
     }
 }
 
+/// How much of a body that the program did not read the server reads
+/// after it, as Go's does.
+const UNREAD_BODY: usize = 256 * 1024;
+
+impl Drop for Request {
+    /// A body of HTTP/1 that the program did not read: hyper reads what
+    /// came with the head and closes the connection on the rest, which a
+    /// client still sending it meets as a reset, often before it has read
+    /// the response. The server reads up to 256 KiB of it, within the
+    /// body's time, so that the connection stays open; past that it closes.
+    fn drop(&mut self) {
+        let body = self.body.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let Some(mut body) = body.filter(|body| !hyper::body::Body::is_end_stream(body)) else { return };
+        if self.version >= hyper::Version::HTTP_2 {
+            return;
+        }
+        let idle = self.body_timeout;
+        runtime().spawn(async move {
+            let drained = async {
+                let mut read = 0;
+                while read <= UNREAD_BODY {
+                    match body.frame().await {
+                        Some(Ok(frame)) => read += frame.data_ref().map_or(0, Bytes::len),
+                        _ => break,
+                    }
+                }
+            };
+            let _ = tokio::time::timeout(idle, drained).await;
+        });
+    }
+}
+
 /// Where an object of the server keeps its failure.
 pub(crate) fn failure_of<'a>(object: *mut NativeObject) -> Option<&'a Failure> {
     native::get::<Server>(object)
