@@ -12464,17 +12464,20 @@ The cost is held by `bench/workers`, rows of the runtime
 alone, judged against the `tondo` before a change and never against Go,
 as no Go program does the same work. Its `a round of stand-ins` holds
 every worker in a call of C, lets every call return and waits until the
-workers are back to their number. Against the `tondo` before this change
-(0ed895bb, sha256 100196d6…), the change's own (b502e960, 7fdc1c17…) ran
-10.3% and 9.6% fewer instructions in two runs and 16.2% and 22.4% fewer
-cycles, in the same time, which the round's waits make. The program the
-row was taken from, 300 rounds six times on each side under `perf stat`,
-ran with 16 workers 201.5 million instructions for 215.5 million and
-227.0 ms of processor time for 322.9, and with 32 workers 249.5 million
-for 285.9 million and 351.0 ms for 560.8: medians, whose ranges do not
-meet. The row sees the slots taken again too: "Take the slot of a worker
-that retired for one that starts" took it from 2.63 million instructions
-to 885.5 thousand. The `tondo` before "Only a worker the runtime added
-retires" cannot run it: in each of three runs, some hundreds of rounds
-in, a retirement was lost, and the round, whose workers never came back
-to their number, failed after its ten seconds.
+workers are back to their number, 32 on the machine it was measured on,
+one a core. Against the `tondo` before this change (9e833283, sha256
+afdbb29e…), the change's own (47f4a4b8, 9120750f…) ran 11.5% fewer
+instructions and 23.3% fewer cycles over four orders of the code, in the
+same time, which the round's waits make; each alone ran 797.5 thousand
+instructions a round for 889.7 thousand. The program the row was taken
+from, 300 rounds six times on each side under `perf stat`, counting the
+program's own instructions, ran with 16 workers 200.3 million
+instructions for 215.3 million and 230.2 ms of processor time for 316.1,
+and with 32 workers 249.7 million for 284.7 million and 346.7 ms for
+557.2: medians, whose ranges do not meet. The row sees the slots taken
+again too: "Take the slot of a worker that retired for one that starts"
+(c5ea7a00, e40406fe…) took it from 2.76 million instructions a round
+(0be45f1a, 2bc7af8a…) to 899.0 thousand. The `tondo` before "Only a
+worker the runtime added retires" cannot run it: in each of three runs,
+some hundreds of rounds in, a retirement was lost, and the round, whose
+workers never came back to their number, failed after its ten seconds.
