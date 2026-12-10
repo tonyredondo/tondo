@@ -70,7 +70,7 @@ fn command(kind: Kind): String {
 /// Removes `file` with what is in it, if it is there.
 fn clear(file: String): !String {
     if fs.exists(file) {
-        fs.remove(file, recursive: true).mapErr((e) { "cannot remove {file}: {e}" })?
+        fs.remove(file, recursive: true).mapErr(e => "cannot remove {file}: {e}")?
     }
 }
 
@@ -105,8 +105,8 @@ fn once(
     if times {
         run = run.env("TONDO_COMPILE_TIMES", "1")
     }
-    let ran = run.output().mapErr((e) { "cannot run {tondo}: {e}" })?
-    if not ran.statuses.all((status) { status.success }) {
+    let ran = run.output().mapErr(e => "cannot run {tondo}: {e}")?
+    if not ran.statuses.all(status => status.success) {
         fail "{case.program} {command(case.kind)} failed: {String.fromBytes(ran.stderr) ?? ""}"
     }
     ran
@@ -126,7 +126,7 @@ fn counted(ran: process.ProcessOutput): Float {
 /// The median of some numbers.
 fn median(values: Array[Float]): Float {
     var sorted = values
-    sorted.sortBy((value) { value })
+    sorted.sortBy(value => value)
     if sorted.isEmpty() { 0.0 } else { sorted[sorted.length() / 2] }
 }
 
@@ -164,9 +164,9 @@ fn generated(tondo: String, lines: Int, directory: String): Int ! String {
             .command(tondo, "run", "bench/compile/generate.to", "--", "{lines}", directory)
             .env("XDG_CACHE_HOME", "{directory}-cache")
             .output()
-            .mapErr((e) { "cannot run the generator: {e}" })?
-    let said = ran.text().mapErr((e) { "the generator said no text: {e}" })?
-    if not ran.statuses.all((status) { status.success }) {
+            .mapErr(e => "cannot run the generator: {e}")?
+    let said = ran.text().mapErr(e => "the generator said no text: {e}")?
+    if not ran.statuses.all(status => status.success) {
         fail "the generator failed: {String.fromBytes(ran.stderr) ?? ""}"
     }
     Int.parse(said.words().first() ?? "0") ?? lines
@@ -200,7 +200,7 @@ fn report(lines: Array[String], output: String): !String {
     let table = lines.join("\n")
     console.println(table)
     if output != "" {
-        fs.writeText(output, "{table}\n").mapErr((e) { "cannot write {output}: {e}" })?
+        fs.writeText(output, "{table}\n").mapErr(e => "cannot write {output}: {e}")?
     }
 }
 
@@ -213,8 +213,7 @@ fn parts(ran: process.ProcessOutput): Map[String, Float] {
         match rest.findLast(" took ") {
             some(at) if rest.endsWith(" ms") => {
                 let name = rest.slice(0, at) ?? ""
-                let ms = Float
-                    .parse(rest.slice(at + 6, rest.length() - 3) ?? "") ?? 0.0
+                let ms = Float.parse(rest.slice(at + 6, rest.length() - 3) ?? "") ?? 0.0
                 took[name] = (took.get(name) ?? 0.0) + ms
             }
             _ => {}
@@ -373,7 +372,7 @@ fn guard(tondo: String, size: Int, runs: Int, counting: Bool, scratch: String): 
 
 /// The sha256 of an executable, as hex.
 fn sha256Of(file: String): String ! String {
-    hash.sha256(fs.readBytes(file).mapErr((e) { "cannot read {file}: {e}" })?).hex()
+    hash.sha256(fs.readBytes(file).mapErr(e => "cannot read {file}: {e}")?).hex()
 }
 
 /// The old `tondo` against this one, in turns.
@@ -411,8 +410,8 @@ fn againstOld(
         }
         let combined = (measures: Array[Measure]) {
             Measure {
-                nanoseconds: median(measures.map((m) { m.nanoseconds }))
-                instructions: median(measures.map((m) { m.instructions }))
+                nanoseconds: median(measures.map(m => m.nanoseconds))
+                instructions: median(measures.map(m => m.instructions))
             }
         }
         let (before, now) = (combined(olds), combined(news))
@@ -551,7 +550,7 @@ fn main(): !String {
         let value = if i + 1 < arguments.length() { arguments[i + 1] } else { "" }
         match arguments[i] {
             "--runs" => runs = Int.parse(value) ?? 5
-            "--sizes" => sizes = value.split(",").map((n) { Int.parse(n) ?? 0 })
+            "--sizes" => sizes = value.split(",").map(n => Int.parse(n) ?? 0)
             "--output" => output = value
             "--old" => old = value
             "--max" => max = Float.parse(value) ?? 5.0
@@ -564,12 +563,14 @@ fn main(): !String {
     let tondo = (env.get("TONDO") ?? "tondo")
     // `perf` counts where the system lets it: a count of instructions, or
     // none, as in a container.
-    let counting = process
-        .command("perf", "stat", "-x,", "-e", "instructions:u", "--", "true")
-        .output()
-        .map((ran) { counted(ran) > 0.0 }) ?? false
+    let counting =
+        process
+            .command("perf", "stat", "-x,", "-e", "instructions:u", "--", "true")
+            .output()
+            .map(ran => counted(ran) > 0.0) ??
+            false
     let scratch =
-        fs.createTemporaryDirectory(pattern: "tondo-compile-").mapErr((e) { "no scratch: {e}" })?
+        fs.createTemporaryDirectory(pattern: "tondo-compile-").mapErr(e => "no scratch: {e}")?
     defer {
         _ = fs.remove(scratch, recursive: true)
     }
@@ -580,7 +581,11 @@ fn main(): !String {
     if old != "" {
         // A revision of tondo's repository, built once, or a `tondo`.
         if not fs.exists(old) {
-            let built = process.command(tondo, "compiler", old).output().mapErr((e) { "no tondo of {old}: {e}" })?
+            let built =
+                process
+                    .command(tondo, "compiler", old)
+                    .output()
+                    .mapErr(e => "no tondo of {old}: {e}")?
             old = (String.fromBytes(built.stdout) ?? "").trim()
             if not fs.exists(old) {
                 fail "no tondo of the revision: {(String.fromBytes(built.stderr) ?? "").trim()}"
