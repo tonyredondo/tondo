@@ -128,12 +128,14 @@ impl Codegen<'_> {
         id
     }
 
-    /// Bytes as a string of the runtime, which reads them as they are.
+    /// Bytes as a string of the runtime, which reads them as they are: a
+    /// header that counts nothing, with no room past them.
     pub(super) fn text_bytes(&mut self, text: &[u8]) -> DataId {
-        let mut bytes = Vec::with_capacity(24 + text.len());
-        bytes.extend_from_slice(&IMMORTAL.to_le_bytes());
-        bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
-        bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
+        let mut bytes = vec![0; STRING_BYTES as usize];
+        let length = (text.len() as u64).to_le_bytes();
+        for (at, word) in [(STRING_COUNT, IMMORTAL.to_le_bytes()), (STRING_LENGTH, length), (STRING_ROOM, length)] {
+            bytes[at as usize..at as usize + 8].copy_from_slice(&word);
+        }
         bytes.extend_from_slice(text);
         let name = format!("tondo_str{}", self.text_count);
         self.text_count += 1;

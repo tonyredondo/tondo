@@ -33,10 +33,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::*;
 
 /// The bit of the count of a value in a region.
-pub(crate) const REGION: usize = 1 << 61;
+pub(crate) const REGION: usize = text_layout::REGION;
 
 /// The count of the last reference to a value in a region.
-pub(crate) const LAST_IN_REGION: usize = REGION | 1;
+pub(crate) const LAST_IN_REGION: usize = text_layout::LAST_IN_REGION;
 
 /// Whether the statement that makes a text in the region now makes one an
 /// append may later grow in place (`Region.grows`).
@@ -48,7 +48,7 @@ pub(crate) fn grows(region: *mut Region) -> bool {
 /// The count of a piece of a room of pieces of a region (`RegionPieces`):
 /// never the only reference, as a piece of a block of the heap never is,
 /// so that an append copies it rather than grow it over the next piece.
-pub(crate) const PIECE_IN_REGION: usize = LAST_IN_REGION | 1 << 60;
+pub(crate) const PIECE_IN_REGION: usize = text_layout::PIECE_IN_REGION;
 
 /// Whether a count is that of a value's only reference, in a region or not.
 #[inline(always)]

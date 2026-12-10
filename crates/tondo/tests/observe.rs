@@ -7539,6 +7539,113 @@ fn reads_a_core_with_the_tasks_that_waited() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("--executable"), "{refused:?}");
 }
 
+/// A text in each of its forms, which `text_layout` describes: what the
+/// runtime's dump and a core show of each, the core read by the toolchain
+/// without the runtime.
+const TEXTS: &str = r#"import std.console
+
+/// Made in its region: a text whose length the compiler does not bound.
+fn joined(parts: Array[String]): String {
+    parts.join("+")
+}
+
+/// Holds a text and pieces of one on the heap, as another task reads them.
+fn kept(text: String, pieces: Array[String]): Int {
+    text.length() + pieces.length()
+}
+
+fn main() {
+    let short = "abc"
+    let literal = "a literal of many bytes"
+    let n = console.readLine() ?? "0"
+    let framed = "n is {n}!"
+    let pieces = "alpha-one bravo-two charlie-three delta-four".split(" ")
+    let piece = pieces[2]
+    let region = joined(pieces)
+    let heap = "{n} on the heap, past what a frame holds of a text made there"
+    let shared = "echo-five foxtrot-six golf-seven hotel-eight".split(" ")
+    let other = spawn kept(heap, shared)
+    let sharedPiece = shared[1]
+    console.println("ready")
+    let _ = console.flush()
+    let _ = console.readLine()
+    console.println("{short} {literal} {framed} {piece} {region} {heap} {sharedPiece} {other.wait()}")
+}
+"#;
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dump_and_a_core_show_every_form_of_a_text() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("observe-texts");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("texts.to"), TEXTS).unwrap();
+    let file = dir.join("texts.to");
+    let file = file.to_str().unwrap();
+    // Where each text is made, as a release build makes it: if one of these
+    // changes, the program no longer holds every form.
+    let made = tondo(&["optimizations", file, "--function", "main", "--json"]);
+    let made: Vec<(u64, String)> = made["optimizations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["line"].as_u64().unwrap(), r["text"].as_str().unwrap().to_string()))
+        .collect();
+    let at = |line: u64, said: &str| made.iter().any(|(l, text)| *l == line && text.contains(said));
+    assert!(at(17, "made in the frame"), "framed: {made:?}");
+    assert!(at(18, "goes in a region"), "pieces of a region's room: {made:?}");
+    assert!(at(5, "goes in a region"), "a text of a region: {made:?}");
+    assert!(at(21, "made on the heap"), "a text of the heap: {made:?}");
+    assert!(at(22, "stays on the heap"), "pieces of a block of the heap: {made:?}");
+
+    let executable = dir.join("texts");
+    let status = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "texts.to", "--output"])
+        .arg(&executable)
+        .current_dir(&dir)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let mut child = common::command(&executable)
+        .env("TONDO_DUMP", &dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"42\n").unwrap();
+    let mut said = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    said.read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "ready");
+    let dump = dir.join("texts.json");
+    until_waiting(child.id(), 1, &dump);
+    let core = dir.join("texts.core");
+    let cored = core_of(child.id(), &executable, &core);
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    let expected = [
+        ("short", "abc"),
+        ("literal", "a literal of many bytes"),
+        ("n", "42"),
+        ("framed", "n is 42!"),
+        ("piece", "charlie-three"),
+        ("region", "alpha-one+bravo-two+charlie-three+delta-four"),
+        ("heap", "42 on the heap, past what a frame holds of a text made there"),
+        ("sharedPiece", "foxtrot-six"),
+    ];
+    let mut read = vec![dump];
+    read.extend(cored.map(|()| core));
+    for file in read {
+        let locals = tondo(&["dump", "read", file.to_str().unwrap(), "locals", "1", "--json"]);
+        let bindings = locals["locals"]["bindings"].as_array().unwrap();
+        for (name, text) in expected {
+            let shown = bindings.iter().find(|b| b["name"] == name).map(|b| b["value"].clone());
+            assert_eq!(shown, Some(json!(format!("{text:?}"))), "{name} in {}: {locals}", file.display());
+        }
+    }
+}
+
 /// A copy a replay keeps as it runs stands at its checkpoint without the
 /// table of the debugger, which what is compiled for a call adds to.
 #[test]

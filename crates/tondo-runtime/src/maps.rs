@@ -677,7 +677,7 @@ pub unsafe extern "C" fn tondo_rt_str_hash(s: *const Str) -> u64 {
 /// length in bits 56 to 62, its bytes the low ones, the first lowest.
 fn hash_short(word: u64) -> u64 {
     const K: u64 = 0x9e37_79b9_7f4a_7c15;
-    let n = (word >> 56 & 0x7f) as u32;
+    let n = crate::text_layout::short_length(word as usize) as u32;
     let byte = |at: u32| word >> (8 * at) & 0xff;
     let tail = match n >= 4 {
         true => (word & 0xffff_ffff) | (word >> (8 * (n - 4)) & 0xffff_ffff) << 32,

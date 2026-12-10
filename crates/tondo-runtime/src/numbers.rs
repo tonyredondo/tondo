@@ -193,8 +193,8 @@ fn decimal(digits: &[u8]) -> Option<u64> {
 /// multiplications; anything else, as a `_`, a letter or a lone sign, is
 /// left to the general path.
 fn short_decimal(word: u64) -> Option<i64> {
-    let len = ((word >> 56) & 0x7f) as u32;
-    let bytes = word & 0x00ff_ffff_ffff_ffff;
+    let len = crate::text_layout::short_length(word as usize) as u32;
+    let bytes = word & crate::text_layout::SHORT_BYTES as u64;
     let (negative, skip) = match bytes & 0xff {
         0x2d => (true, 1),
         0x2b => (false, 1),

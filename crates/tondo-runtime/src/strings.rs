@@ -15,8 +15,16 @@ pub struct Str {
     pub(crate) cap: usize,
 }
 
-pub(crate) const IMMORTAL: usize = usize::MAX;
+pub(crate) const IMMORTAL: usize = text_layout::IMMORTAL;
 pub(crate) const HEADER: usize = std::mem::size_of::<Str>();
+
+// The header is the one `text_layout` describes, which the compiler reads.
+const _: () = assert!(
+    HEADER == text_layout::BYTES
+        && std::mem::offset_of!(Str, rc) == text_layout::COUNT
+        && std::mem::offset_of!(Str, len) == text_layout::LENGTH
+        && std::mem::offset_of!(Str, cap) == text_layout::ROOM
+);
 
 /// Heap objects (strings and boxes) currently allocated. Checked at exit when
 /// `TONDO_RT_CHECK_LEAKS` is set, which the compiler's tests use to verify
@@ -207,8 +215,8 @@ pub(crate) unsafe fn long_bytes<'a>(s: *const Str) -> &'a [u8] {
 /// block, the lowest first, and in its top byte the mark `SHORT`, its
 /// sign, which no address a program is given has, and its length. It
 /// counts nothing, is never freed and never changes.
-pub(crate) const SHORT: usize = 1 << 63;
-pub(crate) const SHORT_MAX: usize = 7;
+pub(crate) const SHORT: usize = text_layout::SHORT;
+pub(crate) const SHORT_MAX: usize = text_layout::SHORT_MAX;
 
 /// Whether a text is a short one, held in its word.
 #[inline(always)]
@@ -219,13 +227,13 @@ pub(crate) fn short(s: *const Str) -> bool {
 /// The length of a short text.
 #[inline(always)]
 pub(crate) fn short_len(s: *const Str) -> usize {
-    (s as usize >> 56) & 0x7f
+    text_layout::short_length(s as usize)
 }
 
 /// The short text of `bytes`, at most `SHORT_MAX` of them.
 #[inline(always)]
 pub(crate) fn short_text(bytes: &[u8]) -> *mut Str {
-    (short_bytes(bytes) | SHORT | bytes.len() << 56) as *mut Str
+    (short_bytes(bytes) | SHORT | bytes.len() << text_layout::SHORT_LENGTH_AT) as *mut Str
 }
 
 /// Up to `SHORT_MAX` bytes as the low bytes of a word, the first lowest:
@@ -295,7 +303,7 @@ impl Word for *mut Str {
 
 /// The `rc` of a piece of a block, beside how far before it the block
 /// starts: the block counts the references to all its pieces together.
-pub(crate) const PIECE: usize = 1 << 63;
+pub(crate) const PIECE: usize = text_layout::PIECE;
 
 /// The header of a block of pieces of one text, which `split` and the like
 /// make in one allocation instead of one for each: the references to all
@@ -654,6 +662,10 @@ pub(crate) static POSITIONS: [Mutex<Option<Positions>>; POSITION_SLOTS] = [const
 /// Strings shorter than this are walked from their start.
 pub(crate) const POSITIONED_FROM: usize = 64;
 
+// A text made in a frame is walked from its start, as its address is
+// another text's once the frame is gone.
+const _: () = assert!(text_layout::FRAMED_ROOM < POSITIONED_FROM);
+
 pub(crate) fn position_slot(s: *const Str) -> usize {
     (s as usize >> 4) % POSITION_SLOTS
 }
@@ -832,7 +844,7 @@ pub unsafe extern "C" fn tondo_rt_str_eq(a: *const Str, b: *const Str) -> u8 {
 /// then by their lengths, as the bytes past a length are zero.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_str_cmp(a: *const Str, b: *const Str) -> i32 {
-    let bytes = |s: *const Str| ((s as usize) & !(0xff << 56)).swap_bytes();
+    let bytes = |s: *const Str| ((s as usize) & text_layout::SHORT_BYTES).swap_bytes();
     unsafe {
         // Neither short, in one test of both signs.
         if !short((a as usize | b as usize) as *const Str) {

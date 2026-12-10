@@ -93,6 +93,11 @@ pub mod target;
 #[path = "../../tondo-runtime/src/template_syntax.rs"]
 pub mod template_syntax;
 pub mod templates;
+/// A text's layout, which the code generator and the reader of cores read
+/// as the runtime makes it.
+#[allow(dead_code)]
+#[path = "../../tondo-runtime/src/text_layout.rs"]
+pub mod text_layout;
 pub mod thread;
 /// The patterns of `std.time`, which the checker checks in a literal
 /// (standard library 14.3.5).

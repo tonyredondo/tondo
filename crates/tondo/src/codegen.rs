@@ -25,6 +25,7 @@ use crate::mir::{
 };
 use crate::numbers::NumOp;
 use crate::source::{SourceMap, Span};
+use crate::text_layout;
 use crate::types::{AdtKind, ERR, FloatTy, Handle, IntTy, Mode, ModuleId, OK, Payload, SOME, Shown, Ty, TyKind, Types};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
@@ -64,7 +65,9 @@ pub(crate) use places::in_data;
 use runtime::*;
 
 const POINTER: ir::Type = types::I64;
-const IMMORTAL: u64 = u64::MAX;
+/// The count of a value nothing frees, a text's (`text_layout`) or a
+/// function value's.
+const IMMORTAL: u64 = text_layout::IMMORTAL as u64;
 /// Size of a function value's header in the runtime (`FnObject`): the code
 /// is at 16 and the captures follow the header.
 const FN_HEADER: i64 = 40;
@@ -85,37 +88,28 @@ const MAP_LEN: i32 = 56;
 /// The bytes a frame keeps for a text made there (`stack.rs`), after its
 /// header: fewer than those of a text whose positions the runtime keeps by
 /// its address, which a frame's room reuses.
-const FRAMED_ROOM: u32 = 56;
+const FRAMED_ROOM: u32 = text_layout::FRAMED_ROOM as u32;
 /// Where a `std.sync` cell (`SyncObject`) keeps the address of its value,
 /// after its count and its state.
 const SYNC_VALUE: i32 = 16;
-/// Where a string's length is in its header (`Str`), after its count, its
-/// room after that, and where its bytes start.
-const STRING_LENGTH: i32 = 8;
-const STRING_ROOM: i32 = 16;
-const STRING_BYTES: i64 = 24;
-/// A text of one to seven bytes is its word, with no block: its sign marks
-/// it, as no address of user space has it, its length is in bits 56 to 62
-/// and its bytes are the low ones, the first lowest (`strings::short_text`
-/// of the runtime).
-const SHORT_TEXT_MAX: usize = 7;
+/// Where a text's header (`text_layout`) keeps its count, its length and
+/// its room, and where its bytes start.
+const STRING_COUNT: i32 = text_layout::COUNT as i32;
+const STRING_LENGTH: i32 = text_layout::LENGTH as i32;
+const STRING_ROOM: i32 = text_layout::ROOM as i32;
+const STRING_BYTES: i64 = text_layout::BYTES as i64;
 
-/// The word of a short text of these bytes.
+/// The word of a short text of these bytes, one to seven of them: its sign
+/// marks it, its length is in its top byte and its bytes are the low ones
+/// (`text_layout`).
 fn short_text(bytes: &[u8]) -> Option<i64> {
-    if bytes.is_empty() || bytes.len() > SHORT_TEXT_MAX {
-        return None;
-    }
-    let mut word = 1u64 << 63 | (bytes.len() as u64) << 56;
-    for (at, &byte) in bytes.iter().enumerate() {
-        word |= (byte as u64) << (8 * at);
-    }
-    Some(word as i64)
+    text_layout::short_word(bytes).map(|word| word as i64)
 }
 /// The count of a static array: so many references that releases never
 /// bring it to one, so that a change copies it, as one of a shared array.
 const SHARED_FOREVER: u64 = 1 << 62;
-/// The bit of the count of a value in a region (`REGION` of the runtime).
-const REGION: u64 = 1 << 61;
+/// The bit of the count of a value in a region (`text_layout`).
+const REGION: u64 = text_layout::REGION as u64;
 /// The bytes of a region a frame keeps, and where its word `grows` is
 /// (`Region` of the runtime).
 const REGION_BYTES: u32 = 32;
@@ -3500,29 +3494,29 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
         self.fb.ins().brif(in_block, block, &[], word, &[]);
         self.fb.switch_to_block(block);
         let length = self.fb.ins().load(POINTER, flags(), builder, 8);
-        let room = self.fb.ins().load(POINTER, flags(), text, 16);
+        let room = self.fb.ins().load(POINTER, flags(), text, STRING_ROOM);
         let fits = self.fb.ins().icmp(IntCC::UnsignedLessThan, length, room);
         self.fb.ins().brif(fits, stored, &[], call, &[]);
         self.fb.switch_to_block(stored);
         let at = self.fb.ins().iadd(text, length);
         let byte = self.fb.ins().ireduce(types::I8, value);
-        self.fb.ins().store(flags(), byte, at, 24);
+        self.fb.ins().store(flags(), byte, at, STRING_BYTES as i32);
         let longer = self.fb.ins().iadd_imm_s(length, 1);
         self.fb.ins().store(flags(), longer, builder, 8);
         self.fb.ins().jump(done, &[]);
         // A short text: `SHORT`, its length in its top byte and its bytes.
         self.fb.switch_to_block(word);
-        let shifted = self.fb.ins().ushr_imm_u(text, 56);
-        let held = self.fb.ins().band_imm_u(shifted, 0x7f);
+        let shifted = self.fb.ins().ushr_imm_u(text, text_layout::SHORT_LENGTH_AT as i64);
+        let held = self.fb.ins().band_imm_u(shifted, text_layout::SHORT_LENGTH as i64);
         let short = self.fb.ins().icmp_imm_s(IntCC::SignedLessThan, text, 0);
-        let room = self.fb.ins().icmp_imm_u(IntCC::UnsignedLessThan, held, 7);
+        let room = self.fb.ins().icmp_imm_u(IntCC::UnsignedLessThan, held, text_layout::SHORT_MAX as i64);
         let fits = self.fb.ins().band(short, room);
         self.fb.ins().brif(fits, put, &[], call, &[]);
         self.fb.switch_to_block(put);
         let wide = self.fb.ins().uextend(types::I64, value);
         let bits = self.fb.ins().imul_imm_s(held, 8);
         let placed = self.fb.ins().ishl(wide, bits);
-        let counted = self.fb.ins().iadd_imm_s(text, 1i64 << 56);
+        let counted = self.fb.ins().iadd_imm_s(text, 1i64 << text_layout::SHORT_LENGTH_AT);
         let grown = self.fb.ins().bor(counted, placed);
         self.fb.ins().store(flags(), grown, builder, 0);
         self.fb.ins().jump(done, &[]);
@@ -3548,7 +3542,7 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
         let counted = self.fb.ins().icmp_imm_s(IntCC::SignedGreaterThan, text, 0);
         self.fb.ins().brif(counted, looked, &[], done, &[]);
         self.fb.switch_to_block(looked);
-        let rc = self.fb.ins().load(types::I64, flags(), text, 0);
+        let rc = self.fb.ins().load(types::I64, flags(), text, STRING_COUNT);
         let own = self.fb.ins().icmp_imm_s(IntCC::SignedGreaterThanOrEqual, rc, 0);
         self.fb.ins().brif(own, add, &[], other, &[]);
         self.fb.switch_to_block(add);
@@ -3556,7 +3550,7 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
         self.fb.ins().atomic_rmw(types::I64, flags(), ir::AtomicRmwOp::Add, text, one);
         self.fb.ins().jump(done, &[]);
         self.fb.switch_to_block(other);
-        let immortal = self.fb.ins().icmp_imm_s(IntCC::Equal, rc, -1);
+        let immortal = self.fb.ins().icmp_imm_s(IntCC::Equal, rc, IMMORTAL as i64);
         self.fb.ins().brif(immortal, done, &[], call, &[]);
         self.fb.set_cold_block(call);
         self.fb.switch_to_block(call);
@@ -3577,9 +3571,9 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
         let counted = self.fb.ins().icmp_imm_s(IntCC::SignedGreaterThan, text, 0);
         self.fb.ins().brif(counted, looked, &[], done, &[]);
         self.fb.switch_to_block(looked);
-        let rc = self.fb.ins().load(types::I64, flags(), text, 0);
+        let rc = self.fb.ins().load(types::I64, flags(), text, STRING_COUNT);
         let others = self.fb.ins().iadd_imm_s(rc, -2);
-        let held = self.fb.ins().icmp_imm_u(IntCC::UnsignedLessThan, others, (1i64 << 60) - 2);
+        let held = self.fb.ins().icmp_imm_u(IntCC::UnsignedLessThan, others, text_layout::MARKS as i64 - 2);
         self.fb.ins().brif(held, shared, &[], other, &[]);
         self.fb.switch_to_block(shared);
         let minus = self.fb.ins().iconst(types::I64, -1);
@@ -3598,7 +3592,7 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
         let heap = self.fb.ins().icmp_imm_s(IntCC::Equal, rc, 1);
         self.fb.ins().brif(heap, freed, &[], done, &[]);
         self.fb.switch_to_block(last);
-        let immortal = self.fb.ins().icmp_imm_s(IntCC::Equal, rc, -1);
+        let immortal = self.fb.ins().icmp_imm_s(IntCC::Equal, rc, IMMORTAL as i64);
         self.fb.ins().brif(immortal, done, &[], call, &[]);
         self.fb.switch_to_block(call);
         self.call_rt(Rt::StrRelease, &[text]);

@@ -93,7 +93,8 @@ impl Builder {
     fn extend_word(&mut self, bytes: &[u8]) {
         let len = short_len(self.text);
         if len + bytes.len() <= SHORT_MAX {
-            let word = (self.text as usize + (bytes.len() << 56)) | (short_bytes(bytes) << (8 * len));
+            let counted = self.text as usize + (bytes.len() << crate::text_layout::SHORT_LENGTH_AT);
+            let word = counted | (short_bytes(bytes) << (8 * len));
             self.text = word as *mut Str;
             return;
         }

@@ -988,7 +988,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             let header = this.e.fb.ins().stack_addr(POINTER, slot, 0);
             let length = this.short_length(text);
             let immortal = this.e.fb.ins().iconst(types::I64, IMMORTAL as i64);
-            this.e.fb.ins().store(flags(), immortal, header, 0);
+            this.e.fb.ins().store(flags(), immortal, header, STRING_COUNT);
             this.e.fb.ins().store(flags(), length, header, STRING_LENGTH);
             this.e.fb.ins().store(flags(), length, header, STRING_ROOM);
             this.e.fb.ins().store(flags(), text, header, STRING_BYTES as i32);
@@ -997,10 +997,11 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         self.by_form(text, false, &[POINTER], short, |_| vec![text])[0]
     }
 
-    /// The length of a short text, in bits 56 to 62 of its word.
+    /// The length of a short text, in the top byte of its word
+    /// (`text_layout`).
     pub(super) fn short_length(&mut self, word: ir::Value) -> ir::Value {
-        let top = self.e.fb.ins().ushr_imm_u(word, 56);
-        self.e.fb.ins().band_imm_u(top, 0x7f)
+        let top = self.e.fb.ins().ushr_imm_u(word, crate::text_layout::SHORT_LENGTH_AT as i64);
+        self.e.fb.ins().band_imm_u(top, crate::text_layout::SHORT_LENGTH as i64)
     }
 
     /// The byte at an offset of a short text, as `ty`: the offset's byte of

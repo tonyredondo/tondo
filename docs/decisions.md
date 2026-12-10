@@ -12997,3 +12997,39 @@ check after the release in the cleanup. The way after the catch of a
 `recover` or a `within` is now the way where it was entered, and
 tests/cases/run/recover_within_in_a_cleanup.to holds it. A new rule of
 verify.rs runs over examples/ before its gate.
+
+## A text's layout is described once
+
+The runtime makes a text, and the code generator, the reader of cores and,
+through the runtime, the debugger and the dumps read it: a word whose sign
+is set holds up to seven bytes, and any other is the address of a header
+of three words, its count, its length and its room, with its bytes after
+it. Each wrote those numbers down itself, and a change to one reached the
+others only if whoever made it found them. The draft of PR #53 marked a
+part of another text by a bit of its header's room, which the runtime and
+the code generator were taught to read and the reader of cores was not:
+a core showed the part's pointer as its bytes, and every check passed, as
+none read a dump of such a text.
+
+`crates/tondo-runtime/src/text_layout.rs` now says it once: where the
+header keeps its count, length and room and where the bytes start; the
+count of a text nothing frees, and the marks of one of a region and of a
+piece; how a short text holds its length and its bytes; and the room of a
+text made in a frame. The compiler reads the same file by `#[path]`. The
+runtime checks its header against it as it compiles, and takes its marks
+and its reads of a short word from it; the code generator takes its
+offsets, its marks and its short words from it, and so does the reader of
+cores. A test, `a_dump_and_a_core_show_every_form_of_a_text`, builds a
+program that holds a text in each form a binding can have: a short one, a
+literal, one made in the frame, one of a region, a piece of a region's
+room of pieces, one of the heap and a piece of a block of the heap. It
+asks `tondo optimizations` that each is made so, and reads each back from
+the runtime's dump and from a core read without the runtime. A text put in
+place before a loop is a local of no name, which no dump shows.
+
+Nothing a build makes changed. The `tondo asm --all` of this tree, against
+that of main at 7da5355c built as a release, says the same code of each of
+the 663 cases of `tests/cases/run` that compile here, of every example
+that builds alone, textkit by its tests, of `bench/tondo`'s tests, 264
+functions, 404 instances of the standard library and 497 pieces of glue,
+and of the runtime, 2,010 functions.

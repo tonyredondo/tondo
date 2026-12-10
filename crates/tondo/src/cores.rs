@@ -6,6 +6,7 @@
 //! code can show, as a closure, and counters, are not read.
 
 use crate::roots::Roots;
+use crate::text_layout;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::os::unix::fs::FileExt;
@@ -138,7 +139,6 @@ pub fn table_text(bytes: &[u8]) -> String {
         None => String::from_utf8_lossy(bytes).into_owned(),
     }
 }
-const STRING_HEADER: u64 = 24;
 const ARRAY_HEADER: u64 = 32;
 /// Where a `MapObject` has its entries.
 const MAP_ENTRIES: u64 = 24;
@@ -673,16 +673,15 @@ fn decoded(ty: &str, word: u64, memory: &Memory) -> Option<String> {
         "Float" | "Float64" => format!("{:?}", f64::from_bits(word)),
         "Float32" => format!("{:?}", f32::from_bits(word as u32)),
         "Char" => format!("{:?}", char::from_u32(word as u32)?),
-        // A short text is its word: its sign marks it, its length is in bits
-        // 56 to 62 and its bytes are the low ones, the first lowest.
-        "String" if (word as i64) < 0 => {
-            let bytes = word.to_le_bytes();
-            let length = (word >> 56 & 0x7f).min(7) as usize;
-            serde_json::to_string(&String::from_utf8_lossy(&bytes[..length])).ok()?
+        // A text, as the runtime lays it out: a short one in its word, or
+        // the address of its header.
+        "String" if text_layout::is_short(word as usize) => {
+            let bytes = text_layout::short_bytes_of(word as usize);
+            serde_json::to_string(&String::from_utf8_lossy(&bytes)).ok()?
         }
         "String" => {
-            let length = memory.word(word.checked_add(8)?)?;
-            let bytes = memory.read(word.checked_add(STRING_HEADER)?, length.min(SHOWN) as usize)?;
+            let length = memory.word(word.checked_add(text_layout::LENGTH as u64)?)?;
+            let bytes = memory.read(word.checked_add(text_layout::BYTES as u64)?, length.min(SHOWN) as usize)?;
             serde_json::to_string(&String::from_utf8_lossy(&bytes)).ok()?
         }
         _ => return None,

@@ -95,6 +95,9 @@ mod template_syntax;
 mod templates;
 mod testing;
 mod text;
+// The compiler reads it too, for the code it makes and the cores it reads.
+#[allow(dead_code)]
+mod text_layout;
 mod time;
 mod toml;
 mod trace;
