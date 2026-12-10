@@ -759,8 +759,11 @@ static HOST_READY_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// Polls `future` at a worker's turn: on a worker, its next, once the task
 /// it runs waits or ends, or after the events of the network it woke for,
 /// with no other worker woken; elsewhere, one woken for it. A task that
-/// keeps its worker without waiting keeps what it woke waiting too, until
-/// the monitor puts a worker beside it, as for a task (`tasks_wait`).
+/// keeps its worker without waiting keeps what it woke waiting too: the
+/// monitor counts it (`tasks_wait`) only while no worker is idle, and only
+/// if it is awake, so with a worker asleep, or the monitor parked, it may
+/// wait for good, as on main: owed first in the scheduler's follow-up
+/// series (docs/pending.md, the wakes for the host's futures).
 pub(crate) fn poll_soon(future: Arc<dyn Turned>) {
     HOST_READY.lock().unwrap_or_else(|e| e.into_inner()).push(future);
     HOST_READY_COUNT.fetch_add(1, Ordering::SeqCst);
@@ -779,7 +782,11 @@ pub(super) fn host_waits() -> bool {
 /// whose wake, on a worker, went to nobody (`poll_soon`); this worker may
 /// take a task before its next turn, which may compute, while another
 /// sleeps with the monitor watching no held worker: one that sleeps is
-/// woken for it (testing/models/tests/wake.to).
+/// woken for it when the counts say one does (testing/models/tests/wake.to).
+/// That narrows the wait, and does not close it: the counts are read
+/// without the lock, so a worker about to sleep may pass the wake by, and
+/// with none idle neither the worker in the network's wait nor a parked
+/// monitor is woken (docs/pending.md, the wakes for the host's futures).
 pub(super) fn turn_host() {
     if !host_waits() {
         return;
