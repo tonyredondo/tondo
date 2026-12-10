@@ -1466,7 +1466,7 @@ fn scope_of(body: &Body, block: usize) -> Option<u32> {
 }
 
 /// The blocks a way from the entry reaches.
-fn reachable(body: &Body) -> Vec<bool> {
+pub(crate) fn reachable(body: &Body) -> Vec<bool> {
     let mut reached = vec![false; body.blocks.len()];
     let mut stack = Vec::new();
     if !body.blocks.is_empty() {

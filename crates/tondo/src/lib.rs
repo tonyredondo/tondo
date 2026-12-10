@@ -48,6 +48,7 @@ pub mod lsp;
 pub mod machine;
 pub mod manage;
 pub mod mcp;
+pub mod measured;
 pub mod meta;
 pub mod mir;
 pub mod mir_text;

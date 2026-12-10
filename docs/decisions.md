@@ -12823,3 +12823,32 @@ And ASCII's whitespace as the bits of a mask, `b <= 32 and
 both of its checks, of an amount below zero and past 63, though the byte
 was shown to be 32 or less, and the rows took 55 instructions more. This
 form gives 280 and 289.
+
+## A text only measured is its length
+
+`line.trim().isEmpty()` and `line.trim().byteLength()` made the trimmed
+text only to read its length. Once `trimmed` is inlined, the text they
+measure is a local that holds, on one path, the text given, and on the
+other, the cut `textNative.betweenWithin(text, start, end)`, joined
+through the copies that inlining leaves. A pass after `thread`,
+`measured`, finds such a local: a temporary text whose every use reads
+its length in bytes, or copies it to another such, or counts or lets it
+go. It becomes an `Int`: where its value is a cut, `end - start`, and
+the cut is not made; where it copies another text, that text's length;
+where it is a literal, the literal's; and where a call makes it, the call
+stays and its text is measured and let go at once, after the check of a
+panic that follows the call when there is one.
+
+It reads nothing of what a text holds or how it is laid out, neither its
+bytes nor its capacity nor where they lie: the length of a cut comes from
+the offsets the prelude gives `betweenWithin`, which start characters of
+the text, whatever the text is made of. A local the program names, as
+`let trimmed = line.trim()`, stays a text, as the debugger shows it, and
+so does one a function returns, passes on, or keeps in a value.
+
+`tondo optimizations` says it at the call that is measured, as a remark of
+the kind `frame`, the one for what a function makes without the heap:
+"measures without copying". In a project of its own, measured by the same
+debug `tondo` as the forms of the trim above, `texts/trim read` takes 154
+instructions instead of 289, and nothing of a region; `texts/trim`, which
+reads the trimmed text, is unchanged at 280.

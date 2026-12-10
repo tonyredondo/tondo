@@ -1768,6 +1768,12 @@ fn optimize(bodies: &mut Vec<crate::mir::Body>, program: &crate::hir::Program, s
     after("elide", bodies, types, sources);
     crate::thread::thread(bodies, types);
     after("thread", bodies, types, sources);
+    // In most programs no text is only measured: a debug build checks the
+    // MIR again only when the pass changed it.
+    if crate::measured::measured(bodies, types) {
+        crate::verify::verify("measured", bodies, types, sources);
+    }
+    crate::mir_text::dump("measured", bodies, types, sources);
     crate::takes::takes(bodies, types, program);
     after("takes", bodies, types, sources);
     crate::lends::lends(bodies, types);
