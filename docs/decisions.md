@@ -12431,5 +12431,6 @@ for 285.9 million and 351.0 ms for 560.8: medians, whose ranges do not
 meet. The row sees the slots taken again too: "Take the slot of a worker
 that retired for one that starts" took it from 2.63 million instructions
 to 885.5 thousand. The `tondo` before "Only a worker the runtime added
-retires" never ends it: some hundreds of rounds in, one round did not end
-before the test's time ran out, in each of three runs.
+retires" cannot run it: in each of three runs, some hundreds of rounds
+in, a retirement was lost, and the round, whose workers never came back
+to their number, failed after its ten seconds.

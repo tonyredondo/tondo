@@ -565,10 +565,11 @@ int main(int argc, char **argv) {
 /// the end of the life waits for it to: as it went, it judged whether the
 /// program can go on, which in a library, whose host may call it at any
 /// time, is never a deadlock (`stalled`). Natively, judged as a program's,
-/// it was one when the worker judged before the host's thread, back from
-/// its wait, stopped counting among the threads that wait for a call; under
-/// an emulator, whose own threads count as threads of C that may call back,
-/// it is not one either way, and the test shows the call's end alone.
+/// it was one whenever the worker judged: the host's thread, counted as the
+/// runtime's first, left no thread unknown that could call back, whether or
+/// not it still counted among the threads that wait for a call. Under an
+/// emulator, whose own threads count as threads of C that may call back, it
+/// is not one, and the test shows the call's end alone.
 #[test]
 fn a_library_given_one_worker_ends_a_call_that_waits() {
     let dir = project("naps", NAPS);
