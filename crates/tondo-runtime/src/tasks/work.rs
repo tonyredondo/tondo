@@ -134,7 +134,9 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
     // The domain this worker looks for tasks for, as `SEEKING` says.
     let mut seeker: Option<usize> = seeks;
     loop {
-        turn_host();
+        // Whether it turned the host's futures since it last took a task: a
+        // turn may queue another, whose wake, on a worker, went to nobody.
+        let mut turned = turn_host();
         // The task made runnable by the one that ran here, but now and then
         // the queue first, so that two tasks that wake each other do not
         // keep the others waiting.
@@ -143,6 +145,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
             let task = next.task.swap(std::ptr::null_mut(), Ordering::AcqRel);
             if !task.is_null() {
                 if !runs.is_multiple_of(61) {
+                    turned_host(turned);
                     run(task);
                     continue;
                 }
@@ -151,6 +154,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
             // Then the tasks its tasks started.
             if let Some(task) = own_started() {
                 if !runs.is_multiple_of(61) {
+                    turned_host(turned);
                     run(task);
                     continue;
                 }
@@ -162,8 +166,8 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
         let mut unkept = false;
         let (task, more, back) = {
             let mut queue = queue();
-            // `rested`: back from a wait, it has not looked since; `back`: it
-            // slept since it last took a task, not in the network's wait.
+            // `rested`: back from a wait, it has not looked since; `back`: its
+            // last wait since it took a task was a sleep, not the network's.
             let (mut looked, mut stealing, mut rested, mut back) = (false, false, false, false);
             loop {
                 // Back from a wait, either may hold a wake sent to it for
@@ -245,7 +249,9 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                         crate::http::drive(runtime, false, None);
                     }
                     // Told to look, it does as it takes the queue's tasks.
-                    queue = poll(poller, polled, Some(Instant::now())).0;
+                    let polled_turned;
+                    (queue, _, polled_turned) = poll(poller, polled, Some(Instant::now()));
+                    turned |= polled_turned;
                     // A timer set meanwhile woke this poll, not the monitor:
                     // as back from the network's wait, the monitor is told
                     // when none sleeps and no end keeps the timer, as the
@@ -311,7 +317,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 // What the host has ready to poll comes first.
                 if host_waits() {
                     drop(queue);
-                    turn_host();
+                    turned |= turn_host();
                     queue = self::queue();
                     continue;
                 }
@@ -399,7 +405,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 if let Some((poller, polled)) = polling {
                     drop(queue);
                     crate::replay::waits();
-                    let (polled_queue, told) = match crate::http::driven() {
+                    let (polled_queue, told, polled_turned) = match crate::http::driven() {
                         // A recorded run's worker waits in the runtime it
                         // drives, whose sources have the poller, unless the
                         // poller has events already, which the runtime
@@ -414,6 +420,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                         None => poll(poller, polled, next),
                     };
                     queue = polled_queue;
+                    turned |= polled_turned;
                     if added {
                         queue.resting_added -= 1;
                     }
@@ -504,19 +511,22 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
         // Found: the next worker looks, if more wait anywhere, the host's
         // futures too: the one it was woken for may have been one of them,
         // whose wake went where none waited (`asleep_in`). So may one that
-        // came back from a wait for another reason, as a retirement's wake
+        // came back from a sleep for another reason, as a retirement's wake
         // or its timer's end, while the counts still held it asleep, and
         // took a task, though it seeks none: it passes such a wake on, as a
         // thread that leaves does. The seeker reads the queue again; one
         // back for another reason counts it only as `more` does, which read
         // it when the task came from there, and not when it came from the
-        // worker's own or another's.
+        // worker's own or another's. One that turned the host's futures
+        // looks whether a turn queued another (`turned_host`).
         let mut more = more;
         if let Some(domain) = seeker.take() {
             SEEKING[domain].store(false, Ordering::SeqCst);
             more = more || waiting_somewhere() || !queue().runnable.is_empty() || host_waits();
         } else if back {
             more = more || waiting_somewhere() || host_waits();
+        } else if turned {
+            more = more || host_waits();
         }
         if more {
             wake_idle();
@@ -774,10 +784,23 @@ pub(super) fn host_waits() -> bool {
     HOST_READY_COUNT.load(Ordering::SeqCst) > 0
 }
 
-/// Polls what the host has ready.
-pub(super) fn turn_host() {
+/// A worker that turned the host's futures since it last took a task, and
+/// takes one: a turn may have queued another, as HTTP/2's streams after
+/// their connection or a future that wakes itself, whose wake went to
+/// nobody, as `poll_soon` on a worker sends none. It would wait for the
+/// task this worker runs, which may compute, while another sleeps, with
+/// the monitor watching no worker held while one rests: one that sleeps is
+/// woken for it (testing/models/tests/wake.to).
+fn turned_host(turned: bool) {
+    if turned && host_waits() {
+        wake_idle();
+    }
+}
+
+/// Polls what the host has ready, and says whether it polled any.
+pub(super) fn turn_host() -> bool {
     if !host_waits() {
-        return;
+        return false;
     }
     // What they allocate is sampled with this thread's stack, which a
     // worker started before the sampling began looks up now.
@@ -794,10 +817,12 @@ pub(super) fn turn_host() {
     let mut ready = std::mem::take(unsafe { &mut *turns });
     std::mem::swap(&mut ready, &mut *HOST_READY.lock().unwrap_or_else(|e| e.into_inner()));
     HOST_READY_COUNT.fetch_sub(ready.len(), Ordering::SeqCst);
+    let turned = !ready.is_empty();
     for future in ready.drain(..) {
         future.turn();
     }
     unsafe { *turns = ready };
+    turned
 }
 
 pub(super) fn deadlock() -> ! {
