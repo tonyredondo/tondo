@@ -96,7 +96,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             let address = self.e.fb.ins().stack_addr(POINTER, slot, offset as i32);
             match kept {
                 StateKept::Var(var, _) | StateKept::Pointer(var) => {
-                    let value = self.e.fb.use_var(var);
+                    let value = self.var_value(var);
                     self.e.fb.ins().store(flags(), value, address, 0);
                 }
                 StateKept::Slot(kept) => {
@@ -116,12 +116,12 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         if let Some(ret) = self.body.ret
             && let Storage::Pointer(var) = self.storage[ret.0 as usize]
         {
-            let address = self.e.fb.use_var(var);
+            let address = self.var_value(var);
             self.e.fb.ins().stack_store(POINTER, address, params, 0);
         }
         for (index, &param) in self.body.params.iter().enumerate() {
             let value = match self.storage[param.0 as usize] {
-                Storage::Var(var) | Storage::Pointer(var) => self.e.fb.use_var(var),
+                Storage::Var(var) | Storage::Pointer(var) => self.var_value(var),
                 Storage::Slot(slot) => self.e.fb.ins().stack_addr(POINTER, slot, 0),
                 Storage::Zero => continue,
             };

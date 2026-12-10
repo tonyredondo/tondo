@@ -26,7 +26,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         // array held by the root local) in a variable.
         let mut base = match self.storage[place.local.0 as usize] {
             Storage::Slot(slot) => Some(self.e.fb.ins().stack_addr(POINTER, slot, 0)),
-            Storage::Pointer(var) => Some(self.e.fb.use_var(var)),
+            Storage::Pointer(var) => Some(self.var_value(var)),
             Storage::Var(_) => None,
             Storage::Zero => unreachable!("address of a zero-sized value"),
         };
@@ -52,7 +52,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     }
                     None => {
                         let Storage::Var(var) = self.storage[place.local.0 as usize] else { unreachable!() };
-                        let map = self.e.fb.use_var(var);
+                        let map = self.var_value(var);
                         if !write {
                             map
                         } else {
@@ -61,7 +61,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                                 let slot = s.spill(var);
                                 s.e.call_rt(Rt::MapUnique, &[slot, glue]);
                                 s.unspill(var, slot);
-                                s.e.fb.use_var(var)
+                                s.var_value(var)
                             })
                         }
                     }
@@ -96,7 +96,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     Some(address) => self.e.fb.ins().load(POINTER, flags(), address, 0),
                     None => {
                         let Storage::Var(var) = self.storage[place.local.0 as usize] else { unreachable!() };
-                        self.e.fb.use_var(var)
+                        self.var_value(var)
                     }
                 };
                 base = Some(self.e.fb.ins().iadd_imm_s(object, FN_HEADER));
@@ -109,7 +109,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     Some(address) => self.e.fb.ins().load(POINTER, flags(), address, 0),
                     None => {
                         let Storage::Var(var) = self.storage[place.local.0 as usize] else { unreachable!() };
-                        self.e.fb.use_var(var)
+                        self.var_value(var)
                     }
                 };
                 base = Some(self.e.ref_value(reference));
@@ -140,7 +140,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                             self.make_unique(slot, element);
                             self.unspill(var, slot);
                         }
-                        self.e.fb.use_var(var)
+                        self.var_value(var)
                     }
                 };
                 let index = self.scalar(&Operand::local(index));
@@ -395,13 +395,13 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         let data = StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3);
         let slot = self.e.fb.create_sized_stack_slot(data);
         let address = self.e.fb.ins().stack_addr(POINTER, slot, 0);
-        let value = self.e.fb.use_var(var);
+        let value = self.var_value(var);
         self.e.fb.ins().store(flags(), value, address, 0);
         address
     }
 
     pub(super) fn unspill(&mut self, var: Variable, address: ir::Value) {
-        let current = self.e.fb.use_var(var);
+        let current = self.var_value(var);
         let ty = self.e.fb.func.dfg.value_type(current);
         let value = self.e.fb.ins().load(ty, flags(), address, 0);
         self.define(var, value);
@@ -439,14 +439,14 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         if let Storage::Var(var) = self.storage[place.local.0 as usize]
             && place.path.is_empty()
         {
-            return Val::Scalar(self.e.fb.use_var(var));
+            return Val::Scalar(self.var_value(var));
         }
         // The address inside an option of one is the option itself.
         if let Storage::Var(var) = self.storage[place.local.0 as usize]
             && let [Proj::Variant(SOME, 0)] = place.path[..]
             && let Shape::Niche = self.e.cg.layout(self.body.locals[place.local.0 as usize]).shape
         {
-            return Val::Scalar(self.e.fb.use_var(var));
+            return Val::Scalar(self.var_value(var));
         }
         match self.e.cg.class(self.place_ty(place)) {
             Class::Zero => Val::Zero,

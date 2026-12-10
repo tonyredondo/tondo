@@ -263,7 +263,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         for (index, &(_, var)) in kept.iter().enumerate().take(63) {
             if assigned & 1 << index != 0 {
                 bits |= 1 << index;
-                let value = self.e.fb.use_var(var);
+                let value = self.var_value(var);
                 self.e.fb.ins().stack_store(POINTER, value, slot, (index as i32 + 1) * 8);
             }
         }

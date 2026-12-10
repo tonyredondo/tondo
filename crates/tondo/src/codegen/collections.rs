@@ -270,7 +270,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             None => Some(self.pointer_to(target, true)),
         };
         let array = match (var, address) {
-            (Some(var), _) => self.e.fb.use_var(var),
+            (Some(var), _) => self.var_value(var),
             (None, Some(address)) => self.e.fb.ins().load(POINTER, flags(), address, 0),
             (None, None) => unreachable!(),
         };

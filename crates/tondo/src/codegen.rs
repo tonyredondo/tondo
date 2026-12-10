@@ -3952,6 +3952,15 @@ struct FnCodegen<'a, 'b> {
     scope: Option<u32>,
     /// In a debug build, what its probes show.
     debug: Option<DebugFrame>,
+    /// In a debug build, the slot and type of each named binding held in a
+    /// variable, by the variable: the binding lives there, stored where it
+    /// is defined and loaded where it is read, so that a probe copies
+    /// nothing and what the debugger changes there is what the code reads.
+    copies: HashMap<u32, (ir::StackSlot, ir::Type)>,
+    /// In a debug build, where in the table of addresses each binding that
+    /// points to its value has its address, by the variable: stored where
+    /// it is defined.
+    pointed: HashMap<u32, (ir::StackSlot, i32)>,
     /// In a build without probes, the value label of each named variable.
     labels: HashMap<u32, u32>,
     /// What a dump finds in the function, once it is built: a variable
@@ -4043,9 +4052,9 @@ struct FnCodegen<'a, 'b> {
 
 /// What a function of a debug build keeps for its probes (toolchain 7.6):
 /// its index among the debug table's functions; each binding it shows, and
-/// for one in a variable the slot its value is copied to when a probe
-/// runs; a bit for each that holds a value now; their addresses, for the
-/// probe; and the line the last probe was for, in the block.
+/// for one in a variable the slot it lives in (`FnCodegen::copies`); a bit
+/// for each that holds a value now; their addresses, which a probe hands
+/// the runtime; and the line the last probe was for, in the block.
 struct DebugFrame {
     function: u32,
     /// In a live build, the word that holds the number of the function's
@@ -4253,6 +4262,20 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 site: 0,
             }
         });
+        let (mut copies, mut pointed) = (HashMap::new(), HashMap::new());
+        if let Some(debug) = &debug {
+            for (index, &(local, copy)) in debug.shown.iter().enumerate() {
+                match (storage[local.0 as usize], copy, cg.class(body.locals[local.0 as usize])) {
+                    (Storage::Var(var), Some(slot), Class::Scalar(ty)) => {
+                        copies.insert(var.as_u32(), (slot, ty));
+                    }
+                    (Storage::Pointer(var), ..) => {
+                        pointed.insert(var.as_u32(), (debug.addresses, index as i32 * 8));
+                    }
+                    _ => {}
+                }
+            }
+        }
         FnCodegen {
             e: Emit::new(cg, fb),
             body,
@@ -4263,6 +4286,8 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             sites: Vec::new(),
             scope: None,
             debug,
+            copies,
+            pointed,
             labels,
             dumped,
             assigning: None,
@@ -4309,6 +4334,12 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
     /// A variable has `value` from here on, which says so for a dump.
     fn define(&mut self, var: Variable, value: ir::Value) {
         self.e.fb.def_var(var, value);
+        if let Some(&(slot, _)) = self.copies.get(&var.as_u32()) {
+            self.e.fb.ins().stack_store(POINTER, value, slot, 0);
+        }
+        if let Some(&(addresses, offset)) = self.pointed.get(&var.as_u32()) {
+            self.e.fb.ins().stack_store(POINTER, value, addresses, offset);
+        }
         if let Some(&label) = self.labels.get(&var.as_u32()) {
             self.e.fb.set_val_label(value, ir::ValueLabel::from_u32(label));
             // This value alone, for the latent sites after it (`fresh`).
@@ -4329,6 +4360,15 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             if self.assigning != Some(Local(label)) {
                 self.unfixed.insert(label);
             }
+        }
+    }
+
+    /// The value a variable holds here: in a debug build, a named binding's
+    /// is in its copy, where the debugger may have changed it.
+    fn var_value(&mut self, var: Variable) -> ir::Value {
+        match self.copies.get(&var.as_u32()) {
+            Some(&(slot, ty)) => self.e.fb.ins().stack_load(POINTER, ty, slot, 0),
+            None => self.e.fb.use_var(var),
         }
     }
 
@@ -4430,19 +4470,54 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         }
         if let Some(debug) = &self.debug {
             let zero = self.e.fb.ins().iconst(types::I64, 0);
-            let (shown, captured, alive) = (debug.shown.len(), debug.captured.len(), debug.alive);
-            for word in 0..(shown + captured).div_ceil(64) {
+            let (shown, captured, alive) = (debug.shown.clone(), debug.captured.clone(), debug.alive);
+            let addresses = debug.addresses;
+            for word in 0..(shown.len() + captured.len()).div_ceil(64) {
                 self.e.fb.ins().stack_store(POINTER, zero, alive, word as i32 * 8);
             }
             for &param in &self.body.params {
                 self.mark(param, true);
             }
             // A closure's captures hold their values from its start.
-            for index in shown..shown + captured {
+            for index in shown.len()..shown.len() + captured.len() {
                 let (offset, bit) = ((index / 64) as i32 * 8, 1i64 << (index % 64));
                 let word = self.e.fb.ins().stack_load(POINTER, types::I64, alive, offset);
                 let word = self.e.fb.ins().bor_imm_s(word, bit);
                 self.e.fb.ins().stack_store(POINTER, word, alive, offset);
+            }
+            // Where each binding is stays where it is for the whole call,
+            // but for one that points to its value, whose definitions say.
+            for (index, &(local, copy)) in shown.iter().enumerate() {
+                let address = match (self.storage[local.0 as usize], copy) {
+                    (Storage::Var(_), Some(slot)) | (Storage::Slot(slot), _) => {
+                        self.e.fb.ins().stack_addr(POINTER, slot, 0)
+                    }
+                    // Defined already, as the parameters and the result
+                    // are above, or nothing until it is.
+                    (Storage::Pointer(_), _) if self.body.params.contains(&local) || self.body.ret == Some(local) => {
+                        continue;
+                    }
+                    _ => self.e.fb.ins().iconst(POINTER, 0),
+                };
+                self.e.fb.ins().stack_store(POINTER, address, addresses, index as i32 * 8);
+            }
+            if !captured.is_empty() {
+                let env = match self.storage[self.body.params[0].0 as usize] {
+                    Storage::Pointer(var) => Some(self.var_value(var)),
+                    Storage::Slot(slot) => Some(self.e.fb.ins().stack_addr(POINTER, slot, 0)),
+                    _ => None,
+                };
+                for (at, &(offset, boxed)) in captured.iter().enumerate() {
+                    let address = match env {
+                        Some(env) => {
+                            let field = self.e.fb.ins().iadd_imm_s(env, i64::from(offset));
+                            if boxed { self.e.fb.ins().load(POINTER, flags(), field, 0) } else { field }
+                        }
+                        None => self.e.fb.ins().iconst(POINTER, 0),
+                    };
+                    let index = (shown.len() + at) as i32;
+                    self.e.fb.ins().stack_store(POINTER, address, addresses, index * 8);
+                }
             }
         }
         // Where statements start: coverage counts them, and a debug build

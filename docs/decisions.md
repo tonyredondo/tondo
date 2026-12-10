@@ -11960,3 +11960,83 @@ the body's time, and the connection takes the next request; past that,
 it closes as before. HTTP/2 ends a stream on its own, and needs none.
 `http_redirect_url` then passed 2,000 runs of 2,000 either way, and
 Go's client 1,000 of 1,000.
+
+## A debug build keeps each binding where the debugger reads it
+
+A build with `--debug` of one long function took minutes and gigabytes
+where its release build took a tenth of a second: one function of 750
+calls, each `t += pick(c, n)` with a local of its own, took 61.8 s, 383.7
+billion instructions and 3.8 GB at a6c6b0de, about its length to the power
+2.7, 84% of it in regalloc2's backtracking allocator. The allocator was
+not the cause. The probe at each line stored the value and the address
+of every binding of the function where the debugger reads them, and loaded
+each binding held in a variable back, so that what the debugger changed
+there was what the code read next: the code grew as the lines times the
+bindings, and each call had every binding live across it. Such builds come
+from `--debug` in `run`, `build` and `test`, `--record`, `tondo debug`, the
+DAP and the MCP's `debug_start`, and the cases' debug and replay modes; a
+plain `tondo test` builds for release.
+
+A named binding held in a variable now lives in a slot of its own in a
+debug build: it is stored there where it is defined and loaded from there
+where it is read (`FnCodegen::copies`), so that a probe copies nothing and
+what the debugger's `set` writes is what the code reads next. A binding
+that points to its value has its address written into the debugger's table
+where it is defined, and every other binding's address, and each captured
+one's, is written once where the function starts. The probe says the line
+and nothing else. Release builds, and those with the tables of dumps, keep
+their code: `tondo asm --all --compiler HEAD` over bench/tondo and every
+example, programs and tests, said a release build makes the same code as
+a6c6b0de's.
+
+Built with `--debug`, by instructions, at a6c6b0de (426d1fb1) and now
+(9a631eab): the function of 188 calls 13.43 G and 0.79 G; of 375, 65.86 G
+and 0.94 G; of 750, 383.7 G and 1.27 G, in 0.14 s and 164 MB; of 1,500,
+2.07 G; of 6,000, 10.42 G, in 0.96 s and 672 MB. `bench/compile.to
+--guard` builds its one function of 1,504 and of 12,004 lines with
+`--debug` too, bounded at 10 times as the others: it grows 8.2 times,
+1,268.7 M to 10,412.7 M. A probe that copied every binding again would
+grow it as the square of the length.
+
+Cranelift's single-pass allocator was tried first, alone: the function of
+750 calls built in 4.2 s, 52.2 G and 1.67 GB, that of 1,500 in 23.7 s and
+6.5 GB, that of 6,000 past 40 GB, and the allocator took 3.4% of the
+profile of the 1,500; the rest was the size of the code. On the code as it
+is now, it did fewer instructions up to 375 calls (0.89 G against 0.94 G)
+and more from 750 (1.30 G against 1.27 G; for 6,000, 23.03 G and 1.53 s
+against 10.42 G and 0.96 s), so `--debug` keeps the backtracking one.
+
+The debugger reads each frame as before, and better. Every case of
+tests/cases/run under `tondo debug --json`, the same script of steps and
+`locals` in each frame, run twice with a6c6b0de's compiler and once with
+this one: 270 cases stopped at the same 16,192 places with the same
+values, 8 differed only where the base differed from itself, and 32
+differed, each where the base was wrong or by chance. A caller's frame
+showed the copy its last probe had made rather than its value:
+evaluation_order.to's `b` as `[1, 2, 3]` where it held `[2, 3]`,
+function_forms.to's `error` as `InvalidIndex` where it held `InvalidData`;
+in 13 cases the base ended with 3, a fault while reading such a copy, where
+this one ends with 0. A frame was read with the bindings of another
+function of its name, as the closures of a function, the instances of a
+generic and the defers of a function share it: call_once.to's
+`invoke[closure fn()]` was shown with another instance's capture, and the
+first defer of defer.to's `early` was compared with the second. The rest
+moved by chance: a time in an archive's header, a count of allocations
+that moves from run to run, the order of other tasks. No case ended with 3
+here.
+
+The debugger found a caller frame's function by its name, a fault older
+than the mend, which turned its garbage into a crash. It finds it now by
+its code: the debug table gives each function its number among the
+program's functions (`C`), and the return address finds that number in
+the table of the code; a live build's patch, whose code that table does
+not number, is still read by name. A test in tests/observe.rs holds it,
+`a_frame_of_a_closure_shows_its_own_bindings`. Of the runtime's functions, 21 change,
+the debugger's, whose `Function` holds that number; 346 others change only
+in the numbers of their labels of constants.
+
+The debugger's tests pass: those of observe.rs, those of the debugger in
+cli.rs, mcp.rs and testing.rs, and every case in the debug and the replay
+modes. `tondo test --debug` over bench/tondo and the examples runs as many
+instructions or fewer, 1,219.1 M before and 1,214.8 M now for bench/tondo,
+and builds as fast or faster.

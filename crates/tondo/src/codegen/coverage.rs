@@ -135,37 +135,8 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             let statement = self.e.fb.srcloc();
             let start = self.site(span.start, None);
             self.e.fb.set_srcloc(start);
-            for (index, &(local, copy)) in debug.shown.iter().enumerate() {
-                let address = match (self.storage[local.0 as usize], copy) {
-                    (Storage::Var(var), Some(slot)) => {
-                        let value = self.e.fb.use_var(var);
-                        self.e.fb.ins().stack_store(POINTER, value, slot, 0);
-                        self.e.fb.ins().stack_addr(POINTER, slot, 0)
-                    }
-                    (Storage::Slot(slot), _) => self.e.fb.ins().stack_addr(POINTER, slot, 0),
-                    (Storage::Pointer(var), _) => self.e.fb.use_var(var),
-                    _ => self.e.fb.ins().iconst(POINTER, 0),
-                };
-                self.e.fb.ins().stack_store(POINTER, address, debug.addresses, index as i32 * 8);
-            }
-            if !debug.captured.is_empty() {
-                let env = match self.storage[self.body.params[0].0 as usize] {
-                    Storage::Pointer(var) => Some(self.e.fb.use_var(var)),
-                    Storage::Slot(slot) => Some(self.e.fb.ins().stack_addr(POINTER, slot, 0)),
-                    _ => None,
-                };
-                for (at, &(offset, boxed)) in debug.captured.iter().enumerate() {
-                    let address = match env {
-                        Some(env) => {
-                            let field = self.e.fb.ins().iadd_imm_s(env, i64::from(offset));
-                            if boxed { self.e.fb.ins().load(POINTER, flags(), field, 0) } else { field }
-                        }
-                        None => self.e.fb.ins().iconst(POINTER, 0),
-                    };
-                    let index = (debug.shown.len() + at) as i32;
-                    self.e.fb.ins().stack_store(POINTER, address, debug.addresses, index * 8);
-                }
-            }
+            // Each binding is already where the table of addresses says,
+            // with its value (`FnCodegen::copies`): the probe says the line.
             let index = self.e.cg.debug_site(span.start, debug.function, goes_on);
             if let Some((block, line)) = opens {
                 debug.opened.push((block, index, line));
@@ -173,15 +144,6 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             debug.site = index;
             let (site, addresses, alive) = self.debug_place(&debug);
             self.probed = self.e.call_rt(Rt::DebugLine, &[site, addresses, alive]);
-            // A binding the debugger changed comes back from its copy.
-            for &(local, copy) in &debug.shown {
-                if let (Storage::Var(var), Some(slot)) = (self.storage[local.0 as usize], copy)
-                    && let Class::Scalar(ty) = self.e.cg.class(self.body.locals[local.0 as usize])
-                {
-                    let value = self.e.fb.ins().stack_load(POINTER, ty, slot, 0);
-                    self.define(var, value);
-                }
-            }
             self.site_now = Some((site, self.e.cg.site_base() + index as u32));
             if !statement.is_default() {
                 self.e.fb.set_srcloc(statement);

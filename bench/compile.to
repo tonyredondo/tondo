@@ -19,10 +19,10 @@
 //
 // With `--guard` it checks and builds the generated project of `--size`
 // lines, 24,000 by default, and of 8 times as many, and a program of one
-// function of 1,500 lines and of 8 times as many, and fails when any costs
-// more than 10 times as much, or the one function's build 14 times, naming
-// the part of the compiler that grew the most, which `TONDO_COMPILE_TIMES`
-// times (A2).
+// function of 1,500 lines and of 8 times as many, built with `--debug` too,
+// and fails when any costs more than 10 times as much, or the one
+// function's release build 14 times, naming the part of the compiler that
+// grew the most, which `TONDO_COMPILE_TIMES` times (A2).
 //
 // It runs from the repository's root; `TONDO` names the `tondo` to measure,
 // `tondo` on PATH by default.
@@ -39,6 +39,7 @@ import std.time
 enum Kind {
     Check
     Build
+    DebugBuild
     ColdRun
     WarmRun
     FirstBuild
@@ -59,6 +60,7 @@ fn command(kind: Kind): String {
     match kind {
         Kind.Check => "check"
         Kind.Build => "build"
+        Kind.DebugBuild => "build --debug"
         Kind.ColdRun => "cold run"
         Kind.WarmRun => "warm run"
         Kind.FirstBuild => "first build"
@@ -91,6 +93,7 @@ fn once(
         Kind.Check => ["check", case.target]
         Kind.ColdRun => ["run", case.target]
         Kind.WarmRun => ["run", case.target]
+        Kind.DebugBuild => ["build", case.target, "--debug", "--output", output]
         _ => ["build", case.target, "--output", output]
     }
     var run = if counting {
@@ -287,7 +290,11 @@ fn guard(tondo: String, size: Int, runs: Int, counting: Bool, scratch: String): 
     // steps grow as the square of its length: the regions pass's
     // `Flow::holders_in`, and Cranelift's `VCode::extend_into_cold_blocks` and
     // what grows in `VCode::emit` (docs/pending.md). Its bound is 14 until the
-    // last of them is mended, and then 10, as the others'.
+    // last of them is mended, and then 10, as the others'. Built with
+    // `--debug`, it grew as the square of its length while each line's probe
+    // copied every binding, 384 billion instructions for the shorter one; each
+    // binding now lives where the debugger reads it, and the build grows 8
+    // times (docs/decisions.md).
     let pairs = [
         (
             "generated project",
@@ -296,6 +303,7 @@ fn guard(tondo: String, size: Int, runs: Int, counting: Bool, scratch: String): 
             generated(tondo, size, small)?,
             generated(tondo, size * 8, large)?,
             10.0,
+            [Kind.Check, Kind.Build],
         ),
         (
             "one function",
@@ -304,6 +312,7 @@ fn guard(tondo: String, size: Int, runs: Int, counting: Bool, scratch: String): 
             oneFunction(1500, shortFile)?,
             oneFunction(1500 * 8, longFile)?,
             14.0,
+            [Kind.Check, Kind.Build, Kind.DebugBuild],
         ),
     ]
     var lines: Array[String] = [
@@ -312,8 +321,8 @@ fn guard(tondo: String, size: Int, runs: Int, counting: Bool, scratch: String): 
     ]
     var failed: Array[String] = []
     var index = 0
-    for (program, smallTarget, largeTarget, smallLines, largeLines, bound) in pairs {
-        for kind in [Kind.Check, Kind.Build] {
+    for (program, smallTarget, largeTarget, smallLines, largeLines, bound, kinds) in pairs {
+        for kind in kinds {
             let smaller = Case { program, kind, target: smallTarget }
             let larger = Case { program, kind, target: largeTarget }
             let (before, beforeParts) =
