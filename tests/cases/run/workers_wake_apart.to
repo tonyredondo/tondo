@@ -11,6 +11,11 @@
 // a barrier, whose wake the thread's arrival makes, as a task made ready
 // off a worker, and takes it with no time limit: a wake that reaches no
 // worker leaves main waiting, and the run ends at the runner's cap.
+// Main starts the thread before it spawns the task that holds the worker,
+// and the thread waits for that task's call: a call of main's own, as
+// `pthread_create`, has no worker idle too, and one made while a task
+// waits may get a worker put in its place, which then runs the holding
+// task and leaves the given one idle.
 
 import std.console
 import std.diagnostics
@@ -45,6 +50,9 @@ type Shared = {
     sent: sync.Atomic[Int]
     /// The last message main took.
     taken: sync.Atomic[Int]
+    /// Set as `holds` makes its call: until then a call the counts see may
+    /// be one of main's.
+    held: sync.Atomic[Bool]
 }
 
 fn counted(name: String): Int {
@@ -62,8 +70,9 @@ fn opened(): Ends {
 }
 
 /// Holds its worker in C until a byte comes.
-fn holds(from: ffi.CInt) {
+fn holds(shared: Shared, from: ffi.CInt) {
     let byte = ffi.allocate[ffi.CChar](1)
+    shared.held.store(true)
     unsafe {
         _ = read(from, byte, 1u64)
         ffi.free(byte)
@@ -82,8 +91,13 @@ fn sendsWhen(shared: Shared, message: Int, ready: fn(): Bool) {
 /// A thread of C that sends main its three messages.
 unsafe fn sends(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
     let shared = ffi.fromContext[Shared](argument?)
-    // The given worker in the call, and main waiting with no worker idle.
-    sendsWhen(shared, 1, () => counted("workers.in_c") == 1 and counted("workers.idle") == 0)
+    // The given worker in the call of `holds`, and main waiting with no
+    // worker idle.
+    sendsWhen(
+        shared,
+        1,
+        () => shared.held.load() and counted("workers.in_c") == 1 and counted("workers.idle") == 0,
+    )
     // The added worker asleep, the given one still in the call.
     sendsWhen(shared, 2, () => counted("workers.total") == 2 and counted("workers.idle") == 1)
     // The added worker retired, and the given one asleep.
@@ -99,12 +113,17 @@ fn takes(shared: Shared) {
 
 fn main() {
     let ends = opened()
-    let shared = Shared { meeting: sync.Barrier(2), sent: sync.Atomic(0), taken: sync.Atomic(0) }
-    let holding = spawn holds(ends.reading)
+    let shared = Shared {
+        meeting: sync.Barrier(2)
+        sent: sync.Atomic(0)
+        taken: sync.Atomic(0)
+        held: sync.Atomic(false)
+    }
     unsafe {
         let context = ffi.context(shared)
         let thread = ffi.allocate[UInt64](1)
         _ = pthread_create(thread, none, sends, context)
+        let holding = spawn holds(shared, ends.reading)
         takes(shared)
         takes(shared)
         // The call returns, and the worker added in its place retires.
