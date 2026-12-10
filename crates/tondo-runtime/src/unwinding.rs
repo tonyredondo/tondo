@@ -106,9 +106,10 @@ impl Reader {
     }
 }
 
-/// Where the index of the unwind tables is.
+/// The program's own headers, as the kernel gave them, and where it was
+/// loaded.
 #[cfg(target_os = "linux")]
-fn index() -> Option<usize> {
+fn own_headers() -> (&'static [libc::Elf64_Phdr], usize) {
     let headers = unsafe { libc::getauxval(libc::AT_PHDR) } as usize;
     let count = unsafe { libc::getauxval(libc::AT_PHNUM) } as usize;
     let headers = unsafe { std::slice::from_raw_parts(headers as *const libc::Elf64_Phdr, count) };
@@ -117,7 +118,13 @@ fn index() -> Option<usize> {
         .iter()
         .find(|h| h.p_type == libc::PT_PHDR)
         .map_or(size_of::<libc::Elf64_Ehdr>(), |h| h.p_vaddr as usize);
-    let base = headers.as_ptr() as usize - own;
+    (headers, headers.as_ptr() as usize - own)
+}
+
+/// Where the index of the unwind tables is.
+#[cfg(target_os = "linux")]
+fn index() -> Option<usize> {
+    let (headers, base) = own_headers();
     headers.iter().find(|h| h.p_type == libc::PT_GNU_EH_FRAME).map(|h| base + h.p_vaddr as usize)
 }
 
@@ -157,24 +164,48 @@ fn first_to_find() -> bool {
 /// program's own course: before what samples its allocations or tracks its
 /// objects, and so before a dump of a program that is watched or of a
 /// debug build makes its copy. Each object's segments that run.
+///
+/// A static build, with glibc or musl, loads no library: its code is its
+/// own and the vDSO's, from the headers the kernel gave it. glibc's
+/// `dl_iterate_phdr` there calls `__tls_get_addr`, which a static build for
+/// arm64 lacks: a call to 0.
 #[cfg(target_os = "linux")]
 pub(crate) fn find_code() {
     unsafe extern "C" fn object(info: *mut libc::dl_phdr_info, _: libc::size_t, count: *mut libc::c_void) -> i32 {
         let (info, count) = unsafe { (&*info, &mut *count.cast::<usize>()) };
-        if info.dlpi_phdr.is_null() {
-            return 0;
-        }
-        let headers = unsafe { std::slice::from_raw_parts(info.dlpi_phdr, info.dlpi_phnum as usize) };
-        for h in headers.iter().filter(|h| h.p_type == libc::PT_LOAD && h.p_flags & libc::PF_X != 0) {
-            let start = info.dlpi_addr as usize + h.p_vaddr as usize;
-            keep(count, start, start + h.p_memsz as usize);
+        if !info.dlpi_phdr.is_null() {
+            let headers = unsafe { std::slice::from_raw_parts(info.dlpi_phdr, info.dlpi_phnum as usize) };
+            keep_segments(count, headers, info.dlpi_addr as usize);
         }
         0
     }
     if first_to_find() {
         let mut count = 0usize;
-        unsafe { libc::dl_iterate_phdr(Some(object), (&raw mut count).cast()) };
+        let (headers, base) = own_headers();
+        if headers.iter().any(|h| h.p_type == libc::PT_INTERP) {
+            unsafe { libc::dl_iterate_phdr(Some(object), (&raw mut count).cast()) };
+        } else {
+            keep_segments(&mut count, headers, base);
+            let vdso = unsafe { libc::getauxval(libc::AT_SYSINFO_EHDR) } as usize;
+            if vdso != 0 {
+                let file = unsafe { &*(vdso as *const libc::Elf64_Ehdr) };
+                let at = (vdso + file.e_phoff as usize) as *const libc::Elf64_Phdr;
+                let headers = unsafe { std::slice::from_raw_parts(at, file.e_phnum as usize) };
+                // Its first segment starts the file.
+                let first = headers.iter().find(|h| h.p_type == libc::PT_LOAD).map_or(0, |h| h.p_vaddr as usize);
+                keep_segments(&mut count, headers, vdso.wrapping_sub(first));
+            }
+        }
         CODES.store(count, Ordering::Release);
+    }
+}
+
+/// Keeps the segments that run of an object loaded at `base`.
+#[cfg(target_os = "linux")]
+fn keep_segments(count: &mut usize, headers: &[libc::Elf64_Phdr], base: usize) {
+    for h in headers.iter().filter(|h| h.p_type == libc::PT_LOAD && h.p_flags & libc::PF_X != 0) {
+        let start = base.wrapping_add(h.p_vaddr as usize);
+        keep(count, start, start + h.p_memsz as usize);
     }
 }
 
