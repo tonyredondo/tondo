@@ -455,7 +455,10 @@ pub(super) static HOST_WATCHED: AtomicBool = AtomicBool::new(false);
 /// for is runnable, so that no worker sees a moment with neither and reports
 /// a deadlock: a worker that went to sleep meanwhile saw the work and
 /// reported none, and nothing woke it when the program came to stand still.
-/// When one sleeps on it, the last work to end has a worker look again.
+/// When one sleeps on it, the last work to end has a worker look again: at
+/// a deadlock, and when only a thread of C could still end the wait, which
+/// the worker then looks at again and again (`Stalled::MaybeC`), as no one
+/// else would.
 pub(crate) fn host_work_ended() {
     if HOST_WORK.fetch_sub(1, Ordering::SeqCst) != 1
         || !HOST_WATCHED.load(Ordering::SeqCst)
@@ -464,7 +467,7 @@ pub(crate) fn host_work_ended() {
         return;
     }
     let queue = queue();
-    if matches!(super::work::stalled(&queue), super::work::Stalled::Deadlock) {
+    if !matches!(super::work::stalled(&queue), super::work::Stalled::No) {
         wake_one(queue);
     }
 }
