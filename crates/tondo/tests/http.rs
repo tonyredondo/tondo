@@ -967,18 +967,30 @@ fn allocations(): Int {
     count
 }
 
-/// What 200 exchanges allocate, after 50 that warm the connection up,
-/// without what reading the count allocates.
-fn each(exchange: fn(): Int ! http.HttpError): Int ! http.HttpError {
-    for _ in 0..50 {
-        _ = exchange()?
-    }
+/// What 200 exchanges allocate, without what reading the count allocates.
+fn window(exchange: fn(): Int ! http.HttpError): Int ! http.HttpError {
     let idle = allocations()
     let before = allocations()
     for _ in 0..200 {
         _ = exchange()?
     }
     allocations() - before - (before - idle)
+}
+
+/// The least of three windows of 200 exchanges, after 50 that warm the
+/// connection up: timing only adds allocations.
+fn each(exchange: fn(): Int ! http.HttpError): Int ! http.HttpError {
+    for _ in 0..50 {
+        _ = exchange()?
+    }
+    var least = window(exchange)?
+    for _ in 0..2 {
+        let next = window(exchange)?
+        if next < least {
+            least = next
+        }
+    }
+    least
 }
 
 fn main(): !http.HttpError {
@@ -1002,14 +1014,49 @@ fn main(): !http.HttpError {
 }
 "#;
 
+/// How far the total of 200 requests of a shape may be from 200 times its
+/// count.
+const ALLOCATIONS_BOUND: i64 = 50;
+
+/// What the test of a request's allocations says of a shape: its total for
+/// the 200, how far from 200 times its count, and whether that is within
+/// the bound.
+fn allocations_told(shape: &str, count: i64, total: i64) -> String {
+    let off = total - 200 * count;
+    let (by, way) = if off < 0 { (-off, "under") } else { (off, "over") };
+    let bound = if off.abs() < ALLOCATIONS_BOUND { "within" } else { "past" };
+    format!("{shape}: {total} in 200, {by} {way} 200 × {count}, {bound} the bound of {ALLOCATIONS_BOUND}")
+}
+
+/// A shape's line says how far its total is and from what, as one that
+/// said only the count a request rounds to failed with "47 expected, 47
+/// found".
+#[test]
+fn a_shape_of_request_says_how_far_its_allocations_are() {
+    assert_eq!(
+        allocations_told("a POST of bytes", 47, 9457),
+        "a POST of bytes: 9457 in 200, 57 over 200 × 47, past the bound of 50"
+    );
+    assert_eq!(
+        allocations_told("a GET read whole", 33, 6597),
+        "a GET read whole: 6597 in 200, 3 under 200 × 33, within the bound of 50"
+    );
+}
+
 /// What a request and its answer allocate, the client and the server both
 /// in one program of a release build, a request at a time on one
 /// connection, on one worker: 200 of them allocate 200 times as many, but
-/// for a few where the threads met otherwise, 4 at most in 60 runs and 11
-/// once (on more workers, a few dozen). A total 50 or more away fails, so
-/// that an allocation every few requests shows too. Each count holds what
-/// the commits of PR #51's HTTP part took off it, from 52, 66 and 63 before
-/// them:
+/// for the waits on the host that a wake ends before what they wait for is
+/// there, each of which makes its `Wait` again (`io::wait_in`), as a
+/// request whose next head or body comes late does, by timing alone. Run in
+/// turns, 320 times alone and 320 at 15 at once each, a POST's 200 went
+/// past 200 × 47 by up to 44 at 8c7b6cb7, 50 at 2ade32e5 and 59 at
+/// d2f09229, and by 57 in CI's musl job at d2f09229. So each shape counts
+/// three windows of 200 and keeps the least, which timing only raises, and
+/// a total 50 or more away from 200 times its count fails, so that an
+/// allocation every few requests shows too, in every window. Each count
+/// holds what the commits of PR #51's HTTP part took off it, from 52, 66
+/// and 63 before them:
 ///
 /// - a GET read whole with `text()`, 33: a body of no bytes sent without a
 ///   box (985eb4c3), the common header values as static texts (eb768afc),
@@ -1054,16 +1101,14 @@ fn a_request_allocates_what_it_did() {
         .filter_map(|line| line.split_once(": "))
         .map(|(shape, total)| (shape, total.parse().unwrap_or(i64::MIN / 2)))
         .collect();
-    let near =
-        |shape: &str, count: i64| found.iter().any(|&(seen, total)| seen == shape && (total - 200 * count).abs() < 50);
+    let near = |shape: &str, count: i64| {
+        found.iter().any(|&(seen, total)| seen == shape && (total - 200 * count).abs() < ALLOCATIONS_BOUND)
+    };
     if found.len() != expected.len() || !expected.iter().all(|&(shape, count)| near(shape, count)) {
         let shapes: Vec<String> = expected
             .iter()
             .map(|&(shape, count)| match found.iter().find(|seen| seen.0 == shape) {
-                Some(&(_, total)) => {
-                    let now = (total + 100).div_euclid(200);
-                    format!("{shape}: {count} expected, {now} found ({total} in 200)")
-                }
+                Some(&(_, total)) => allocations_told(shape, count, total),
                 None => format!("{shape}: {count} expected, none found"),
             })
             .collect();

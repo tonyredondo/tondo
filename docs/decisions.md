@@ -12073,3 +12073,31 @@ observe's `a_replay_gives_watches_and_profiles_back` prints a memory
 profile whole; before, its replay ended at a `write` the recording had
 elsewhere. The case and a copy of it that prints its profile then gave
 the same output in every replay, 170 here and 280 on an M2.
+
+## The test of a request's allocations keeps the least of three windows
+
+`a_request_allocates_what_it_did` failed in CI's musl job at d2f09229: "a
+POST of bytes: 47 expected, 47 found (9457 in 200)", 57 over 200 × 47
+against a bound of 50, a line that hid what failed. Its program, built by
+the `tondo` of 8c7b6cb7, 2ade32e5 and d2f09229 and run in turns, 320
+times alone and 320 at 15 at once each, put a POST's 200 past 200 × 47 by
+up to 44, 50 and 59: the same at the three, older than the server's read
+of a body its handler left (0d65473b), whose task never starts for a body
+the handler read, as `bytes()` takes it: a build that counted them
+started none in 960 runs, each POST let go with its body taken. The
+memory profile of every allocation in the POST's window, in runs 20 or
+more over against runs at 2 or less, put the difference in `Wait::new`
+under the server's `connection_next` and `request_read`: `io::wait_in`
+makes a `Wait` for each round of a wait, and a wait that a wake ends
+before what it waits for is there, as the next request or its body a
+little late, takes another.
+
+Timing only adds such allocations. So each shape counts three windows of
+200 and keeps the least, which an allocation every few requests still
+raises in each, and the bound stays 50. Its lines say each total, how far
+it is from 200 times its count and whether within the bound: "a POST of
+bytes: 9457 in 200, 57 over 200 × 47, past the bound of 50". The new
+program, built by the `tondo` of 8c7b6cb7 and d2f09229, came at most 10
+over in 1,280 runs, half of them 16 at once. One `Wait` for all the
+rounds of a wait is a row of docs/pending.md, to weigh against the rules
+of waits and wakes.
