@@ -12,9 +12,11 @@
 // after, and runs on the runtime that stop ended.
 //
 // What it assumes of the code, read against it on 2026-12-10:
-// - The call's count, its two reads, the stop's mark and its reads of the
-//   count are sequentially consistent, each one step: the model's
-//   interleavings are every order they take.
+// - The call's count, its two reads, its uncount, the stop's mark and its
+//   reads of the count are sequentially consistent, each one step: the
+//   model's interleavings are every order they take. The second read is
+//   made only if the first does not decide (`&&`), and the uncount is a
+//   step of its own after them (`FOREIGN_CALLS.fetch_sub`).
 // - A stop holds the lock of starts and ends (`STATE`) from before its mark
 //   until it cleared it: a start waits for it, and finds the runtime ended.
 // - One call and one stop, of a runtime that runs as they begin.
@@ -23,10 +25,12 @@ import std.model
 enum Call {
     Out
     Counted
-    /// It read the first of the two, `first` its value.
+    /// It read the first of the two, which did not decide.
     ReadOne
     Runs
-    /// It found the runtime not running and starts it, after the stop.
+    /// It found the runtime not running, and uncounts itself.
+    Uncounts
+    /// It starts the runtime, after the stop.
     Starts
     Ended
 }
@@ -47,7 +51,6 @@ type State = {
     stops: Bool
     calls: Int
     call: Call
-    first: Bool
     stop: Stop
 }
 
@@ -56,17 +59,18 @@ fn steps(state: State, marksFirst: Bool): Array[model.Step[State]] {
     match state.call {
         Call.Out => next.push(model.step("the call counts itself", state with { calls: state.calls + 1, call: Call.Counted })),
         Call.Counted => {
-            let first = if marksFirst { state.stops } else { state.started }
-            next.push(model.step("the call reads one", state with { call: Call.ReadOne, first }))
+            // `!STOPS && STARTED`, or `STARTED && !STOPS`: a first read that
+            // says not running decides.
+            let decides = if marksFirst { state.stops } else { not state.started }
+            let after = if decides { Call.Uncounts } else { Call.ReadOne }
+            next.push(model.step("the call reads one", state with { call: after }))
         }
         Call.ReadOne => {
-            let running = if marksFirst { not state.first and state.started } else { state.first and not state.stops }
-            if running {
-                next.push(model.step("the call runs", state with { call: Call.Runs }))
-            } else {
-                next.push(model.step("the call uncounts itself", state with { calls: state.calls - 1, call: Call.Starts }))
-            }
+            let running = if marksFirst { state.started } else { not state.stops }
+            let after = if running { Call.Runs } else { Call.Uncounts }
+            next.push(model.step("the call reads the other", state with { call: after }))
         }
+        Call.Uncounts => next.push(model.step("the call uncounts itself", state with { calls: state.calls - 1, call: Call.Starts })),
         Call.Runs => next.push(model.step("the call returns", state with { calls: state.calls - 1, call: Call.Ended })),
         Call.Starts => {
             if state.stop == Stop.Idle or state.stop == Stop.Done {
@@ -90,7 +94,7 @@ fn steps(state: State, marksFirst: Bool): Array[model.Step[State]] {
 }
 
 fn check(marksFirst: Bool): model.Checked ! model.Violation {
-    let first = State { started: true, stops: false, calls: 0, call: Call.Out, first: false, stop: Stop.Idle }
+    let first = State { started: true, stops: false, calls: 0, call: Call.Out, stop: Stop.Idle }
     let safe = model.always(
         (now: State) { now.call != Call.Runs or (now.started and now.stop != Stop.Ends and now.stop != Stop.Unstarted) },
         name: "no call runs on a runtime a stop ends",
@@ -100,7 +104,7 @@ fn check(marksFirst: Bool): model.Checked ! model.Violation {
 
 // What the code does: the mark first.
 test noCallRunsOnAStoppedRuntime {
-    assert(model.expect(check(true)).states == 36)
+    assert(model.expect(check(true)).states == 33)
 }
 
 // `STARTED` read first, as before: the call reads it as the stop ends the

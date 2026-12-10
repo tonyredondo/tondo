@@ -19,7 +19,7 @@
 // the worker, back with the task to take, tells the monitor as one back from
 // the network's wait does.
 //
-// What it assumes of the code, read against it on 2026-12-09:
+// What it assumes of the code, read against it on 2026-12-10:
 // - The monitor's look is a step under the queue's lock, which records what
 //   it parks until if it parks after it (`monitor_until`): the first
 //   timer's end when nothing waits, and no end otherwise. It says it sleeps

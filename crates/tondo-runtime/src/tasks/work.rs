@@ -507,7 +507,10 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
         // came back from a wait for another reason, as a retirement's wake
         // or its timer's end, while the counts still held it asleep, and
         // took a task, though it seeks none: it passes such a wake on, as a
-        // thread that leaves does. The queue it read as it took its task.
+        // thread that leaves does. The seeker reads the queue again; one
+        // back for another reason counts it only as `more` does, which read
+        // it when the task came from there, and not when it came from the
+        // worker's own or another's.
         let mut more = more;
         if let Some(domain) = seeker.take() {
             SEEKING[domain].store(false, Ordering::SeqCst);
