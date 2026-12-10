@@ -28,7 +28,7 @@ pub(crate) fn start() {
     crate::recorder::thread();
     let config = config();
     if config.check_leaks.is_some() {
-        hook(EXACT);
+        hook_for(EXACT, "TONDO_RT_CHECK_LEAKS is set", "");
     }
     let on = crate::config::on;
     let debugged = on(&config.debug);
@@ -49,7 +49,14 @@ pub(crate) fn start() {
     }
     if !processor || on(&config.diagnostics) {
         crate::heap::prepare();
-        hook(WATCHED);
+        let why = match () {
+            _ if on(&config.diagnostics) => "TONDO_DIAGNOSTICS is set",
+            _ if traced => "TONDO_TRACE is set",
+            _ if debugged => "TONDO_DEBUG is set",
+            _ if live => "it is a live build",
+            _ => "TONDO_DUMP is set",
+        };
+        hook_for(WATCHED, why, "");
     }
     if !crate::replay::on() {
         schedule_dumps();

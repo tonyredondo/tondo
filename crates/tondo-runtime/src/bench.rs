@@ -333,6 +333,13 @@ pub extern "C" fn tondo_rt_bench_end(completed: u8) {
         counted.join("\0")
     );
     crate::testing::report("bench", payload.as_bytes());
+    // The hooks besides its own that were on, which each allocation it
+    // made paid for: a line each, its name, why and where, by tabs.
+    let hooked = crate::diagnostics::hooked_besides_bench();
+    if !hooked.is_empty() {
+        let lines: Vec<String> = hooked.iter().map(|(hook, why, at)| format!("{hook}\t{why}\t{at}")).collect();
+        crate::testing::report("hooks", lines.join("\n").as_bytes());
+    }
 }
 
 /// `testing.keep(value)`: a value the optimizer cannot see is unused.

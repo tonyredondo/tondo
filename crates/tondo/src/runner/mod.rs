@@ -359,10 +359,22 @@ pub struct Attempt {
     pub virtual_time: Vec<VirtualClock>,
     /// What its benchmarks measured, in order (10.4).
     pub benchmarks: Vec<Benchmark>,
+    /// The hooks besides its benchmarks' own that were on while they ran.
+    pub hooks: Vec<Hooked>,
     /// What each model it checked came to, as `std.model` says it.
     pub models: Vec<serde_json::Value>,
     /// What its calls of `testing.fuzz` did, in order (10.6).
     pub fuzz: Vec<Fuzzed>,
+}
+
+/// A hook besides a benchmark's own that was on while it ran, which every
+/// allocation pays for (10.4): its name, why, and where, empty when no
+/// place of the program turned it on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hooked {
+    pub hook: String,
+    pub why: String,
+    pub at: String,
 }
 
 /// What a call of `testing.fuzz` did: its name, how many inputs it ran,
@@ -508,6 +520,7 @@ impl Attempt {
             snapshots: Vec::new(),
             virtual_time: Vec::new(),
             benchmarks: Vec::new(),
+            hooks: Vec::new(),
             models: Vec::new(),
             outside: false,
             fuzz: Vec::new(),
@@ -909,6 +922,9 @@ pub fn test(dir: &Path, executable: &Path, tree: &Tree, options: &Options) -> Re
         human::report(tree, &printer, &aggregates, &owners, options, failed, started.elapsed());
         if options.bench.is_some() {
             for note in bench::busy_note(bench::busy(), baselines.busy) {
+                say!("note: {note}");
+            }
+            for note in bench::hooks_notes(&bench::hooked(&aggregates)) {
                 say!("note: {note}");
             }
         }

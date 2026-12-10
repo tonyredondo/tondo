@@ -380,6 +380,7 @@ impl Context<'_> {
             fields.push(("max_regression_percent".into(), max));
             let by = if options.by_instructions { "instructions" } else { "time" };
             fields.push(("regression_by".into(), str(by)));
+            fields.push(("hooks".into(), super::bench::hooks_json(&super::bench::hooked(aggregates))));
             Value::Object(fields)
         });
         fields.push(("bench", bench.unwrap_or(Value::Null)));

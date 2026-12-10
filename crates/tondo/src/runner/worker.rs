@@ -7,7 +7,8 @@
 use super::interrupt;
 use super::store::{Artifacts, Snapshots};
 use super::{
-    Artifact, Attempt, Benchmark, Context, FuzzInput, Fuzzed, Options, Searched, Snapshot, Status, Tree, VirtualClock,
+    Artifact, Attempt, Benchmark, Context, FuzzInput, Fuzzed, Hooked, Options, Searched, Snapshot, Status, Tree,
+    VirtualClock,
 };
 use std::collections::VecDeque;
 use std::io::Read;
@@ -734,6 +735,20 @@ impl Session<'_> {
                     if let Some(started) = entry.2.as_mut() {
                         entry.0.duration += now - *started;
                         *started = now;
+                    }
+                }
+            }
+            "hooks" => {
+                if let Some(entry) = self.running.iter_mut().rev().find(|(o, _, _)| o.node == node) {
+                    for line in text.lines() {
+                        let mut fields = line.split('\t').map(str::to_string);
+                        let (Some(hook), Some(why), at) = (fields.next(), fields.next(), fields.next()) else {
+                            continue;
+                        };
+                        let hooked = Hooked { hook, why, at: at.unwrap_or_default() };
+                        if !entry.0.hooks.contains(&hooked) {
+                            entry.0.hooks.push(hooked);
+                        }
                     }
                 }
             }

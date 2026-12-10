@@ -667,7 +667,7 @@ pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options:
                 cg.entry_point(main, bodies[main].result, &program.tests, trace, &mut context, &mut builder_context)?;
             job(entry, &mut context, None, (Vec::new(), Latent::default()), Vec::new(), 0, 0);
             cg.module.clear_context(&mut context);
-            let start = cg.process_main(entry, &mut context, &mut builder_context)?;
+            let start = cg.process_main(entry, bodies, &mut context, &mut builder_context)?;
             job(start, &mut context, None, (Vec::new(), Latent::default()), Vec::new(), 0, 0);
         }
         None => {

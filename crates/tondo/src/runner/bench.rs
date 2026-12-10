@@ -281,6 +281,47 @@ pub(super) fn busy_note(now: Option<(f64, usize)>, baseline: Option<(f64, usize)
     notes
 }
 
+/// The hooks besides the benchmarks' own that were on while they ran, each
+/// once, in the order the attempts met them.
+pub(super) fn hooked(aggregates: &[super::Aggregate]) -> Vec<super::Hooked> {
+    let mut hooked: Vec<super::Hooked> = Vec::new();
+    for hook in aggregates.iter().flat_map(|a| &a.attempts).flat_map(|a| &a.hooks) {
+        if !hooked.contains(hook) {
+            hooked.push(hook.clone());
+        }
+    }
+    hooked
+}
+
+/// The note a report ends with for each hook besides the benchmarks' own:
+/// what every allocation paid for, why and where.
+pub(super) fn hooks_notes(hooked: &[super::Hooked]) -> Vec<String> {
+    let note = |hooked: &super::Hooked| {
+        let what = match hooked.hook.as_str() {
+            "tools" => "allocations were sampled and counted for the tools",
+            "budget" => "allocations were held to a budget of memory",
+            _ => "objects were counted one by one for the leak check",
+        };
+        let at = if hooked.at.is_empty() { String::new() } else { format!(", at {}", hooked.at) };
+        format!(
+            "{what} while the benchmarks ran, as {}{at}: what allocates costs more than in a program without it",
+            hooked.why
+        )
+    };
+    hooked.iter().map(note).collect()
+}
+
+/// The hooks of `hooked` in the report's `bench`.
+pub(super) fn hooks_json(hooked: &[super::Hooked]) -> Value {
+    let at = |at: &str| if at.is_empty() { Value::Null } else { str(at) };
+    Value::Array(
+        hooked
+            .iter()
+            .map(|h| obj(vec![("hook", str(h.hook.clone())), ("why", str(h.why.clone())), ("at", at(&h.at))]))
+            .collect(),
+    )
+}
+
 /// How a benchmark compares with its baseline: the baseline's median and
 /// allocations, the change of the median as a fraction, the interval it
 /// is in with 95% confidence, what that says, and why it regressed; the

@@ -52,7 +52,7 @@ pub(crate) fn start() {
     let Some(settings) = settings() else { return };
     if settings.memory {
         super::heap::prepare();
-        super::diagnostics::hook(super::diagnostics::WATCHED);
+        super::diagnostics::hook_for(super::diagnostics::WATCHED, "a profile of memory was asked for", "");
         return;
     }
     if settings.instructions {
@@ -522,7 +522,15 @@ fn cpu_profile(samples: &[Sample], started: std::time::Instant, period: i64) -> 
 pub extern "C" fn tondo_rt_profile_memory_start(every: i64) {
     super::heap::set_rate(every.max(1) as u64);
     super::heap::prepare();
-    super::diagnostics::hook(super::diagnostics::WATCHED);
+    // Where the program asked, past the frames of the standard library.
+    let frames = super::trace::here_compiled();
+    let at = frames.iter().find(|(_, file, ..)| !file.starts_with("<std>/"));
+    let at = at.map_or(String::new(), |(function, file, line, column)| format!("{file}:{line}:{column} in {function}"));
+    super::diagnostics::hook_for(
+        super::diagnostics::WATCHED,
+        "the program samples its memory (profile.startMemory)",
+        &at,
+    );
 }
 
 /// Whether what the program allocates is sampled.

@@ -56,6 +56,49 @@ pub(crate) fn unhook(bit: u8) {
     HOOKS.fetch_and(!bit, Ordering::Relaxed);
 }
 
+/// Why each hook that is not a benchmark's own was turned on, and where
+/// when a place of the program did, in the order they were: what they do
+/// costs every allocation, so that `tondo test --bench` says them beside
+/// its numbers.
+static WHY: Mutex<Vec<(u8, String, String)>> = Mutex::new(Vec::new());
+
+/// Turns a hook on for something other than a benchmark, saying why, and
+/// where, or "" when no place of the program did.
+pub(crate) fn hook_for(bit: u8, why: &str, at: &str) {
+    hook(bit);
+    let mut said = WHY.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.iter().any(|(b, w, a)| *b == bit && w == why && a == at) {
+        said.push((bit, why.to_string(), at.to_string()));
+    }
+}
+
+/// The hooks on besides a benchmark's own, by name, each with why and
+/// where: one that nothing said is still named.
+pub(crate) fn hooked_besides_bench() -> Vec<(&'static str, String, String)> {
+    let on = hooks() & !(MEASURED | COUNTED);
+    let said = WHY.lock().unwrap_or_else(|e| e.into_inner());
+    let mut hooked: Vec<_> = said
+        .iter()
+        .filter(|(bit, ..)| on & bit != 0)
+        .map(|(bit, why, at)| (hook_name(*bit), why.clone(), at.clone()))
+        .collect();
+    for bit in [BUDGET, WATCHED, EXACT].into_iter().filter(|&bit| on & bit != 0) {
+        if !said.iter().any(|(b, ..)| *b == bit) {
+            hooked.push((hook_name(bit), "the runtime turned it on without saying why".to_string(), String::new()));
+        }
+    }
+    hooked
+}
+
+/// A hook as `tondo test --bench` names it.
+fn hook_name(bit: u8) -> &'static str {
+    match bit {
+        BUDGET => "budget",
+        WATCHED => "tools",
+        _ => "leaks",
+    }
+}
+
 #[inline]
 pub(crate) fn enabled() -> bool {
     hooks() & WATCHED != 0
@@ -581,11 +624,13 @@ pub extern "C" fn tondo_rt_metrics(region: *mut crate::regions::Region) -> *mut 
 }
 
 /// Counts for the tools from the start: the `main` of a program that reads
-/// its metrics calls it before the program starts.
+/// its metrics calls it before the program starts, with where it reads
+/// them.
 #[unsafe(no_mangle)]
-pub extern "C" fn tondo_rt_metrics_watch() {
+pub extern "C" fn tondo_rt_metrics_watch(at: *const Str) {
     super::heap::prepare();
-    hook(WATCHED);
+    let at = String::from_utf8_lossy(unsafe { super::str_bytes(&at) }).into_owned();
+    hook_for(WATCHED, "the program reads its metrics (diagnostics.metrics)", &at);
 }
 
 /// `diagnostics.stack()`: the frames of compiled code of the running task,

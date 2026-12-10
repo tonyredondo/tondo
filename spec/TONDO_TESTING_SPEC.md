@@ -4439,7 +4439,17 @@ procesadores, y que los tiempos no se comparan y las instrucciones sí; lo mismo
 de una línea base medida así. Un `--max-regression` juzgado por tiempo da su
 veredicto igual, marcado como medido bajo carga. Le siguen
 `baseline` y `max_regression_percent`, `null` sin `--baseline`, `--against` ni
-`--max-regression`, y `regression_by`, `time` o `instructions`. Una línea base guardada es
+`--max-regression`, `regression_by`, `time` o `instructions`, y `hooks`, lo que
+el runtime hacía además de medir mientras los benchmarks corrían, que paga cada
+asignación: uno `{"hook", "why", "at"}` por cada cosa que lo encendió, con
+`hook` `tools` (las asignaciones muestreadas y contadas para las herramientas),
+`budget` (un presupuesto de memoria) o `leaks` (los objetos contados uno a uno
+para buscar fugas), `why` qué lo encendió y `at` dónde, `null` si no fue un
+lugar del programa. Un programa que lee sus métricas cuenta para las
+herramientas desde que empieza (14.25 de la librería estándar), así que un
+test que las lee enciende `tools` para todos los benchmarks de su proyecto. El
+reporte acaba con una nota por cada uno, que dice qué, por qué y dónde, y que
+lo que asigna cuesta más que en un programa sin ello. Una línea base guardada es
 `{"kind": "saved", "path", "toolchain", "os", "arch", "cpu", "load"}`, con la
 máquina donde se midió y la carga, si estaba ocupada, y una revisión, `{"kind": "revision", "ref", "commit"}`. Cada
 benchmark de un intento tiene esta forma:

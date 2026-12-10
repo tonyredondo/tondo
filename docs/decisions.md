@@ -12101,3 +12101,24 @@ program, built by the `tondo` of 8c7b6cb7 and d2f09229, came at most 10
 over in 1,280 runs, half of them 16 at once. One `Wait` for all the
 rounds of a wait is a row of docs/pending.md, to weigh against the rules
 of waits and wakes.
+
+## A benchmark says what else counted while it ran
+
+A program that reads its metrics counts for the tools from its start
+(standard library 14.25), and so pays at every allocation: a region's
+value goes the slow way, through the sampler of the memory's profile.
+`bench/tondo` read its metrics in one test, to know a timer was set
+before the row that measures the echo of lines while one waits, and
+from then on every row of the project ran so: with main's compiler at
+8c7b6cb7, `trim` took 561 instructions a run where it takes 326 without
+that read, `toUpper ascii` 1,626 where it takes 1,410.
+Nothing said it: a comparison of two compilers on that project had it on
+both sides, and the rows compared with Go's only looked slower.
+
+That row now waits on a flag its sleeper sets as it goes to sleep, and a
+short sleep. And `tondo test --bench` says, in a note at the end of its
+report and in `hooks` of the JSON's `bench`, each hook besides the
+benchmark's own that was on while one ran, what turned it on and where:
+the place of the program that reads its metrics or starts sampling its
+memory, the variable of the environment that asked for the tools, the
+leak check or a budget, or a profile of memory asked of `tondo test`.

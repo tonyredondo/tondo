@@ -183,7 +183,7 @@ static HELD: AtomicUsize = AtomicUsize::new(0);
 pub fn start() {
     if let Some(limit) = config().meta_memory.as_deref().and_then(|s| s.parse().ok()) {
         LIMIT.store(limit, Ordering::Relaxed);
-        super::diagnostics::hook(super::diagnostics::BUDGET);
+        super::diagnostics::hook_for(super::diagnostics::BUDGET, "TONDO_META_MEMORY is set", "");
     }
 }
 

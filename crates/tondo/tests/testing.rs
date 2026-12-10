@@ -1414,6 +1414,46 @@ fn counts_the_regions_a_benchmark_sets_up_and_uses() {
     assert!(!stdout.contains("regions set up"), "{stdout}");
 }
 
+/// A benchmark that runs while a hook besides its own is on, which every
+/// allocation pays for, says so with why and where, in the text and in the
+/// JSON: here a test beside it reads the program's metrics, which makes the
+/// program count them from its start, though that test does not run. A
+/// program that reads none says nothing.
+#[test]
+fn says_the_hooks_on_besides_a_benchmarks_own() {
+    let allocating = "test allocating {\n    \
+        testing.bench(\"pieces\", () => \"a bb ccc dddd eeeee\".split(\" \").length())\n}\n";
+    let reading = "\ntest metrics {\n    assert(diagnostics.metrics().length() > 0)\n}\n";
+    let args = ["test", "--bench", "--bench-time", "0.05", "--exact", "app::unit::app::allocating"];
+    let json = [&args[..], &["--test-format", "json"]].concat();
+    let tests = format!("import std.diagnostics\nimport std.testing\n\n{allocating}{reading}");
+    let dir = project("hooks-besides", &tests);
+    let (stdout, stderr, status) = tondo(&dir, &json);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let hooks = report["bench"]["hooks"].as_array().unwrap_or_else(|| panic!("{report}")).clone();
+    assert_eq!(hooks.len(), 1, "{hooks:?}");
+    assert_eq!(hooks[0]["hook"], "tools", "{hooks:?}");
+    assert_eq!(hooks[0]["why"], "the program reads its metrics (diagnostics.metrics)", "{hooks:?}");
+    let at = hooks[0]["at"].as_str().unwrap_or_default();
+    assert!(at.starts_with("src/main_test.to:9:") && at.ends_with(" in test metrics"), "{hooks:?}");
+    let (stdout, stderr, status) = tondo(&dir, &args);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    let note = format!(
+        "note: allocations were sampled and counted for the tools while the benchmarks ran, as the program reads \
+         its metrics (diagnostics.metrics), at {at}: what allocates costs more than in a program without it"
+    );
+    assert!(stdout.contains(&note), "{stdout}");
+    // Without the test that reads them.
+    let dir = project("hooks-none", &format!("import std.testing\n\n{allocating}"));
+    let (stdout, stderr, status) = tondo(&dir, &json);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["bench"]["hooks"], serde_json::json!([]), "{report}");
+    let (stdout, _, _) = tondo(&dir, &args);
+    assert!(!stdout.contains("for the tools"), "{stdout}");
+}
+
 /// `tondo test` of several projects tests each in turn under its name, and
 /// fails if one fails; what writes one report takes one project at a time.
 #[test]

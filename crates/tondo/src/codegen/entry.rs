@@ -220,6 +220,7 @@ impl Codegen<'_> {
     pub(super) fn process_main(
         &mut self,
         entry: FuncId,
+        bodies: &[Body],
         context: &mut cranelift_codegen::Context,
         fbc: &mut FunctionBuilderContext,
     ) -> Result<FuncId, String> {
@@ -257,9 +258,11 @@ impl Codegen<'_> {
             e.call_rt(Rt::SourceRoots, &[text]);
         }
         // A program that reads its metrics counts them from the start
-        // (standard library 14.25).
+        // (standard library 14.25), and says where it reads them.
         if e.cg.module.get_name("tondo_rt_metrics").is_some() {
-            e.call_rt(Rt::MetricsWatch, &[]);
+            let at = metrics_read(bodies, e.cg.sources);
+            let at = e.string_ptr(&at);
+            e.call_rt(Rt::MetricsWatch, &[at]);
         }
         let entry = e.cg.module.declare_func_in_func(entry, e.fb.func);
         let entry = e.fb.ins().func_addr(POINTER, entry);
@@ -369,4 +372,56 @@ impl Codegen<'_> {
         }
         Ok(id)
     }
+}
+
+/// Where the program reads its metrics, which `tondo test --bench` names as
+/// what made every allocation count for the tools: the first call of
+/// `diagnostics.metrics` outside the standard library, by the order of the
+/// functions, as `file:line:column in function`, or one of a function that
+/// does; `""` if none.
+pub(super) fn metrics_read(bodies: &[Body], sources: &SourceMap) -> String {
+    let in_program = |span: Span| span != Span::default() && !sources.file_of(span.start).logical.starts_with("<std>/");
+    // Each statement's place in the program's code, outside the standard
+    // library: its own, or that of the inlined call it comes from, and the
+    // function that place is in.
+    let placed = |body: &Body, block: usize, span: Span| {
+        let (mut at, mut scope) = (span, body.scopes.get(block).copied().flatten());
+        loop {
+            if in_program(at) {
+                let function = scope.map_or(&body.name, |scope| &body.inlined[scope as usize].name);
+                return Some(format!("{} in {function}", sources.location(at)));
+            }
+            let inlined = &body.inlined[scope? as usize];
+            (at, scope) = (inlined.call, inlined.parent);
+        }
+    };
+    let calls = |body: &Body, called: &dyn Fn(&Callee) -> bool| {
+        let statements =
+            body.blocks.iter().enumerate().flat_map(|(index, block)| block.stmts.iter().map(move |s| (index, s)));
+        statements
+            .filter_map(|(index, statement)| match statement {
+                Statement::Assign(_, rvalue, span) => match &**rvalue {
+                    Rvalue::Call(callee, _) if called(callee) => Some((index, *span)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let reads = |callee: &Callee| matches!(callee, Callee::Std(crate::hir::StdFn::Native(index)) if crate::hir::NATIVES[*index as usize].symbol == "tondo_rt_metrics");
+    let mut readers = Vec::new();
+    for (id, body) in bodies.iter().enumerate() {
+        for (block, span) in calls(body, &reads) {
+            match placed(body, block, span) {
+                Some(at) => return at,
+                None => readers.push(id as u32),
+            }
+        }
+    }
+    let reaches = |callee: &Callee| matches!(callee, Callee::Fn(id) if readers.contains(&id.0));
+    bodies
+        .iter()
+        .flat_map(|body| calls(body, &reaches).into_iter().filter_map(|(block, span)| placed(body, block, span)))
+        .next()
+        .unwrap_or_default()
 }
