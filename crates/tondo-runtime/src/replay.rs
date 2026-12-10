@@ -478,9 +478,9 @@ pub(crate) fn begin() {
 }
 
 /// What the runtime gives the program of what a recording cannot follow,
-/// as a profile's samples, which a signal and a thread of its own take:
-/// a recorded run keeps the bytes `make` gives, and its replay gives them
-/// back without making them.
+/// as a profile, made of where the run's code and allocations were and of
+/// samples a signal takes: a recorded run keeps the bytes `make` gives, and
+/// its replay gives them back without making them.
 pub(crate) fn kept(make: impl FnOnce() -> Vec<u8>) -> Vec<u8> {
     #[cfg(all(tondo_staticlib, any(target_os = "linux", target_os = "macos")))]
     return calls::kept(make);

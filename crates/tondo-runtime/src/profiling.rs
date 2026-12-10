@@ -352,7 +352,24 @@ fn made_from(kept: Kept) -> Made {
     let pprof = builder.finish(kept.end - kept.duration, kept.duration);
     let mut lines: Vec<(String, i64)> = folded.into_iter().collect();
     lines.sort();
-    Made { pprof, folded: lines.iter().map(|(stack, count)| format!("{stack} {count}\n")).collect(), kept }
+    let folded = lines.iter().map(|(stack, count)| format!("{stack} {count}\n")).collect();
+    let (pprof, folded) = kept_made(pprof, folded);
+    Made { pprof, folded, kept }
+}
+
+/// What a profile holds, which a recorded run keeps and its replay gives
+/// back: its samples come from where the run's code, allocations and
+/// threads were, which a replay has elsewhere, and from what the recording
+/// itself allocated. The replay makes its own first, as the recorded run
+/// did, so that the hash maps and calls after it are the same.
+fn kept_made(pprof: Vec<u8>, folded: String) -> (Vec<u8>, String) {
+    if !super::replay::on() {
+        return (pprof, folded);
+    }
+    let bytes = super::replay::kept(|| [&(pprof.len() as u64).to_le_bytes()[..], &pprof, folded.as_bytes()].concat());
+    let (length, rest) = bytes.split_first_chunk::<8>().unwrap_or((&[0; 8], &[]));
+    let (pprof, folded) = rest.split_at(rest.len().min(u64::from_le_bytes(*length) as usize));
+    (pprof.to_vec(), String::from_utf8_lossy(folded).into_owned())
 }
 
 /// A stack and its labels, in order.
@@ -440,7 +457,7 @@ pub extern "C" fn tondo_rt_profile_cpu_start(every: i64) -> u8 {
     let period = super::recorder::CPU_EVERY.load(Ordering::Relaxed) * 1000;
     *session = Some((Vec::new(), std::time::Instant::now(), period));
     drop(session);
-    // A replay gives the samples its recording kept, and takes none.
+    // A replay takes none: it gives back the profiles its recording kept.
     if !super::replay::replaying() {
         let _outside = super::replay::Outside::enter();
         let _ = super::recorder::take_samples();
@@ -483,67 +500,20 @@ pub extern "C" fn tondo_rt_profile_cpu_period() -> *mut super::native::NativeObj
 /// A profile of the processor time from its samples, each standing for
 /// `period` nanoseconds.
 fn cpu_profile(samples: &[Sample], started: std::time::Instant, period: i64) -> *mut super::native::NativeObject {
-    let kept = kept_samples(samples);
-    let clocks: Vec<(u32, u64)> = kept.iter().map(|&(thread, _, _, cpu)| (thread, cpu)).collect();
+    let clocks: Vec<(u32, u64)> = samples.iter().map(|&(_, thread, _, _, cpu)| (thread, cpu)).collect();
     let weights = super::recorder::weights(&clocks, period);
-    let weighed: Vec<Weighed> = kept
-        .into_iter()
+    let weighed: Vec<Weighed> = samples
+        .iter()
         .zip(weights)
-        .map(|((thread, set, frames, _), weight)| {
+        .map(|((_, thread, stack, set, _), weight)| {
             let mut labels = vec![("thread".to_string(), thread.to_string())];
-            labels.extend(super::labels::get(set).unwrap_or_default());
-            (frames, vec![1, weight], labels)
+            labels.extend(super::labels::get(*set).unwrap_or_default());
+            (stack.frames().to_vec(), vec![1, weight], labels)
         })
         .collect();
     let took = started.elapsed().as_nanos() as i64;
     let kinds = [("samples", "count"), ("cpu", "nanoseconds")];
     super::native::new(made("cpu", &kinds, ("cpu", "nanoseconds", period), None, &weighed, &[false, false], took))
-}
-
-/// The thread, labels, frames and thread's processor time of each sample,
-/// which a recorded run keeps and its replay gives back: a frame of the
-/// executable as where it is in it, which a replay loaded elsewhere has at
-/// another address.
-fn kept_samples(samples: &[Sample]) -> Vec<(u32, u32, Vec<usize>, u64)> {
-    const OWN: u64 = 1 << 63;
-    let base = |address: usize| {
-        let mut info: libc::Dl_info = unsafe { std::mem::zeroed() };
-        let found = unsafe { libc::dladdr(address as *const libc::c_void, &mut info) } != 0;
-        found.then_some(info.dli_fbase as usize)
-    };
-    let own = base(kept_samples as *const () as usize).unwrap_or(0);
-    let bytes = super::replay::kept(|| {
-        let mut bytes = Vec::new();
-        for (_, thread, stack, set, cpu) in samples {
-            bytes.extend(thread.to_le_bytes());
-            bytes.extend(set.to_le_bytes());
-            bytes.extend(cpu.to_le_bytes());
-            bytes.extend((stack.frames().len() as u32).to_le_bytes());
-            for &frame in stack.frames() {
-                let at = match base(frame) {
-                    Some(base) if base == own && frame >= own => (frame - own) as u64 | OWN,
-                    _ => frame as u64,
-                };
-                bytes.extend(at.to_le_bytes());
-            }
-        }
-        bytes
-    });
-    let mut out = Vec::new();
-    let mut words = bytes.as_slice();
-    let mut next = |size: usize| -> Option<u64> {
-        let word = words.get(..size)?;
-        words = &words[size..];
-        Some(word.iter().rev().fold(0, |value, &byte| value << 8 | u64::from(byte)))
-    };
-    while let (Some(thread), Some(set), Some(cpu), Some(count)) = (next(4), next(4), next(8), next(4)) {
-        let frames = (0..count).map_while(|_| next(8)).map(|frame| match frame & OWN {
-            0 => frame as usize,
-            _ => own + (frame & !OWN) as usize,
-        });
-        out.push((thread as u32, set as u32, frames.collect(), cpu));
-    }
-    out
 }
 
 /// `profile.startMemory(every:)`: samples what the program allocates from

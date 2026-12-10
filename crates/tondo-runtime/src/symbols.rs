@@ -12,6 +12,9 @@ type Function = (usize, usize, String);
 fn functions() -> &'static [Function] {
     static FUNCTIONS: OnceLock<Vec<Function>> = OnceLock::new();
     FUNCTIONS.get_or_init(|| {
+        // The runtime's own reading, which a replay makes again wherever it
+        // first needs it, not one of the program's calls to give back.
+        let _outside = crate::replay::Outside::enter();
         let file = std::env::current_exe().ok().and_then(|path| std::fs::read(path).ok()).unwrap_or_default();
         let mut found = read(&file).unwrap_or_default();
         found.sort();

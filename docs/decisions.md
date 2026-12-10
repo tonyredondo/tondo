@@ -12040,3 +12040,36 @@ cli.rs, mcp.rs and testing.rs, and every case in the debug and the replay
 modes. `tondo test --debug` over bench/tondo and the examples runs as many
 instructions or fewer, 1,219.1 M before and 1,214.8 M now for bench/tondo,
 and builds as fast or faster.
+
+## A replay gives a profile back whole
+
+On 2026-12-10 `profile_memory_host_main.to` failed its replay on arm64
+macOS in CI's debug replay job, at d2f09229: the replay met a
+`clock_gettime` where its recording had the `isatty` of the last
+`println`, 8,506 probes after the start. A recorded run and its replay run
+their tasks in a seed's order, where a task gives way after every call that
+may wait, as each call of the closure a `filter` is given, and every
+sixty-first time the worker drives the HTTP runtime, which reads the clock
+and polls the network. The case filters the lines of its memory profile,
+so the number of times it gave way before its `println` was the number
+of those lines; and the profile was each run's own. What it sampled came
+from where the run's code and allocations were, which a replay has
+elsewhere, and from what the recording itself allocated. On Linux, a copy
+of the case that printed its profile showed stacks of `http.deliver` and
+`main` in the recorded run where its replay had `http.bound` and the
+growth of a spawn's registry, and that replay ended at its first `println`.
+
+Only the samples of processor time were kept, as the entry of 2026-11-03
+says. Now every profile the program makes is kept as the program receives
+it, its pprof and its folded text: of memory, tasks, waits and processor
+time, and those `Profile.since` makes. The replay gives it back. It makes
+its own first, as the recorded run did, so that the hash maps and the
+calls after it come as they came; the samples of processor time are no
+longer kept apart. The runtime reads its executable's table of symbols
+outside the program's calls, wherever a profile or a fault first needs it,
+so a replay reads the file itself and the recording no longer holds it:
+the case's recording went from 4,975,576 bytes to some 353,000 on Linux.
+observe's `a_replay_gives_watches_and_profiles_back` prints a memory
+profile whole; before, its replay ended at a `write` the recording had
+elsewhere. The case and a copy of it that prints its profile then gave
+the same output in every replay, 170 here and 280 on an M2.

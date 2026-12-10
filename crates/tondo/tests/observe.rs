@@ -3542,6 +3542,7 @@ fn spin(): Int {
 }
 
 fn main() {
+    profile.startMemory(every: 1)
     let dir = fs.realPath(fs.createTemporaryDirectory()?)?
     let changes = fs.watch([dir], settle: time.milliseconds(100))?
     fs.writeText(path.join(dir, "a.txt"), "a")?
@@ -3552,11 +3553,13 @@ fn main() {
     let total = spin()
     let taken = cpu.stop()
     console.println("{total} {taken.folded().contains("spin")} {taken.folded().split("\n").length()}")
+    console.println(profile.memory().folded())
 }
 "#;
 
 /// A replay gives the program what a watch and the profiler gave it in
-/// the recorded run, without watching or sampling.
+/// the recorded run, without watching or sampling: the memory profile too,
+/// whose allocations and addresses were the recorded run's.
 #[test]
 fn a_replay_gives_watches_and_profiles_back() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
