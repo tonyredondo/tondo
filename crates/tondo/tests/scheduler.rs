@@ -353,7 +353,10 @@ fn marked_round(start: std::time::SystemTime, notes: &Path, times: &str, added: 
 /// a listener made before them (`first`) or after: the poller is there for
 /// their picks, or not yet. A worker that looks at the network's events at
 /// every sixty-first pick then picks as it would have, so a run given its
-/// choices asks the same of the clock either way.
+/// choices asks the same of the clock either way. The timer is of an hour,
+/// cancelled at the end, so that it waits through every pick however slow
+/// the machine: one of 50 ms ended among the picks of a loaded one, after
+/// which no pick asked the clock.
 const CLOCK_CHOICES: &str = "import std.console
 import std.env
 import std.net
@@ -371,13 +374,13 @@ fn turns(count: Int): Int {
 
 fn main(): !net.NetError {
     let first = env.args().get(0) == \"first\"
-    let sleeper = spawn time.sleep(time.milliseconds(50))
+    let sleeper = spawn time.sleep(time.hours(1))
     let before: net.Listener? = if first { net.listen(\"127.0.0.1\", 0)? } else { none }
     let a = spawn turns(200)
     let b = spawn turns(200)
     console.println(\"{a.wait() + b.wait()}\")
     let after: net.Listener? = if first { none } else { net.listen(\"127.0.0.1\", 0)? }
-    sleeper.wait()
+    sleeper.cancel()
     _ = (before, after)
 }
 ";
