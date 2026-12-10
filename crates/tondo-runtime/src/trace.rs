@@ -439,13 +439,14 @@ fn searched(fp: usize, bounds: (usize, usize), compiled: impl Fn(usize) -> bool)
 /// record, the first of a task's stack, which returns into none
 /// (`tasks::first_record`). A word left inside them may link to them, as
 /// they are where a call was; the caller of compiled code is above them,
-/// and above the trampoline's record nothing is.
+/// and above the trampoline's record nothing is but the registers its
+/// frame keeps on arm64 Linux: the search ends at the top.
 fn past_own(fp: usize, (bottom, top): (usize, usize)) -> usize {
     let (mut at, mut end) = (fp, fp);
     while at >= bottom && at.is_multiple_of(8) && at.checked_add(16).is_some_and(|after| after <= top) {
         let (next, address) = unsafe { (*(at as *const usize), *((at + 8) as *const usize)) };
         if next == 0 && unsafe { crate::tasks::first_record(at, top) } {
-            return at + 16;
+            return top;
         }
         if !super::unwinding::in_code(address) {
             break;
@@ -1571,8 +1572,8 @@ mod tests {
         let data = &WORDS.0[2] as *const u32 as usize;
         let trampoline = crate::tasks::trampoline as *const () as usize;
         #[repr(align(16))]
-        struct Stack([usize; 64]);
-        let mut stack = Stack([0; 64]);
+        struct Stack([usize; 80]);
+        let mut stack = Stack([0; 80]);
         let base = stack.0.as_mut_ptr();
         let at = |index: usize| base as usize + 8 * index;
         // A frame record at `index`: the caller's frame pointer, and the
@@ -1581,7 +1582,14 @@ mod tests {
             base.add(index).write(caller);
             base.add(index + 1).write(address);
         };
-        let search = || super::searched(at(0), (at(0), at(64)), compiled);
+        let search = || super::searched(at(0), (at(0), at(80)), compiled);
+        // The trampoline's record: 16 bytes under the top, and 96 on arm64
+        // Linux, where its frame keeps registers above it
+        // (`tasks::first_record`).
+        let first = match cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+            true => 80 - 12,
+            false => 80 - 2,
+        };
         // The runtime's frames from where the search starts, up to the
         // library's, which used the register for its own values.
         record(0, at(4), runtime);
@@ -1606,23 +1614,30 @@ mod tests {
         record(20, at(24), 0x1050);
         record(24, at(28), runtime);
         record(28, at(48), 0x1060);
-        record(48, at(62), library);
-        record(62, 0, if cfg!(target_arch = "x86_64") { 0 } else { trampoline });
+        record(48, at(first), library);
+        record(first, 0, if cfg!(target_arch = "x86_64") { 0 } else { trampoline });
         assert_eq!(search(), at(20));
         // A chain cut short holds nowhere: the walk stays where it was.
         record(48, 9, library);
         assert_eq!(search(), at(0));
         // The runtime's frames reach the trampoline: a record left among
         // them, which links to them, is no call of compiled code's.
-        record(4, at(62), runtime);
+        record(4, at(first), runtime);
         record(2, at(4), 0x1070);
         assert_eq!(search(), at(0));
         // And one left between them and the trampoline's, whose chain holds
         // through a closure's frame to the trampoline: the runtime's frames
         // end at the trampoline's record, whatever it returns into, and
         // nothing above it is a call.
-        record(50, at(56), 0x1080);
-        record(56, at(62), runtime);
+        record(first - 12, at(first - 6), 0x1080);
+        record(first - 6, at(first), runtime);
         assert_eq!(search(), at(0));
+        // Nor is a word above it that looks like a record whose chain
+        // holds, where the trampoline's frame keeps registers on arm64
+        // Linux: what is above the trampoline's record is not searched.
+        if first + 4 <= 80 {
+            record(first + 2, 0, 0x1090);
+            assert_eq!(search(), at(0));
+        }
     }
 }

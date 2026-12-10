@@ -11805,7 +11805,9 @@ The trampoline's record, the first of a task's stack, returns into
 nothing a call left: on x86-64 nothing wrote beside it, and on arm64 its
 address is the trampoline's own, which follows no call. So it ends the
 frames the chain from the allocation reaches, whatever is beside it, as
-it ends a chain that holds. A record left between the runtime's frames
+it ends a chain that holds, and nothing above it is searched: on arm64
+Linux its frame keeps registers there, 96 bytes from the top, which the
+search's test places a record among. A record left between the runtime's frames
 and it, whose chain went on through a closure's frame to it, was
 otherwise taken for a call of compiled code: on x86-64 since the whole
 chain was asked for, and on arm64 once the trampoline's address was no
