@@ -1036,7 +1036,7 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
             WAIT => take(case.handle as *mut JoinObject, case.value),
             NEXT => {
                 let group = &mut *(case.handle as *mut GroupObject);
-                case.found = group_try_next(group, case.value).flatten().is_some() as u8;
+                case.found = group_try_next(group, case.value).unwrap_or(false) as u8;
             }
             _ => {}
         }
@@ -1077,7 +1077,7 @@ pub(super) unsafe fn try_case(case: &mut Case) -> Option<Option<*mut Task>> {
             }
             NEXT => {
                 let group = &mut *(case.handle as *mut GroupObject);
-                case.found = group_try_next(group, case.value)?.is_some() as u8;
+                case.found = group_try_next(group, case.value)? as u8;
                 Some(None)
             }
             _ => (case.nanos <= 0).then_some(None),

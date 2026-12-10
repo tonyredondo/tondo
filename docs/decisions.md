@@ -11901,33 +11901,31 @@ and 42 in 524 with the `tondo` from before the HTTP series; with the
 mend, 0 in 3,000 each way.
 
 A task whose `recover` had ended when it panicked leaves its panic in
-its join, for whoever waits for it (15.9). `job.wait()` gave it there,
-but a group's waits took a value of zeros from such a task, and the
-panic went on only where the join was freed. While the group's last
-reference freed every join, that was inside the wait's call, within the
-`recover` around it. Once the group let go of its own reference only, a
-join that a parameter's caller held gave its panic where the caller let
-go of the array, outside that `recover`, after `waitOrCancel()` had
-given a value of zeros for it, or `cancel()` had ended.
+its join, for whoever waits for it (15.9). `job.wait()` gives it there.
+A group's waits take a value of zeros from such a task instead, and the
+panic goes on where the join is freed: while the group's last reference
+freed every join, that was inside the wait's call, within the `recover`
+around it. Once the group let go of its own reference only, a join that
+a parameter's caller held gave its panic where the caller let go of the
+array, outside that `recover`, after `waitOrCancel()` had given a value
+of zeros for it, or `cancel()` had ended.
 
-So a group's waits give such a panic as `job.wait()` does: `wait()` and
-`waitOrCancel()` that of the first task to finish with one, which
-settles `waitOrCancel()` as an error does and cancels the rest, and
-`next()` that of the task it takes; and the group's release gives one
-that no wait gave, as after `cancel()`. Each is taken from its join and
-goes on once. While the task unwinds already, `panics::rethrow` keeps
-the first and reports another in a cleanup as suppressed (15.7), as for
-`job.wait()`. `next()` gave the zeros before the commit that kept the
-group to its own reference too. `select`'s waits are as they were: there
-the panic goes on where the join is freed.
+So the group's last reference takes the panic from each join it lets go
+of and goes on with it there, as freeing the join did before, whichever
+reference to the join is the last: taken from the join, it goes on once.
+`recover_tasks_of_a_parameter` and
+`recover_tasks_cancelled_in_a_parameter` wait inside a `recover` for a
+task that panics after its own `recover` ended, and print the panic they
+stopped, as main's `tondo` does. With the group letting go of its own
+reference and nothing more, the first printed `values [0]` and the
+program ended on the panic, built for release or for debugging; the
+second printed `cancelled` and ended so, built for debugging, where the
+array goes after the group. `recover_group_panic_while_unwinding`
+unwinds from one panic through a group that holds another: `recover`
+gives the first, and the other is reported as suppressed (15.7).
 
-`recover_tasks_of_a_parameter`, `recover_tasks_cancelled_in_a_parameter`
-and `recover_group_next` wait inside a `recover` for a task that panics
-after its own `recover` ended, and print what it stopped. Before, the
-first printed `values [0]` and the program ended on the panic, built for
-release or for debugging; the second did so built for debugging, where
-the array goes after the group; the third printed `next gave some(0)`
-and ended so, on main too. Now each prints the panic it recovered.
-`recover_group_panic_while_unwinding` unwinds from one panic through a
-group that holds another: `recover` gives the first, and the other is
-reported as suppressed.
+The rest is as on main and owed, in `docs/pending.md`: a group's waits,
+and `select`'s, give a value of zeros for such a task rather than its
+panic, and `group.next()` gives `some(0)`; and the group's release is
+not a point after which compiled code looks for a panic, so that one set
+there can run on past its `recover`, and a second is dropped.

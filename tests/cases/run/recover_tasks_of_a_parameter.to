@@ -1,10 +1,11 @@
 // A task whose `recover` ended before it panicked gives its panic to the
 // task that waits for it (language 15.9): here `waitOrCancel()` of an
 // array that a function takes as a parameter, inside a `recover` of its
-// own. The caller holds the array until the call returns, so that the
-// wait's group does not let go of the last reference to the task: the
-// wait gives the panic, not a value of zeros, and the `recover` around it
-// stops it. The task panics when told, after its `recover` ended.
+// own. The caller holds the array until the call returns, beside the
+// wait's group: the panic goes on where the group lets go of the task,
+// inside the `recover` around the wait, which stops it, not where the
+// caller lets go of the array. The task panics when told, after its
+// `recover` ended.
 import std.console
 
 fn failing(go: Receiver[Int]): Int ! String {

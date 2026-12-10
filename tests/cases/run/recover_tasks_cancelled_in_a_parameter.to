@@ -1,8 +1,8 @@
 // As `recover_tasks_of_a_parameter`, with `cancel()`: the task panicked
-// before it was told to stop, and `cancel()` waits for it, so that its
-// panic goes on there, inside the `recover` around it, not where the
-// caller lets go of the array. The task says by its `defer` that it has
-// panicked, which a time would not ensure.
+// before it was told to stop, and `cancel()` waits for it and lets go of
+// its group, so that its panic goes on there, inside the `recover` around
+// it, not where the caller lets go of the array. The task says by its
+// `defer` that it has panicked, which a time would not ensure.
 import std.console
 
 fn failing(go: Receiver[Int], done: Sender[Bool]) {
