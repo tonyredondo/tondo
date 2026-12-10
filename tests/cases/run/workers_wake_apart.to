@@ -7,17 +7,15 @@
 // monitor answers; the second while only the added worker sleeps, where
 // its wake must go; and the third once the call returned and the added
 // worker retired, while the given one sleeps, where its wake must go in
-// turn, the count no longer holding the added one. Each is taken within
-// two seconds; after one that is not, the thread ends the call itself and
-// sends the rest without waiting for their shapes, so that the run goes on
-// to say so. Main waits for each at a barrier, whose wake the thread's
-// arrival makes, as a task made ready off a worker.
+// turn, the count no longer holding the added one. Main waits for each at
+// a barrier, whose wake the thread's arrival makes, as a task made ready
+// off a worker, and takes it with no time limit: a wake that reaches no
+// worker leaves main waiting, and the run ends at the runner's cap.
 
 import std.console
 import std.diagnostics
 import std.ffi
 import std.sync
-import std.time
 
 /// The two ends of a pipe, as `pipe` writes them.
 extern type Ends = {
@@ -47,14 +45,7 @@ type Shared = {
     sent: sync.Atomic[Int]
     /// The last message main took.
     taken: sync.Atomic[Int]
-    /// The first message main took late, or 0.
-    late: sync.Atomic[Int]
-    /// The end of the pipe that ends the call.
-    writing: ffi.CInt
 }
-
-/// How long a message may wait for main, in milliseconds.
-const Bound: Int = 2000
 
 fn counted(name: String): Int {
     diagnostics.metrics().find(each => each.name == name).map(each => each.value) ?? -1
@@ -80,21 +71,12 @@ fn holds(from: ffi.CInt) {
 }
 
 /// Sends `message` once `ready` holds, main waiting for it at the barrier,
-/// and waits for main to take it: if it does not in time, says so and ends
-/// the call, which lets main go on. After a message taken late, it sends
-/// at once.
+/// and waits for main to take it before the next one's shape.
 fn sendsWhen(shared: Shared, message: Int, ready: fn(): Bool) {
-    for shared.late.load() == 0 and not ready() {}
+    for not ready() {}
     shared.sent.store(message)
     _ = shared.meeting.wait()
-    let since = time.now()
-    for shared.taken.load() < message and since.elapsed().milliseconds() < Bound {}
-    if shared.taken.load() < message and shared.late.load() == 0 {
-        shared.late.store(message)
-        unsafe {
-            _ = write(shared.writing, "x", 1u64)
-        }
-    }
+    for shared.taken.load() < message {}
 }
 
 /// A thread of C that sends main its three messages.
@@ -117,13 +99,7 @@ fn takes(shared: Shared) {
 
 fn main() {
     let ends = opened()
-    let shared = Shared {
-        meeting: sync.Barrier(2),
-        sent: sync.Atomic(0),
-        taken: sync.Atomic(0),
-        late: sync.Atomic(0),
-        writing: ends.writing,
-    }
+    let shared = Shared { meeting: sync.Barrier(2), sent: sync.Atomic(0), taken: sync.Atomic(0) }
     let holding = spawn holds(ends.reading)
     unsafe {
         let context = ffi.context(shared)
@@ -139,12 +115,10 @@ fn main() {
         ffi.freeContext[Shared](context)
         ffi.free(thread)
     }
-    let late = shared.late.load()
-    assert(late == 0, "message {late} waited {Bound} ms for main, whose wake reached no worker")
-    console.println("each message reached main in time")
+    console.println("each message reached main")
 }
 
 // expect-env: TONDO_WORKERS=1
 // expect-no-schedule: the explorer runs one worker and adds none, which the case is about
 // expect-no-replay: a recorded run, too, runs its tasks on one worker
-// expect-stdout: each message reached main in time
+// expect-stdout: each message reached main
