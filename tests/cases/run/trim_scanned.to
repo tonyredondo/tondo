@@ -1,8 +1,8 @@
 // `trim` reads ASCII's whitespace a byte at a time, in a call that gives
 // where the text starts and ends, and cuts the text where `trim` is called:
-// the cut goes in the caller's region, here a turn of the loop. A byte past
-// ASCII at an end it trims sends it to the runtime's Unicode path, which
-// takes off whitespace such as U+3000 and U+00A0.
+// the cut goes in the caller's region, here a turn of the loop. A character
+// past ASCII at an end is read whole and taken off when it is whitespace,
+// as U+3000 and U+00A0, and kept when it is not, as `ñ`.
 import std.console
 
 fn main() {
@@ -23,5 +23,5 @@ fn main() {
 // expect-stdout: [x] 2 4
 // expect-stdout: [y] 3 2
 // expect-stdout: 11
-// expect-optimization: 11:23 call stays a call of `prelude.asciiTrimmed`
+// expect-optimization: 11:23 call stays a call of `prelude.whitespaceRange`
 // expect-optimization: 11:23 region `textNative.betweenWithin(text, start, end)` goes in the region of a turn of the loop at line 10

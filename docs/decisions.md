@@ -12777,34 +12777,49 @@ too, 633.4 µs from 551.4 to 655.5, so the 7.7% over four orders did not
 hold. Measured alone under `perf stat`, the row's executable took 0.3%
 more cycles at 9bd5757d than at 35e9b1d9, 700.1 µs a round against 698.7.
 
-## Trim reads ASCII's whitespace in Tondo
+## Trim reads whitespace in Tondo
 
 `trim`, `trimStart` and `trimEnd` without `characters` called two
 natives: `textNative.untrimmed`, which read the first and last
 characters, then, when one was whitespace, `textNative.trim`, which
 scanned the ends again and copied what was left. A native is a call the
 compiler cannot see into. The scan is now written in Tondo:
-`asciiTrimmed` reads the bytes at each end the call asks for with
+`whitespaceRange` reads the bytes at each end the call asks for with
 `textNative.byteAt`, while they are ASCII's whitespace, and gives where
 the text starts and ends without them; `trimmed`, small enough to be
 inlined where `trim` is called, gives the text itself when there is
 nothing to take off, and otherwise cuts it there with
 `textNative.betweenWithin`, so that the cut goes in the caller's region,
-as the native's copy did. A byte past ASCII at an end the scan reads
-gives `(-1, -1)`, and the text goes to the two natives as before, whose
-table knows Unicode's whitespace.
+as the native's copy did. At a byte past ASCII at an end,
+`whitespaceRange` hands the rest to `unicodeRange`, which reads the
+character there whole with `textNative.scalarAt`, asks
+`Char.isWhitespace`, and steps over it by the length its first byte
+gives, from the start, or back to its first byte, from the end. The two
+are apart so that the scan of ASCII calls nothing: with the call to
+`isWhitespace` in its loop, the function kept five registers across it,
+saved and restored at every call, and both rows of `texts/trim` took 53
+instructions more. `untrimmed`, and the path of the native `trim` that
+took whitespace off, are gone.
 
 `betweenWithin` is `between`, the same function of the runtime, at
 offsets known to start characters of the text, so that the length in
 bytes of what it gives is `end - start`. Only the prelude calls it.
 
-Two other forms were built and set aside, measured by the same debug
-`tondo` on the two rows of `texts/trim`, whose numbers compare only with
-each other: the form of the second pull request on trial inlining, which
-scanned and cut in one function, `trimWhitespace`, of cost 78, stays a
-call, as the trial finds that opening it would add 96 statements to save
-8; and since it returns its cut beside the text it was given, the cut
-goes on the heap, an allocation of 67 bytes a call and 408 instructions
-against main's 331. The scan in two small functions, one for each end,
-is copied by inlining into `trimmed`, which then costs 103 and stays a
-call itself: 305. This form gave 294.
+Other forms were built and set aside, measured by the same debug `tondo`
+on the two rows of `texts/trim` in a project of their own, whose numbers
+compare only with each other (main: 331 and 341 instructions). The form
+of the second pull request on trial inlining, which scanned and cut in
+one function, `trimWhitespace`, of cost 78, stays a call, as the trial
+finds that opening it would add 96 statements to save 8; and as it
+returns its cut beside the text it was given, the cut goes on the heap,
+an allocation of 67 bytes a call: 408 and 413. The scan in two small
+functions, one for each end, is copied by inlining into `trimmed`, which
+then costs 103 and stays a call itself: 305 and 310. The scan of ASCII
+alone, handing a byte past ASCII to the two natives in `trimmed`, gave
+294 and 303, but the natives made `trimmed` cost more than 31, so that
+only a trial opened it, and a caller with no room left kept it a call.
+And ASCII's whitespace as the bits of a mask, `b <= 32 and
+(0x1_0000_3E00 >> b) & 1 != 0`, as the runtime tests it: the shift kept
+both of its checks, of an amount below zero and past 63, though the byte
+was shown to be 32 or less, and the rows took 55 instructions more. This
+form gives 280 and 289.
