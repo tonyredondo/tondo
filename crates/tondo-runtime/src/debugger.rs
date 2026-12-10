@@ -362,7 +362,7 @@ static CALLED_DONE: Condvar = Condvar::new();
 fn called(table: &Table, rest: &str) -> Result<String, String> {
     let mut words = rest.split_whitespace();
     let slot: u64 = words.next().and_then(|w| w.parse().ok()).ok_or("call takes a slot and the bindings it reads")?;
-    let code = super::live::slot_code(slot).filter(|&c| c != 0).ok_or("the program is not a live build")?;
+    let code = super::live::patched_code(slot)?;
     let (frames, index) = selected(table)?;
     let bound = visible(table, &frames, index);
     let addresses = words

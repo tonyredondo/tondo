@@ -12156,3 +12156,20 @@ it comes with Rust's buffer of it taken: the replay now ends through the
 C library's `exit`, which runs what the runtime registered for the end,
 where Rust's took that buffer again and panicked, `RefCell already
 borrowed`. A test replays a recording whose write of six bytes says 600.
+
+## A live process's manifest is known by when it started
+
+Once a patch went in, the toolchain kept the process's manifest as
+`<build>-<pid>.json` and read it before the build's own. Nothing removes
+it when the process ends, so a later process of the same build with the
+same pid, as the first processes of every container have, read the slots
+of the one before, and a call in it said `the program is not a live
+build`: on 2026-12-09 the local CI's loops failed observe's
+`a_call_in_the_replay_of_a_test_changes_nothing` in 15 runs of 16 so. The
+runtime now gives when its process started, in nanoseconds since the
+epoch, in its `live` answer, and the manifest is
+`<build>-<pid>-<started>.json`: one that another process left is never
+read. A slot with no code says so, `slot 12 of the live build has no
+code: no patch of this process filled it`, where it said the program was
+not a live build. A test puts an earlier process's manifest under the pid
+of the next, which evaluates as before.

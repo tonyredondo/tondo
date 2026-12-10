@@ -191,6 +191,14 @@ pub fn manifest_path(id: &str) -> PathBuf {
     crate::driver::cache_dir().join("live").join(format!("{id}.json"))
 }
 
+/// The manifest of a process of the build `id` after its patches, known by
+/// its pid and by when it started, which its runtime says (`live`): an
+/// earlier process of the build may have had the pid, as the first
+/// processes of every container do, and left its own.
+fn process_manifest(id: &str, pid: u32, live: &serde_json::Value) -> PathBuf {
+    manifest_path(&format!("{id}-{pid}-{}", live["started"].as_u64().unwrap_or(0)))
+}
+
 /// How a live program was built, which a patch builds it again with.
 pub struct Options {
     pub statically: bool,
@@ -542,7 +550,7 @@ fn save(
     shapes: &HashMap<String, String>,
     path: &std::path::Path,
     options: &Options,
-    pid: Option<u32>,
+    process: Option<(u32, &serde_json::Value)>,
 ) -> Result<(), String> {
     // The path as it was given, and where from: the places in its code
     // name its files so, and a patch's must name them the same.
@@ -567,8 +575,8 @@ fn save(
         "older": build.older,
         "structures": build.structures,
     });
-    let file = match pid {
-        Some(pid) => manifest_path(&format!("{}-{pid}", build.id)),
+    let file = match process {
+        Some((pid, live)) => process_manifest(&build.id, pid, live),
         None => manifest_path(&build.id),
     };
     std::fs::create_dir_all(file.parent().expect("a directory")).map_err(|e| e.to_string())?;
@@ -657,7 +665,7 @@ fn manifest_of(
         return Err(error.to_string());
     }
     let id = live["build"].as_str().unwrap_or_default().to_string();
-    let file = [manifest_path(&format!("{id}-{pid}")), manifest_path(&id)].into_iter().find(|f| f.exists());
+    let file = [process_manifest(&id, pid, &live), manifest_path(&id)].into_iter().find(|f| f.exists());
     let file = file.ok_or_else(|| format!("tondo has no manifest of the build {id}: build it again with --live"))?;
     let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
     let manifest = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -1129,7 +1137,7 @@ fn patch(
     if !replaced.is_empty() {
         build.older.push(serde_json::Value::Object(replaced));
     }
-    save(&build, &shapes, path, &options, Some(pid))?;
+    save(&build, &shapes, path, &options, Some((pid, live)))?;
     changed.sort();
     changed.dedup();
     added.sort();

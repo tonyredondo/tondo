@@ -30,6 +30,10 @@ static INFO: AtomicPtr<Info> = AtomicPtr::new(std::ptr::null_mut());
 /// The slots in use, the image's and every patch's, and the patches.
 static USED: AtomicU64 = AtomicU64::new(0);
 static PATCHES: AtomicU64 = AtomicU64::new(0);
+/// When the process started, in nanoseconds since the epoch, which tells
+/// the manifest of its patches from one that an earlier process of the
+/// build left under the same pid.
+static STARTED: AtomicU64 = AtomicU64::new(0);
 
 /// Called by a live build's process before anything else.
 #[unsafe(no_mangle)]
@@ -37,6 +41,8 @@ pub unsafe extern "C" fn tondo_rt_live(info: *const Info) {
     let tables = unsafe { &*info };
     USED.store(tables.used, Ordering::Relaxed);
     DATA.store(tables.data_count, Ordering::Relaxed);
+    let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    STARTED.store(started.map_or(0, |since| since.as_nanos() as u64), Ordering::Relaxed);
     INFO.store(info as *mut Info, Ordering::Release);
 }
 
@@ -119,8 +125,11 @@ pub(crate) fn eval(rest: &str, client: &std::os::unix::net::UnixStream) -> Strin
     use super::diagnostics::quoted;
     let error = |message: &str| format!("{{\"error\":{}}}", quoted(message));
     let mut words = rest.split_whitespace();
-    let code = words.next().and_then(|slot| slot.parse().ok()).and_then(slot_code).filter(|&code| code != 0);
-    let Some(code) = code else { return error("the program is not a live build") };
+    let Some(slot) = words.next().and_then(|slot| slot.parse().ok()) else { return error("eval takes a slot") };
+    let code = match patched_code(slot) {
+        Ok(code) => code,
+        Err(message) => return error(&message),
+    };
     // The bindings it reads, of the frame of a task a panic holds.
     let names: Vec<&str> = words.collect();
     let addresses = match names.is_empty() {
@@ -183,11 +192,12 @@ pub(crate) fn describe() -> String {
     let info = unsafe { &*info };
     let build = String::from_utf8_lossy(unsafe { str_bytes(&info.build) }).into_owned();
     format!(
-        "{{\"live\":true,\"build\":\"{build}\",\"capacity\":{},\"used\":{},\"sites\":{},\"patches\":{}}}",
+        "{{\"live\":true,\"build\":\"{build}\",\"capacity\":{},\"used\":{},\"sites\":{},\"patches\":{},\"started\":{}}}",
         info.capacity,
         USED.load(Ordering::Relaxed),
         super::debugger::sites(),
-        PATCHES.load(Ordering::Relaxed)
+        PATCHES.load(Ordering::Relaxed),
+        STARTED.load(Ordering::Relaxed)
     )
 }
 
@@ -951,6 +961,18 @@ pub(crate) fn goto(task: u64, frame: usize, site: i64, bytes: &[u8]) -> Result<(
     *GOTO.lock().unwrap_or_else(|e| e.into_inner()) = Some((task, frame, site, found));
     GOING.store(true, Ordering::Relaxed);
     Ok(())
+}
+
+/// The code a patch put in `slot`, or why there is none: a slot of a live
+/// build with no code is one no patch of this process filled, as one a
+/// tool read in the manifest of another process.
+pub(crate) fn patched_code(slot: u64) -> Result<u64, String> {
+    if !on() {
+        return Err("the program is not a live build".to_string());
+    }
+    slot_code(slot)
+        .filter(|&code| code != 0)
+        .ok_or_else(|| format!("slot {slot} of the live build has no code: no patch of this process filled it"))
 }
 
 /// The code a slot of the image leads to now, for the debugger's `call`

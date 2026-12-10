@@ -1009,6 +1009,54 @@ fn an_expression_runs_in_a_running_program() {
     server.stop();
 }
 
+/// A process of a live build reads the manifest of its own patches, never
+/// one that an earlier process of the build left under the same pid, as the
+/// first processes of every container have: the manifest an eval in one
+/// process left is put under the pid of the next, with a directory that is
+/// not there to read the program from, and an eval in the next still runs.
+#[test]
+fn a_manifest_left_under_its_pid_by_another_process_is_not_read() {
+    let dir = dir("live_stale_manifest");
+    std::fs::write(dir.join("panics.to"), PANICS).unwrap();
+    let eval = |pid: &str, expression: &str| {
+        let args = ["eval", pid, expression];
+        common::command(env!("CARGO_BIN_EXE_tondo")).args(args).current_dir(&dir).output().unwrap()
+    };
+    let mut first = Running::start(&dir, &["run", "panics.to", "--live"]);
+    assert_eq!(first.answer("5"), "1 20");
+    let told = eval(&first.pid(), "share(100, 4) + 1");
+    assert_eq!(String::from_utf8_lossy(&told.stdout), "26\n", "{told:?}");
+    // The manifest of the first process's patches: `<build>-<pid>`, and
+    // what else names it, of this program's directory.
+    let live = common::cache().join("tondo").join("live");
+    let mark = format!("-{}", first.pid());
+    let ours = |path: &PathBuf| {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|m| m["dir"].as_str() == dir.to_str())
+    };
+    let left = std::fs::read_dir(&live).unwrap().filter_map(|entry| entry.ok()).map(|entry| entry.path());
+    let mut left: Vec<PathBuf> = left.filter(|path| path.to_string_lossy().contains(&mark) && ours(path)).collect();
+    left.sort_by_key(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok());
+    let left = left.pop().unwrap_or_else(|| panic!("no manifest of {mark} in {}", live.display()));
+    let stem = left.file_stem().unwrap().to_string_lossy().into_owned();
+    let (build, after) = stem.split_once(&mark).unwrap();
+    first.stop();
+    let mut second = Running::start(&dir, &["run", "panics.to", "--live"]);
+    assert_eq!(second.answer("5"), "1 20");
+    let mut manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&left).unwrap()).unwrap();
+    manifest["dir"] = serde_json::json!(dir.join("gone"));
+    let planted = [format!("{build}-{}{after}.json", second.pid()), format!("{build}-{}.json", second.pid())];
+    for name in &planted {
+        std::fs::write(live.join(name), manifest.to_string()).unwrap();
+    }
+    let told = eval(&second.pid(), "share(100, 4) + 2");
+    for name in &planted {
+        let _ = std::fs::remove_file(live.join(name));
+    }
+    assert_eq!(String::from_utf8_lossy(&told.stdout), "27\n", "{told:?}");
+    second.stop();
+}
+
 /// What each line left, while the program runs and nothing stops.
 #[test]
 fn the_lines_of_a_running_program_say_what_they_left() {
