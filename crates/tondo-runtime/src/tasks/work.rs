@@ -163,7 +163,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
         let (task, more, back) = {
             let mut queue = queue();
             // `rested`: back from a wait, it has not looked since; `back`: it
-            // waited since it last took a task.
+            // slept since it last took a task, not in the network's wait.
             let (mut looked, mut stealing, mut rested, mut back) = (false, false, false, false);
             loop {
                 // Back from a wait, either may hold a wake sent to it for
@@ -428,7 +428,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     if let Some(next) = own {
                         next.free.store(false, Ordering::Relaxed);
                     }
-                    (looked, rested, back, unkept) = (false, true, true, back_from_wait(&mut queue, next));
+                    (looked, rested, back, unkept) = (false, true, false, back_from_wait(&mut queue, next));
                     // With none asleep, the task it may take leaves the
                     // timer to nobody: the monitor is told, as by the last
                     // worker back from a sleep.
