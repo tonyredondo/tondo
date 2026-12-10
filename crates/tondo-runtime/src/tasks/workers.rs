@@ -560,13 +560,12 @@ pub(super) fn claim(
 /// Waits for the network's events until `deadline` and makes runnable the
 /// tasks they wake. With nothing else to run, this worker runs the first
 /// one without waking another, as Go's scheduler does. It gives whether it
-/// was told to look as a woken worker does (`POLLER_TOLD`), and whether it
-/// turned the host's futures (`turned_host`).
+/// was told to look as a woken worker does (`POLLER_TOLD`).
 pub(super) fn poll(
     poller: &'static crate::poll::Poller,
     poll: MutexGuard<'static, crate::poll::Polling>,
     deadline: Option<Instant>,
-) -> (MutexGuard<'static, Queue>, bool, bool) {
+) -> (MutexGuard<'static, Queue>, bool) {
     let events = worker(|w| {
         if w.events.get().is_null() {
             w.events.set(Box::into_raw(Box::default()));
@@ -587,9 +586,9 @@ pub(super) fn poll(
     }
     worker(|w| w.looks_next.set(alone));
     events.wake();
-    let turned = turn_host();
+    turn_host();
     worker(|w| w.looks_next.set(false));
-    (self::queue(), told, turned)
+    (self::queue(), told)
 }
 
 /// The worker that waits for the network's events was told to look as a
