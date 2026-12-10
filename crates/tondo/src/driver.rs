@@ -1767,7 +1767,7 @@ fn optimize(bodies: &mut Vec<crate::mir::Body>, program: &crate::hir::Program, s
     crate::elide::elide(bodies, types);
     after("elide", bodies, types, sources);
     crate::thread::thread(bodies, types);
-    after("thread", bodies, types, sources);
+    passed("thread", bodies, types, sources);
     // In most programs no text is only measured: a debug build checks the
     // MIR again only when the pass changed it.
     if crate::measured::measured(bodies, types) {
@@ -1775,32 +1775,32 @@ fn optimize(bodies: &mut Vec<crate::mir::Body>, program: &crate::hir::Program, s
     }
     crate::mir_text::dump("measured", bodies, types, sources);
     crate::takes::takes(bodies, types, program);
-    after("takes", bodies, types, sources);
+    passed("takes", bodies, types, sources);
     crate::lends::lends(bodies, types);
-    after("lends", bodies, types, sources);
+    passed("lends", bodies, types, sources);
     crate::moves::moves(bodies, types, sources);
     crate::takes::settle(bodies);
-    after("moves", bodies, types, sources);
+    passed("moves", bodies, types, sources);
     crate::takes::tell(bodies, sources);
     crate::split::split(bodies, types, sources);
-    after("split", bodies, types, sources);
+    passed("split", bodies, types, sources);
     crate::borrowed::borrowed(bodies, types);
-    after("borrowed", bodies, types, sources);
+    passed("borrowed", bodies, types, sources);
     crate::reserve::reserve(bodies, types);
-    after("reserve", bodies, types, sources);
+    passed("reserve", bodies, types, sources);
     crate::unroll::unroll(bodies, types);
-    after("unroll", bodies, types, sources);
+    passed("unroll", bodies, types, sources);
     crate::prove::prove(bodies, types);
     lower::drop_dead_checks(bodies);
-    after("prove", bodies, types, sources);
+    passed("prove", bodies, types, sources);
     crate::split::split(bodies, types, sources);
     crate::borrowed::borrowed(bodies, types);
     crate::elide::drop_dead_pure(bodies);
-    after("split again", bodies, types, sources);
+    passed("split again", bodies, types, sources);
     crate::stack::stack(bodies, types);
-    after("stack", bodies, types, sources);
+    passed("stack", bodies, types, sources);
     crate::hoist::hoist(bodies, types);
-    after("hoist", bodies, types, sources);
+    passed("hoist", bodies, types, sources);
     if !regions {
         return;
     }
@@ -1847,6 +1847,14 @@ fn optimize(bodies: &mut Vec<crate::mir::Body>, program: &crate::hir::Program, s
         let _ = std::fs::write(path, lines);
         let _ = std::fs::write(calls_path, calls);
     }
+}
+
+/// After a pass from `thread` on, which decide branches, the blocks no
+/// way reaches emptied (`mir::cut_off`), then `after`. Before it, `inline`
+/// weighs a function by all of its code, which this leaves as it was.
+fn passed(stage: &str, bodies: &mut [crate::mir::Body], types: &crate::types::Types, sources: &SourceMap) {
+    crate::parallel::each_mut(bodies, crate::mir::cut_off);
+    after(stage, bodies, types, sources);
 }
 
 /// After lowering and each pass: the MIR checked, in a debug build of

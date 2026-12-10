@@ -80,7 +80,7 @@ fn label(i: Int, times: Int): String {
 fn returned(count: Int): Int {
     var total = 0
     for i in 0..count {
-        var named = label(i, 1)
+        var named = label(i, i % 10)
         named = "{named}?"
         total += named.length()
     }

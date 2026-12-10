@@ -58,8 +58,8 @@ fn main() {
     let state = sync.Mutex([[0]])
     locked(state, 4)
     var local: Array[Int] = []
-    local.push(digits(1234).length())
-    report(sender, 56)
+    local.push(digits(1233 + into.length()).length())
+    report(sender, 55 + into.length())
     console.println(
         "{into.length()} {count()} {receiver.receive()?.length() ?? 0} {spawned(5)} {local} {receiver.receive()?.length() ?? 0}",
     )

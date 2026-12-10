@@ -12852,3 +12852,44 @@ the kind `frame`, the one for what a function makes without the heap:
 debug `tondo` as the forms of the trim above, `texts/trim read` takes 154
 instructions instead of 289, and nothing of a region; `texts/trim`, which
 reads the trimmed text, is unchanged at 280.
+
+## Code no way reaches is emptied, and not spoken of
+
+`trim()` without characters is inlined with `none`, and `thread` decides
+the match on it: the arm that trims by characters is left in blocks no way
+from the entry reaches. The passes after `thread` went on working on those
+blocks, and `tondo optimizations` told where the native's text went and
+that a check for a panic followed it, in every trim of a program, of code
+that never runs. A call that the inliner had opened in an arm a constant
+then cut off still said that it was inlined.
+
+After `thread`, and after each pass that follows it, the blocks no way
+reaches are emptied and end in `unreachable` (`mir::cut_off`), so that no
+pass works on them or speaks of them. What the passes before said of them
+is forgotten by place: a remark whose place is in the code that goes, and
+in none of the code that stays, goes too. A place is the span of a
+statement, of an index or of a panic, or of a call inlined there, each in
+its inlined scope; a remark of the library's code copied in two places is
+kept while one copy stays. Before `thread` nothing is emptied: `inline`
+weighs each function by its code as it is, and what it opens is not this
+change's to move.
+
+The passes after `thread` see less code, so that what they decide can
+change: in tests/cases/run/remarks_of_code_that_runs.to the loop of
+`longest` holds 27 statements for the unroller, where it counted 29. The
+case holds the rule: neither the native's region nor its check is told at
+`line.trim()`, nor anything of the arm of `main` that a constant `none`
+cuts off, while what runs there is still told. Two listings of the manual
+lost lines that were of such code: the native's region at `name.trim()`,
+and the text that `formats.formatNumber` makes with zeros, in a block of
+`label` that no way reaches.
+
+Four cases held a rule by a remark of such code, and now hold it by code
+that runs. In trial_inline_rules.to, the call of `vast`, a function past
+the trial's ceiling, passed `Mode.A`, whose arm a guard opens, so that the
+call left never ran: it passes `Mode.B`. In regions.to and
+regions/texts_room.to, the calls of `digits` and `label`, which call
+themselves, took constants, and the call left after inlining's rounds was
+in an arm that the constant cut off: each takes a value the compiler does
+not know, and prints the same. In library_code_at_the_call.to, the region
+of a trimmed text is the cut's, `textNative.betweenWithin`.

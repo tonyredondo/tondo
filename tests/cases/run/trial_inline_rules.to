@@ -364,7 +364,7 @@ fn ceiling(n: Int): Int {
             n * 31 +
             n * 33 +
             n * 35
-    return vast(Mode.A, n) + pad
+    return vast(Mode.B, n) + pad
 }
 
 fn boxed(mode: Mode, x: Int): Int {
@@ -905,7 +905,7 @@ fn main() {
     )
 }
 
-// expect-stdout: 1504 643 3812 642
+// expect-stdout: 1504 643 3812 2488
 // expect-stdout: 928 643 1720 47050
 // expect-stdout: 1200 1008
 // expect-stdout: left

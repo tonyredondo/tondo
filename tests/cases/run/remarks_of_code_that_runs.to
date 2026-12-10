@@ -1,0 +1,52 @@
+// `tondo optimizations` speaks only of code that runs. `trim()` without
+// characters is inlined with `none`, so `thread` cuts the arm that trims
+// by characters off: its call of the native says nothing, neither where
+// its text goes nor that a check for a panic follows it, as the program
+// has a `recover`. Nor does a call in an arm of the program's own that a
+// constant cuts off say it was inlined.
+import std.console
+
+fn shout(word: String): String {
+    "{word}!"
+}
+
+fn longest(lines: Array[String]): Int {
+    var most = 0
+    for line in lines {
+        let trimmed = line.trim()
+        if trimmed.length() > most {
+            most = trimmed.length()
+        }
+    }
+    most
+}
+
+fn main() {
+    let lines = ["  plain  ", "ñ ", "\u{3000}wide\u{3000}"]
+    let suffix: String? = none
+    var total = 0
+    for line in lines {
+        let word = match suffix {
+            some(end) => shout(end)
+            none => line
+        }
+        total += word.byteLength()
+    }
+    let widest = match recover { longest(lines) } {
+        ok(most) => most
+        err(_) => -1
+    }
+    console.println("{widest} {total}")
+}
+
+// expect-stdout: 5 22
+// expect-optimization: 16:23 checked textNative.betweenWithin
+// expect-optimization: 16:23 region textNative.betweenWithin
+// expect-no-optimization: 16:23 checked textNative.trim(
+// expect-no-optimization: 16:23 region textNative.trim(
+// expect-no-optimization: 10:5 checked
+// expect-no-optimization: 10:5 frame
+// expect-no-optimization: 10:5 region goes in the region
+// expect-optimization: 10:5 region stays on the heap
+// expect-no-optimization: 30:26 inlined
+// expect-optimization: 35:34 inlined

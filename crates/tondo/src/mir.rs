@@ -531,6 +531,73 @@ pub fn successors(terminator: &Terminator) -> Vec<usize> {
     }
 }
 
+/// The places of code that a remark can be of, each with the inlined scope
+/// it is in, and the same without scopes.
+type Places = (crate::hash::FastSet<(Span, Option<u32>)>, crate::hash::FastSet<Span>);
+
+/// Empties the blocks that no way from the entry reaches, as an arm a
+/// pass decided against leaves them, so that the passes after it neither
+/// work on that code nor speak of it; and forgets what the passes before
+/// said of it alone: each remark at a place of the code that goes, and of
+/// none that stays (toolchain 7.18). A place is a statement's, an index's
+/// or a panic's span, or an inlined call's, in its inlined scope.
+pub fn cut_off(body: &mut Body) {
+    let reached = crate::inline::reachable(body);
+    let gone: Vec<usize> = (0..body.blocks.len())
+        .filter(|&block| {
+            let data = &body.blocks[block];
+            !reached[block] && (!data.stmts.is_empty() || !matches!(data.terminator, Terminator::Unreachable))
+        })
+        .collect();
+    if gone.is_empty() {
+        return;
+    }
+    if !body.remarks.is_empty() {
+        let left = places(body, (0..body.blocks.len()).filter(|&block| reached[block]));
+        let cut = places(body, gone.iter().copied());
+        let of = |(places, spans): &Places, remark: &Remark| match remark.scope {
+            Some(scope) => places.contains(&(remark.span, Some(scope))),
+            None => spans.contains(&remark.span),
+        };
+        body.remarks.retain(|remark| !of(&cut, remark) || of(&left, remark));
+    }
+    for block in gone {
+        body.blocks[block].stmts.clear();
+        body.blocks[block].terminator = Terminator::Unreachable;
+    }
+}
+
+/// The places of the code of the blocks.
+fn places(body: &mut Body, blocks: impl Iterator<Item = usize>) -> Places {
+    let mut places = crate::hash::FastSet::default();
+    for block in blocks {
+        let scope = body.scopes.get(block).copied().flatten();
+        let data = &mut body.blocks[block];
+        for statement in &mut data.stmts {
+            if let Statement::Assign(_, _, span) | Statement::Failing(_, span, _) = statement {
+                places.insert((*span, scope));
+            }
+            crate::inline::visit_statement(statement, &mut |place| {
+                for projection in &place.path {
+                    if let Proj::Index(_, span) = projection {
+                        places.insert((*span, scope));
+                    }
+                }
+            });
+        }
+        if let Terminator::Panic { span, .. } = &data.terminator {
+            places.insert((*span, scope));
+        }
+        let mut inlined = scope;
+        while let Some(call) = inlined.and_then(|scope| body.inlined.get(scope as usize)) {
+            places.insert((call.call, call.parent));
+            inlined = call.parent;
+        }
+    }
+    let spans = places.iter().map(|&(span, _)| span).collect();
+    (places, spans)
+}
+
 /// A counted loop, as the lowering makes `for i in a..b` and `for item in
 /// items`: its head tests `counter < last` and goes to `entry` or out, its
 /// step adds one to the counter and goes back to the head, `before` is the

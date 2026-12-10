@@ -223,10 +223,8 @@ stats.to:19:5: `"{sensor}: {value:.1}"` stays on the heap: `label` returns it, a
 stats.to:19:17: `value` in `formats.formatNumber`, `formatText("{sign}{prefix}{digits}", -1, width, f…` stays a call of `formats.formatText`: its body costs 73, more than the 31 inlining takes, and what this call knows of its arguments folds none of it: out of a loop, a call is opened only when what is left costs 31 or less; 2 places in it make values in regions of its own and 4 in the region its caller gives (in label)
 stats.to:19:17: `value` stays a call of `formats.formatFloat`: its body costs 70, more than the 31 inlining takes, and opened with the copies of its arguments and result, it would cost 83 at a call that knows nothing and 49 here: out of a loop, a call is opened only when what is left costs 31 or less; 6 places in it make values in regions of its own and 6 in the region its caller gives (in main)
 stats.to:19:17: `value` in `formats.formatNumber`, `"{sign}{prefix}{digits}"` is made on the heap: it is passed to a call that may keep it (in label)
-stats.to:19:17: `value` in `formats.formatNumber`, `"{sign}{prefix}{zeros}{digits}"` is made on the heap: something else is assigned to it (in label)
 stats.to:19:17: `value` is inlined: the body of `formats.formatFloat` is copied here (in label)
 stats.to:19:17: `value` in `formats.formatNumber`, `"{sign}{prefix}{digits}"` stays on the heap: `label` returns it, and no call of it is left in the program's code: each was inlined (in label)
-stats.to:19:17: `value` in `formats.formatNumber`, `"{sign}{prefix}{zeros}{digits}"` stays on the heap: `label` returns it, and no call of it is left in the program's code: each was inlined (in label)
 stats.to:24:14: `0..1000` runs four turns at a time (in main)
 stats.to:25:9: `readings.push(Reading { sensor: if n % 2 == 0 { "a" } else …` grows an array that goes in a region of `main` (in main)
 stats.to:25:9: `readings.push(Reading { sensor: if n % 2 == 0 { "a" } else …` takes room for every turn before the loop (in main)
@@ -339,11 +337,10 @@ was inlined in `main`, which lets go of it, it goes in a region of `main`.
 $ tondo optimizations stats.to --kind heap
 stats.to:19:5: `"{sensor}: {value:.1}"` is made on the heap: it is returned (in label)
 stats.to:19:17: `value` in `formats.formatNumber`, `"{sign}{prefix}{digits}"` is made on the heap: it is passed to a call that may keep it (in label)
-stats.to:19:17: `value` in `formats.formatNumber`, `"{sign}{prefix}{zeros}{digits}"` is made on the heap: something else is assigned to it (in label)
 ```
 
 Only the `label` that stays a function allocates on the heap, its own text
-and two that the library's code makes there on the way to writing the
+and one that the library's code makes there on the way to writing the
 number, and its one call was inlined: the copy in `main` has the label in
 a region.
 
@@ -981,8 +978,7 @@ fn main() {
 $ tondo optimizations line.to --kind region
 line.to:7:9: `line = "{line}[{word}]"` goes in a region of `main` (in main)
 line.to:7:9: `line = "{line}[{word}]"` goes in a region of `width` (in width)
-line.to:16:20: `name.trim()` in `prelude.trimmed`, `textNative.trim(text, "", true, ends)` goes in the region of a turn of the loop at line 15, with room an append grows into (in widest)
-line.to:16:20: `name.trim()` in `prelude.trimmed`, `textNative.trim(text, set, false, ends)` goes in the region of a turn of the loop at line 15, with room an append grows into (in widest)
+line.to:16:20: `name.trim()` in `prelude.trimmed`, `textNative.betweenWithin(text, start, end)` goes in the region of a turn of the loop at line 15, with room an append grows into (in widest)
 line.to:18:13: `line = "{line} {word}"` goes in the region of a turn of the loop at line 15 (in widest)
 ```
 

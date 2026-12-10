@@ -30,4 +30,4 @@ fn main() {
 // expect-stdout: 2 2
 // expect-optimization: 12:13 unchecked cannot overflow
 // expect-optimization: 20:9 counted what it is given to may keep it: `word.trim()` at 21:25
-// expect-optimization: 21:25 region in `prelude.trimmed`, `textNative.trim(
+// expect-optimization: 21:25 region in `prelude.trimmed`, `textNative.betweenWithin(
