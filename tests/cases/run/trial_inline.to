@@ -145,4 +145,4 @@ fn main() {
 // expect-optimization: 123:9 inlined is inlined: the body of `spread` is copied here
 // expect-optimization: 124:9 call stays a call of `spread`: opened here it would add 22 statements, and `main` may gain only 15 more by opening calls: split into smaller functions, each has room of its own
 // expect-optimization: 128:17 call stays a call of `tally`: its body costs 45, more than the 31 inlining takes, and what this call knows of its arguments folds none of it: out of a loop, a call is opened only when what is left costs 31 or less
-// expect-optimization: 130:18 call stays a call of `tally`: its body costs 45, more than the 31 inlining takes, and opened here it would add 47 statements to save 0: in a loop, a call is opened when what is left costs 31 or less, or when it saves more than it adds
+// expect-optimization: 130:18 call stays a call of `tally`: its body costs 45, more than the 31 inlining takes, and opened here with the copies of its arguments and result it would add 47 statements and save 0: in a loop, a call is opened when what is left costs 31 or less, or when it saves more than it adds

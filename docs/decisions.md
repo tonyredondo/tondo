@@ -11519,21 +11519,25 @@ a program where a caller kept its body.
 A call refused says why in `tondo optimizations`, with the numbers. Out
 of a loop: "its body costs 45, more than the 31 inlining takes, and what
 this call knows of its arguments folds none of it: out of a loop, a call
-is opened only when what is left costs 31 or less", or "… and opened here
-it would cost 34, 85 less than at a call that knows nothing: …". In a
-loop: "… opened here it would add 47 statements to save 0: in a loop, a
-call is opened when what is left costs 31 or less, or when it saves more
-than it adds". Past a caller's room: "opened here it would add 22
-statements, and `main` may gain only 15 more by opening calls: split into
-smaller functions, each has room of its own". Past the program's: "opened
-here it would add 24 statements, past what is left of the 1024 the
-program may gain by opening calls, which goes first to the functions this
-one calls, then to the calls that save the most for what they add". Past
-what the trial foresaw: "opened here it would grow `count` by 39
-statements, past the 37 its trial allows: in `count` it folds less than in
-a function of its own", and with several calls "opened here with the 2
-other calls `main` would open, they would grow it by …". Past the 64:
-"`main` weighs only its first 64 calls by trial: split into smaller
+is opened only when what is left costs 31 or less", or "… and opened with
+the copies of its arguments and result, it would cost 119 at a call that
+knows nothing and 34 here: …". In a loop: "… opened here with the copies
+of its arguments and result it would add 47 statements and save 0: in a
+loop, a call is opened when what is left costs 31 or less, or when it
+saves more than it adds", and each allocation it drops counted as 16
+beside the statements. A trial's costs count those copies, which the
+body's own cost does not: 119 against the body's 118, so the reason names
+them for its figures to add up. Past a caller's room: "opened here it
+would add 22 statements, and `main` may gain only 15 more by opening
+calls: split into smaller functions, each has room of its own". Past the
+program's: "opened here it would add 24 statements, past what is left of
+the 1024 the program may gain by opening calls, which goes first to the
+functions this one calls, then to the calls that save the most for what
+they add". Past what the trial foresaw: "opened here it would grow `count`
+by 39 statements, past the 37 its trial allows: in `count` it folds less
+than in a function of its own", and with several calls "opened here with
+the 2 other calls `main` would open, they would grow it by …". Past the
+64: "`main` weighs only its first 64 calls by trial: split into smaller
 functions, each weighs its own". A reason is kept by the call's caller,
 the scope of its block, its place and its callee, so that two copies of
 one inlined body, one opened and one refused, each say their own; a call

@@ -1,0 +1,77 @@
+// A call in a loop that a trial does not open says what opening it would
+// add and save, in the trial's own measure, which counts the copies of the
+// arguments and the result, and each allocation the call's arguments fold
+// away counted as 16 statements: here `false` folds the branch that makes
+// one array, or two, and what is left still costs more than that saves.
+
+import std.console
+import std.env
+
+fn one(wide: Bool, x: Int): Int {
+    if wide {
+        let parts = [x, x + 1, x + 2]
+        return parts[0] * parts[1] + parts[2]
+    }
+    var t = x
+    t = t * 3 + 1
+    t = t * 5 + 2
+    t = t * 7 + 3
+    t = t * 11 + 4
+    t = t * 13 + 5
+    t = t % 1000003
+    t = t * 17 + 6
+    t = t * 19 + 7
+    t = t * 23 + 8
+    t = t % 1000003
+    t = t * 29 + 9
+    t = t * 31 + 10
+    t = t * 37 + 11
+    return t % 1000003
+}
+
+fn two(wide: Bool, x: Int): Int {
+    if wide {
+        let parts = [x, x + 1, x + 2]
+        let more = [x * 2, x * 3]
+        return parts[0] * more[1] + parts[2] * more[0]
+    }
+    var t = x
+    t = t * 3 + 1
+    t = t * 5 + 2
+    t = t * 7 + 3
+    t = t * 11 + 4
+    t = t * 13 + 5
+    t = t % 1000003
+    t = t * 17 + 6
+    t = t * 19 + 7
+    t = t * 23 + 8
+    t = t % 1000003
+    t = t * 29 + 9
+    t = t * 31 + 10
+    t = t * 37 + 11
+    t = t * 41 + 12
+    t = t * 43 + 13
+    t = t * 47 + 14
+    t = t % 1000003
+    t = t * 53 + 15
+    t = t * 59 + 16
+    t = t * 61 + 17
+    t = t % 1000003
+    t = t * 67 + 18
+    t = t * 71 + 19
+    t = t * 73 + 20
+    return t % 1000003
+}
+
+fn main() {
+    let n = env.args().length() + 100
+    var total = 0
+    for i in 0..n {
+        total += one(false, i) + two(false, i)
+    }
+    console.println("{total}")
+}
+
+// expect-stdout: 103374275
+// expect-optimization: 70:18 call stays a call of `one`: its body costs 52, more than the 31 inlining takes, and opened here with the copies of its arguments and result it would add 41 statements and save 13 and an allocation, which counts as 16: in a loop
+// expect-optimization: 70:34 call stays a call of `two`: its body costs 90, more than the 31 inlining takes, and opened here with the copies of its arguments and result it would add 72 statements and save 20 and 2 allocations, each counted as 16: in a loop

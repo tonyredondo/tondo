@@ -1792,26 +1792,35 @@ fn inline_by_trial(bodies: &mut [Body], types: &crate::types::Types) -> HashMap<
             let reserve = if accepted.contains_key(&trial.caller) { 0 } else { SLACK };
             let room = caller_room.entry(trial.caller).or_insert(CALLER_ROOM);
             let verdict = if !trial.pays() {
+                // A trial's costs count the copies that pass the arguments in
+                // and the result out, which the body's own cost does not:
+                // the reason names them, so that its figures add up.
                 Err(match trial.depth {
                     0 => format!(
                         "its body costs {}, more than the {SMALL} inlining takes, and {}: out of a loop, a call is \
                          opened only when what is left costs {SMALL} or less",
                         cost(&bodies[trial.callee]),
-                        match trial.before.cost.checked_sub(trial.after.cost).filter(|&saved| saved > 0) {
-                            Some(saved) => format!(
-                                "opened here it would cost {}, {saved} less than at a call that knows nothing",
-                                trial.after.cost
+                        match trial.after.cost < trial.before.cost {
+                            true => format!(
+                                "opened with the copies of its arguments and result, it would cost {} at a call that \
+                                 knows nothing and {} here",
+                                trial.before.cost, trial.after.cost
                             ),
-                            None => "what this call knows of its arguments folds none of it".to_string(),
+                            false => "what this call knows of its arguments folds none of it".to_string(),
                         }
                     ),
                     _ => format!(
-                        "its body costs {}, more than the {SMALL} inlining takes, and opened here it would add {} \
-                         statements to save {}: in a loop, a call is opened when what is left costs {SMALL} or less, \
-                         or when it saves more than it adds",
+                        "its body costs {}, more than the {SMALL} inlining takes, and opened here with the copies of \
+                         its arguments and result it would add {} statements and save {}{}: in a loop, a call is \
+                         opened when what is left costs {SMALL} or less, or when it saves more than it adds",
                         cost(&bodies[trial.callee]),
                         trial.adds(),
-                        trial.buys()
+                        trial.before.cost.saturating_sub(trial.after.cost),
+                        match trial.before.allocs.saturating_sub(trial.after.allocs) {
+                            0 => String::new(),
+                            1 => format!(" and an allocation, which counts as {DROPPED}"),
+                            dropped => format!(" and {dropped} allocations, each counted as {DROPPED}"),
+                        }
                     ),
                 })
             } else if trial.adds() > *room {

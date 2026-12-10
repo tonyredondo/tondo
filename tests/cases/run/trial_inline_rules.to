@@ -910,7 +910,7 @@ fn main() {
 // expect-stdout: 1200 1008
 // expect-stdout: left
 // expect-stdout: 3 4 14 6
-// expect-optimization: 102:17 call stays a call of `wide`: its body costs 118, more than the 31 inlining takes, and opened here it would cost 34, 85 less than at a call that knows nothing: out of a loop
+// expect-optimization: 102:17 call stays a call of `wide`: its body costs 118, more than the 31 inlining takes, and opened with the copies of its arguments and result, it would cost 119 at a call that knows nothing and 34 here: out of a loop
 // expect-optimization: 104:18 inlined is inlined: the body of `wide` is copied here
 // expect-optimization: 153:12 inlined is inlined: the body of `pick` is copied here
 // expect-optimization: 264:10 inlined is inlined: the body of `dense` is copied here
@@ -920,8 +920,8 @@ fn main() {
 // expect-optimization: 415:18 inlined is inlined: the body of `boxed` is copied here
 // expect-optimization: 446:19 call stays a call of `rare`: opened here it would add 30 statements, and `branchy` may gain only 12 more
 // expect-no-optimization: 446:19 call stays a call of `rare`: its body costs
-// expect-optimization: 502:12 call stays a call of `lopsided`: its body costs 60, more than the 31 inlining takes, and opened here it would cost 38, 23 less than at a call that knows nothing: out of a loop
-// expect-optimization: 502:12 call stays a call of `lopsided`: its body costs 60, more than the 31 inlining takes, and opened here it would add 38 statements to save 23: in a loop
+// expect-optimization: 502:12 call stays a call of `lopsided`: its body costs 60, more than the 31 inlining takes, and opened with the copies of its arguments and result, it would cost 61 at a call that knows nothing and 38 here: out of a loop
+// expect-optimization: 502:12 call stays a call of `lopsided`: its body costs 60, more than the 31 inlining takes, and opened here with the copies of its arguments and result it would add 38 statements and save 23: in a loop
 // expect-optimization: 613:10 call stays a call of `light`: `many` weighs only its first 64 calls by trial
 // expect-optimization: 759:18 inlined is inlined: the body of `concatenates` is copied here
 // expect-optimization: 762:18 inlined is inlined: the body of `callsNative` is copied here
