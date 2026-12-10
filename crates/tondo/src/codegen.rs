@@ -485,6 +485,7 @@ pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options:
         debug: None,
         debug_functions: Vec::new(),
         debug_slots: HashMap::new(),
+        debug_code: HashMap::new(),
         debug_sites: Vec::new(),
         dump: None,
         logpoints,
@@ -889,6 +890,10 @@ struct Codegen<'a> {
     debug_functions: Vec<(String, bool, Vec<DebugBinding>)>,
     /// Where each debug function's slots are, by its number.
     debug_slots: HashMap<u32, (i64, i64)>,
+    /// Each debug function's number among the traced functions, by its
+    /// own: a debugger finds a frame's function by its code, as the
+    /// closures of a function share its name.
+    debug_code: HashMap<u32, usize>,
     /// A debug build's probes: where each is, its function, and whether its
     /// line goes on there from the code before.
     debug_sites: Vec<(u32, u32, bool)>,
@@ -2245,6 +2250,9 @@ impl Codegen<'_> {
                 .map_err(|e| format!("{e:?}"))?;
             if let Some((function, alive, addresses)) = code.debug_slots {
                 self.debug_slots.insert(function, (alive, addresses));
+                if job.traced.is_some() {
+                    self.debug_code.insert(function, self.traced.len());
+                }
             }
             if let Some(name) = job.traced {
                 let (size, calls, lines, sites, inlined) = (code.size, code.calls, code.lines, job.sites, job.inlined);

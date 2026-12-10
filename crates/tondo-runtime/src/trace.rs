@@ -360,6 +360,13 @@ pub(crate) fn function_at(address: usize) -> Option<(usize, usize)> {
     find(address).map(|(_, start, index)| (index, start))
 }
 
+/// The number of the function a return address is in, in the program's
+/// own table, not in a live build's patches.
+pub(crate) fn program_function_at(address: usize) -> Option<usize> {
+    let (0, program) = tables().next()? else { return None };
+    find(address).filter(|&(table, ..)| std::ptr::eq(table, program)).map(|(.., index)| index)
+}
+
 /// Where the program's function numbered `index` starts.
 pub(crate) fn function_start(index: usize) -> Option<usize> {
     tables().next().and_then(|(_, table)| entries(table).get(index).map(|function| function.code))

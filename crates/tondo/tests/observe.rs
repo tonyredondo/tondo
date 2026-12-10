@@ -2374,6 +2374,50 @@ fn debugger_changes_parts_of_values() {
     assert!(text.contains("42 Ada L 37 Admin [9, 2, 3] [1, 2, 3] Admin true"), "{text}");
 }
 
+const TWINS: &str = r#"import std.console
+
+fn shout(text: String): String {
+    text.toUpper()
+}
+
+fn main() {
+    let first = (count: Int, step: Int) { count * step + 1 }
+    let second = (word: String) {
+        let loud = shout(word)
+        loud
+    }
+    console.println("{first(2, 3)} {second("b")}")
+}
+"#;
+
+/// A frame below the stop is read as the function its code is of: the two
+/// closures of `main` share its name, and the second's frame was read as
+/// the first's, at the first's places in it, which showed nothing here and
+/// in a larger frame a value that was not there, whose showing crashed.
+#[test]
+fn a_frame_of_a_closure_shows_its_own_bindings() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-twins");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("twins.to"), TWINS).unwrap();
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--json", "twins.to"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let script = "break twins.to:4\ncontinue\nframe 1\nlocals\ncontinue\n";
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let lines: Vec<Value> =
+        String::from_utf8_lossy(&output.stdout).lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let locals = lines.iter().find_map(|l| l["locals"].as_array()).unwrap();
+    let shown: Vec<String> = locals.iter().map(|l| format!("{} = {}", l["name"], l["value"])).collect();
+    assert_eq!(shown, [r#""word" = "\"b\"""#], "{lines:?}");
+}
+
 const SHARED: &str = r#"import std.console
 import std.sync
 

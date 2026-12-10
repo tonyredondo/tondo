@@ -366,6 +366,9 @@ impl Codegen<'_> {
             if let Some((alive, addresses)) = self.debug_slots.get(&(index as u32)) {
                 text.push_str(&format!("O\t{addresses}\t{alive}\n"));
             }
+            if let Some(code) = self.debug_code.get(&(index as u32)) {
+                text.push_str(&format!("C\t{code}\n"));
+            }
             for (binding, ty, glue, raw) in bindings {
                 let layout = self.write_layout(ty, &mut layouts, &mut known);
                 let viewed = u8::from(raw.is_some());

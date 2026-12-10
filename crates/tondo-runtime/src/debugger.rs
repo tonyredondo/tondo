@@ -69,6 +69,10 @@ struct Function {
     /// Where the addresses of its bindings and which of them hold values
     /// are, from its frame pointer, when the compiler said.
     offsets: Option<(isize, isize)>,
+    /// Its number in the program's table of code (`trace::program_function_at`),
+    /// which a frame's return address finds; none in a live build's patch,
+    /// whose code that table does not number.
+    code: Option<usize>,
 }
 
 struct Site {
@@ -99,6 +103,18 @@ struct Table {
     /// probes ran with a debugger attached: the frames of a stack show their
     /// bindings from them.
     offsets: Vec<(AtomicIsize, AtomicIsize)>,
+}
+
+impl Table {
+    /// The function whose code a return address is in, named `name`: by
+    /// its code, as the closures of a function share its name; by the name
+    /// in a live build's patch, whose code has no number here.
+    fn function_at(&self, address: usize, name: &str) -> Option<usize> {
+        match crate::trace::program_function_at(address) {
+            Some(code) => self.functions.iter().position(|f| f.code == Some(code)),
+            None => self.functions.iter().position(|f| f.name == name),
+        }
+    }
 }
 
 /// An offset not known yet.
@@ -809,7 +825,10 @@ pub unsafe extern "C" fn tondo_rt_debug_table(raw: *const Raw) {
 pub(crate) fn add_table(raw: *const Raw) -> usize {
     let Some(lock) = TABLE.get() else { return 0 };
     let mut table = lock.write().unwrap_or_else(|e| e.into_inner());
-    let (functions, sites, layouts) = unsafe { parse(raw, table.layouts.len()) };
+    let (mut functions, sites, layouts) = unsafe { parse(raw, table.layouts.len()) };
+    for function in &mut functions {
+        function.code = None;
+    }
     table.layouts.extend(layouts);
     let (offset, first) = (table.functions.len(), table.sites.len());
     let added = functions.iter().map(|f| {
@@ -861,12 +880,18 @@ unsafe fn parse(raw: *const Raw, base: usize) -> (Vec<Function>, Vec<Site>, Vec<
                 lends: *lends == "1",
                 bindings: Vec::new(),
                 offsets: None,
+                code: None,
             }),
             ["O", addresses, alive] => {
                 if let (Some(function), Ok(addresses), Ok(alive)) =
                     (functions.last_mut(), addresses.parse(), alive.parse())
                 {
                     function.offsets = Some((addresses, alive));
+                }
+            }
+            ["C", code] => {
+                if let (Some(function), Ok(code)) = (functions.last_mut(), code.parse()) {
+                    function.code = Some(code);
                 }
             }
             ["L", name, ty, layout, viewed] => {

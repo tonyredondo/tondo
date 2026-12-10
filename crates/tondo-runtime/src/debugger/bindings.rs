@@ -38,7 +38,7 @@ pub(super) fn frames(table: &Table, held: &Stop) -> Vec<Frame> {
         if described.function.starts_with("spawn") {
             continue;
         }
-        let function = table.functions.iter().position(|f| f.name == described.function);
+        let function = table.function_at(address, &described.function);
         let offsets = function
             .and_then(|f| table.offsets.get(f))
             .map(|(a, l)| (a.load(Ordering::Relaxed), l.load(Ordering::Relaxed)));
