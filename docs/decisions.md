@@ -11895,3 +11895,35 @@ each of 20 runs, either way linked, and the mend in none.
 crashed 9 times in 3,000 and, statically linked, 168 times in 3,000,
 and 42 in 524 with the `tondo` from before the HTTP series; with the
 mend, 0 in 3,000 each way.
+
+A task whose `recover` had ended when it panicked leaves its panic in
+its join, for whoever waits for it (15.9). `job.wait()` gave it there,
+but a group's waits took a value of zeros from such a task, and the
+panic went on only where the join was freed. While the group's last
+reference freed every join, that was inside the wait's call, within the
+`recover` around it. Once the group let go of its own reference only, a
+join that a parameter's caller held gave its panic where the caller let
+go of the array, outside that `recover`, after `waitOrCancel()` had
+given a value of zeros for it, or `cancel()` had ended.
+
+So a group's waits give such a panic as `job.wait()` does: `wait()` and
+`waitOrCancel()` that of the first task to finish with one, which
+settles `waitOrCancel()` as an error does and cancels the rest, and
+`next()` that of the task it takes; and the group's release gives one
+that no wait gave, as after `cancel()`. Each is taken from its join and
+goes on once. While the task unwinds already, `panics::rethrow` keeps
+the first and reports another in a cleanup as suppressed (15.7), as for
+`job.wait()`. `next()` gave the zeros before the commit that kept the
+group to its own reference too. `select`'s waits are as they were: there
+the panic goes on where the join is freed.
+
+`recover_tasks_of_a_parameter`, `recover_tasks_cancelled_in_a_parameter`
+and `recover_group_next` wait inside a `recover` for a task that panics
+after its own `recover` ended, and print what it stopped. Before, the
+first printed `values [0]` and the program ended on the panic, built for
+release or for debugging; the second did so built for debugging, where
+the array goes after the group; the third printed `next gave some(0)`
+and ended so, on main too. Now each prints the panic it recovered.
+`recover_group_panic_while_unwinding` unwinds from one panic through a
+group that holds another: `recover` gives the first, and the other is
+reported as suppressed.

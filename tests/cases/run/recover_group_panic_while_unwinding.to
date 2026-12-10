@@ -1,0 +1,42 @@
+// A task's panic that a group holds, as no wait gave it, goes on where the
+// group goes; when another panic unwinds through it, as here, the task's
+// is reported as suppressed, as a panic in a cleanup is (language 15.7),
+// and `recover` gives the first. The task's own `recover` ended before it
+// panicked, and it says by its `defer` that it has.
+import std.console
+
+fn failing(go: Receiver[Int], done: Sender[Bool]): Int {
+    defer {
+        done.send(true)
+    }
+    let _ = go.receive()
+    panic("the task's own")
+}
+
+fn main() {
+    let (go, waits) = channel[Int](1)
+    let (done, ended) = channel[Bool](1)
+    var group = Group[Int]()
+    let added = recover { group.add(spawn failing(waits, done)) }
+    console.println("added {added.isOk()}")
+    go.send(1)
+    let _ = ended.receive()
+    let caught =
+        recover {
+            let held = group
+            console.println("the group holds {held.length()}")
+            panic("first")
+        }
+    match caught {
+        err(stopped) => console.println("recovered {stopped.message}")
+    }
+}
+
+// expect-stdout: added true
+// expect-stdout: the group holds 1
+// expect-stdout: recovered first
+// expect-stderr: suppressed while unwinding: panic[P0008]: explicit-panic: the task's own
+// expect-stderr:  --> recover_group_panic_while_unwinding.to:13:5
+// expect-stderr:   failing  recover_group_panic_while_unwinding.to:13:5
+// expect-stderr: in a task spawned at:
+// expect-stderr:   main  recover_group_panic_while_unwinding.to:20:37
