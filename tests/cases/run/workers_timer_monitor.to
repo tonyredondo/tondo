@@ -16,13 +16,19 @@
 //
 // The case holds an order, not a duration: main and the task compute until
 // the sleep ended, however long it takes, and a round counts if the task
-// computed as it ended. Rounds go on until one made that shape, ten at
-// most, and the case fails if none did. Code that lets the timer wait for
-// a task to end keeps main computing for good, and the runner's cap ends
-// the run. Each sleep begins after a pause in which the monitor, which
-// looks once a millisecond, parks with no end, as nothing waits: the pause
-// decides only whether a round makes the shape that code fails, as a
-// monitor still awake fires the timer itself, never whether a round passes.
+// computed as it ended. Rounds go on until one made that shape, six at
+// most, each sleep twice as long as the last, so that a slow machine starts
+// the task within one, the six sleeps 18.9 s together, a third of the
+// runner's cap; the case fails if none did. Code that lets the timer wait
+// for a task to end keeps main computing for good, and the runner's cap
+// ends the run. The task is started once the timer waits and the other
+// worker is back in the network's wait, where the timer's wake took it, so
+// that the task's wake goes there too. Each sleep begins after a pause in
+// which the monitor, which looks once a millisecond, parks with no end, as
+// nothing waits: the pause decides only whether a round makes the shape
+// that code fails, as a monitor still awake fires the timer itself, never
+// whether a round passes. The waits for a worker in the network's wait end
+// as soon as one is there, and the rest with the sleep.
 
 import std.console
 import std.diagnostics
@@ -47,11 +53,14 @@ type Shared = {
     computing: sync.Atomic[Bool]
     /// The task computed as the sleep ended.
     shaped: sync.Atomic[Bool]
+    /// The sleep's milliseconds.
+    sleep: Int
 }
 
-const Sleep: Int = 300
+/// The first round's sleep, in milliseconds.
+const FirstSleep: Int = 300
 
-const Rounds: Int = 10
+const Rounds: Int = 6
 
 fn counted(name: String): Int {
     diagnostics.metrics().find(each => each.name == name).map(each => each.value) ?? -1
@@ -74,34 +83,36 @@ unsafe fn sleeps(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
     let pause = time.now()
     for pause.elapsed().milliseconds() < 50 {}
     let started = time.now()
-    time.sleep(time.milliseconds(Sleep))
+    time.sleep(time.milliseconds(shared.sleep))
     shared.slept.store(started.elapsed().milliseconds())
     shared.shaped.store(shared.computing.load())
     shared.done.store(true)
     none
 }
 
-/// A thread of C that starts the task that computes once the timer waits,
-/// unless the sleep ended first.
+/// A thread of C that starts the task that computes once the timer waits
+/// and the other worker is back in the network's wait, unless the sleep
+/// ended first.
 unsafe fn startsATask(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
     let shared = ffi.fromContext[Shared](argument?)
-    for not shared.done.load() and counted("timers.pending") < 1 {}
+    for not shared.done.load() and (counted("timers.pending") < 1 or counted("workers.polling") < 1) {}
     if not shared.done.load() {
         spawn detached computesToo(shared)
     }
     none
 }
 
-/// One round: whether it made the shape, and how long the sleep took. It
-/// begins with the other worker in the network's wait, the last round's
-/// task ended.
-fn round(): (Bool, Int) {
+/// One round, with a sleep of `sleep` ms: whether it made the shape, and
+/// how long the sleep took. It begins with the other worker in the
+/// network's wait, the last round's task ended.
+fn round(sleep: Int): (Bool, Int) {
     for counted("workers.polling") < 1 {}
     let shared = Shared {
         done: sync.Atomic(false),
         slept: sync.Atomic(-1),
         computing: sync.Atomic(false),
         shaped: sync.Atomic(false),
+        sleep: sleep,
     }
     unsafe {
         let context = ffi.context(shared)
@@ -128,12 +139,16 @@ fn main() {
     let reading = spawn reads(server)
     var rounds = 0
     var shaped = false
+    var sleep = FirstSleep
     for not shaped and rounds < Rounds {
-        let (made, slept) = round()
+        let (made, slept) = round(sleep)
         rounds += 1
         shaped = made
         let how = if made { "with" } else { "without" }
-        console.eprintln("round {rounds}: a sleep of {Sleep} ms took {slept} ms, {how} the task computing")
+        console.eprintln(
+            "round {rounds}: a sleep of {sleep} ms took {slept} ms, {how} the task computing",
+        )
+        sleep *= 2
     }
     assert(shaped, "in none of {Rounds} rounds did the task compute as the sleep ended: no shape")
     _ = client.close()

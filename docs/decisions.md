@@ -12334,7 +12334,15 @@ most, its sleep of 300 ms took 2,952 ms in five runs of five, and ended
 as main stopped computing. The case holds an order now, not a time: main
 and the task compute until the sleep ended, a round counts if the task
 computed as it did, and code that leaves the timer to a task's end keeps
-main computing until the runner's cap.
+main computing until the runner's cap. The task starts once the worker
+is back in the network's wait, so that its wake goes there, and each
+round sleeps twice as long as the last, six rounds at most, 18.9 s
+together. With the tell turned off at the piece's head, 20 runs of 20,
+one at a time, ran to the runner's cap; with it, 10 runs of 10 made the
+shape in the first round, its sleep of 300 ms taking 401 ms. At a
+quarter of a core 10 runs of 10 made the shape in the first round, in
+0.47 to 0.52 s, and under qemu's emulation of arm64 at 4 CPUs in 0.59 to
+0.60 s.
 
 That worker now tells the monitor as it comes back, under the queue's
 lock, when no worker sleeps, no end keeps the first timer, and the
