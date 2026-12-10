@@ -11820,6 +11820,12 @@ the first whatever is beside it, where a word that was not code refused
 it before: nothing writes there on a task's stack, and on a thread's own
 the test is that much looser than it was.
 
+A walk ends at the trampoline's record without the address beside it. On
+arm64 that is the trampoline's own, where `switch` went, which is no
+return: read as one, the byte before it is another function's, and every
+task's stack had one frame too many at its root, `shown::value` on macOS
+and an address on Linux.
+
 ## What a request allocates is held by a test
 
 PR #51's server and client part took 19, 19 and 23 allocations off a

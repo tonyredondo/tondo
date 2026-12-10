@@ -586,6 +586,12 @@ impl Iterator for Walk {
         }
         let (next, address) = unsafe { (*(fp as *const usize), *((fp + 8) as *const usize)) };
         self.fp = if next > fp { next } else { 0 };
+        // The trampoline's record, a task's first, returns into no call: on
+        // arm64 it holds the trampoline's own address, whose byte before is
+        // another function's.
+        if next == 0 && unsafe { crate::tasks::first_record(fp, self.top) } {
+            return None;
+        }
         (address != 0).then_some(address)
     }
 }
@@ -1544,6 +1550,33 @@ mod tests {
         let bounds = (stack.as_ptr() as usize, stack.as_ptr() as usize + std::mem::size_of_val(&stack));
         assert_eq!(super::walk(usize::MAX - 7, bounds).next(), None);
         assert_eq!(super::walk(usize::MAX - 15, bounds).next(), None);
+    }
+
+    /// A walk ends at the trampoline's record, the first of a task's stack,
+    /// without the address beside it: on arm64 the trampoline's own, which
+    /// is no return.
+    #[test]
+    fn a_walk_ends_at_the_trampolines_record() {
+        #[repr(align(16))]
+        struct Stack([usize; 16]);
+        let mut stack = Stack([0; 16]);
+        let base = stack.0.as_mut_ptr();
+        let at = |index: usize| base as usize + 8 * index;
+        let record = |index: usize, caller: usize, address: usize| unsafe {
+            base.add(index).write(caller);
+            base.add(index + 1).write(address);
+        };
+        let trampoline = crate::tasks::trampoline as *const () as usize;
+        record(0, at(4), 0x1000);
+        record(4, at(14), 0x1010);
+        record(14, 0, trampoline);
+        let walked: Vec<usize> = super::walk(at(0), (at(0), at(16))).collect();
+        assert_eq!(walked, [0x1000, 0x1010]);
+        // Another record whose frame pointer is 0 ends the walk with its
+        // address, as a thread's first does.
+        record(4, 0, 0x1010);
+        let walked: Vec<usize> = super::walk(at(0), (at(0), at(16))).collect();
+        assert_eq!(walked, [0x1000, 0x1010]);
     }
 
     /// Where the chain of frame pointers breaks, a search of the stack
