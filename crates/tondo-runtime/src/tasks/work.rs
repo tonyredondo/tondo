@@ -919,14 +919,18 @@ mod tests {
 
     /// A recorded run's signals wait for a worker's turn, and their wake
     /// went to a worker as any other: a thread back from a RECHECK looks,
-    /// and one that leaves passes the wake on, while they wait.
+    /// and one that leaves passes the wake on, while they wait, and not
+    /// once the turn took them. No other test keeps signals.
     #[test]
     fn a_recorded_runs_signals_are_worth_a_look() {
         let queue = Queue::new();
-        crate::signals::pend(true);
-        let worth = worth_a_look(&queue, 0);
-        crate::signals::pend(false);
-        assert!(worth, "signals that wait for a worker's turn are not worth a look");
+        crate::signals::keep(libc::SIGUSR1);
+        let (pending, worth) = (crate::signals::pending(), worth_a_look(&queue, 0));
+        let taken = crate::signals::take_kept();
+        let (still, worth_after) = (crate::signals::pending(), worth_a_look(&queue, 0));
+        assert!(pending && worth, "signals that wait for a worker's turn are not worth a look");
+        assert_eq!(taken, [libc::SIGUSR1], "the turn took other signals than those kept");
+        assert!(!still && !worth_after, "signals the turn took still count as waiting");
     }
 
     /// A queue whose first timer ends at `at`, with nobody at rest.

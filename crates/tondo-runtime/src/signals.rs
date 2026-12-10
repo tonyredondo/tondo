@@ -49,10 +49,19 @@ pub(crate) fn pending() -> bool {
     PENDS.load(Ordering::SeqCst)
 }
 
-/// Says that signals wait, or not, for the runtime's unit tests.
-#[cfg(test)]
-pub(crate) fn pend(pends: bool) {
-    PENDS.store(pends, Ordering::SeqCst);
+/// Keeps a signal of a recorded run for the worker's next turn, and says
+/// that signals wait (`pending`) under the same lock.
+pub(crate) fn keep(signal: i32) {
+    let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    pending.push(signal);
+    PENDS.store(true, Ordering::SeqCst);
+}
+
+/// The signals kept for the worker's turn, which leaves none waiting.
+pub(crate) fn take_kept() -> Vec<i32> {
+    let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    PENDS.store(false, Ordering::SeqCst);
+    std::mem::take(&mut *pending)
 }
 
 /// What a signal does: goes to the channels that take it, or cancels the
@@ -87,12 +96,7 @@ pub(crate) fn at_turn() {
         }
         return;
     }
-    let pending = {
-        let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-        PENDS.store(false, Ordering::SeqCst);
-        std::mem::take(&mut *pending)
-    };
-    for signal in pending {
+    for signal in take_kept() {
         super::replay::signal_came(turn, signal);
         handle(signal);
     }
@@ -162,11 +166,7 @@ pub(crate) fn start() {
                 // replay, where its recording does.
                 if super::replay::on() {
                     if !super::replay::replaying() {
-                        {
-                            let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-                            pending.push(signal);
-                            PENDS.store(true, Ordering::SeqCst);
-                        }
+                        keep(signal);
                         super::tasks::wake_worker();
                     }
                     continue;
