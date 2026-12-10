@@ -1045,18 +1045,15 @@ fn a_shape_of_request_says_how_far_its_allocations_are() {
 
 /// What a request and its answer allocate, the client and the server both
 /// in one program of a release build, a request at a time on one
-/// connection, on one worker: 200 of them allocate 200 times as many, but
-/// for the waits on the host that a wake ends before what they wait for is
-/// there, each of which makes its `Wait` again (`io::wait_in`), as a
-/// request whose next head or body comes late does, by timing alone. Run in
-/// turns, 320 times alone and 320 at 15 at once each, a POST's 200 went
-/// past 200 × 47 by up to 44 at 8c7b6cb7, 50 at 2ade32e5 and 59 at
-/// d2f09229, and by 57 in CI's musl job at d2f09229. So each shape counts
-/// three windows of 200 and keeps the least, which timing only raises, and
-/// a total 50 or more away from 200 times its count fails, so that an
-/// allocation every few requests shows too, in every window. Each count
-/// holds what the commits of PR #51's HTTP part took off it, from 52, 66
-/// and 63 before them:
+/// connection, on one worker: 200 of them allocate 200 times as many. Each
+/// shape counts three windows of 200 and keeps the least, and a total 50 or
+/// more away from 200 times its count fails, so that an allocation every
+/// few requests shows too, in every window. Up to 7da5355c a POST went past
+/// 200 × 47 by up to 59 here and by 69 in the least of CI's three windows:
+/// the server's wait for the next request made a new `Wait` whenever the
+/// runtime's thread that ended the read of the body still held the last
+/// one, as it often did on a few cores. Each count holds what the commits
+/// of PR #51's HTTP part took off it, from 52, 66 and 63 before them:
 ///
 /// - a GET read whole with `text()`, 33: a body of no bytes sent without a
 ///   box (985eb4c3), the common header values as static texts (eb768afc),

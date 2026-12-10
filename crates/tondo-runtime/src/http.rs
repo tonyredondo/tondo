@@ -213,16 +213,24 @@ pub(crate) fn wait<T: Send + 'static>(future: impl Future<Output = T> + Send + '
     }
     // Wakes the task when the future ends or is dropped.
     struct Done {
-        wait: Arc<Wait>,
+        wait: Option<Arc<Wait>>,
         ended: Arc<(Mutex<bool>, Condvar)>,
         virtual_clock: bool,
     }
     impl Drop for Done {
         fn drop(&mut self) {
+            // The wait is let go before the task can go on: the task keeps it
+            // for its next wait only if nothing else holds it then, and a
+            // thread of the runtime that held it on, as one that the wake
+            // gives way to on a few cores does, made that wait a new one.
+            let (task, claimed) = match self.wait.take() {
+                Some(wait) => (wait.task, wait.claim(0)),
+                None => (std::ptr::null_mut(), false),
+            };
             *self.ended.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
             self.ended.1.notify_all();
-            if self.wait.claim(0) {
-                notify(self.wait.task);
+            if claimed {
+                notify(task);
             }
             if self.virtual_clock {
                 super::clock::external(false);
@@ -236,7 +244,7 @@ pub(crate) fn wait<T: Send + 'static>(future: impl Future<Output = T> + Send + '
     // A virtual clock does not move while its tasks wait on the host.
     let virtual_clock = super::clock::in_domain();
     super::clock::external(true);
-    let done = Done { wait: waiting.clone(), ended: ended.clone(), virtual_clock };
+    let done = Done { wait: Some(waiting.clone()), ended: ended.clone(), virtual_clock };
     let out = slot.clone();
     let handle = runtime().spawn(async move {
         let _done = done;

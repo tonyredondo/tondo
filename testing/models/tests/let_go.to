@@ -1,0 +1,285 @@
+// How a task waits for a future on the HTTP runtime, and how what ends the
+// wait lets go of it (crates/tondo-runtime/src/http.rs: wait and its Done;
+// tasks/waits.rs: Wait::new, parked, block_fully; tasks/cancel.rs; the
+// deadline's timer in tasks/timers.rs). The runtime's thread claims the wait,
+// lets go of it and notifies the task; a cancel or the deadline of a
+// `within` may claim it first. Then the task makes its next wait, which is
+// the one it kept if nothing else holds it.
+//
+// What it assumes of the code, read against it on 2026-12-10:
+// - Every notify of a task comes after a claim that succeeded, and a claim is
+//   one compare-and-swap from nothing: of all that may end a wait, one
+//   claims it. Its own yields notify a task only while it runs, and it takes
+//   them before it goes on. park.to holds that no notify is lost.
+// - A task leaves its wait only when its park returns and the wait is
+//   claimed (`block_fully`). A parked task runs no code, so nothing in it
+//   panics or unwinds there.
+// - What notifies reads the task through the pointer it took from the wait
+//   while it held it, and never the wait again.
+// - The deadline's timer holds the wait until it fires, whether it claims it
+//   or not, and lets go of it after its notify.
+// - After a cancel or a deadline, `wait` drops the future, whose Done claims
+//   nothing, and goes on once Done says it ended.
+import std.model
+
+enum Pc {
+    Waits
+    Left
+    Next
+    Done
+}
+
+enum By {
+    Nobody
+    Runtime
+    Cancel
+    Deadline
+}
+
+enum Stage {
+    Runs
+    Claimed
+    LetGo
+    Ended
+    Notified
+    Over
+}
+
+type World = {
+    task: Pc
+    fired: By
+    // Notifications sent to the task and not yet taken.
+    notes: Int
+    // The task's own hold of the wait while it is in `wait`.
+    local: Bool
+    runtime: Stage
+    runtimeHolds: Bool
+    runtimeOwes: Bool
+    ended: Bool
+    cancelled: Bool
+    cancelOwes: Bool
+    timerArmed: Bool
+    timerHolds: Bool
+    timerOwes: Bool
+    // The task's next wait was a new one.
+    madeNew: Bool
+}
+
+type Code = {
+    // Done lets go of the wait before it notifies (now), or after (before).
+    letGoFirst: Bool
+    // Paths that do not exist in the code: a task that left its wait once
+    // claimed, without the notify.
+    leavesEarly: Bool
+}
+
+fn holders(world: World): Int {
+    // The task keeps the wait for its next (`kept_wait`) all along.
+    1 +
+        (if world.local { 1 } else { 0 }) +
+        (if world.runtimeHolds { 1 } else { 0 }) +
+        (if world.timerHolds { 1 } else { 0 })
+}
+
+fn steps(world: World, code: Code): Array[model.Step[World]] {
+    var next: Array[model.Step[World]] = []
+    match world.task {
+        // `block_fully`: a notification taken, it leaves once the wait is claimed.
+        Pc.Waits if world.notes > 0 => next.push(
+            model.step(
+                "wake",
+                world with {
+                    notes: world.notes - 1
+                    task: if world.fired == By.Nobody { Pc.Waits } else { Pc.Left }
+                },
+            ),
+        )
+        Pc.Waits if code.leavesEarly and world.fired != By.Nobody => next.push(
+            model.step("early", world with { task: Pc.Left }),
+        )
+        // `wait` goes on once Done ended, and lets go of its own hold.
+        Pc.Left if world.ended => next.push(
+            model.step("return", world with { task: Pc.Next, local: false }),
+        )
+        // `Wait::new`: the kept wait when nothing else holds it, else a new one.
+        Pc.Next => next.push(
+            model.step("again", world with { task: Pc.Done, madeNew: holders(world) != 1 }),
+        )
+        _ => {}
+    }
+    // Done, when the future ends or is dropped.
+    let claimed = world.fired == By.Nobody
+    let claim = world with {
+        fired: if claimed { By.Runtime } else { world.fired }
+        runtimeOwes: claimed
+    }
+    let notify = world with {
+        notes: if world.runtimeOwes { world.notes + 1 } else { world.notes }
+        runtimeOwes: false
+    }
+    if code.letGoFirst {
+        match world.runtime {
+            Stage.Runs => next.push(model.step("claim", claim with { runtime: Stage.Claimed }))
+            Stage.Claimed => next.push(
+                model.step("let go", world with { runtime: Stage.LetGo, runtimeHolds: false }),
+            )
+            Stage.LetGo => next.push(
+                model.step("end", world with { runtime: Stage.Ended, ended: true }),
+            )
+            Stage.Ended => next.push(model.step("notify", notify with { runtime: Stage.Over }))
+            _ => {}
+        }
+    } else {
+        match world.runtime {
+            Stage.Runs => next.push(
+                model.step("end", world with { runtime: Stage.Ended, ended: true }),
+            )
+            Stage.Ended => next.push(model.step("claim", claim with { runtime: Stage.Claimed }))
+            Stage.Claimed => next.push(
+                model.step("notify", notify with { runtime: Stage.Notified }),
+            )
+            Stage.Notified => next.push(
+                model.step("let go", world with { runtime: Stage.Over, runtimeHolds: false }),
+            )
+            _ => {}
+        }
+    }
+    // A cancel claims the wait the task is in, under its lock, and notifies.
+    if not world.cancelled and world.task == Pc.Waits {
+        let won = world.fired == By.Nobody
+        next.push(
+            model.step(
+                "cancel",
+                world with {
+                    cancelled: true
+                    fired: if won { By.Cancel } else { world.fired }
+                    cancelOwes: won
+                },
+            ),
+        )
+    }
+    if world.cancelOwes {
+        next.push(
+            model.step("cancel notifies", world with { cancelOwes: false, notes: world.notes + 1 }),
+        )
+    }
+    // The deadline's timer fires, claims if it can, notifies, and lets go.
+    if world.timerArmed and world.timerHolds and not world.timerOwes {
+        let won = world.fired == By.Nobody
+        next.push(
+            model.step(
+                "deadline",
+                world with {
+                    timerArmed: false
+                    fired: if won { By.Deadline } else { world.fired }
+                    timerOwes: won
+                    timerHolds: won
+                },
+            ),
+        )
+    }
+    if world.timerOwes {
+        next.push(
+            model.step(
+                "deadline notifies",
+                world with { timerOwes: false, timerHolds: false, notes: world.notes + 1 },
+            ),
+        )
+    }
+    next
+}
+
+fn start(within: Bool): World {
+    World {
+        task: Pc.Waits
+        fired: By.Nobody
+        notes: 0
+        local: true
+        runtime: Stage.Runs
+        runtimeHolds: true
+        runtimeOwes: false
+        ended: false
+        cancelled: false
+        cancelOwes: false
+        timerArmed: within
+        timerHolds: within
+        timerOwes: false
+        madeNew: false
+    }
+}
+
+// What claimed the wait has notified before the task left it: the task's own
+// hold of the wait lasts until then, so letting go of it before the notify
+// frees nothing the notify reads, and no notification is left for its next
+// wait to take.
+fn stays(): model.Property[World] {
+    model.always(
+        (world: World) {
+            not (world.runtimeOwes or world.cancelOwes or world.timerOwes) or world.task == Pc.Waits
+        },
+        name: "StaysUntilNotified",
+    )
+}
+
+fn nothingLeft(): model.Property[World] {
+    model.always(
+        (world: World) { world.task == Pc.Waits or world.task == Pc.Left or world.notes == 0 },
+        name: "NoNotificationLeft",
+    )
+}
+
+fn kept(): model.Property[World] {
+    model.always((world: World) { not world.madeNew }, name: "NextWaitIsTheOneKept")
+}
+
+// The end: the task went on, and nothing is left to do.
+fn over(world: World): Bool {
+    world.task == Pc.Done and
+        world.runtime == Stage.Over and
+        not world.timerHolds and
+        not world.cancelOwes
+}
+
+fn check(
+    code: Code,
+    within: Bool,
+    holds: Array[model.Property[World]],
+): model.Checked ! model.Violation {
+    model.check(start(within), world => steps(world, code), holds: holds, ends: some(over))
+}
+
+// Done lets go of the wait between its claim and its notify, with a cancel
+// and a deadline that may claim first: the task stays in its wait until
+// notified, and goes on with no notification left over.
+test aWaitIsLetGoBeforeItsWake {
+    let code = Code { letGoFirst: true, leavesEarly: false }
+    let checked = model.expect(check(code, true, [stays(), nothingLeft()]))
+    assert(checked.states == 109, "{checked.states} states")
+}
+
+// With nothing else that holds it, the task's next wait is the one it kept,
+// whenever the runtime's thread goes on after its notify.
+test theNextWaitIsTheOneKept {
+    let code = Code { letGoFirst: true, leavesEarly: false }
+    model.expect(check(code, false, [stays(), nothingLeft(), kept()]))
+}
+
+// What it mends: Done let go of the wait after its notify, and a task that
+// went on first made its next wait a new one.
+test aWaitHeldPastItsWakeIsMadeAgain {
+    let code = Code { letGoFirst: false, leavesEarly: false }
+    match check(code, false, [stays(), nothingLeft(), kept()]) {
+        ok(_) => panic("a wait held past its wake went unseen")
+        err(broken) => assert(broken.property == "NextWaitIsTheOneKept", "{broken}")
+    }
+}
+
+// A task that could leave its claimed wait before the notify would let Done's
+// notify reach it after its wait, which this model would see.
+test aTaskThatLeavesBeforeItsWakeIsSeen {
+    let code = Code { letGoFirst: true, leavesEarly: true }
+    match check(code, true, [stays(), nothingLeft()]) {
+        ok(_) => panic("a task that left before its wake went unseen")
+        err(broken) => assert(broken.property == "StaysUntilNotified", "{broken}")
+    }
+}

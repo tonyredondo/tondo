@@ -12219,3 +12219,57 @@ answers 307 and keeps the connection without reading them. Built by
 main's `tondo` it leaked in 100 runs of 100, in release and recorded, and
 now in none of 100 either way; with the futures ended and that work kept,
 its recorded runs still leaked in 16 of 20.
+
+## A wait on the HTTP runtime lets go of the task's `Wait` before it wakes it
+
+`a_request_allocates_what_it_did` failed in CI at 7da5355c in the least
+of its three windows: "a POST of bytes: 9469 in 200, 69 over 200 × 47,
+past the bound of 50". The entry before this one put the excess in rounds
+of `io::wait_in`. Who called `Wait::new` in the profiles it was drawn
+from says otherwise: in every one of them the server's read of a body and
+the client's send called it 200 times, and the server's wait for a
+connection's next request did not call it in the runs 1 over or less, and
+called it 4 to 30 times in the runs 29 or more over. A task keeps the
+`Wait` it waited with for its next wait when nothing else holds it
+(docs/speed.md, C). The server's task reads a body through `http::wait`,
+whose `Done`, on the runtime's thread, notified the task and only then
+let go of the `Wait`, as a struct's fields drop after its `drop`. When the
+wake let the task run before that thread went on, as on a few cores,
+where a thread that is woken takes the core of the one that woke it, the
+task came to its wait for the next request with the `Wait` still held, and
+made a new one.
+
+`Done` now claims the wait, lets go of it, and only then marks the end and
+notifies. Nothing reads the `Wait` after that: `notify` reaches the task
+through its pointer, which `Done` read from the `Wait` while it held it.
+And the `Wait` lives on until the notify all the same. Every notify of a
+task follows a claim that succeeded (`clock.rs`, `contexts.rs`, `io.rs`,
+`process.rs`, `live.rs`, `tasks/reload.rs`, `tasks/cancel.rs`,
+`tasks/timers.rs`, `http.rs`), and a claim is one compare-and-swap from
+nothing, so one claim ends a wait. Once `Done` has claimed, a cancel or
+the deadline of a `within` fails its own claim and notifies nothing; the
+task's own yields notify it only while it runs, and it takes them before
+it goes on; and `block_fully` leaves the wait only when a park returns
+and the wait is claimed. A parked task runs no code, so nothing in it
+panics or unwinds there, and the check for a deadlock says nothing while
+the work on the host is counted, which `Done` ends after its notify. So
+the task stays in the wait until `Done`'s notify lands, and with it its
+two holds of the `Wait`: the one it keeps and the one of `http::wait`.
+testing/models/tests/let_go.to holds this with a cancel and a deadline
+that may claim first; it finds the new `Wait` of the old order, and it
+fails a task that may leave a wait once claimed, without its notify.
+
+The test's program, built by 7da5355c's `tondo` and by this one's, ran on
+one worker pinned to cores with taskset: 30 times on 2 cores, 30 on 4,
+and 120 four at once on 2. The least window of a POST went past 200 × 47
+by at most 3, 1 and 43 at 7da5355c, and by 0 in every run of this one.
+In 20 profiles of the POST's window on 2 cores, the server's wait for the
+next request made 1 or 2 new `Wait`s in 5 of them at 7da5355c and none in
+any of this one's. The GET and the reply with headers went up to 5 and 6
+over at four at once on 2 cores, with either `tondo` alike. This machine,
+pinned, did not reach CI's 69: four at once on 2 cores came closest.
+
+The row of docs/pending.md about one `Wait` for every round of a wait
+goes: its ground was the reading this entry corrects. In its place, a row
+for `tondo profile show --callers`: only who called `Wait::new` told the
+runs apart, which took Go's `pprof -peek`.
