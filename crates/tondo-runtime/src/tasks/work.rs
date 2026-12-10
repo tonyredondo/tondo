@@ -64,7 +64,7 @@ pub(super) fn stalled(queue: &Queue) -> Stalled {
     // notifies one of them and then ends did so before it left the count,
     // so a count without it finds the task notified.
     let known =
-        RUNTIME_THREADS.load(Ordering::SeqCst) + FOREIGN_WAITING.load(Ordering::SeqCst) + BEFORE.load(Ordering::SeqCst);
+        BEGUN_THREADS.load(Ordering::SeqCst) + FOREIGN_WAITING.load(Ordering::SeqCst) + BEFORE.load(Ordering::SeqCst);
     let unknown_thread = os_threads().is_some_and(|count| count > known);
     // A task notified on its thread of C goes on there, and that thread
     // counts among those waiting for their task until it is back from its

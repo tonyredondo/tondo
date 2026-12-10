@@ -4,8 +4,16 @@
 
 use super::*;
 
-/// Threads the runtime started that still run, the main thread included.
+/// Threads the runtime started that still run, the main thread included,
+/// each counted before the system makes it: those of the system's count at
+/// the program's start that are not these were there before (`BEFORE`).
 pub(crate) static RUNTIME_THREADS: AtomicUsize = AtomicUsize::new(1);
+/// Those that have begun, each counted by itself from its first step to its
+/// last: never more than the system lists, as a thread being made or ending
+/// is there before and after it counts. The check for a deadlock takes such
+/// a thread for one of C's that may call back, and looks again, where
+/// counted early it would hide one of C's and judge a deadlock.
+pub(super) static BEGUN_THREADS: AtomicUsize = AtomicUsize::new(1);
 /// Threads of C waiting in `tondo_rt_callback` for the task they started,
 /// which went on on a worker; while it runs on theirs, they can call back.
 pub(super) static FOREIGN_WAITING: AtomicUsize = AtomicUsize::new(0);
@@ -141,11 +149,13 @@ pub(crate) fn try_spawn_thread(
     impl Drop for Running {
         fn drop(&mut self) {
             crate::diagnostics::retire_here();
+            BEGUN_THREADS.fetch_sub(1, Ordering::SeqCst);
             RUNTIME_THREADS.fetch_sub(1, Ordering::SeqCst);
             self.0.store(true, Ordering::Release);
         }
     }
     extern "C" fn begin(start: *mut libc::c_void) -> *mut libc::c_void {
+        BEGUN_THREADS.fetch_add(1, Ordering::SeqCst);
         RUNTIME_THREAD.with(|runtime| runtime.set(true));
         let start = unsafe { Box::from_raw(start as *mut Start) };
         let _running = Running(start.done);
