@@ -12287,8 +12287,12 @@ fired the timer until a task ended or waited, never if those tasks spun
 waiting for the one asleep. workers_timer_monitor.to makes it with two
 threads of C, one whose sleep wakes the worker in the network's wait and
 one that starts a task that computes, which that worker takes: at
-f74b6ba3 its sleep of 300 ms took 2,952 ms in five runs of five, and
-ended as main stopped computing.
+8184947e, in a first form of the case whose main computed for 3 s at
+most, its sleep of 300 ms took 2,952 ms in five runs of five, and ended
+as main stopped computing. The case holds an order now, not a time: main
+and the task compute until the sleep ended, a round counts if the task
+computed as it did, and code that leaves the timer to a task's end keeps
+main computing until the runner's cap.
 
 That worker now tells the monitor as it comes back, under the queue's
 lock, when no worker sleeps, no end keeps the first timer, and the
