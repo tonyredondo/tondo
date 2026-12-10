@@ -129,8 +129,9 @@ fn index() -> Option<usize> {
 }
 
 /// The code of every object the program had loaded when `find_code`
-/// looked, executable and libraries: where each part starts and ends.
-static CODE: [[AtomicUsize; 2]; 256] = [const { [const { AtomicUsize::new(0) }; 2] }; 256];
+/// looked, executable and libraries: where each part starts and ends, and
+/// 1 where it can be read too.
+static CODE: [[AtomicUsize; 3]; 256] = [const { [const { AtomicUsize::new(0) }; 3] }; 256];
 /// How many parts of `CODE` hold code; none until `find_code` looked.
 static CODES: AtomicUsize = AtomicUsize::new(0);
 static FINDING: AtomicBool = AtomicBool::new(false);
@@ -141,34 +142,46 @@ static FINDING: AtomicBool = AtomicBool::new(false);
 /// thread or, in a copy, by none, for good.
 pub(crate) fn in_code(address: usize) -> bool {
     let count = CODES.load(Ordering::Acquire);
-    CODE[..count].iter().any(|[start, end]| {
+    CODE[..count].iter().any(|[start, end, readable]| {
         let (start, end) = (start.load(Ordering::Relaxed), end.load(Ordering::Relaxed));
-        (start..end).contains(&address) && after_a_call(address, start)
+        let readable = readable.load(Ordering::Relaxed) == 1;
+        (start..end).contains(&address) && (!readable || after_a_call(address, start))
     })
 }
 
-/// Whether `address`, in a part of code from `start`, follows a call, as a
-/// return does. On arm64, GNU ld keeps read-only data in the segment that
-/// runs, as Debian's libraries have it: a word that points there follows
-/// no `bl` nor `blr`. On x86-64 the linkers keep it apart, GNU ld's
-/// `-z separate-code`, lld and tondo's own, and macOS's sections hold only
-/// code.
+/// Whether `address`, in a part of code from `start` that can be read,
+/// follows a call, as a return does. Only on Linux for arm64, where GNU ld
+/// keeps read-only data in the segment that runs, as Debian's libraries
+/// have it: most words that point there follow no call, though about 1 in
+/// 64 does, whose byte before it is a `bl`'s first, 0x94 to 0x97. A part
+/// that runs and cannot be read, as `--execute-only` links it, is taken
+/// whole, as before (`in_code`). On x86-64 the linkers keep data apart, GNU
+/// ld's `-z separate-code`, lld and tondo's own, and macOS's sections hold
+/// only code: there every address in code is taken.
 pub(crate) fn after_a_call(address: usize, start: usize) -> bool {
-    if !cfg!(all(target_os = "linux", target_arch = "aarch64")) {
-        return true;
-    }
+    !cfg!(all(target_os = "linux", target_arch = "aarch64")) || follows_a_call(address, start)
+}
+
+/// Whether the instruction of arm64 before `address`, in code from `start`,
+/// is a call: a `bl`, a `blr`, or one that authenticates its target first,
+/// `blraa`, `blrab`, `blraaz` or `blrabz`.
+fn follows_a_call(address: usize, start: usize) -> bool {
     if !address.is_multiple_of(4) || address < start + 4 {
         return false;
     }
     let call = unsafe { ((address - 4) as *const u32).read() };
-    call & 0xfc00_0000 == 0x9400_0000 || call & 0xffff_fc1f == 0xd63f_0000
+    call & 0xfc00_0000 == 0x9400_0000
+        || call & 0xffff_fc1f == 0xd63f_0000
+        || call & 0xffff_f81f == 0xd63f_081f
+        || call & 0xffff_f800 == 0xd73f_0800
 }
 
 /// Keeps a part of code at `count`, if there is room.
-fn keep(count: &mut usize, start: usize, end: usize) {
-    if let Some([at, to]) = CODE.get(*count) {
+fn keep(count: &mut usize, start: usize, end: usize, readable: bool) {
+    if let Some([at, to, read]) = CODE.get(*count) {
         at.store(start, Ordering::Relaxed);
         to.store(end, Ordering::Relaxed);
+        read.store(readable as usize, Ordering::Relaxed);
         *count += 1;
     }
 }
@@ -229,7 +242,7 @@ pub(crate) fn find_code() {
 fn keep_segments(count: &mut usize, headers: &[libc::Elf64_Phdr], base: usize) {
     for h in headers.iter().filter(|h| h.p_type == libc::PT_LOAD && h.p_flags & libc::PF_X != 0) {
         let start = base.wrapping_add(h.p_vaddr as usize);
-        keep(count, start, start + h.p_memsz as usize);
+        keep(count, start, start + h.p_memsz as usize, h.p_flags & libc::PF_R != 0);
     }
 }
 
@@ -251,7 +264,7 @@ pub(crate) fn find_code() {
                 false => unsafe { getsectiondata(header, c"__TEXT".as_ptr(), c"__text".as_ptr(), &mut size) },
             };
             if !at.is_null() {
-                keep(&mut count, at as usize, at as usize + size as usize);
+                keep(&mut count, at as usize, at as usize + size as usize, true);
             }
         }
         CODES.store(count, Ordering::Release);
@@ -512,4 +525,33 @@ fn run(
         }
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// A return on arm64 follows a call: a `bl`, a `blr`, or one that
+    /// authenticates its target. Not the start of a part of code, as
+    /// nothing in the part comes before it, nor an address within an
+    /// instruction, nor one past an instruction that calls nothing.
+    #[test]
+    fn a_return_on_arm64_follows_a_call() {
+        #[repr(align(4))]
+        struct Instructions([u32; 8]);
+        static PART: Instructions = Instructions([
+            0x9400_0010, // bl .+0x40
+            0x97ff_fff0, // bl .-0x40
+            0xd63f_0020, // blr x1
+            0xd73f_0822, // blraa x1, x2
+            0xd73f_0c22, // blrab x1, x2
+            0xd63f_083f, // blraaz x1
+            0xd63f_0c3f, // blrabz x1
+            0xd503_201f, // nop
+        ]);
+        let start = PART.0.as_ptr() as usize;
+        let past = |index: usize| super::follows_a_call(start + 4 * (index + 1), start);
+        assert!((0..7).all(past), "the return of each call");
+        assert!(!past(7), "past a nop");
+        assert!(!super::follows_a_call(start, start), "the part's start");
+        assert!(!super::follows_a_call(start + 6, start), "within an instruction");
+    }
 }

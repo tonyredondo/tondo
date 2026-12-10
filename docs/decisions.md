@@ -11786,13 +11786,20 @@ links to others that have gone too; over every case of a debug build,
 the whole chain took none, and kept more frames of compiled code.
 
 Code there is an address of a segment that runs, of the executable or of
-a library it loaded, and on arm64 one that follows a `bl` or a `blr`, as
-every return does. GNU ld on arm64 keeps read-only data in the segment
-that runs, as CI's native runners link the runtime's tests and as Debian
-builds its libraries, where lld, which links them across, and tondo's own
-linker keep it apart: there a word into a constant counted as code, and
-the search's test took a record whose chain ended at one. On x86-64 GNU
-ld keeps it apart too, since 2.31 (`-z separate-code`).
+a library it loaded, and on Linux for arm64 one that follows a call, as a
+return does: a `bl`, a `blr`, or one of the calls that authenticate their
+target first, `blraa`, `blrab`, `blraaz` and `blrabz`. GNU ld on arm64
+keeps read-only data in the segment that runs, as CI's native runners
+link the runtime's tests and as Debian builds its libraries, where lld,
+which links them across, and tondo's own linker keep it apart: there a
+word into a constant counted as code, and the search's test took a
+record whose chain ended at one. About 1 in 64 such words still follows
+what reads as a call, whose byte before it is a `bl`'s first, 0x94 to
+0x97, and counts as code; the chain must hold past it too. A segment that
+runs and cannot be read, as `--execute-only` links one, is taken whole,
+as before, since its instructions cannot be read. On x86-64 GNU ld keeps
+data apart too, since 2.31 (`-z separate-code`), and macOS's sections of
+code hold only code: there the segment alone says it.
 
 ## What a request allocates is held by a test
 
