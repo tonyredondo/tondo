@@ -1,0 +1,23 @@
+// The tasks of an array that `waitOrCancel()` waits for stay the array's:
+// the group that gathers them lets go of its own reference to each, and
+// the array's last one frees them. Round after round of more tasks than a
+// thread keeps blocks for, so that a block freed while the array held it
+// would be the allocator's again when the array let go.
+import std.console
+
+fn square(n: Int): Int ! String {
+    n * n
+}
+
+fn main(): !String {
+    var total = 0
+    for _ in 0..50 {
+        let jobs = for n in 0..200 { spawn square(n) }
+        for value in jobs.waitOrCancel()? {
+            total += value
+        }
+    }
+    console.println("{total}")
+}
+
+// expect-stdout: 132335000

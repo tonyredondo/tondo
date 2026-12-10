@@ -309,8 +309,9 @@ pub unsafe extern "C" fn tondo_rt_group_take(group: *mut GroupObject, index: i64
     }
 }
 
-/// Releases a `Group`: the last reference waits for its remaining tasks
-/// and frees their results.
+/// Releases a `Group`: the last reference waits for its remaining tasks,
+/// cancelling them as a join's last reference does, and lets go of its
+/// reference to each join, which frees those that nothing else holds.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_group_release(group: *mut GroupObject) {
     if group.is_null() {
@@ -321,10 +322,18 @@ pub unsafe extern "C" fn tondo_rt_group_release(group: *mut GroupObject) {
             return;
         }
         std::sync::atomic::fence(Ordering::Acquire);
-        // Each join finishes before it is freed, and with it the last use
-        // of the group by its task; tasks still running read `entries`.
+        // Each task finishes before the group goes, and with it the last
+        // use of the group by its task; tasks still running read `entries`.
+        // A join may be held elsewhere too, as an array's whose tasks
+        // `waitOrCancel()` gathered here: the group lets go of its own
+        // reference only (`tondo_rt_group_add`).
         for index in 0..(*group).entries.len() {
-            free_join((&(*group).entries)[index].join);
+            let join = (&(*group).entries)[index].join;
+            if cancelled() || crate::panics::cleaning() {
+                cancel_join(join);
+            }
+            finish(join, true);
+            tondo_rt_join_release(join);
         }
         LIVE_OBJECTS.gone();
         let mut group = Box::from_raw(group);
