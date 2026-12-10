@@ -22,7 +22,10 @@ import std.time
 /// good. Where `/proc` is, its states tell the two apart; elsewhere, as on
 /// macOS, whose `launchd` reaps what is left to it, the shell's own `kill`
 /// asks, which takes a group as `-<id>` (dash's refuses `--`, and an image
-/// as small as `debian:stable-slim` has no `kill` program).
+/// as small as `debian:stable-slim` has no `kill` program). macOS's passes
+/// over a zombie: of a group only zombies are left in, until `launchd`
+/// reaps them, it says it may not signal it rather than that there is
+/// none, and every process of this group is the program's own.
 fn left(group: Int): String {
     if fs.exists("/proc/self/stat") {
         // A process's state, parent and group follow its name, in parentheses.
@@ -38,7 +41,11 @@ fn left(group: Int): String {
             ok(done) if done.statuses.all(stage => stage.success) => "yes"
             ok(done) => {
                 let said = String.fromBytes(done.stderr) ?? ""
-                if said.contains("No such process") { "no" } else { "could not ask: {said.trim()}" }
+                if said.contains("No such process") or said.contains("Operation not permitted") {
+                    "no"
+                } else {
+                    "could not ask: {said.trim()}"
+                }
             }
             err(error) => "could not ask: {error}"
         }
