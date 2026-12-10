@@ -11810,9 +11810,12 @@ them with the compiler of each, leaving out those that moved no count:
 | A body read whole in one chunk as it came | 34 | 47 | 41 |
 | One empty body a Client | 33 | 47 | 40 |
 
-It is held on Linux, where glibc and musl give the same on x86-64.
-macOS allocates more, as there the first lock of a mutex allocates the
-system's, and is not held.
+It is held on Linux, where glibc and musl give the same on x86-64, and
+glibc on arm64 the same again: 6,601, 9,400 and 8,000 in 200 under
+qemu, the POST 9,403 once in five runs. macOS allocates more, as there
+the first lock of a mutex allocates the system's, and is not held: on an
+M2, 7,383 or 7,384, 11,400 or 11,401 and 8,800 in 200 in five runs,
+some 37, 57 and 44 a request.
 
 Against main, by the whole rule, http hello 1x1000 went from 49,000 to
 30,000 allocations and from 20.54 MB to 11.49 MB a run, in the same time

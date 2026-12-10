@@ -169,6 +169,12 @@ fn first_to_find() -> bool {
 /// own and the vDSO's, from the headers the kernel gave it. glibc's
 /// `dl_iterate_phdr` there calls `__tls_get_addr`, which a static build for
 /// arm64 lacks: a call to 0.
+///
+/// An object loaded after it looked, as an `ffi.Library` opened later, is
+/// not code to `in_code`: a chain through its frames does not hold
+/// (`trace::holds`), so the search of the stack takes a record above them
+/// whose chain holds, or none and walks from the frame pointer. It may
+/// lose the frames below them, and never takes a stray.
 #[cfg(target_os = "linux")]
 pub(crate) fn find_code() {
     unsafe extern "C" fn object(info: *mut libc::dl_phdr_info, _: libc::size_t, count: *mut libc::c_void) -> i32 {
