@@ -1516,6 +1516,11 @@ fn every_debugged_program_s_end_reaches_the_editor() {
         libc::CPU_SET(0, &mut one);
         libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &one);
     }
+    // The program's debug build, made once here where the adapter's launch
+    // finds it, so that no round's time holds a build: the first round's
+    // took 16 s and more of its 20 under emulation, beside the other tests.
+    let built = common::command(tondo).args(["run", "--debug"]).arg(&program).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     let ipc_first = ipc_counts();
     let mut left_before = 0;
     let errors = dir.join("adapter.err");
@@ -1549,7 +1554,9 @@ fn every_debugged_program_s_end_reaches_the_editor() {
         send("initialize", json!({ "adapterID": "tondo" })).unwrap();
         send("launch", json!({ "program": program })).unwrap();
         send("configurationDone", json!({})).unwrap();
-        // As VS Code does while a program runs: its tasks, often.
+        // As VS Code does while a program runs: its tasks, often. A round
+        // takes well under a second, its build from the cache: 20 s is a
+        // hang's.
         let begun = std::time::Instant::now();
         let deadline = begun + std::time::Duration::from_secs(20);
         let mut said = Vec::new();
