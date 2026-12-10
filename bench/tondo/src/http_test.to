@@ -1,4 +1,3 @@
-import std.diagnostics
 import std.embed
 import std.http
 import std.net
@@ -165,16 +164,21 @@ fn roundTrips(stream: net.Stream, count: Int): Int ! net.NetError {
 
 /// A timer always pending, as a server has one, until `stop`: each sleep
 /// ends by its time, the last one too, as one cut short would leave its
-/// timer among the others, for the rows after it.
-fn keepsATimer(stop: sync.Atomic[Bool]) {
+/// timer among the others, for the rows after it. `asleep` is set as it
+/// goes to sleep the first time.
+fn keepsATimer(stop: sync.Atomic[Bool], asleep: sync.Atomic[Bool]) {
     for not stop.load() {
+        asleep.store(true)
         time.sleep(time.milliseconds(250))
     }
 }
 
-/// Once the timer of a task asleep is set.
-fn timerSet() {
-    for not diagnostics.metrics().any(each => each.name == "timers.pending" and each.value > 0) {}
+/// Once the timer of a task asleep is set: its task said it goes to sleep,
+/// and has had time to. Not by the program's metrics, which a program that
+/// reads them counts from its start, every allocation of every row too.
+fn timerSet(asleep: sync.Atomic[Bool]) {
+    for not asleep.load() {}
+    time.sleep(time.milliseconds(10))
 }
 
 test net {
@@ -185,8 +189,9 @@ test net {
     assert(testing.bench("echo 1x1000", () => roundTrips(stream, 1000))? == 7890)
     // The same with a timer pending all along.
     let stop = sync.Atomic(false)
-    let sleeper = spawn keepsATimer(stop)
-    timerSet()
+    let asleep = sync.Atomic(false)
+    let sleeper = spawn keepsATimer(stop, asleep)
+    timerSet(asleep)
     assert(testing.bench("echo 1x1000 with a timer", () => roundTrips(stream, 1000))? == 7890)
     stop.store(true)
     sleeper.wait()
