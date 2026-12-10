@@ -4,7 +4,7 @@
 //! as a stream of `std.io`.
 
 use super::native::{self, NativeObject};
-use super::tasks::{CANCELLED, HOST_WORK, Wait, current, notify};
+use super::tasks::{CANCELLED, HOST_WORK, Wait, current};
 use super::{ArrayHeader, Str, element};
 use crate::array_items;
 use crate::io::{Host, Mode, StreamObject};
@@ -219,19 +219,11 @@ pub(crate) fn wait<T: Send + 'static>(future: impl Future<Output = T> + Send + '
     }
     impl Drop for Done {
         fn drop(&mut self) {
-            // The wait is let go before the task can go on: the task keeps it
-            // for its next wait only if nothing else holds it then, and a
+            // The wait is let go before the task can go on (`Wait::fire`): a
             // thread of the runtime that held it on, as one that the wake
             // gives way to on a few cores does, made that wait a new one.
-            let (task, claimed) = match self.wait.take() {
-                Some(wait) => (wait.task, wait.claim(0)),
-                None => (std::ptr::null_mut(), false),
-            };
-            // The notify comes before the end: a task that a notification
-            // meant for another of its waits let out of this one once claimed
-            // waits in `wait` for the end, so it is there until notified.
-            if claimed {
-                notify(task);
+            if let Some(wait) = self.wait.take() {
+                Wait::fire(wait, 0);
             }
             *self.ended.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
             self.ended.1.notify_all();

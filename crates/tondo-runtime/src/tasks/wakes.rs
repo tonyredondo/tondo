@@ -13,7 +13,7 @@ use std::collections::{HashMap, VecDeque};
 const KEPT: usize = 16;
 
 /// What a task did: parked, waiting on `on` (a `blocked_kind`) where
-/// `frames` say; ran, after what claimed its wait (`Wait::fired`), or
+/// `frames` say; ran, after what claimed its wait (`Wait::index`), or
 /// `NONE` when it was in none; or took a value task `from` handed it.
 #[derive(Clone)]
 pub(crate) enum Did {
@@ -60,7 +60,7 @@ pub(super) fn ran(task: *mut Task) {
     let task = unsafe { &*task };
     lock_unseen(&task.waiting_lock);
     // The task holds its wait until it clears this, under the same lock.
-    let by = unsafe { task.waiting.as_ref() }.map_or(NONE, |wait| wait.fired.load(Ordering::Acquire));
+    let by = unsafe { task.waiting.as_ref() }.map_or(NONE, Wait::index);
     unlock(&task.waiting_lock);
     keep(task.id, Did::Ran { by });
 }

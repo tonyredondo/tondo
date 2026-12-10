@@ -137,13 +137,13 @@ pub unsafe extern "C" fn tondo_rt_group_add(group: *mut GroupObject, join: *mut 
             None
         };
         unlock(&j.lock);
-        woken.into_iter().for_each(notify);
+        woken.into_iter().for_each(Claim::deliver);
     }
 }
 
 /// Records that the task at `index` finished; called under its join's
-/// lock. Returns the task to notify, if one waits.
-pub(super) unsafe fn group_completed(group: *mut GroupObject, index: usize) -> Option<*mut Task> {
+/// lock. Returns the claim to deliver, if a task waits.
+pub(super) unsafe fn group_completed(group: *mut GroupObject, index: usize) -> Option<Claim> {
     unsafe {
         let g = &mut *group;
         lock(&g.lock);
@@ -159,7 +159,7 @@ pub(super) unsafe fn group_completed(group: *mut GroupObject, index: usize) -> O
         if g.entries[index].fallible && g.failed.is_none() && *(*join).result != 0 {
             g.failed = Some(index);
         }
-        let woken = g.waiter.take().filter(|&(wait, i)| (*wait).claim(i)).map(|(wait, _)| (*wait).task);
+        let woken = g.waiter.take().and_then(|(wait, i)| (*wait).claim(i));
         unlock(&g.lock);
         woken
     }

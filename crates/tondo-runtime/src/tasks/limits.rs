@@ -50,13 +50,13 @@ impl Limit {
         places.taken -= 1;
         let mut woken = None;
         while let Some(wait) = places.waiting.pop_front() {
-            if unsafe { (*wait).claim(0) } {
-                woken = Some(unsafe { (*wait).task });
+            woken = unsafe { (*wait).claim(0) };
+            if woken.is_some() {
                 break;
             }
         }
         unlock(&self.lock);
-        woken.into_iter().for_each(notify);
+        woken.into_iter().for_each(Claim::deliver);
     }
 }
 

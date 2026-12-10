@@ -12599,3 +12599,80 @@ http rows within 0.4%, but `http echo 1MiB` at 1.5% more, a row whose
 instructions read 1.2% fewer against the same main at 9aeac39a, in the
 same time; and bench/workers' round of stand-ins 70.6% fewer, 3.4%
 faster.
+
+## A task goes on from a wait only once its claim is delivered
+
+Decision 392. A task left a wait as soon as its park returned and the
+wait was claimed, and a park returns on any notification the task holds,
+which could be one meant for no wait it was in. `io::wait_in` returned
+when its future was ready without claiming its `Wait`: a wake during
+that poll left the task notified, and a waker the future kept could claim
+that wait and notify the task at any time after, even once the task had
+ended. `live::park` could be let go before it waited. With such a
+notification, a task went on once its present wait was claimed, before
+the claimer notified it: what the claimer hands it, as a channel's value
+written after the claim, could still be on its way, and the notify could
+reach a task that had ended, its `Task` freed or another's. Most of the
+runtime's claims notify after letting go of a lock, so all had the
+window; the entry before closed it in `http::wait` alone.
+
+A claim is now a `Claim`, which its claimer delivers: it notifies the
+task, then marks the wait delivered, a bit beside the claim's index in
+the wait's word, and touches neither after. `block_fully` leaves a wait
+once it is delivered, and reads what the claimer handed it after the
+mark. A task notified before the mark, as one let out by a notification
+its earlier wait left, spins until the mark, then gives its thread up
+between looks, as the claimer waits for nothing in between. Giving it
+up, the task leaves Tondo code, as a task that waits on its thread does.
+Otherwise a claimer short of memory inside an allocation between its
+claim and its delivery, which waits for the collector, would wait for a
+stop of the world that waits for the task, which waits for the claimer,
+until the stop's timeout; a unit test holds that a stop goes on while a
+task waits for a delivery. A task's own claim, as a cancelled task's in
+`parked`, goes from nothing to delivered in one compare-and-swap.
+`notify` is the delivery's alone, so nothing but a claim notifies a
+task. `CANCELLED` and `DEADLINE` are now below 2^62, as an index takes a
+bit more.
+
+Three exits give a wait away and leave without `block_fully`, and each
+ends it as `Wait::leave` does: the task claims the wait itself or, when
+another claimed it first, waits for that delivery, so nothing notifies
+it of that wait once it left. `io::wait_in` does so when its future is
+ready, and a waker the future keeps then finds the wait claimed;
+`live::park` when the barrier was let go before it waited; and
+`io::host_cancellable` gives up at once with its own claim as cancelled.
+Every other wait, a channel's send, receive and `select`, a join, a
+group, a limit, a lock, `updateWhen`, a semaphore, a barrier, a
+context's computed value, a sleep, the virtual clock, a process's reaping
+and a panic held for a patch, gives itself away only after the check
+that it must wait failed under the same lock, and then blocks.
+
+Between a claim and its delivery, a claimer lets go of the lock it
+claimed under, writes what it hands, records for the tools, or takes a
+short spin lock, as a join takes its group's; it never parks, switches
+tasks or waits for the baton, and a task that waits for a delivery holds
+no lock. The runtime's unit tests, and a runtime built with
+`TONDO_RUNTIME_HEAP_CHECKS=1`, which the Nightly runs the cases, the
+examples and the models with, count each thread's claims not delivered,
+and fault if one is left where the thread parks, a task switches out, a
+thread waits for the baton, or a task waits for a delivery; a `Claim`
+dropped undelivered faults there too. A release pays nothing for it. So
+a task that waits for a delivery never waits for a claimer that needs
+its worker. With one worker, as `TONDO_WORKERS=1`, `--schedules`, a
+recorded run and its replay have, a task of that worker delivers its
+claims before it switches out, and `--schedules` changes tasks only at a
+switch: the claimer a task waits for there is another thread, of the
+pool, the HTTP runtime, the timers or a tool, which needs no worker. In
+a recorded run or a replay, a thread of C that runs the program holds
+the baton from its claim to its delivery, so none is between the two
+while the task that waits holds the baton.
+
+testing/models/tests/deliver.to gives a task a ready future whose waker
+may wake it then or later, a wait on a channel that a sender and a cancel
+may claim, and its end: in 48 states every claim is delivered before the
+task goes on, it reads what the sender handed it, and nothing touches it
+or its wait after it ended. A delivery that marks before it notifies, a
+ready future's wait left unclaimed, and the code before, which left a
+wait once claimed, each break it. In let_go.to the task now leaves once
+its wait is delivered and `Done` uses `Wait::fire`, in 452 states; with
+delivered waits, the end of an HTTP wait may come before its delivery.

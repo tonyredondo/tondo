@@ -10,7 +10,7 @@
 //!
 //! A worker runs one test at a time, so there is at most one domain.
 
-use super::tasks::{CANCELLED, Task, Wait, current, notify};
+use super::tasks::{CANCELLED, Claim, Task, Wait, current};
 use std::collections::BinaryHeap;
 use std::sync::{Arc, Mutex};
 
@@ -139,7 +139,7 @@ pub(crate) fn in_domain() -> bool {
 /// Moves the domain on while none of its tasks can run.
 fn drive() {
     loop {
-        let mut wake: Vec<*mut Task> = Vec::new();
+        let mut wake: Vec<Claim> = Vec::new();
         {
             let mut guard = domain();
             let Some(d) = guard.as_mut() else { return };
@@ -152,17 +152,13 @@ fn drive() {
                 // `settle` ends where the clock is.
                 Some((wait, None)) => {
                     d.settles += 1;
-                    if wait.claim(0) {
-                        wake.push(wait.task);
-                    }
+                    wake.extend(wait.claim(0));
                 }
                 // `advance` visits each deadline up to its target.
                 Some((wait, Some(target))) if next.is_none_or(|at| at > target) => {
                     d.now = target;
                     d.explicit += 1;
-                    if wait.claim(0) {
-                        wake.push(wait.task);
-                    }
+                    wake.extend(wait.claim(0));
                 }
                 waiter => {
                     let Some(at) = next else {
@@ -177,16 +173,12 @@ fn drive() {
                     d.now = at;
                     while d.timers.peek().is_some_and(|t| t.at == at) {
                         let timer = d.timers.pop().unwrap();
-                        if timer.wait.claim(timer.index) {
-                            wake.push(timer.wait.task);
-                        }
+                        wake.extend(timer.wait.claim(timer.index));
                     }
                 }
             }
         }
-        for task in wake {
-            notify(task);
-        }
+        wake.into_iter().for_each(Claim::deliver);
         let mut guard = domain();
         let Some(d) = guard.as_mut() else { return };
         d.driving = false;

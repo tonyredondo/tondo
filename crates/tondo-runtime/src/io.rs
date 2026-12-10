@@ -3,7 +3,7 @@
 //! may block runs on host threads while the task waits, so it never holds a
 //! worker.
 
-use super::tasks::{HOST_WORK, Wait, current, notify};
+use super::tasks::{HOST_WORK, Wait, current};
 use super::{ArrayHeader, LIVE_OBJECTS, Str, str_bytes};
 use crate::array_items;
 use std::collections::VecDeque;
@@ -53,16 +53,15 @@ pub(crate) fn host<R: Send + 'static>(long: bool, job: impl FnOnce() -> R + Send
         *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(value);
         // The task is runnable before the work ends, so no worker can
         // see a moment with neither and report a deadlock.
-        if waiting.claim(0) {
-            notify(waiting.task);
-        }
+        Wait::fire(waiting, 0);
         if virtual_clock {
             super::clock::external(false);
         }
         super::tasks::host_work_ended();
     });
     // SAFETY: only the work claims `wait`, after `job` has run, and
-    // `block_fully` returns only then, even for a cancelled task.
+    // `block_fully` returns only once it delivered the claim, even for a
+    // cancelled task.
     submit(unsafe { std::mem::transmute::<Box<dyn FnOnce() + Send + '_>, Job>(work) }, long);
     wait.block_fully();
     result.lock().unwrap_or_else(|e| e.into_inner()).take().expect("the host operation finished")
@@ -103,9 +102,7 @@ pub(crate) fn host_cancellable<R: Send + 'static>(
             let value = job();
             *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(value);
             super::tasks::stalls::here(super::tasks::stalls::Point::Give);
-            if waiting.claim(0) {
-                notify(waiting.task);
-            } else {
+            if !Wait::fire(waiting, 0) {
                 drop(slot.lock().unwrap_or_else(|e| e.into_inner()).take());
             }
             if virtual_clock {
@@ -116,9 +113,9 @@ pub(crate) fn host_cancellable<R: Send + 'static>(
         true,
     );
     // Giving up, the task claims its wait itself, or, when the work claimed
-    // it first, takes the notification the work gave, as any wait does.
+    // it first, waits for its delivery, as any wait does.
     let cancelled =
-        if give_up && wait.claim(super::tasks::CANCELLED) { true } else { wait.block() == super::tasks::CANCELLED };
+        if give_up && wait.claim_own(super::tasks::CANCELLED) { true } else { wait.block() == super::tasks::CANCELLED };
     if cancelled {
         on_cancel();
         return None;
@@ -149,6 +146,9 @@ fn wait_in<T>(context: bool, future: impl std::future::Future<Output = T>) -> Op
         // it wakes: a wait of closing would take the wake meant for that one.
         close_later(let_go);
         if let Poll::Ready(value) = polled {
+            // The future may keep the waker, and wake it later: the task
+            // ends the wait first, as it waits on it no more.
+            wait.leave();
             return Some(value);
         }
         HOST_WORK.fetch_add(1, Ordering::SeqCst);

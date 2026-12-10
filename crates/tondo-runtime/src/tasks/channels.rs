@@ -395,26 +395,27 @@ pub unsafe extern "C" fn tondo_rt_sender_copy(sender: *mut SenderObject) -> *mut
     sender
 }
 
-/// The first waiter of `queue` whose wait it can still claim, removed;
-/// waiters another operation claimed first are dropped.
-pub(super) unsafe fn claim_first(queue: &mut Queue) -> Option<*mut Waiter> {
+/// The first waiter of `queue` whose wait it can still claim, removed,
+/// with its claim; waiters another operation claimed first are dropped.
+pub(super) unsafe fn claim_first(queue: &mut Queue) -> Option<(*mut Waiter, Claim)> {
     while let Some(waiter) = unsafe { queue.pop() } {
-        if unsafe { (*(*waiter).wait).claim((*waiter).index) } {
-            return Some(waiter);
+        if let Some(claim) = unsafe { (*(*waiter).wait).claim((*waiter).index) } {
+            return Some((waiter, claim));
         }
     }
     None
 }
 
-/// Ends the waits of a channel that just closed; returns who to notify.
-pub(super) unsafe fn close_waits(c: &mut ChannelObject) -> Vec<*mut Task> {
+/// Ends the waits of a channel that just closed; returns the claims to
+/// deliver.
+pub(super) unsafe fn close_waits(c: &mut ChannelObject) -> Vec<Claim> {
     c.closed = true;
     let mut woken = Vec::new();
     while let Some(waiter) = unsafe { c.receiving.pop().or_else(|| c.sending.pop()) } {
         unsafe {
-            if (*(*waiter).wait).claim((*waiter).index) {
+            if let Some(claim) = (*(*waiter).wait).claim((*waiter).index) {
                 (*waiter).state = CLOSED;
-                woken.push((*(*waiter).wait).task);
+                woken.push(claim);
             }
         }
     }
@@ -424,16 +425,15 @@ pub(super) unsafe fn close_waits(c: &mut ChannelObject) -> Vec<*mut Task> {
 pub(super) const CLOSED_MESSAGE: &str = "cannot send on this channel: it was closed";
 
 /// Moves the value at `value` into the channel if it can without waiting,
-/// with the channel locked: `Some(task)` with a receiver to notify, or
+/// with the channel locked: `Some(claim)` with a receiver's to deliver, or
 /// `None` when it must wait.
-pub(super) unsafe fn try_send(c: &mut ChannelObject, value: *mut u8) -> Option<Option<*mut Task>> {
+pub(super) unsafe fn try_send(c: &mut ChannelObject, value: *mut u8) -> Option<Option<Claim>> {
     unsafe {
-        if let Some(receiver) = claim_first(&mut c.receiving) {
+        if let Some((receiver, claim)) = claim_first(&mut c.receiving) {
             std::ptr::copy_nonoverlapping(value, (*receiver).value, c.size);
             (*receiver).state = MOVED;
-            let task = (*(*receiver).wait).task;
-            tools::handed(current_id(), (*task).id);
-            return Some(Some(task));
+            tools::handed(current_id(), (*claim.task()).id);
+            return Some(Some(claim));
         }
         if c.count < c.capacity {
             tools::sent(c as *const ChannelObject as usize, c.count, current_id());
@@ -447,8 +447,8 @@ pub(super) unsafe fn try_send(c: &mut ChannelObject, value: *mut u8) -> Option<O
 
 /// Takes the next value into `out` if it can without waiting, with the
 /// channel locked: `Some((found, task))`, where `found` is false once the
-/// channel is closed and empty and `task` is a sender to notify.
-pub(super) unsafe fn try_receive(c: &mut ChannelObject, out: *mut u8) -> Option<(bool, Option<*mut Task>)> {
+/// channel is closed and empty and `claim` a sender's to deliver.
+pub(super) unsafe fn try_receive(c: &mut ChannelObject, out: *mut u8) -> Option<(bool, Option<Claim>)> {
     unsafe {
         if c.count > 0 {
             let channel = c as *const ChannelObject as usize;
@@ -456,22 +456,21 @@ pub(super) unsafe fn try_receive(c: &mut ChannelObject, out: *mut u8) -> Option<
             c.buffer.pop(out, c.size);
             c.count -= 1;
             // A sender waiting for room moves its value in.
-            let woken = claim_first(&mut c.sending).map(|sender| {
-                tools::sent(channel, c.count, (*(*(*sender).wait).task).id);
+            let woken = claim_first(&mut c.sending).map(|(sender, claim)| {
+                tools::sent(channel, c.count, (*claim.task()).id);
                 c.buffer.push((*sender).value, c.size);
                 c.count += 1;
                 (*sender).state = MOVED;
-                (*(*sender).wait).task
+                claim
             });
             return Some((true, woken));
         }
         // A rendezvous: take the value from a waiting sender.
-        if let Some(sender) = claim_first(&mut c.sending) {
+        if let Some((sender, claim)) = claim_first(&mut c.sending) {
             std::ptr::copy_nonoverlapping((*sender).value, out, c.size);
             (*sender).state = MOVED;
-            let task = (*(*sender).wait).task;
-            tools::handed((*task).id, current_id());
-            return Some((true, Some(task)));
+            tools::handed((*claim.task()).id, current_id());
+            return Some((true, Some(claim)));
         }
         if c.closed {
             return Some((false, None));
@@ -505,7 +504,7 @@ pub unsafe extern "C" fn tondo_rt_channel_send(sender: *mut SenderObject, value:
         }
         if let Some(woken) = try_send(c, value) {
             unlock(&c.lock);
-            woken.into_iter().for_each(notify);
+            woken.into_iter().for_each(Claim::deliver);
             return;
         }
         let wait = Wait::new();
@@ -559,7 +558,7 @@ pub unsafe extern "C" fn tondo_rt_channel_offer(sender: *mut SenderObject, value
         }
         if let Some(woken) = try_send(c, value) {
             unlock(&c.lock);
-            woken.into_iter().for_each(notify);
+            woken.into_iter().for_each(Claim::deliver);
             return SENT;
         }
         if wait == 0 {
@@ -612,7 +611,7 @@ pub(crate) unsafe fn offer_new(sender: *mut SenderObject, value: *mut u8) {
         let same = c.count > 0 && (0..size).all(|at| c.buffer.byte(last + at) == *value.add(at));
         let woken = if c.closed || same { None } else { try_send(c, value) };
         unlock(&c.lock);
-        woken.flatten().into_iter().for_each(notify);
+        woken.flatten().into_iter().for_each(Claim::deliver);
     }
 }
 
@@ -630,7 +629,7 @@ pub(crate) unsafe fn offer_latest(sender: *mut SenderObject, value: *mut u8) {
         }
         let woken = if c.closed { None } else { try_send(c, value) };
         unlock(&c.lock);
-        woken.flatten().into_iter().for_each(notify);
+        woken.flatten().into_iter().for_each(Claim::deliver);
     }
 }
 
@@ -656,7 +655,7 @@ pub unsafe extern "C" fn tondo_rt_channel_receive(channel: *mut ChannelObject, o
         lock(&c.lock);
         if let Some((found, woken)) = try_receive(c, out) {
             unlock(&c.lock);
-            woken.into_iter().for_each(notify);
+            woken.into_iter().for_each(Claim::deliver);
             return found as u8;
         }
         let wait = Wait::new();
@@ -695,7 +694,7 @@ pub unsafe extern "C" fn tondo_rt_channel_close(sender: *mut SenderObject) {
         lock(&c.lock);
         let woken = if c.closed { Vec::new() } else { close_waits(c) };
         unlock(&c.lock);
-        woken.into_iter().for_each(notify);
+        woken.into_iter().for_each(Claim::deliver);
     }
 }
 
@@ -730,7 +729,7 @@ pub unsafe extern "C" fn tondo_rt_sender_release(sender: *mut SenderObject) {
         c.senders = 0;
         let woken = if !c.closed { close_waits(c) } else { Vec::new() };
         unlock(&c.lock);
-        woken.into_iter().for_each(notify);
+        woken.into_iter().for_each(Claim::deliver);
         tondo_rt_receiver_release(channel);
     }
 }
@@ -751,13 +750,13 @@ pub unsafe extern "C" fn tondo_rt_receiver_release(channel: *mut ChannelObject) 
                 lock(&c.lock);
                 let mut woken = Vec::new();
                 if discarding(c) {
-                    while let Some(waiter) = claim_first(&mut c.sending) {
+                    while let Some((waiter, claim)) = claim_first(&mut c.sending) {
                         (*waiter).state = DISCARDED;
-                        woken.push((*(*waiter).wait).task);
+                        woken.push(claim);
                     }
                 }
                 unlock(&c.lock);
-                woken.into_iter().for_each(notify);
+                woken.into_iter().for_each(Claim::deliver);
             }
             return;
         }
@@ -944,7 +943,7 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
                 let taken = try_case(case);
                 unlock(&(*channel).lock);
                 if let Some(woken) = taken {
-                    woken.into_iter().for_each(notify);
+                    woken.into_iter().for_each(Claim::deliver);
                     return index as i64;
                 }
             }
@@ -969,7 +968,7 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
             }
             if let Some(woken) = try_case(case) {
                 unlock_all(locks);
-                woken.into_iter().for_each(notify);
+                woken.into_iter().for_each(Claim::deliver);
                 return index as i64;
             }
         }
@@ -1049,8 +1048,8 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
 }
 
 /// Completes one operation of a `select` if it is ready, with its object
-/// locked; returns a task to notify, if any.
-pub(super) unsafe fn try_case(case: &mut Case) -> Option<Option<*mut Task>> {
+/// locked; returns a claim to deliver, if any.
+pub(super) unsafe fn try_case(case: &mut Case) -> Option<Option<Claim>> {
     unsafe {
         match case.kind {
             RECEIVE => {

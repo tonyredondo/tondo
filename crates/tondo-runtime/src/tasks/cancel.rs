@@ -242,11 +242,9 @@ pub(super) unsafe fn cancel_task(task: *mut Task) {
         // Every step of a task is one that this could come before.
         touch(t.name as usize);
         lock_unseen(&t.waiting_lock);
-        let woken = !t.waiting.is_null() && t.grace.is_none() && (*t.waiting).claim(CANCELLED);
+        let woken = if t.waiting.is_null() || t.grace.is_some() { None } else { (*t.waiting).claim(CANCELLED) };
         unlock(&t.waiting_lock);
-        if woken {
-            notify(task);
-        }
+        woken.into_iter().for_each(Claim::deliver);
     }
 }
 
@@ -260,10 +258,8 @@ pub(crate) unsafe fn alarm(task: *mut Task) {
             attend(true);
         }
         lock_unseen(&t.waiting_lock);
-        let woken = !t.waiting.is_null() && t.grace.is_none() && (*t.waiting).claim(CANCELLED);
+        let woken = if t.waiting.is_null() || t.grace.is_some() { None } else { (*t.waiting).claim(CANCELLED) };
         unlock(&t.waiting_lock);
-        if woken {
-            notify(task);
-        }
+        woken.into_iter().for_each(Claim::deliver);
     }
 }

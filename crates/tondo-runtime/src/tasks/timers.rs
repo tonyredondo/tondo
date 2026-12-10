@@ -11,11 +11,14 @@ pub(super) fn fire_timers(queue: &mut Queue) {
     }
     let now = clock_now();
     while queue.timers.peek().is_some_and(|t| t.at <= now) {
-        let timer = queue.timers.pop().unwrap();
-        if timer.wait.claim(timer.index) {
-            notify_with(timer.wait.task, |task| queue.runnable.push_back(task));
-        } else {
-            queue.stale = queue.stale.saturating_sub(1);
+        let Timer { wait, index, .. } = queue.timers.pop().unwrap();
+        match wait.claim(index) {
+            Some(claim) => {
+                // The task holds the wait until the claim is delivered.
+                drop(wait);
+                claim.deliver_with(|task| queue.runnable.push_back(task));
+            }
+            None => queue.stale = queue.stale.saturating_sub(1),
         }
     }
 }
@@ -26,7 +29,7 @@ pub(super) fn timers_ended(count: usize) {
     let mut queue = queue();
     queue.stale += count;
     if queue.stale > 64 && queue.stale * 2 > queue.timers.len() {
-        queue.timers.retain(|t| t.wait.fired.load(Ordering::Acquire) == NONE);
+        queue.timers.retain(|t| t.wait.index() == NONE);
         queue.stale = 0;
     }
 }

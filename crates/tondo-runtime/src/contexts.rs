@@ -71,7 +71,7 @@ impl Computed {
     /// the others wait; none if computing it failed, panicked or was
     /// cancelled, which the next read tries again.
     fn value(&self, location: *const Str) -> Option<*mut RefHeader> {
-        use crate::tasks::{CANCELLED, Wait, current_id, notify};
+        use crate::tasks::{CANCELLED, Claim, Wait, current_id};
         let me = current_id();
         loop {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -104,11 +104,7 @@ impl Computed {
                     let after = if made.is_null() { State::Pending } else { State::Done(made) };
                     let before = std::mem::replace(&mut *self.state.lock().unwrap_or_else(|e| e.into_inner()), after);
                     if let State::Computing { waiting, .. } = before {
-                        for wait in waiting {
-                            if wait.claim(0) {
-                                notify(wait.task);
-                            }
-                        }
+                        waiting.iter().filter_map(|wait| wait.claim(0)).for_each(Claim::deliver);
                     }
                     return (!made.is_null()).then_some(made);
                 }

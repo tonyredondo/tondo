@@ -1,32 +1,35 @@
 // How a task waits for a future on the HTTP runtime, and how what ends the
 // wait lets go of it and wakes the task (crates/tondo-runtime/src/http.rs:
-// wait and its Done; tasks/waits.rs: Wait::new, parked, block_fully;
-// tasks/cancel.rs; the deadline's timer in tasks/timers.rs). Done claims the
-// wait, lets go of it, notifies the task and marks the end, in the order
-// given; a cancel or the deadline of a `within` may claim it first. Then
-// `wait` goes on once the end is marked, and the task makes its next wait,
-// which is the one it kept if nothing else holds it.
+// wait and its Done; tasks/waits.rs: Wait::new, Wait::fire, parked,
+// block_fully; tasks/cancel.rs; the deadline's timer in tasks/timers.rs).
+// Done claims the wait, lets go of it, notifies the task, marks the wait
+// delivered and marks the end, in the order given; a cancel or the deadline
+// of a `within` may claim it first. Then `wait` goes on once the end is
+// marked, and the task makes its next wait, which is the one it kept if
+// nothing else holds it.
 //
 // What it assumes of the code, read against it on 2026-12-10:
 // - A claim is one compare-and-swap from nothing: of all that may end a
-//   wait, one claims it, and only that one notifies for it.
+//   wait, one claims it, and only that one delivers it.
 // - The task may hold a notification that is not for this wait, a stray:
-//   `io::wait_in` returns when its future is ready without claiming its
-//   `Wait`, so a wake during that poll leaves the task notified, and a waker
-//   the future kept may notify it at any time later; `live::park` may be let
-//   go before it waits. `block_fully` leaves the wait on any notification
-//   once the wait is claimed. park.to holds that no notify is lost.
+//   one that a delivery of its earlier wait left as the task went on from
+//   it (`Wait::leave`). `block_fully` leaves the wait once it is delivered;
+//   before decision 392 it left on any notification once the wait was
+//   claimed. deliver.to holds a delivery's steps against every claimer;
+//   here a cancel's and a deadline's delivery is one step. park.to holds
+//   that no notify is lost.
 // - What notifies reads the task through the pointer it took from the wait
-//   while it held it, and never the wait again. A task that went on past
-//   `wait` may end, and its `Task` be freed or given to another task.
+//   while it held it. A task that went on past `wait` may end, and its
+//   `Task` be freed or given to another task.
 // - The deadline's timer holds the wait until it fires, whether it claims it
-//   or not, and lets go of it after its notify.
+//   or not, and lets go of it after its delivery.
 // - After a cancel or a deadline, `wait` drops the future, whose Done claims
 //   nothing, and goes on once Done marks the end.
 import std.model
 
 enum Pc {
     Waits
+    Spins
     Left
     Next
     Done
@@ -42,6 +45,7 @@ enum By {
 type World = {
     task: Pc
     fired: By
+    delivered: Bool
     // Notifications sent to the task and not yet taken.
     notes: Int
     // Strays still to come: notifications for no claim of this wait.
@@ -62,24 +66,32 @@ type World = {
     madeNew: Bool
 }
 
-// Done's order: "claim", "let go", "notify" and "end".
+// Done's order: "claim", "let go", "notify", "mark" and "end"; and whether
+// `block_fully` leaves a wait once it is delivered, or once it is claimed.
 type Code = {
     order: Array[String]
+    delivered: Bool
 }
 
-// Now: the end is marked once the task is notified.
-fn notifyFirst(): Code {
-    Code { order: ["claim", "let go", "notify", "end"] }
+// Now: `Wait::fire`, then the end.
+fn now(): Code {
+    Code { order: ["claim", "let go", "notify", "mark", "end"], delivered: true }
 }
 
-// 84c0e9ff's: the wait let go first, the end before the notify.
+// The end before the delivery, which a delivered wait allows.
+fn endBeforeDelivery(): Code {
+    Code { order: ["claim", "let go", "end", "notify", "mark"], delivered: true }
+}
+
+// 84c0e9ff's: the wait let go first, the end before the notify, and no
+// delivery.
 fn endFirst(): Code {
-    Code { order: ["claim", "let go", "end", "notify"] }
+    Code { order: ["claim", "let go", "end", "notify"], delivered: false }
 }
 
 // Before: the end first, the wait let go last.
 fn letGoLast(): Code {
-    Code { order: ["end", "claim", "notify", "let go"] }
+    Code { order: ["end", "claim", "notify", "let go"], delivered: false }
 }
 
 fn holders(world: World): Int {
@@ -102,6 +114,7 @@ fn done(world: World, name: String): World {
             notes: if world.runtimeOwes { world.notes + 1 } else { world.notes }
             runtimeOwes: false
         }
+        "mark" => at with { delivered: world.delivered or world.fired == By.Runtime }
         _ => at with { ended: true }
     }
 }
@@ -109,16 +122,20 @@ fn done(world: World, name: String): World {
 fn steps(world: World, code: Code): Array[model.Step[World]] {
     var next: Array[model.Step[World]] = []
     match world.task {
-        // `block_fully`: a notification taken, it leaves once the wait is
-        // claimed, whatever the notification was for.
-        Pc.Waits if world.notes > 0 => next.push(
-            model.step(
-                "wake",
-                world with {
-                    notes: world.notes - 1
-                    task: if world.fired == By.Nobody { Pc.Waits } else { Pc.Left }
-                },
-            ),
+        // `block_fully`: a notification taken, it looks at the wait, and
+        // leaves once it is delivered, or claimed before decision 392.
+        Pc.Waits if world.notes > 0 => {
+            let task = if world.fired == By.Nobody {
+                Pc.Waits
+            } else if world.delivered or not code.delivered {
+                Pc.Left
+            } else {
+                Pc.Spins
+            }
+            next.push(model.step("wake", world with { notes: world.notes - 1, task: task }))
+        }
+        Pc.Spins if world.delivered => next.push(
+            model.step("delivered", world with { task: Pc.Left }),
         )
         // `wait` goes on once Done marked the end, and lets go of its hold.
         Pc.Left if world.ended => next.push(
@@ -158,10 +175,13 @@ fn steps(world: World, code: Code): Array[model.Step[World]] {
     }
     if world.cancelOwes {
         next.push(
-            model.step("cancel notifies", world with { cancelOwes: false, notes: world.notes + 1 }),
+            model.step(
+                "cancel delivers",
+                world with { cancelOwes: false, notes: world.notes + 1, delivered: true },
+            ),
         )
     }
-    // The deadline's timer fires, claims if it can, notifies, and lets go.
+    // The deadline's timer fires, claims if it can, delivers, and lets go.
     if world.timerArmed and world.timerHolds and not world.timerOwes {
         let won = world.fired == By.Nobody
         next.push(
@@ -179,8 +199,13 @@ fn steps(world: World, code: Code): Array[model.Step[World]] {
     if world.timerOwes {
         next.push(
             model.step(
-                "deadline notifies",
-                world with { timerOwes: false, timerHolds: false, notes: world.notes + 1 },
+                "deadline delivers",
+                world with {
+                    timerOwes: false
+                    timerHolds: false
+                    notes: world.notes + 1
+                    delivered: true
+                },
             ),
         )
     }
@@ -191,6 +216,7 @@ fn start(within: Bool, strays: Int): World {
     World {
         task: Pc.Waits
         fired: By.Nobody
+        delivered: false
         notes: 0
         strays: strays
         local: true
@@ -211,7 +237,12 @@ fn start(within: Bool, strays: Int): World {
 // it may end and its `Task` be another's.
 fn notifiedFirst(): model.Property[World] {
     model.always(
-        (world: World) { not world.runtimeOwes or world.task == Pc.Waits or world.task == Pc.Left },
+        (world: World) {
+            not world.runtimeOwes or
+                world.task == Pc.Waits or
+                world.task == Pc.Spins or
+                world.task == Pc.Left
+        },
         name: "NotifiedBeforeItGoesOn",
     )
 }
@@ -242,22 +273,27 @@ fn check(
     )
 }
 
-// Done notifies, then marks the end, with a stray, a cancel and a deadline
-// that may claim first: the task, let out of its wait by the stray, waits
-// for the end, so the notify reaches it before it goes on.
+// Done delivers, then marks the end, with a stray, a cancel and a deadline
+// that may claim first: the notify reaches the task before it goes on.
 test aTaskIsNotifiedBeforeItGoesOn {
-    let checked = model.expect(check(notifyFirst(), true, 1, [notifiedFirst()]))
-    assert(checked.states == 351, "{checked.states} states")
+    let checked = model.expect(check(now(), true, 1, [notifiedFirst()]))
+    assert(checked.states == 452, "{checked.states} states")
 }
 
 // With nothing else that holds it, the task's next wait is the one it kept,
 // strays or not.
 test theNextWaitIsTheOneKept {
-    model.expect(check(notifyFirst(), false, 1, [notifiedFirst(), kept()]))
+    model.expect(check(now(), false, 1, [notifiedFirst(), kept()]))
 }
 
-// 84c0e9ff's order: a task that a stray let out of its wait goes on past
-// the end, and may end, before Done notifies it.
+// A task waits for the delivery of its wait, not for the end: the end may
+// come first.
+test theEndMayComeBeforeTheDelivery {
+    model.expect(check(endBeforeDelivery(), true, 1, [notifiedFirst()]))
+}
+
+// 84c0e9ff's order, before waits were delivered: a task that a stray let
+// out of its wait goes on past the end, and may end, before Done notifies it.
 test anEndBeforeTheNotifyLetsTheTaskGoOn {
     match check(endFirst(), false, 1, [notifiedFirst()]) {
         ok(_) => panic("a task gone on before its notify went unseen")

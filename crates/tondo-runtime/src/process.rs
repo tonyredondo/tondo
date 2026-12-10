@@ -4,7 +4,7 @@
 
 use super::io::{Mode, Ready, StreamObject, host_cancellable, replaced_console, retain, run, stream};
 use super::poll::{Direction, Registered};
-use super::tasks::{Wait, notify};
+use super::tasks::Wait;
 use super::{ArrayHeader, LIVE_OBJECTS, Str, element, str_bytes, tondo_rt_array_new};
 use crate::array_items;
 use crate::byte_array;
@@ -295,9 +295,7 @@ impl Reaped {
             std::mem::take(&mut *waiting)
         };
         for wait in waiting {
-            if wait.claim(0) {
-                notify(wait.task);
-            }
+            Wait::fire(wait, 0);
         }
     }
 

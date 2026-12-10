@@ -323,23 +323,23 @@ pub(super) unsafe fn complete(join: *mut JoinObject) -> bool {
         j.done = true;
         let detached = j.detached;
         // Most often one task to wake, kept in place.
-        let (mut first, mut rest): (Option<*mut Task>, Vec<*mut Task>) = (None, Vec::new());
-        let mut woken = |task: *mut Task| match first {
-            None => first = Some(task),
-            Some(_) => rest.push(task),
+        let (mut first, mut rest): (Option<Claim>, Vec<Claim>) = (None, Vec::new());
+        let mut woken = |claim: Claim| match first {
+            None => first = Some(claim),
+            Some(_) => rest.push(claim),
         };
         for (wait, index) in j.waiters.take() {
-            if (*wait).claim(index) {
-                woken((*wait).task);
+            if let Some(claim) = (*wait).claim(index) {
+                woken(claim);
             }
         }
         if !j.group.is_null()
-            && let Some(task) = group_completed(j.group, j.index)
+            && let Some(claim) = group_completed(j.group, j.index)
         {
-            woken(task);
+            woken(claim);
         }
         unlock(&j.lock);
-        first.into_iter().chain(rest).for_each(notify);
+        first.into_iter().chain(rest).for_each(Claim::deliver);
         detached
     }
 }

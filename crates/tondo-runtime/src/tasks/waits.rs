@@ -4,11 +4,16 @@
 
 use super::*;
 
+/// What `fired` holds while no operation claimed the wait, and what a
+/// wait's index is then.
 pub(super) const NONE: usize = usize::MAX;
-/// The index a cancellation claims a wait with.
-pub(crate) const CANCELLED: usize = usize::MAX - 1;
+/// The index a cancellation claims a wait with. The indices fit in `fired`
+/// shifted by one bit, the delivery's.
+pub(crate) const CANCELLED: usize = usize::MAX >> 2;
 /// What a wait gives when its task's deadline passed (11.17).
-pub(super) const DEADLINE: usize = usize::MAX - 2;
+pub(super) const DEADLINE: usize = CANCELLED - 1;
+/// The bit of `fired` that says the claimer delivered the claim.
+const DELIVERED: usize = 1;
 
 /// The deadline of the task passed: it unwinds to its `within` at its next
 /// check (11.17).
@@ -23,8 +28,16 @@ pub(super) fn expire(task: &mut Task) {
 /// waits on point to it until the task removes itself, and timers hold it,
 /// since they outlive it.
 ///
-/// What makes one wait serve a task's next: the task goes on only once the
-/// operation that claimed its wait notified it, and first leaves every
+/// The operation that claims it delivers the claim (`Claim::deliver`): it
+/// notifies the task, then marks the wait delivered, and touches neither
+/// after. The task goes on from a wait only once it is delivered, or once
+/// it claimed the wait itself, so no notification of a wait comes after the
+/// task left it, as one that came for an earlier wait would let it go on
+/// before its claimer notified it, which could then touch a task that ended
+/// (decision 392). What a claimer hands the task, as a channel's value, is
+/// the task's once the wait is delivered.
+///
+/// What makes one wait serve a task's next: the task first leaves every
 /// queue that points to the wait, with that queue's lock; whoever claims
 /// it through such a pointer does so with the lock held, and reads the
 /// task before notifying it. So when nothing but the task holds the wait,
@@ -33,10 +46,12 @@ pub(super) fn expire(task: &mut Task) {
 /// once the task ends, another's on its thread.
 pub(crate) struct Wait {
     pub(crate) task: *mut Task,
-    pub(super) fired: AtomicUsize,
+    /// `NONE`, or the index of the operation that claimed the wait shifted
+    /// by one bit, with `DELIVERED` once delivered.
+    fired: AtomicUsize,
 }
 
-// Other threads only claim the wait and notify its task.
+// Other threads only claim the wait and deliver the claim.
 unsafe impl Send for Wait {}
 unsafe impl Sync for Wait {}
 
@@ -89,10 +104,53 @@ impl Wait {
         }
     }
 
-    /// Claims the wait for operation `index`; false when another operation
-    /// did first. Whoever claims it notifies the task afterwards.
-    pub(crate) fn claim(&self, index: usize) -> bool {
-        self.fired.compare_exchange(NONE, index, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    /// Claims the wait for operation `index`; none when another operation
+    /// did first. The claim is delivered without waiting for anything in
+    /// between, as a lock held to claim it, or another task.
+    pub(crate) fn claim(&self, index: usize) -> Option<Claim> {
+        debug_assert!(index <= CANCELLED);
+        self.fired.compare_exchange(NONE, index << 1, Ordering::AcqRel, Ordering::Acquire).ok()?;
+        #[cfg(any(debug_assertions, feature = "heap-checks"))]
+        UNDELIVERED.set(UNDELIVERED.get() + 1);
+        Some(Claim(self))
+    }
+
+    /// Claims the wait for operation `index` from a holder that lets go of
+    /// it before the task can go on: the task keeps it for its next wait
+    /// only if nothing else holds it then. False when another operation
+    /// claimed it first.
+    pub(crate) fn fire(wait: Arc<Wait>, index: usize) -> bool {
+        let Some(claim) = wait.claim(index) else { return false };
+        // The task holds the wait until the claim is delivered.
+        drop(wait);
+        claim.deliver();
+        true
+    }
+
+    /// The task's own claim of its wait, for operation `index`: delivered at
+    /// once, as the task has no one to notify. False when another operation
+    /// claimed it first.
+    pub(crate) fn claim_own(&self, index: usize) -> bool {
+        debug_assert!(index <= CANCELLED);
+        self.fired.compare_exchange(NONE, index << 1 | DELIVERED, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+
+    /// The task leaves a wait it gave away and did not block on, as a
+    /// future that was ready when polled: it claims the wait itself or, when
+    /// an operation claimed it first, waits for that one's delivery, so that
+    /// nothing notifies it of this wait afterwards.
+    pub(crate) fn leave(&self) {
+        if !self.claim_own(0) {
+            self.delivered();
+        }
+    }
+
+    /// The index of the operation that claimed the wait, or `NONE`.
+    pub(super) fn index(&self) -> usize {
+        match self.fired.load(Ordering::Acquire) {
+            NONE => NONE,
+            fired => fired >> 1,
+        }
     }
 
     /// `block`, for a wait on another task, as for a channel, a join or a
@@ -104,8 +162,8 @@ impl Wait {
         fired
     }
 
-    /// Parks until the operation that claimed the wait notifies the task;
-    /// returns its index, or `CANCELLED` if the task is cancelled first. A
+    /// Parks until the operation that claimed the wait delivers it; returns
+    /// its index, or `CANCELLED` if the task is cancelled first. A
     /// wait that counts goes on the timeline of the task's request.
     pub(crate) fn block(&self) -> usize {
         let task = unsafe { &*self.task };
@@ -143,7 +201,7 @@ impl Wait {
         }
         lock_unseen(&task.waiting_lock);
         let stopped = halted(task);
-        let fired = if stopped && self.claim(CANCELLED) {
+        let fired = if stopped && self.claim_own(CANCELLED) {
             unlock(&task.waiting_lock);
             CANCELLED
         } else {
@@ -167,17 +225,119 @@ impl Wait {
         fired
     }
 
-    /// Parks until the operation that claimed the wait notifies the task,
-    /// even if it is cancelled: how a release waits for a task.
+    /// Parks until the operation that claimed the wait delivers it, even if
+    /// the task is cancelled: how a release waits for a task.
     pub(crate) fn block_fully(&self) -> usize {
         loop {
             park();
-            let fired = self.fired.load(Ordering::Acquire);
-            if fired != NONE {
-                return fired;
+            if self.fired.load(Ordering::Relaxed) != NONE {
+                return self.delivered();
             }
         }
     }
+
+    /// The index of the operation that claimed the wait, once it delivered
+    /// it. A task notified meanwhile runs in the moment between the
+    /// claimer's notifying it and its marking the wait delivered, where the
+    /// claimer waits for nothing: the task spins, then gives its thread up
+    /// for a claimer that the system stopped there.
+    fn delivered(&self) -> usize {
+        let fired = self.fired.load(Ordering::Acquire);
+        if fired & DELIVERED != 0 {
+            return fired >> 1;
+        }
+        self.until_delivered()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn until_delivered(&self) -> usize {
+        none_undelivered("a task waits for a delivery");
+        let (mut spins, mut paused) = (0, false);
+        loop {
+            let fired = self.fired.load(Ordering::Acquire);
+            if fired & DELIVERED != 0 {
+                if paused {
+                    enter_tondo();
+                }
+                return fired >> 1;
+            }
+            if spins < DELIVERY_SPINS {
+                spins += 1;
+                std::hint::spin_loop();
+            } else {
+                // Giving its thread up, the task is out of Tondo code, as one
+                // that waits on its thread is: a stop of the world never
+                // waits for it, which a claimer short of memory may wait for.
+                if !paused {
+                    paused = pause_here();
+                }
+                std::thread::yield_now();
+            }
+        }
+    }
+}
+
+/// How many times a task spins for the delivery of its wait before it
+/// gives its thread up between looks.
+const DELIVERY_SPINS: u32 = 100;
+
+/// An operation's claim of a wait, which it delivers to the task.
+#[must_use = "a task goes on from a claimed wait only once the claim is delivered"]
+pub(crate) struct Claim(*const Wait);
+
+impl Claim {
+    /// The task whose wait this is.
+    pub(crate) fn task(&self) -> *mut Task {
+        unsafe { (*self.0).task }
+    }
+
+    /// Notifies the task, then marks the wait delivered, after which the
+    /// task may go on and end: nothing of either is touched after.
+    pub(crate) fn deliver(self) {
+        self.deliver_with(schedule);
+    }
+
+    /// `deliver`, with `run` to make the task runnable.
+    pub(super) fn deliver_with(self, run: impl FnOnce(*mut Task)) {
+        let wait = self.0;
+        std::mem::forget(self);
+        unsafe {
+            notify_with((*wait).task, run);
+            let fired = &(*wait).fired;
+            fired.store(fired.load(Ordering::Relaxed) | DELIVERED, Ordering::Release);
+        }
+        #[cfg(any(debug_assertions, feature = "heap-checks"))]
+        UNDELIVERED.set(UNDELIVERED.get() - 1);
+    }
+}
+
+/// A claim dropped undelivered would hold its task in the wait for good.
+#[cfg(any(debug_assertions, feature = "heap-checks"))]
+impl Drop for Claim {
+    fn drop(&mut self) {
+        runtime_fault("a claim of a wait was dropped undelivered");
+    }
+}
+
+#[cfg(any(debug_assertions, feature = "heap-checks"))]
+thread_local! {
+    /// The claims this thread made and has not delivered, which the
+    /// runtime's checked builds hold to none where a thread could wait
+    /// (decision 392).
+    static UNDELIVERED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Where a thread could wait, for another task or the baton: a claim it
+/// made and has not delivered would hold a task that may be the one to
+/// run next, here or on the only worker (decision 392).
+#[inline(always)]
+pub(crate) fn none_undelivered(at: &str) {
+    #[cfg(any(debug_assertions, feature = "heap-checks"))]
+    if UNDELIVERED.get() != 0 {
+        runtime_fault(&format!("{at} with a claim of a wait not delivered"));
+    }
+    let _ = at;
 }
 
 /// How many waits of tasks that ended a worker keeps.
@@ -204,12 +364,12 @@ fn spare_waits() -> &'static mut Vec<Arc<Wait>> {
 /// operation 0.
 impl std::task::Wake for Wait {
     fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
+        Wait::fire(self, 0);
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        if self.claim(0) {
-            notify(self.task);
+        if let Some(claim) = self.claim(0) {
+            claim.deliver();
         }
     }
 }
@@ -253,4 +413,43 @@ pub extern "C" fn tondo_rt_sleep(nanos: i64) {
     let wait = Wait::new();
     add_timer(Duration::from_nanos(nanos as u64), wait.clone(), 0);
     wait.block();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A task that waits for the delivery of its wait past its spin is out
+    /// of Tondo code until the delivery comes: a stop of the world, which a
+    /// claimer short of memory inside an allocation may wait for, goes on
+    /// without it, where it would wait for it until its timeout.
+    #[test]
+    fn a_stop_of_the_world_goes_on_while_a_task_waits_for_a_delivery() {
+        let wait = Arc::new(Wait { task: std::ptr::null_mut(), fired: AtomicUsize::new(NONE) });
+        // The claim has no task to notify: the test marks the wait delivered
+        // as its delivery would.
+        std::mem::forget(wait.claim(3).expect("a wait no one claimed"));
+        #[cfg(any(debug_assertions, feature = "heap-checks"))]
+        UNDELIVERED.set(UNDELIVERED.get() - 1);
+        let (waiting, (entered, runner)) = (wait.clone(), std::sync::mpsc::channel());
+        let task = std::thread::spawn(move || {
+            kept();
+            enter_tondo();
+            entered.send(running_here()).unwrap();
+            let index = waiting.delivered();
+            let inside = running_here().running.load(Ordering::SeqCst);
+            leave_tondo();
+            (index, inside)
+        });
+        let runner = runner.recv().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while runner.running.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "a task that waits for a delivery stays in Tondo code");
+            std::thread::yield_now();
+        }
+        assert!(stop_world(Duration::from_secs(10)), "the stop of the world waited for the task");
+        resume_world();
+        wait.fired.store(3 << 1 | DELIVERED, Ordering::Release);
+        assert_eq!(task.join().unwrap(), (3, true));
+    }
 }

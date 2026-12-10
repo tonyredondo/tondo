@@ -1,0 +1,298 @@
+// How a task leaves its waits, and how what claims a wait delivers it
+// (crates/tondo-runtime/src/tasks/waits.rs: Wait::claim, Wait::claim_own,
+// Wait::leave, Claim::deliver, block_fully; io.rs: wait_in; the channels'
+// claim_first in tasks/channels.rs; cancel_task in tasks/cancel.rs). The task
+// polls a future that is ready, and leaves that wait without blocking on it,
+// while the future keeps its waker, which may wake it then or later; then it
+// waits to receive from a channel, where a sender hands it a value and a
+// cancel may claim the wait first; then it goes on and ends, and its `Task`
+// and its waits may be another's (decision 392).
+//
+// What it assumes of the code, read against it on 2026-12-10:
+// - A claim is one compare-and-swap from nothing: of all that may end a
+//   wait, one claims it, and only that one delivers it. The task's own claim
+//   goes from nothing to delivered in that one step.
+// - A delivery notifies the task, then marks the wait delivered, and its
+//   claimer touches neither after. Between its claim and its delivery a
+//   claimer waits for nothing, so each of its steps comes.
+// - A notification leaves the task notified until a park takes it: one that
+//   comes while the task runs is taken by the park of its next wait, which
+//   then looks at that wait (park.to holds that no notify is lost).
+// - The sender claims the wait and hands the value with the channel locked,
+//   and delivers after it lets go of the lock; the task reads the value once
+//   it leaves the wait.
+// - The waker lets go of the wait before it delivers (`Wait::fire`), and the
+//   task's own hold keeps the wait until it is delivered.
+import std.model
+
+enum Pc {
+    Polls
+    Leaves
+    Arms
+    Waits
+    Spins
+    Gone
+}
+
+enum Fired {
+    Nobody
+    Claimed
+    Delivered
+}
+
+enum Who {
+    Nobody
+    Waker
+    Sender
+    Cancel
+}
+
+type World = {
+    task: Pc
+    // Notified, until a park takes it.
+    notified: Bool
+    // The wait of the future, and what claimed it.
+    first: Fired
+    firstBy: Who
+    // The wait of the channel, and what claimed it.
+    second: Fired
+    secondBy: Who
+    // How many of its steps each claimer took.
+    waker: Int
+    sender: Int
+    cancel: Int
+    // The sender put its value where the task reads it.
+    wrote: Bool
+    // The task read the value before it was there.
+    readEarly: Bool
+    // A claimer touched the task or its wait after the task ended.
+    touched: Bool
+}
+
+type Code = {
+    // A claimer's steps, in order: "claim", "write" (the sender's alone),
+    // "notify" and "mark".
+    order: Array[String]
+    // The task claims a wait it leaves without blocking on it.
+    leaves: Bool
+    // `block_fully` leaves once the wait is delivered, not once claimed.
+    delivered: Bool
+}
+
+// Now.
+fn now(): Code {
+    Code { order: ["claim", "write", "notify", "mark"], leaves: true, delivered: true }
+}
+
+// A delivery that marks the wait before it notifies the task.
+fn markFirst(): Code {
+    Code { order: ["claim", "write", "mark", "notify"], leaves: true, delivered: true }
+}
+
+// A ready future's wait left without the task's claim.
+fn readyUnclaimed(): Code {
+    Code { order: ["claim", "write", "notify", "mark"], leaves: false, delivered: true }
+}
+
+// Before decision 392: no mark, and a ready future's wait left unclaimed;
+// `block_fully` left a wait once it was claimed.
+fn before(): Code {
+    Code { order: ["claim", "write", "notify"], leaves: false, delivered: false }
+}
+
+// The steps of `who`: the write is the sender's alone.
+fn order(code: Code, who: Who): Array[String] {
+    var names: Array[String] = []
+    for name in code.order {
+        if who == Who.Sender or name != "write" {
+            names.push(name)
+        }
+    }
+    names
+}
+
+fn position(world: World, who: Who): Int {
+    match who {
+        Who.Waker => world.waker
+        Who.Sender => world.sender
+        _ => world.cancel
+    }
+}
+
+fn moved(world: World, who: Who): World {
+    match who {
+        Who.Waker => world with { waker: world.waker + 1 }
+        Who.Sender => world with { sender: world.sender + 1 }
+        _ => world with { cancel: world.cancel + 1 }
+    }
+}
+
+// The step `name` of claimer `who`, whose wait is the first for the waker
+// and the second for the others.
+fn claimer(world: World, who: Who, name: String): World {
+    let at = moved(world, who)
+    let first = who == Who.Waker
+    let gone = world.task == Pc.Gone
+    match name {
+        "claim" => if first {
+            at with { first: Fired.Claimed, firstBy: who }
+        } else {
+            at with { second: Fired.Claimed, secondBy: who }
+        }
+        "write" => at with { wrote: true }
+        "notify" => at with { notified: not gone, touched: world.touched or gone }
+        _ => if first {
+            at with { first: Fired.Delivered, touched: world.touched or gone }
+        } else {
+            at with { second: Fired.Delivered, touched: world.touched or gone }
+        }
+    }
+}
+
+// Whether `who` may take its next step: its claim only while its wait is
+// unclaimed and it can reach it, the waker once the poll gave it away and
+// the others while the task is in the channel's queue; the rest once it
+// claimed.
+fn may(world: World, who: Who, code: Code): Bool {
+    let at = position(world, who)
+    if at >= order(code, who).length() {
+        return false
+    }
+    if at > 0 {
+        return true
+    }
+    match who {
+        Who.Waker => world.task != Pc.Polls and world.first == Fired.Nobody
+        _ => world.task == Pc.Waits and world.second == Fired.Nobody
+    }
+}
+
+// The task leaves the channel's wait, and goes on to its end; it reads the
+// value a sender handed it.
+fn goesOn(world: World): World {
+    world with {
+        task: Pc.Gone
+        readEarly: world.readEarly or (world.secondBy == Who.Sender and not world.wrote)
+    }
+}
+
+fn steps(world: World, code: Code): Array[model.Step[World]] {
+    var next: Array[model.Step[World]] = []
+    match world.task {
+        // The poll gives the waker away and finds the future ready.
+        Pc.Polls => next.push(
+            model.step("poll", world with { task: if code.leaves { Pc.Leaves } else { Pc.Arms } }),
+        )
+        // `Wait::leave`: the task claims the wait itself, or waits until the
+        // waker that claimed it first delivered it.
+        Pc.Leaves if world.first == Fired.Nobody => next.push(
+            model.step("claims its own", world with { first: Fired.Delivered, task: Pc.Arms }),
+        )
+        Pc.Leaves if world.first == Fired.Delivered => next.push(
+            model.step("delivered", world with { task: Pc.Arms }),
+        )
+        // In the channel's queue.
+        Pc.Arms => next.push(model.step("arms", world with { task: Pc.Waits }))
+        // `block_fully`: a park that takes a notification, then a look at the
+        // wait; with none, the task parks until notified.
+        Pc.Waits if world.notified => {
+            let after = world with { notified: false }
+            let step = match world.second {
+                Fired.Nobody => after
+                Fired.Claimed if code.delivered => after with { task: Pc.Spins }
+                _ => goesOn(after)
+            }
+            next.push(model.step("park", step))
+        }
+        Pc.Spins if world.second == Fired.Delivered => next.push(
+            model.step("delivered", goesOn(world)),
+        )
+        _ => {}
+    }
+    for who in [Who.Waker, Who.Sender, Who.Cancel] {
+        if may(world, who, code) {
+            let name = order(code, who)[position(world, who)]
+            next.push(model.step(name, claimer(world, who, name)))
+        }
+    }
+    next
+}
+
+fn start(): World {
+    World {
+        task: Pc.Polls
+        notified: false
+        first: Fired.Nobody
+        firstBy: Who.Nobody
+        second: Fired.Nobody
+        secondBy: Who.Nobody
+        waker: 0
+        sender: 0
+        cancel: 0
+        wrote: false
+        readEarly: false
+        touched: false
+    }
+}
+
+fn untouched(): model.Property[World] {
+    model.always((world: World) { not world.touched }, name: "NothingTouchedAfterItEnds")
+}
+
+fn handed(): model.Property[World] {
+    model.always((world: World) { not world.readEarly }, name: "ReadsWhatWasHanded")
+}
+
+// The end: the task ended, and no claimer is between its claim and the end
+// of its delivery.
+fn over(world: World, code: Code): Bool {
+    let through = (who: Who) {
+        position(world, who) == 0 or position(world, who) == order(code, who).length()
+    }
+    world.task == Pc.Gone and through(Who.Waker) and through(Who.Sender) and through(Who.Cancel)
+}
+
+fn check(code: Code, holds: Array[model.Property[World]]): model.Checked ! model.Violation {
+    model.check(
+        start(),
+        world => steps(world, code),
+        holds: holds,
+        ends: some((world: World) { over(world, code) }),
+    )
+}
+
+// Every claim is delivered before the task goes on, whatever wakes it
+// meanwhile, and nothing waits for good: no claimer touches the task or its
+// wait after it ended, and the task reads what the sender handed it.
+test aClaimIsDeliveredBeforeTheTaskGoesOn {
+    let checked = model.expect(check(now(), [untouched(), handed()]))
+    assert(checked.states == 48, "{checked.states} states")
+}
+
+// A wait marked delivered before its notify lets a task that a notification
+// meant for its earlier wait let out go on, and end, before the notify.
+test aMarkBeforeTheNotifyLetsTheTaskGoOn {
+    match check(markFirst(), [untouched()]) {
+        ok(_) => panic("a task gone on before its notify went unseen")
+        err(broken) => assert(broken.property == "NothingTouchedAfterItEnds", "{broken}")
+    }
+}
+
+// A ready future's wait that the task does not claim is the waker's to
+// claim at any time, after the task ended too.
+test aReadyWaitLeftUnclaimedIsWokenLater {
+    match check(readyUnclaimed(), [untouched()]) {
+        ok(_) => panic("a wake after the task ended went unseen")
+        err(broken) => assert(broken.property == "NothingTouchedAfterItEnds", "{broken}")
+    }
+}
+
+// What decision 392 mends: a task let out of its wait by a notification
+// meant for another went on once the wait was claimed, before the sender
+// handed it the value.
+test aClaimAloneLetTheTaskReadTooSoon {
+    match check(before(), [handed()]) {
+        ok(_) => panic("a read before the value went unseen")
+        err(broken) => assert(broken.property == "ReadsWhatWasHanded", "{broken}")
+    }
+}

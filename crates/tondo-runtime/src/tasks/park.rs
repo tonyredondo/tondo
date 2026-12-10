@@ -35,10 +35,6 @@ pub(super) fn notify_with(task: *mut Task, run: impl FnOnce(*mut Task)) {
     }
 }
 
-pub(crate) fn notify(task: *mut Task) {
-    notify_with(task, schedule);
-}
-
 /// Switches the current task out until it is notified; returns at once if
 /// it already was.
 pub(super) fn park() {
@@ -46,6 +42,7 @@ pub(super) fn park() {
     if task.is_null() {
         runtime_fault("waiting outside a task");
     }
+    none_undelivered("a task parks");
     unsafe {
         let state = &(*task).state;
         // With C frames on its stack, or on the stack of the thread of C

@@ -19,15 +19,12 @@ pub(crate) fn wait_again(id: u64) -> bool {
         // The task leaves its wait only after taking this lock, so it sees
         // the flag; a wait that ended first leaves no flag behind.
         lock_unseen(&t.waiting_lock);
-        let woken = !t.waiting.is_null() && (*t.waiting).claim(CANCELLED);
-        if woken && !t.again.swap(true, Ordering::SeqCst) {
+        let woken = if t.waiting.is_null() { None } else { (*t.waiting).claim(CANCELLED) };
+        if woken.is_some() && !t.again.swap(true, Ordering::SeqCst) {
             attend(true);
         }
         unlock(&t.waiting_lock);
-        if woken {
-            notify(task);
-        }
-        woken
+        woken.map(Claim::deliver).is_some()
     }
 }
 

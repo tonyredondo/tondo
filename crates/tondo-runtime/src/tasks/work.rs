@@ -694,6 +694,7 @@ pub(super) fn run(task: *mut Task) {
     }
     enter_tondo();
     unsafe { switch(home(), (*task).sp) };
+    none_undelivered("a task switches out");
     leave_tondo();
     // A worker the monitor started another beside lets one go as its task
     // leaves it.

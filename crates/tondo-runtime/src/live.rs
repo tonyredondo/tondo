@@ -105,8 +105,7 @@ fn let_held_go() -> usize {
         return 0;
     }
     let held = std::mem::take(&mut *PANICKED.lock().unwrap_or_else(|e| e.into_inner()));
-    let going = held.iter().filter(|held| held.wait.claim(0));
-    going.map(|held| super::tasks::notify(held.wait.task)).count()
+    held.into_iter().map(|held| super::tasks::Wait::fire(held.wait, 0)).filter(|&went| went).count()
 }
 
 /// The next patch only adds what a tool runs: a panic goes on waiting.
@@ -599,6 +598,9 @@ pub(crate) fn park() {
     WAITING.lock().unwrap_or_else(|e| e.into_inner()).push((super::tasks::current_id(), wait.clone()));
     if BARRIER.load(Ordering::Acquire) {
         wait.block();
+    } else {
+        // Let go before it waited: `release` may have claimed the wait.
+        wait.leave();
     }
     WAITING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, w)| !std::sync::Arc::ptr_eq(w, &wait));
 }
@@ -646,8 +648,8 @@ pub(crate) fn again(ids: &str) -> String {
 pub(crate) fn let_go() -> String {
     BARRIER.store(false, Ordering::Release);
     for (_, wait) in WAITING.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        if wait.claim(0) {
-            super::tasks::notify(wait.task);
+        if let Some(claim) = wait.claim(0) {
+            claim.deliver();
         }
     }
     "{\"released\":true}".into()

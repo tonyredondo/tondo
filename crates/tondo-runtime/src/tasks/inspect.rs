@@ -226,7 +226,7 @@ fn woken(task: &Task) -> Option<bool> {
         std::hint::spin_loop();
     }
     // The task holds its wait until it clears this, under the same lock.
-    let woken = unsafe { task.waiting.as_ref() }.map(|wait| wait.fired.load(Ordering::Acquire) != NONE);
+    let woken = unsafe { task.waiting.as_ref() }.map(|wait| wait.index() != NONE);
     unlock(&task.waiting_lock);
     woken
 }
