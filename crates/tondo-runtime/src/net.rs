@@ -1282,16 +1282,22 @@ pub unsafe extern "C" fn tondo_rt_net_listen(
                     .clone(),
             ),
         };
-        let listener = waited(async move {
-            let mut last = failure(NOT_FOUND, host.as_str());
-            for address in lookup(&host, port).await? {
-                match bind(address) {
-                    Ok(listener) => return Ok(listener),
-                    Err(error) => last = error.into(),
+        // Bound after the lookup's poll, not in it: binding leaves a window
+        // of `--schedules`, where the task gives way, and a task that gives
+        // way in the middle of a poll leaves the poll's state on its worker
+        // under the next task's, which then ends first.
+        let mut last = failure(NOT_FOUND, host.as_str());
+        let mut bound = None;
+        for address in waited(lookup(&host, port))? {
+            match bind(address) {
+                Ok(listener) => {
+                    bound = Some(listener);
+                    break;
                 }
+                Err(error) => last = error.into(),
             }
-            Err(last)
-        })?;
+        }
+        let listener = bound.ok_or(last)?;
         let local = listener.io().local_addr()?.into();
         let closed = Arc::new(tokio::sync::watch::channel(false).0);
         let listener = Mutex::new(Some(Acceptor::Tcp(Arc::new(listener))));

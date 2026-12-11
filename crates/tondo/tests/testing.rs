@@ -4249,6 +4249,32 @@ test listens {
     assert_eq!(status, 1, "its seed did not show it again: {stdout}{stderr}");
 }
 
+/// A window of `--schedules` never falls in the middle of a poll: two
+/// tasks that listen at once each give way between binding and listening,
+/// and a poll left there had the next task's poll end inside it, and
+/// tokio's context abort the program. The seed shows it in 3 orders of 100.
+#[test]
+fn a_window_never_falls_in_the_middle_of_a_poll() {
+    let tests = "import std.net
+
+fn listens(): Int ! net.NetError {
+    let listener = net.listen(\"127.0.0.1\", 0)?
+    let port = listener.address().port
+    listener.close()
+    port
+}
+
+test two_listens_at_once {
+    let first = spawn listens()
+    let second = spawn listens()
+    assert(first.wait()? > 0 and second.wait()? > 0)
+}
+";
+    let dir = project("listens-at-once", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", "100", "--seed", "2"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+}
+
 /// `--schedules all` tries every order of a test, and one that fails is
 /// repeated by its choices, every time.
 #[test]
