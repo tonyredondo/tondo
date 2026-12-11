@@ -13310,6 +13310,12 @@ reach:
   released the garbage it found through a raw call: it now goes through
   `indirect::run`.
 
+On arm64 macOS the check then refused 214 uses: there a crash dump shows
+the task's contexts in the process itself, so `runtime_fault` may switch,
+and through it the failure to start a thread and the allocator. A
+function that never returns makes no caller one that may switch, as the
+runtime is built with `panic=abort` and no caller goes on after it.
+
 The maintainer approved on 2026-12-11 the sentences of toolchain 7.19 on
 what the check reads, what counts as a use and what it does not follow,
 and the guide's.

@@ -601,8 +601,8 @@ pub fn check(bytes: &[u8]) -> Result<Report, String> {
 /// with the section that does.
 fn analyze(isa: Isa, macho: bool, functions: &[Function], taken: &BTreeMap<String, String>) -> Result<Report, String> {
     let callees = callees(isa, functions);
-    let switching = may_switch(functions, &callees);
     let returning = returning(isa, functions);
+    let switching = may_switch(functions, &callees, &returning);
     let own: HashSet<&str> = functions.iter().map(|f| f.name.as_str()).collect();
     if !switching.iter().any(|f| shown(f) == SWITCH)
         || !switching.iter().any(|f| shown(f) != SWITCH && switches(f))
@@ -1158,8 +1158,16 @@ fn callees(isa: Isa, functions: &[Function]) -> HashMap<&str, Vec<&str>> {
     out
 }
 
-/// The functions whose calls may switch the task out of its thread.
-fn may_switch(functions: &[Function], callees: &HashMap<&str, Vec<&str>>) -> HashSet<String> {
+/// The functions whose calls may switch the task out of its thread. One
+/// that never returns makes none of its callers so, as they never go on
+/// after it, the runtime being built with `panic=abort`: the crash path,
+/// which shows the program's values, is called from wherever a thread or
+/// memory may run out.
+fn may_switch(
+    functions: &[Function],
+    callees: &HashMap<&str, Vec<&str>>,
+    returning: &HashSet<String>,
+) -> HashSet<String> {
     let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
     for (&caller, list) in callees {
         for &callee in list {
@@ -1169,7 +1177,7 @@ fn may_switch(functions: &[Function], callees: &HashMap<&str, Vec<&str>>) -> Has
     let mut seen: HashSet<String> = HashSet::new();
     let mut work: Vec<&str> = functions.iter().filter(|f| switches(&f.name)).map(|f| f.name.as_str()).collect();
     while let Some(function) = work.pop() {
-        if shown(function) == INTO || !seen.insert(function.to_string()) {
+        if shown(function) == INTO || !seen.insert(function.to_string()) || !returning.contains(function) {
             continue;
         }
         work.extend(callers.get(function).into_iter().flatten());
@@ -1726,6 +1734,39 @@ mod tests {
             ],
         );
         assert_eq!(uses(Isa::X86, false, vec![user]), [found("user", "FOO", &[0x10], 0xc)]);
+    }
+
+    #[test]
+    fn a_function_that_never_returns_makes_no_caller_switch() {
+        let fault = function("fault", &["call $+0x0 ; call park", "ud2"]);
+        let spawn = function("spawn", &["call $+0x0 ; call fault", "ret"]);
+        let user = function(
+            "user",
+            &[
+                "lea rdi, qword [rip] ; tls FOO",
+                "call $+0x0 ; call __tls_get_addr",
+                "mov rbx, rax",
+                "call $+0x0 ; call spawn",
+                "mov rax, qword [rbx]",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::X86, false, vec![fault, spawn, user]), []);
+        let fault = function("fault", &["call $+0x0 ; call park", "ud2"]);
+        let maybe = function("maybe", &["test edi, edi", "jz $+0x0 ; call fault", "ret"]);
+        let user = function(
+            "user",
+            &[
+                "lea rdi, qword [rip] ; tls FOO",
+                "call $+0x0 ; call __tls_get_addr",
+                "mov rbx, rax",
+                "call $+0x0 ; call maybe",
+                "call $+0x0 ; call park",
+                "mov rax, qword [rbx]",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::X86, false, vec![fault, maybe, user]), [found("user", "FOO", &[0x14], 0x10)]);
     }
 
     #[test]
