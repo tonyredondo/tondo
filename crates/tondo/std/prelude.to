@@ -388,7 +388,7 @@ fn trimmed(text: String, characters: String?, ends: Int): String {
         some(set) => textNative.trim(text, set, ends)
         none => {
             let (start, end) = whitespaceRange(text, ends)
-            if start == 0 and end == text.byteLength() {
+            if end < 0 {
                 // Nothing to take off: the text itself, without a copy.
                 text
             } else {
@@ -399,11 +399,19 @@ fn trimmed(text: String, characters: String?, ends: Int): String {
 }
 
 /// Where `text` starts and ends without Unicode's whitespace at the ends
-/// `ends` says (0 both, 1 start, 2 end): ASCII's a byte at a time, and from
-/// a byte past ASCII at an end, `unicodeRange`'s way.
+/// `ends` says (0 both, 1 start, 2 end), or `(0, -1)` when there is nothing
+/// to take off, so that the caller does not measure the text again:
+/// ASCII's a byte at a time, and from a byte past ASCII at an end,
+/// `unicodeRange`'s way. Most texts have nothing to take off, which a byte
+/// of ASCII past the space at each end shows before any loop.
 fn whitespaceRange(text: String, ends: Int): (Int, Int) {
     var start = 0
     var end = text.byteLength()
+    if end > 0 and
+        (ends == 2 or keptAscii(textNative.byteAt(text, 0))) and
+        (ends == 1 or keptAscii(textNative.byteAt(text, end - 1))) {
+        return (0, -1)
+    }
     if ends != 2 {
         for start < end {
             let b = textNative.byteAt(text, start)
@@ -428,7 +436,18 @@ fn whitespaceRange(text: String, ends: Int): (Int, Int) {
             }
         }
     }
-    (start, end)
+    untouched(text, start, end)
+}
+
+/// `(start, end)`, or `(0, -1)` when they are the whole text.
+fn untouched(text: String, start: Int, end: Int): (Int, Int) {
+    if start == 0 and end == text.byteLength() { (0, -1) } else { (start, end) }
+}
+
+/// Whether a byte at an end is one of ASCII that trimming keeps: past the
+/// space, and not one that starts a character past ASCII.
+fn keptAscii(byte: Int): Bool {
+    byte > 32 and byte < 128
 }
 
 /// `whitespaceRange` from `start` and `end` on, a character at a time
@@ -471,7 +490,7 @@ fn unicodeRange(text: String, ends: Int, from: Int, to: Int): (Int, Int) {
             }
         }
     }
-    (start, end)
+    untouched(text, start, end)
 }
 
 /// The text without `prefix` at its start, if it has it.

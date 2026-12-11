@@ -2,17 +2,36 @@
 // where the text starts and ends, and cuts the text where `trim` is called:
 // the cut goes in the caller's region, here a turn of the loop. A character
 // past ASCII at an end is read whole and taken off when it is whitespace,
-// as U+3000 and U+00A0, and kept when it is not, as `ñ`.
+// as U+3000 and U+00A0, and kept when it is not, as `ñ` and `é`. A text
+// whose ends are ASCII past the space has nothing to take off, which the
+// call sees before it scans; a control character, as U+0001 and U+007F,
+// is not whitespace, and stays.
 import std.console
 
 fn main() {
     var total = 0
-    for line in ["  a b \t", "plain", "", " \t\n ", "  ñ  ", "\u{3000}x ", " y\u{A0}"] {
+    for line in [
+        "  a b \t",
+        "plain",
+        "",
+        " \t\n ",
+        "  ñ  ",
+        "\u{3000}x ",
+        " y\u{A0}",
+        "x",
+        "é",
+        "a ",
+        " a",
+    ] {
         let trimmed = line.trim()
         total += trimmed.length()
         console.println("[{trimmed}] {line.trimStart().byteLength()} {line.trimEnd().byteLength()}")
     }
     console.println("{total}")
+    let controls = "\u{1}a\u{7F}"
+    console.println(
+        "{controls.trim().byteLength()} {controls.trimStart() == controls} {controls.trimEnd() == controls}",
+    )
 }
 
 // expect-stdout: [a b] 5 5
@@ -22,6 +41,11 @@ fn main() {
 // expect-stdout: [ñ] 4 4
 // expect-stdout: [x] 2 4
 // expect-stdout: [y] 3 2
-// expect-stdout: 11
-// expect-optimization: 11:23 call stays a call of `prelude.whitespaceRange`
-// expect-optimization: 11:23 region `textNative.betweenWithin(text, start, end)` goes in the region of a turn of the loop at line 10
+// expect-stdout: [x] 1 1
+// expect-stdout: [é] 2 2
+// expect-stdout: [a] 2 1
+// expect-stdout: [a] 1 2
+// expect-stdout: 15
+// expect-stdout: 3 true true
+// expect-optimization: 26:23 call stays a call of `prelude.whitespaceRange`
+// expect-optimization: 26:23 region `textNative.betweenWithin(text, start, end)` goes in the region of a turn of the loop at line 13

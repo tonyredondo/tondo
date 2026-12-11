@@ -12824,6 +12824,23 @@ both of its checks, of an amount below zero and past 63, though the byte
 was shown to be 32 or less, and the rows took 55 instructions more. This
 form gives 280 and 289.
 
+A text with nothing to take off, as most are, is seen before any loop: a
+byte of ASCII past the space at each end the call asks about returns
+`(0, -1)`, and the scans give `(0, -1)` too when they took nothing, so
+that `trimmed` tests one number and does not measure the text again.
+Without it, a trim with nothing to take off cost more than main's native
+check of the two ends: `examples/kvstore`, which trims each command's
+line and its parts, took 2.1% more instructions than main, 2.79M against
+2.73M for a thousand commands; with it, 2,719,617 against main's
+2,730,441. By release compilers, in a project of its own, main, the scan
+without the early return and with it: a trim with nothing to take off,
+128, 147 and 123 instructions; `trimEnd`, 114, 132 and 116; and the two
+rows of `texts/trim`, which take whitespace off, give back part of what
+they gained, 308, 276 and 293, and read, 318, 152 and 169. Asking first
+in the loops whether a byte is past the space spared 8 on a text with
+nothing to take off before the early return, and cost padded texts 5
+after it, so the loops ask about whitespace first.
+
 ## A text only measured is its length
 
 `line.trim().isEmpty()` and `line.trim().byteLength()` made the trimmed
