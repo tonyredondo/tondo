@@ -529,8 +529,12 @@ unsafe fn wake_changes(o: &mut SyncObject) -> Vec<Claim> {
 /// With the queue locked, after a release: wakes one task waiting for the
 /// lock or, when it starves, hands the lock to the first writer or to every
 /// reader in a row at the head of the queue. Returns the claims of their
-/// waits, and how long they waited, for `profile.startContention`.
+/// waits, and how long they waited, for `profile.startContention`. The
+/// clock is read outside the recording: the program made no such call, and
+/// a read between a claim and its delivery must not let a replay run
+/// another task.
 unsafe fn wake_lockers(o: &mut SyncObject) -> (Vec<Claim>, std::time::Duration) {
+    let _outside = crate::replay::Outside::enter();
     let mut woken = Vec::new();
     let mut delay = std::time::Duration::ZERO;
     unsafe {

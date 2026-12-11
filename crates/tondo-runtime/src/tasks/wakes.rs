@@ -37,8 +37,13 @@ pub(crate) fn start() {
 const FRAMES: usize = 32;
 
 fn keep(task: u64, did: Did) {
-    // The system's tick, which a recording does not hold.
-    let at = millis();
+    // The system's tick, which a recording does not hold: read outside it,
+    // as this may come between a claim and its delivery, where a replay
+    // must not let another task run.
+    let at = {
+        let _outside = crate::replay::Outside::enter();
+        millis()
+    };
     let mut log = LOG.lock().unwrap_or_else(|e| e.into_inner());
     let Some(log) = log.as_mut() else { return };
     let kept = log.entry(task).or_default();
