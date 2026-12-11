@@ -560,6 +560,9 @@ enum Held {
     /// is the thread's own too.
     Offset(u32, Option<u32>),
     Address(u32, Option<u32>),
+    /// The address of one of the runtime's functions, loaded from the
+    /// table of the image's addresses to be called through a register.
+    Function(u32),
 }
 
 /// How a call finds a thread-local, when it does.
@@ -773,6 +776,18 @@ impl Flow {
         self.registers(operand).into_iter().flat_map(|r| state.get(r)).collect()
     }
 
+    /// The runtime's functions an operand, a register or a slot, may hold:
+    /// where a call or a jump through it goes.
+    fn functions(&mut self, state: &State, operand: &str) -> Vec<String> {
+        let held = match memory(operand) {
+            true => self.slot(state, operand, 0).map(|p| state.get(p)).unwrap_or_default(),
+            false => self.held(state, operand),
+        };
+        held.iter()
+            .filter_map(|h| if let Held::Function(n) = h { Some(self.names[*n as usize].clone()) } else { None })
+            .collect()
+    }
+
     /// The stale addresses `registers` hold: the thread-local and the call.
     fn stale(&mut self, state: &State, registers: &[&str]) -> Vec<(u32, u32)> {
         let held: BTreeSet<Held> = registers.iter().flat_map(|r| self.held(state, r)).collect();
@@ -847,7 +862,7 @@ fn joined(mut value: BTreeSet<Held>) -> BTreeSet<Held> {
         .filter_map(|h| match h {
             Held::Descriptor(n) => Some((*n, None)),
             Held::Offset(n, by) => Some((*n, *by)),
-            Held::Address(..) => None,
+            Held::Address(..) | Held::Function(_) => None,
         })
         .collect();
     let pointers: Vec<Held> = value.iter().filter(|h| matches!(h, Held::Address(0, _))).copied().collect();
@@ -865,15 +880,29 @@ fn joined(mut value: BTreeSet<Held>) -> BTreeSet<Held> {
 
 /// What each function calls, jumps or branches to, by name.
 fn callees(isa: Isa, functions: &[Function]) -> HashMap<&str, Vec<&str>> {
+    let own: HashSet<&str> = functions.iter().map(|f| f.name.as_str()).collect();
     let mut out: HashMap<&str, Vec<&str>> = HashMap::new();
     for function in functions {
         let list = out.entry(function.name.as_str()).or_default();
         for instruction in &function.body {
-            let kind = isa.kind(parts(&instruction.text).0, &[]);
-            // A branch with a relocation is a tail call made only on one
-            // condition.
-            if let (Some(target), Kind::Call | Kind::Jump | Kind::Branch) = (&instruction.target, kind) {
-                list.push(target.as_str());
+            let Some(target) = &instruction.target else { continue };
+            let (mnemonic, operands) = parts(&instruction.text);
+            match isa.kind(mnemonic, &[]) {
+                // A branch with a relocation is a tail call made only on one
+                // condition.
+                Kind::Call | Kind::Jump | Kind::Branch => list.push(target.as_str()),
+                // One of the runtime's functions loaded from the table of the
+                // image's addresses, which the code loads to call it through
+                // a register.
+                Kind::Copy
+                    if mnemonic != "lea"
+                        && own.contains(target.as_str())
+                        && operands.get(1).is_some_and(|o| memory(o))
+                        && !operands.first().is_some_and(|o| memory(o)) =>
+                {
+                    list.push(target.as_str())
+                }
+                _ => {}
             }
         }
     }
@@ -1032,7 +1061,16 @@ fn stale_uses(
         } else {
             match kind {
                 Kind::Call => {
-                    let target = instruction.target.as_deref();
+                    // Through a register that holds one of the runtime's
+                    // functions, the call goes there.
+                    let through = match instruction.target {
+                        None => flow.functions(&state, first),
+                        Some(_) => Vec::new(),
+                    };
+                    let target = instruction
+                        .target
+                        .as_deref()
+                        .or_else(|| through.iter().find(|t| switching.contains(t.as_str())).map(String::as_str));
                     // A use: a stale address given to the call.
                     for (name, call) in flow.stale(&state, isa.arguments()) {
                         found.insert((name, instruction.at, call));
@@ -1110,17 +1148,20 @@ fn stale_uses(
                     }
                 }
                 Kind::Jump => {
+                    // A tail call: to a function by its name, or through a
+                    // register that holds one of the runtime's.
+                    let tail = instruction.target.is_some() || !flow.functions(&state, first).is_empty();
                     // A use: a stale address given to the function a tail
                     // call jumps to.
-                    if instruction.target.is_some() {
+                    if tail {
                         for (name, call) in flow.stale(&state, isa.arguments()) {
                             found.insert((name, instruction.at, call));
                         }
                     }
-                    next = match (&instruction.target, branch(isa, instruction, first)) {
-                        (Some(_), _) => vec![],
-                        (None, Some(to)) => index.get(&to).copied().into_iter().collect(),
-                        (None, None) => landings.clone(),
+                    next = match (tail, branch(isa, instruction, first)) {
+                        (true, _) => vec![],
+                        (false, Some(to)) => index.get(&to).copied().into_iter().collect(),
+                        (false, None) => landings.clone(),
                     };
                 }
                 Kind::Branch => match &instruction.target {
@@ -1227,6 +1268,16 @@ fn stale_uses(
                         } else {
                             registers(isa, source).first().map(|r| flow.held(&state, r)).unwrap_or_default()
                         };
+                        // One of the runtime's functions, loaded from the table
+                        // of the image's addresses to be called.
+                        if mnemonic != "lea"
+                            && memory(source)
+                            && instruction.thread_local.is_none()
+                            && let Some(target) = instruction.target.as_deref()
+                            && own.contains(target)
+                        {
+                            value = BTreeSet::from([Held::Function(flow.number(target))]);
+                        }
                         if let Some(name) = &instruction.thread_local
                             && !read
                         {
@@ -1426,6 +1477,49 @@ mod tests {
             ],
         );
         assert_eq!(uses(Isa::X86, false, vec![user]), [found("user", "FOO", &[0x10], 0xc)]);
+    }
+
+    #[test]
+    fn a_function_loaded_from_the_table_of_addresses_is_called_through_its_register() {
+        let x86 = function(
+            "user",
+            &[
+                "lea rdi, qword [rip] ; tls FOO",
+                "call $+0x0 ; call __tls_get_addr",
+                "mov rbx, rax",
+                "mov r12, qword [rip] ; call park",
+                "call r12",
+                "mov rax, qword [rbx]",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::X86, false, vec![x86]), [found("user", "FOO", &[0x14], 0x10)]);
+        let arm = function(
+            "user",
+            &[
+                "mrs x8, tpidr_el0",
+                "add x19, x8, #0x0 ; tls FOO",
+                "ldr x9, [x9] ; call park",
+                "blr x9",
+                "ldr x0, [x19]",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::Arm, false, vec![arm]), [found("user", "FOO", &[0x10], 0xc)]);
+        // And a function that calls one so may switch too.
+        let calling = function("calling", &["mov rax, qword [rip] ; call park", "call rax", "ret"]);
+        let user = function(
+            "user",
+            &[
+                "lea rdi, qword [rip] ; tls FOO",
+                "call $+0x0 ; call __tls_get_addr",
+                "mov rbx, rax",
+                "call $+0x0 ; call calling",
+                "mov rax, qword [rbx]",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::X86, false, vec![calling, user]), [found("user", "FOO", &[0x10], 0xc)]);
     }
 
     #[test]
