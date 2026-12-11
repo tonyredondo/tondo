@@ -7,6 +7,60 @@ import std.console
 import std.fs
 import std.io
 
+fn patched(bytes: Array[Byte], at: Int, values: Array[Byte]): Array[Byte] {
+    var out = bytes
+    for (index, value) in values.iter().enumerate() {
+        out[at + index] = value
+    }
+    out
+}
+
+/// The tar header at `at` with its checksum written again.
+fn checksummed(bytes: Array[Byte], at: Int): Array[Byte] {
+    var sum = 0
+    for index in 0..512 {
+        sum += if index >= 148 and index < 156 { 32 } else { Int(bytes[at + index]) }
+    }
+    let field = "{sum.toString(radix: 8).padStart(6, "0")}".bytes().concat([Byte(0u8), Byte(32u8)])
+    patched(bytes, at + 148, field)
+}
+
+/// Changes a regular tar entry into a symbolic link.
+fn linked(bytes: Array[Byte], at: Int, target: String): Array[Byte] {
+    let cleared = patched(bytes, at + 157, [Byte(0u8)].repeat(100))
+    let named = patched(cleared, at + 157, target.bytes())
+    checksummed(patched(named, at + 156, [Byte(0x32u8)]), at)
+}
+
+/// pivot -> ., escape -> pivot/.., then a write through escape.
+fn chainedLinks(): Array[Byte] ! archive.ArchiveError {
+    let buffer = io.Buffer()
+    let out = archive.writer(buffer.writer(), archive.Format.Tar)
+    out.add("pivot", [])?
+    out.add("escape", [])?
+    out.add("escape/payload", "changed".bytes())?
+    out.finish()?
+    linked(linked(buffer.bytes(), 0, "."), 512, "pivot/..")
+}
+
+/// An ordinary relative link, before the file it names.
+fn safeLink(): Array[Byte] ! archive.ArchiveError {
+    let buffer = io.Buffer()
+    let out = archive.writer(buffer.writer(), archive.Format.Tar)
+    out.add("link.txt", [])?
+    out.add("nested/target.txt", "linked safely".bytes())?
+    out.finish()?
+    linked(buffer.bytes(), 0, "nested/target.txt")
+}
+
+fn oneFile(name: String, contents: String): Array[Byte] ! archive.ArchiveError {
+    let buffer = io.Buffer()
+    let out = archive.writer(buffer.writer(), archive.Format.Tar)
+    out.add(name, contents.bytes())?
+    out.finish()?
+    buffer.bytes()
+}
+
 fn main(): !(archive.ArchiveError | fs.FsError) {
     let site = fs.memory()
     site.writeText("index.html", "<h1>home</h1>")?
@@ -37,6 +91,35 @@ fn main(): !(archive.ArchiveError | fs.FsError) {
         ok(_) => console.println("extracted")
         err(error) => console.println("{error}")
     }
+
+    fs.writeText("{dir}/payload", "unchanged")?
+    let chain = match archive.read(chainedLinks()?)?.extract("{dir}/linked-escape") {
+        ok(_) => "extracted"
+        err(_) => "refused"
+    }
+    console.println("link chain {chain}; parent is {fs.readText("{dir}/payload")?}")
+
+    let outside = "{dir}/outside"
+    let rooted = "{dir}/preexisting"
+    fs.createDirectory(outside)?
+    fs.createDirectory(rooted)?
+    fs.writeText("{outside}/payload", "unchanged")?
+    fs.createSymlink("../outside", "{rooted}/jump")?
+    let parentLink = match archive.read(oneFile("jump/payload", "changed")?)?.extract(rooted) {
+        ok(_) => "extracted"
+        err(_) => "refused"
+    }
+    console.println("parent link {parentLink}; outside is {fs.readText("{outside}/payload")?}")
+
+    fs.writeText("{dir}/outside-file", "unchanged")?
+    fs.createSymlink("../outside-file", "{rooted}/file.txt")?
+    archive.read(oneFile("file.txt", "inside")?)?.extract(rooted)?
+    console.println(
+        "final link became {fs.readText("{rooted}/file.txt")?}; outside is {fs.readText("{dir}/outside-file")?}",
+    )
+
+    archive.read(safeLink()?)?.extract("{dir}/safe-link")?
+    console.println("safe link says {fs.readText("{dir}/safe-link/link.txt")?}")
     match archive.read("not an archive at all".bytes()) {
         ok(read) => console.println("{read.entries().length()}")
         err(error) => console.println("{error}")
@@ -57,4 +140,8 @@ fn main(): !(archive.ArchiveError | fs.FsError) {
 // expect-stdout:   body {} long name
 // expect-stdout:   <h1>home</h1>
 // expect-stdout: the entry `../escape.txt` would be written outside where the archive is extracted
+// expect-stdout: link chain refused; parent is unchanged
+// expect-stdout: parent link refused; outside is unchanged
+// expect-stdout: final link became inside; outside is unchanged
+// expect-stdout: safe link says linked safely
 // expect-stdout: the bytes are not an archive: zip, tar, tar.gz or tar.zst
