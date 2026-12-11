@@ -293,22 +293,28 @@ impl Claim {
     }
 
     /// Notifies the task, then marks the wait delivered, after which the
-    /// task may go on and end: nothing of either is touched after.
+    /// task may go on and end: nothing of either is touched after. The wake
+    /// of a worker, or of the thread a pinned task waits on, comes after the
+    /// mark, as it touches only what every task shares: a worker that took
+    /// the task before the mark would wait for it.
     pub(crate) fn deliver(self) {
-        self.deliver_with(schedule);
+        self.deliver_with(schedule_owing);
     }
 
-    /// `deliver`, with `run` to make the task runnable.
-    pub(super) fn deliver_with(self, run: impl FnOnce(*mut Task)) {
+    /// `deliver`, with `run` to make the task runnable and say what wake
+    /// that owes.
+    pub(super) fn deliver_with(self, run: impl FnOnce(*mut Task) -> Owed) {
         let wait = self.0;
         std::mem::forget(self);
-        unsafe {
-            notify_with((*wait).task, run);
+        let owed = unsafe {
+            let owed = notify_with((*wait).task, run);
             let fired = &(*wait).fired;
             fired.store(fired.load(Ordering::Relaxed) | DELIVERED, Ordering::Release);
-        }
+            owed
+        };
         #[cfg(any(debug_assertions, feature = "heap-checks"))]
         undelivered(-1);
+        owed.pay();
     }
 }
 

@@ -9,28 +9,23 @@ use super::*;
 /// notification with a write too: a notifier that only read it could see
 /// one the task has just taken, while the task, which then reads its wait,
 /// may not see what this notifier claimed, and both would let it sleep.
-pub(super) fn notify_with(task: *mut Task, run: impl FnOnce(*mut Task)) {
+/// What touches the task is done here; the wake of a thread it owes, which
+/// touches only what every task shares, is returned, for a delivery to pay
+/// once it marked the wait delivered (decision 392).
+pub(super) fn notify_with(task: *mut Task, run: impl FnOnce(*mut Task) -> Owed) -> Owed {
     let state = unsafe { &(*task).state };
     loop {
         let current = state.load(Ordering::Acquire);
         let next = if current == PARKED || current == PINNED { RUNNING } else { NOTIFIED };
         if state.compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-            if current == PARKED {
-                crate::clock::woke(task);
-                run(task);
-            } else if current == PINNED {
-                let _lock = PINNED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                PINNED_WAKE.notify_all();
-                // The thread that stands in for its worker may wait in the
-                // poller, or in the runtime a recorded run drives, which
-                // nothing else tells that the task goes on.
-                if exploring().is_some()
-                    && let Some(poller) = crate::poll::poller()
-                {
-                    poller.wake();
+            return match current {
+                PARKED => {
+                    crate::clock::woke(task);
+                    run(task)
                 }
-            }
-            return;
+                PINNED => Owed::Pinned,
+                _ => Owed::Nothing,
+            };
         }
     }
 }

@@ -12634,6 +12634,25 @@ task waits for a delivery. A task's own claim, as a cancelled task's in
 task. `CANCELLED` and `DEADLINE` are now below 2^62, as an index takes a
 bit more.
 
+A delivery touches the task and its wait only before the mark: the
+compare-and-swap of the task's state, the clock's note of its wake, and
+its push where a worker takes it, next to this worker, in its own queue
+or in the shared one, under that queue's lock. After the mark it pays the
+wake that push owes, which touches only what every task shares: the
+monitor's watch, an idle worker's wake, the shared queue's sleeper or the
+network's wait, the queue of a task the pushed one replaced next to this
+worker. A task pinned to its thread is set running before the mark, and
+the condition its thread waits on, and, where one worker runs the tasks
+in a given order, the network's wait its stand-in may be in, are told
+after it; a task that was running is only marked notified. The wake came
+before the mark at first, and a worker already awake took the task while
+its claimer was in the system's call that woke another, and gave its
+thread up waiting for the mark: http's `echo 1MiB` made 1,013 calls of
+`sched_yield` where the code before made none. Only a delivery pays its
+wake apart; every other caller of `schedule` and `enqueue` pays it at
+once, as before, until the scheduler's consolidation makes every
+producer's wake one.
+
 Three exits give a wait away and leave without `block_fully`, and each
 ends it as `Wait::leave` does: the task claims the wait itself or, when
 another claimed it first, waits for that delivery, so nothing notifies
@@ -12673,13 +12692,16 @@ while the task that waits holds the baton.
 
 testing/models/tests/deliver.to gives a task a ready future whose waker
 may wake it then or later, a wait on a channel that a sender and a cancel
-may claim, and its end: in 48 states every claim is delivered before the
-task goes on, it reads what the sender handed it, and nothing touches it
-or its wait after it ended. A delivery that marks before it notifies, a
-ready future's wait left unclaimed, and the code before, which left a
-wait once claimed, each break it. In let_go.to the task now leaves once
-its wait is delivered and `Done` uses `Wait::fire`, in 452 states; with
-delivered waits, the end of an HTTP wait may come before its delivery.
+may claim, and its end: in 103 states every claim is delivered before the
+task goes on, it reads what the sender handed it, nothing touches it or
+its wait after it ended, and a worker a claimer woke never finds the wait
+undelivered. A delivery that marks before it notifies, a ready future's
+wait left unclaimed, and the code before, which left a wait once claimed,
+each break it; one that wakes a worker before it marks lets that worker
+take the task and wait for the mark. In let_go.to the task now leaves
+once its wait is delivered and `Done` uses `Wait::fire`, in 452 states;
+with delivered waits, the end of an HTTP wait may come before its
+delivery.
 
 How long a task waits for a delivery was measured at ec1fe96f, with a
 count kept for the measure alone, over the rows tasks, runtime, http and

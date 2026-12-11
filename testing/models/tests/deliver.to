@@ -12,9 +12,10 @@
 // - A claim is one compare-and-swap from nothing: of all that may end a
 //   wait, one claims it, and only that one delivers it. The task's own claim
 //   goes from nothing to delivered in that one step.
-// - A delivery notifies the task, then marks the wait delivered, and its
-//   claimer touches neither after. Between its claim and its delivery a
-//   claimer waits for nothing, so each of its steps comes.
+// - A delivery notifies the task, pushing it where a worker takes it, then
+//   marks the wait delivered, and its claimer touches neither after; then
+//   it wakes a worker, which touches neither. Between its claim and its
+//   delivery a claimer waits for nothing, so each of its steps comes.
 // - A notification leaves the task notified until a park takes it: one that
 //   comes while the task runs is taken by the park of its next wait, which
 //   then looks at that wait (park.to holds that no notify is lost).
@@ -67,11 +68,14 @@ type World = {
     readEarly: Bool
     // A claimer touched the task or its wait after the task ended.
     touched: Bool
+    // A worker the claimer woke took the task before the wait was
+    // delivered, and waits for the delivery.
+    wokenWaits: Bool
 }
 
 type Code = {
     // A claimer's steps, in order: "claim", "write" (the sender's alone),
-    // "notify" and "mark".
+    // "notify", "mark" and "wake".
     order: Array[String]
     // The task claims a wait it leaves without blocking on it.
     leaves: Bool
@@ -81,23 +85,28 @@ type Code = {
 
 // Now.
 fn now(): Code {
-    Code { order: ["claim", "write", "notify", "mark"], leaves: true, delivered: true }
+    Code { order: ["claim", "write", "notify", "mark", "wake"], leaves: true, delivered: true }
+}
+
+// A delivery that wakes a worker before it marks the wait.
+fn wakeFirst(): Code {
+    Code { order: ["claim", "write", "notify", "wake", "mark"], leaves: true, delivered: true }
 }
 
 // A delivery that marks the wait before it notifies the task.
 fn markFirst(): Code {
-    Code { order: ["claim", "write", "mark", "notify"], leaves: true, delivered: true }
+    Code { order: ["claim", "write", "mark", "notify", "wake"], leaves: true, delivered: true }
 }
 
 // A ready future's wait left without the task's claim.
 fn readyUnclaimed(): Code {
-    Code { order: ["claim", "write", "notify", "mark"], leaves: false, delivered: true }
+    Code { order: ["claim", "write", "notify", "mark", "wake"], leaves: false, delivered: true }
 }
 
 // Before decision 392: no mark, and a ready future's wait left unclaimed;
 // `block_fully` left a wait once it was claimed.
 fn before(): Code {
-    Code { order: ["claim", "write", "notify"], leaves: false, delivered: false }
+    Code { order: ["claim", "write", "notify", "wake"], leaves: false, delivered: false }
 }
 
 // The steps of `who`: the write is the sender's alone.
@@ -117,6 +126,17 @@ fn position(world: World, who: Who): Int {
         Who.Sender => world.sender
         _ => world.cancel
     }
+}
+
+// Whether `who` took its step `name`.
+fn took(world: World, code: Code, who: Who, name: String): Bool {
+    let names = order(code, who)
+    for at in 0..position(world, who) {
+        if names[at] == name {
+            return true
+        }
+    }
+    false
 }
 
 fn moved(world: World, who: Who): World {
@@ -140,6 +160,8 @@ fn claimer(world: World, who: Who, name: String): World {
             at with { second: Fired.Claimed, secondBy: who }
         }
         "write" => at with { wrote: true }
+        // It touches neither the task nor its wait.
+        "wake" => at
         "notify" => at with { notified: not gone, touched: world.touched or gone }
         _ => if first {
             at with { first: Fired.Delivered, touched: world.touched or gone }
@@ -199,7 +221,10 @@ fn steps(world: World, code: Code): Array[model.Step[World]] {
             let after = world with { notified: false }
             let step = match world.second {
                 Fired.Nobody => after
-                Fired.Claimed if code.delivered => after with { task: Pc.Spins }
+                Fired.Claimed if code.delivered => after with {
+                    task: Pc.Spins
+                    wokenWaits: world.wokenWaits or took(world, code, world.secondBy, "wake")
+                }
                 _ => goesOn(after)
             }
             next.push(model.step("park", step))
@@ -232,11 +257,16 @@ fn start(): World {
         wrote: false
         readEarly: false
         touched: false
+        wokenWaits: false
     }
 }
 
 fn untouched(): model.Property[World] {
     model.always((world: World) { not world.touched }, name: "NothingTouchedAfterItEnds")
+}
+
+fn woken(): model.Property[World] {
+    model.always((world: World) { not world.wokenWaits }, name: "AWokenWorkerFindsItDelivered")
 }
 
 fn handed(): model.Property[World] {
@@ -263,10 +293,11 @@ fn check(code: Code, holds: Array[model.Property[World]]): model.Checked ! model
 
 // Every claim is delivered before the task goes on, whatever wakes it
 // meanwhile, and nothing waits for good: no claimer touches the task or its
-// wait after it ended, and the task reads what the sender handed it.
+// wait after it ended, the task reads what the sender handed it, and a
+// worker a claimer woke never waits for the delivery.
 test aClaimIsDeliveredBeforeTheTaskGoesOn {
-    let checked = model.expect(check(now(), [untouched(), handed()]))
-    assert(checked.states == 48, "{checked.states} states")
+    let checked = model.expect(check(now(), [untouched(), handed(), woken()]))
+    assert(checked.states == 103, "{checked.states} states")
 }
 
 // A wait marked delivered before its notify lets a task that a notification
@@ -275,6 +306,15 @@ test aMarkBeforeTheNotifyLetsTheTaskGoOn {
     match check(markFirst(), [untouched()]) {
         ok(_) => panic("a task gone on before its notify went unseen")
         err(broken) => assert(broken.property == "NothingTouchedAfterItEnds", "{broken}")
+    }
+}
+
+// A worker woken before the mark may take the task and wait for the
+// delivery, which the wake's own time in the system lengthens.
+test aWakeBeforeTheMarkLetsAWorkerWait {
+    match check(wakeFirst(), [untouched(), handed(), woken()]) {
+        ok(_) => panic("a woken worker that waits went unseen")
+        err(broken) => assert(broken.property == "AWokenWorkerFindsItDelivered", "{broken}")
     }
 }
 

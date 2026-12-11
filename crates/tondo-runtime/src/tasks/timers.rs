@@ -16,7 +16,10 @@ pub(super) fn fire_timers(queue: &mut Queue) {
             Some(claim) => {
                 // The task holds the wait until the claim is delivered.
                 drop(wait);
-                claim.deliver_with(|task| queue.runnable.push_back(task));
+                claim.deliver_with(|task| {
+                    queue.runnable.push_back(task);
+                    Owed::Nothing
+                });
             }
             None => queue.stale = queue.stale.saturating_sub(1),
         }

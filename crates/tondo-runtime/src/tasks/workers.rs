@@ -355,6 +355,13 @@ pub(super) fn take_next() -> (Option<*mut Task>, bool) {
 /// next on its thread, and the one it replaces there, if any, goes to the
 /// queue.
 pub(super) fn schedule(task: *mut Task) {
+    schedule_owing(task).pay();
+}
+
+/// `schedule` up to the wake it owes, which a delivery pays once it marked
+/// the task's wait delivered (decision 392): the task is where a worker
+/// takes it, and the wake touches neither it nor its wait.
+pub(super) fn schedule_owing(task: *mut Task) -> Owed {
     if !current().is_null()
         && exploring().is_none()
         && let Some(next) = own_next()
@@ -362,30 +369,30 @@ pub(super) fn schedule(task: *mut Task) {
         let now = nanos();
         next.since.store(now, Ordering::Relaxed);
         let replaced = next.task.swap(task, Ordering::SeqCst);
-        // The monitor watches until it runs: its waker may compute for
-        // long, and the wakes below are rationed.
-        super::foreign::watch_next();
         if !replaced.is_null() {
-            enqueue(replaced);
-            return;
+            return Owed::Next(Some(replaced));
         }
         // An idle worker takes it if this one runs on for long, as Go's
         // scheduler steals `runnext` from a processor busy for a while: one
         // woken now and then, not at every task two tasks hand each other.
         if now.saturating_sub(NEXT_WOKE.load(Ordering::Relaxed)) < 5 * NEXT_WAIT.as_nanos() as u64 {
-            return;
+            return Owed::Next(None);
         }
         NEXT_WOKE.store(now, Ordering::Relaxed);
-        wake_idle();
-        return;
+        return Owed::NextIdle;
     }
-    enqueue(task);
+    enqueue_owing(task)
 }
 
 /// Makes a task runnable: one a running task starts in its worker's own
 /// queue, which idle workers take from; others in the queue every worker
 /// takes from.
 pub(super) fn enqueue(task: *mut Task) {
+    enqueue_owing(task).pay();
+}
+
+/// `enqueue` up to the wake it owes, as `schedule_owing`.
+fn enqueue_owing(task: *mut Task) -> Owed {
     if !current().is_null()
         && exploring().is_none()
         && let Some(own) = own_next()
@@ -403,27 +410,77 @@ pub(super) fn enqueue(task: *mut Task) {
         own.count.fetch_add(1, Ordering::SeqCst);
         if first {
             own.waiting.store(nanos(), Ordering::Relaxed);
-            // With no worker idle to take it, the monitor watches until one
-            // does, as for a task woken next: this worker may compute for
-            // long, and the monitor may sleep, having seen nothing waiting.
-            match IDLE.load(Ordering::SeqCst) {
-                0 => super::foreign::watch_busy(),
-                _ => wake_idle(),
-            }
+            return Owed::Own;
         }
-        return;
+        return Owed::Nothing;
     }
     let mut queue = queue();
     queue.runnable.push_back(task);
     // Any worker that looks takes from the queue.
     if looks_next() || seeking_anywhere() {
-        return;
+        return Owed::Nothing;
     }
-    // One worker woken at a time, not one for each task: the one woken
-    // wakes the next if it finds more.
-    match domain_asleep(&queue, super::domains::here()) {
-        Some(domain) => wake_in(queue, domain),
-        None => wake_one(queue),
+    Owed::Shared(queue)
+}
+
+/// The wake that making a task runnable owes once the task is pushed.
+pub(super) enum Owed {
+    Nothing,
+    /// Woken next to this worker: the monitor watches until it runs, and
+    /// the task it replaced there, if any, goes to the queue.
+    Next(Option<*mut Task>),
+    /// Woken next, with an idle worker woken now and then to take it.
+    NextIdle,
+    /// The first in this worker's own queue.
+    Own,
+    /// In the queue every worker takes from, whose lock it holds.
+    Shared(MutexGuard<'static, Queue>),
+    /// A task pinned to its thread, which waits there.
+    Pinned,
+}
+
+impl Owed {
+    pub(super) fn pay(self) {
+        match self {
+            Owed::Nothing => {}
+            Owed::Next(replaced) => {
+                // The monitor watches until it runs: its waker may compute
+                // for long, and the wakes below are rationed.
+                super::foreign::watch_next();
+                if let Some(replaced) = replaced {
+                    enqueue(replaced);
+                }
+            }
+            Owed::NextIdle => {
+                super::foreign::watch_next();
+                wake_idle();
+            }
+            // With no worker idle to take it, the monitor watches until one
+            // does, as for a task woken next: this worker may compute for
+            // long, and the monitor may sleep, having seen nothing waiting.
+            Owed::Own => match IDLE.load(Ordering::SeqCst) {
+                0 => super::foreign::watch_busy(),
+                _ => wake_idle(),
+            },
+            // One worker woken at a time, not one for each task: the one
+            // woken wakes the next if it finds more.
+            Owed::Shared(queue) => match domain_asleep(&queue, super::domains::here()) {
+                Some(domain) => wake_in(queue, domain),
+                None => wake_one(queue),
+            },
+            Owed::Pinned => {
+                let _lock = PINNED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                PINNED_WAKE.notify_all();
+                // The thread that stands in for its worker may wait in the
+                // poller, or in the runtime a recorded run drives, which
+                // nothing else tells that the task goes on.
+                if exploring().is_some()
+                    && let Some(poller) = crate::poll::poller()
+                {
+                    poller.wake();
+                }
+            }
+        }
     }
 }
 
