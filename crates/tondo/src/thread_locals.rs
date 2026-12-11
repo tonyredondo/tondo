@@ -714,16 +714,19 @@ fn stale_uses(
         }
     };
     // Where a jump through a pointer may go: as the cases of a table of
-    // jumps, where nothing falls through to and no branch of the function
-    // goes.
+    // jumps, any start of a block, after an instruction that does not go
+    // on to the next or that may branch, or where a branch of the function
+    // goes. A case may be one a branch reaches too, and a jump with a
+    // relocation leaves the function.
     let branched: HashSet<usize> = body
         .iter()
         .zip(&kinds)
-        .filter(|(_, (kind, ..))| matches!(kind, Kind::Jump | Kind::Branch))
+        .filter(|(instruction, (kind, ..))| matches!(kind, Kind::Jump | Kind::Branch) && instruction.target.is_none())
         .filter_map(|(instruction, (_, operands, _))| operands.last().and_then(|o| branch(isa, instruction, o)))
         .filter_map(|to| index.get(&to).copied())
         .collect();
-    let landings: Vec<usize> = (1..body.len()).filter(|&i| ends(i - 1) && !branched.contains(&i)).collect();
+    let landings: Vec<usize> =
+        (1..body.len()).filter(|&i| ends(i - 1) || kinds[i - 1].0 == Kind::Branch || branched.contains(&i)).collect();
     let mut states: Vec<Option<State>> = vec![None; body.len()];
     let mut work = vec![0];
     states[0] = Some(State::new());
@@ -1006,6 +1009,45 @@ mod tests {
             ],
         );
         assert_eq!(uses(Isa::X86, false, vec![worker]), []);
+    }
+
+    #[test]
+    fn a_case_after_a_tail_call_is_where_a_table_may_go() {
+        let x86 = function(
+            "user",
+            &[
+                "lea rdi, qword [rip] ; tls FOO",
+                "call $+0x0 ; call __tls_get_addr",
+                "mov rbx, rax",
+                "call $+0x0 ; call park",
+                "jmp rax",
+                "jmp $+0x0 ; call elsewhere",
+                "mov rax, qword [rbx]",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::X86, false, vec![x86]), [found("user", "FOO", &[0x18], 0xc)]);
+    }
+
+    #[test]
+    fn a_case_a_branch_reaches_too_is_where_a_table_may_go() {
+        let x86 = function(
+            "user",
+            &[
+                "lea rdi, qword [rip] ; tls FOO",
+                "call $+0x0 ; call __tls_get_addr",
+                "mov rbx, rax",
+                "test rdi, rdi",
+                "jz $+0x10",
+                "call $+0x0 ; call park",
+                "jmp rax",
+                "ret",
+                "ret",
+                "mov rax, qword [rbx]",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::X86, false, vec![x86]), [found("user", "FOO", &[0x24], 0x14)]);
     }
 
     #[test]
