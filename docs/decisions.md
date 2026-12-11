@@ -12968,6 +12968,13 @@ waits there until a wait takes it, or the `recover` reports it as it
 ends, rather than being reported and dropped at the cleanup's next
 check.
 
+The maintainer approved saying both in the language specification: in
+11.12, that a panic of one of a group's tasks ends `wait()`,
+`waitOrCancel()` and `next()` as 15.9 says, the first in the order the
+tasks finished, and that `waitOrCancel()` cancels the others first; in
+13.7, beside the rule that a cleanup may wait, that a wait meeting a
+task's panic reports it as suppressed and ends that cleanup.
+
 Where the last reference to a task is let go of decides where its panic
 goes on, and inlining can move it: a `Join` given to a function as a
 parameter is let go of in the callee once the call is inlined, and in
