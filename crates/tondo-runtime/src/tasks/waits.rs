@@ -68,6 +68,10 @@ impl Wait {
         if let Some(kept) = &running.kept_wait
             && Arc::strong_count(kept) == 1
         {
+            // What dropped the other holder, a waker on another thread,
+            // happens before the wait is used again, as `Arc::get_mut`
+            // makes it below.
+            std::sync::atomic::fence(Ordering::Acquire);
             kept.fired.store(NONE, Ordering::Relaxed);
             return kept.clone();
         }
