@@ -13028,11 +13028,11 @@ the runtime's dump and from a core read without the runtime. A text put in
 place before a loop is a local of no name, which no dump shows.
 
 Nothing a build makes changed. The `tondo asm --all` of this tree with
-the counter of the next entry, against that of main at 2a128619 built as a
-release, says the same code of each of the 671 cases of `tests/cases/run`
+the counter of the next entry, against that of main at 157ebdec built as a
+release, says the same code of each of the 685 cases of `tests/cases/run`
 that compile here, of every example that builds alone, textkit by its
 tests, of `bench/tondo`'s tests, 264 functions, 409 instances of the
-standard library and 493 pieces of glue, and of the runtime's 2,015
+standard library and 493 pieces of glue, and of the runtime's 2,016
 functions, once the names of their constants are set aside, but the three
 that report a benchmark, which the counter changes, and its new
 `tondo_rt_cut`.
