@@ -761,7 +761,12 @@ A panic in a task is a bug and ends the program, with a report that shows
 the task's stack and where it was spawned. Inside a `recover { ... }`, a
 panic in a task the block started stops that block instead, as soon as the
 block's own task can be stopped and at the latest at its next wait, and its
-other tasks are cancelled ([Errors](07-errors.md#recover)).
+other tasks are cancelled ([Errors](07-errors.md#recover)). A wait for the
+task that panicked gives its panic where it waits, so the code after the wait
+does not run: `job.wait()`, `group.wait()`, `group.next()` and a `select` on
+the task alike, and `group.waitOrCancel()` cancels the other tasks first. A
+wait in a `defer` that meets such a panic ends that `defer`, as a panic of its
+own would, and the other `defer`s still run.
 
 ## Cancelling
 
