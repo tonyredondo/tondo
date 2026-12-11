@@ -13315,6 +13315,27 @@ the task's contexts in the process itself, so `runtime_fault` may switch,
 and through it the failure to start a thread and the allocator. A
 function that never returns makes no caller one that may switch, as the
 runtime is built with `panic=abort` and no caller goes on after it.
+
+What it costs, every row of `bench/tondo` measured by instructions
+against main at 157ebdec: the median row the same, and two rows past 2%.
+`ffi/callback 1000` runs 5.0% more, as a callback calls the program's
+code through `compiled::Run`, one call more of its 147 instructions; its
+time is no more, its cycles fewer, and it runs at 0.35× Go's time: a
+cost accepted. `net/echo 1x1000` runs 2.1% more, over the path of the
+network's waits, about a sixth of it in `hold`, never inlined, twice a
+poll; its time is the same over four orders of the code, and the cycles
+of 500 rounds of it 1.1% more.
+
+Two rows the measures showed were mended. `texts/join 100` showed
+each element through a call of `compiled`, 11.7% more instructions:
+`Show::each` shows them all in one, and it runs 5.4% fewer than main.
+`files/writeLines 4MiB`, behind Go's, took 2.4% more: a stream's write
+with no buffer is `write_now`, apart, and a write's wait is `run_apart`,
+cold and apart, as the code that waits, which this decision changed,
+took the registers of a write that only gathers. It runs as many
+instructions as main, and `files/readLines 4MiB`, whose reads keep the
+wait inlined as their path in place is the shorter so, 0.4% more.
+
 An `adrp` gives a page only and takes no address; an entry of
 `ALLOWED_TAKEN` is stale only when it names no function of the runtime,
 as Mach-O takes addresses that ELF loads from the table of addresses.
