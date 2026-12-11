@@ -379,9 +379,6 @@ pub fn check(bytes: &[u8]) -> Result<Report, String> {
 /// What `check` finds in the functions of the runtime, of `isa`, and Mach-O
 /// objects with `macho`.
 fn analyze(isa: Isa, macho: bool, functions: &[Function]) -> Result<Report, String> {
-    // AArch64's ELF gives an offset from the thread's pointer for a
-    // thread-local; x86-64's ELF and Mach-O give its address.
-    let gives_address = !(isa == Isa::Arm && !macho);
     let callees = callees(isa, functions);
     let switching = may_switch(functions, &callees);
     let returning = returning(isa, functions);
@@ -403,7 +400,7 @@ fn analyze(isa: Isa, macho: bool, functions: &[Function]) -> Result<Report, Stri
     for function in &reading {
         let name = shown(&function.name);
         let mut uses: Vec<(String, usize, String, usize)> =
-            stale_uses(isa, function, &switching, &returning, &own, gives_address)
+            stale_uses(isa, macho, function, &switching, &returning, &own)
                 .into_iter()
                 .map(|(thread_local, at, call_at, call)| (thread_local, call_at, call, at))
                 .collect();
@@ -529,7 +526,19 @@ fn read_object(file: &object::File, out: &mut Vec<Function>) {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Held {
     Descriptor(u32),
+    /// What an ELF descriptor gives: the thread-local's offset from the
+    /// thread's pointer, which in a library loaded while the program runs
+    /// is the thread's own too.
+    Offset(u32, Option<u32>),
     Address(u32, Option<u32>),
+}
+
+/// How a call finds a thread-local, when it does.
+#[derive(Clone, Copy)]
+enum Finder {
+    Address,
+    Variable,
+    Descriptor,
 }
 
 /// A register, by the number of its name; a slot of the frame, by its
@@ -804,17 +813,23 @@ fn stale_in(value: &BTreeSet<Held>) -> impl Iterator<Item = (u32, u32)> + '_ {
 /// What a value made of these holds: an offset added to the thread's
 /// pointer is the address of the thread-local the offset names.
 fn joined(mut value: BTreeSet<Held>) -> BTreeSet<Held> {
-    let names: Vec<u32> =
-        value.iter().filter_map(|h| if let Held::Descriptor(n) = h { Some(*n) } else { None }).collect();
+    let names: Vec<(u32, Option<u32>)> = value
+        .iter()
+        .filter_map(|h| match h {
+            Held::Descriptor(n) => Some((*n, None)),
+            Held::Offset(n, by) => Some((*n, *by)),
+            Held::Address(..) => None,
+        })
+        .collect();
     let pointers: Vec<Held> = value.iter().filter(|h| matches!(h, Held::Address(0, _))).copied().collect();
     if !names.is_empty() && !pointers.is_empty() {
         for pointer in pointers {
             value.remove(&pointer);
             if let Held::Address(_, by) = pointer {
-                value.extend(names.iter().map(|&name| Held::Address(name, by)));
+                value.extend(names.iter().map(|&(name, stale)| Held::Address(name, stale.or(by))));
             }
         }
-        value.retain(|h| !matches!(h, Held::Descriptor(_)));
+        value.retain(|h| matches!(h, Held::Address(..)));
     }
     value
 }
@@ -918,11 +933,11 @@ fn returning(isa: Isa, functions: &[Function]) -> HashSet<String> {
 /// and what it calls.
 fn stale_uses(
     isa: Isa,
+    macho: bool,
     function: &Function,
     switching: &HashSet<String>,
     returning: &HashSet<String>,
     own: &HashSet<&str>,
-    gives_address: bool,
 ) -> BTreeSet<(String, usize, usize, String)> {
     let body = &function.body;
     let index: HashMap<usize, usize> = body.iter().enumerate().map(|(i, x)| (x.at, i)).collect();
@@ -1006,19 +1021,38 @@ fn stale_uses(
                     if let Some(name) = &instruction.thread_local {
                         names.push(flow.number(&thread_local_name(name)));
                     }
-                    let finds = target.is_some_and(|t| t.ends_with("tls_get_addr") || t.ends_with("tlv_get_addr"))
-                        || (target.is_none() && !names.is_empty());
-                    for register in isa.clobbered() {
+                    // What finds a thread-local: `__tls_get_addr`, a C function
+                    // that gives its address; Mach-O's `tlv_get_addr`, through
+                    // a pointer or by name, which gives it too and keeps more
+                    // registers; or ELF's descriptor, through a pointer, which
+                    // gives its offset from the thread's pointer and changes
+                    // only its result's register and the link's.
+                    let finder = match target {
+                        Some(t) if t.ends_with("tls_get_addr") => Some(Finder::Address),
+                        Some(t) if t.ends_with("tlv_get_addr") => Some(Finder::Variable),
+                        None if !names.is_empty() && macho => Some(Finder::Variable),
+                        None if !names.is_empty() => Some(Finder::Descriptor),
+                        _ => None,
+                    };
+                    let clobbered = match (finder, isa) {
+                        (Some(Finder::Variable), Isa::X86) | (Some(Finder::Descriptor), Isa::X86) => &["rax"][..],
+                        (Some(Finder::Variable), Isa::Arm) => &["x0", "x16", "x17", "x30"][..],
+                        (Some(Finder::Descriptor), Isa::Arm) => &["x0", "x30"][..],
+                        _ => isa.clobbered(),
+                    };
+                    for register in clobbered {
                         let register = flow.register(register);
                         state.places.remove(&register);
                     }
-                    if finds && let Some(&name) = names.first() {
-                        let made = match gives_address {
-                            true => Held::Address(name, None),
-                            false => Held::Descriptor(name),
-                        };
+                    if let Some(finder) = finder
+                        && !names.is_empty()
+                    {
+                        let made = names.iter().map(|&name| match finder {
+                            Finder::Descriptor => Held::Offset(name, None),
+                            Finder::Address | Finder::Variable => Held::Address(name, None),
+                        });
                         let result = flow.register(isa.result());
-                        state.set(result, BTreeSet::from([made]));
+                        state.set(result, made.collect());
                     } else if let Some(target) = target
                         && switching.contains(target)
                     {
@@ -1035,6 +1069,7 @@ fn stale_uses(
                                 .into_iter()
                                 .map(|h| match h {
                                     Held::Address(n, None) => Held::Address(n, Some(call)),
+                                    Held::Offset(n, None) => Held::Offset(n, Some(call)),
                                     other => other,
                                 })
                                 .collect();
@@ -1573,6 +1608,63 @@ mod tests {
             ],
         );
         assert_eq!(uses(Isa::X86, false, vec![maybe, user]), [found("user", "FOO", &[0x10], 0xc)]);
+    }
+
+    #[test]
+    fn a_descriptor_call_keeps_the_other_registers() {
+        let arm = function(
+            "user",
+            &[
+                "mrs x8, tpidr_el0",
+                "add x9, x8, #0x0 ; tls FOO",
+                "adrp x0, $+0x0 ; tls BAR",
+                "ldr x1, [x0] ; tls BAR",
+                "blr x1 ; tls BAR",
+                "mov x19, x9",
+                "bl $+0x0 ; call park",
+                "ldr x0, [x19]",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::Arm, false, vec![arm]), [found("user", "FOO", &[0x1c], 0x18)]);
+    }
+
+    #[test]
+    fn a_descriptor_offset_kept_across_a_switch_is_stale() {
+        let arm = function(
+            "user",
+            &[
+                "adrp x0, $+0x0 ; tls FOO",
+                "ldr x1, [x0] ; tls FOO",
+                "blr x1 ; tls FOO",
+                "mov x19, x0",
+                "bl $+0x0 ; call park",
+                "mrs x8, tpidr_el0",
+                "add x9, x8, x19",
+                "ldr x0, [x9]",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::Arm, false, vec![arm]), [found("user", "FOO", &[0x1c], 0x10)]);
+    }
+
+    #[test]
+    fn a_mach_o_variable_call_keeps_the_other_registers() {
+        let x86 = function(
+            "user",
+            &[
+                "mov rdi, qword [rip] ; tls FOO",
+                "call qword [rdi]",
+                "mov r10, rax",
+                "mov rdi, qword [rip] ; tls BAR",
+                "call qword [rdi]",
+                "mov rbx, r10",
+                "call $+0x0 ; call park",
+                "mov rax, qword [rbx]",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::X86, true, vec![x86]), [found("user", "FOO", &[0x1c], 0x18)]);
     }
 
     #[test]
