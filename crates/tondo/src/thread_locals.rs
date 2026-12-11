@@ -15,9 +15,13 @@
 //! `stacks::switch`, except through `work::run`, which switches into a task
 //! and returns on its own thread, or when it reaches a function of the
 //! runtime's `compiled`, through which every call into the program's code
-//! goes: that code may wait. Another call through a pointer is taken for
-//! one that does not switch: the runtime's closures and wakers never switch
-//! the task that calls them.
+//! goes, as that code may wait, or of its `indirect`, through which every
+//! call through a pointer to the runtime's own code that may switch goes.
+//! Another call through a pointer is taken for one that does not switch;
+//! that holds as the check refuses a function that may switch and whose
+//! address the runtime takes, in its data or its code, unless
+//! `ALLOWED_TAKEN` names how it is called, which for most is through
+//! `indirect`. Drop glue a vtable holds is not followed (7.19).
 
 use object::{Object, ObjectSection, ObjectSymbol};
 use serde_json::{Value, json};
@@ -35,11 +39,141 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "it runs on a thread with no task, which no call switches",
     ),
     (
+        "tondo_runtime::debugger::stopping::render",
+        "tondo_runtime::heap::QUIET",
+        "it runs in the copy of the program a fork makes to show a dump, whose one thread every task stays on",
+    ),
+    (
         "tondo_runtime::diagnostics::serving::answer",
         "RandomState>::new::KEYS",
         "it runs on the thread that serves the tools, which has no task, as it checks, and no call switches",
     ),
 ];
+
+/// The functions that may switch and whose address the runtime takes, as a
+/// vtable or a pointer it keeps does: a part of the function's name, and
+/// how it is called, in one sentence that says why no task's thread-local
+/// address is kept across that call. An entry that matches none is an
+/// error, as `ALLOWED`'s is.
+const ALLOWED_TAKEN: &[(&str, &str)] = &[
+    ("as tondo_runtime::io::Host>::read", "a stream's host, called through `indirect::read`"),
+    ("as tondo_runtime::io::Host>::write", "a stream's host, called through `indirect::write`"),
+    ("as tondo_runtime::io::Host>::flush", "a stream's host, called through `indirect::flush`"),
+    ("as tondo_runtime::io::Host>::finish", "a stream's host, called through `indirect::finish`"),
+    (
+        "as tondo_runtime::tasks::work::Turned>::turn",
+        "a turn of the HTTP runtime's futures, called through `indirect::turn`",
+    ),
+    ("tondo_runtime::native::drop_inner::", "a native object's drop, called through `indirect::drop_native`"),
+    (
+        "tondo_runtime::shared::SharedMap>::retire_node::{closure",
+        "what an epoch lets go of, called through `indirect::run`",
+    ),
+    ("tondo_runtime::shared::SharedMap>::grow::{closure", "what an epoch lets go of, called through `indirect::run`"),
+    (
+        "tondo_runtime::shared::tondo_rt_shared_queue_pop::{closure",
+        "what an epoch lets go of, called through `indirect::run`",
+    ),
+    (
+        "tondo_runtime::shared::tondo_rt_shared_stack_pop::{closure",
+        "what an epoch lets go of, called through `indirect::run`",
+    ),
+    ("tondo_runtime::shared::clear_", "what the cycle collector lets go of, called through `indirect::run`"),
+    ("tondo_runtime::sync::clear::", "what the cycle collector lets go of, called through `indirect::run`"),
+    (
+        "tondo_runtime::tasks::channels::clear_channel::",
+        "what the cycle collector lets go of, called through `indirect::run`",
+    ),
+    (
+        "tondo_runtime::debugger::",
+        "the debugger's work on a held task, called through `indirect`'s `run`, `read_binding`, `text` or `value`",
+    ),
+    ("tondo_runtime::tasks::trampoline", "a task's first frame, which a switch enters and nothing calls"),
+    (
+        "tondo_runtime::trace::fault",
+        "the handler of a fault's signal, which the kernel enters on the thread that faulted",
+    ),
+    ("tondo_runtime::live::eval::inner", "given to `tondo_rt_callback` as a `compiled::Run`, called through it"),
+    ("tondo_runtime::io::close_later::{closure", "a job of the host pool, run by `io::serve` on a thread with no task"),
+    ("tondo_runtime::io::host_cancellable<", "a job of the host pool, run by `io::serve` on a thread with no task"),
+    ("tondo_runtime::io::host<", "a job of the host pool, run by `io::serve` on a thread with no task"),
+    (
+        "tondo_runtime::json::first_spare::free",
+        "what a thread keeps, freed as it ends or as a library ends, with no task on it",
+    ),
+    (
+        "tondo_runtime::http::blocking<",
+        "a job of the host pool, run on a thread with no task, or in a recorded run by `http::deferred` on the worker between tasks",
+    ),
+    (
+        "tokio::runtime::task::raw::",
+        "a task of the HTTP runtime, which its scheduler runs on its threads, or in a recorded run on the worker that drives it between tasks",
+    ),
+    (
+        "http_body_util::stream::StreamBody<",
+        "a body the HTTP runtime polls, on its threads or a driven one's worker between tasks",
+    ),
+    (
+        "futures_util::stream::unfold::Unfold<",
+        "a body the HTTP runtime polls, on its threads or a driven one's worker between tasks",
+    ),
+    (
+        "tondo_runtime::io::Next<",
+        "a future the HTTP runtime polls, on its threads or a driven one's worker between tasks",
+    ),
+    (
+        "std::thread::lifecycle::spawn_unchecked<",
+        "the work a thread starts with, called on that thread before it runs any task",
+    ),
+    ("tondo_runtime::signals::start::", "the work a thread starts with, called on that thread before it runs any task"),
+    (
+        "tondo_runtime::cycles::collector",
+        "the work a thread starts with, called on that thread before it runs any task",
+    ),
+    (
+        "tondo_runtime::diagnostics::dumps::dump_on_signal::",
+        "the work a thread starts with, called on that thread before it runs any task",
+    ),
+    (
+        "tondo_runtime::diagnostics::dumps::schedule_dumps::",
+        "the work a thread starts with, called on that thread before it runs any task",
+    ),
+    (
+        "tondo_runtime::diagnostics::serving::listen_again::",
+        "the work a thread starts with, called on that thread before it runs any task",
+    ),
+    (
+        "tondo_runtime::tasks::checker::start::",
+        "the work a thread starts with, called on that thread before it runs any task",
+    ),
+    (
+        "tondo_runtime::tasks::park::stand_in::",
+        "the work a thread starts with, called on that thread before it runs any task",
+    ),
+    (
+        "tondo_runtime::tasks::work::start_worker::",
+        "the work a thread starts with, called on that thread before it runs any task",
+    ),
+    (
+        "tondo_runtime::live::eval::{closure",
+        "the work a thread starts with, called on that thread before it runs any task",
+    ),
+    ("tondo_runtime::process::feed::", "the work a thread starts with, called on that thread before it runs any task"),
+    (
+        "tondo_runtime::process::forward::",
+        "the work a thread starts with, called on that thread before it runs any task",
+    ),
+    (
+        "tondo_runtime::process::tondo_rt_process_detach::",
+        "the work a thread starts with, called on that thread before it runs any task",
+    ),
+];
+
+/// Drop glue, which a vtable holds and the drop of a boxed trait object
+/// calls through it. Whether a drop runs the program's code depends on the
+/// value, which the machine code does not show: the check does not follow
+/// these, which the limits of 7.19 say.
+const DROP_GLUE: &[&str] = &["core::ptr::drop_glue::", "core::ptr::drop_in_place::"];
 
 /// What switches a task out of a thread, and what switches into a task and
 /// comes back on the same thread.
@@ -48,12 +182,16 @@ const INTO: &str = "tondo_runtime::tasks::work::run";
 /// The module of the runtime's calls into the program's code, which may
 /// switch the task.
 const COMPILED: &str = "tondo_runtime::compiled::";
+/// The module of the runtime's calls through a pointer to its own code
+/// that may switch the task.
+const INDIRECT: &str = "tondo_runtime::indirect::";
 
 /// Whether a function of the runtime, by its symbol, switches the task or
 /// calls the program's code, which may.
 fn switches(raw: &str) -> bool {
     let name = shown(raw);
-    name == SWITCH || name.trim_start_matches('<').starts_with(COMPILED)
+    let name = name.trim_start_matches('<');
+    name == SWITCH || name.starts_with(COMPILED) || name.starts_with(INDIRECT)
 }
 
 /// A use of a thread-local's address made before a call that may switch
@@ -71,11 +209,27 @@ pub struct Stale {
     pub allowed: Option<&'static str>,
 }
 
+/// A function that may switch and whose address the runtime takes.
+pub struct Taken {
+    pub function: String,
+    /// Where its address is taken: a section of data, or a function.
+    pub at: String,
+    pub path: Vec<String>,
+    /// How it is called, when `ALLOWED_TAKEN` names it.
+    pub allowed: Option<&'static str>,
+}
+
 /// What the check found in the runtime.
 pub struct Report {
     pub stale: Vec<Stale>,
     /// The entries of `ALLOWED` that match no use.
     pub unmatched: Vec<(&'static str, &'static str)>,
+    pub taken: Vec<Taken>,
+    /// The entries of `ALLOWED_TAKEN` that match no function.
+    pub unmatched_taken: Vec<&'static str>,
+    /// The drop glue that may switch and whose address is taken, which the
+    /// check does not follow.
+    pub drop_glue: usize,
     pub functions: usize,
     pub reading: usize,
     pub switching: usize,
@@ -84,7 +238,10 @@ pub struct Report {
 impl Report {
     /// Whether every use is allowed and every allowed one is still there.
     pub fn ok(&self) -> bool {
-        self.stale.iter().all(|s| s.allowed.is_some()) && self.unmatched.is_empty()
+        self.stale.iter().all(|s| s.allowed.is_some())
+            && self.unmatched.is_empty()
+            && self.taken.iter().all(|t| t.allowed.is_some())
+            && self.unmatched_taken.is_empty()
     }
 
     pub fn text(&self) -> String {
@@ -117,6 +274,32 @@ impl Report {
                  in crates/tondo/src/thread_locals.rs\n"
             ));
         }
+        for taken in self.taken.iter().filter(|t| t.allowed.is_none()) {
+            out.push_str(&format!(
+                "{}: its address is taken, in {}, and it may switch the task, which a call through that address does \
+                 not show:\n",
+                taken.function, taken.at
+            ));
+            for (n, function) in taken.path.iter().enumerate() {
+                out.push_str(&format!("    {}{function}\n", if n == 0 { "" } else { "→ " }));
+            }
+        }
+        for function in &self.unmatched_taken {
+            out.push_str(&format!(
+                "the allowed address of {function} is no longer taken: take it out of ALLOWED_TAKEN in \
+                 crates/tondo/src/thread_locals.rs\n"
+            ));
+        }
+        let refused_taken = self.taken.iter().filter(|t| t.allowed.is_none()).count();
+        if refused_taken > 0 {
+            out.push_str(&format!(
+                "{refused_taken} {} that may switch the task called through a pointer: call {} through a function \
+                 of the runtime's `indirect`, never inlined, which the check takes for one that may switch, and add \
+                 it to ALLOWED_TAKEN in crates/tondo/src/thread_locals.rs, with how it is called, in one sentence\n",
+                if refused_taken == 1 { "function" } else { "functions" },
+                if refused_taken == 1 { "it" } else { "them" }
+            ));
+        }
         let refused = self.stale.iter().filter(|s| s.allowed.is_none()).count();
         if refused > 0 {
             out.push_str(&format!(
@@ -128,7 +311,7 @@ impl Report {
                  --runtime <function>` shows the code\n",
                 if refused == 1 { "use" } else { "uses" }
             ));
-        } else if self.unmatched.is_empty() {
+        } else if self.unmatched.is_empty() && self.unmatched_taken.is_empty() && refused_taken == 0 {
             let allowed = match self.stale.len() {
                 0 => String::new(),
                 n => format!(" but where allowed, {n} {}", if n == 1 { "use" } else { "uses" }),
@@ -159,9 +342,17 @@ impl Report {
             .collect();
         let unmatched: Vec<Value> =
             self.unmatched.iter().map(|(f, t)| json!({ "function": f, "thread_local": t })).collect();
+        let taken: Vec<Value> = self
+            .taken
+            .iter()
+            .map(|t| json!({ "function": t.function, "at": t.at, "path": t.path, "allowed": t.allowed }))
+            .collect();
         json!({
             "stale": stale,
             "unmatched": unmatched,
+            "taken": taken,
+            "unmatched_taken": self.unmatched_taken,
+            "drop_glue": self.drop_glue,
             "functions": self.functions,
             "reading": self.reading,
             "switching": self.switching,
@@ -388,6 +579,7 @@ fn thread_local_name(raw: &str) -> String {
 pub fn check(bytes: &[u8]) -> Result<Report, String> {
     let archive = object::read::archive::ArchiveFile::parse(bytes).map_err(|e| format!("the runtime: {e}"))?;
     let mut functions = Vec::new();
+    let mut taken = BTreeMap::new();
     let mut found = None;
     for member in archive.members().flatten() {
         if !String::from_utf8_lossy(member.name()).starts_with("tondo_runtime-") {
@@ -398,15 +590,16 @@ pub fn check(bytes: &[u8]) -> Result<Report, String> {
         let isa = Isa::of(file.architecture())
             .ok_or_else(|| format!("the runtime is for {:?}, which the check does not read", file.architecture()))?;
         found = Some((isa, file.format() == object::BinaryFormat::MachO));
-        read_object(&file, &mut functions);
+        read_object(&file, &mut functions, &mut taken);
     }
     let (isa, macho) = found.ok_or("the runtime's archive has none of its own objects")?;
-    analyze(isa, macho, &functions)
+    analyze(isa, macho, &functions, &taken)
 }
 
 /// What `check` finds in the functions of the runtime, of `isa`, and Mach-O
-/// objects with `macho`.
-fn analyze(isa: Isa, macho: bool, functions: &[Function]) -> Result<Report, String> {
+/// objects with `macho`, whose data takes the addresses in `taken`, each
+/// with the section that does.
+fn analyze(isa: Isa, macho: bool, functions: &[Function], taken: &BTreeMap<String, String>) -> Result<Report, String> {
     let callees = callees(isa, functions);
     let switching = may_switch(functions, &callees);
     let returning = returning(isa, functions);
@@ -416,8 +609,8 @@ fn analyze(isa: Isa, macho: bool, functions: &[Function]) -> Result<Report, Stri
         || !functions.iter().any(|f| shown(&f.name) == INTO)
     {
         return Err(format!(
-            "the runtime has no `{SWITCH}`, no function in `{COMPILED}` or no `{INTO}`: the check knows what \
-             switches a task by their names, in crates/tondo/src/thread_locals.rs"
+            "the runtime has no `{SWITCH}`, no function in `{COMPILED}` or `{INDIRECT}`, or no `{INTO}`: the check \
+             knows what switches a task by their names, in crates/tondo/src/thread_locals.rs"
         ));
     }
     let reading: Vec<&Function> =
@@ -453,10 +646,51 @@ fn analyze(isa: Isa, macho: bool, functions: &[Function]) -> Result<Report, Stri
         .filter(|(f, t, _)| !stale.iter().any(|s| s.function.contains(f) && s.thread_local.contains(t)))
         .map(|(f, t, _)| (*f, *t))
         .collect();
-    Ok(Report { stale, unmatched, functions: functions.len(), reading: reading.len(), switching: switching.len() })
+    // The addresses taken in the code: of one of the runtime's functions,
+    // not to call it (a call, a jump or a load from the table of the
+    // image's addresses, which `callees` counts as one).
+    let mut taken = taken.clone();
+    for function in functions {
+        for instruction in &function.body {
+            let Some(target) = &instruction.target else { continue };
+            let (mnemonic, operands) = parts(&instruction.text);
+            let kind = isa.kind(mnemonic, &[]);
+            let loaded = mnemonic != "lea" && operands.iter().skip(1).any(|o| memory(o));
+            if own.contains(target.as_str()) && !matches!(kind, Kind::Call | Kind::Jump | Kind::Branch) && !loaded {
+                taken.entry(target.clone()).or_insert_with(|| shown(&function.name));
+            }
+        }
+    }
+    let mut drop_glue = 0;
+    let mut found: Vec<Taken> = Vec::new();
+    for (function, at) in &taken {
+        if !switching.contains(function) || switches(function) {
+            continue;
+        }
+        let name = shown(function);
+        if DROP_GLUE.iter().any(|d| name.contains(d)) {
+            drop_glue += 1;
+            continue;
+        }
+        let allowed = ALLOWED_TAKEN.iter().find(|(f, _)| name.contains(f)).map(|e| e.1);
+        let path = path_to_switch(function, &callees, &switching);
+        found.push(Taken { function: name, at: at.clone(), path, allowed });
+    }
+    let unmatched_taken =
+        ALLOWED_TAKEN.iter().filter(|(f, _)| !found.iter().any(|t| t.function.contains(f))).map(|e| e.0).collect();
+    Ok(Report {
+        stale,
+        unmatched,
+        taken: found,
+        unmatched_taken,
+        drop_glue,
+        functions: functions.len(),
+        reading: reading.len(),
+        switching: switching.len(),
+    })
 }
 
-fn read_object(file: &object::File, out: &mut Vec<Function>) {
+fn read_object(file: &object::File, out: &mut Vec<Function>, taken: &mut BTreeMap<String, String>) {
     let macho = file.format() == object::BinaryFormat::MachO;
     let plain = |raw: &str| -> String { if macho { raw.strip_prefix('_').unwrap_or(raw) } else { raw }.to_string() };
     // The name of what a relocation reaches: a function, by its symbol or
@@ -501,7 +735,22 @@ fn read_object(file: &object::File, out: &mut Vec<Function>) {
     starts.sort_unstable();
     let mut relocations: HashMap<usize, Vec<(u64, Option<String>, bool)>> = HashMap::new();
     for section in file.sections() {
+        let section_name = section.name().unwrap_or("");
         if section.kind() != object::SectionKind::Text {
+            // An address the data holds, as a vtable's or a table of
+            // functions'; not where unwinding finds a function, nor the
+            // table of a function's own jumps.
+            let unwinding = [".eh_frame", "__eh_frame", "__compact_unwind", ".gcc_except_table", "__gcc_except_tab"];
+            if unwinding.contains(&section_name) || section_name.starts_with(".debug") || section.name().is_err() {
+                continue;
+            }
+            for (_, relocation) in section.relocations() {
+                if let (Some(name), false) = reached(relocation.target(), relocation.flags())
+                    && section_name.strip_prefix(".rodata.") != Some(name.as_str())
+                {
+                    taken.entry(name).or_insert_with(|| section_name.to_string());
+                }
+            }
             continue;
         }
         let list = relocations.entry(section.index().0).or_default();
@@ -1432,7 +1681,7 @@ mod tests {
             function(RELEASE, &["ret"]),
         ];
         all.extend(functions);
-        let report = analyze(isa, macho, &all).unwrap();
+        let report = analyze(isa, macho, &all, &BTreeMap::new()).unwrap();
         report.stale.into_iter().map(|s| (s.function, s.thread_local, s.at, s.call_at)).collect()
     }
 
@@ -1520,6 +1769,46 @@ mod tests {
             ],
         );
         assert_eq!(uses(Isa::X86, false, vec![calling, user]), [found("user", "FOO", &[0x10], 0xc)]);
+    }
+
+    /// The functions that may switch and whose address is taken, with
+    /// whether `ALLOWED_TAKEN` names them, and how many are drop glue.
+    fn taken(functions: Vec<Function>, data: &[(&str, &str)]) -> (Vec<(String, bool)>, usize) {
+        let mut all = vec![
+            function(SWITCH, &["ret"]),
+            function(INTO, &[&format!("call $+0x0 ; call {SWITCH}"), "ret"]),
+            function(RELEASE, &["ret"]),
+        ];
+        all.extend(functions);
+        let data = data.iter().map(|(f, s)| (f.to_string(), s.to_string())).collect();
+        let report = analyze(Isa::X86, false, &all, &data).unwrap();
+        (report.taken.into_iter().map(|t| (t.function, t.allowed.is_some())).collect(), report.drop_glue)
+    }
+
+    #[test]
+    fn a_function_that_may_switch_called_through_its_address_is_refused() {
+        let reads =
+            || function("reads", &["lea rdi, qword [rip] ; tls FOO", "call $+0x0 ; call __tls_get_addr", "ret"]);
+        let waits = || function("waits", &[&format!("call $+0x0 ; call {SWITCH}"), "ret"]);
+        // In a vtable: refused.
+        let (found, _) = taken(vec![reads(), waits()], &[("waits", ".data.rel.ro")]);
+        assert_eq!(found, [("waits".to_string(), false)]);
+        // Taken in the code, as a callback: refused too.
+        let keeps = function("keeps", &["lea rdi, qword [rip] ; call waits", "ret"]);
+        let (found, _) = taken(vec![reads(), waits(), keeps], &[]);
+        assert_eq!(found, [("waits".to_string(), false)]);
+        // Called, or loaded from the table of addresses to call: not taken.
+        let calls = function("calls", &["call $+0x0 ; call waits", "mov rax, qword [rip] ; call waits", "ret"]);
+        let (found, _) = taken(vec![reads(), waits(), calls], &[]);
+        assert_eq!(found, []);
+        // One that does not switch, the table of a function's jumps, and
+        // drop glue, which the check does not follow.
+        let glue = function("core::ptr::drop_glue::<T>", &["call $+0x0 ; call waits", "ret"]);
+        let (found, drop_glue) = taken(
+            vec![reads(), waits(), glue],
+            &[("reads", ".data.rel.ro"), ("core::ptr::drop_glue::<T>", ".data.rel.ro")],
+        );
+        assert_eq!((found, drop_glue), (vec![], 1));
     }
 
     #[test]

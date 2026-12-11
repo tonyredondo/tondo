@@ -13190,13 +13190,12 @@ Tony decided, so that it runs on the runtime any `tondo` links, as `asm
 
 What it reads: the runtime's own objects in its archive, function by
 function, following registers and the frame's slots from where an address
-of a thread-local is made (`__tls_get_addr`, a TLS descriptor, the thread's
-pointer and an offset, Mach-O's calls of a TLV) to where memory is read or
-written through it, over every path of the function. A call may switch
-when what it calls reaches `stacks::switch`, except through
+of a thread-local is made (`__tls_get_addr`, a TLS descriptor, the
+thread's pointer and an offset, Mach-O's calls of a TLV) to where memory
+is read or written through it, over every path of the function. A call may
+switch when what it calls reaches `stacks::switch`, except through
 `tasks::work::run`, which switches into a task and returns on its own
-thread. A call through a pointer is taken for one that does not, as the
-runtime's closures and wakers never switch the task that calls them; a
+thread. A call through a pointer is followed as the next decision says; a
 call of a function that never returns ends the path; and a jump through a
 table goes to the places nothing falls through to and no branch reaches,
 as the cases of a table are, since joining every place after a jump made
@@ -13224,3 +13223,89 @@ since, as `worker` and `undelivered` are:
   `http::block_outside`, never inlined, the address is taken where it is
   used, and its own uses are the one allowed, as it runs on a thread with
   no task, which no call switches.
+
+## A call through a pointer that may switch goes through an entry the check knows
+
+The thread-local check took a call through a pointer for one that does
+not switch, and that was not so: the program's code, which the runtime
+calls through pointers, may wait, and so may some of the runtime's own
+closures and trait objects, as a stream's host or a release of what an
+epoch retired. Following every such call to every function it could
+reach made 3840 functions switching and 64 uses stale, most through the
+allocator, which nothing switches in: too coarse to read.
+
+So the runtime names its calls through a pointer that may switch, and
+the check holds it to that:
+- every call into the program's code goes through a type of
+  `compiled`, called only through a method never inlined; retaining,
+  hashing, comparing and visiting a value run code the compiler made
+  that counts or reads, as `Equatable` cannot be written by hand and
+  `Key` implies it, and are called directly;
+- every call of the runtime's own through a pointer that may run the
+  program's code or wait goes through a function of `indirect`, never
+  inlined: a stream's host, a turn of the HTTP runtime's futures, the
+  garbage of an epoch and of the cycle collector, the debugger's work on
+  a held task, a native object's drop;
+- the check seeds every function of `compiled` and `indirect` beside
+  `stacks::switch`, and follows a function loaded from the table of
+  addresses (the GOT) to the call through its register;
+- a function whose address is taken, in the data of the archive or by
+  code that does not call it, and that may switch, is refused unless a
+  list names the state that keeps it safe: the entry it is called
+  through, or the thread with no task it runs on.
+
+Drop glue in a vtable is the one call left unseen: dropping a boxed trait
+object calls it through a pointer, and whether it runs the program's
+code depends on the value, which the machine code does not show. The
+check counts it and does not follow it, a limit written in 7.19 with a
+row in docs/pending.md.
+
+What it found besides, each a fault on main and read since through a
+function never inlined:
+- the panic a task stages (STAGED), read after showing the task's
+  contexts through the program's `Display`, or after the debugger stopped
+  the task on the panic: either may wait;
+- whether a thread is the program's in a replay (PROGRAM), and the entry
+  a replayed directory listing gives (ENTRY), read after the baton is
+  taken, which at the end of a recording stops the task for the debugger;
+- the epoch's participant and depth of a shared map, queue or stack
+  (EPOCH), kept from before the release of what an earlier operation
+  retired, which may wait for a task's handle, to the next pin.
+
+### The 38 pairs
+
+With every call through a pointer taken for one that switches, after the
+runtime's mends of decision 393, 38 functions kept a thread-local's
+address across one. Each was read to what its calls through a pointer
+reach:
+- calls only of library functions loaded from the GOT, none of which
+  switches: `cycles::collector`'s shim (BUSY), `SharedStack::push`,
+  `checker::start`'s shim (KEYS), `tondo_rt_spawn` (SPARE_BLOCKS),
+  `collect_for_memory` (BUSY), `debugger::stopping::render` and
+  `rendered` (QUIET), `diagnostics::allocated` (BLOCK), `live::settle`
+  (KEYS), `regions::leave` (KEPT), `replay::take` (HOLDS),
+  `inspect::snapshot` (KEYS), `panics::with_staged` (STAGED, after its
+  mend), and `heap::objects` (TRACKING), whose `call r11` is std's
+  `Mutex::wake` kept in a register;
+- `diagnostics::freed` (TRACKING) calls itself, in its own section, with
+  no relocation;
+- the compiler's glue, which counts or reads: the key comparing and
+  retaining of `tondo_rt_shared_map_exchange`, `_get`, `_insert` and
+  `_remove`, and the element retaining of `tondo_rt_shared_queue_get`,
+  `_pop`, `_snapshot` and `tondo_rt_shared_stack_get`, `_pop`,
+  `_snapshot` (LOCAL);
+- vtables and tables of the archive, which the taken check now covers:
+  the regex crate's strategies in `tondo_rt_regex_find` (THREAD_ID,
+  ERROR) and `tondo_rt_regex_replace` (ERROR); memchr's chosen function
+  in `tondo_rt_str_replace` (REPLACING); std's table of the system's
+  error functions in `files::settled` (KEYS) and the HTTP exchange;
+  tokio's wakers and tasks, hyper's and rustls's trait objects in
+  `Exchange::start`'s closure, `tondo_rt_http_accept`'s, `http::drive`,
+  and `grpc::connect`'s and `grpc::exchange`'s closures (CONTEXT, tokio's
+  thread-local, which those keep on the HTTP runtime's threads); the
+  image decoders' trait objects in `tondo_rt_image_read`'s closure (KEYS);
+- `try_spawn_thread::begin` (RUNTIME_THREAD) calls the work a thread
+  starts with, on that thread before it runs any task;
+- `cycles::collect` (BUSY) visits through the compiler's glue, and
+  released the garbage it found through a raw call: it now goes through
+  `indirect::run`.
