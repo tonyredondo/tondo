@@ -13309,3 +13309,7 @@ reach:
 - `cycles::collect` (BUSY) visits through the compiler's glue, and
   released the garbage it found through a raw call: it now goes through
   `indirect::run`.
+
+The maintainer approved on 2026-12-11 the sentences of toolchain 7.19 on
+what the check reads, what counts as a use and what it does not follow,
+and the guide's.

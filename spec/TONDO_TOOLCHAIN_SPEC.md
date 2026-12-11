@@ -2825,21 +2825,33 @@ src/main.to:6  total += values[i]
   `asm --runtime`, por el archivo del runtime que deja en la caché al leer
   una función. No va con lo que es del programa: `--clif`, `--rules`,
   `--tests` ni `--against`.
-- `--runtime --thread-locals` lee todo el código máquina del runtime que
-  este `tondo` enlaza y lista cada uso de la dirección de un thread-local
-  hecha antes de una llamada que puede cambiar la tarea de hilo (decisión
-  393): una tarea que espera puede seguir en otro hilo, y esa dirección es
-  entonces la del hilo que dejó. De cada uno da la función, el
-  thread-local, dónde se usa, la llamada y su camino hasta
-  `tasks::stacks::switch`; una llamada a `tasks::work::run`, que cambia a
-  una tarea y vuelve en su hilo, no cuenta, ni una por un puntero. Termina
-  con error si hay un uso que el runtime no permite, o un permiso que ya no
-  nombra ninguno; los permitidos, cada uno con el estado del runtime que
-  mantiene la tarea en su hilo, están en `crates/tondo/src/thread_locals.rs`.
-  Lo arregla leer y cambiar el thread-local por funciones que nunca se
-  inlinan. Solo va con `--json`, que da `thread_locals`, con `stale` (cada
-  uso: `function`, `thread_local`, `at`, `call_at`, `path` y `allowed`),
-  `unmatched`, `functions`, `reading` y `switching`.
+- `--runtime --thread-locals` lee el código máquina de los objetos propios
+  del runtime que este `tondo` enlaza, con lo que inlinan de los crates que
+  usa, no el de esos crates, y lista cada uso de la dirección de un
+  thread-local hecha antes de una llamada que puede cambiar la tarea de hilo
+  (decisión 393): leer o escribir por ella, darla a una función, devolverla
+  o guardarla fuera del marco, o darla a la llamada que puede cambiar de
+  hilo. Una tarea que espera puede seguir en otro hilo, y esa dirección es
+  entonces la del hilo que dejó. De cada uno da la función, el thread-local,
+  dónde se usa, la llamada y su camino hasta `tasks::stacks::switch`; una
+  llamada a `tasks::work::run`, que cambia a una tarea y vuelve en su hilo,
+  no cuenta, ni una por un puntero. Termina con error si hay un uso que el
+  runtime no permite, o un permiso que ya no nombra ninguno; los permitidos,
+  cada uno con el estado del runtime que mantiene la tarea en su hilo, están
+  en `crates/tondo/src/thread_locals.rs`. No sigue una dirección que pasa
+  por la memoria del heap (guardarla ya es un uso), por registros de coma
+  flotante o vectoriales, ni por una ranura del marco cuya dirección se
+  toma. Una llamada por un puntero cuenta como una que puede cambiar de hilo
+  solo por las funciones de `compiled` y de `indirect` del runtime, por las
+  que pasan sus llamadas al código del programa y las suyas que pueden
+  esperar (decisión 397); rechaza una función que puede cambiar de hilo cuya
+  dirección se toma, salvo que una lista diga qué la mantiene a salvo. No
+  sigue el drop de un objeto de un trait en una caja, que su vtable da y que
+  según el valor puede ejecutar código del programa: lo cuenta. Lo arregla
+  leer y cambiar el thread-local por funciones que nunca se inlinan. Solo va
+  con `--json`, que da `thread_locals`, con `stale` (cada uso: `function`,
+  `thread_local`, `at`, `call_at`, `path` y `allowed`), `unmatched`,
+  `functions`, `reading` y `switching`.
 - `--compiler` toma también una revisión del repositorio de tondo, donde se
   ejecuta, como `HEAD~1` o `main`: extrae sus archivos como `--against`, y
   construye su `tondo` en release una vez, con `cargo`, en la caché, donde lo

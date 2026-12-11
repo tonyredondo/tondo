@@ -88,7 +88,8 @@ tondo asm --all --compiler <tondo> the functions another tondo makes other code 
 tondo asm --runtime tondo_rt_array_push   a function of the runtime; --compiler HEAD, its diff
 tondo asm --runtime --thread-locals   the addresses of thread-locals the runtime uses
                                    after a call that may move its task to another
-                                   thread; fails on one not allowed
+                                   thread; fails on one not allowed, or on an
+                                   allowance that matches none
 tondo compiler HEAD~1              the tondo of a revision of tondo's repository, built once;
                                    --compiler takes a revision as it takes a tondo, says
                                    both by their sha256 first, and refuses a tondo
@@ -126,6 +127,16 @@ Without a reason it is an error, and when its line stops giving the warning
 
 `tondo guide testing` says how to write tests, suites, snapshots, benchmarks
 and fuzz tests.
+
+The check of `tondo asm --runtime --thread-locals` does not follow an address
+kept in heap memory (storing it is already a use), in floating-point or vector
+registers, or in a slot of the frame whose address is taken. A call through a
+pointer counts as one that may switch only through the runtime's `compiled` and
+`indirect`, which its calls into the program's code and its own that may wait
+go through (decision 397); a function that may switch whose address is taken is
+refused unless a list names what keeps it safe. The drop of a boxed trait
+object, which its vtable gives and which may run the program's code by the
+value, is counted, not followed.
 
 ## Dependencies
 
