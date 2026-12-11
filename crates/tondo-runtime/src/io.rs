@@ -1234,18 +1234,14 @@ thread_local! {
 }
 
 /// The list of the poll this thread runs, if any. Never inlined, as every
-/// use of `HELD`: a stream let go after a wait, as when a process's start
-/// fails, may be on another thread, and an address of it taken before
-/// would be the old thread's.
+/// use of `HELD` but `holding`'s: a stream let go after a wait, as when a
+/// process's start fails, may be on another thread, and an address of it
+/// taken before would be the old thread's. A poll switches its task only in
+/// a recorded run or while exploring orders, on one worker, so `holding`
+/// sets and restores it directly, which the thread-local check allows.
 #[inline(never)]
 fn held_list() -> *mut Vec<usize> {
     HELD.get()
-}
-
-/// Sets the list of the poll this thread runs, and gives the one before.
-#[inline(never)]
-fn hold(list: *mut Vec<usize>) -> *mut Vec<usize> {
-    HELD.replace(list)
 }
 
 /// One poll of a future in the runtime's context, which it has only while
@@ -1310,11 +1306,11 @@ fn holding<T>(poll: impl FnOnce() -> T) -> (T, Vec<usize>) {
     struct Outer(*mut Vec<usize>);
     impl Drop for Outer {
         fn drop(&mut self) {
-            hold(self.0);
+            HELD.set(self.0);
         }
     }
     let mut let_go = Vec::new();
-    let outer = Outer(hold(&mut let_go));
+    let outer = Outer(HELD.replace(&mut let_go));
     let value = poll();
     drop(outer);
     (value, let_go)

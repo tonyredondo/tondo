@@ -44,6 +44,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "it runs in the copy of the program a fork makes to show a dump, whose one thread every task stays on",
     ),
     (
+        "tondo_runtime::io::polled",
+        "tondo_runtime::io::HELD",
+        "a poll switches its task only in a recorded run or while exploring orders, which run every task on one worker: it goes on on this thread",
+    ),
+    (
         "tondo_runtime::diagnostics::serving::answer",
         "RandomState>::new::KEYS",
         "it runs on the thread that serves the tools, which has no task, as it checks, and no call switches",
