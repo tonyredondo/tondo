@@ -969,9 +969,18 @@ pub unsafe extern "C" fn realpath_wrapper(path: *const c_char, resolved: *mut c_
 #[repr(C)]
 struct Entry([u8; std::mem::size_of::<libc::dirent>()]);
 
-thread_local! {
-    static ENTRY: std::cell::UnsafeCell<Entry> =
-        const { std::cell::UnsafeCell::new(Entry([0; std::mem::size_of::<libc::dirent>()])) };
+/// This thread's entry, which a replayed `readdir` gives, as the C
+/// library's is the stream's. Never inlined, and taken once the entry is
+/// replayed: taking the baton may stop for the debugger, which runs the
+/// program's code, and the task go on on another thread, where an address
+/// taken before is the old thread's.
+#[inline(never)]
+fn entry_buffer() -> *mut u8 {
+    thread_local! {
+        static ENTRY: std::cell::UnsafeCell<Entry> =
+            const { std::cell::UnsafeCell::new(Entry([0; std::mem::size_of::<libc::dirent>()])) };
+    }
+    ENTRY.with(|buffer| buffer.get().cast::<u8>())
 }
 
 /// A directory opened to be read: in a replay, the address it had,
@@ -1016,13 +1025,17 @@ fn read_entry(name: &str, real: impl FnOnce() -> *mut libc::dirent) -> *mut libc
             record(id, !entry.is_null() as i64, &[(entry.cast(), size)]);
             entry
         }
-        Here::Replay => ENTRY.with(|buffer| {
-            let to = buffer.get().cast::<u8>();
-            match replay(id, name, |_| vec![(to, size)]) {
+        Here::Replay => {
+            let mut entry = Entry([0; std::mem::size_of::<libc::dirent>()]);
+            match replay(id, name, |_| vec![(entry.0.as_mut_ptr(), size)]) {
                 0 => std::ptr::null_mut(),
-                _ => to.cast(),
+                _ => {
+                    let to = entry_buffer();
+                    unsafe { std::ptr::copy_nonoverlapping(entry.0.as_ptr(), to, size) };
+                    to.cast()
+                }
             }
-        }),
+        }
     }
 }
 
