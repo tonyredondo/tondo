@@ -43,6 +43,21 @@ thread_local! {
     static INSIDE: Cell<bool> = const { Cell::new(false) };
 }
 
+/// Whether a wrapper, or the runtime's own call, runs on this thread. Never
+/// inlined, as every use of `INSIDE`: a task that waited since may be on
+/// another thread, and an address of it taken before would be the old
+/// thread's.
+#[inline(never)]
+fn inside_now() -> bool {
+    INSIDE.get()
+}
+
+/// Sets whether a wrapper runs on this thread, and gives what it was.
+#[inline(never)]
+fn set_inside(inside: bool) -> bool {
+    INSIDE.replace(inside)
+}
+
 const MAGIC: &[u8; 8] = b"TONDORR2";
 
 /// What a recording holds, as it is written: the calls, each with its
@@ -213,7 +228,7 @@ fn take() {
                 if since.elapsed() > STUCK {
                     drop(log);
                     drop(baton);
-                    INSIDE.set(true);
+                    set_inside(true);
                     crate::debugger::stop_for_good(
                         "the replay ends here: the threads of C and the program wait for each other, \
                          in an order the recording does not have: a thread of C may have called the \
@@ -389,13 +404,13 @@ pub(crate) struct Outside(bool);
 
 impl Outside {
     pub(crate) fn enter() -> Outside {
-        Outside(INSIDE.replace(true))
+        Outside(set_inside(true))
     }
 }
 
 impl Drop for Outside {
     fn drop(&mut self) {
-        INSIDE.set(self.0);
+        set_inside(self.0);
     }
 }
 

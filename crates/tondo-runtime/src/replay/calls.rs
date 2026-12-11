@@ -16,7 +16,7 @@ enum Here {
 fn here() -> Here {
     match MODE.load(Ordering::Relaxed) {
         OFF => Here::Pass,
-        _ if !PROGRAM.get() || INSIDE.get() => Here::Pass,
+        _ if !PROGRAM.get() || inside_now() => Here::Pass,
         RECORD => Here::Record,
         _ => Here::Replay,
     }
@@ -211,9 +211,9 @@ macro_rules! weak {
 
 /// Runs the real function, its own calls not recorded.
 fn inside<T>(real: impl FnOnce() -> T) -> T {
-    INSIDE.set(true);
+    set_inside(true);
     let result = real();
-    INSIDE.set(false);
+    set_inside(false);
     result
 }
 
@@ -322,7 +322,7 @@ fn replay(id: u32, name: &str, outs: impl FnOnce(i64) -> Vec<(*mut u8, usize)>) 
 /// The replay cannot go on: the program stops there for good, or ends
 /// when nothing debugs it.
 fn ended(why: &str) -> ! {
-    INSIDE.set(true);
+    set_inside(true);
     crate::debugger::stop_for_good(format!("the replay ends here: {why}"))
 }
 
@@ -330,7 +330,7 @@ pub(super) fn waiting() {
     let log = log();
     if log.at >= log.recorded.len() {
         drop(log);
-        INSIDE.set(true);
+        set_inside(true);
         crate::debugger::stop_for_good("the replay ends here: the recording ends while the program waits".into())
     }
 }

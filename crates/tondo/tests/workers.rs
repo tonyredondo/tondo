@@ -74,7 +74,7 @@ const KNOWN: &[(&str, &str, &str)] = &[
     (
         "replay.rs",
         "INSIDE",
-        "set inside a wrapper of a call of C, or a call of the runtime's own, which a task does not leave",
+        "set inside a wrapper of a call of C, or a call of the runtime's own, which a task does not leave; read and set through `inside_now` and `set_inside`, never inlined",
     ),
     ("replay.rs", "NUMBER", "a recording's threads, of the program and of C, not its tasks"),
     ("replay.rs", "HOLDS", "a recording's threads, of the program and of C, not its tasks"),
