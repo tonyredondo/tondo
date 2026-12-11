@@ -29,6 +29,11 @@
     "onDebugResolve:tondo",
     "onDebugDynamicConfigurations:tondo"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
   "contributes": {
     "languages": [
       {
@@ -66,7 +71,8 @@
         "tondo.path": {
           "type": "string",
           "default": "",
-          "markdownDescription": "The `tondo` executable, or the directory it is in, as a download's `bin` or the download itself; `~` is your home. Empty: the one on `PATH`, or in `~/.cargo/bin` or `~/.local/bin`."
+          "scope": "machine",
+          "markdownDescription": "The `tondo` executable, or the directory it is in, as a download's `bin` or the download itself; `~` is your home. Empty: the one on `PATH`, or in `~/.cargo/bin` or `~/.local/bin`. This is a user setting; a workspace cannot choose an executable."
         },
         "tondo.lsp.inlayHints": {
           "type": "boolean",

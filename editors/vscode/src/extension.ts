@@ -25,6 +25,9 @@ let onTests: (params: Served) => void = () => undefined;
 
 /** The `tondo` executable, or an error that says how to get it. */
 export function tondo(): string {
+  if (!vscode.workspace.isTrusted) {
+    throw new Error('Tondo does not run executables in an untrusted workspace.');
+  }
   const configured = vscode.workspace.getConfiguration('tondo').get<string>('path', '');
   const found = findTondo(configured);
   if (!found && configured.trim()) {
@@ -39,6 +42,11 @@ export function tondo(): string {
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
+  // Keep every process-backed feature behind Workspace Trust, including
+  // activation requested directly rather than through an activation event.
+  if (!vscode.workspace.isTrusted) {
+    return;
+  }
   const output = vscode.window.createOutputChannel('Tondo', { log: true });
   context.subscriptions.push(output);
   void checkVersion();
