@@ -2575,7 +2575,7 @@ pub(crate) fn waited(task: u64, waited: std::time::Duration) {
 /// a view's code.
 pub(super) fn calling_here() -> bool {
     let calling = CALLING.load(Ordering::Relaxed);
-    (calling != 0 && calling == crate::tasks::current_id()) || SHOWING.get()
+    (calling != 0 && calling == crate::tasks::current_id()) || showing()
 }
 
 #[cfg_attr(not(all(tondo_staticlib, any(target_os = "linux", target_os = "macos"))), allow(dead_code))]

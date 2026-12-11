@@ -154,7 +154,7 @@ pub(super) fn shown_here(glue: Show, address: usize) -> String {
 
 thread_local! {
     /// This thread shows a value: the code of a view runs to its end.
-    pub(super) static SHOWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SHOWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether this thread shows a value. Never inlined, as every use of
