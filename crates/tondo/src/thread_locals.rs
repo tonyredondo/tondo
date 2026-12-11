@@ -159,105 +159,133 @@ struct Function {
     body: Vec<Instruction>,
 }
 
-#[cfg(target_arch = "x86_64")]
-mod arch {
-    /// Where a call gives its result, and the registers a call may change.
-    pub const RESULT: &str = "rax";
-    pub const CLOBBERED: &[&str] = &["rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"];
-    pub const FRAME: &[&str] = &["rsp", "rbp"];
-    /// A branch's `$+n` counts from the instruction's end.
-    pub const FROM_END: bool = true;
+/// The instruction sets the check reads, as the runtime's objects say.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Isa {
+    X86,
+    Arm,
+}
 
-    /// A register by its full name, as `rax` for `eax` or `al`.
-    pub fn register(word: &str) -> Option<String> {
-        let full = match word {
-            "rip" => return None,
-            "al" | "ah" | "ax" | "eax" | "rax" => "rax",
-            "bl" | "bh" | "bx" | "ebx" | "rbx" => "rbx",
-            "cl" | "ch" | "cx" | "ecx" | "rcx" => "rcx",
-            "dl" | "dh" | "dx" | "edx" | "rdx" => "rdx",
-            "sil" | "si" | "esi" | "rsi" => "rsi",
-            "dil" | "di" | "edi" | "rdi" => "rdi",
-            "bpl" | "bp" | "ebp" | "rbp" => "rbp",
-            "spl" | "sp" | "esp" | "rsp" => "rsp",
-            _ => {
-                let number = word.strip_prefix('r')?;
-                let digits = number.trim_end_matches(['b', 'w', 'd']);
-                let n: u8 = digits.parse().ok()?;
-                return (8..16).contains(&n).then(|| format!("r{n}"));
-            }
-        };
-        Some(full.to_string())
+impl Isa {
+    fn of(architecture: object::Architecture) -> Option<Isa> {
+        match architecture {
+            object::Architecture::X86_64 => Some(Isa::X86),
+            object::Architecture::Aarch64 => Some(Isa::Arm),
+            _ => None,
+        }
     }
 
-    pub fn kind(mnemonic: &str, _operands: &[&str]) -> super::Kind {
-        use super::Kind::*;
-        match mnemonic {
-            "call" => Call,
-            "jmp" => Jump,
-            "ret" | "retf" => Return,
-            "ud2" | "int3" | "hlt" => Stop,
-            m if m.starts_with('j') => Branch,
-            "cmp" | "test" | "push" | "bt" | "nop" => NoWrite,
-            m if m.starts_with("cmov") => Join,
-            "mov" | "movabs" | "lea" => Copy,
-            "add" | "sub" | "adc" | "sbb" | "or" | "and" => Join,
-            "xchg" => Swap,
-            _ => Other,
+    /// Where a call gives its result.
+    fn result(self) -> &'static str {
+        match self {
+            Isa::X86 => "rax",
+            Isa::Arm => "x0",
+        }
+    }
+
+    /// The registers a call may change.
+    fn clobbered(self) -> &'static [&'static str] {
+        match self {
+            Isa::X86 => &["rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"],
+            Isa::Arm => &[
+                "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
+                "x16", "x17", "x18", "x30",
+            ],
+        }
+    }
+
+    /// The stack's pointer and the frame's.
+    fn frame(self) -> &'static [&'static str] {
+        match self {
+            Isa::X86 => &["rsp", "rbp"],
+            Isa::Arm => &["sp", "x29"],
+        }
+    }
+
+    /// Whether a branch's `$+n` counts from the instruction's end, as
+    /// x86's, or from the instruction itself, as AArch64's.
+    fn from_end(self) -> bool {
+        self == Isa::X86
+    }
+
+    /// A register by its full name, as `rax` for `eax` or `al`.
+    fn register(self, word: &str) -> Option<String> {
+        match self {
+            Isa::X86 => {
+                let full = match word {
+                    "rip" => return None,
+                    "al" | "ah" | "ax" | "eax" | "rax" => "rax",
+                    "bl" | "bh" | "bx" | "ebx" | "rbx" => "rbx",
+                    "cl" | "ch" | "cx" | "ecx" | "rcx" => "rcx",
+                    "dl" | "dh" | "dx" | "edx" | "rdx" => "rdx",
+                    "sil" | "si" | "esi" | "rsi" => "rsi",
+                    "dil" | "di" | "edi" | "rdi" => "rdi",
+                    "bpl" | "bp" | "ebp" | "rbp" => "rbp",
+                    "spl" | "sp" | "esp" | "rsp" => "rsp",
+                    _ => {
+                        let number = word.strip_prefix('r')?;
+                        let digits = number.trim_end_matches(['b', 'w', 'd']);
+                        let n: u8 = digits.parse().ok()?;
+                        return (8..16).contains(&n).then(|| format!("r{n}"));
+                    }
+                };
+                Some(full.to_string())
+            }
+            Isa::Arm => {
+                match word {
+                    "sp" | "wsp" => return Some("sp".into()),
+                    "fp" => return Some("x29".into()),
+                    "lr" => return Some("x30".into()),
+                    _ => {}
+                }
+                let number = word.strip_prefix('x').or_else(|| word.strip_prefix('w'))?;
+                let n: u8 = number.parse().ok()?;
+                (n < 31).then(|| format!("x{n}"))
+            }
+        }
+    }
+
+    fn kind(self, mnemonic: &str, operands: &[&str]) -> Kind {
+        use Kind::*;
+        match self {
+            Isa::X86 => match mnemonic {
+                "call" => Call,
+                "jmp" => Jump,
+                "ret" | "retf" => Return,
+                "ud2" | "int3" | "hlt" => Stop,
+                m if m.starts_with('j') => Branch,
+                "cmp" | "test" | "push" | "bt" | "nop" => NoWrite,
+                m if m.starts_with("cmov") => Join,
+                "mov" | "movabs" | "lea" => Copy,
+                "add" | "sub" | "adc" | "sbb" | "or" | "and" => Join,
+                "xchg" => Swap,
+                _ => Other,
+            },
+            Isa::Arm => match mnemonic {
+                "bl" | "blr" | "blraa" | "blrab" | "blraaz" | "blrabz" => Call,
+                "b" | "br" | "braa" | "brab" | "braaz" | "brabz" => Jump,
+                "ret" | "retaa" | "retab" => Return,
+                "brk" | "udf" | "hlt" => Stop,
+                "cbz" | "cbnz" | "tbz" | "tbnz" => Branch,
+                m if m.starts_with("b.") => Branch,
+                "cmp" | "cmn" | "tst" | "nop" | "prfm" | "dmb" | "dsb" | "isb" => NoWrite,
+                m if m.starts_with("st") && !m.starts_with("stx") && !m.starts_with("stlx") => Store,
+                "ldp" | "ldnp" | "ldpsw" => LoadPair,
+                "mov" | "ldr" | "ldur" | "adrp" | "adr" => Copy,
+                "add" | "sub" | "orr" | "and" => Join,
+                m if m.starts_with("csel") => Join,
+                _ if operands.is_empty() => NoWrite,
+                _ => Other,
+            },
         }
     }
 
     /// Whether an instruction reads the thread's own pointer.
-    pub fn thread_pointer(text: &str) -> bool {
-        text.contains("fs:")
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-mod arch {
-    pub const RESULT: &str = "x0";
-    pub const CLOBBERED: &[&str] = &[
-        "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16",
-        "x17", "x18", "x30",
-    ];
-    pub const FRAME: &[&str] = &["sp", "x29"];
-    /// A branch's `$+n` counts from the instruction itself.
-    pub const FROM_END: bool = false;
-
-    pub fn register(word: &str) -> Option<String> {
-        match word {
-            "sp" | "wsp" => return Some("sp".into()),
-            "fp" => return Some("x29".into()),
-            "lr" => return Some("x30".into()),
-            _ => {}
+    fn thread_pointer(self, text: &str) -> bool {
+        match self {
+            Isa::X86 => text.contains("fs:"),
+            Isa::Arm => text.starts_with("mrs ") && text.contains("tpidr_el0"),
         }
-        let number = word.strip_prefix('x').or_else(|| word.strip_prefix('w'))?;
-        let n: u8 = number.parse().ok()?;
-        (n < 31).then(|| format!("x{n}"))
-    }
-
-    pub fn kind(mnemonic: &str, operands: &[&str]) -> super::Kind {
-        use super::Kind::*;
-        match mnemonic {
-            "bl" | "blr" | "blraa" | "blrab" | "blraaz" | "blrabz" => Call,
-            "b" | "br" | "braa" | "brab" | "braaz" | "brabz" => Jump,
-            "ret" | "retaa" | "retab" => Return,
-            "brk" | "udf" | "hlt" => Stop,
-            "cbz" | "cbnz" | "tbz" | "tbnz" => Branch,
-            m if m.starts_with("b.") => Branch,
-            "cmp" | "cmn" | "tst" | "nop" | "prfm" | "dmb" | "dsb" | "isb" => NoWrite,
-            m if m.starts_with("st") && !m.starts_with("stx") && !m.starts_with("stlx") => Store,
-            "ldp" | "ldnp" | "ldpsw" => LoadPair,
-            "mov" | "ldr" | "ldur" | "adrp" | "adr" => Copy,
-            "add" | "sub" | "orr" | "and" => Join,
-            m if m.starts_with("csel") => Join,
-            _ if operands.is_empty() => NoWrite,
-            _ => Other,
-        }
-    }
-
-    pub fn thread_pointer(text: &str) -> bool {
-        text.starts_with("mrs ") && text.contains("tpidr_el0")
     }
 }
 
@@ -277,10 +305,8 @@ enum Kind {
     Join,
     Swap,
     /// Its first operand stored to the memory of its last: AArch64's.
-    #[cfg_attr(target_arch = "x86_64", allow(dead_code))]
     Store,
     /// Its two first registers loaded from the memory of its last.
-    #[cfg_attr(target_arch = "x86_64", allow(dead_code))]
     LoadPair,
     /// Its first operand takes a value made of none of its others.
     Other,
@@ -302,22 +328,31 @@ fn thread_local_name(raw: &str) -> String {
 pub fn check(bytes: &[u8]) -> Result<Report, String> {
     let archive = object::read::archive::ArchiveFile::parse(bytes).map_err(|e| format!("the runtime: {e}"))?;
     let mut functions = Vec::new();
-    let mut format = None;
+    let mut found = None;
     for member in archive.members().flatten() {
         if !String::from_utf8_lossy(member.name()).starts_with("tondo_runtime-") {
             continue;
         }
         let data = member.data(bytes).map_err(|e| format!("the runtime: {e}"))?;
         let file = object::File::parse(data).map_err(|e| format!("the runtime: {e}"))?;
-        format = Some(file.format());
+        let isa = Isa::of(file.architecture())
+            .ok_or_else(|| format!("the runtime is for {:?}, which the check does not read", file.architecture()))?;
+        found = Some((isa, file.format() == object::BinaryFormat::MachO));
         read_object(&file, &mut functions);
     }
+    let (isa, macho) = found.ok_or("the runtime's archive has none of its own objects")?;
+    analyze(isa, macho, &functions)
+}
+
+/// What `check` finds in the functions of the runtime, of `isa`, and Mach-O
+/// objects with `macho`.
+fn analyze(isa: Isa, macho: bool, functions: &[Function]) -> Result<Report, String> {
     // AArch64's ELF gives an offset from the thread's pointer for a
     // thread-local; x86-64's ELF and Mach-O give its address.
-    let gives_address = !(cfg!(target_arch = "aarch64") && format == Some(object::BinaryFormat::Elf));
-    let callees = callees(&functions);
-    let switching = may_switch(&functions, &callees);
-    let returning = returning(&functions);
+    let gives_address = !(isa == Isa::Arm && !macho);
+    let callees = callees(isa, functions);
+    let switching = may_switch(functions, &callees);
+    let returning = returning(isa, functions);
     let own: HashSet<&str> = functions.iter().map(|f| f.name.as_str()).collect();
     if !switching.iter().any(|f| shown(f) == SWITCH) || !functions.iter().any(|f| shown(&f.name) == INTO) {
         return Err(format!(
@@ -327,7 +362,7 @@ pub fn check(bytes: &[u8]) -> Result<Report, String> {
     }
     let reading: Vec<&Function> = functions
         .iter()
-        .filter(|f| f.body.iter().any(|i| i.thread_local.is_some() || arch::thread_pointer(&i.text)))
+        .filter(|f| f.body.iter().any(|i| i.thread_local.is_some() || isa.thread_pointer(&i.text)))
         .collect();
     if reading.is_empty() {
         return Err("no function of the runtime reads a thread-local: the check reads none of them".into());
@@ -336,7 +371,7 @@ pub fn check(bytes: &[u8]) -> Result<Report, String> {
     for function in &reading {
         let name = shown(&function.name);
         let mut uses: Vec<(String, usize, String, usize)> =
-            stale_uses(function, &switching, &returning, &own, gives_address)
+            stale_uses(isa, function, &switching, &returning, &own, gives_address)
                 .into_iter()
                 .map(|(thread_local, at, call_at, call)| (thread_local, call_at, call, at))
                 .collect();
@@ -500,8 +535,8 @@ fn parts(text: &str) -> (&str, Vec<&str>) {
     (mnemonic, operands)
 }
 
-fn registers(operand: &str) -> Vec<String> {
-    operand.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter_map(arch::register).collect()
+fn registers(isa: Isa, operand: &str) -> Vec<String> {
+    operand.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter_map(|w| isa.register(w)).collect()
 }
 
 fn memory(operand: &str) -> bool {
@@ -510,20 +545,20 @@ fn memory(operand: &str) -> bool {
 
 /// A slot of the frame an operand names: memory at a fixed offset from the
 /// stack's or the frame's pointer.
-fn slot(operand: &str) -> Option<String> {
+fn slot(isa: Isa, operand: &str) -> Option<String> {
     let inner = &operand[operand.find('[')?..=operand.rfind(']')?];
-    match registers(inner).as_slice() {
-        [base] if arch::FRAME.contains(&base.as_str()) => Some(format!("slot {inner}")),
+    match registers(isa, inner).as_slice() {
+        [base] if isa.frame().contains(&base.as_str()) => Some(format!("slot {inner}")),
         _ => None,
     }
 }
 
 /// Where a branch's operand `$+n` or `$-n` goes, in its function.
-fn branch(instruction: &Instruction, operand: &str) -> Option<usize> {
+fn branch(isa: Isa, instruction: &Instruction, operand: &str) -> Option<usize> {
     let rest = operand.strip_prefix('$')?;
     let (sign, hex) = rest.split_at(1);
     let n = i64::from_str_radix(hex.trim_start_matches("0x"), 16).ok()?;
-    let from = if arch::FROM_END { instruction.end } else { instruction.at } as i64;
+    let from = if isa.from_end() { instruction.end } else { instruction.at } as i64;
     let to = if sign == "-" { from - n } else { from + n };
     usize::try_from(to).ok()
 }
@@ -560,12 +595,12 @@ fn joined(mut value: BTreeSet<Held>) -> BTreeSet<Held> {
 }
 
 /// What each function calls or jumps to, by name.
-fn callees(functions: &[Function]) -> HashMap<&str, Vec<&str>> {
+fn callees(isa: Isa, functions: &[Function]) -> HashMap<&str, Vec<&str>> {
     let mut out: HashMap<&str, Vec<&str>> = HashMap::new();
     for function in functions {
         let list = out.entry(function.name.as_str()).or_default();
         for instruction in &function.body {
-            let kind = arch::kind(parts(&instruction.text).0, &[]);
+            let kind = isa.kind(parts(&instruction.text).0, &[]);
             if let (Some(target), Kind::Call | Kind::Jump) = (&instruction.target, kind) {
                 list.push(target.as_str());
             }
@@ -622,7 +657,7 @@ fn path_to_switch(call: &str, callees: &HashMap<&str, Vec<&str>>, switching: &Ha
 
 /// The functions that may return: with a return, or a jump to one that may
 /// or that is not the runtime's, or a jump through a pointer.
-fn returning(functions: &[Function]) -> HashSet<String> {
+fn returning(isa: Isa, functions: &[Function]) -> HashSet<String> {
     let own: HashSet<&str> = functions.iter().map(|f| f.name.as_str()).collect();
     let mut out: HashSet<String> = HashSet::new();
     loop {
@@ -630,7 +665,7 @@ fn returning(functions: &[Function]) -> HashSet<String> {
         for function in functions.iter().filter(|f| !out.contains(&f.name)) {
             let returns = function.body.iter().any(|i| {
                 let (mnemonic, operands) = parts(&i.text);
-                match arch::kind(mnemonic, &operands) {
+                match isa.kind(mnemonic, &operands) {
                     Kind::Return => true,
                     Kind::Jump => match &i.target {
                         Some(target) => !own.contains(target.as_str()) || out.contains(target),
@@ -654,6 +689,7 @@ fn returning(functions: &[Function]) -> HashSet<String> {
 /// that may switch the task: the thread-local, where, where that call is,
 /// and what it calls.
 fn stale_uses(
+    isa: Isa,
     function: &Function,
     switching: &HashSet<String>,
     returning: &HashSet<String>,
@@ -666,7 +702,7 @@ fn stale_uses(
         .iter()
         .map(|i| {
             let (mnemonic, operands) = parts(&i.text);
-            (arch::kind(mnemonic, &operands), operands, mnemonic)
+            (isa.kind(mnemonic, &operands), operands, mnemonic)
         })
         .collect();
     let ends = |i: usize| -> bool {
@@ -684,7 +720,7 @@ fn stale_uses(
         .iter()
         .zip(&kinds)
         .filter(|(_, (kind, ..))| matches!(kind, Kind::Jump | Kind::Branch))
-        .filter_map(|(instruction, (_, operands, _))| operands.last().and_then(|o| branch(instruction, o)))
+        .filter_map(|(instruction, (_, operands, _))| operands.last().and_then(|o| branch(isa, instruction, o)))
         .filter_map(|to| index.get(&to).copied())
         .collect();
     let landings: Vec<usize> = (1..body.len()).filter(|&i| ends(i - 1) && !branched.contains(&i)).collect();
@@ -700,7 +736,7 @@ fn stale_uses(
         // A use: memory at a stale address.
         if mnemonic != "lea" && !mnemonic.starts_with("nop") && !mnemonic.starts_with("prfm") {
             for operand in operands.iter().filter(|o| memory(o)) {
-                for register in registers(operand) {
+                for register in registers(isa, operand) {
                     for value in held(&state, &register) {
                         if let Held::Address(name, Some((at, by))) = value {
                             found.insert((name, instruction.at, at, by));
@@ -711,8 +747,8 @@ fn stale_uses(
         }
         let first = operands.first().copied().unwrap_or("");
         let mut next = if i + 1 < body.len() { vec![i + 1] } else { vec![] };
-        if arch::thread_pointer(&instruction.text) {
-            for register in registers(first) {
+        if isa.thread_pointer(&instruction.text) {
+            for register in registers(isa, first) {
                 set(&mut state, register, BTreeSet::from([Held::Address(POINTER.into(), None)]));
             }
         } else {
@@ -721,10 +757,10 @@ fn stale_uses(
                     let target = instruction.target.as_deref();
                     // What the call is given: its operand and first argument.
                     let mut given: BTreeSet<Held> = BTreeSet::new();
-                    for register in registers(first).into_iter().chain([arch::CLOBBERED[0].to_string()]) {
+                    for register in registers(isa, first).into_iter().chain([isa.clobbered()[0].to_string()]) {
                         given.extend(held(&state, &register));
                     }
-                    if arch::RESULT == "rax" {
+                    if isa == Isa::X86 {
                         given.extend(held(&state, "rdi"));
                     }
                     let mut names: Vec<String> = given
@@ -734,7 +770,7 @@ fn stale_uses(
                     names.extend(instruction.thread_local.clone());
                     let finds = target.is_some_and(|t| t.ends_with("tls_get_addr") || t.ends_with("tlv_get_addr"))
                         || (target.is_none() && !names.is_empty());
-                    for register in arch::CLOBBERED {
+                    for register in isa.clobbered() {
                         state.remove(*register);
                     }
                     if finds && let Some(name) = names.first() {
@@ -742,7 +778,7 @@ fn stale_uses(
                             true => Held::Address(name.clone(), None),
                             false => Held::Descriptor(name.clone()),
                         };
-                        set(&mut state, arch::RESULT.into(), BTreeSet::from([made]));
+                        set(&mut state, isa.result().into(), BTreeSet::from([made]));
                     } else if let Some(target) = target
                         && switching.contains(target)
                     {
@@ -761,32 +797,32 @@ fn stale_uses(
                     }
                 }
                 Kind::Jump => {
-                    next = match (&instruction.target, branch(instruction, first)) {
+                    next = match (&instruction.target, branch(isa, instruction, first)) {
                         (Some(_), _) => vec![],
                         (None, Some(to)) => index.get(&to).copied().into_iter().collect(),
                         (None, None) => landings.clone(),
                     };
                 }
                 Kind::Branch => {
-                    let to = operands.last().and_then(|o| branch(instruction, o));
+                    let to = operands.last().and_then(|o| branch(isa, instruction, o));
                     next.extend(to.and_then(|to| index.get(&to).copied()));
                 }
                 Kind::Return | Kind::Stop => next.clear(),
                 Kind::NoWrite => {}
                 Kind::Store => {
-                    if let Some(place) = operands.iter().rev().find(|o| memory(o)).and_then(|o| slot(o)) {
+                    if let Some(place) = operands.iter().rev().find(|o| memory(o)).and_then(|o| slot(isa, o)) {
                         let stored: Vec<&&str> = operands.iter().filter(|o| !memory(o)).collect();
                         for (n, operand) in stored.iter().enumerate() {
-                            let value = registers(operand).first().map(|r| held(&state, r)).unwrap_or_default();
+                            let value = registers(isa, operand).first().map(|r| held(&state, r)).unwrap_or_default();
                             set(&mut state, format!("{place} {n}"), value);
                         }
                     }
                 }
                 Kind::LoadPair => {
-                    let place = operands.iter().rev().find(|o| memory(o)).and_then(|o| slot(o));
+                    let place = operands.iter().rev().find(|o| memory(o)).and_then(|o| slot(isa, o));
                     for (n, operand) in operands.iter().take(2).enumerate() {
                         let value = place.as_ref().map(|p| held(&state, &format!("{p} {n}"))).unwrap_or_default();
-                        for register in registers(operand) {
+                        for register in registers(isa, operand) {
                             set(&mut state, register, value.clone());
                         }
                     }
@@ -794,20 +830,20 @@ fn stale_uses(
                 Kind::Copy => {
                     let source = operands.get(1).copied().unwrap_or("");
                     let mut value = if mnemonic == "lea" {
-                        registers(source).iter().flat_map(|r| held(&state, r)).collect()
+                        registers(isa, source).iter().flat_map(|r| held(&state, r)).collect()
                     } else if memory(source) {
-                        match slot(source) {
+                        match slot(isa, source) {
                             Some(place) => held(&state, &format!("{place} 0")),
                             // Through a descriptor, what it points to leads to
                             // the thread-local too.
-                            None => registers(source)
+                            None => registers(isa, source)
                                 .iter()
                                 .flat_map(|r| held(&state, r))
                                 .filter(|h| matches!(h, Held::Descriptor(_)))
                                 .collect(),
                         }
                     } else {
-                        registers(source).first().map(|r| held(&state, r)).unwrap_or_default()
+                        registers(isa, source).first().map(|r| held(&state, r)).unwrap_or_default()
                     };
                     if let Some(name) = &instruction.thread_local
                         && !value.iter().any(|h| matches!(h, Held::Address(..)))
@@ -815,11 +851,11 @@ fn stale_uses(
                         value = BTreeSet::from([Held::Descriptor(thread_local_name(name))]);
                     }
                     if memory(first) {
-                        if let Some(place) = slot(first) {
+                        if let Some(place) = slot(isa, first) {
                             set(&mut state, format!("{place} 0"), value);
                         }
                     } else {
-                        for register in registers(first) {
+                        for register in registers(isa, first) {
                             set(&mut state, register, value.clone());
                         }
                     }
@@ -831,20 +867,20 @@ fn stale_uses(
                         let mut value: BTreeSet<Held> = sources
                             .iter()
                             .filter(|o| !memory(o))
-                            .flat_map(|o| registers(o))
+                            .flat_map(|o| registers(isa, o))
                             .flat_map(|r| held(&state, &r))
                             .collect();
                         if let Some(name) = &instruction.thread_local {
                             value.insert(Held::Descriptor(thread_local_name(name)));
                         }
-                        for register in registers(first) {
+                        for register in registers(isa, first) {
                             set(&mut state, register, joined(value.clone()));
                         }
                     }
                 }
                 Kind::Swap => {
                     let (a, b) = (operands.first().copied().unwrap_or(""), operands.get(1).copied().unwrap_or(""));
-                    match (memory(a), memory(b), registers(a).first(), registers(b).first()) {
+                    match (memory(a), memory(b), registers(isa, a).first(), registers(isa, b).first()) {
                         (false, false, Some(a), Some(b)) => {
                             let (va, vb) = (held(&state, a), held(&state, b));
                             set(&mut state, a.clone(), vb);
@@ -858,7 +894,7 @@ fn stale_uses(
                 }
                 Kind::Other => {
                     if !memory(first) {
-                        for register in registers(first) {
+                        for register in registers(isa, first) {
                             state.remove(&register);
                         }
                     }
@@ -888,4 +924,86 @@ fn stale_uses(
         }
     }
     found.into_iter().map(|(name, at, by_at, by)| (thread_local_name(&name), at, by_at, by)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A function of `lines`, four bytes each: an instruction's text, with
+    /// ` ; call <name>` or ` ; tls <name>` for a relocation in it.
+    fn function(name: &str, lines: &[&str]) -> Function {
+        let body = lines
+            .iter()
+            .enumerate()
+            .map(|(n, line)| {
+                let (text, relocation) = line.split_once(" ; ").map_or((*line, None), |(t, r)| (t, Some(r)));
+                let (mut target, mut thread_local) = (None, None);
+                match relocation.and_then(|r| r.split_once(' ')) {
+                    Some(("call", name)) => target = Some(name.to_string()),
+                    Some(("tls", name)) => thread_local = Some(name.to_string()),
+                    None => {}
+                    other => panic!("not a relocation: {other:?}"),
+                }
+                Instruction { at: n * 4, end: n * 4 + 4, text: text.to_string(), target, thread_local }
+            })
+            .collect();
+        Function { name: name.into(), body }
+    }
+
+    /// The uses the check finds in `functions`, with a runtime's `stacks::switch`,
+    /// `work::run` and `park`, which switches: function, thread-local, where
+    /// and the call before.
+    fn uses(isa: Isa, macho: bool, functions: Vec<Function>) -> Vec<(String, String, Vec<usize>, usize)> {
+        let call =
+            |target: &str| format!("{} ; call {target}", if isa == Isa::X86 { "call $+0x0" } else { "bl $+0x0" });
+        let mut all = vec![
+            function(SWITCH, &["ret"]),
+            function(INTO, &[&call(SWITCH), "ret"]),
+            function("park", &[&call(SWITCH), "ret"]),
+        ];
+        all.extend(functions);
+        let report = analyze(isa, macho, &all).unwrap();
+        report.stale.into_iter().map(|s| (s.function, s.thread_local, s.at, s.call_at)).collect()
+    }
+
+    fn found(function: &str, thread_local: &str, at: &[usize], call_at: usize) -> (String, String, Vec<usize>, usize) {
+        (function.into(), thread_local.into(), at.to_vec(), call_at)
+    }
+
+    #[test]
+    fn an_address_kept_across_a_switch_is_stale() {
+        let x86 = function(
+            "user",
+            &[
+                "lea rdi, qword [rip] ; tls FOO",
+                "call $+0x0 ; call __tls_get_addr",
+                "mov rbx, rax",
+                "call $+0x0 ; call park",
+                "mov rax, qword [rbx]",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::X86, false, vec![x86]), [found("user", "FOO", &[0x10], 0xc)]);
+        let arm = function(
+            "user",
+            &["mrs x8, tpidr_el0", "add x19, x8, #0x0 ; tls FOO", "bl $+0x0 ; call park", "ldr x0, [x19]", "ret"],
+        );
+        assert_eq!(uses(Isa::Arm, false, vec![arm]), [found("user", "FOO", &[0xc], 0x8)]);
+    }
+
+    #[test]
+    fn an_address_taken_again_after_a_switch_is_not() {
+        let x86 = function(
+            "user",
+            &[
+                "call $+0x0 ; call park",
+                "lea rdi, qword [rip] ; tls FOO",
+                "call $+0x0 ; call __tls_get_addr",
+                "mov rax, qword [rax]",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::X86, false, vec![x86]), []);
+    }
 }
