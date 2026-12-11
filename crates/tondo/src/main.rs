@@ -407,6 +407,7 @@ fn test_command(args: &[OsString]) -> Result<ExitCode, String> {
         deny_skips: false,
         allow_flaky: false,
         lock_order: false,
+        heap_check: false,
         json: false,
         events: false,
         reports: Vec::new(),
@@ -640,6 +641,7 @@ fn test_command(args: &[OsString]) -> Result<ExitCode, String> {
             "--deny-skips" => options.deny_skips = true,
             "--allow-flaky" => options.allow_flaky = true,
             "--lock-order" => options.lock_order = true,
+            "--heap-check" => options.heap_check = true,
             // The report as JSON, as `--test-format json` gives it.
             "--json" => options.json = true,
             "--update-snapshots" => options.update_snapshots = true,

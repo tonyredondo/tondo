@@ -170,12 +170,24 @@ thread_local! {
 fn spare_blocks() -> &'static mut Vec<*mut Spawned> {
     let mut blocks = SPARE_BLOCKS.with(Cell::get);
     if blocks.is_null() {
-        blocks = Box::into_raw(Box::default());
-        kept().blocks.set(blocks);
-        SPARE_BLOCKS.with(|cell| cell.set(blocks));
+        blocks = first_spare_blocks();
     }
     // Nothing that holds them calls back here.
     unsafe { &mut *blocks }
+}
+
+/// Makes this thread's vector of spare blocks, with the room a first push
+/// would give it, which grows as the thread keeps more; none under the
+/// heap's check, which a block's stale use is to fault for. Apart, as it is
+/// once a thread.
+#[cold]
+#[inline(never)]
+fn first_spare_blocks() -> *mut Vec<*mut Spawned> {
+    let room = if crate::heap::checked::on() { 0 } else { FIRST_SPARE_BLOCKS };
+    let blocks = Box::into_raw(Box::new(Vec::with_capacity(room)));
+    kept().blocks.set(blocks);
+    SPARE_BLOCKS.with(|cell| cell.set(blocks));
+    blocks
 }
 
 /// Frees spare blocks: a thread's as it ends, and the vector with them
@@ -197,8 +209,9 @@ pub(super) fn free_blocks(blocks: *mut Vec<*mut Spawned>, own: bool) {
     }
 }
 
-/// How many blocks a thread keeps.
+/// How many blocks a thread keeps, and the room it first makes for them.
 const SPARE_BLOCK_LIMIT: usize = 64;
+const FIRST_SPARE_BLOCKS: usize = 4;
 
 /// Lets go of a spawned task's block for the program or for the task; the
 /// last frees it, or keeps it for the next spawn.
@@ -214,7 +227,9 @@ pub(super) unsafe fn let_go(join: *mut JoinObject) {
         }
         std::ptr::drop_in_place(block);
         let spare = spare_blocks();
-        if spare.len() < SPARE_BLOCK_LIMIT {
+        // In its room, or in more up to the bound; a vector made with none,
+        // under the heap's check, keeps none.
+        if spare.len() < spare.capacity() || (1..SPARE_BLOCK_LIMIT).contains(&spare.capacity()) {
             spare.push(block);
         } else {
             std::alloc::dealloc(block.cast(), std::alloc::Layout::new::<Spawned>());

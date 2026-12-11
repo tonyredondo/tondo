@@ -83,6 +83,20 @@ bounds, of an overflow or of a division by zero, the values the function's
 code still held. When the binding wanted is not there, build with `debug` and
 run it again, or go back from a recording: `runbook-once`.
 
+## A crash in the runtime
+
+A crash whose report ends `tondo runtime: the fault is in` functions of the
+runtime, or one inside the allocator, often as the program ends and once in
+many runs, is a bug of tondo's or of C code the program calls, and most often
+memory written after it was freed. Run it again with `TONDO_HEAP_CHECK=1` in
+its environment, or the tests with `tondo test --heap-check`: a block freed is
+unreadable then, and the first touch of one ends the program at once, in every
+run that makes it, with the stack that touched it and, under `freed at`, the
+one that freed it. 0 bytes into a block is the count of its object, kept or
+let go of after the object went. Report it with both stacks. It holds a page
+per block alive and checks up to 65,536 at once, which
+`TONDO_HEAP_CHECK_BLOCKS` raises.
+
 ## Fix it
 
 ```edit orders.to

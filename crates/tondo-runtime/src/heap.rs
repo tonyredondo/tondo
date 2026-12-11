@@ -6,6 +6,8 @@
 //! (toolchain 7.15) both. What regions make is sampled apart, at the same
 //! rate: a sample lives until its region lets go of the chunk it is in.
 
+pub(crate) mod checked;
+
 use std::cell::{Cell, UnsafeCell};
 use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 

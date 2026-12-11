@@ -119,13 +119,14 @@ const PLAIN: usize = 8;
 
 /// The bytes a block can hold, which may be more than were asked for: what
 /// a string being built grows into before it moves. Exactly those asked
-/// for while a budget counts the bytes of each block. A watch counts the
-/// bytes the blocks hold, so that a program watched, as a test is, grows
-/// its strings as it does otherwise.
+/// for while a budget counts the bytes of each block, and under the heap's
+/// check, whose blocks are not mimalloc's. A watch counts the bytes the
+/// blocks hold, so that a program watched, as a test is, grows its strings
+/// as it does otherwise.
 #[cfg(tondo_staticlib)]
 pub(crate) fn usable(block: *const u8, asked: usize) -> usize {
-    use super::diagnostics::{BUDGET, hooks};
-    match hooks() & BUDGET {
+    use super::diagnostics::{BUDGET, CHECKED, hooks};
+    match hooks() & (BUDGET | CHECKED) {
         0 => unsafe { mi_usable_size(block) },
         _ => asked,
     }
@@ -195,10 +196,17 @@ impl Counting {
     /// while it frees.
     #[inline(always)]
     unsafe fn take(&self, layout: Layout, hooks: u8) -> *mut u8 {
-        use super::diagnostics::{BUDGET, WATCHED};
-        if hooks & BUDGET != 0 {
-            budget(layout.size());
+        use super::diagnostics::{BUDGET, CHECKED};
+        if hooks & (BUDGET | CHECKED) != 0 {
+            return unsafe { self.held_take(layout, hooks) };
         }
+        unsafe { self.heap_take(layout, hooks) }
+    }
+
+    /// mimalloc's block for `layout`, watched.
+    #[inline(always)]
+    unsafe fn heap_take(&self, layout: Layout, hooks: u8) -> *mut u8 {
+        use super::diagnostics::WATCHED;
         let get = || unsafe { if layout.align() <= PLAIN { mi_malloc(layout.size()) } else { Heap.alloc(layout) } };
         let mut block = get();
         if block.is_null() && super::cycles::collect_for_memory() {
@@ -208,6 +216,58 @@ impl Counting {
             super::diagnostics::allocated(block, layout.size(), unsafe { mi_usable_size(block) });
         }
         block
+    }
+
+    /// `take` while a budget counts or under the heap's check, apart, so
+    /// that the usual way keeps nothing for after a call: the block is
+    /// counted against the budget, and is the check's while it has one.
+    #[cold]
+    #[inline(never)]
+    unsafe fn held_take(&self, layout: Layout, hooks: u8) -> *mut u8 {
+        use super::diagnostics::{BUDGET, CHECKED, WATCHED};
+        if hooks & BUDGET != 0 {
+            budget(layout.size());
+        }
+        if hooks & CHECKED != 0 {
+            let block = super::heap::checked::take(layout.size(), layout.align());
+            if !block.is_null() {
+                if hooks & WATCHED != 0 {
+                    super::diagnostics::allocated(block, layout.size(), layout.size());
+                }
+                return block;
+            }
+        }
+        unsafe { self.heap_take(layout, hooks) }
+    }
+
+    /// Gives a block back to mimalloc, watched.
+    #[inline(always)]
+    unsafe fn heap_dealloc(&self, ptr: *mut u8, layout: Layout, hooks: u8) {
+        use super::diagnostics::WATCHED;
+        if hooks & WATCHED != 0 {
+            super::diagnostics::freed(ptr, unsafe { mi_usable_size(ptr) });
+        }
+        unsafe { Heap.dealloc(ptr, layout) }
+    }
+
+    /// `dealloc` while a budget counts or under the heap's check, apart as
+    /// `held_take` is: the block is counted out of the budget, and goes
+    /// back to the check when it is the check's.
+    #[cold]
+    #[inline(never)]
+    unsafe fn held_dealloc(&self, ptr: *mut u8, layout: Layout, hooks: u8) {
+        use super::diagnostics::{BUDGET, CHECKED, WATCHED};
+        if hooks & BUDGET != 0 {
+            HELD.fetch_sub(layout.size(), Ordering::Relaxed);
+        }
+        if hooks & CHECKED != 0 && super::heap::checked::owns(ptr) {
+            if hooks & WATCHED != 0 {
+                super::diagnostics::freed(ptr, layout.size());
+            }
+            super::heap::checked::give(ptr, layout.size());
+            return;
+        }
+        unsafe { self.heap_dealloc(ptr, layout, hooks) }
     }
 }
 
@@ -237,24 +297,21 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        use super::diagnostics::{BUDGET, WATCHED, hooks};
+        use super::diagnostics::{BUDGET, CHECKED, hooks};
         let hooks = hooks();
-        if hooks & BUDGET != 0 {
-            HELD.fetch_sub(layout.size(), Ordering::Relaxed);
+        if hooks & (BUDGET | CHECKED) != 0 {
+            return unsafe { self.held_dealloc(ptr, layout, hooks) };
         }
-        if hooks & WATCHED != 0 {
-            super::diagnostics::freed(ptr, unsafe { mi_usable_size(ptr) });
-        }
-        unsafe { Heap.dealloc(ptr, layout) }
+        unsafe { self.heap_dealloc(ptr, layout, hooks) }
     }
 
     /// The system's, which grows and shrinks a block in place when it can.
     /// A benchmark and `testing.allocations` count a block that grows as an
     /// allocation.
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        use super::diagnostics::{BUDGET, WATCHED, hooks};
+        use super::diagnostics::{BUDGET, CHECKED, WATCHED, hooks};
         let hooks = hooks();
-        if hooks & (BUDGET | WATCHED) != 0 {
+        if hooks & (BUDGET | WATCHED | CHECKED) != 0 {
             return unsafe { self.held_realloc(ptr, layout, new_size, hooks) };
         }
         let get = || unsafe {
@@ -273,15 +330,17 @@ unsafe impl GlobalAlloc for Counting {
 
 #[cfg(tondo_staticlib)]
 impl Counting {
-    /// `realloc` while a budget or a watch counts memory. A budget sees a
-    /// block freed and another allocated. A watch sees the block freed and
-    /// the one the system gives allocated, which may be the same, so that a
-    /// program watched, as a test is, keeps the blocks it keeps otherwise.
+    /// `realloc` while a budget or a watch counts memory, or under the
+    /// heap's check. A budget sees a block freed and another allocated, and
+    /// so does the check, whose blocks never move nor grow in place. A watch
+    /// sees the block freed and the one the system gives allocated, which
+    /// may be the same, so that a program watched, as a test is, keeps the
+    /// blocks it keeps otherwise.
     #[cold]
     #[inline(never)]
     unsafe fn held_realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize, hooks: u8) -> *mut u8 {
-        use super::diagnostics::BUDGET;
-        if hooks & BUDGET != 0 {
+        use super::diagnostics::{BUDGET, CHECKED};
+        if hooks & (BUDGET | CHECKED) != 0 {
             let block = unsafe { self.take(Layout::from_size_align_unchecked(new_size, layout.align()), hooks) };
             if !block.is_null() {
                 unsafe {

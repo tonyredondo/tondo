@@ -939,9 +939,14 @@ fn run(program: &Path, entry: Entry, request: &str, budgets: Budgets) -> Result<
         .env("TONDO_META_RESPONSE", &response_file)
         .env("TONDO_META_STEPS", budgets.steps.to_string())
         .env("TONDO_META_MEMORY", budgets.memory.to_string())
-        // The check of regions, which changes nothing a provider gives,
-        // reaches it as it reaches every program the build's user runs.
-        .envs(std::env::var_os("TONDO_CHECK_LIFETIMES").map(|check| ("TONDO_CHECK_LIFETIMES", check)))
+        // The checks of regions and of the heap, which change nothing a
+        // provider gives, reach it as they reach every program the build's
+        // user runs.
+        .envs(
+            ["TONDO_CHECK_LIFETIMES", "TONDO_HEAP_CHECK", "TONDO_HEAP_CHECK_BLOCKS"]
+                .into_iter()
+                .filter_map(|name| std::env::var_os(name).map(|value| (name, value))),
+        )
         .current_dir(&dir)
         .output();
     let response = std::fs::read(&response_file);

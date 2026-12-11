@@ -28,9 +28,9 @@ use tracing::*;
 /// each in one word that their fast path reads once: keep to a budget of
 /// memory (a `meta` program), count for the tools (a program that starts
 /// with `TONDO_DIAGNOSTICS=1`, is traced, or leaves a dump at a crash),
-/// count objects exactly (the leak check), or count the allocations of a
-/// benchmark. A program nobody watches pays
-/// for nothing but that load.
+/// count objects exactly (the leak check), count the allocations of a
+/// benchmark, or give each block pages of its own (the heap's check). A
+/// program nobody watches pays for nothing but that load.
 static HOOKS: AtomicU8 = AtomicU8::new(if cfg!(tondo_staticlib) { 0 } else { EXACT });
 #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
 pub(crate) const BUDGET: u8 = 1;
@@ -40,6 +40,9 @@ const EXACT: u8 = 4;
 pub(crate) const MEASURED: u8 = 8;
 /// Counts each task's allocations, for `testing.allocations`.
 pub(crate) const COUNTED: u8 = 16;
+/// Gives each block pages of its own, unreadable once it is freed
+/// (`TONDO_HEAP_CHECK`, `heap::checked`).
+pub(crate) const CHECKED: u8 = 32;
 
 #[inline(always)]
 pub(crate) fn hooks() -> u8 {

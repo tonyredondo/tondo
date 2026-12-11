@@ -190,31 +190,44 @@ thread_local! {
     static SPARE: std::cell::Cell<*mut Spare> = const { std::cell::Cell::new(std::ptr::null_mut()) };
 }
 
-/// This thread's spare readers and writers, lent to `f`.
+/// This thread's spare readers and writers, as many of each as its vector's
+/// room, lent to `f`.
 fn spare<R>(f: impl FnOnce(&mut Spare) -> R) -> R {
     let mut kept = SPARE.with(std::cell::Cell::get);
     if kept.is_null() {
-        kept = Box::into_raw(Box::new(Spare { readers: Vec::new(), writers: Vec::new() }));
-        SPARE.with(|cell| cell.set(kept));
-        unsafe fn free(kept: *mut u8, own: bool) {
-            let kept = kept as *mut Spare;
-            if !own {
-                let spare = unsafe { &mut *kept };
-                spare.readers.clear();
-                spare.writers.clear();
-                return;
-            }
-            SPARE.with(|cell| {
-                if cell.get() == kept {
-                    cell.set(std::ptr::null_mut());
-                }
-            });
-            drop(unsafe { Box::from_raw(kept) });
-        }
-        crate::tasks::keep_until_end(free, kept as *mut u8);
+        kept = first_spare();
     }
     // Nothing `f` does comes back here.
     f(unsafe { &mut *kept })
+}
+
+/// Makes this thread's spare readers and writers, with room for none under
+/// the heap's check, which a stale use of one is to fault for; apart, as it
+/// is once a thread.
+#[cold]
+#[inline(never)]
+fn first_spare() -> *mut Spare {
+    let room = if crate::heap::checked::on() { 0 } else { SPARES };
+    let (readers, writers) = (Vec::with_capacity(room), Vec::with_capacity(room));
+    let kept = Box::into_raw(Box::new(Spare { readers, writers }));
+    SPARE.with(|cell| cell.set(kept));
+    unsafe fn free(kept: *mut u8, own: bool) {
+        let kept = kept as *mut Spare;
+        if !own {
+            let spare = unsafe { &mut *kept };
+            spare.readers.clear();
+            spare.writers.clear();
+            return;
+        }
+        SPARE.with(|cell| {
+            if cell.get() == kept {
+                cell.set(std::ptr::null_mut());
+            }
+        });
+        drop(unsafe { Box::from_raw(kept) });
+    }
+    crate::tasks::keep_until_end(free, kept as *mut u8);
+    kept
 }
 
 /// How many of each a thread keeps, and the most room a kept buffer has.
@@ -931,7 +944,7 @@ pub unsafe extern "C" fn tondo_rt_json_reader_release(object: *mut ReaderObject)
         let mut object = Box::from_raw(object);
         if object.reader.get_mut().unwrap_or_else(|e| e.into_inner()).spare() {
             spare(|spare| {
-                if spare.readers.len() < SPARES {
+                if spare.readers.len() < spare.readers.capacity() {
                     spare.readers.push(object);
                 }
             });
@@ -1445,7 +1458,7 @@ pub unsafe extern "C" fn tondo_rt_json_writer_release(object: *mut WriterObject)
             writer.stack.clear();
             (writer.root, writer.pending_key, writer.failed) = (None, None, None);
             spare(|spare| {
-                if spare.writers.len() < SPARES {
+                if spare.writers.len() < spare.writers.capacity() {
                     spare.writers.push(object);
                 }
             });

@@ -85,7 +85,7 @@ usage:
             [--order canonical|random] [--schedules <n>|all|all:<n>|at:<choices>] [--seed <hex>] [--record <dir>] [--list] [--jobs <n>]
             [--workers <n>]
             [--timeout <seconds>]
-            [--retry <n>] [--allow-flaky] [--lock-order] [--repeat <n>] [--codeowners auto|none|<path>]
+            [--retry <n>] [--allow-flaky] [--lock-order] [--heap-check] [--repeat <n>] [--codeowners auto|none|<path>]
             [--show-output] [--allow-empty] [--deny-skips] [--test-format human|json|events] [--json]
             [--report json=<path> | junit=<path> | coverage=<path> | lcov=<path> | markdown=<path>
                       | html=<path>]... [--coverage]

@@ -361,6 +361,58 @@ is slower only where regions were faster
 tondo's, to report with the program or the smallest piece of it that shows
 the result.
 
+## Memory touched after it was freed
+
+A program of Tondo never touches memory it freed: each object goes when its
+last reference lets go of it, and nothing that could reach it is left. When
+it happens all the same, a bug of the runtime's or of C code the program
+calls, the touch itself goes by unseen. What shows is a crash later and
+elsewhere, often inside the allocator as the program ends, once in a few
+hundred runs, and the report names whatever touched the memory last, not
+the code that wrote to it after it was freed.
+
+`TONDO_HEAP_CHECK=1` in the program's environment, or `tondo test
+--heap-check` for the tests, makes the first touch the failure. Each block
+the program allocates takes pages of its own, and no address is given
+twice. A block that is freed becomes unreadable, and the stack that freed
+it is kept. The first read or write of it after, as a count kept or let go
+of an object that went, faults there, in every run that makes it, and the
+report says how far into the block it was, the block's size, the stack
+that touched it, and, under `freed at`, the stack that freed it:
+
+```text
+$ TONDO_HEAP_CHECK=1 ./tasks_wait_or_cancel_rounds
+fatal: SIGSEGV: invalid memory access at 0x7ba3f317f000, 0 bytes into a block of 640 bytes that was freed: a bug of tondo's, or of C code the program calls
+stack:
+  main  tasks_wait_or_cancel_rounds.to:16:22
+freed at:
+  prelude.waitOrCancelTasks[Int, String]  <std>/prelude.to:796:5
+  main                                    tasks_wait_or_cancel_rounds.to:16:22
+tondo runtime: the fault is in tondo_rt_join_release < tondo_glue_release_3 < tondo_rt_array_release < main < tondo_main < tondo_runtime::tasks::trampoline
+tondo runtime: the block was freed in tondo_runtime::tasks::join::let_go < tondo_rt_group_release < prelude.waitOrCancelTasks[Int, String] < main < tondo_main < tondo_runtime::tasks::trampoline
+```
+
+That report is of a bug mended since, in which a group freed the tasks of an
+array that `waitOrCancel()` gathered while the array still held them: the
+array let go of a task already freed. Without the check the same program
+crashed somewhere else, or not at all. The first word of a block is the
+count of the object in it, so 0 bytes into it is a reference kept or let go
+of. The lines that begin `tondo runtime:` name the functions of the runtime
+on both stacks, where the program has none to show. With
+`TONDO_PANIC_FORMAT=json` the report gives the same as `freed`, with
+`offset`, `size` and `stack`.
+
+The check is the runtime's, so the executable that crashed takes it as it
+is. Without the variable it costs nothing: the allocator already reads a
+word of flags at each call, and the check is one of its bits. With it, each
+block alive holds a page of memory, 16 KiB on Apple's processors, and each
+allocation and each free calls the system. So it checks up to 65,536 blocks
+alive at once, and says once that the ones past it go unchecked;
+`TONDO_HEAP_CHECK_BLOCKS` raises the bound, as far as the memory and the
+system's count of mappings allow (`vm.max_map_count` on Linux). It covers
+what the program allocates on the heap. Regions have their check of their
+own, above.
+
 ## A failure somewhere else: dumps
 
 The last line of that report matters when the program is not on the

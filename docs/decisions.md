@@ -13057,3 +13057,78 @@ their turn or call ends, and 930 on the heap; the pieces of splits,
 `lines` and `words`, 3,280 in regions and 855 on the heap. Most are in
 logstat (2,000 pieces of `words`), notes and sitegen; chat, profiler,
 tabulate and warehouse make none.
+
+## A block the heap's check freed is unreadable
+
+A block of the heap touched after it was freed shows late and elsewhere.
+The group that freed the joins an array still held (`A group lets go of
+the joins it holds`) crashed inside mimalloc, most often as the program
+ended, 9 times in 3,000 runs of `http_client_empty_body`, and each report
+named whatever touched the memory last. `TONDO_HEAP_CHECK=1` in a program's environment,
+or `tondo test --heap-check`, makes the first touch the failure. As the
+lifetimes' check does for regions, the runtime sets apart, as the program
+starts, an area of address space that costs no memory until a block is in
+it, and gives each block pages of its own from it, one after another,
+never the same addresses twice. A block that is freed is mapped again
+unreadable, its memory given back, and the stack that freed it is kept
+beside its pages. The handler of the fault then says how far into the
+block the touch was, the block's size, the stack that touched it and,
+under `freed at`, the one that freed it; a block freed twice faults the
+same way at its second free.
+
+A pattern written over a freed block and checked when the block is given
+again was the other way, and is weaker. It finds a write at the next
+allocation, without the code that wrote, and what reads the pattern may
+take it for data. A freed page that is never given again and faults on
+touch names the writer at its first write, for the reason the lifetimes'
+check gave.
+
+The runtime keeps blocks to use again on lists of its own: the blocks of
+tasks that ended, groups, and the readers and writers of JSON. To the
+heap they were alive, so a stale use of one touched memory the check
+could not see. Under the check those lists keep nothing. Each list's
+bound is now the room of its vector, which a thread makes as it first
+keeps one, and none under the check; a test against the room spares the
+push its own. Groups and JSON's readers and writers make the whole room
+at once, a few words. The blocks of tasks make the room a first push
+made, 4 of their 64, and grow it as the thread keeps more: making all 64
+at once cost 480 bytes more on each C thread that waits for a task, as
+`ffi waits from a C thread 100` showed, 5,908 bytes an operation against
+5,422. JOINS-ASM.
+
+What the check shows is a touch of a block the heap freed. A spawned task
+lives in its join's block, which the heap frees once the task has ended
+and nothing holds the join. A notification that reaches such a task after
+it ended, as the row of `docs/pending.md` on a notification a task carries
+into another wait describes, touches that block, and under the check
+stops the program there, with the waker's stack and the one that let the
+join go. It does not see what lives elsewhere: a task's stack, which the
+runtime keeps for the next task; a region's memory, which the lifetimes'
+check covers; and what C code takes from an allocator of its own.
+
+Each block alive holds a page, 16 KiB on Apple's processors, and a
+mapping of the system's, and each allocation and free calls the system.
+So the check bounds the blocks alive at 65,536, which
+`TONDO_HEAP_CHECK_BLOCKS` raises, and says once on stderr that the blocks
+past it go to the allocator unchecked, as it says of an area it could not
+set apart or a mapping the system refused. The table where the pages
+keep their stacks is left out of a core file, which otherwise held its
+gigabytes of zeros: a test whose child faulted took 24 s writing them.
+
+Without the variable it costs nothing on any way a program runs. The
+allocator already reads a word of hooks at each call; the check is one
+more bit in the test it made for a budget, and what it does is in
+functions of their own, as the budget's subtraction now is, called last,
+so that the usual way keeps no register for after a call. `tondo asm
+--runtime --all --compiler HEAD` against main's runtime gave the
+retains the same code; every release runs the same instructions in the
+same order on its way without hooks, the test taking `0x21` where it
+took `0x1`, and what grew is the code apart, a call where the
+subtraction was. That code is the price: about 13,000 instructions more
+in the runtime, which run only with a budget or the check, and an
+executable a little larger, `chat`'s 8.03 MiB against 7.98. BENCH.
+
+With the mend of that group taken out, `tasks_wait_or_cancel_rounds`
+under the check stopped at its first touch in each of 20 runs, PROOF.
+`heap_check_freed` lets go of a box twice from C and holds both stacks of
+the report. CASES. The Nightly runs the cases under it.

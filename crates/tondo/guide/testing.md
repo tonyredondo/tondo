@@ -59,9 +59,10 @@ suite slow {
   found for people: failures, skips, benchmarks and coverage; the Markdown
   fits a pull request or a CI summary, the HTML is one file with charts.
 - `tondo test --filter text`, `--exact id` (again for more), `--list`, `--jobs n`,
-  `--timeout s`, `--retry n`, `--lock-order`, `--order random --seed hex`,
-  `--report junit=out.xml`; `--json` gives the report as data, and
-  `--test-format events` a line of JSON for each result as it comes.
+  `--timeout s`, `--retry n`, `--lock-order`, `--heap-check`,
+  `--order random --seed hex`, `--report junit=out.xml`; `--json` gives the
+  report as data, and `--test-format events` a line of JSON for each result
+  as it comes.
 - `tondo test --affected <rev>` runs only the tests that reach what changed since a
   commit, through what they call.
 - `tondo test --bisect <commit> --filter text --bench --max-regression 5

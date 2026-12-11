@@ -1,0 +1,28 @@
+// Under the heap's check a block that was freed is unreadable, and the
+// first touch of it ends the program with the stack that touched it and
+// the one that freed it. A program of Tondo frees nothing twice: this one
+// lets go of a box through the runtime's own functions, as C that kept it
+// after its last reference could.
+import std.ffi
+
+extern fn tondo_rt_box_new(size: ffi.CSize): Pointer[UInt8]
+extern fn tondo_rt_box_release(block: Pointer[UInt8], release: Pointer[UInt8]?)
+
+fn letGo(block: Pointer[UInt8]) {
+    unsafe { tondo_rt_box_release(block, none) }
+}
+
+fn main() {
+    let block = unsafe { tondo_rt_box_new(8u64) }
+    letGo(block)
+    letGo(block)
+}
+
+// expect-env: TONDO_HEAP_CHECK=1
+// expect-crash
+// expect-stderr: stack:
+// expect-stderr:   letGo  heap_check_freed.to:12:14
+// expect-stderr:   main   heap_check_freed.to:18:5
+// expect-stderr: freed at:
+// expect-stderr:   letGo  heap_check_freed.to:12:14
+// expect-stderr:   main   heap_check_freed.to:17:5

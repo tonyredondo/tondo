@@ -68,6 +68,12 @@ pub(crate) struct Config {
     /// `TONDO_CHECK_LIFETIMES`: `1` makes the memory of a region that ended
     /// unreadable, never given again (`regions::checked`).
     pub(crate) check_lifetimes: Option<OsString>,
+    /// `TONDO_HEAP_CHECK`: `1` gives each block of the heap pages of its
+    /// own and makes them unreadable once it is freed, never given again
+    /// (`heap::checked`).
+    pub(crate) heap_check: Option<OsString>,
+    /// `TONDO_HEAP_CHECK_BLOCKS`: how many blocks alive at once it checks.
+    pub(crate) heap_check_blocks: Option<String>,
     /// `TONDO_CHECK_SCHEDULER`: `1` checks what the scheduler promises as it
     /// runs (`tasks::checker`).
     pub(crate) check_scheduler: Option<OsString>,
@@ -166,6 +172,8 @@ pub(crate) fn config() -> &'static Config {
             race: os("TONDO_RACE"),
             live_hold: os("TONDO_LIVE_HOLD"),
             check_lifetimes: os("TONDO_CHECK_LIFETIMES"),
+            heap_check: os("TONDO_HEAP_CHECK"),
+            heap_check_blocks: text("TONDO_HEAP_CHECK_BLOCKS"),
             check_scheduler: os("TONDO_CHECK_SCHEDULER"),
             stalls: os("TONDO_RT_STALLS"),
             stalls_note: os("TONDO_RT_STALLS_NOTE"),

@@ -958,6 +958,10 @@ pub(crate) fn free_signal_stack(stack: *mut libc::c_void) {
 const ENDED_REGION: &str =
     ", in the memory of a region that ended: the compiler put a value in a region it outlives, a bug of tondo's";
 
+/// What a fault in a block the heap's check freed says of it, after how far
+/// into the block it is and the block's size.
+const FREED_BLOCK: &str = " that was freed: a bug of tondo's, or of C code the program calls";
+
 /// What a fault is: memory touched that should not be, an abort, an illegal
 /// instruction, an arithmetic fault, and a trap, which C code and the
 /// system's allocator reach to end a program on purpose (`brk`, `int3`).
@@ -1322,12 +1326,22 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
         let bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
         let in_c = find(pc).is_none() && crate::tasks::c_frame().is_some();
         let json = crate::panics::json_reports();
-        if json {
-            let _ = out.write_str("{\"code\":null,\"data\":null,\"error_type\":null,\"format\":\"tondo-panic-0.1/1\",\"kind\":\"fault\",\"message\":\"");
-        }
         let overflow = (bounds.0.saturating_sub(crate::tasks::GUARD)..bounds.0).contains(&address);
+        let touched = matches!(signal, libc::SIGSEGV | libc::SIGBUS);
         // Under `TONDO_CHECK_LIFETIMES`, in a chunk of a region that ended.
-        let ended_region = matches!(signal, libc::SIGSEGV | libc::SIGBUS) && crate::regions::checked::ended_at(address);
+        let ended_region = touched && crate::regions::checked::ended_at(address);
+        // Under `TONDO_HEAP_CHECK`, in a block that was freed.
+        let freed = if touched { crate::heap::checked::freed_at(address) } else { None };
+        let freed_frames = || freed.as_ref().and_then(|f| f.frames).into_iter().flatten().take_while(|&f| f != 0);
+        if json {
+            let _ = out.write_str("{\"code\":null,\"data\":null,\"error_type\":null,\"format\":\"tondo-panic-0.1/1\",");
+            if let Some(freed) = &freed {
+                let _ = write!(out, "\"freed\":{{\"offset\":{},\"size\":{},\"stack\":", freed.offset, freed.size);
+                write_frames_json(&mut out, freed_frames(), None);
+                let _ = out.write_str("},");
+            }
+            let _ = out.write_str("\"kind\":\"fault\",\"message\":\"");
+        }
         if overflow {
             let size = (bounds.1 - bounds.0 + crate::tasks::GUARD) >> 20;
             let whose = if !task.is_null() && crate::tasks::is_main(task) { "the main task" } else { "a task" };
@@ -1364,6 +1378,9 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
             if ended_region {
                 let _ = write!(out, "{ENDED_REGION}");
             }
+            if let Some(freed) = &freed {
+                let _ = write!(out, ", {} bytes into a block of {} bytes{FREED_BLOCK}", freed.offset, freed.size);
+            }
         }
         if json {
             let name = match signal {
@@ -1391,7 +1408,10 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
                 write_frames_json(&mut out, first.into_iter().chain(walk.clone()), origin);
                 let _ = out.write_char('}');
             }
-            false => write_stack(&mut out, "stack", || first.into_iter().chain(walk.clone()), origin),
+            false => {
+                write_stack(&mut out, "stack", || first.into_iter().chain(walk.clone()), origin);
+                write_stack(&mut out, "freed at", freed_frames, None);
+            }
         }
         let _ = writeln!(out);
         out.flush();
@@ -1405,6 +1425,10 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
             _ => format!("SIGSEGV: invalid memory access at {address:#x}"),
         };
         let message = if ended_region { message + ENDED_REGION } else { message };
+        let message = match &freed {
+            Some(freed) => format!("{message}, {} bytes into a block of {} bytes{FREED_BLOCK}", freed.offset, freed.size),
+            None => message,
+        };
         let frames: Vec<usize> = std::iter::once(pc).chain(first).chain(walk).collect();
         crate::diagnostics::fault_registers(&fault_registers(context), !in_c);
         crate::diagnostics::faulted_at(if in_c { link } else { pc }, fp, bounds);
@@ -1415,20 +1439,35 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
                 format!("tondo runtime: the dump has no values of the bindings: {why}\n").as_bytes(),
             );
         }
-        // A fault of the runtime has no line of the program to show. Last,
-        // as this reads the executable, and memory may be what broke.
+        // A fault of the runtime has no line of the program to show, nor
+        // has a block the runtime freed. Last, as this reads the executable,
+        // and memory may be what broke.
+        // The program's functions by their names, the others' as Rust or C
+        // writes them.
+        let named = |address: usize| match describe(address) {
+            Some(code) => Some(code.function.to_string()),
+            None => crate::symbols::name(address).map(crate::profiling::demangled),
+        };
         if function_at(pc).is_none() {
-            // The program's functions by their names, the others' as Rust
-            // or C writes them.
-            let named = |address: usize| match describe(address) {
-                Some(code) => Some(code.function.to_string()),
-                None => crate::symbols::name(address).map(crate::profiling::demangled),
-            };
             let names: Vec<String> = frames.iter().take(8).filter_map(|&address| named(address)).collect();
             let _ = std::io::Write::write_all(
                 &mut std::io::stderr(),
                 format!("tondo runtime: the fault is in {}\n", names.join(" < ")).as_bytes(),
             );
+        }
+        if freed.is_some() {
+            // From the code that freed the block, past the allocator's own.
+            let allocator = ["tondo_runtime::heap::checked::", "tondo_runtime::meta::", "__rust_", "__rdl_", "alloc::"];
+            let names: Vec<String> = freed_frames()
+                .filter_map(named)
+                .skip_while(|name| allocator.iter().any(|own| name.starts_with(own)))
+                .take(8)
+                .collect();
+            let line = match names.is_empty() {
+                true => "tondo runtime: the stack that freed the block is not known\n".to_string(),
+                false => format!("tondo runtime: the block was freed in {}\n", names.join(" < ")),
+            };
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
         }
         crate::debugger::crashed();
         // A recorded run ends here, its recording as it was.

@@ -132,15 +132,31 @@ fn spare_group() -> Option<Box<GroupObject>> {
 
 /// Keeps a group let go of for this thread's next, as `spare_group` takes
 /// it: freeing its joins may have waited, and moved the task to another
-/// thread. A thread that ends lets go of it as before.
+/// thread. A thread that ends lets go of it as before. As many as the
+/// list's room.
 #[inline(never)]
 fn keep_group(group: Box<GroupObject>) {
     let _ = SPARE_GROUPS.try_with(|spare| {
         let mut spare = spare.borrow_mut();
-        if spare.len() < SPARE_GROUPS_KEPT {
+        if spare.len() < spare.capacity() {
             spare.push(group);
+        } else if spare.capacity() == 0 {
+            first_spare_group(&mut spare, group);
         }
     });
+}
+
+/// Makes the room of this thread's list of spare groups as it keeps its
+/// first, and keeps it: none under the heap's check, which a group's stale
+/// use is to fault for. Apart, as it is once a thread.
+#[cold]
+#[inline(never)]
+#[allow(clippy::vec_box)]
+fn first_spare_group(spare: &mut Vec<Box<GroupObject>>, group: Box<GroupObject>) {
+    if !crate::heap::checked::on() {
+        spare.reserve_exact(SPARE_GROUPS_KEPT);
+        spare.push(group);
+    }
 }
 
 /// How many groups a thread keeps, and the most entries a kept one has room for.

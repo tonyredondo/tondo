@@ -75,6 +75,9 @@ pub struct Options {
     /// `--lock-order`: locks taken in orders that can deadlock fail the
     /// test that took them.
     pub lock_order: bool,
+    /// `--heap-check`: a block the tests freed is unreadable, and the first
+    /// touch of it ends them with where it was freed, `TONDO_HEAP_CHECK`.
+    pub heap_check: bool,
     pub codeowners: Codeowners,
     pub show_output: bool,
     pub allow_empty: bool,

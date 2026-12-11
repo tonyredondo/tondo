@@ -86,6 +86,10 @@ tell the story.
 - `--timeout <seconds>` fails a test that runs longer.
 - A test that ends with tasks still running fails, with where each waits
   and where it was spawned.
+- `--heap-check` runs the tests under the heap's check: a test that
+  touches memory after it was freed, in the runtime or in C code it calls,
+  fails at that touch, with the stack that freed it
+  ([Debugging](debugging.md#memory-touched-after-it-was-freed)).
 
 `--retry <n>` runs a failed test again, in a fresh worker. One that then
 passes is not a pass: it is flaky, it is reported with every attempt, and
