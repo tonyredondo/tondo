@@ -1091,6 +1091,15 @@ pub(crate) fn run_ready<R: Send + 'static>(
     {
         return op(&mut state);
     }
+    run_apart(stream, op)
+}
+
+/// `run`, for `run_ready` when the operation cannot run in place: apart,
+/// so that the code that waits takes none of the registers of a write that
+/// only gathers its bytes, or of a read of bytes read ahead.
+#[cold]
+#[inline(never)]
+fn run_apart<R: Send + 'static>(stream: *mut StreamObject, op: impl FnMut(&mut StreamState) -> R + Send) -> R {
     run(stream, op)
 }
 
