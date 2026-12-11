@@ -99,6 +99,7 @@ pub mod templates;
 #[path = "../../tondo-runtime/src/text_layout.rs"]
 pub mod text_layout;
 pub mod thread;
+pub mod thread_locals;
 /// The patterns of `std.time`, which the checker checks in a literal
 /// (standard library 14.3.5).
 mod time_pattern;

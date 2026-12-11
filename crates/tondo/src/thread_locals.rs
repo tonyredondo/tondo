@@ -1,0 +1,891 @@
+//! `tondo asm --runtime --thread-locals` (toolchain 7.19, decision 393):
+//! the places of the runtime's machine code that use the address of a
+//! thread-local made before a call that may switch the task out of its
+//! thread. A task may go on on another thread after such a call, and the
+//! compiler, which knows nothing of that, may take a thread-local's address
+//! once in a function and use it after the call: the value read or written
+//! there is then the thread's the task left. A thread-local read and set
+//! through functions never inlined, as `worker` and `undelivered` are, has
+//! its address taken in them, on the thread the task is on.
+//!
+//! What it reads: the runtime's own objects in its archive, function by
+//! function, following registers and the frame's slots from where an
+//! address of a thread-local is made to where it is used, through every
+//! path of the function. A call may switch when what it calls reaches
+//! `stacks::switch`, except through `work::run`, which switches into a task
+//! and returns on its own thread. A call through a pointer is taken for one
+//! that does not switch: the runtime's closures and wakers never switch the
+//! task that calls them.
+
+use object::{Object, ObjectSection, ObjectSymbol};
+use serde_json::{Value, json};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+
+/// The uses the runtime's state keeps safe, as its task cannot leave its
+/// thread between the address and its use: a part of the function's name,
+/// one of the thread-local's, and why, in one sentence that names that
+/// state. An entry that matches no use is an error, so that the list
+/// follows the code.
+const ALLOWED: &[(&str, &str, &str)] = &[(
+    "tondo_runtime::http::block_outside",
+    "tokio::runtime::context::CONTEXT",
+    "it runs on a thread with no task, which no call switches",
+)];
+
+/// What switches a task out of a thread, and what switches into a task and
+/// comes back on the same thread.
+const SWITCH: &str = "tondo_runtime::tasks::stacks::switch";
+const INTO: &str = "tondo_runtime::tasks::work::run";
+
+/// A use of a thread-local's address made before a call that may switch
+/// the task.
+pub struct Stale {
+    pub function: String,
+    pub thread_local: String,
+    /// Where it is used, in the function.
+    pub at: Vec<usize>,
+    /// The call before it, where in the function, and the calls from it to
+    /// `stacks::switch`.
+    pub call_at: usize,
+    pub path: Vec<String>,
+    /// Why the runtime's state allows it, when `ALLOWED` names it.
+    pub allowed: Option<&'static str>,
+}
+
+/// What the check found in the runtime.
+pub struct Report {
+    pub stale: Vec<Stale>,
+    /// The entries of `ALLOWED` that match no use.
+    pub unmatched: Vec<(&'static str, &'static str)>,
+    pub functions: usize,
+    pub reading: usize,
+    pub switching: usize,
+}
+
+impl Report {
+    /// Whether every use is allowed and every allowed one is still there.
+    pub fn ok(&self) -> bool {
+        self.stale.iter().all(|s| s.allowed.is_some()) && self.unmatched.is_empty()
+    }
+
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        for stale in &self.stale {
+            let at: Vec<String> = stale.at.iter().map(|at| format!("+{at:#x}")).collect();
+            out.push_str(&format!(
+                "{}: the address of {} used at {} was made before the call at +{:#x}, which may switch the task:\n",
+                stale.function,
+                stale.thread_local,
+                at.join(", "),
+                stale.call_at
+            ));
+            for (n, function) in stale.path.iter().enumerate() {
+                out.push_str(&format!("    {}{function}\n", if n == 0 { "" } else { "→ " }));
+            }
+            if let Some(reason) = stale.allowed {
+                out.push_str(&format!("    allowed: {reason}\n"));
+            }
+        }
+        for (function, thread_local) in &self.unmatched {
+            out.push_str(&format!(
+                "the allowed use of {thread_local} in {function} is no longer in the runtime: take it out of ALLOWED \
+                 in crates/tondo/src/thread_locals.rs\n"
+            ));
+        }
+        let refused = self.stale.iter().filter(|s| s.allowed.is_none()).count();
+        if refused > 0 {
+            out.push_str(&format!(
+                "{refused} {} of a thread-local's address after a call that may switch the task to another thread, \
+                 where the address is the thread's the task left: read and set the thread-local through functions \
+                 marked #[inline(never)], as `worker` and `undelivered` are, so that its address is taken on the \
+                 thread the task is on; where the runtime's state keeps the task on its thread between the two, add \
+                 the use to ALLOWED in crates/tondo/src/thread_locals.rs with that state, in one sentence. `tondo asm \
+                 --runtime <function>` shows the code\n",
+                if refused == 1 { "use" } else { "uses" }
+            ));
+        } else if self.unmatched.is_empty() {
+            let allowed = match self.stale.len() {
+                0 => String::new(),
+                n => format!(" but where allowed, {n} {}", if n == 1 { "use" } else { "uses" }),
+            };
+            out.push_str(&format!(
+                "no address of a thread-local outlives a call that may switch its task{allowed}: {} functions of the \
+                 runtime read, {} with a thread-local, {} that may switch\n",
+                self.functions, self.reading, self.switching
+            ));
+        }
+        out
+    }
+
+    pub fn json(&self) -> Value {
+        let stale: Vec<Value> = self
+            .stale
+            .iter()
+            .map(|s| {
+                json!({
+                    "function": s.function,
+                    "thread_local": s.thread_local,
+                    "at": s.at,
+                    "call_at": s.call_at,
+                    "path": s.path,
+                    "allowed": s.allowed,
+                })
+            })
+            .collect();
+        let unmatched: Vec<Value> =
+            self.unmatched.iter().map(|(f, t)| json!({ "function": f, "thread_local": t })).collect();
+        json!({
+            "stale": stale,
+            "unmatched": unmatched,
+            "functions": self.functions,
+            "reading": self.reading,
+            "switching": self.switching,
+        })
+    }
+}
+
+/// One instruction: where it is in its function, its text, the function a
+/// relocation in it names, and the thread-local one names.
+struct Instruction {
+    at: usize,
+    end: usize,
+    text: String,
+    target: Option<String>,
+    thread_local: Option<String>,
+}
+
+struct Function {
+    name: String,
+    body: Vec<Instruction>,
+}
+
+#[cfg(target_arch = "x86_64")]
+mod arch {
+    /// Where a call gives its result, and the registers a call may change.
+    pub const RESULT: &str = "rax";
+    pub const CLOBBERED: &[&str] = &["rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"];
+    pub const FRAME: &[&str] = &["rsp", "rbp"];
+    /// A branch's `$+n` counts from the instruction's end.
+    pub const FROM_END: bool = true;
+
+    /// A register by its full name, as `rax` for `eax` or `al`.
+    pub fn register(word: &str) -> Option<String> {
+        let full = match word {
+            "rip" => return None,
+            "al" | "ah" | "ax" | "eax" | "rax" => "rax",
+            "bl" | "bh" | "bx" | "ebx" | "rbx" => "rbx",
+            "cl" | "ch" | "cx" | "ecx" | "rcx" => "rcx",
+            "dl" | "dh" | "dx" | "edx" | "rdx" => "rdx",
+            "sil" | "si" | "esi" | "rsi" => "rsi",
+            "dil" | "di" | "edi" | "rdi" => "rdi",
+            "bpl" | "bp" | "ebp" | "rbp" => "rbp",
+            "spl" | "sp" | "esp" | "rsp" => "rsp",
+            _ => {
+                let number = word.strip_prefix('r')?;
+                let digits = number.trim_end_matches(['b', 'w', 'd']);
+                let n: u8 = digits.parse().ok()?;
+                return (8..16).contains(&n).then(|| format!("r{n}"));
+            }
+        };
+        Some(full.to_string())
+    }
+
+    pub fn kind(mnemonic: &str, _operands: &[&str]) -> super::Kind {
+        use super::Kind::*;
+        match mnemonic {
+            "call" => Call,
+            "jmp" => Jump,
+            "ret" | "retf" => Return,
+            "ud2" | "int3" | "hlt" => Stop,
+            m if m.starts_with('j') => Branch,
+            "cmp" | "test" | "push" | "bt" | "nop" => NoWrite,
+            m if m.starts_with("cmov") => Join,
+            "mov" | "movabs" | "lea" => Copy,
+            "add" | "sub" | "adc" | "sbb" | "or" | "and" => Join,
+            "xchg" => Swap,
+            _ => Other,
+        }
+    }
+
+    /// Whether an instruction reads the thread's own pointer.
+    pub fn thread_pointer(text: &str) -> bool {
+        text.contains("fs:")
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+mod arch {
+    pub const RESULT: &str = "x0";
+    pub const CLOBBERED: &[&str] = &[
+        "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16",
+        "x17", "x18", "x30",
+    ];
+    pub const FRAME: &[&str] = &["sp", "x29"];
+    /// A branch's `$+n` counts from the instruction itself.
+    pub const FROM_END: bool = false;
+
+    pub fn register(word: &str) -> Option<String> {
+        match word {
+            "sp" | "wsp" => return Some("sp".into()),
+            "fp" => return Some("x29".into()),
+            "lr" => return Some("x30".into()),
+            _ => {}
+        }
+        let number = word.strip_prefix('x').or_else(|| word.strip_prefix('w'))?;
+        let n: u8 = number.parse().ok()?;
+        (n < 31).then(|| format!("x{n}"))
+    }
+
+    pub fn kind(mnemonic: &str, operands: &[&str]) -> super::Kind {
+        use super::Kind::*;
+        match mnemonic {
+            "bl" | "blr" | "blraa" | "blrab" | "blraaz" | "blrabz" => Call,
+            "b" | "br" | "braa" | "brab" | "braaz" | "brabz" => Jump,
+            "ret" | "retaa" | "retab" => Return,
+            "brk" | "udf" | "hlt" => Stop,
+            "cbz" | "cbnz" | "tbz" | "tbnz" => Branch,
+            m if m.starts_with("b.") => Branch,
+            "cmp" | "cmn" | "tst" | "nop" | "prfm" | "dmb" | "dsb" | "isb" => NoWrite,
+            m if m.starts_with("st") && !m.starts_with("stx") && !m.starts_with("stlx") => Store,
+            "ldp" | "ldnp" | "ldpsw" => LoadPair,
+            "mov" | "ldr" | "ldur" | "adrp" | "adr" => Copy,
+            "add" | "sub" | "orr" | "and" => Join,
+            m if m.starts_with("csel") => Join,
+            _ if operands.is_empty() => NoWrite,
+            _ => Other,
+        }
+    }
+
+    pub fn thread_pointer(text: &str) -> bool {
+        text.starts_with("mrs ") && text.contains("tpidr_el0")
+    }
+}
+
+/// What an instruction does that this follows.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Call,
+    Jump,
+    Branch,
+    Return,
+    Stop,
+    /// Writes no register.
+    NoWrite,
+    /// Its first operand's register or slot takes the second's value.
+    Copy,
+    /// Its first operand's register takes its own value and the others'.
+    Join,
+    Swap,
+    /// Its first operand stored to the memory of its last: AArch64's.
+    #[cfg_attr(target_arch = "x86_64", allow(dead_code))]
+    Store,
+    /// Its two first registers loaded from the memory of its last.
+    #[cfg_attr(target_arch = "x86_64", allow(dead_code))]
+    LoadPair,
+    /// Its first operand takes a value made of none of its others.
+    Other,
+}
+
+/// A name as a person reads it, without the crates' hashes.
+fn shown(raw: &str) -> String {
+    format!("{:#}", rustc_demangle::demangle(raw))
+}
+
+/// A thread-local by its name, without the parts its macro adds.
+fn thread_local_name(raw: &str) -> String {
+    let name = shown(raw);
+    name.split("::{").next().unwrap_or(&name).to_string()
+}
+
+/// The uses of thread-locals' addresses after a call that may switch the
+/// task, in the runtime's archive `bytes`.
+pub fn check(bytes: &[u8]) -> Result<Report, String> {
+    let archive = object::read::archive::ArchiveFile::parse(bytes).map_err(|e| format!("the runtime: {e}"))?;
+    let mut functions = Vec::new();
+    let mut format = None;
+    for member in archive.members().flatten() {
+        if !String::from_utf8_lossy(member.name()).starts_with("tondo_runtime-") {
+            continue;
+        }
+        let data = member.data(bytes).map_err(|e| format!("the runtime: {e}"))?;
+        let file = object::File::parse(data).map_err(|e| format!("the runtime: {e}"))?;
+        format = Some(file.format());
+        read_object(&file, &mut functions);
+    }
+    // AArch64's ELF gives an offset from the thread's pointer for a
+    // thread-local; x86-64's ELF and Mach-O give its address.
+    let gives_address = !(cfg!(target_arch = "aarch64") && format == Some(object::BinaryFormat::Elf));
+    let callees = callees(&functions);
+    let switching = may_switch(&functions, &callees);
+    let returning = returning(&functions);
+    let own: HashSet<&str> = functions.iter().map(|f| f.name.as_str()).collect();
+    if !switching.iter().any(|f| shown(f) == SWITCH) || !functions.iter().any(|f| shown(&f.name) == INTO) {
+        return Err(format!(
+            "the runtime has no `{SWITCH}` or no `{INTO}`: the check knows what switches a task by their names, in \
+             crates/tondo/src/thread_locals.rs"
+        ));
+    }
+    let reading: Vec<&Function> = functions
+        .iter()
+        .filter(|f| f.body.iter().any(|i| i.thread_local.is_some() || arch::thread_pointer(&i.text)))
+        .collect();
+    if reading.is_empty() {
+        return Err("no function of the runtime reads a thread-local: the check reads none of them".into());
+    }
+    let mut stale: Vec<Stale> = Vec::new();
+    for function in &reading {
+        let name = shown(&function.name);
+        let mut uses: Vec<(String, usize, String, usize)> =
+            stale_uses(function, &switching, &returning, &own, gives_address)
+                .into_iter()
+                .map(|(thread_local, at, call_at, call)| (thread_local, call_at, call, at))
+                .collect();
+        uses.sort();
+        for (thread_local, call_at, call, at) in uses {
+            if let Some(last) = stale.last_mut()
+                && last.function == name
+                && last.thread_local == thread_local
+                && last.call_at == call_at
+            {
+                last.at.push(at);
+                continue;
+            }
+            let allowed = ALLOWED.iter().find(|(f, t, _)| name.contains(f) && thread_local.contains(t)).map(|e| e.2);
+            let path = path_to_switch(&call, &callees, &switching);
+            stale.push(Stale { function: name.clone(), thread_local, at: vec![at], call_at, path, allowed });
+        }
+    }
+    let unmatched = ALLOWED
+        .iter()
+        .filter(|(f, t, _)| !stale.iter().any(|s| s.function.contains(f) && s.thread_local.contains(t)))
+        .map(|(f, t, _)| (*f, *t))
+        .collect();
+    Ok(Report { stale, unmatched, functions: functions.len(), reading: reading.len(), switching: switching.len() })
+}
+
+fn read_object(file: &object::File, out: &mut Vec<Function>) {
+    let macho = file.format() == object::BinaryFormat::MachO;
+    let plain = |raw: &str| -> String { if macho { raw.strip_prefix('_').unwrap_or(raw) } else { raw }.to_string() };
+    // The name of what a relocation reaches: a function, by its symbol or
+    // by the section of its own it is in, and whether it is a thread-local.
+    let reached = |target: object::RelocationTarget, flags: object::RelocationFlags| -> (Option<String>, bool) {
+        let object::RelocationTarget::Symbol(index) = target else { return (None, false) };
+        let Ok(symbol) = file.symbol_by_index(index) else { return (None, false) };
+        let tls_relocation = match flags {
+            // TLSGD, TLSLD, DTPOFF32, GOTTPOFF, TPOFF32; GOTPC32_TLSDESC, TLSDESC_CALL.
+            object::RelocationFlags::Elf { r_type } if file.architecture() == object::Architecture::X86_64 => {
+                matches!(r_type.0, 19..=23 | 34 | 35)
+            }
+            // The TLS relocations of AArch64's ELF, 0x200 to 0x23f.
+            object::RelocationFlags::Elf { r_type } => (0x200..0x240).contains(&r_type.0),
+            // X86_64_RELOC_TLV; ARM64_RELOC_TLVP_LOAD_PAGE21 and PAGEOFF12.
+            object::RelocationFlags::MachO { r_type, .. } if file.architecture() == object::Architecture::X86_64 => {
+                r_type.0 == 9
+            }
+            object::RelocationFlags::MachO { r_type, .. } => matches!(r_type.0, 8 | 9),
+            _ => false,
+        };
+        let tls = tls_relocation
+            || symbol.kind() == object::SymbolKind::Tls
+            || symbol
+                .section_index()
+                .and_then(|i| file.section_by_index(i).ok())
+                .is_some_and(|s| matches!(s.kind(), object::SectionKind::Tls | object::SectionKind::TlsVariables));
+        let name = match symbol.kind() {
+            object::SymbolKind::Section => symbol
+                .section_index()
+                .and_then(|i| file.section_by_index(i).ok())
+                .and_then(|s| s.name().ok().map(|n| n.strip_prefix(".text.").unwrap_or(n).to_string())),
+            _ => symbol.name().ok().map(&plain),
+        };
+        (name, tls)
+    };
+    let mut starts: Vec<(usize, u64)> = file
+        .symbols()
+        .filter(|s| !s.is_undefined())
+        .filter_map(|s| Some((s.section_index()?.0, s.address())))
+        .collect();
+    starts.sort_unstable();
+    let mut relocations: HashMap<usize, Vec<(u64, Option<String>, bool)>> = HashMap::new();
+    for section in file.sections() {
+        if section.kind() != object::SectionKind::Text {
+            continue;
+        }
+        let list = relocations.entry(section.index().0).or_default();
+        for (at, relocation) in section.relocations() {
+            let (name, tls) = reached(relocation.target(), relocation.flags());
+            list.push((at, name, tls));
+        }
+        list.sort_by_key(|(at, ..)| *at);
+    }
+    for symbol in file.symbols() {
+        if symbol.kind() != object::SymbolKind::Text || symbol.is_undefined() {
+            continue;
+        }
+        let (Ok(raw), Some(index)) = (symbol.name(), symbol.section_index()) else { continue };
+        let Ok(section) = file.section_by_index(index) else { continue };
+        let Ok(code) = section.data() else { continue };
+        let size = match symbol.size() {
+            0 => {
+                let next = starts.iter().find(|&&(s, a)| s == index.0 && a > symbol.address()).map(|&(_, a)| a);
+                next.unwrap_or(section.address() + section.size()).saturating_sub(symbol.address())
+            }
+            size => size,
+        };
+        let start = (symbol.address() - section.address()) as usize;
+        let Some(code) = code.get(start..start + size as usize) else { continue };
+        let reloc = relocations.get(&index.0).map(Vec::as_slice).unwrap_or(&[]);
+        let body = crate::disassembly::decode(code)
+            .into_iter()
+            .map(|(at, length, text)| {
+                let range = (start + at) as u64..(start + at + length) as u64;
+                let first = reloc.partition_point(|(r, ..)| *r < range.start);
+                let (mut target, mut thread_local) = (None, None);
+                for (_, name, tls) in reloc[first..].iter().take_while(|(r, ..)| range.contains(r)) {
+                    match (name, tls) {
+                        (Some(name), true) => thread_local = Some(name.clone()),
+                        (Some(name), false) => target = Some(name.clone()),
+                        _ => {}
+                    }
+                }
+                Instruction { at, end: at + length, text, target, thread_local }
+            })
+            .collect();
+        out.push(Function { name: plain(raw), body });
+    }
+}
+
+/// What a register or a slot of the frame holds that this follows: what
+/// leads to a thread-local, as its descriptor or offset, or its address,
+/// with the call that may have switched the task since it was made.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Held {
+    Descriptor(String),
+    Address(String, Option<(usize, String)>),
+}
+
+type State = HashMap<String, BTreeSet<Held>>;
+
+/// The thread's own pointer, before an offset names a thread-local of it.
+const POINTER: &str = "the thread's pointer";
+
+/// An instruction's mnemonic, past its prefixes, and its operands.
+fn parts(text: &str) -> (&str, Vec<&str>) {
+    let mut rest = text.trim();
+    let mut mnemonic = "";
+    while !rest.is_empty() {
+        let (word, after) = rest.split_once(' ').unwrap_or((rest, ""));
+        rest = after.trim_start();
+        if !matches!(word, "lock" | "rep" | "repz" | "repnz" | "repe" | "repne" | "notrack" | "bnd") {
+            mnemonic = word;
+            break;
+        }
+    }
+    let mut operands = Vec::new();
+    let (mut depth, mut from) = (0, 0);
+    for (at, c) in rest.char_indices() {
+        match c {
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                operands.push(rest[from..at].trim());
+                from = at + 1;
+            }
+            _ => {}
+        }
+    }
+    if !rest[from..].trim().is_empty() {
+        operands.push(rest[from..].trim());
+    }
+    (mnemonic, operands)
+}
+
+fn registers(operand: &str) -> Vec<String> {
+    operand.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter_map(arch::register).collect()
+}
+
+fn memory(operand: &str) -> bool {
+    operand.contains('[')
+}
+
+/// A slot of the frame an operand names: memory at a fixed offset from the
+/// stack's or the frame's pointer.
+fn slot(operand: &str) -> Option<String> {
+    let inner = &operand[operand.find('[')?..=operand.rfind(']')?];
+    match registers(inner).as_slice() {
+        [base] if arch::FRAME.contains(&base.as_str()) => Some(format!("slot {inner}")),
+        _ => None,
+    }
+}
+
+/// Where a branch's operand `$+n` or `$-n` goes, in its function.
+fn branch(instruction: &Instruction, operand: &str) -> Option<usize> {
+    let rest = operand.strip_prefix('$')?;
+    let (sign, hex) = rest.split_at(1);
+    let n = i64::from_str_radix(hex.trim_start_matches("0x"), 16).ok()?;
+    let from = if arch::FROM_END { instruction.end } else { instruction.at } as i64;
+    let to = if sign == "-" { from - n } else { from + n };
+    usize::try_from(to).ok()
+}
+
+fn held(state: &State, place: &str) -> BTreeSet<Held> {
+    state.get(place).cloned().unwrap_or_default()
+}
+
+fn set(state: &mut State, place: String, value: BTreeSet<Held>) {
+    if value.is_empty() {
+        state.remove(&place);
+    } else {
+        state.insert(place, value);
+    }
+}
+
+/// What a value made of these holds: an offset added to the thread's
+/// pointer is the address of the thread-local the offset names.
+fn joined(mut value: BTreeSet<Held>) -> BTreeSet<Held> {
+    let names: Vec<String> =
+        value.iter().filter_map(|h| if let Held::Descriptor(n) = h { Some(n.clone()) } else { None }).collect();
+    let pointers: Vec<Held> =
+        value.iter().filter(|h| matches!(h, Held::Address(n, _) if n == POINTER)).cloned().collect();
+    if let (Some(name), false) = (names.first(), pointers.is_empty()) {
+        for pointer in pointers {
+            value.remove(&pointer);
+            if let Held::Address(_, by) = pointer {
+                value.insert(Held::Address(name.clone(), by));
+            }
+        }
+        value.retain(|h| !matches!(h, Held::Descriptor(_)));
+    }
+    value
+}
+
+/// What each function calls or jumps to, by name.
+fn callees(functions: &[Function]) -> HashMap<&str, Vec<&str>> {
+    let mut out: HashMap<&str, Vec<&str>> = HashMap::new();
+    for function in functions {
+        let list = out.entry(function.name.as_str()).or_default();
+        for instruction in &function.body {
+            let kind = arch::kind(parts(&instruction.text).0, &[]);
+            if let (Some(target), Kind::Call | Kind::Jump) = (&instruction.target, kind) {
+                list.push(target.as_str());
+            }
+        }
+    }
+    out
+}
+
+/// The functions whose calls may switch the task out of its thread.
+fn may_switch(functions: &[Function], callees: &HashMap<&str, Vec<&str>>) -> HashSet<String> {
+    let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (&caller, list) in callees {
+        for &callee in list {
+            callers.entry(callee).or_default().push(caller);
+        }
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut work: Vec<&str> = functions.iter().filter(|f| shown(&f.name) == SWITCH).map(|f| f.name.as_str()).collect();
+    while let Some(function) = work.pop() {
+        if !seen.insert(function.to_string()) || shown(function) == INTO {
+            continue;
+        }
+        work.extend(callers.get(function).into_iter().flatten());
+    }
+    seen
+}
+
+/// The shortest way from `call` to `stacks::switch`, through functions that
+/// may switch, by their names as a person reads them.
+fn path_to_switch(call: &str, callees: &HashMap<&str, Vec<&str>>, switching: &HashSet<String>) -> Vec<String> {
+    let mut before: HashMap<&str, &str> = HashMap::new();
+    let mut work: VecDeque<&str> = VecDeque::from([call]);
+    let mut seen: HashSet<&str> = HashSet::from([call]);
+    while let Some(function) = work.pop_front() {
+        if shown(function) == SWITCH {
+            let mut path = vec![shown(function)];
+            let mut at = function;
+            while let Some(&from) = before.get(at) {
+                path.push(shown(from));
+                at = from;
+            }
+            path.reverse();
+            return path;
+        }
+        for &next in callees.get(function).into_iter().flatten() {
+            if switching.contains(next) && shown(next) != INTO && seen.insert(next) {
+                before.insert(next, function);
+                work.push_back(next);
+            }
+        }
+    }
+    vec![shown(call)]
+}
+
+/// The functions that may return: with a return, or a jump to one that may
+/// or that is not the runtime's, or a jump through a pointer.
+fn returning(functions: &[Function]) -> HashSet<String> {
+    let own: HashSet<&str> = functions.iter().map(|f| f.name.as_str()).collect();
+    let mut out: HashSet<String> = HashSet::new();
+    loop {
+        let mut more = Vec::new();
+        for function in functions.iter().filter(|f| !out.contains(&f.name)) {
+            let returns = function.body.iter().any(|i| {
+                let (mnemonic, operands) = parts(&i.text);
+                match arch::kind(mnemonic, &operands) {
+                    Kind::Return => true,
+                    Kind::Jump => match &i.target {
+                        Some(target) => !own.contains(target.as_str()) || out.contains(target),
+                        None => operands.first().is_some_and(|o| !o.starts_with('$')),
+                    },
+                    _ => false,
+                }
+            });
+            if returns {
+                more.push(function.name.clone());
+            }
+        }
+        if more.is_empty() {
+            return out;
+        }
+        out.extend(more);
+    }
+}
+
+/// Where `function` uses the address of a thread-local made before a call
+/// that may switch the task: the thread-local, where, where that call is,
+/// and what it calls.
+fn stale_uses(
+    function: &Function,
+    switching: &HashSet<String>,
+    returning: &HashSet<String>,
+    own: &HashSet<&str>,
+    gives_address: bool,
+) -> BTreeSet<(String, usize, usize, String)> {
+    let body = &function.body;
+    let index: HashMap<usize, usize> = body.iter().enumerate().map(|(i, x)| (x.at, i)).collect();
+    let kinds: Vec<(Kind, Vec<&str>, &str)> = body
+        .iter()
+        .map(|i| {
+            let (mnemonic, operands) = parts(&i.text);
+            (arch::kind(mnemonic, &operands), operands, mnemonic)
+        })
+        .collect();
+    let ends = |i: usize| -> bool {
+        let (kind, _, _) = &kinds[i];
+        match kind {
+            Kind::Jump | Kind::Return | Kind::Stop => true,
+            Kind::Call => body[i].target.as_ref().is_some_and(|t| own.contains(t.as_str()) && !returning.contains(t)),
+            _ => false,
+        }
+    };
+    // Where a jump through a pointer may go: as the cases of a table of
+    // jumps, where nothing falls through to and no branch of the function
+    // goes.
+    let branched: HashSet<usize> = body
+        .iter()
+        .zip(&kinds)
+        .filter(|(_, (kind, ..))| matches!(kind, Kind::Jump | Kind::Branch))
+        .filter_map(|(instruction, (_, operands, _))| operands.last().and_then(|o| branch(instruction, o)))
+        .filter_map(|to| index.get(&to).copied())
+        .collect();
+    let landings: Vec<usize> = (1..body.len()).filter(|&i| ends(i - 1) && !branched.contains(&i)).collect();
+    let mut states: Vec<Option<State>> = vec![None; body.len()];
+    let mut work = vec![0];
+    states[0] = Some(State::new());
+    let mut found = BTreeSet::new();
+    while let Some(i) = work.pop() {
+        let mut state = states[i].clone().unwrap_or_default();
+        let instruction = &body[i];
+        let (kind, operands, mnemonic) = &kinds[i];
+        let (kind, mnemonic) = (*kind, *mnemonic);
+        // A use: memory at a stale address.
+        if mnemonic != "lea" && !mnemonic.starts_with("nop") && !mnemonic.starts_with("prfm") {
+            for operand in operands.iter().filter(|o| memory(o)) {
+                for register in registers(operand) {
+                    for value in held(&state, &register) {
+                        if let Held::Address(name, Some((at, by))) = value {
+                            found.insert((name, instruction.at, at, by));
+                        }
+                    }
+                }
+            }
+        }
+        let first = operands.first().copied().unwrap_or("");
+        let mut next = if i + 1 < body.len() { vec![i + 1] } else { vec![] };
+        if arch::thread_pointer(&instruction.text) {
+            for register in registers(first) {
+                set(&mut state, register, BTreeSet::from([Held::Address(POINTER.into(), None)]));
+            }
+        } else {
+            match kind {
+                Kind::Call => {
+                    let target = instruction.target.as_deref();
+                    // What the call is given: its operand and first argument.
+                    let mut given: BTreeSet<Held> = BTreeSet::new();
+                    for register in registers(first).into_iter().chain([arch::CLOBBERED[0].to_string()]) {
+                        given.extend(held(&state, &register));
+                    }
+                    if arch::RESULT == "rax" {
+                        given.extend(held(&state, "rdi"));
+                    }
+                    let mut names: Vec<String> = given
+                        .iter()
+                        .filter_map(|h| if let Held::Descriptor(n) = h { Some(n.clone()) } else { None })
+                        .collect();
+                    names.extend(instruction.thread_local.clone());
+                    let finds = target.is_some_and(|t| t.ends_with("tls_get_addr") || t.ends_with("tlv_get_addr"))
+                        || (target.is_none() && !names.is_empty());
+                    for register in arch::CLOBBERED {
+                        state.remove(*register);
+                    }
+                    if finds && let Some(name) = names.first() {
+                        let made = match gives_address {
+                            true => Held::Address(name.clone(), None),
+                            false => Held::Descriptor(name.clone()),
+                        };
+                        set(&mut state, arch::RESULT.into(), BTreeSet::from([made]));
+                    } else if let Some(target) = target
+                        && switching.contains(target)
+                    {
+                        for value in state.values_mut() {
+                            *value = std::mem::take(value)
+                                .into_iter()
+                                .map(|h| match h {
+                                    Held::Address(n, None) => Held::Address(n, Some((instruction.at, target.into()))),
+                                    other => other,
+                                })
+                                .collect();
+                        }
+                    }
+                    if ends(i) {
+                        next.clear();
+                    }
+                }
+                Kind::Jump => {
+                    next = match (&instruction.target, branch(instruction, first)) {
+                        (Some(_), _) => vec![],
+                        (None, Some(to)) => index.get(&to).copied().into_iter().collect(),
+                        (None, None) => landings.clone(),
+                    };
+                }
+                Kind::Branch => {
+                    let to = operands.last().and_then(|o| branch(instruction, o));
+                    next.extend(to.and_then(|to| index.get(&to).copied()));
+                }
+                Kind::Return | Kind::Stop => next.clear(),
+                Kind::NoWrite => {}
+                Kind::Store => {
+                    if let Some(place) = operands.iter().rev().find(|o| memory(o)).and_then(|o| slot(o)) {
+                        let stored: Vec<&&str> = operands.iter().filter(|o| !memory(o)).collect();
+                        for (n, operand) in stored.iter().enumerate() {
+                            let value = registers(operand).first().map(|r| held(&state, r)).unwrap_or_default();
+                            set(&mut state, format!("{place} {n}"), value);
+                        }
+                    }
+                }
+                Kind::LoadPair => {
+                    let place = operands.iter().rev().find(|o| memory(o)).and_then(|o| slot(o));
+                    for (n, operand) in operands.iter().take(2).enumerate() {
+                        let value = place.as_ref().map(|p| held(&state, &format!("{p} {n}"))).unwrap_or_default();
+                        for register in registers(operand) {
+                            set(&mut state, register, value.clone());
+                        }
+                    }
+                }
+                Kind::Copy => {
+                    let source = operands.get(1).copied().unwrap_or("");
+                    let mut value = if mnemonic == "lea" {
+                        registers(source).iter().flat_map(|r| held(&state, r)).collect()
+                    } else if memory(source) {
+                        match slot(source) {
+                            Some(place) => held(&state, &format!("{place} 0")),
+                            // Through a descriptor, what it points to leads to
+                            // the thread-local too.
+                            None => registers(source)
+                                .iter()
+                                .flat_map(|r| held(&state, r))
+                                .filter(|h| matches!(h, Held::Descriptor(_)))
+                                .collect(),
+                        }
+                    } else {
+                        registers(source).first().map(|r| held(&state, r)).unwrap_or_default()
+                    };
+                    if let Some(name) = &instruction.thread_local
+                        && !value.iter().any(|h| matches!(h, Held::Address(..)))
+                    {
+                        value = BTreeSet::from([Held::Descriptor(thread_local_name(name))]);
+                    }
+                    if memory(first) {
+                        if let Some(place) = slot(first) {
+                            set(&mut state, format!("{place} 0"), value);
+                        }
+                    } else {
+                        for register in registers(first) {
+                            set(&mut state, register, value.clone());
+                        }
+                    }
+                }
+                Kind::Join => {
+                    if !memory(first) {
+                        // Two operands, as x86's: the first is also read.
+                        let sources = if operands.len() == 2 { &operands[..] } else { &operands[1..] };
+                        let mut value: BTreeSet<Held> = sources
+                            .iter()
+                            .filter(|o| !memory(o))
+                            .flat_map(|o| registers(o))
+                            .flat_map(|r| held(&state, &r))
+                            .collect();
+                        if let Some(name) = &instruction.thread_local {
+                            value.insert(Held::Descriptor(thread_local_name(name)));
+                        }
+                        for register in registers(first) {
+                            set(&mut state, register, joined(value.clone()));
+                        }
+                    }
+                }
+                Kind::Swap => {
+                    let (a, b) = (operands.first().copied().unwrap_or(""), operands.get(1).copied().unwrap_or(""));
+                    match (memory(a), memory(b), registers(a).first(), registers(b).first()) {
+                        (false, false, Some(a), Some(b)) => {
+                            let (va, vb) = (held(&state, a), held(&state, b));
+                            set(&mut state, a.clone(), vb);
+                            set(&mut state, b.clone(), va);
+                        }
+                        (true, false, _, Some(r)) | (false, true, Some(r), _) => {
+                            state.remove(r);
+                        }
+                        _ => {}
+                    }
+                }
+                Kind::Other => {
+                    if !memory(first) {
+                        for register in registers(first) {
+                            state.remove(&register);
+                        }
+                    }
+                }
+            }
+        }
+        for n in next {
+            let changed = match &mut states[n] {
+                slot @ None => {
+                    *slot = Some(state.clone());
+                    true
+                }
+                Some(old) => {
+                    let mut changed = false;
+                    for (place, value) in &state {
+                        let entry = old.entry(place.clone()).or_default();
+                        let size = entry.len();
+                        entry.extend(value.iter().cloned());
+                        changed |= entry.len() != size;
+                    }
+                    changed
+                }
+            };
+            if changed {
+                work.push(n);
+            }
+        }
+    }
+    found.into_iter().map(|(name, at, by_at, by)| (thread_local_name(&name), at, by_at, by)).collect()
+}

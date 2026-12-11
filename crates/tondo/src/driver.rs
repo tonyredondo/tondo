@@ -2315,6 +2315,14 @@ pub fn runtime_assembly_own() -> Result<Vec<Assembly>, String> {
     runtime_assembly_of(None)
 }
 
+/// The uses of a thread-local's address after a call that may switch the
+/// task, in the runtime this `tondo` links into programs (toolchain 7.19).
+pub fn runtime_thread_locals() -> Result<crate::thread_locals::Report, String> {
+    let path = carried("libtondo_runtime", RUNTIME)?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("cannot read the runtime: {e}"))?;
+    crate::thread_locals::check(&bytes)
+}
+
 /// The machine code of the runtime's functions named `function`, or of
 /// all its own with none.
 fn runtime_assembly_of(function: Option<&str>) -> Result<Vec<Assembly>, String> {

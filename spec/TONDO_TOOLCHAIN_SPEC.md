@@ -2297,7 +2297,7 @@ campos de su resultado:
 | `expand` | `tondo-expand-0.1/1` | `expansions`, cada una con `derive`, `location` y `source`, y `diagnostics` |
 | `fmt` | `tondo-fmt-0.1/1` | `files`, cada uno con `file` y `changed` (o lo cambiaría, con `--check`), `compact` o `diagnostics` |
 | `api` | `tondo-api-0.1/1` | `module` o `file` y `declarations`, cada una con `kind`, `name`, `declaration` y `doc`; sin argumento, `modules` con ellos; con `--list`, `modules`, sus nombres |
-| `asm` | `tondo-asm-0.1/1` | `functions`, cada una con `function`, `size`, `constants`, `instructions` (`offset`, `bytes`, `instruction`, `target`, `file` y `line`), `lines` (`file`, `line`, `source` y `optimizations`), `ir_before`, `ir_after` y `rules` (`term`, `rule`, `count` y `tondo`), o `diagnostics` si no compila; con `--against`, `against`, `changes`, cada una con `function` y `diff`, y `same`; con `--compiler`, `compiler`, `changes` y `same` (sección 7.19) |
+| `asm` | `tondo-asm-0.1/1` | `functions`, cada una con `function`, `size`, `constants`, `instructions` (`offset`, `bytes`, `instruction`, `target`, `file` y `line`), `lines` (`file`, `line`, `source` y `optimizations`), `ir_before`, `ir_after` y `rules` (`term`, `rule`, `count` y `tondo`), o `diagnostics` si no compila; con `--thread-locals`, `thread_locals` (sección 7.19); con `--against`, `against`, `changes`, cada una con `function` y `diff`, y `same`; con `--compiler`, `compiler`, `changes` y `same` (sección 7.19) |
 | `optimizations` | `tondo-optimizations-0.1/1` | `optimizations`, cada una con `file`, `line`, `column`, `functions`, `kind`, `text` y `source` (sección 7.18), o `diagnostics` si no compila; con `--against`, `against` (`ref` y `commit`), `gone` y `new`, de la misma forma; con `--compiler`, `compiler`, `gone` y `new` |
 | `compiler` | `tondo-compiler-0.1/1` | `compiler`, el commit o la ruta del `tondo`, y `path`, dónde está (sección 7.19) |
 | `graph` | `tondo-graph-0.1/1` | `root`, `project`, `focus` (el módulo del path, o `null`), `packages` con `name`, `dir`, `dependencies` y `dev_dependencies` (`alias` y `package`) y `tests_only`, y salvo con `--packages`, `modules` con `name`, `package`, `files`, `imports` (`module`, `file` y `line`) y `embeds` (`path`, `file` y `line`) |
@@ -2825,6 +2825,21 @@ src/main.to:6  total += values[i]
   `asm --runtime`, por el archivo del runtime que deja en la caché al leer
   una función. No va con lo que es del programa: `--clif`, `--rules`,
   `--tests` ni `--against`.
+- `--runtime --thread-locals` lee todo el código máquina del runtime que
+  este `tondo` enlaza y lista cada uso de la dirección de un thread-local
+  hecha antes de una llamada que puede cambiar la tarea de hilo (decisión
+  393): una tarea que espera puede seguir en otro hilo, y esa dirección es
+  entonces la del hilo que dejó. De cada uno da la función, el
+  thread-local, dónde se usa, la llamada y su camino hasta
+  `tasks::stacks::switch`; una llamada a `tasks::work::run`, que cambia a
+  una tarea y vuelve en su hilo, no cuenta, ni una por un puntero. Termina
+  con error si hay un uso que el runtime no permite, o un permiso que ya no
+  nombra ninguno; los permitidos, cada uno con el estado del runtime que
+  mantiene la tarea en su hilo, están en `crates/tondo/src/thread_locals.rs`.
+  Lo arregla leer y cambiar el thread-local por funciones que nunca se
+  inlinan. Solo va con `--json`, que da `thread_locals`, con `stale` (cada
+  uso: `function`, `thread_local`, `at`, `call_at`, `path` y `allowed`),
+  `unmatched`, `functions`, `reading` y `switching`.
 - `--compiler` toma también una revisión del repositorio de tondo, donde se
   ejecuta, como `HEAD~1` o `main`: extrae sus archivos como `--against`, y
   construye su `tondo` en release una vez, con `cargo`, en la caché, donde lo

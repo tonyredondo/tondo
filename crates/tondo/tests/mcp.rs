@@ -957,6 +957,10 @@ fn says_what_a_release_build_makes_of_the_code() {
     let (code, text) = agent.call("asm", json!({ "path": "main.to", "function": "sum", "clif": true }));
     assert_eq!(code["functions"][0]["function"], "sum", "{code}");
     assert!(text.contains("main.to:6  total += values[i]") && text.contains("IR after:"), "{text}");
+    // The runtime's thread-locals, as switches.rs holds them.
+    let (checked, text) = agent.call("asm", json!({ "runtime": true, "thread_locals": true }));
+    assert!(checked["ok"] == true && checked["thread_locals"]["functions"].as_u64() > Some(1000), "{checked}");
+    assert!(text.contains("no address of a thread-local outlives"), "{text}");
     agent.stop();
 }
 

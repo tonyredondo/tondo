@@ -2118,6 +2118,10 @@ fn the_machine_code_of_the_runtime() {
     assert!(status == 3 && stderr.contains("has no function named"), "{stderr}");
     let (_, stderr, status) = tondo(&dir, &["asm", "--runtime", "tondo_rt_array_push", "--clif"]);
     assert_eq!(status, 2, "{stderr}");
+    // The check of thread-locals reads all of it, and takes no function
+    // (tests/switches.rs runs it).
+    let (_, stderr, status) = tondo(&dir, &["asm", "--runtime", "--thread-locals", "tondo_rt_array_push"]);
+    assert!(status == 2 && stderr.contains("--thread-locals goes with --runtime"), "{stderr}");
 }
 
 #[test]

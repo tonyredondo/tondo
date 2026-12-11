@@ -421,6 +421,7 @@ pub const COMMANDS: &[Command] = &[
             "tondo asm [<project>|<file.to>] [--tests] <function>|--all [--reached] [--clif] [--rules] [--against <rev> | --compiler <tondo|rev> [--same]]",
             "          [--cpu <level>] [--no-logpoints] [--no-lifetimes] [--json]",
             "tondo asm --runtime <function>|--all [--compiler <tondo|rev> [--same]] [--json]",
+            "tondo asm --runtime --thread-locals [--json]",
         ],
         summary: &[
             "the machine code a release build makes of a function, by",

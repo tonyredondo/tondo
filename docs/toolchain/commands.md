@@ -204,7 +204,7 @@ usage:
   tondo asm [<project>|<file.to>] [--tests] <function>|--all [--reached] [--clif] [--rules] [--against <rev> | --compiler <tondo|rev> [--same]]
             [--cpu <level>] [--no-logpoints] [--no-lifetimes] [--json]
   tondo asm --runtime <function>|--all [--compiler <tondo|rev> [--same]] [--json]
-                                                       the machine code a release build makes of a function, by
+  tondo asm --runtime --thread-locals [--json]         the machine code a release build makes of a function, by
                                                        the lines of the program, with what the passes did there;
                                                        its IR before and after Cranelift optimizes it
   tondo compiler <tondo|rev> [--json]                  where the tondo of a revision of tondo's repository is,

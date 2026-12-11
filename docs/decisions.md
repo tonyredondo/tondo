@@ -13164,3 +13164,63 @@ lets go of a box twice from C and holds both stacks of the report.
 Every case passes under the check, 939 in 119 s on 32 processors against
 110 s without it, and the Nightly's heap job runs them so after its
 others, where the cases with mimalloc's checks take 11 minutes.
+
+## No thread-local's address outlives a call that may switch its task
+
+`tondo asm --runtime --thread-locals` reads the machine code of the runtime
+this `tondo` links and lists each use of a thread-local's address made
+before a call that may switch the task to another thread, with the
+function, the thread-local, the call and its path to `tasks::stacks::switch`.
+It fails on a use the runtime's state does not allow, and on an allowed one
+the code no longer has. The allowed ones, each with the state that keeps
+the task on its thread, are a list in `crates/tondo/src/thread_locals.rs`,
+and `tests/switches.rs` runs the command on every job of CI.
+
+A task that waits may go on on another thread, and the compiler, which
+knows nothing of that, takes a thread-local's address once in a function
+and uses it after the call: on x86-64 Linux the runtime is position
+independent, and LLVM keeps the address `__tls_get_addr` gave across
+calls. The count of claims not delivered (decision 392), read inline in
+`block_fully`, was the count of the thread the task had left, and
+fs_watch.to faulted in 7 runs of 10 with the runtime's heap checks.
+Reading the source cannot show this, as where the address is taken is the
+compiler's choice: the check reads what it made. It is a command, as
+Tony decided, so that it runs on the runtime any `tondo` links, as `asm
+--runtime` does, and says where and why.
+
+What it reads: the runtime's own objects in its archive, function by
+function, following registers and the frame's slots from where an address
+of a thread-local is made (`__tls_get_addr`, a TLS descriptor, the thread's
+pointer and an offset, Mach-O's calls of a TLV) to where memory is read or
+written through it, over every path of the function. A call may switch
+when what it calls reaches `stacks::switch`, except through
+`tasks::work::run`, which switches into a task and returns on its own
+thread. A call through a pointer is taken for one that does not, as the
+runtime's closures and wakers never switch the task that calls them; a
+call of a function that never returns ends the path; and a jump through a
+table goes to the places nothing falls through to and no branch reaches,
+as the cases of a table are, since joining every place after a jump made
+paths that cannot run together.
+
+What it found on x86-64 Linux, each read through functions never inlined
+since, as `worker` and `undelivered` are:
+- `tondo_rt_debug_line` read the debugger's `SHOWING` after `live::park`:
+  a task that went on on another thread while the one it left showed a
+  value passed its breakpoint. `sync::waited` read it after its wait,
+  through `calling_here`.
+- `process::spawn` and the drop of a process's streams read `HELD`, the
+  list of the poll a thread runs, after a wait: a stream let go there went
+  into the list of a poll the thread left behind ran.
+- `tondo_rt_test_members` made a set of the tasks alive after each test's
+  sleep with the keys of Rust's hash maps, a thread-local of the thread the
+  task had left, which may have ended since.
+- `block_fully` and `tondo_rt_main` used `replay::INSIDE` where the
+  callers kept the task on its thread; read through functions too, that
+  no longer rests on the callers.
+- Every operation of the streams, the network and HTTP inlined `block_on`,
+  which sets tokio's `CONTEXT`, for the thread with no task that `wait_in`
+  and `http::wait` serve, beside the task's wait: only the path with no
+  task used the address, which the machine code does not show. In
+  `http::block_outside`, never inlined, the address is taken where it is
+  used, and its own uses are the one allowed, as it runs on a thread with
+  no task, which no call switches.

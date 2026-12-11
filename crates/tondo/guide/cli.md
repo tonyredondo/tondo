@@ -86,6 +86,9 @@ tondo asm sum                      the machine code of a function, under its lin
 tondo asm --all --compiler <tondo> the functions another tondo makes other code of;
                                    --rules, in a tondo built with them, Cranelift's rules
 tondo asm --runtime tondo_rt_array_push   a function of the runtime; --compiler HEAD, its diff
+tondo asm --runtime --thread-locals   the addresses of thread-locals the runtime uses
+                                   after a call that may move its task to another
+                                   thread; fails on one not allowed
 tondo compiler HEAD~1              the tondo of a revision of tondo's repository, built once;
                                    --compiler takes a revision as it takes a tondo, says
                                    both by their sha256 first, and refuses a tondo

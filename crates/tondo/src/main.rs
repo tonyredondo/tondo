@@ -2589,6 +2589,19 @@ fn runtime_asm(
     Ok(ExitCode::SUCCESS)
 }
 
+/// `tondo asm --runtime --thread-locals` (toolchain 7.19, decision 393):
+/// the uses of a thread-local's address, in the runtime this `tondo` links,
+/// after a call that may switch the task to another thread; it fails on one
+/// the runtime's state does not allow.
+fn thread_locals_asm(json: bool) -> Result<ExitCode, String> {
+    let report = driver::runtime_thread_locals()?;
+    match json {
+        true => print_json("asm", report.ok(), serde_json::json!({ "thread_locals": report.json() })),
+        false => print!("{}", report.text()),
+    }
+    Ok(if report.ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
 /// Writes the machine code a release build makes of a function (toolchain
 /// 7.19), with the lines of the program it is at and what the passes said
 /// of them; its IR with `--clif`; what changed since a revision with
@@ -2599,6 +2612,7 @@ fn asm_command(args: &[OsString]) -> Result<ExitCode, String> {
         (take_flag(&mut args, "--json"), take_flag(&mut args, "--clif"), take_flag(&mut args, "--all"));
     let (rules, tests) = (take_flag(&mut args, "--rules"), take_flag(&mut args, "--tests"));
     let runtime = take_flag(&mut args, "--runtime");
+    let thread_locals = take_flag(&mut args, "--thread-locals");
     let reached = take_flag(&mut args, "--reached");
     let same = take_flag(&mut args, "--same");
     if take_flag(&mut args, "--no-logpoints") {
@@ -2626,6 +2640,15 @@ fn asm_command(args: &[OsString]) -> Result<ExitCode, String> {
     }
     if reached && (!all || runtime) {
         return Err(format!("--reached goes with --all, of the program's code\n{USAGE}"));
+    }
+    if thread_locals {
+        let alone = runtime && args.is_empty() && !all && compiler.is_none() && !same && !reached;
+        if !alone || ir || rules || tests || against.is_some() {
+            return Err(format!(
+                "--thread-locals goes with --runtime and --json alone: it reads all the runtime's code\n{USAGE}"
+            ));
+        }
+        return thread_locals_asm(json);
     }
     if runtime {
         return runtime_asm(&args, compiler, same, json, all, ir || rules || tests || against.is_some());

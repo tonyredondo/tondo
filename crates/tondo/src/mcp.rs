@@ -247,6 +247,13 @@ impl Server {
                 Ok(Reply::new(text, graph.json(view == View::Packages)))
             }
             "asm" => {
+                // The uses of the runtime's thread-locals after a call that
+                // may switch the task, as `asm --runtime --thread-locals`.
+                if args.flag("thread_locals") {
+                    let report = driver::runtime_thread_locals()?;
+                    let data = json!({ "ok": report.ok(), "thread_locals": report.json() });
+                    return Ok(Reply::new(report.text(), data));
+                }
                 let function = args.text("function");
                 if function.is_none() && !args.flag("all") {
                     return Err("give `function`, or `all` for every function of the program".into());
@@ -2612,6 +2619,12 @@ glue made for its types.",
                 "runtime",
                 "boolean",
                 "A function of the runtime this tondo links into programs, as tondo_rt_array_push; with compiler too.",
+            ),
+            (
+                "thread_locals",
+                "boolean",
+                "With runtime, instead of its code: each use of a thread-local's address after a call that may switch \
+the task to another thread, with the call's path to the switch; ok is false when one is not allowed.",
             ),
             ("clif", "boolean", "Cranelift's IR of it too, before and after Cranelift optimizes it."),
             (
