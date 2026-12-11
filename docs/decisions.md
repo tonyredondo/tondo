@@ -13134,16 +13134,29 @@ which gives mimalloc's way back the block or none. `tondo asm --runtime
 --all --compiler` against main gave the retains the same code.
 Allocations and frees run the same instructions in the same order on
 their way without hooks, the tests taking `0x21` and `0x22` where they
-took `0x1` and `0x2`. What grew is the code apart, 764 instructions, and
+took `0x1` and `0x2`. What grew is the code apart, 856 instructions, and
 the check's own code: `chat` is 8.01 MiB against 8.00, and `todo-api`
-13.46 against 13.45. BENCH.
+13.46 against 13.45.
+
+`kvstore`'s benchmark of a thousand commands, measured three times on
+each side against main, runs without a budget 2,720,352 instructions an
+operation against 2,719,878, 474 more in 2.72 million, in the same time.
+`tondo asm examples/kvstore --tests --all --compiler` gives its own code
+the same as main's, and the runtime's functions on its way run main's
+instructions there: the 474 are registers and immediates chosen
+otherwise where the runtime's code moved. With a budget
+(`TONDO_META_MEMORY`) it runs 2,758,142 against 2,746,415, 0.43% more, 8
+instructions an allocation, which is what a call apart costs at least;
+its time is within the runs' spread. The rows of `ffi` run main's
+instructions within 1% and allocate main's bytes.
 
 With the mend of that group taken out, `tasks_wait_or_cancel_rounds`
 under the check stopped at its first touch in each of 20 runs with the
 same report: `main`, at line 16, letting go of a task that
 `waitOrCancelTasks` had freed through `tondo_rt_group_release`, into
 which the runtime inlines the free of the join. Without the check each
-of 20 runs crashed on a null pointer at line 15, saying nothing of where
-the memory had gone. `heap_check_freed` lets go of a box twice from C
-and holds both stacks of the report. CASES. The Nightly runs the cases
+of 20 runs crashed on a null pointer, at line 15 in the 18 that named a
+line, saying nothing of where the memory had gone. `heap_check_freed`
+lets go of a box twice from C and holds both stacks of the report.
+CASES. The Nightly runs the cases
 under it.
