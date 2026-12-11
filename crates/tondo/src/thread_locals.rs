@@ -79,6 +79,12 @@ impl Report {
                 at.join(", "),
                 stale.call_at
             ));
+            if stale.at.contains(&stale.call_at) {
+                out.push_str(&format!(
+                    "    at +{:#x} it is given to that call, which may use it on another thread\n",
+                    stale.call_at
+                ));
+            }
             for (n, function) in stale.path.iter().enumerate() {
                 out.push_str(&format!("    {}{function}\n", if n == 0 { "" } else { "→ " }));
             }
@@ -180,6 +186,22 @@ impl Isa {
         match self {
             Isa::X86 => "rax",
             Isa::Arm => "x0",
+        }
+    }
+
+    /// Where a call takes its arguments, and where a function gives back
+    /// its result.
+    fn arguments(self) -> &'static [&'static str] {
+        match self {
+            Isa::X86 => &["rdi", "rsi", "rdx", "rcx", "r8", "r9"],
+            Isa::Arm => &["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"],
+        }
+    }
+
+    fn results(self) -> &'static [&'static str] {
+        match self {
+            Isa::X86 => &["rax", "rdx"],
+            Isa::Arm => &["x0", "x1"],
         }
     }
 
@@ -711,6 +733,12 @@ impl Flow {
         self.registers(operand).into_iter().flat_map(|r| state.get(r)).collect()
     }
 
+    /// The stale addresses `registers` hold: the thread-local and the call.
+    fn stale(&mut self, state: &State, registers: &[&str]) -> Vec<(u32, u32)> {
+        let held: BTreeSet<Held> = registers.iter().flat_map(|r| self.held(state, r)).collect();
+        stale_in(&held).collect()
+    }
+
     /// Whether `register` is the stack's pointer, or the frame's.
     fn pointer(&self, register: &str) -> Option<bool> {
         let [stack, frame] = self.isa.frame() else { unreachable!() };
@@ -764,6 +792,11 @@ impl Flow {
         let to = self.at(state, &base).zip(by).map(|(at, by)| at + by);
         self.moved(state, &base, to);
     }
+}
+
+/// The stale addresses of a value: the thread-local and the call.
+fn stale_in(value: &BTreeSet<Held>) -> impl Iterator<Item = (u32, u32)> + '_ {
+    value.iter().filter_map(|h| if let Held::Address(n, Some(c)) = h { Some((*n, *c)) } else { None })
 }
 
 /// What a value made of these holds: an offset added to the thread's
@@ -950,6 +983,11 @@ fn stale_uses(
             match kind {
                 Kind::Call => {
                     let target = instruction.target.as_deref();
+                    // A use: a stale address given to the call.
+                    for (name, call) in flow.stale(&state, isa.arguments()) {
+                        found.insert((name, instruction.at, call));
+                    }
+                    let arguments: BTreeSet<Held> = isa.arguments().iter().flat_map(|r| flow.held(&state, r)).collect();
                     // What the call is given: its operand and first argument.
                     let mut given = flow.held(&state, first);
                     given.extend(flow.held(&state, isa.clobbered()[0]));
@@ -980,6 +1018,13 @@ fn stale_uses(
                         && switching.contains(target)
                     {
                         let call = flow.call(instruction.at, target);
+                        // A use: an address given to a call that may switch,
+                        // which may use it on another thread.
+                        for value in &arguments {
+                            if let Held::Address(name, None) = *value {
+                                found.insert((name, instruction.at, call));
+                            }
+                        }
                         for value in state.places.values_mut() {
                             *value = std::mem::take(value)
                                 .into_iter()
@@ -995,6 +1040,13 @@ fn stale_uses(
                     }
                 }
                 Kind::Jump => {
+                    // A use: a stale address given to the function a tail
+                    // call jumps to.
+                    if instruction.target.is_some() {
+                        for (name, call) in flow.stale(&state, isa.arguments()) {
+                            found.insert((name, instruction.at, call));
+                        }
+                    }
                     next = match (&instruction.target, branch(isa, instruction, first)) {
                         (Some(_), _) => vec![],
                         (None, Some(to)) => index.get(&to).copied().into_iter().collect(),
@@ -1005,7 +1057,14 @@ fn stale_uses(
                     let to = operands.last().and_then(|o| branch(isa, instruction, o));
                     next.extend(to.and_then(|to| index.get(&to).copied()));
                 }
-                Kind::Return | Kind::Stop => next.clear(),
+                Kind::Return => {
+                    // A use: a stale address given back.
+                    for (name, call) in flow.stale(&state, isa.results()) {
+                        found.insert((name, instruction.at, call));
+                    }
+                    next.clear();
+                }
+                Kind::Stop => next.clear(),
                 Kind::NoWrite => {}
                 Kind::Push => {
                     let value = flow.held(&state, first);
@@ -1036,8 +1095,11 @@ fn stale_uses(
                         let place = flow.slot(&state, operands.get(m).copied().unwrap_or(""), extra);
                         if kind == Kind::Store {
                             let value = flow.held(&state, operand);
-                            if let Some(place) = place {
-                                state.set(place, value);
+                            match place {
+                                Some(place) => state.set(place, value),
+                                // A use: a stale address stored where the
+                                // check does not follow it.
+                                None => found.extend(stale_in(&value).map(|(n, c)| (n, instruction.at, c))),
                             }
                         } else {
                             let value = place.map(|p| state.get(p)).unwrap_or_default();
@@ -1088,8 +1150,9 @@ fn stale_uses(
                             value = BTreeSet::from([Held::Descriptor(flow.number(&thread_local_name(name)))]);
                         }
                         if memory(first) {
-                            if let Some(place) = flow.slot(&state, first, 0) {
-                                state.set(place, value);
+                            match flow.slot(&state, first, 0) {
+                                Some(place) => state.set(place, value),
+                                None => found.extend(stale_in(&value).map(|(n, c)| (n, instruction.at, c))),
                             }
                         } else {
                             for register in flow.registers(first) {
@@ -1145,6 +1208,7 @@ fn stale_uses(
                             state.set(b, va);
                         }
                         (true, false, _, Some(r)) | (false, true, Some(r), _) => {
+                            found.extend(stale_in(&state.get(r)).map(|(n, c)| (n, instruction.at, c)));
                             state.places.remove(&r);
                         }
                         _ => {}
@@ -1386,6 +1450,50 @@ mod tests {
             ],
         );
         assert_eq!(uses(Isa::X86, false, vec![x86]), [found("user", "FOO", &[0x14], 0xc)]);
+    }
+
+    #[test]
+    fn a_stale_address_given_away_is_used() {
+        let prefix = [
+            "lea rdi, qword [rip] ; tls FOO",
+            "call $+0x0 ; call __tls_get_addr",
+            "mov rbx, rax",
+            "call $+0x0 ; call park",
+        ];
+        let with = |name: &str, rest: &[&str]| {
+            let lines: Vec<&str> = prefix.iter().chain(rest).copied().collect();
+            function(name, &lines)
+        };
+        let functions = vec![
+            with("argument", &["mov rdi, rbx", "call $+0x0 ; call helper", "ret"]),
+            with("tail", &["mov rsi, rbx", "jmp $+0x0 ; call helper"]),
+            with("returned", &["mov rax, rbx", "ret"]),
+            with("stored", &["mov qword [r12 + 0x8], rbx", "ret"]),
+        ];
+        assert_eq!(
+            uses(Isa::X86, false, functions),
+            [
+                found("argument", "FOO", &[0x14], 0xc),
+                found("tail", "FOO", &[0x14], 0xc),
+                found("returned", "FOO", &[0x14], 0xc),
+                found("stored", "FOO", &[0x10], 0xc),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_address_given_to_a_call_that_may_switch_is_used() {
+        let x86 = function(
+            "user",
+            &[
+                "lea rdi, qword [rip] ; tls FOO",
+                "call $+0x0 ; call __tls_get_addr",
+                "mov rdi, rax",
+                "call $+0x0 ; call park",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::X86, false, vec![x86]), [found("user", "FOO", &[0xc], 0xc)]);
     }
 
     #[test]
