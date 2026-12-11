@@ -149,7 +149,7 @@ pub(crate) fn take(size: usize, align: usize) -> *mut u8 {
         say(
             BOUNDED,
             format_args!(
-                "{bound} blocks are alive, its bound; the blocks past it go unchecked, more with TONDO_HEAP_CHECK_BLOCKS"
+                "the blocks alive reached its bound of {bound}; those past it go unchecked, more with TONDO_HEAP_CHECK_BLOCKS"
             ),
         );
         return std::ptr::null_mut();
