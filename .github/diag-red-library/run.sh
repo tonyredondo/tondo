@@ -66,11 +66,13 @@ closes = collections.Counter(
 for line, count in sorted(closes.items()):
     print(f"{count} times: {line}")
 # Where each thread alive at a close that left the library loaded was made.
+import functools
+@functools.lru_cache(maxsize=None)
+def symbol(address):
+    return subprocess.run(["addr2line", "-f", "-C", "-e", so, address], capture_output=True, text=True).stdout.split("\n")[0]
 def named(line):
     m = re.search(r"libbodies\.so\+(0x[0-9a-f]+)", line)
-    if m:
-        line += "  = " + subprocess.run(["addr2line", "-f", "-C", "-e", so, m.group(1)], capture_output=True, text=True).stdout.split("\n")[0]
-    return line
+    return line + "  = " + symbol(m.group(1)) if m else line
 makers = collections.Counter()
 for name in files:
     lines = [l.rstrip() for l in open(name, errors="replace")]
@@ -81,6 +83,28 @@ for name in files:
                 stack.append(re.sub(r"thread \d+", "thread N", lines[i]))
                 i += 1
             makers[tuple(stack)] += 1
+# Who asked for each runtime of HTTP built: the stacks that made a thread
+# in http::runtime, grouped, each kind named once.
+built = collections.Counter()
+for name in files:
+    lines = [l.rstrip() for l in open(name, errors="replace")]
+    for at, l in enumerate(lines):
+        if l == "shim: made a thread at:":
+            stack, i = [], at + 1
+            while i < len(lines) and lines[i].startswith("shim:   "):
+                stack.append(lines[i])
+                i += 1
+            built[tuple(stack)] += 1
+kinds = {stack: [named(line) for line in stack] for stack in built}
+asked = collections.Counter()
+for stack, count in built.items():
+    if any("http::runtime" in line and "closure" not in line for line in kinds[stack]):
+        asked[tuple(kinds[stack])] += count
+print(f"threads made: {sum(built.values())}; runtimes of HTTP asked for by:")
+for stack, count in asked.most_common(8):
+    print(f"{count} times:")
+    for line in stack:
+        print(line)
 for stack, count in makers.most_common(4):
     print(f"{count} closes that left it loaded had these threads alive:")
     for line in stack:

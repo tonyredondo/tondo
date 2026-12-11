@@ -17,6 +17,9 @@
 typedef int (*impl_t)(void (*)(void *), void *, void *);
 typedef int (*close_t)(void *);
 
+static const char *match(void) { return getenv("SHIM_MATCH") ? getenv("SHIM_MATCH") : ".so"; }
+static void print_frames(void **frames, int depth);
+
 // Each thread made, by its tid, with the stack that made it.
 #define MADE 8192
 #define DEPTH 24
@@ -42,6 +45,19 @@ int pthread_create(pthread_t *thread, const pthread_attr_t *attributes, start_t 
     start->slot = __atomic_fetch_add(&made_count, 1, __ATOMIC_RELAXED);
     if (start->slot >= MADE) start->slot = -1;
     else made[start->slot].depth = backtrace(made[start->slot].frames, DEPTH);
+    // Every thread the library makes, with where, for the runtimes it
+    // builds and who asked for each.
+    if (start->slot >= 0) {
+        int mine = 0;
+        for (int i = 1; i < made[start->slot].depth && !mine; i++) {
+            Dl_info at;
+            mine = dladdr(made[start->slot].frames[i], &at) && at.dli_fname && strstr(at.dli_fname, match());
+        }
+        if (mine) {
+            fprintf(stderr, "shim: made a thread at:\n");
+            print_frames(made[start->slot].frames, made[start->slot].depth);
+        }
+    }
     return real(thread, attributes, begin, start);
 }
 
@@ -56,7 +72,6 @@ static void print_frames(void **frames, int depth) {
     }
 }
 
-static const char *match(void) { return getenv("SHIM_MATCH") ? getenv("SHIM_MATCH") : ".so"; }
 
 int __cxa_thread_atexit_impl(void (*dtor)(void *), void *obj, void *dso_symbol) {
     static impl_t real;
