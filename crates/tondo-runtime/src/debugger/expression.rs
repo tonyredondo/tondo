@@ -521,7 +521,7 @@ impl<'r> Evaluator<'r> {
 
     fn text(&mut self, name: &str) -> Result<&str, String> {
         if !self.texts.contains_key(name) {
-            let text = (self.read)(name)?;
+            let text = crate::indirect::read_binding(self.read, name)?;
             self.texts.insert(name.to_string(), text);
         }
         Ok(&self.texts[name])

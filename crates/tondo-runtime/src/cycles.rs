@@ -409,8 +409,9 @@ fn count_and_free() -> Option<usize> {
     // other collection does. Releasing the cells' states frees the cycles,
     // and the cells unregister.
     let taken: Vec<Taken> = visitor.nodes.iter().filter(|n| !n.live).filter_map(|n| unsafe { clear(n) }).collect();
+    // Releasing may run the program's code, and wait (decision 397).
     for release in taken {
-        release();
+        crate::indirect::run(release);
     }
     Some(freed)
 }

@@ -826,7 +826,7 @@ pub(super) fn turn_host() {
     HOST_READY_COUNT.fetch_sub(ready.len(), Ordering::SeqCst);
     let turned = !ready.is_empty();
     for future in ready.drain(..) {
-        future.turn();
+        crate::indirect::turn(future);
     }
     unsafe { *turns = ready };
     if turned && host_waits() {

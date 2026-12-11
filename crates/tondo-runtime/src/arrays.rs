@@ -960,21 +960,25 @@ pub(crate) unsafe fn lifted(
 ) {
     unsafe {
         if da == 0 && db == 0 {
-            let apply = match number {
-                0 => apply_number::<i8>,
-                1 => apply_number::<i16>,
-                2 => apply_number::<i32>,
-                3 => apply_number::<i64>,
-                4 => apply_number::<u8>,
-                5 => apply_number::<u16>,
-                6 => apply_number::<u32>,
-                7 => apply_number::<u64>,
-                8 => apply_number::<f32>,
-                10 => apply_number::<i128>,
-                11 => apply_number::<u128>,
-                _ => apply_number::<f64>,
-            };
-            return apply(op, a, b, out, location);
+            // Called in each case, not through a table of their addresses:
+            // a panic of the operation runs the program's code, which may
+            // switch the task, and the thread-local check follows calls by
+            // name (decision 397).
+            match number {
+                0 => apply_number::<i8>(op, a, b, out, location),
+                1 => apply_number::<i16>(op, a, b, out, location),
+                2 => apply_number::<i32>(op, a, b, out, location),
+                3 => apply_number::<i64>(op, a, b, out, location),
+                4 => apply_number::<u8>(op, a, b, out, location),
+                5 => apply_number::<u16>(op, a, b, out, location),
+                6 => apply_number::<u32>(op, a, b, out, location),
+                7 => apply_number::<u64>(op, a, b, out, location),
+                8 => apply_number::<f32>(op, a, b, out, location),
+                10 => apply_number::<i128>(op, a, b, out, location),
+                11 => apply_number::<u128>(op, a, b, out, location),
+                _ => apply_number::<f64>(op, a, b, out, location),
+            }
+            return;
         }
         let len = if da > 0 { (*array_at(a)).len } else { (*array_at(b)).len };
         let size = nested_size(da.max(db) - 1, number);

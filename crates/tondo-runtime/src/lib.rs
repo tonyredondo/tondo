@@ -43,6 +43,7 @@ mod grpc;
 mod heap;
 mod http;
 mod image;
+mod indirect;
 mod io;
 mod json;
 mod labels;

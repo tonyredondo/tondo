@@ -762,9 +762,9 @@ impl StreamState {
     pub(crate) fn flush(&mut self) -> std::io::Result<()> {
         if !self.pending.is_empty() {
             let pending = std::mem::take(&mut self.pending);
-            self.host()?.write(&pending)?;
+            crate::indirect::write(&mut **self.host()?, &pending)?;
         }
-        self.host()?.flush()
+        crate::indirect::flush(&mut **self.host()?)
     }
 
     /// Before writing: the host position goes back over unread bytes.
@@ -803,7 +803,11 @@ impl StreamState {
         if self.ahead.len() < start + room {
             self.ahead.resize(start + room, 0);
         }
-        let read = self.host.as_mut().ok_or_else(closed).and_then(|h| h.read(&mut self.ahead[start..start + room]));
+        let read = self
+            .host
+            .as_mut()
+            .ok_or_else(closed)
+            .and_then(|h| crate::indirect::read(&mut **h, &mut self.ahead[start..start + room]));
         let count = *read.as_ref().unwrap_or(&0);
         if count == chunk {
             self.chunk = (chunk * 2).min(READ_CHUNK);
@@ -889,7 +893,7 @@ impl StreamState {
     pub(crate) fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
         self.unread()?;
         if !self.buffered {
-            return self.host()?.write(data);
+            return crate::indirect::write(&mut **self.host()?, data);
         }
         self.host()?;
         self.pending.extend_from_slice(data);
@@ -914,7 +918,7 @@ impl StreamState {
         if flushed.as_ref().is_err_and(|error| error.kind() == ErrorKind::WouldBlock) {
             return flushed;
         }
-        let finished = self.host.as_mut().map_or(Ok(()), |host| host.finish());
+        let finished = self.host.as_mut().map_or(Ok(()), |host| crate::indirect::finish(&mut **host));
         self.host = None;
         flushed.and(finished)
     }

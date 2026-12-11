@@ -68,7 +68,7 @@ pub unsafe extern "C" fn tondo_rt_native_release(object: *mut NativeObject) {
     }
     unsafe {
         if let Some(free) = super::objects::dropped(&(*object).rc) {
-            ((*object).drop)(object, free);
+            crate::indirect::drop_native((*object).drop, object, free);
             if free {
                 LIVE_OBJECTS.gone();
             }

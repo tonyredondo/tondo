@@ -1066,7 +1066,7 @@ pub(super) fn render(
         if index <= from {
             return;
         }
-        let text = text();
+        let text = crate::indirect::text(text);
         let line = format!(
             "{{\"task\":{task},\"frame\":{frame},\"at\":{},\"name\":{},\"type\":{},\"value\":{},\"parts\":{}}}\n",
             quoted(place),
@@ -1268,7 +1268,7 @@ pub(super) fn composed(
     for (field, secret) in &record.fields {
         let path = format!("{}.{field}", record.name);
         let inner = || records.iter().find(|r| r.name == path).copied();
-        let text = match (secret, value(&path)) {
+        let text = match (secret, crate::indirect::value(value, &path)) {
             (true, _) => Some("<secret>".to_string()),
             (false, Some(text)) => Some(text),
             (false, None) => inner().and_then(|inner| composed(inner, records, value)),
@@ -2349,7 +2349,7 @@ pub(super) fn hold(mut state: std::sync::MutexGuard<'static, State>, mut stop: S
             if paused {
                 crate::tasks::enter_tondo();
             }
-            work();
+            crate::indirect::run(work);
             if paused {
                 crate::tasks::pause_here();
             }

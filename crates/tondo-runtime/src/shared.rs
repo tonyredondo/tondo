@@ -187,11 +187,11 @@ fn let_go(participant: &'static Participant) {
     if prompt.len() == 1 {
         let garbage = prompt.pop();
         drop(prompt);
-        garbage.into_iter().for_each(|garbage| (garbage.0)());
+        garbage.into_iter().for_each(|garbage| crate::indirect::run(garbage.0));
     } else {
         let all = std::mem::take(&mut *prompt);
         drop(prompt);
-        all.into_iter().for_each(|garbage| (garbage.0)());
+        all.into_iter().for_each(|garbage| crate::indirect::run(garbage.0));
     }
     collect(participant, false);
 }
@@ -224,7 +224,7 @@ fn collect(participant: &'static Participant, everything: bool) {
         ready
     };
     for (_, garbage) in ready {
-        (garbage.0)();
+        crate::indirect::run(garbage.0);
     }
 }
 
@@ -234,7 +234,7 @@ pub fn flush() {
     for participant in participants() {
         let prompt = std::mem::take(&mut *participant.prompt.lock().unwrap_or_else(|e| e.into_inner()));
         for garbage in prompt {
-            (garbage.0)();
+            crate::indirect::run(garbage.0);
         }
         collect(participant, true);
     }
