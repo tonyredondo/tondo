@@ -1155,7 +1155,7 @@ pub unsafe extern "C" fn tondo_rt_stream_release(stream: *mut StreamObject) {
         // Inside a poll `wait_for` makes, closing may wait, which would move
         // the task to another thread in the middle of the poll: it waits
         // until the poll returns.
-        let held = HELD.get();
+        let held = held_list();
         if !held.is_null() {
             (*held).push(stream as usize);
             return;
@@ -1191,6 +1191,21 @@ thread_local! {
     /// thread-local that does would keep a library loaded while the thread
     /// of its C host that let a stream go lives.
     static HELD: std::cell::Cell<*mut Vec<usize>> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
+/// The list of the poll this thread runs, if any. Never inlined, as every
+/// use of `HELD`: a stream let go after a wait, as when a process's start
+/// fails, may be on another thread, and an address of it taken before
+/// would be the old thread's.
+#[inline(never)]
+fn held_list() -> *mut Vec<usize> {
+    HELD.get()
+}
+
+/// Sets the list of the poll this thread runs, and gives the one before.
+#[inline(never)]
+fn hold(list: *mut Vec<usize>) -> *mut Vec<usize> {
+    HELD.replace(list)
 }
 
 /// One poll of a future in the runtime's context, which it has only while
@@ -1255,11 +1270,11 @@ fn holding<T>(poll: impl FnOnce() -> T) -> (T, Vec<usize>) {
     struct Outer(*mut Vec<usize>);
     impl Drop for Outer {
         fn drop(&mut self) {
-            HELD.set(self.0);
+            hold(self.0);
         }
     }
     let mut let_go = Vec::new();
-    let outer = Outer(HELD.replace(&mut let_go));
+    let outer = Outer(hold(&mut let_go));
     let value = poll();
     drop(outer);
     (value, let_go)

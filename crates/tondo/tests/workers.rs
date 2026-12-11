@@ -36,7 +36,11 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "ERROR_NUMBER",
         "written by the call that failed once it resumed, never inlined, and read by the compiled code right after it, with no wait between",
     ),
-    ("io.rs", "HELD", "set while a future is polled, which never waits: what it lets go waits for the poll's end"),
+    (
+        "io.rs",
+        "HELD",
+        "set while a future is polled, which never waits: what it lets go waits for the poll's end; read and set through `held_list` and `hold`, never inlined",
+    ),
     ("json.rs", "SPARE", "readers and writers let go, taken and given back by calls that never wait, on any thread"),
     (
         "tasks/group.rs",
