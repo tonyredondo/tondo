@@ -307,10 +307,19 @@ impl Isa {
         }
     }
 
-    /// Whether an instruction reads the thread's own pointer.
-    fn thread_pointer(self, text: &str) -> bool {
+    /// Whether an instruction reads the thread's own pointer: on x86 the
+    /// word at `fs:0`, which holds it; an access at `fs:` and a
+    /// thread-local's offset reaches that thread-local in the thread the
+    /// code runs on.
+    fn thread_pointer(self, instruction: &Instruction) -> bool {
+        let text = instruction.text.as_str();
         match self {
-            Isa::X86 => text.contains("fs:"),
+            Isa::X86 => {
+                let (mnemonic, operands) = parts(text);
+                mnemonic == "mov"
+                    && instruction.thread_local.is_none()
+                    && operands.get(1).is_some_and(|o| o.ends_with("fs:[0x0]"))
+            }
             Isa::Arm => text.starts_with("mrs ") && text.contains("tpidr_el0"),
         }
     }
@@ -389,10 +398,8 @@ fn analyze(isa: Isa, macho: bool, functions: &[Function]) -> Result<Report, Stri
              crates/tondo/src/thread_locals.rs"
         ));
     }
-    let reading: Vec<&Function> = functions
-        .iter()
-        .filter(|f| f.body.iter().any(|i| i.thread_local.is_some() || isa.thread_pointer(&i.text)))
-        .collect();
+    let reading: Vec<&Function> =
+        functions.iter().filter(|f| f.body.iter().any(|i| i.thread_local.is_some() || isa.thread_pointer(i))).collect();
     if reading.is_empty() {
         return Err("no function of the runtime reads a thread-local: the check reads none of them".into());
     }
@@ -995,7 +1002,7 @@ fn stale_uses(
         let first = operands.first().copied().unwrap_or("");
         let destination = registers(isa, first).into_iter().next().filter(|_| !memory(first));
         let mut next = if i + 1 < body.len() { vec![i + 1] } else { vec![] };
-        if isa.thread_pointer(&instruction.text) {
+        if isa.thread_pointer(instruction) {
             for register in flow.registers(first) {
                 state.set(register, BTreeSet::from([Held::Address(0, None)]));
             }
@@ -1176,26 +1183,38 @@ fn stale_uses(
                         };
                         flow.moved(&mut state, register, to);
                     } else {
-                        let mut value = if mnemonic == "lea" {
+                        // A value read through an address, or at `fs:`, is a
+                        // thread-local's value, not what leads to one.
+                        let mut read = source.contains("fs:");
+                        let mut value = if read {
+                            BTreeSet::new()
+                        } else if mnemonic == "lea" {
                             flow.held(&state, source)
                         } else if memory(source) {
                             match flow.slot(&state, source, 0) {
                                 Some(place) => state.get(place),
                                 // Through a descriptor, what it points to leads to
                                 // the thread-local too.
-                                None => flow
-                                    .held(&state, source)
-                                    .into_iter()
-                                    .filter(|h| matches!(h, Held::Descriptor(_)))
-                                    .collect(),
+                                None => {
+                                    let held = flow.held(&state, source);
+                                    read = held.iter().any(|h| matches!(h, Held::Address(..)));
+                                    held.into_iter().filter(|h| matches!(h, Held::Descriptor(_))).collect()
+                                }
                             }
                         } else {
                             registers(isa, source).first().map(|r| flow.held(&state, r)).unwrap_or_default()
                         };
                         if let Some(name) = &instruction.thread_local
-                            && !value.iter().any(|h| matches!(h, Held::Address(..)))
+                            && !read
                         {
-                            value = BTreeSet::from([Held::Descriptor(flow.number(&thread_local_name(name)))]);
+                            let descriptor = Held::Descriptor(flow.number(&thread_local_name(name)));
+                            if value.iter().any(|h| matches!(h, Held::Address(0, _))) {
+                                // The thread's pointer and an offset: x86's local exec.
+                                value.insert(descriptor);
+                                value = joined(value);
+                            } else if !value.iter().any(|h| matches!(h, Held::Address(..))) {
+                                value = BTreeSet::from([descriptor]);
+                            }
                         }
                         if memory(first) {
                             match flow.slot(&state, first, 0) {
@@ -1665,6 +1684,31 @@ mod tests {
             ],
         );
         assert_eq!(uses(Isa::X86, true, vec![x86]), [found("user", "FOO", &[0x1c], 0x18)]);
+    }
+
+    #[test]
+    fn the_thread_pointer_on_x86_is_the_word_at_fs_0() {
+        let made = function(
+            "made",
+            &[
+                "mov rax, qword fs:[0x0]",
+                "lea rbx, qword [rax] ; tls FOO",
+                "call $+0x0 ; call park",
+                "mov rax, qword [rbx]",
+                "ret",
+            ],
+        );
+        let read = function(
+            "read",
+            &[
+                "mov eax, dword fs:[0x0] ; tls FOO",
+                "mov rbx, rax",
+                "call $+0x0 ; call park",
+                "mov rax, qword [rbx]",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::X86, false, vec![made, read]), [found("made", "FOO", &[0xc], 0x8)]);
     }
 
     #[test]
