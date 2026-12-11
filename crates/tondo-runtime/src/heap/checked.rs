@@ -133,7 +133,10 @@ pub(crate) fn on() -> bool {
 
 /// Readable memory for a block of `size` bytes aligned to `align`, from
 /// the area, or null: past the bound of blocks alive, once the area is used
-/// up, or when the system refuses another mapping, each said once.
+/// up, or when the system refuses another mapping, each said once. Never
+/// inlined, so that the allocator's call apart, which a budget takes too,
+/// stays small.
+#[inline(never)]
 pub(crate) fn take(size: usize, align: usize) -> *mut u8 {
     let bound = BOUND.load(Ordering::Relaxed);
     if ALIVE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |alive| (alive < bound).then_some(alive + 1)).is_err() {

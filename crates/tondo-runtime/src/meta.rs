@@ -217,22 +217,31 @@ impl Counting {
     /// What `take` does first while a budget counts or under the heap's
     /// check, apart, one call where the budget's was: the block is counted
     /// against the budget, and is the check's while it has room, or none,
-    /// for mimalloc's.
+    /// for mimalloc's. A budget alone keeps nothing across its call.
     #[cold]
     #[inline(never)]
     fn held_take(&self, layout: Layout, hooks: u8) -> *mut u8 {
-        use super::diagnostics::{BUDGET, CHECKED, WATCHED};
+        use super::diagnostics::CHECKED;
+        if hooks & CHECKED == 0 {
+            budget(layout.size());
+            return std::ptr::null_mut();
+        }
+        Self::checked_take(layout, hooks)
+    }
+
+    /// `held_take` under the heap's check.
+    #[cold]
+    #[inline(never)]
+    fn checked_take(layout: Layout, hooks: u8) -> *mut u8 {
+        use super::diagnostics::{BUDGET, WATCHED};
         if hooks & BUDGET != 0 {
             budget(layout.size());
         }
-        if hooks & CHECKED != 0 {
-            let block = super::heap::checked::take(layout.size(), layout.align());
-            if !block.is_null() && hooks & WATCHED != 0 {
-                super::diagnostics::allocated(block, layout.size(), layout.size());
-            }
-            return block;
+        let block = super::heap::checked::take(layout.size(), layout.align());
+        if !block.is_null() && hooks & WATCHED != 0 {
+            super::diagnostics::allocated(block, layout.size(), layout.size());
         }
-        std::ptr::null_mut()
+        block
     }
 
     /// `dealloc` while a watch counts memory or under the heap's check,
@@ -366,9 +375,10 @@ impl Counting {
 }
 
 /// Counts an allocation of a `meta` program against its budget; one that
-/// goes past it ends the program, unless a collection makes room.
+/// goes past it ends the program, unless a collection makes room. Inside
+/// `held_take`, the call apart where the allocator called this.
 #[cfg(tondo_staticlib)]
-#[cold]
+#[inline(always)]
 fn budget(size: usize) {
     let limit = LIMIT.load(Ordering::Relaxed);
     if HELD.fetch_add(size, Ordering::Relaxed) + size > limit
