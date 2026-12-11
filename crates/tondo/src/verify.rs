@@ -34,12 +34,15 @@ pub fn verify(stage: &str, bodies: &[Body], types: &Types, sources: &crate::sour
     if !cfg!(debug_assertions) {
         return;
     }
+    let unwinds = bodies.iter().any(asks_for_unwinding);
+    let held = if unwinds { holders(bodies, types) } else { Holders::default() };
     for body in bodies {
         let problem = unassigned(body, types)
             .or_else(|| moved_read(body))
             .or_else(|| released_read(body))
             .or_else(|| taken_once(body))
-            .or_else(|| delivered_in_hand(body, types));
+            .or_else(|| delivered_in_hand(body, types))
+            .or_else(|| unwinds.then(|| rethrown_unchecked(body, types, held)).flatten());
         if let Some(problem) = problem {
             let text = crate::mir_text::text(body, types, sources);
             panic!("the MIR of `{}` after {stage} {problem}\n{text}", body.name);
@@ -736,6 +739,21 @@ pub(crate) const RETHROWS: &[(&str, Rethrower)] = &[
     ("panics::start_noted", Rethrower::Waiting),
 ];
 
+/// Whether a body asks for the unwinding after a statement: a program
+/// with a `recover` or a `within` does, after each that may panic, and
+/// only such a program rethrows a panic rather than ends with it.
+fn asks_for_unwinding(body: &Body) -> bool {
+    body.blocks.iter().any(|block| unwinding_check(block).is_some())
+}
+
+/// The way a block takes when the unwinding check it ends with finds a
+/// panic, and the way it takes when it finds none.
+fn unwinding_check(block: &BlockData) -> Option<(BlockId, BlockId)> {
+    let Some(Statement::Assign(asked, rvalue, _)) = block.stmts.last() else { return None };
+    let Terminator::Branch(Operand::Copy(condition), unwind, next) = &block.terminator else { return None };
+    (matches!(**rvalue, Rvalue::Unwinding | Rvalue::UnwindingOwn) && condition == asked).then_some((*unwind, *next))
+}
+
 /// The function of `RETHROWS` a statement may call.
 pub(crate) fn rethrower(
     types: &Types,
@@ -827,6 +845,172 @@ fn releases(types: &Types, ty: Ty, handle: Handle, held: Holders) -> bool {
         TyKind::Fn(..) => held.functions,
         _ => false,
     })
+}
+
+/// Where the code goes on after a statement that may call a function of
+/// `RETHROWS` without asking for the unwinding: the check must follow it at
+/// once, as the lowering writes it after a statement that may panic, and
+/// no pass may take it out. `recover`'s end asks with its own result. A
+/// cleanup makes no check: a panic a task ended with is reported there as
+/// suppressed, the running task already unwinding from another.
+pub(crate) fn rethrown_unchecked(body: &Body, types: &Types, held: Holders) -> Option<String> {
+    let ways = cleanups(body);
+    for (index, data) in body.blocks.iter().enumerate() {
+        let Some(mut way) = ways[index] else { continue };
+        let count = data.stmts.len();
+        for (at, statement) in data.stmts.iter().enumerate() {
+            let checked = at + 2 == count && unwinding_check(data).is_some();
+            // A `defer` run as code goes on may end with a panic of its own,
+            // which prevails over the way out that ran it (13.7).
+            let ends_defer = matches!(statement, Statement::Assign(_, rvalue, _)
+                if matches!(&**rvalue, Rvalue::Call(hir::Callee::Std(hir::StdFn::DeferEnd), _)));
+            if way == Way::Normal(1) && ends_defer && !checked {
+                return Some(format!(
+                    "goes on in b{index} after its statement {at}, the end of a `defer` that ran as code goes on, \
+                     without asking for the unwinding"
+                ));
+            }
+            if way == Way::Normal(0)
+                && let Some(name) = rethrower(types, held, statement, &|place| body.place_ty(types, place))
+            {
+                let ends_by_its_result = matches!(
+                    (statement, &data.terminator),
+                    (Statement::Assign(result, _, _), Terminator::Branch(Operand::Copy(asked), ..))
+                        if at + 1 == count && result == asked && name == "tondo_rt_recover_end"
+                );
+                if !checked && !ends_by_its_result {
+                    return Some(format!(
+                        "goes on in b{index} after its statement {at}, {}, which may call `{name}`, without asking \
+                         for the unwinding",
+                        described(body, types, statement)
+                    ));
+                }
+            }
+            way = way.after(statement);
+        }
+    }
+    None
+}
+
+/// A statement of `RETHROWS`'s, in words.
+fn described(body: &Body, types: &Types, statement: &Statement) -> String {
+    let of = |place: &Place| {
+        format!("`{}`, a `{}`", crate::mir_text::place_text(place), types.display(body.place_ty(types, place)))
+    };
+    match statement {
+        Statement::Release(place) => format!("the release of {}", of(place)),
+        Statement::Assign(_, rvalue, _) => match &**rvalue {
+            Rvalue::Mutate(mutation, place, ..) => format!("`{mutation:?}` of {}", of(place)),
+            Rvalue::Call(hir::Callee::Std(function), _) => format!("a call of `{function:?}`"),
+            Rvalue::TaskOp(op, ..) => format!("the operation `{op:?}`"),
+            Rvalue::Select(..) => "a `select`".to_string(),
+            _ => "a statement".to_string(),
+        },
+        _ => "a statement".to_string(),
+    }
+}
+
+/// Where a statement runs: in the code that goes on, inside so many
+/// `defer`s that run at the end of their scope, or in the cleanups of an
+/// unwinding, a cancellation, or a live build's statement that starts
+/// again.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Normal(u32),
+    Cleanup,
+}
+
+impl Way {
+    fn after(self, statement: &Statement) -> Way {
+        use crate::hir::{Callee, StdFn};
+        match (self, statement) {
+            (_, Statement::Assign(_, rvalue, _))
+                if matches!(&**rvalue, Rvalue::Call(Callee::Std(StdFn::UnwindHold), _)) =>
+            {
+                Way::Cleanup
+            }
+            (_, Statement::Assign(_, rvalue, _))
+                if matches!(&**rvalue, Rvalue::Call(Callee::Std(StdFn::RecoverCatch | StdFn::WithinCatch), _)) =>
+            {
+                Way::Normal(0)
+            }
+            (Way::Normal(deep), Statement::DeferPop) => Way::Normal(deep + 1),
+            (Way::Normal(deep), Statement::Assign(_, rvalue, _))
+                if matches!(&**rvalue, Rvalue::Call(Callee::Std(StdFn::DeferEnd), _)) =>
+            {
+                Way::Normal(deep.saturating_sub(1))
+            }
+            (way, _) => way,
+        }
+    }
+
+    /// Where two ways meet: code that goes on on one of them must ask.
+    fn meet(self, other: Way) -> Way {
+        match (self, other) {
+            (Way::Normal(a), Way::Normal(b)) => Way::Normal(a.min(b)),
+            (Way::Normal(a), Way::Cleanup) | (Way::Cleanup, Way::Normal(a)) => Way::Normal(a),
+            (Way::Cleanup, Way::Cleanup) => Way::Cleanup,
+        }
+    }
+}
+
+/// Where each block starts, by `Way`; none for a block no way reaches. The
+/// way a check takes when it finds a panic, or a cancellation, and the way
+/// a `recover`'s end takes when a task of it panicked, are cleanups, up to
+/// the `recover` or `within` that stops it.
+fn cleanups(body: &Body) -> Vec<Option<Way>> {
+    let count = body.blocks.len();
+    let mut entry: Vec<Option<Way>> = vec![None; count];
+    if count == 0 {
+        return entry;
+    }
+    let assigned = |by: fn(&Rvalue) -> bool| -> Vec<Local> {
+        body.blocks
+            .iter()
+            .flat_map(|b| &b.stmts)
+            .filter_map(|s| match s {
+                Statement::Assign(place, rvalue, _) if by(rvalue) => Some(place.local),
+                _ => None,
+            })
+            .collect()
+    };
+    let cancelled = assigned(|rvalue| matches!(rvalue, Rvalue::Cancelled));
+    // A live build's statement that starts again lets go of what its frame
+    // holds first, as a cleanup, and its new code asks.
+    let restarts = assigned(|rvalue| matches!(rvalue, Rvalue::Restart(_)));
+    entry[0] = Some(Way::Normal(0));
+    let mut pending = vec![0usize];
+    while let Some(block) = pending.pop() {
+        let data = &body.blocks[block];
+        let way = data.stmts.iter().fold(entry[block].expect("a block reached"), |way, s| way.after(s));
+        // The way to the cleanups of an unwinding or a cancellation.
+        let unwound = unwinding_check(data).map(|(unwind, _)| unwind).or_else(|| {
+            let Terminator::Branch(Operand::Copy(condition), unwind, _) = &data.terminator else { return None };
+            let Some(Statement::Assign(tested, rvalue, _)) = data.stmts.last() else { return None };
+            let asks = match &**rvalue {
+                Rvalue::Binary(crate::ast::BinOp::Eq, Operand::Copy(read), Operand::Const(constant)) => {
+                    read.path.is_empty()
+                        && (cancelled.contains(&read.local)
+                            || restarts.contains(&read.local) && matches!(constant, Const::Int(1, _)))
+                }
+                Rvalue::Call(crate::hir::Callee::Std(crate::hir::StdFn::RecoverEnd), _) => true,
+                _ => false,
+            };
+            (asks && tested == condition).then_some(*unwind)
+        });
+        for to in successors(&data.terminator) {
+            let given = match unwound {
+                Some(unwind) if unwind.0 as usize == to => Way::Cleanup,
+                _ => way,
+            };
+            let met = entry[to].map_or(given, |old| old.meet(given));
+            if entry[to] != Some(met) {
+                entry[to] = Some(met);
+                pending.push(to);
+            }
+        }
+    }
+    entry
 }
 
 #[cfg(test)]
@@ -1148,5 +1332,35 @@ mod tests {
         assert_eq!(looped(|p, _| vec![Statement::Moved(Place::local(p))]), None);
         let read = looped(|p, other| vec![read(other, p), Statement::Moved(Place::local(p))]);
         assert!(read.as_ref().is_some_and(|found| found.contains("where one way moved it")), "{read:?}");
+    }
+
+    /// In a program with a `recover`, the release of a task's handle is
+    /// followed by the check for the unwinding, which the rule asks for once
+    /// it is taken out.
+    #[test]
+    fn a_release_that_may_rethrow_is_checked() {
+        let dir = std::env::temp_dir().join(format!("tondo-verify-rethrow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("main.to");
+        let source = "fn one(): Int {\n    1\n}\n\nfn main() {\n    let _ = recover {\n        let job = spawn one()\n        \
+            let _ = job.wait()\n    }\n}\n";
+        std::fs::write(&path, source).unwrap();
+        let analysis = crate::driver::analyze(&path).unwrap();
+        let program = analysis.program.as_ref().unwrap();
+        let mut bodies = crate::lower::lower(program, false, false, None);
+        let held = holders(&bodies, &program.types);
+        let main = bodies.iter_mut().find(|body| body.name == "main").unwrap();
+        assert_eq!(rethrown_unchecked(main, &program.types, held), None);
+        let block = main.blocks.iter_mut().find(|block| {
+            let count = block.stmts.len();
+            count >= 2 && unwinding_check(block).is_some() && matches!(block.stmts[count - 2], Statement::Release(_))
+        });
+        let block = block.expect("a release followed by the check");
+        let (_, next) = unwinding_check(block).unwrap();
+        block.stmts.pop();
+        block.terminator = Terminator::Goto(next);
+        let found = rethrown_unchecked(main, &program.types, held);
+        assert!(found.as_ref().is_some_and(|found| found.contains("tondo_rt_join_release")), "{found:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

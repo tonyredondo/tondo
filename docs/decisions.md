@@ -12910,3 +12910,74 @@ themselves, took constants, and the call left after inlining's rounds was
 in an arm that the constant cut off: each takes a value the compiler does
 not know, and prints the same. In library_code_at_the_call.to, the region
 of a trimmed text is the cut's, `textNative.betweenWithin`.
+
+## A release that may give a task's panic is a point that may panic
+
+Decision 387. A task's panic goes on in whoever waits for it, or, when
+nothing waited, where its last reference is let go of (15.9). The
+release of a join or a group was not a point after which compiled code
+looks for a panic: `may_panic` was false for a release, and codegen
+compiled a check right after one as a plain jump, as after an
+instruction that cannot panic. A panic given there ran on with the code
+after it: past `group.cancel()` and out of its `recover`, lost when a
+second came, or carried by a `return` out of a `recover` to the caller's
+next statement. The waits did not give it either: a group's waits and
+`select`'s took a value of zeros for a task that panicked,
+`group.next()` gave `some(0)`, and in a cleanup `job.wait()` read zeros
+for its value, which crashes for a `String`. A review of 2026-12-10
+listed these, as did `docs/pending.md`.
+
+So, in a program with a `recover`, the release, `clear()` or `empty()`
+of a value that may hold a task is a point that may panic, and so is the
+end of a `recover` left by `return`, `break`, `?` or `fail`: the check
+follows each. What may hold a task is read from the type, and, for a
+function value or a reflected box, from whether the program captures or
+boxes such a value. A way out lets go of what it holds one value at a
+time, each taken off its scope before it goes, so that a panic one of
+them gives unwinds through the rest once; it lets go of what is inside
+a `recover` before it leaves it, so that this `recover` stops a panic
+given there; and the value it was giving goes with the unwinding. A
+`defer` run where its scope ends as code goes on is followed by the
+check too: its panic prevails over the way out that ran it (13.7).
+
+The MIR's check holds it: after lowering and after each pass, a
+statement that may call a function of the runtime that may give another
+task's panic, named in one table, `RETHROWS`, is followed by the check
+on the way that goes on.
+
+The waits give the panic, taken out of the join so that it goes on once:
+`group.next()` gives `none` with it; `wait()` ends at the first panic in
+the order the tasks finished; `waitOrCancel()` at the first failure,
+error or panic, cancels the others, and gives a panic among them before
+the error; `select` on a task or a group gives it. A group counts its
+panics and errors as its tasks finish and looks for them only while a
+count is above zero, so that `next()` taking an error no longer hides a
+panic after it, and a group none of whose tasks failed pays a compare.
+Once a panic goes on, the release of a group or of a join's last
+reference cancels the tasks still running rather than waiting for them,
+and a second panic is reported as suppressed (15.7), never dropped.
+
+Decision 395: in a cleanup, a wait that meets a task's panic reports it
+as suppressed and ends that cleanup, as a panic of the cleanup's own
+does (15.7), and the other cleanups run. It went on with zeros before,
+which are no value for a `String`, an array or a record, and a test
+pinned that with no decision behind it; no type has a value to give in
+their place. The panic of a task of one of the waiting task's `recover`s
+goes to that `recover`, whose alarm also ends the wait; in a cleanup it
+waits there until a wait takes it, or the `recover` reports it as it
+ends, rather than being reported and dropped at the cleanup's next
+check.
+
+Where the last reference to a task is let go of decides where its panic
+goes on, and inlining can move it: a `Join` given to a function as a
+parameter is let go of in the callee once the call is inlined, and in
+the caller when it is not. Which is right is a question of the language,
+left in `docs/pending.md`.
+
+The cases hold each fault, each failing before: a line run after
+`cancel()`, a panic lost behind an error, `some(0)` from `next()`, a
+crash or zeros read by a wait in a cleanup, a deadlock on a second panic
+and on a panic after `next()`, a panic carried out of a `recover` by a
+`return` or by a `defer` that ends there, `select` reading zeros, and a
+leak in a live build. In tests/cases/run/recover_task_in_cleanup.to the
+cleanup that met the panic no longer goes on, and a second one runs.
