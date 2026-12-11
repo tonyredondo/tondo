@@ -221,7 +221,7 @@ pub(crate) fn binding_addresses(task: u64, probe: super::tasks::Probe, names: &[
 
 /// At a probe, while a tool looks: what the line this frame was at left.
 fn line_values(site: usize, frame: usize, addresses: usize, alive: usize) {
-    if SHOWING.get() {
+    if showing() {
         return;
     }
     let Some(table) = table() else { return };

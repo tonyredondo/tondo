@@ -198,9 +198,9 @@ pub(super) fn compiled_holds(table: &Table, frames: &[Frame], code: u64, names: 
     let addresses = addresses?;
     let condition: extern "C" fn(u64, u64) -> u8 = unsafe { std::mem::transmute(code as usize) };
     let _outside = crate::replay::Outside::enter();
-    let before = SHOWING.replace(true);
+    let before = set_showing(true);
     let held = condition(addresses.as_ptr() as u64, 0) != 0;
-    SHOWING.set(before);
+    set_showing(before);
     Some(held)
 }
 
@@ -385,7 +385,7 @@ pub(crate) fn sending() -> std::sync::MutexGuard<'static, ()> {
 pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize, alive: *const u64) -> u8 {
     // The probes the program passes place a replay's calls: not those of
     // the code the debugger runs, to show a value or make a call.
-    if crate::replay::on() && !SHOWING.get() && CALLING.load(Ordering::Relaxed) != crate::tasks::current_id() {
+    if crate::replay::on() && !showing() && CALLING.load(Ordering::Relaxed) != crate::tasks::current_id() {
         crate::replay::tick();
     }
     // A reload that converts values with identity stops every task at a
@@ -418,7 +418,7 @@ pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize,
     }
     // A call the debugger makes runs to its end, as a view's code does.
     let calling = CALLING.load(Ordering::Relaxed);
-    if (calling != 0 && calling == crate::tasks::current_id()) || SHOWING.get() {
+    if (calling != 0 && calling == crate::tasks::current_id()) || showing() {
         return 0;
     }
     let Some(mut table) = table() else { return 0 };

@@ -25,7 +25,11 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ("tasks/stop.rs", "HERE", "names the thread that stops the world, where no task switches until it resumes"),
     ("debugger/stopping.rs", "PANIC_REGISTERS", "written and read in one panic's report, which never waits"),
     ("debugger/stopping.rs", "PANIC_NUMBERS", "written and read in one panic's report, which never waits"),
-    ("debugger/bindings.rs", "SHOWING", "a view the debugger shows runs to its end"),
+    (
+        "debugger/bindings.rs",
+        "SHOWING",
+        "a view the debugger shows runs to its end, read and set through `showing` and `set_showing`, never inlined",
+    ),
     ("diagnostics.rs", "BLOCK", "the threads that serve the tools, which run no task"),
     (
         "lib.rs",

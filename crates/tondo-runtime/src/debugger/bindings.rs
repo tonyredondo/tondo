@@ -142,19 +142,33 @@ pub(super) fn show(glue: Show, address: usize) -> String {
 /// A value as the debugger shows it, on this thread; a view's code that
 /// runs meanwhile passes its probes.
 pub(super) fn shown_here(glue: Show, address: usize) -> String {
-    let before = SHOWING.replace(true);
+    let before = set_showing(true);
     let mut builder = crate::Builder::new(0);
     unsafe { glue(&mut builder, address as *const u8) };
     let text = builder.finish();
     let shown = String::from_utf8_lossy(unsafe { str_bytes(&text) }).into_owned();
     unsafe { crate::tondo_rt_str_release(text) };
-    SHOWING.set(before);
+    set_showing(before);
     shown
 }
 
 thread_local! {
     /// This thread shows a value: the code of a view runs to its end.
     pub(super) static SHOWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread shows a value. Never inlined, as every use of
+/// `SHOWING`: a task that waited since may be on another thread, and an
+/// address of it taken before would be the old thread's.
+#[inline(never)]
+pub(super) fn showing() -> bool {
+    SHOWING.get()
+}
+
+/// Sets whether this thread shows a value, and gives what it was.
+#[inline(never)]
+pub(super) fn set_showing(showing: bool) -> bool {
+    SHOWING.replace(showing)
 }
 
 /// The program has types with a `debug.View`.
