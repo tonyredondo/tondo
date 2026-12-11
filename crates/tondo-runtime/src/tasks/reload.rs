@@ -9,23 +9,25 @@ use super::*;
 /// again: a live build's reload (toolchain 7.10). False without the task
 /// or when its wait cannot end so, as one for a file.
 pub(crate) fn wait_again(id: u64) -> bool {
-    let task = {
+    // While the set of tasks is locked none of them is freed, and once its
+    // wait is claimed the task stays in it until the claim is delivered.
+    let woken = {
         let all = tasks();
         let Some(&task) = all.iter().find(|&&t| unsafe { (*(t as *mut Task)).id } == id) else { return false };
-        task as *mut Task
-    };
-    unsafe {
-        let t = &mut *task;
-        // The task leaves its wait only after taking this lock, so it sees
-        // the flag; a wait that ended first leaves no flag behind.
-        lock_unseen(&t.waiting_lock);
-        let woken = if t.waiting.is_null() { None } else { (*t.waiting).claim(CANCELLED) };
-        if woken.is_some() && !t.again.swap(true, Ordering::SeqCst) {
-            attend(true);
+        unsafe {
+            let t = &mut *(task as *mut Task);
+            // The task leaves its wait only after taking this lock, so it
+            // sees the flag; a wait that ended first leaves no flag behind.
+            lock_unseen(&t.waiting_lock);
+            let woken = if t.waiting.is_null() { None } else { (*t.waiting).claim(CANCELLED) };
+            if woken.is_some() && !t.again.swap(true, Ordering::SeqCst) {
+                attend(true);
+            }
+            unlock(&t.waiting_lock);
+            woken
         }
-        unlock(&t.waiting_lock);
-        woken.map(Claim::deliver).is_some()
-    }
+    };
+    woken.map(Claim::deliver).is_some()
 }
 
 /// Whether no task runs Tondo code or is ready to: each waits, is in a call
