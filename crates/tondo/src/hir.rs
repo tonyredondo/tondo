@@ -1965,6 +1965,12 @@ pub const NATIVES: &[Native] = {
         fs("texts", &[Object], Strings, "tondo_rt_files_texts"),
         fs("numbers", &[Object], Ints, "tondo_rt_files_numbers"),
         fs("stat", &[String], Object, "tondo_rt_files_stat"),
+        fs(
+            "extractArchiveEntry",
+            &[String, String, Int, Bytes, String, Int],
+            Object,
+            "tondo_rt_files_extract_archive_entry",
+        ),
         fs("walk", &[String, Int, Bool], Object, "tondo_rt_files_walk"),
         fs("hostError", &[Object], Int, "tondo_rt_files_host_error"),
         fs("osErrorText", &[Int], String, "tondo_rt_os_error_text"),
