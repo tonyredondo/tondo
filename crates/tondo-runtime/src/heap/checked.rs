@@ -72,7 +72,10 @@ pub(crate) fn start() {
     if let Some(bound) = config.heap_check_blocks.as_deref() {
         match bound.parse::<usize>() {
             Ok(bound) if bound > 0 => BOUND.store(bound, Ordering::Relaxed),
-            _ => say(NOT_A_BOUND, format_args!("TONDO_HEAP_CHECK_BLOCKS is {bound:?}, no number of blocks; the bound stays {BLOCKS}")),
+            _ => say(
+                NOT_A_BOUND,
+                format_args!("TONDO_HEAP_CHECK_BLOCKS is {bound:?}, no number of blocks; the bound stays {BLOCKS}"),
+            ),
         }
     }
     if reserve() {
@@ -96,7 +99,10 @@ pub(super) fn reserve() -> bool {
     };
     let stacks = crate::zeroed::<Stack>(STACKS);
     if stacks.is_null() {
-        say(REFUSED, format_args!("the system gave no memory for the stacks that free blocks; the heap goes unchecked"));
+        say(
+            REFUSED,
+            format_args!("the system gave no memory for the stacks that free blocks; the heap goes unchecked"),
+        );
         return false;
     }
     // 4 TiB is a thousand million blocks of a page; the system may give
@@ -142,7 +148,9 @@ pub(crate) fn take(size: usize, align: usize) -> *mut u8 {
     if ALIVE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |alive| (alive < bound).then_some(alive + 1)).is_err() {
         say(
             BOUNDED,
-            format_args!("{bound} blocks are alive, its bound; the blocks past it go unchecked, more with TONDO_HEAP_CHECK_BLOCKS"),
+            format_args!(
+                "{bound} blocks are alive, its bound; the blocks past it go unchecked, more with TONDO_HEAP_CHECK_BLOCKS"
+            ),
         );
         return std::ptr::null_mut();
     }
@@ -159,7 +167,10 @@ pub(crate) fn take(size: usize, align: usize) -> *mut u8 {
     let at = next.next_multiple_of(align);
     if unsafe { libc::mprotect(at as *mut libc::c_void, bytes, libc::PROT_READ | libc::PROT_WRITE) } != 0 {
         ALIVE.fetch_sub(1, Ordering::Relaxed);
-        say(REFUSED, format_args!("the system refused a mapping, as past vm.max_map_count; the blocks it refuses go unchecked"));
+        say(
+            REFUSED,
+            format_args!("the system refused a mapping, as past vm.max_map_count; the blocks it refuses go unchecked"),
+        );
         return std::ptr::null_mut();
     }
     at as *mut u8
@@ -193,7 +204,10 @@ pub(crate) fn give(block: *mut u8, size: usize) {
     let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE | libc::MAP_FIXED;
     let gone = unsafe { libc::mmap(block.cast(), pages * page, libc::PROT_NONE, flags, -1, 0) };
     if gone == libc::MAP_FAILED {
-        say(REFUSED, format_args!("the system refused a mapping, as past vm.max_map_count; freed blocks may stay readable"));
+        say(
+            REFUSED,
+            format_args!("the system refused a mapping, as past vm.max_map_count; freed blocks may stay readable"),
+        );
     }
     ALIVE.fetch_sub(1, Ordering::Relaxed);
 }

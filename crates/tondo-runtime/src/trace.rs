@@ -1426,7 +1426,9 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
         };
         let message = if ended_region { message + ENDED_REGION } else { message };
         let message = match &freed {
-            Some(freed) => format!("{message}, {} bytes into a block of {} bytes{FREED_BLOCK}", freed.offset, freed.size),
+            Some(freed) => {
+                format!("{message}, {} bytes into a block of {} bytes{FREED_BLOCK}", freed.offset, freed.size)
+            }
             None => message,
         };
         let frames: Vec<usize> = std::iter::once(pc).chain(first).chain(walk).collect();
