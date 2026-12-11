@@ -218,12 +218,12 @@ pub(crate) fn leave_host_thread() {
         return;
     }
     unsafe {
-        let state = &(*task).state;
-        if state.compare_exchange(RUNNING, PARKING, Ordering::AcqRel, Ordering::Acquire).is_err() {
-            return;
-        }
         // Notified at once: the thread it leaves schedules it for a worker.
-        state.store(NOTIFIED, Ordering::Release);
+        // A task running here may be notified already, which is the same
+        // state: a notifier leaves it so and wakes nothing. That notice is
+        // for no wait of this call, which makes its waits after this, and a
+        // wait that ended checks again what it waited for.
+        (*task).state.swap(NOTIFIED, Ordering::AcqRel);
         switch(&mut (*task).sp, *home());
     }
 }
