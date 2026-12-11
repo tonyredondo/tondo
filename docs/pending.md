@@ -60,8 +60,9 @@ tests that fail now and then, which made two pushes in two days read red
 (Tools and tests). The lines read and written follow the pull requests.
 By the maintainer's word of 2026-12-10, once main's checks pass again: the
 first two tools that the faults of that week asked for, a check of the heap
-that names who wrote to freed memory and the MIR's check of the points where
-the runtime may rethrow a panic (Tools and tests), and then the scheduler's
+that names who wrote to freed memory (Tools and tests), the MIR's check of
+the points where the runtime may rethrow a panic being in since 2026-12-11
+with the mend of what it found, and then the scheduler's
 consolidation (Owed now), whose model comes first. Each fault found from
 then on names the tool that would have caught it, in a row below.
 
@@ -80,9 +81,12 @@ then on names the tool that would have caught it, in a row below.
    as it was where they do not. The trial is in since 2026-12-10, within
    a bound (decisions, *A call past 31 is opened where a trial shows it
    pays, within a bound*): over 690 programs it weighed 5,999 calls and
-   opened 251, for about 0.15% of a build. Next, in this order: the plain
-   form of `trim` in Tondo, the second change of the second pull request,
-   measured on its rows; then weighing a call that knows nothing when its
+   opened 251, for about 0.15% of a build. The plain form of `trim` in
+   Tondo, the second change of the second pull request, is in since
+   2026-12-11: `texts/trim` at 310 instructions where it took 326, and its
+   read at 178 where it took 333, against Go's 115 and 113, with a result
+   of two words returned in registers owed for its cycles (the optimizer's
+   program). Next: weighing a call that knows nothing when its
    callee costs 31 or less once simplified alone, a rule of its own judged
    on its own rows, the iterators' chains and `Iterator.sumBy` first.
 3. **The chain's rest**: the loop's fast arm after its branch is in since
@@ -276,7 +280,6 @@ merged and taken out, and a switch in the MIR.
 | A row of `texts` that trims a text with nothing to take off, with its Go twin: `texts/trim` and `texts/trim read` take whitespace off, and no row trims the commoner text, which has none. When `trim` was written in Tondo, such a trim cost 147 instructions against the native's 128, and only `examples/kvstore`, 2.1% more instructions, showed it, after the series had been gated; mended by "See a trim with nothing to take off before scanning". The row comes as its own piece, with its Go side and the benchmarks' page | 2026-12-11 | `bench/tondo/src/texts_test.to`; [decisions](decisions.md): "Trim reads whitespace in Tondo" |
 | `tondo test --bench --series` judges a row by its allocations without knowing how much they move between runs of one compiler: on 2026-12-11 it called `bench/workers`' round of stand-ins a regression, 430.07 allocations a round to 445.33, where the series' own commits read 445.56, 430.33, 437.89, 431.48 and 438.19 with no change to that code. It should measure that spread, or take the row's range over its layouts, before it calls a change | 2026-12-11 | `tondo test --bench --series`; `bench/workers` |
 | A check of the heap that names who touched freed memory. A group freed joins an array still held, and the write after free showed only as a crash at the program's end, in mimalloc's walk of a page, in one run of a few hundred, which took hours to bring back to its writer. With the check on (`TONDO_HEAP_CHECK=1`, and `tondo test --heap-check`), each block has pages of its own that are never given again and that a free makes unreadable, so the first touch of a freed block, a count kept or let go, a read or a write through C, stops the program there, with the stack that touched it and the one that freed it; the runtime's lists of blocks to use again keep none then. Asked first, by the maintainer's word of 2026-12-10; every case runs with it once before the Nightly does, and each one it stops is a fault mended. A release build without it runs the same instructions | 2026-12-10 | `crates/tondo-runtime/src/heap.rs`, the counts' retain and release; mimalloc's own checks |
-| The MIR's check (`verify.rs`) of the points that may panic: a call of the runtime that may rethrow a task's panic is followed by the check that unwinds. A group's release rethrew where the compiler checks nothing, so a panic ran on past its point or was lost (the review of 2026-12-10, its P1.1). The runtime's functions that may rethrow, named in one table that the check reads. Second, by the same word | 2026-12-10 | `crates/tondo/src/verify.rs`, `may_panic` in `lower.rs`; `tondo_rt_group_release` |
 | The scheduler's checker (`TONDO_CHECK_SCHEDULER`) sees every source of work: today it sees neither the host's futures, nor the network's events, nor the signals, so a wake lost there breaks none of its rules. With the consolidation, whose model the runtime then follows by its marks (`model.mark`, `model.follows`) | 2026-12-10 | `crates/tondo-runtime/src/tasks/checker.rs`; the consolidation's row (Owed now) |
 | A model of the deadlock check (`stalled`) with the threads of C that wait for their tasks: the wait, the wake, the count of those waiting, the system's count of threads, threads of C that notify a task and end, the runtime's threads being made and ending, and the end of the host's work as steps of their own, holding that no `P0013` is judged while a task can still run, and that one is once none can. The check took a task pinned to its thread of C for a worker that waits, and a thread of C whose task was notified for one still waiting until it was back from its wait, so main meeting a thread of C at a barrier was judged a deadlock (`ffi_c_thread_meets_main.to`, on one worker, and `ffi_c_thread_waits_on_no_worker.to`, on two). A review of 2026-12-10 found three more by reading: the end of the host's work woke a worker to look again only at a deadlock, so with only a thread of C left that could end the wait none looked again, and a thread that then ended left the program hanging instead of `P0013`; the check read the tasks pinned before it counted the threads, so a thread of C that notified one of them and ended between the two left the task judged stuck; and a thread the runtime was making was counted before the system listed it, which hid a thread of C | 2026-12-10 | `stalled`, `wait_pinned` and `host_work_ended` in `crates/tondo-runtime/src/tasks/`; `FOREIGN_WAITING`, `BEGUN_THREADS` |
 | A chaos mode for sockets, by seed as the stalls are: a write delayed or cut short, a peer that closes early. `http_redirect_url` failed in CI on 2026-12-10 with a broken pipe when the server answered and closed while the client still wrote a body; a seed would show it every time | 2026-12-10 | `crates/tondo-runtime/src/net.rs`, `poll.rs`; `TONDO_CASES_STALLS` as the pattern |
