@@ -819,14 +819,16 @@ fn joined(mut value: BTreeSet<Held>) -> BTreeSet<Held> {
     value
 }
 
-/// What each function calls or jumps to, by name.
+/// What each function calls, jumps or branches to, by name.
 fn callees(isa: Isa, functions: &[Function]) -> HashMap<&str, Vec<&str>> {
     let mut out: HashMap<&str, Vec<&str>> = HashMap::new();
     for function in functions {
         let list = out.entry(function.name.as_str()).or_default();
         for instruction in &function.body {
             let kind = isa.kind(parts(&instruction.text).0, &[]);
-            if let (Some(target), Kind::Call | Kind::Jump) = (&instruction.target, kind) {
+            // A branch with a relocation is a tail call made only on one
+            // condition.
+            if let (Some(target), Kind::Call | Kind::Jump | Kind::Branch) = (&instruction.target, kind) {
                 list.push(target.as_str());
             }
         }
@@ -896,6 +898,7 @@ fn returning(isa: Isa, functions: &[Function]) -> HashSet<String> {
                         Some(target) => !own.contains(target.as_str()) || out.contains(target),
                         None => operands.first().is_some_and(|o| !o.starts_with('$')),
                     },
+                    Kind::Branch => i.target.as_ref().is_some_and(|t| !own.contains(t.as_str()) || out.contains(t)),
                     _ => false,
                 }
             });
@@ -1055,10 +1058,18 @@ fn stale_uses(
                         (None, None) => landings.clone(),
                     };
                 }
-                Kind::Branch => {
-                    let to = operands.last().and_then(|o| branch(isa, instruction, o));
-                    next.extend(to.and_then(|to| index.get(&to).copied()));
-                }
+                Kind::Branch => match &instruction.target {
+                    // A tail call on one condition: a use as a jump's.
+                    Some(_) => {
+                        for (name, call) in flow.stale(&state, isa.arguments()) {
+                            found.insert((name, instruction.at, call));
+                        }
+                    }
+                    None => {
+                        let to = operands.last().and_then(|o| branch(isa, instruction, o));
+                        next.extend(to.and_then(|to| index.get(&to).copied()));
+                    }
+                },
                 Kind::Return => {
                     // A use: a stale address given back.
                     for (name, call) in flow.stale(&state, isa.results()) {
@@ -1545,6 +1556,23 @@ mod tests {
             uses(Isa::Arm, false, vec![adds, movk]),
             [found("adds", "FOO", &[0xc], 0x8), found("movk", "FOO", &[0x14], 0x10)]
         );
+    }
+
+    #[test]
+    fn a_tail_call_on_a_condition_may_switch() {
+        let maybe = function("maybe_park", &["test rdi, rdi", "jz $+0x0 ; call park", "ret"]);
+        let user = function(
+            "user",
+            &[
+                "lea rdi, qword [rip] ; tls FOO",
+                "call $+0x0 ; call __tls_get_addr",
+                "mov rbx, rax",
+                "call $+0x0 ; call maybe_park",
+                "mov rax, qword [rbx]",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::X86, false, vec![maybe, user]), [found("user", "FOO", &[0x10], 0xc)]);
     }
 
     #[test]
