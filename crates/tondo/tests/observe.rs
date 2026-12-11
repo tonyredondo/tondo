@@ -7542,6 +7542,7 @@ fn reads_a_core_with_the_tasks_that_waited() {
 /// A text in each of its forms, which `text_layout` describes: what the
 /// runtime's dump and a core show of each, the core read by the toolchain
 /// without the runtime.
+#[cfg(target_os = "linux")]
 const TEXTS: &str = r#"import std.console
 
 /// Made in its region: a text whose length the compiler does not bound.
