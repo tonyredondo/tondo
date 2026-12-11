@@ -62,18 +62,26 @@ struct Staged {
 /// The data of a panic of the language, which its message already shows
 /// (22.2 of the language).
 pub(crate) fn language_data(data: Vec<(&str, Datum)>) {
-    STAGED.with(|staged| {
+    with_staged(|staged| {
         let mut staged = staged.borrow_mut();
         staged.data = data.into_iter().map(|(key, value)| (key.to_string(), value)).collect();
         staged.language = true;
     });
 }
 
-thread_local! {
-    /// Not dropped as the thread ends, which in a library would keep it
-    /// loaded while the thread of its host lives: it is empty but between
-    /// a panic's staging and its raising.
-    static STAGED: std::mem::ManuallyDrop<RefCell<Staged>> = std::mem::ManuallyDrop::new(RefCell::new(Staged::default()));
+/// What this thread staged for the panic it raises. Never inlined: making
+/// a panic shows the task's contexts and may stop it for the debugger, both
+/// of which run the program's code, which may wait and go on on another
+/// thread, where an address taken before is the old thread's.
+#[inline(never)]
+fn with_staged<R>(f: impl FnOnce(&RefCell<Staged>) -> R) -> R {
+    thread_local! {
+        /// Not dropped as the thread ends, which in a library would keep it
+        /// loaded while the thread of its host lives: it is empty but
+        /// between a panic's staging and its raising.
+        static STAGED: std::mem::ManuallyDrop<RefCell<Staged>> = std::mem::ManuallyDrop::new(RefCell::new(Staged::default()));
+    }
+    STAGED.with(|staged| f(staged))
 }
 
 fn text(s: *const Str) -> String {
@@ -83,12 +91,12 @@ fn text(s: *const Str) -> String {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_panic_code(code: *const Str) {
     let code = text(code);
-    STAGED.with(|staged| staged.borrow_mut().code = Some(code));
+    with_staged(|staged| staged.borrow_mut().code = Some(code));
 }
 
 fn stage(key: *const Str, datum: Datum) {
     let key = text(key);
-    STAGED.with(|staged| {
+    with_staged(|staged| {
         let data = &mut staged.borrow_mut().data;
         data.retain(|(k, _)| *k != key);
         data.push((key, datum));
@@ -145,7 +153,7 @@ impl Panic {
     /// what the program staged for it: its own code and its data. A code
     /// that is not one is `P0017`, with what it was as `code`.
     pub(crate) fn new(code: u32, name: &'static str, message: String, location: String) -> Panic {
-        let staged = STAGED.with(|staged| std::mem::take(&mut *staged.borrow_mut()));
+        let staged = with_staged(|staged| std::mem::take(&mut *staged.borrow_mut()));
         // Raised again by `panic.resume()`: as it was.
         if let Some((code, location, _)) = staged.resumed {
             let number = code.strip_prefix('P').and_then(|c| c.parse::<u32>().ok());
@@ -889,7 +897,7 @@ pub unsafe extern "C" fn tondo_rt_panic_name(code: *const Str, region: *mut crat
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_panic_restage(code: *const Str, location: *const Str, stack: *const Str) {
     let (code, location, stack) = (text(code), text(location), text(stack));
-    STAGED.with(|staged| {
+    with_staged(|staged| {
         let mut staged = staged.borrow_mut();
         staged.resumed = Some((code, location, format!("\n{}", stack.trim_start_matches('\n'))));
     });
@@ -904,7 +912,7 @@ pub unsafe extern "C" fn tondo_rt_panic_report(
     location: *const Str,
     stack: *const Str,
 ) {
-    let staged = STAGED.with(|staged| std::mem::take(&mut *staged.borrow_mut()));
+    let staged = with_staged(|staged| std::mem::take(&mut *staged.borrow_mut()));
     let (code, message, location) = (text(code), text(message), text(location));
     let stack = format!("\n{}", text(stack).trim_start_matches('\n'));
     let number = code.strip_prefix('P').and_then(|c| c.parse::<u32>().ok());
@@ -956,7 +964,7 @@ pub(crate) fn unwinding() -> bool {
 /// The stack of a panic `panic.resume()` raises again, as its report wrote
 /// it, while it is staged.
 pub(crate) fn resumed_stack() -> Option<String> {
-    STAGED.with(|staged| staged.borrow().resumed.as_ref().map(|(_, _, stack)| stack.clone()))
+    with_staged(|staged| staged.borrow().resumed.as_ref().map(|(_, _, stack)| stack.clone()))
 }
 
 // ---------------------------------------------------------------------------
