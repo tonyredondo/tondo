@@ -8,12 +8,12 @@
 //! addresses past a call that may switch the task, but where the runtime's
 //! state allows it.
 
-use std::process::Command;
+mod common;
 
 #[test]
 fn no_address_of_a_thread_local_outlives_a_switch() {
     let run = |json: bool| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_tondo"));
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
         command.args(["asm", "--runtime", "--thread-locals"]);
         if json {
             command.arg("--json");
