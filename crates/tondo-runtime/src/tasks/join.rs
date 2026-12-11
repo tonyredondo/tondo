@@ -229,12 +229,23 @@ pub(super) unsafe fn let_go(join: *mut JoinObject) {
         let spare = spare_blocks();
         // In its room, or in more up to the bound; a vector made with none,
         // under the heap's check, keeps none.
-        if spare.len() < spare.capacity() || (1..SPARE_BLOCK_LIMIT).contains(&spare.capacity()) {
+        if spare.len() < spare.capacity() {
             spare.push(block);
+        } else if (1..SPARE_BLOCK_LIMIT).contains(&spare.capacity()) {
+            keep_growing(spare, block);
         } else {
             std::alloc::dealloc(block.cast(), std::alloc::Layout::new::<Spawned>());
         }
     }
+}
+
+/// Keeps a block where the thread's spare blocks have no room left, making
+/// more: apart, as it is a few times a thread, so that the usual keep tests
+/// only the room.
+#[cold]
+#[inline(never)]
+fn keep_growing(spare: &mut Vec<*mut Spawned>, block: *mut Spawned) {
+    spare.push(block);
 }
 
 /// Starts a task that calls the closure `body`, a `fn` object it takes,
