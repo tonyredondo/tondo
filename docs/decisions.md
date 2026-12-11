@@ -13271,6 +13271,11 @@ function never inlined:
 - the epoch's participant and depth of a shared map, queue or stack
   (EPOCH), kept from before the release of what an earlier operation
   retired, which may wait for a task's handle, to the next pin.
+- `net.listen` bound its socket in the poll of the future that looks the
+  host up, and binding leaves a window of `--schedules` where the task
+  gives way: another task's poll ran inside the one left there and ended
+  first, and two tasks that listened at once aborted with tokio's context
+  out of order. The lookup alone waits now, and the binding comes after.
 
 ### The 38 pairs
 
@@ -13317,14 +13322,21 @@ function that never returns makes no caller one that may switch, as the
 runtime is built with `panic=abort` and no caller goes on after it.
 
 What it costs, every row of `bench/tondo` measured by instructions
-against main at 157ebdec: the median row the same, and two rows past 2%.
-`ffi/callback 1000` runs 5.0% more, as a callback calls the program's
-code through `compiled::Run`, one call more of its 147 instructions; its
-time is no more, its cycles fewer, and it runs at 0.35× Go's time: a
-cost accepted. `net/echo 1x1000` runs 2.1% more, over the path of the
-network's waits, about a sixth of it in `hold`, never inlined, twice a
-poll; its time is the same over four orders of the code, and the cycles
-of 500 rounds of it 1.1% more.
+against main at 157ebdec: the median row the same, and two rows were
+past 2%. `ffi/callback 1000` runs 5.0% more, as a callback calls the
+program's code through `compiled::Run`, one call more of its 147
+instructions; its time is no more, its cycles fewer, and it runs at
+0.35× Go's time: a cost accepted. `net/echo 1x1000` ran 2.1% more, over
+the path of the network's waits, two fifths to half of it in setting and
+restoring `HELD` through a function never inlined, twice a poll.
+`holding` uses `HELD` directly, with an entry of `ALLOWED` for
+`io::polled`: a poll switches its task only in a recorded run or while
+exploring orders, which run every task on one worker, so it goes on on
+the thread whose `HELD` it set. The row runs 1.1 to 1.3% more
+instructions than main, in 500 rounds of it, and its time is the same
+over four orders of the code; the rest is the calls through `indirect`
+and the functions never inlined along the wait. Tony chose that route on
+2026-12-11, against the row at 2.1% more.
 
 Two rows the measures showed were mended. `texts/join 100` showed
 each element through a call of `compiled`, 11.7% more instructions:
