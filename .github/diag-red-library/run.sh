@@ -65,6 +65,26 @@ closes = collections.Counter(
     re.sub(r" \d+:", " ", l.rstrip()) for name in files for l in open(name, errors="replace") if l.startswith("shim: dlclose"))
 for line, count in sorted(closes.items()):
     print(f"{count} times: {line}")
+# Where each thread alive at a close that left the library loaded was made.
+def named(line):
+    m = re.search(r"libbodies\.so\+(0x[0-9a-f]+)", line)
+    if m:
+        line += "  = " + subprocess.run(["addr2line", "-f", "-C", "-e", so, m.group(1)], capture_output=True, text=True).stdout.split("\n")[0]
+    return line
+makers = collections.Counter()
+for name in files:
+    lines = [l.rstrip() for l in open(name, errors="replace")]
+    for at, l in enumerate(lines):
+        if l.startswith("shim: dlclose left it loaded") and int(re.search(r"with (\d+) threads", l).group(1)) > 1:
+            stack, i = [], at + 1
+            while i < len(lines) and (lines[i].startswith("shim: thread ") and "made at" in lines[i] or lines[i].startswith("shim:   ")):
+                stack.append(re.sub(r"thread \d+", "thread N", lines[i]))
+                i += 1
+            makers[tuple(stack)] += 1
+for stack, count in makers.most_common(4):
+    print(f"{count} closes that left it loaded had these threads alive:")
+    for line in stack:
+        print(named(line))
 for stack, count in stacks.most_common(5):
     print(f"{count} times:")
     for line in stack:

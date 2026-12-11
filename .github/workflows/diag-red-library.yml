@@ -43,4 +43,4 @@ jobs:
           path: tree
       - run: rustup show active-toolchain || rustup toolchain install
         working-directory: tree
-      - run: bash diag/.github/diag-red-library/run.sh "$GITHUB_WORKSPACE/tree" "${{ matrix.ref }}" "${{ inputs.times || '30' }}"
+      - run: bash diag/.github/diag-red-library/run.sh "$GITHUB_WORKSPACE/tree" "${{ matrix.ref }}" "${{ inputs.times || '80' }}"
