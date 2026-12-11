@@ -449,6 +449,10 @@ pub struct Benchmark {
     /// those that took memory.
     pub regions_set_up: f64,
     pub regions_used: f64,
+    /// In a build that counts cuts (`driver::counting_cuts`), the texts a
+    /// run's cuts made, by cut and by class, as the runtime's `CUT` holds
+    /// them.
+    pub cuts: Vec<f64>,
     pub instructions: Option<f64>,
     pub cycles: Option<f64>,
     pub branch_misses: Option<f64>,
@@ -750,6 +754,7 @@ pub fn test(dir: &Path, executable: &Path, tree: &Tree, options: &Options) -> Re
             for attempt in worker::execute(&other, vec![(unit, context)], |_| {}) {
                 for benchmark in &attempt.benchmarks {
                     let key = (tree.id(attempt.node).to_string(), benchmark.name.clone());
+                    write_cuts(&key, &benchmark.cuts);
                     printer.baselines.counted.insert(key, (benchmark.regions_set_up, benchmark.regions_used));
                 }
             }
@@ -1754,4 +1759,27 @@ pub fn build_dir(
     let key = crate::driver::fingerprint(&parts.iter().map(Vec::as_slice).collect::<Vec<_>>());
     let project = std::path::absolute(path).map_err(|e| e.to_string())?;
     Ok(crate::driver::build_entry("test", &[project.as_os_str().as_encoded_bytes(), linking.as_bytes()], &key))
+}
+
+/// A benchmark's cuts in a run, from the build that counts them, as lines
+/// of the file `TONDO_CUTS` names: the test, the benchmark, the cut, then
+/// its counts (`driver::Cut::COUNTS`), tab-separated. A cut that made
+/// nothing has no line.
+fn write_cuts((test, name): &(String, String), cuts: &[f64]) {
+    use crate::driver::Cut;
+    use std::io::Write;
+    let Some(path) = std::env::var_os(crate::driver::CUTS).filter(|_| !cuts.is_empty()) else { return };
+    let lines: String = Cut::NAMES
+        .iter()
+        .zip(cuts.chunks(Cut::COUNTS))
+        .filter(|(_, counts)| counts.iter().any(|&count| count > 0.0))
+        .map(|(kind, counts)| {
+            let counts: Vec<String> = counts.iter().map(|count| format!("{count:.3}")).collect();
+            format!("{test}\t{name}\t{kind}\t{}\n", counts.join("\t"))
+        })
+        .collect();
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(path);
+    if let Err(error) = file.and_then(|mut file| file.write_all(lines.as_bytes())) {
+        eprintln!("tondo: cannot write the cuts to {}: {error}", crate::driver::CUTS);
+    }
 }

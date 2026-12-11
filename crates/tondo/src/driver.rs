@@ -3543,7 +3543,8 @@ pub fn compiler_identity() -> String {
     let sites = if NO_LOGPOINTS.load(std::sync::atomic::Ordering::Relaxed) { ":no logpoint sites" } else { "" };
     let regions = if NO_LIFETIMES.load(std::sync::atomic::Ordering::Relaxed) { ":no regions" } else { "" };
     let counted = if counting_regions() { ":counted regions" } else { "" };
-    format!("{VERSION}:{}:{stamp}{layout}{sites}{regions}{counted}", RUNTIME_HASH)
+    let cuts = if counting_cuts() { ":counted cuts" } else { "" };
+    format!("{VERSION}:{}:{stamp}{layout}{sites}{regions}{counted}{cuts}", RUNTIME_HASH)
 }
 
 /// Whether `--no-logpoints` asked for builds without a place at the start of
@@ -3595,6 +3596,40 @@ pub fn regions_off() -> bool {
 /// Whether builds count the regions their functions set up.
 pub fn counting_regions() -> bool {
     COUNT_REGIONS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the build that counts regions counts what cuts make too, as
+/// `TONDO_CUTS=<file>` in the environment of `tondo test --bench` asks:
+/// after each slice, `between`, trim and split, `lines` and `words`, a
+/// call of the runtime counts the texts it made by their length and where
+/// they went, and each benchmark's counts of a run are written to the file.
+pub fn counting_cuts() -> bool {
+    counting_regions() && std::env::var_os(CUTS).is_some()
+}
+
+/// The file a build that counts cuts writes them to (`counting_cuts`).
+pub const CUTS: &str = "TONDO_CUTS";
+
+/// What a build that counts cuts counts after (`counting_cuts`), in the
+/// order of the runtime's counts (`tondo_rt_cut`): those that make a text,
+/// then those that make an array of pieces.
+#[derive(Clone, Copy)]
+pub enum Cut {
+    Slice,
+    Between,
+    Trim,
+    Split,
+    Lines,
+    Words,
+}
+
+impl Cut {
+    /// Each cut's name in the file of `TONDO_CUTS`, in order.
+    pub const NAMES: [&str; 6] = ["slice", "between", "trim", "split", "lines", "words"];
+    /// The counts of each cut: the texts of seven bytes or fewer, or kept
+    /// for good; those longer in a region, and their bytes; those longer on
+    /// the heap, and their bytes.
+    pub const COUNTS: usize = 5;
 }
 
 /// Whether a release build of `analysis` puts in regions what the program

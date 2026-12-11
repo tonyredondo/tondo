@@ -13033,3 +13033,24 @@ the 663 cases of `tests/cases/run` that compile here, of every example
 that builds alone, textkit by its tests, of `bench/tondo`'s tests, 264
 functions, 404 instances of the standard library and 497 pieces of glue,
 and of the runtime, 2,010 functions.
+
+## A benchmark counts what cuts of texts make
+
+Whether a slice, a trim or a split should give a part of its text instead
+of a copy turns on how many of the texts they make allocate, and where.
+No tool said: a benchmark's row counts allocations, and the pieces of a
+split share one. `TONDO_CUTS=<file>` in the environment of `tondo test
+--bench` now has the build that counts a run's regions also call the
+runtime after each slice, `between`, trim, split, `lines` and `words`,
+and write each benchmark's counts of a run by cut: the texts of seven
+bytes or fewer, which allocate nothing, those longer in a region and their
+bytes, and those longer on the heap and their bytes. The call is in that
+build alone, whose identity says so: the build that is measured, and every
+other, makes the same code as before.
+
+The benchmarks of `examples/`, counted so: in a run, slices, `between` and
+trims made 1,059 texts longer than seven bytes in regions, which go when
+their turn or call ends, and 930 on the heap; the pieces of splits,
+`lines` and `words`, 3,280 in regions and 855 on the heap. Most are in
+logstat (2,000 pieces of `words`), notes and sitegen; chat, profiler,
+tabulate and warehouse make none.

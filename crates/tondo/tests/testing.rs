@@ -1414,6 +1414,47 @@ fn counts_the_regions_a_benchmark_sets_up_and_uses() {
     assert!(!stdout.contains("regions set up"), "{stdout}");
 }
 
+/// `TONDO_CUTS=<file>` makes the build that counts regions count what each
+/// slice, trim and split of a benchmark makes in a run: a line for each
+/// benchmark and cut, with the texts of seven bytes or fewer, those longer
+/// in a region and their bytes, and those longer on the heap and their
+/// bytes. Without regions, there is no such build, and no line.
+#[test]
+fn counts_what_a_benchmarks_cuts_make() {
+    // The texts cut are made in each run from one the run cannot know.
+    let tests = "import std.env\nimport std.testing\n\ntest cuts {\n    \
+        let tail = env.get(\"TONDO_NOT_SET\") ?? \"\"\n    \
+        testing.bench(\"short pieces\", () => \"a bb ccc dddd eeeee{tail}\".split(\" \").length())\n    \
+        testing.bench(\"long pieces\", () => \"alpha-bravo-charlie delta-echo-foxtrot{tail}\".split(\" \").length())\n    \
+        testing.bench(\"slice\", () => \"alpha-bravo-charlie{tail}\"[0:11].length())\n    \
+        testing.bench(\"trim\", () => \"  alpha-bravo  {tail}\".trim().length())\n}\n";
+    let dir = project("counted-cuts", tests);
+    let file = dir.join("cuts.tsv");
+    let cuts = |args: &[&str]| {
+        let _ = std::fs::remove_file(&file);
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+        let output = command.args(args).current_dir(&dir).env("TONDO_CUTS", &file).output().unwrap();
+        let said = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{said}");
+        std::fs::read_to_string(&file).unwrap_or_default()
+    };
+    let lines = cuts(&["test", "--bench", "--bench-time", "0.05"]);
+    let counted = |name: &str, kind: &str| -> Vec<f64> {
+        let line =
+            lines.lines().map(|line| line.split('\t').collect::<Vec<_>>()).find(|f| f[1] == name && f[2] == kind);
+        line.unwrap_or_else(|| panic!("no {kind} in {name}:\n{lines}"))[3..]
+            .iter()
+            .map(|n| n.parse().unwrap())
+            .collect()
+    };
+    assert!(lines.lines().all(|line| line.split('\t').count() == 8), "{lines}");
+    assert_eq!(counted("short pieces", "split"), [5.0, 0.0, 0.0, 0.0, 0.0], "{lines}");
+    assert_eq!(counted("long pieces", "split"), [0.0, 2.0, 37.0, 0.0, 0.0], "{lines}");
+    assert_eq!(counted("slice", "slice"), [0.0, 1.0, 11.0, 0.0, 0.0], "{lines}");
+    assert_eq!(counted("trim", "trim"), [0.0, 1.0, 11.0, 0.0, 0.0], "{lines}");
+    assert_eq!(cuts(&["test", "--bench", "--bench-time", "0.05", "--no-lifetimes"]), "");
+}
+
 /// A benchmark that runs while a hook besides its own is on, which every
 /// allocation pays for, says so with why and where, in the text and in the
 /// JSON: here a test beside it reads the program's metrics, which makes the

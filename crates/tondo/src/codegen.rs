@@ -15,6 +15,7 @@
 //! last reference to a box goes away.
 
 use crate::ast::{BinOp, UnaryOp};
+use crate::driver::Cut;
 use crate::hir::{
     ArrayOp, AtomicOp, Callee, EnvFn, FnId, FsFn, IoFn, LockMode, MapOp, Mutation, PathFn, PointerOp, ProcessFn,
     Program, ReflectOp, SharedOp, StdFn, StrOp, TaskOp,

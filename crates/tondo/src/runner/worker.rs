@@ -724,6 +724,9 @@ impl Session<'_> {
                         region_bytes: region(1),
                         regions_set_up: region(2),
                         regions_used: region(3),
+                        cuts: regions
+                            .get(4)
+                            .map_or(Vec::new(), |cuts| cuts.split(' ').filter_map(|cut| cut.parse().ok()).collect()),
                         instructions: instructions.parse().ok(),
                         cycles: cycles.parse().ok(),
                         branch_misses: branches.parse().ok(),

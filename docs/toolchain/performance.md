@@ -2118,6 +2118,7 @@ nothing chosen in the source.
 | `tondo test --exact <id> --bench --profile memory` | where a benchmark allocates |
 | `tondo profile show <profile> --sample alloc_objects --lines` | the lines that allocate most often |
 | `tondo profile show <profile> --sample region_objects --lines` | the lines that make most values in regions |
+| `TONDO_CUTS=<file> tondo test --bench` | the texts each benchmark's slices, trims and splits make, by length and where |
 | `tondo dump diff a.json b.json` | what grew between two moments of a running program |
 | `tondo counters <program>` | memory held, what regions hold, the rate of allocation, the collector's pauses |
 
@@ -2189,6 +2190,37 @@ labels.to:14:21: `labels(3, "number ").join(", ")` in `Array.join[String]`, `tex
 A place that makes texts says where they go, a region or the heap, and a
 text that comes out short there allocates nothing either way. What a run
 allocated is in the benchmark's row and in `testing.allocations`.
+
+### What cuts of texts make
+
+A slice of a text, `between`, a trim and the pieces of `split`, `lines`
+and `words` each make texts of another's bytes. `TONDO_CUTS=<file>` in the
+environment of `tondo test --bench` says how many a run of each benchmark
+makes, and where. The build that counts the regions a run sets up counts
+the cuts too: after each one, the texts it made, and the file gets a line
+for each benchmark and cut that made any, with the run's texts of seven
+bytes or fewer, those longer in a region and their bytes, and those longer
+on the heap and their bytes, separated by tabs:
+
+```tondo test
+import std.testing
+
+test fields {
+    let row = "7,ada,a field of more than seven bytes,42"
+    testing.bench("split", () => row.split(",").length())
+}
+```
+
+```text
+$ TONDO_CUTS=cuts.tsv tondo test --bench --test-format json > /dev/null
+$ cat cuts.tsv
+guide::unit::guide::fields	split	split	3.000	1.000	32.000	0.000	0.000
+```
+
+Here a split of a row of four fields makes three short texts, which
+allocate nothing, and one of 32 bytes in the region of the run. The times
+and counts of the rows are those of the build that is measured, which does
+not count cuts; the file is all that the counting build says of them.
 
 ## What not to be fooled by
 

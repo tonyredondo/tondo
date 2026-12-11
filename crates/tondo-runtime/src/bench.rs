@@ -61,6 +61,10 @@ struct Bench {
     /// them; what a run took of them, once they are done.
     counters: Option<super::counters::Counters>,
     counted: Option<super::counters::Counted>,
+    /// In a build that counts cuts, what they had made before the batch
+    /// that counts, and what they made in a run of it (`cuts`).
+    cuts_before: [u64; CUTS * CLASSES],
+    cuts: Vec<f64>,
 }
 
 struct State {
@@ -100,6 +104,66 @@ pub(crate) fn region_used() {
 pub(crate) fn region_allocated(size: usize) {
     REGION_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
     REGION_BYTES.fetch_add(size as u64, Ordering::Relaxed);
+}
+
+/// What a build that counts cuts (`TONDO_CUTS`) gives `tondo_rt_cut`: the
+/// texts of a slice, of `between`, of a trim, and the pieces of a split,
+/// of `lines` and of `words`, in that order.
+const CUTS: usize = 6;
+/// The kinds that give `tondo_rt_cut` an array of pieces.
+const PIECES_FROM: usize = 3;
+/// What each text a cut made is: of seven bytes or fewer, or kept for
+/// good, which allocates nothing; longer, in a region, which goes as its
+/// turn or its call ends, and those texts' bytes; longer, on the heap, and
+/// those texts' bytes.
+const CLASSES: usize = 5;
+
+/// The texts cuts made while batches counted them, by cut and by class.
+static CUT: [[AtomicU64; CLASSES]; CUTS] = [const { [const { AtomicU64::new(0) }; CLASSES] }; CUTS];
+/// Whether this build counts cuts, which its benchmarks then report.
+static CUTS_COUNTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// After a cut, in a build that counts them: the text it made, or the
+/// array of its pieces, by `kind`, counted while a batch counts.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_cut(made: *const u8, kind: i64) {
+    CUTS_COUNTED.store(true, Ordering::Relaxed);
+    let kind = kind as usize;
+    if crate::diagnostics::hooks() & crate::diagnostics::MEASURED == 0 || made.is_null() || kind >= CUTS {
+        return;
+    }
+    let count = |text: *const Str| {
+        let (class, bytes) = match crate::strings::short(text) {
+            true => (0, 0),
+            false => unsafe {
+                use crate::text_layout::{IMMORTAL, PIECE, REGION, SHORT_MAX};
+                let len = (*text).len;
+                match (*text).rc.load(Ordering::Relaxed) {
+                    rc if len <= SHORT_MAX || rc == IMMORTAL => (0, 0),
+                    rc if rc & PIECE == 0 && rc & REGION != 0 => (1, len),
+                    _ => (3, len),
+                }
+            },
+        };
+        CUT[kind][class].fetch_add(1, Ordering::Relaxed);
+        if class != 0 {
+            CUT[kind][class + 1].fetch_add(bytes as u64, Ordering::Relaxed);
+        }
+    };
+    match kind < PIECES_FROM {
+        true => count(made as *const Str),
+        false => {
+            let array = made as *mut super::ArrayHeader;
+            for index in 0..unsafe { (*array).len } {
+                count(unsafe { *(super::element(array, 8, index) as *const *const Str) });
+            }
+        }
+    }
+}
+
+/// What cuts made while batches counted them, by cut and by class.
+fn cuts() -> [u64; CUTS * CLASSES] {
+    std::array::from_fn(|at| CUT[at / CLASSES][at % CLASSES].load(Ordering::Relaxed))
 }
 
 /// The values regions made while batches counted them, and their bytes.
@@ -204,6 +268,8 @@ pub unsafe extern "C" fn tondo_rt_bench_start(name: *const Str, location: *const
         region_bytes: 0.0,
         counters: None,
         counted: None,
+        cuts_before: [0; CUTS * CLASSES],
+        cuts: Vec::new(),
     });
 }
 
@@ -274,6 +340,7 @@ pub extern "C" fn tondo_rt_bench_next() -> i64 {
         }
         Phase::Priming(batch) => {
             bench.batch = batch;
+            bench.cuts_before = cuts();
             Phase::Counting(counts())
         }
         Phase::Counting(before) => {
@@ -284,6 +351,13 @@ pub extern "C" fn tondo_rt_bench_next() -> i64 {
             (bench.allocations, bench.bytes) = (allocations, bytes);
             (bench.region_allocations, bench.region_bytes) = (region_allocations, region_bytes);
             (bench.regions_set_up, bench.regions_used) = (set_up, used);
+            if CUTS_COUNTED.load(Ordering::Relaxed) {
+                bench.cuts = cuts()
+                    .iter()
+                    .zip(bench.cuts_before)
+                    .map(|(&after, before)| (after - before) as f64 / runs)
+                    .collect();
+            }
             Phase::Done
         }
         Phase::Done => Phase::Done,
@@ -310,7 +384,8 @@ fn count_allocations(bench: &mut Bench) -> Phase {
 /// and first-cache misses of data and of instructions of a run, each empty
 /// when not counted, then the values a run made in regions and their
 /// bytes, and the regions it set up, in a build that counts them, and
-/// those that took memory, separated by NUL.
+/// those that took memory, and in a build that counts cuts what they made
+/// in a run, separated by NUL.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_bench_end(completed: u8) {
     let bench = STATE.lock().unwrap_or_else(|e| e.into_inner()).bench.take();
@@ -327,11 +402,15 @@ pub extern "C" fn tondo_rt_bench_end(completed: u8) {
     let (name, batch, allocations, bytes) = (&bench.name, bench.batch, bench.allocations, bench.bytes);
     let (region_allocations, region_bytes) = (bench.region_allocations, bench.region_bytes);
     let (set_up, used) = (bench.regions_set_up, bench.regions_used);
-    let payload = format!(
+    let mut payload = format!(
         "{name}\0{batch}\0{}\0{allocations:.3}\0{bytes:.3}\0{}\0{region_allocations:.3}\0{region_bytes:.3}\0{set_up:.3}\0{used:.3}",
         samples.join(" "),
         counted.join("\0")
     );
+    if !bench.cuts.is_empty() {
+        let cuts: Vec<String> = bench.cuts.iter().map(|cut| format!("{cut:.3}")).collect();
+        payload = format!("{payload}\0{}", cuts.join(" "));
+    }
     crate::testing::report("bench", payload.as_bytes());
     // The hooks besides its own that were on, which each allocation it
     // made paid for: a line each, its name, why and where, by tabs.

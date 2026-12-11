@@ -141,7 +141,21 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     _ if crate::hir::NATIVES[index as usize].makes_in_region() => {
                         let region = self.region_or_null();
                         values.push(region);
-                        self.e.call_rt(Rt::Native(index), &values)
+                        let made = self.e.call_rt(Rt::Native(index), &values);
+                        // `betweenWithin` is the cut of a trim of whitespace.
+                        let native = &crate::hir::NATIVES[index as usize];
+                        let kind = match (native.module, native.name) {
+                            ("text", "between") => Some(Cut::Between),
+                            ("text", "trim" | "betweenWithin") => Some(Cut::Trim),
+                            ("text", "split") => Some(Cut::Split),
+                            ("text", "lines") => Some(Cut::Lines),
+                            ("text", "words") => Some(Cut::Words),
+                            _ => None,
+                        };
+                        if let (Some(made), Some(kind)) = (made, kind) {
+                            self.count_cut(made, kind);
+                        }
+                        made
                     }
                     _ => self.e.call_rt(Rt::Native(index), &values),
                 }

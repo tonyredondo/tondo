@@ -550,6 +550,7 @@ pub(super) fn measures(value: &serde_json::Value) -> HashMap<(String, String), B
             region_bytes: number("region_bytes_per_op"),
             regions_set_up: number("regions_set_up_per_op"),
             regions_used: number("regions_used_per_op"),
+            cuts: Vec::new(),
             instructions: entry["instructions_per_op"].as_f64(),
             cycles: entry["cycles_per_op"].as_f64(),
             branch_misses: entry["branch_misses_per_op"].as_f64(),

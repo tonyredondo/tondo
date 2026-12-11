@@ -411,7 +411,9 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 let sequence = self.scalar(base);
                 let range = self.slice_range(parts, *span);
                 Val::Scalar(if ty == Ty::STRING {
-                    self.e.call_rt(Rt::StrSlice, &[&[sequence], &range[..]].concat()).unwrap()
+                    let made = self.e.call_rt(Rt::StrSlice, &[&[sequence], &range[..]].concat()).unwrap();
+                    self.count_cut(made, Cut::Slice);
+                    made
                 } else {
                     let TyKind::Array(element) = *self.e.cg.types().kind(self.e.cg.types().repr(ty)) else {
                         unreachable!()
@@ -511,6 +513,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     StrOp::SliceChecked => {
                         let error = self.scratch(Ty::BYTE);
                         let slice = self.e.call_rt(Rt::StrSliceChecked, &[values[0], values[1], values[2], error]);
+                        self.count_cut(slice.unwrap(), Cut::Slice);
                         let code = self.e.fb.ins().load(types::I8, flags(), error, 0);
                         self.write_checked(place, ty, slice.unwrap(), code);
                         return;
@@ -971,6 +974,15 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         self.e.fb.ins().jump(merged, &[zero.into()]);
         self.e.fb.switch_to_block(merged);
         self.e.fb.block_params(merged)[0]
+    }
+
+    /// In a build that counts cuts (`driver::counting_cuts`), the text a
+    /// cut made, or the array of its pieces, counted by the runtime.
+    pub(super) fn count_cut(&mut self, made: ir::Value, kind: Cut) {
+        if crate::driver::counting_cuts() {
+            let kind = self.e.fb.ins().iconst(types::I64, kind as i64);
+            self.e.call_rt(Rt::Cut, &[made, kind]);
+        }
     }
 
     /// Whether an operand is a local that holds a text in place.
