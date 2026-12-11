@@ -12656,7 +12656,11 @@ no lock. The runtime's unit tests, and a runtime built with
 examples and the models with, count each thread's claims not delivered,
 and fault if one is left where the thread parks, a task switches out, a
 thread waits for the baton, or a task waits for a delivery; a `Claim`
-dropped undelivered faults there too. A release pays nothing for it. So
+dropped undelivered faults there too. The count is read and changed by a
+function never inlined, as `worker` is: `block_fully` parks in a loop,
+and its task may go on on another thread, whose count is the one to read;
+inlined, the loop kept the count's address from before the switch, and
+fs_watch.to faulted in 7 runs of 10. A release pays nothing for it. So
 a task that waits for a delivery never waits for a claimer that needs
 its worker. With one worker, as `TONDO_WORKERS=1`, `--schedules`, a
 recorded run and its replay have, a task of that worker delivers its

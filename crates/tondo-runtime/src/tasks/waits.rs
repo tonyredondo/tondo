@@ -111,7 +111,7 @@ impl Wait {
         debug_assert!(index <= CANCELLED);
         self.fired.compare_exchange(NONE, index << 1, Ordering::AcqRel, Ordering::Acquire).ok()?;
         #[cfg(any(debug_assertions, feature = "heap-checks"))]
-        UNDELIVERED.set(UNDELIVERED.get() + 1);
+        undelivered(1);
         Some(Claim(self))
     }
 
@@ -308,7 +308,7 @@ impl Claim {
             fired.store(fired.load(Ordering::Relaxed) | DELIVERED, Ordering::Release);
         }
         #[cfg(any(debug_assertions, feature = "heap-checks"))]
-        UNDELIVERED.set(UNDELIVERED.get() - 1);
+        undelivered(-1);
     }
 }
 
@@ -328,13 +328,26 @@ thread_local! {
     static UNDELIVERED: Cell<usize> = const { Cell::new(0) };
 }
 
+/// This thread's claims not delivered, once changed by `by`. Never inlined,
+/// as `worker` is not: a function that parks in a loop, as `block_fully`,
+/// would otherwise keep the thread-local's address from before a switch, and
+/// read the count of the thread its task left.
+#[cfg(any(debug_assertions, feature = "heap-checks"))]
+#[inline(never)]
+fn undelivered(by: isize) -> usize {
+    UNDELIVERED.with(|count| {
+        count.set(count.get().wrapping_add_signed(by));
+        count.get()
+    })
+}
+
 /// Where a thread could wait, for another task or the baton: a claim it
 /// made and has not delivered would hold a task that may be the one to
 /// run next, here or on the only worker (decision 392).
 #[inline(always)]
 pub(crate) fn none_undelivered(at: &str) {
     #[cfg(any(debug_assertions, feature = "heap-checks"))]
-    if UNDELIVERED.get() != 0 {
+    if undelivered(0) != 0 {
         runtime_fault(&format!("{at} with a claim of a wait not delivered"));
     }
     let _ = at;
@@ -430,7 +443,7 @@ mod tests {
         // as its delivery would.
         std::mem::forget(wait.claim(3).expect("a wait no one claimed"));
         #[cfg(any(debug_assertions, feature = "heap-checks"))]
-        UNDELIVERED.set(UNDELIVERED.get() - 1);
+        undelivered(-1);
         let (waiting, (entered, runner)) = (wait.clone(), std::sync::mpsc::channel());
         let task = std::thread::spawn(move || {
             kept();
