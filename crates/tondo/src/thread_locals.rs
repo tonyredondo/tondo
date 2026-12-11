@@ -19,7 +19,7 @@
 
 use object::{Object, ObjectSection, ObjectSymbol};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 /// The uses the runtime's state keeps safe, as its task cannot leave its
 /// thread between the address and its use: a part of the function's name,
@@ -254,7 +254,10 @@ impl Isa {
                 "ret" | "retf" => Return,
                 "ud2" | "int3" | "hlt" => Stop,
                 m if m.starts_with('j') => Branch,
-                "cmp" | "test" | "push" | "bt" | "nop" => NoWrite,
+                "cmp" | "test" | "bt" | "nop" => NoWrite,
+                "push" => Push,
+                "pop" => Pop,
+                "leave" => Leave,
                 m if m.starts_with("cmov") => Join,
                 "mov" | "movabs" | "lea" => Copy,
                 "add" | "sub" | "adc" | "sbb" | "or" | "and" => Join,
@@ -304,9 +307,14 @@ enum Kind {
     /// Its first operand's register takes its own value and the others'.
     Join,
     Swap,
-    /// Its first operand stored to the memory of its last: AArch64's.
+    /// x86's: a register or a constant pushed on the stack, a register
+    /// popped from it, and the frame's pointer let go of.
+    Push,
+    Pop,
+    Leave,
+    /// Its first operands stored to the memory after them: AArch64's.
     Store,
-    /// Its two first registers loaded from the memory of its last.
+    /// Its first registers loaded from the memory after them.
     LoadPair,
     /// Its first operand takes a value made of none of its others.
     Other,
@@ -492,14 +500,67 @@ fn read_object(file: &object::File, out: &mut Vec<Function>) {
 
 /// What a register or a slot of the frame holds that this follows: what
 /// leads to a thread-local, as its descriptor or offset, or its address,
-/// with the call that may have switched the task since it was made.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+/// with the call that may have switched the task since it was made: names
+/// and calls by their numbers in the function's `Flow`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Held {
-    Descriptor(String),
-    Address(String, Option<(usize, String)>),
+    Descriptor(u32),
+    Address(u32, Option<u32>),
 }
 
-type State = HashMap<String, BTreeSet<Held>>;
+/// A register, by the number of its name; a slot of the frame, by its
+/// offset from where the stack's pointer is when the function starts; or,
+/// where the check lost count of the stack's or the frame's pointer, one at
+/// an offset from it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    Register(u32),
+    Slot(i64),
+    From(u32, i64),
+}
+
+/// What the registers and slots hold before an instruction, and where the
+/// stack's and the frame's pointers are from the stack's at the start,
+/// while the check can count them.
+#[derive(Clone)]
+struct State {
+    places: BTreeMap<Place, BTreeSet<Held>>,
+    stack: Option<i64>,
+    frame: Option<i64>,
+}
+
+impl State {
+    fn get(&self, place: Place) -> BTreeSet<Held> {
+        self.places.get(&place).cloned().unwrap_or_default()
+    }
+
+    fn set(&mut self, place: Place, value: BTreeSet<Held>) {
+        if value.is_empty() {
+            self.places.remove(&place);
+        } else {
+            self.places.insert(place, value);
+        }
+    }
+
+    /// Takes in what `other` holds, from another path; whether that
+    /// changed it.
+    fn merge(&mut self, other: &State) -> bool {
+        let mut changed = false;
+        for (place, value) in &other.places {
+            let entry = self.places.entry(*place).or_default();
+            let size = entry.len();
+            entry.extend(value.iter().copied());
+            changed |= entry.len() != size;
+        }
+        for (mine, theirs) in [(&mut self.stack, other.stack), (&mut self.frame, other.frame)] {
+            if mine.is_some() && *mine != theirs {
+                *mine = None;
+                changed = true;
+            }
+        }
+        changed
+    }
+}
 
 /// The thread's own pointer, before an offset names a thread-local of it.
 const POINTER: &str = "the thread's pointer";
@@ -543,13 +604,49 @@ fn memory(operand: &str) -> bool {
     operand.contains('[')
 }
 
-/// A slot of the frame an operand names: memory at a fixed offset from the
-/// stack's or the frame's pointer.
-fn slot(isa: Isa, operand: &str) -> Option<String> {
-    let inner = &operand[operand.find('[')?..=operand.rfind(']')?];
-    match registers(isa, inner).as_slice() {
-        [base] if isa.frame().contains(&base.as_str()) => Some(format!("slot {inner}")),
-        _ => None,
+/// The register and the offset an operand's memory is at, when it is one
+/// register and a constant: `[rbp - 0x50]`, `[sp, #0x10]` or `[sp, #-0x10]!`.
+fn based(isa: Isa, operand: &str) -> Option<(String, i64)> {
+    let inner = &operand[operand.find('[')? + 1..operand.rfind(']')?];
+    let (mut base, mut offset, mut sign) = (None, 0, 1);
+    for word in inner.split([' ', ',']).filter(|w| !w.is_empty()) {
+        match word {
+            "+" => sign = 1,
+            "-" => sign = -1,
+            _ => match isa.register(word) {
+                Some(register) => {
+                    if base.replace(register).is_some() {
+                        return None;
+                    }
+                }
+                None => {
+                    offset += sign * immediate(word)?;
+                    sign = 1;
+                }
+            },
+        }
+    }
+    Some((base?, offset))
+}
+
+/// A constant operand: `0x58`, `#0x10`, `#-0x10`, or `0xffffffffffffff80`
+/// for -0x80.
+fn immediate(word: &str) -> Option<i64> {
+    let word = word.trim_start_matches('#');
+    let (negative, digits) = word.strip_prefix('-').map_or((false, word), |d| (true, d));
+    let value = match digits.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16).ok()? as i64,
+        None => digits.parse().ok()?,
+    };
+    Some(if negative { -value } else { value })
+}
+
+/// The bytes a register of a pair takes in memory.
+fn width(register: &str) -> i64 {
+    match register.chars().next() {
+        Some('w' | 's') => 4,
+        Some('q') => 16,
+        _ => 8,
     }
 }
 
@@ -563,30 +660,123 @@ fn branch(isa: Isa, instruction: &Instruction, operand: &str) -> Option<usize> {
     usize::try_from(to).ok()
 }
 
-fn held(state: &State, place: &str) -> BTreeSet<Held> {
-    state.get(place).cloned().unwrap_or_default()
+/// The names of registers and thread-locals, and the calls, a function's
+/// flow numbers, and how it reads operands.
+struct Flow {
+    isa: Isa,
+    names: Vec<String>,
+    numbers: HashMap<String, u32>,
+    calls: Vec<(usize, String)>,
 }
 
-fn set(state: &mut State, place: String, value: BTreeSet<Held>) {
-    if value.is_empty() {
-        state.remove(&place);
-    } else {
-        state.insert(place, value);
+impl Flow {
+    fn new(isa: Isa) -> Flow {
+        let mut flow = Flow { isa, names: Vec::new(), numbers: HashMap::new(), calls: Vec::new() };
+        flow.number(POINTER);
+        flow
+    }
+
+    fn number(&mut self, name: &str) -> u32 {
+        if let Some(&n) = self.numbers.get(name) {
+            return n;
+        }
+        let n = self.names.len() as u32;
+        self.names.push(name.to_string());
+        self.numbers.insert(name.to_string(), n);
+        n
+    }
+
+    /// A call by where it is, the same each time the flow comes to it.
+    fn call(&mut self, at: usize, target: &str) -> u32 {
+        match self.calls.iter().position(|(a, _)| *a == at) {
+            Some(n) => n as u32,
+            None => {
+                self.calls.push((at, target.to_string()));
+                self.calls.len() as u32 - 1
+            }
+        }
+    }
+
+    fn register(&mut self, name: &str) -> Place {
+        Place::Register(self.number(name))
+    }
+
+    /// The registers an operand names.
+    fn registers(&mut self, operand: &str) -> Vec<Place> {
+        registers(self.isa, operand).iter().map(|r| self.register(r)).collect()
+    }
+
+    /// What the registers an operand names hold, together.
+    fn held(&mut self, state: &State, operand: &str) -> BTreeSet<Held> {
+        self.registers(operand).into_iter().flat_map(|r| state.get(r)).collect()
+    }
+
+    /// Whether `register` is the stack's pointer, or the frame's.
+    fn pointer(&self, register: &str) -> Option<bool> {
+        let [stack, frame] = self.isa.frame() else { unreachable!() };
+        match register {
+            r if r == *stack => Some(true),
+            r if r == *frame => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Where the stack's or the frame's pointer is, from the stack's at the
+    /// start.
+    fn at(&self, state: &State, register: &str) -> Option<i64> {
+        match self.pointer(register)? {
+            true => state.stack,
+            false => state.frame,
+        }
+    }
+
+    /// Counts a write to the stack's or the frame's pointer `register`.
+    fn moved(&self, state: &mut State, register: &str, to: Option<i64>) {
+        match self.pointer(register) {
+            Some(true) => state.stack = to,
+            Some(false) => state.frame = to,
+            None => {}
+        }
+    }
+
+    /// The slot of the frame at `extra` bytes past where an operand's
+    /// memory is, when it is at a constant from the stack's or the frame's
+    /// pointer.
+    fn slot(&mut self, state: &State, operand: &str, extra: i64) -> Option<Place> {
+        let (base, offset) = based(self.isa, operand)?;
+        self.pointer(&base)?;
+        Some(match self.at(state, &base) {
+            Some(at) => Place::Slot(at + offset + extra),
+            None => Place::From(self.number(&base), offset + extra),
+        })
+    }
+
+    /// Counts what an AArch64 load or store with `!` or a constant after
+    /// its memory does to the stack's or the frame's pointer it is at.
+    fn written_back(&self, state: &mut State, operands: &[&str]) {
+        let Some(m) = operands.iter().position(|o| memory(o)) else { return };
+        let Some((base, offset)) = based(self.isa, operands[m]) else { return };
+        let by = match operands.get(m + 1) {
+            Some(after) if self.isa == Isa::Arm => immediate(after),
+            _ if operands[m].ends_with('!') => Some(offset),
+            _ => return,
+        };
+        let to = self.at(state, &base).zip(by).map(|(at, by)| at + by);
+        self.moved(state, &base, to);
     }
 }
 
 /// What a value made of these holds: an offset added to the thread's
 /// pointer is the address of the thread-local the offset names.
 fn joined(mut value: BTreeSet<Held>) -> BTreeSet<Held> {
-    let names: Vec<String> =
-        value.iter().filter_map(|h| if let Held::Descriptor(n) = h { Some(n.clone()) } else { None }).collect();
-    let pointers: Vec<Held> =
-        value.iter().filter(|h| matches!(h, Held::Address(n, _) if n == POINTER)).cloned().collect();
-    if let (Some(name), false) = (names.first(), pointers.is_empty()) {
+    let names: Vec<u32> =
+        value.iter().filter_map(|h| if let Held::Descriptor(n) = h { Some(*n) } else { None }).collect();
+    let pointers: Vec<Held> = value.iter().filter(|h| matches!(h, Held::Address(0, _))).copied().collect();
+    if let (Some(&name), false) = (names.first(), pointers.is_empty()) {
         for pointer in pointers {
             value.remove(&pointer);
             if let Held::Address(_, by) = pointer {
-                value.insert(Held::Address(name.clone(), by));
+                value.insert(Held::Address(name, by));
             }
         }
         value.retain(|h| !matches!(h, Held::Descriptor(_)));
@@ -727,71 +917,74 @@ fn stale_uses(
         .collect();
     let landings: Vec<usize> =
         (1..body.len()).filter(|&i| ends(i - 1) || kinds[i - 1].0 == Kind::Branch || branched.contains(&i)).collect();
+    let mut flow = Flow::new(isa);
     let mut states: Vec<Option<State>> = vec![None; body.len()];
     // In the order of the code, which takes each block once its paths in
     // are done, but around loops.
     let mut work = BTreeSet::from([0]);
-    states[0] = Some(State::new());
-    let mut found = BTreeSet::new();
+    states[0] = Some(State { places: BTreeMap::new(), stack: Some(0), frame: None });
+    let mut found: BTreeSet<(u32, usize, u32)> = BTreeSet::new();
     while let Some(i) = work.pop_first() {
-        let mut state = states[i].clone().unwrap_or_default();
+        let Some(mut state) = states[i].clone() else { continue };
         let instruction = &body[i];
         let (kind, operands, mnemonic) = &kinds[i];
         let (kind, mnemonic) = (*kind, *mnemonic);
         // A use: memory at a stale address.
         if mnemonic != "lea" && !mnemonic.starts_with("nop") && !mnemonic.starts_with("prfm") {
             for operand in operands.iter().filter(|o| memory(o)) {
-                for register in registers(isa, operand) {
-                    for value in held(&state, &register) {
-                        if let Held::Address(name, Some((at, by))) = value {
-                            found.insert((name, instruction.at, at, by));
-                        }
+                for value in flow.held(&state, operand) {
+                    if let Held::Address(name, Some(call)) = value {
+                        found.insert((name, instruction.at, call));
                     }
                 }
             }
         }
         let first = operands.first().copied().unwrap_or("");
+        let destination = registers(isa, first).into_iter().next().filter(|_| !memory(first));
         let mut next = if i + 1 < body.len() { vec![i + 1] } else { vec![] };
         if isa.thread_pointer(&instruction.text) {
-            for register in registers(isa, first) {
-                set(&mut state, register, BTreeSet::from([Held::Address(POINTER.into(), None)]));
+            for register in flow.registers(first) {
+                state.set(register, BTreeSet::from([Held::Address(0, None)]));
             }
         } else {
             match kind {
                 Kind::Call => {
                     let target = instruction.target.as_deref();
                     // What the call is given: its operand and first argument.
-                    let mut given: BTreeSet<Held> = BTreeSet::new();
-                    for register in registers(isa, first).into_iter().chain([isa.clobbered()[0].to_string()]) {
-                        given.extend(held(&state, &register));
-                    }
+                    let mut given = flow.held(&state, first);
+                    given.extend(flow.held(&state, isa.clobbered()[0]));
                     if isa == Isa::X86 {
-                        given.extend(held(&state, "rdi"));
+                        given.extend(flow.held(&state, "rdi"));
                     }
-                    let mut names: Vec<String> = given
+                    let mut names: Vec<u32> = given
                         .iter()
-                        .filter_map(|h| if let Held::Descriptor(n) = h { Some(n.clone()) } else { None })
+                        .filter_map(|h| if let Held::Descriptor(n) = h { Some(*n) } else { None })
                         .collect();
-                    names.extend(instruction.thread_local.clone());
+                    if let Some(name) = &instruction.thread_local {
+                        names.push(flow.number(&thread_local_name(name)));
+                    }
                     let finds = target.is_some_and(|t| t.ends_with("tls_get_addr") || t.ends_with("tlv_get_addr"))
                         || (target.is_none() && !names.is_empty());
                     for register in isa.clobbered() {
-                        state.remove(*register);
+                        let register = flow.register(register);
+                        state.places.remove(&register);
                     }
-                    if finds && let Some(name) = names.first() {
+                    if finds && let Some(&name) = names.first() {
                         let made = match gives_address {
-                            true => Held::Address(name.clone(), None),
-                            false => Held::Descriptor(name.clone()),
+                            true => Held::Address(name, None),
+                            false => Held::Descriptor(name),
                         };
-                        set(&mut state, isa.result().into(), BTreeSet::from([made]));
+                        let result = flow.register(isa.result());
+                        state.set(result, BTreeSet::from([made]));
                     } else if let Some(target) = target
                         && switching.contains(target)
                     {
-                        for value in state.values_mut() {
+                        let call = flow.call(instruction.at, target);
+                        for value in state.places.values_mut() {
                             *value = std::mem::take(value)
                                 .into_iter()
                                 .map(|h| match h {
-                                    Held::Address(n, None) => Held::Address(n, Some((instruction.at, target.into()))),
+                                    Held::Address(n, None) => Held::Address(n, Some(call)),
                                     other => other,
                                 })
                                 .collect();
@@ -814,94 +1007,155 @@ fn stale_uses(
                 }
                 Kind::Return | Kind::Stop => next.clear(),
                 Kind::NoWrite => {}
-                Kind::Store => {
-                    if let Some(place) = operands.iter().rev().find(|o| memory(o)).and_then(|o| slot(isa, o)) {
-                        let stored: Vec<&&str> = operands.iter().filter(|o| !memory(o)).collect();
-                        for (n, operand) in stored.iter().enumerate() {
-                            let value = registers(isa, operand).first().map(|r| held(&state, r)).unwrap_or_default();
-                            set(&mut state, format!("{place} {n}"), value);
-                        }
+                Kind::Push => {
+                    let value = flow.held(&state, first);
+                    state.stack = state.stack.map(|at| at - 8);
+                    if let Some(at) = state.stack {
+                        state.set(Place::Slot(at), value);
                     }
                 }
-                Kind::LoadPair => {
-                    let place = operands.iter().rev().find(|o| memory(o)).and_then(|o| slot(isa, o));
-                    for (n, operand) in operands.iter().take(2).enumerate() {
-                        let value = place.as_ref().map(|p| held(&state, &format!("{p} {n}"))).unwrap_or_default();
-                        for register in registers(isa, operand) {
-                            set(&mut state, register, value.clone());
-                        }
+                Kind::Pop => {
+                    let value = state.stack.map(|at| state.get(Place::Slot(at))).unwrap_or_default();
+                    state.stack = state.stack.map(|at| at + 8);
+                    if let Some(register) = &destination {
+                        let place = flow.register(register);
+                        state.set(place, value);
+                        flow.moved(&mut state, register, None);
                     }
+                }
+                Kind::Leave => {
+                    // The stack's pointer to the frame's, and the frame's
+                    // popped.
+                    state.stack = state.frame.map(|at| at + 8);
+                    state.frame = None;
+                }
+                Kind::Store | Kind::LoadPair => {
+                    let m = operands.iter().position(|o| memory(o)).unwrap_or(operands.len());
+                    let mut extra = 0;
+                    for operand in &operands[..m] {
+                        let place = flow.slot(&state, operands.get(m).copied().unwrap_or(""), extra);
+                        if kind == Kind::Store {
+                            let value = flow.held(&state, operand);
+                            if let Some(place) = place {
+                                state.set(place, value);
+                            }
+                        } else {
+                            let value = place.map(|p| state.get(p)).unwrap_or_default();
+                            for register in registers(isa, operand) {
+                                let place = flow.register(&register);
+                                state.set(place, value.clone());
+                                flow.moved(&mut state, &register, None);
+                            }
+                        }
+                        extra += width(operand);
+                    }
+                    flow.written_back(&mut state, operands);
                 }
                 Kind::Copy => {
                     let source = operands.get(1).copied().unwrap_or("");
-                    let mut value = if mnemonic == "lea" {
-                        registers(isa, source).iter().flat_map(|r| held(&state, r)).collect()
-                    } else if memory(source) {
-                        match slot(isa, source) {
-                            Some(place) => held(&state, &format!("{place} 0")),
-                            // Through a descriptor, what it points to leads to
-                            // the thread-local too.
-                            None => registers(isa, source)
-                                .iter()
-                                .flat_map(|r| held(&state, r))
-                                .filter(|h| matches!(h, Held::Descriptor(_)))
-                                .collect(),
-                        }
-                    } else {
-                        registers(isa, source).first().map(|r| held(&state, r)).unwrap_or_default()
-                    };
-                    if let Some(name) = &instruction.thread_local
-                        && !value.iter().any(|h| matches!(h, Held::Address(..)))
+                    if let Some(register) = destination.as_deref()
+                        && flow.pointer(register).is_some()
                     {
-                        value = BTreeSet::from([Held::Descriptor(thread_local_name(name))]);
-                    }
-                    if memory(first) {
-                        if let Some(place) = slot(isa, first) {
-                            set(&mut state, format!("{place} 0"), value);
-                        }
+                        // The stack's or the frame's pointer set from the other.
+                        let to = match mnemonic {
+                            "lea" => {
+                                based(isa, source).and_then(|(base, offset)| Some(flow.at(&state, &base)? + offset))
+                            }
+                            _ if !memory(source) => registers(isa, source).first().and_then(|r| flow.at(&state, r)),
+                            _ => None,
+                        };
+                        flow.moved(&mut state, register, to);
                     } else {
-                        for register in registers(isa, first) {
-                            set(&mut state, register, value.clone());
+                        let mut value = if mnemonic == "lea" {
+                            flow.held(&state, source)
+                        } else if memory(source) {
+                            match flow.slot(&state, source, 0) {
+                                Some(place) => state.get(place),
+                                // Through a descriptor, what it points to leads to
+                                // the thread-local too.
+                                None => flow
+                                    .held(&state, source)
+                                    .into_iter()
+                                    .filter(|h| matches!(h, Held::Descriptor(_)))
+                                    .collect(),
+                            }
+                        } else {
+                            registers(isa, source).first().map(|r| flow.held(&state, r)).unwrap_or_default()
+                        };
+                        if let Some(name) = &instruction.thread_local
+                            && !value.iter().any(|h| matches!(h, Held::Address(..)))
+                        {
+                            value = BTreeSet::from([Held::Descriptor(flow.number(&thread_local_name(name)))]);
                         }
+                        if memory(first) {
+                            if let Some(place) = flow.slot(&state, first, 0) {
+                                state.set(place, value);
+                            }
+                        } else {
+                            for register in flow.registers(first) {
+                                state.set(register, value.clone());
+                            }
+                        }
+                    }
+                    if isa == Isa::Arm {
+                        flow.written_back(&mut state, operands);
                     }
                 }
                 Kind::Join => {
-                    if !memory(first) {
+                    if let Some(register) = destination.as_deref()
+                        && flow.pointer(register).is_some()
+                    {
+                        // The stack's or the frame's pointer moved by a
+                        // constant: `sub rsp, 0x58`, `add x29, sp, #0x10`.
+                        let (from, by): (Option<String>, &str) = match operands.as_slice() {
+                            [_, by] => (Some(register.to_string()), by),
+                            [_, from, by] => (registers(isa, from).into_iter().next(), by),
+                            _ => (None, ""),
+                        };
+                        let sign = match mnemonic {
+                            "add" => Some(1),
+                            "sub" => Some(-1),
+                            _ => None,
+                        };
+                        let to = from
+                            .and_then(|f| flow.at(&state, &f))
+                            .zip(sign.zip(immediate(by)))
+                            .map(|(at, (sign, by))| at + sign * by);
+                        flow.moved(&mut state, register, to);
+                    } else if !memory(first) {
                         // Two operands, as x86's: the first is also read.
                         let sources = if operands.len() == 2 { &operands[..] } else { &operands[1..] };
-                        let mut value: BTreeSet<Held> = sources
-                            .iter()
-                            .filter(|o| !memory(o))
-                            .flat_map(|o| registers(isa, o))
-                            .flat_map(|r| held(&state, &r))
-                            .collect();
+                        let mut value: BTreeSet<Held> =
+                            sources.iter().filter(|o| !memory(o)).flat_map(|o| flow.held(&state, o)).collect();
                         if let Some(name) = &instruction.thread_local {
-                            value.insert(Held::Descriptor(thread_local_name(name)));
+                            value.insert(Held::Descriptor(flow.number(&thread_local_name(name))));
                         }
-                        for register in registers(isa, first) {
-                            set(&mut state, register, joined(value.clone()));
+                        for register in flow.registers(first) {
+                            state.set(register, joined(value.clone()));
                         }
                     }
                 }
                 Kind::Swap => {
                     let (a, b) = (operands.first().copied().unwrap_or(""), operands.get(1).copied().unwrap_or(""));
-                    match (memory(a), memory(b), registers(isa, a).first(), registers(isa, b).first()) {
+                    match (memory(a), memory(b), flow.registers(a).first().copied(), flow.registers(b).first().copied())
+                    {
                         (false, false, Some(a), Some(b)) => {
-                            let (va, vb) = (held(&state, a), held(&state, b));
-                            set(&mut state, a.clone(), vb);
-                            set(&mut state, b.clone(), va);
+                            let (va, vb) = (state.get(a), state.get(b));
+                            state.set(a, vb);
+                            state.set(b, va);
                         }
                         (true, false, _, Some(r)) | (false, true, Some(r), _) => {
-                            state.remove(r);
+                            state.places.remove(&r);
                         }
                         _ => {}
                     }
                 }
                 Kind::Other => {
-                    if !memory(first) {
-                        for register in registers(isa, first) {
-                            state.remove(&register);
+                    if let Some(register) = &destination {
+                        for place in flow.registers(first) {
+                            state.places.remove(&place);
                         }
+                        flow.moved(&mut state, register, None);
                     }
                 }
             }
@@ -912,23 +1166,20 @@ fn stale_uses(
                     *slot = Some(state.clone());
                     true
                 }
-                Some(old) => {
-                    let mut changed = false;
-                    for (place, value) in &state {
-                        let entry = old.entry(place.clone()).or_default();
-                        let size = entry.len();
-                        entry.extend(value.iter().cloned());
-                        changed |= entry.len() != size;
-                    }
-                    changed
-                }
+                Some(old) => old.merge(&state),
             };
             if changed {
                 work.insert(n);
             }
         }
     }
-    found.into_iter().map(|(name, at, by_at, by)| (thread_local_name(&name), at, by_at, by)).collect()
+    found
+        .into_iter()
+        .map(|(name, at, call)| {
+            let (call_at, target) = flow.calls[call as usize].clone();
+            (flow.names[name as usize].clone(), at, call_at, target)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1050,6 +1301,91 @@ mod tests {
             ],
         );
         assert_eq!(uses(Isa::X86, false, vec![x86]), [found("user", "FOO", &[0x24], 0x14)]);
+    }
+
+    #[test]
+    fn a_slot_is_the_same_by_the_stack_or_the_frame() {
+        let x86 = function(
+            "user",
+            &[
+                "push rbp",
+                "mov rbp, rsp",
+                "sub rsp, 0x20",
+                "lea rdi, qword [rip] ; tls FOO",
+                "call $+0x0 ; call __tls_get_addr",
+                "mov qword [rbp - 0x10], rax",
+                "call $+0x0 ; call park",
+                "mov rcx, qword [rsp + 0x10]",
+                "mov rax, qword [rcx]",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::X86, false, vec![x86]), [found("user", "FOO", &[0x20], 0x18)]);
+        let arm = function(
+            "user",
+            &[
+                "stp x29, x30, [sp, #-0x20]!",
+                "mov x29, sp",
+                "mrs x8, tpidr_el0",
+                "add x19, x8, #0x0 ; tls FOO",
+                "str x19, [x29, #0x18]",
+                "bl $+0x0 ; call park",
+                "ldr x9, [sp, #0x18]",
+                "ldr x0, [x9]",
+                "ldp x29, x30, [sp], #0x20",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::Arm, false, vec![arm]), [found("user", "FOO", &[0x1c], 0x14)]);
+    }
+
+    #[test]
+    fn a_register_of_a_pair_is_a_slot_of_its_own() {
+        let stored = function(
+            "stored",
+            &[
+                "mrs x8, tpidr_el0",
+                "add x19, x8, #0x0 ; tls FOO",
+                "stp x20, x19, [sp, #0x10]",
+                "bl $+0x0 ; call park",
+                "ldr x9, [sp, #0x18]",
+                "ldr x0, [x9]",
+                "ret",
+            ],
+        );
+        let loaded = function(
+            "loaded",
+            &[
+                "mrs x8, tpidr_el0",
+                "add x19, x8, #0x0 ; tls FOO",
+                "str x19, [sp, #0x18]",
+                "bl $+0x0 ; call park",
+                "ldp x20, x9, [sp, #0x10]",
+                "ldr x0, [x9]",
+                "ret",
+            ],
+        );
+        assert_eq!(
+            uses(Isa::Arm, false, vec![stored, loaded]),
+            [found("stored", "FOO", &[0x14], 0xc), found("loaded", "FOO", &[0x14], 0xc)]
+        );
+    }
+
+    #[test]
+    fn a_pushed_register_is_a_slot() {
+        let x86 = function(
+            "user",
+            &[
+                "lea rdi, qword [rip] ; tls FOO",
+                "call $+0x0 ; call __tls_get_addr",
+                "push rax",
+                "call $+0x0 ; call park",
+                "pop rbx",
+                "mov rax, qword [rbx]",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::X86, false, vec![x86]), [found("user", "FOO", &[0x14], 0xc)]);
     }
 
     #[test]
