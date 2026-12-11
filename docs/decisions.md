@@ -12988,3 +12988,12 @@ and on a panic after `next()`, a panic carried out of a `recover` by a
 `return` or by a `defer` that ends there, `select` reading zeros, and a
 leak in a live build. In tests/cases/run/recover_task_in_cleanup.to the
 cleanup that met the panic no longer goes on, and a second one runs.
+
+The rule's first gate failed on examples/chat, where no case had led it:
+a `defer` whose function gives itself a second with `within`, inlined
+into the cleanup of a function that holds a task. The rule took the
+code after that `within`'s catch as code that goes on, and asked for a
+check after the release in the cleanup. The way after the catch of a
+`recover` or a `within` is now the way where it was entered, and
+tests/cases/run/recover_within_in_a_cleanup.to holds it. A new rule of
+verify.rs runs over examples/ before its gate.

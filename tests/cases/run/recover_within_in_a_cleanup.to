@@ -1,0 +1,35 @@
+// A `defer` that gives itself a second with `within`, as one in a cancelled
+// task does, run in the cleanup of a panic: its `within` ends there, and the
+// cleanup goes on, letting go of the task the function holds, with no check
+// for the unwinding after it (the MIR's check takes the code after the
+// `within` as the cleanup it still is, when the release build inlines it).
+import std.console
+import std.time
+
+fn one(): Int {
+    1
+}
+
+/// A cleanup that gives itself a second, as one in a cancelled task does.
+fn leave(id: Int) {
+    _ = within time.seconds(1) { console.println("left {id}") }
+}
+
+fn work(id: Int) {
+    let job = spawn one()
+    defer leave(id)
+    if id > 0 {
+        panic("the work of {id} failed")
+    }
+    console.println("{job.wait()}")
+}
+
+fn main() {
+    match recover { work(7) } {
+        ok(_) => console.println("done")
+        err(caught) => console.println("recovered: {caught.message}")
+    }
+}
+
+// expect-stdout: left 7
+// expect-stdout: recovered: the work of 7 failed

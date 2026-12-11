@@ -913,33 +913,34 @@ fn described(body: &Body, types: &Types, statement: &Statement) -> String {
 /// Where a statement runs: in the code that goes on, inside so many
 /// `defer`s that run at the end of their scope, or in the cleanups of an
 /// unwinding, a cancellation, or a live build's statement that starts
-/// again.
+/// again, inside so many `recover`s and `within`s entered there: the
+/// catch of one of them goes on in the cleanup, as a `defer` inlined
+/// there that gives itself time with `within` does.
 #[derive(Clone, Copy, PartialEq)]
 enum Way {
     Normal(u32),
-    Cleanup,
+    Cleanup(u32),
 }
 
 impl Way {
     fn after(self, statement: &Statement) -> Way {
         use crate::hir::{Callee, StdFn};
-        match (self, statement) {
-            (_, Statement::Assign(_, rvalue, _))
-                if matches!(&**rvalue, Rvalue::Call(Callee::Std(StdFn::UnwindHold), _)) =>
-            {
-                Way::Cleanup
+        let Statement::Assign(_, rvalue, _) = statement else {
+            return match (self, statement) {
+                (Way::Normal(deep), Statement::DeferPop) => Way::Normal(deep + 1),
+                (way, _) => way,
+            };
+        };
+        let Rvalue::Call(Callee::Std(function), _) = &**rvalue else { return self };
+        match (self, function) {
+            (Way::Normal(_), StdFn::UnwindHold) => Way::Cleanup(0),
+            (Way::Cleanup(inside), StdFn::RecoverEnter | StdFn::WithinEnter) => Way::Cleanup(inside + 1),
+            (Way::Cleanup(inside), StdFn::RecoverEnd | StdFn::RecoverLeave | StdFn::WithinLeave) => {
+                Way::Cleanup(inside.saturating_sub(1))
             }
-            (_, Statement::Assign(_, rvalue, _))
-                if matches!(&**rvalue, Rvalue::Call(Callee::Std(StdFn::RecoverCatch | StdFn::WithinCatch), _)) =>
-            {
-                Way::Normal(0)
-            }
-            (Way::Normal(deep), Statement::DeferPop) => Way::Normal(deep + 1),
-            (Way::Normal(deep), Statement::Assign(_, rvalue, _))
-                if matches!(&**rvalue, Rvalue::Call(Callee::Std(StdFn::DeferEnd), _)) =>
-            {
-                Way::Normal(deep.saturating_sub(1))
-            }
+            (Way::Cleanup(0) | Way::Normal(_), StdFn::RecoverCatch | StdFn::WithinCatch) => Way::Normal(0),
+            (Way::Cleanup(inside), StdFn::RecoverCatch | StdFn::WithinCatch) => Way::Cleanup(inside - 1),
+            (Way::Normal(deep), StdFn::DeferEnd) => Way::Normal(deep.saturating_sub(1)),
             (way, _) => way,
         }
     }
@@ -948,8 +949,8 @@ impl Way {
     fn meet(self, other: Way) -> Way {
         match (self, other) {
             (Way::Normal(a), Way::Normal(b)) => Way::Normal(a.min(b)),
-            (Way::Normal(a), Way::Cleanup) | (Way::Cleanup, Way::Normal(a)) => Way::Normal(a),
-            (Way::Cleanup, Way::Cleanup) => Way::Cleanup,
+            (Way::Normal(a), Way::Cleanup(_)) | (Way::Cleanup(_), Way::Normal(a)) => Way::Normal(a),
+            (Way::Cleanup(a), Way::Cleanup(b)) => Way::Cleanup(a.min(b)),
         }
     }
 }
@@ -1000,7 +1001,10 @@ fn cleanups(body: &Body) -> Vec<Option<Way>> {
         });
         for to in successors(&data.terminator) {
             let given = match unwound {
-                Some(unwind) if unwind.0 as usize == to => Way::Cleanup,
+                Some(unwind) if unwind.0 as usize == to => match way {
+                    Way::Normal(_) => Way::Cleanup(0),
+                    cleanup => cleanup,
+                },
                 _ => way,
             };
             let met = entry[to].map_or(given, |old| old.meet(given));
