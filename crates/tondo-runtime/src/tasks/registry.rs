@@ -211,7 +211,10 @@ pub(crate) fn live_tasks() -> usize {
     tasks().len()
 }
 
-/// The tasks alive now.
+/// The tasks alive now. Never inlined: a set's keys are a thread-local of
+/// Rust's, whose address a caller that waits between two sets would take
+/// once, for the thread it left.
+#[inline(never)]
 pub(crate) fn alive() -> std::collections::HashSet<usize> {
     tasks().iter().copied().filter(|&task| !serves(task)).collect()
 }

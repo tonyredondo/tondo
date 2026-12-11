@@ -305,6 +305,10 @@ impl State {
 
     /// Restores the directory and the environment; the tasks the test
     /// started that are still alive, each where it waits and was started.
+    /// Never inlined: the map of the environment reads a thread-local of
+    /// Rust's, its keys, whose address the loop of tests, which sleeps
+    /// here, would take once, for the thread its task left.
+    #[inline(never)]
     fn restore(self) -> Vec<String> {
         if let Some(directory) = &self.directory {
             let _ = std::env::set_current_dir(directory);
