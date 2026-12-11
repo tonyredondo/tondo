@@ -504,7 +504,7 @@ pub unsafe extern "C" fn tondo_rt_channel_send(sender: *mut SenderObject, value:
         }
         if let Some(woken) = try_send(c, value) {
             unlock(&c.lock);
-            woken.into_iter().for_each(Claim::deliver);
+            deliver_all(woken);
             return;
         }
         let wait = Wait::new();
@@ -558,7 +558,7 @@ pub unsafe extern "C" fn tondo_rt_channel_offer(sender: *mut SenderObject, value
         }
         if let Some(woken) = try_send(c, value) {
             unlock(&c.lock);
-            woken.into_iter().for_each(Claim::deliver);
+            deliver_all(woken);
             return SENT;
         }
         if wait == 0 {
@@ -611,7 +611,7 @@ pub(crate) unsafe fn offer_new(sender: *mut SenderObject, value: *mut u8) {
         let same = c.count > 0 && (0..size).all(|at| c.buffer.byte(last + at) == *value.add(at));
         let woken = if c.closed || same { None } else { try_send(c, value) };
         unlock(&c.lock);
-        woken.flatten().into_iter().for_each(Claim::deliver);
+        deliver_all(woken.flatten());
     }
 }
 
@@ -629,7 +629,7 @@ pub(crate) unsafe fn offer_latest(sender: *mut SenderObject, value: *mut u8) {
         }
         let woken = if c.closed { None } else { try_send(c, value) };
         unlock(&c.lock);
-        woken.flatten().into_iter().for_each(Claim::deliver);
+        deliver_all(woken.flatten());
     }
 }
 
@@ -655,7 +655,7 @@ pub unsafe extern "C" fn tondo_rt_channel_receive(channel: *mut ChannelObject, o
         lock(&c.lock);
         if let Some((found, woken)) = try_receive(c, out) {
             unlock(&c.lock);
-            woken.into_iter().for_each(Claim::deliver);
+            deliver_all(woken);
             return found as u8;
         }
         let wait = Wait::new();
@@ -694,7 +694,7 @@ pub unsafe extern "C" fn tondo_rt_channel_close(sender: *mut SenderObject) {
         lock(&c.lock);
         let woken = if c.closed { Vec::new() } else { close_waits(c) };
         unlock(&c.lock);
-        woken.into_iter().for_each(Claim::deliver);
+        deliver_all(woken);
     }
 }
 
@@ -729,7 +729,7 @@ pub unsafe extern "C" fn tondo_rt_sender_release(sender: *mut SenderObject) {
         c.senders = 0;
         let woken = if !c.closed { close_waits(c) } else { Vec::new() };
         unlock(&c.lock);
-        woken.into_iter().for_each(Claim::deliver);
+        deliver_all(woken);
         tondo_rt_receiver_release(channel);
     }
 }
@@ -756,7 +756,7 @@ pub unsafe extern "C" fn tondo_rt_receiver_release(channel: *mut ChannelObject) 
                     }
                 }
                 unlock(&c.lock);
-                woken.into_iter().for_each(Claim::deliver);
+                deliver_all(woken);
             }
             return;
         }
@@ -943,7 +943,7 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
                 let taken = try_case(case);
                 unlock(&(*channel).lock);
                 if let Some(woken) = taken {
-                    woken.into_iter().for_each(Claim::deliver);
+                    deliver_all(woken);
                     return index as i64;
                 }
             }
@@ -968,7 +968,7 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
             }
             if let Some(woken) = try_case(case) {
                 unlock_all(locks);
-                woken.into_iter().for_each(Claim::deliver);
+                deliver_all(woken);
                 return index as i64;
             }
         }

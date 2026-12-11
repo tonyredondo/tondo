@@ -339,7 +339,7 @@ pub(super) unsafe fn complete(join: *mut JoinObject) -> bool {
             woken(claim);
         }
         unlock(&j.lock);
-        first.into_iter().chain(rest).for_each(Claim::deliver);
+        deliver_all(first.into_iter().chain(rest));
         detached
     }
 }

@@ -69,8 +69,13 @@ impl Poller {
         self.fd
     }
 
-    /// Ends the wait of the worker in `poll`, if any.
+    /// Ends the wait of the worker in `poll`, if any. The runtime's own
+    /// write, never the program's, so a recorded run neither records it nor
+    /// lets its baton go there, as a thread may make it with claims of waits
+    /// it has yet to deliver, or with the queue's lock (decision 392); what
+    /// the poll then returns is recorded where the poll is.
     pub(crate) fn wake(&self) {
+        let _outside = crate::replay::Outside::enter();
         let _ = self.waker.wake();
     }
 

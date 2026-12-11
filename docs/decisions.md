@@ -12653,6 +12653,24 @@ wake apart; every other caller of `schedule` and `enqueue` pays it at
 once, as before, until the scheduler's consolidation makes every
 producer's wake one.
 
+An operation that claims several waits at once, as a channel's close, a
+lock's release to its waiters, a join's end or the virtual clock's step,
+delivers every claim before it pays any wake, and a wake of the shared
+queue is chosen under the queue's lock and made after it, so that the
+wakes of a batch take no lock one of them holds. A wake may let a
+recorded run's baton go: a pinned task's wake, under `--schedules` or in
+a recorded run, ends the network's wait its stand-in may be in, by a
+write the replay's wrappers saw as the program's, which let the baton go
+and took it again with the batch's other claims undelivered, where a
+thread that takes the baton next may wait for one of them. The poller's
+wake is now the runtime's own (`replay::Outside`), never recorded and
+made again in a replay as it was made: what the network's wait then
+returns is the program's, recorded where that wait is, so the recording
+is the same. The timers, which deliver under the queue's lock, and a
+cancelled join, under its spin lock, paid that wake there before decision
+392 too. A checked build faults where a wake is paid with a claim
+undelivered, and a unit test pays a batch of two pinned tasks' wakes.
+
 Three exits give a wait away and leave without `block_fully`, and each
 ends it as `Wait::leave` does: the task claims the wait itself or, when
 another claimed it first, waits for that delivery, so nothing notifies

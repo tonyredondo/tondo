@@ -244,7 +244,7 @@ pub(super) unsafe fn cancel_task(task: *mut Task) {
         lock_unseen(&t.waiting_lock);
         let woken = if t.waiting.is_null() || t.grace.is_some() { None } else { (*t.waiting).claim(CANCELLED) };
         unlock(&t.waiting_lock);
-        woken.into_iter().for_each(Claim::deliver);
+        deliver_all(woken);
     }
 }
 
@@ -260,6 +260,6 @@ pub(crate) unsafe fn alarm(task: *mut Task) {
         lock_unseen(&t.waiting_lock);
         let woken = if t.waiting.is_null() || t.grace.is_some() { None } else { (*t.waiting).claim(CANCELLED) };
         unlock(&t.waiting_lock);
-        woken.into_iter().for_each(Claim::deliver);
+        deliver_all(woken);
     }
 }

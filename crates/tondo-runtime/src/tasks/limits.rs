@@ -56,7 +56,7 @@ impl Limit {
             }
         }
         unlock(&self.lock);
-        woken.into_iter().for_each(Claim::deliver);
+        deliver_all(woken);
     }
 }
 

@@ -137,7 +137,7 @@ pub unsafe extern "C" fn tondo_rt_group_add(group: *mut GroupObject, join: *mut 
             None
         };
         unlock(&j.lock);
-        woken.into_iter().for_each(Claim::deliver);
+        deliver_all(woken);
     }
 }
 

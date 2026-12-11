@@ -299,11 +299,41 @@ fn domain_to_wake(queue: &Queue, here: usize) -> Option<usize> {
 
 /// Wakes a worker that sleeps in `domain` to look for tasks there.
 fn wake_in(mut queue: MutexGuard<'static, Queue>, domain: usize) {
+    let woken = waking_in(&mut queue, domain);
+    drop(queue);
+    woken.wake();
+}
+
+/// `wake_in` under the queue's lock: the wake it then makes.
+fn waking_in(queue: &mut Queue, domain: usize) -> Woken {
     queue.waking[domain] = true;
     SEEKING[domain].store(true, Ordering::SeqCst);
-    let asleep = asleep_in(&queue, domain);
-    drop(queue);
-    asleep.notify_one();
+    Woken::Asleep(asleep_in(queue, domain))
+}
+
+/// A wake chosen under the queue's lock and made once it is let go.
+pub(super) enum Woken {
+    Nothing,
+    Asleep(&'static Condvar),
+    /// The worker that waits for the network's events.
+    Polling,
+    /// None asleep and every worker busy: the monitor watches.
+    Busy,
+}
+
+impl Woken {
+    fn wake(self) {
+        match self {
+            Woken::Nothing => {}
+            Woken::Asleep(asleep) => asleep.notify_one(),
+            Woken::Polling => {
+                if let Some(poller) = crate::poll::poller() {
+                    poller.wake();
+                }
+            }
+            Woken::Busy => watch_busy(),
+        }
+    }
 }
 
 /// A domain where a worker sleeps, `here` first.
@@ -420,7 +450,13 @@ fn enqueue_owing(task: *mut Task) -> Owed {
     if looks_next() || seeking_anywhere() {
         return Owed::Nothing;
     }
-    Owed::Shared(queue)
+    // One worker woken at a time, not one for each task: the one woken
+    // wakes the next if it finds more.
+    let woken = match domain_asleep(&queue, super::domains::here()) {
+        Some(domain) => waking_in(&mut queue, domain),
+        None => waking_one(&queue),
+    };
+    Owed::Shared(woken)
 }
 
 /// The wake that making a task runnable owes once the task is pushed.
@@ -433,14 +469,18 @@ pub(super) enum Owed {
     NextIdle,
     /// The first in this worker's own queue.
     Own,
-    /// In the queue every worker takes from, whose lock it holds.
-    Shared(MutexGuard<'static, Queue>),
+    /// In the queue every worker takes from: the wake chosen under its
+    /// lock, so that the wakes of a batch take no lock that one holds.
+    Shared(Woken),
     /// A task pinned to its thread, which waits there.
     Pinned,
 }
 
 impl Owed {
     pub(super) fn pay(self) {
+        // A wake may take a lock, or let a recorded run's baton go, which a
+        // thread waits for with no claim undelivered (decision 392).
+        none_undelivered("a wake is paid");
         match self {
             Owed::Nothing => {}
             Owed::Next(replaced) => {
@@ -462,12 +502,7 @@ impl Owed {
                 0 => super::foreign::watch_busy(),
                 _ => wake_idle(),
             },
-            // One worker woken at a time, not one for each task: the one
-            // woken wakes the next if it finds more.
-            Owed::Shared(queue) => match domain_asleep(&queue, super::domains::here()) {
-                Some(domain) => wake_in(queue, domain),
-                None => wake_one(queue),
-            },
+            Owed::Shared(woken) => woken.wake(),
             Owed::Pinned => {
                 let _lock = PINNED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
                 PINNED_WAKE.notify_all();
@@ -585,15 +620,21 @@ pub(crate) fn wake_worker() {
 /// Wakes a worker to look at the queue: one that sleeps, or the one that
 /// waits for the network's events if none sleeps.
 pub(super) fn wake_one(queue: MutexGuard<'static, Queue>) {
-    let sleeping = domain_asleep(&queue, super::domains::here()).map(|domain| asleep_in(&queue, domain));
-    let (polling, busy) = (queue.polling, queue.idle == 0);
+    let woken = waking_one(&queue);
     drop(queue);
-    if let Some(asleep) = sleeping {
-        asleep.notify_one();
-    } else if polling && let Some(poller) = crate::poll::poller() {
-        poller.wake();
-    } else if busy {
-        watch_busy();
+    woken.wake();
+}
+
+/// `wake_one` under the queue's lock: the wake it then makes.
+fn waking_one(queue: &Queue) -> Woken {
+    if let Some(domain) = domain_asleep(queue, super::domains::here()) {
+        Woken::Asleep(asleep_in(queue, domain))
+    } else if queue.polling {
+        Woken::Polling
+    } else if queue.idle == 0 {
+        Woken::Busy
+    } else {
+        Woken::Nothing
     }
 }
 

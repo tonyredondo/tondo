@@ -2,7 +2,7 @@
 //! park tasks instead of blocking threads, semaphores and barriers.
 
 use super::cycles::{self, Kind, Taken, Visit, Visitor};
-use super::tasks::{CANCELLED, Claim, Task, Wait, current, lock, stops, stops_task, unlock};
+use super::tasks::{CANCELLED, Claim, Task, Wait, current, deliver_all, lock, stops, stops_task, unlock};
 use super::{Glue, LIVE_OBJECTS, Str};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -578,7 +578,7 @@ unsafe fn wake_after(o: &mut SyncObject, exclusive: bool) {
     let (lockers, delay) = unsafe { wake_lockers(o) };
     woken.extend(lockers);
     unlock(&o.queue);
-    woken.into_iter().for_each(Claim::deliver);
+    deliver_all(woken);
     // Where the lock others waited for is let go.
     if !delay.is_zero() {
         super::profiling::contended(delay);
@@ -671,7 +671,7 @@ pub unsafe extern "C" fn tondo_rt_sync_await(guard: usize) -> usize {
         let (lockers, delay) = wake_lockers(o);
         woken.extend(lockers);
         unlock(&o.queue);
-        woken.into_iter().for_each(Claim::deliver);
+        deliver_all(woken);
         if !delay.is_zero() {
             super::profiling::contended(delay);
         }
@@ -712,7 +712,7 @@ pub(crate) unsafe fn reading<T>(object: *mut SyncObject, read: impl FnOnce() -> 
         lock(&o.queue);
         let (lockers, _) = unsafe { wake_lockers(o) };
         unlock(&o.queue);
-        lockers.into_iter().for_each(Claim::deliver);
+        deliver_all(lockers);
     }
     Some(out)
 }
@@ -856,7 +856,7 @@ pub unsafe extern "C" fn tondo_rt_permit_release(permit: *mut PermitObject) {
             s.permits += 1;
         }
         unlock(&s.lock);
-        woken.into_iter().for_each(Claim::deliver);
+        deliver_all(woken);
         tondo_rt_semaphore_release(permit.semaphore);
     }
 }
@@ -919,7 +919,7 @@ pub unsafe extern "C" fn tondo_rt_barrier_wait(barrier: *mut BarrierObject) -> u
         if b.arrived.len() + 1 == b.parties {
             let woken: Vec<Claim> = b.arrived.drain(..).filter_map(|w| (*w).claim(0)).collect();
             unlock(&b.lock);
-            woken.into_iter().for_each(Claim::deliver);
+            deliver_all(woken);
             return 1;
         }
         let wait = Wait::new();

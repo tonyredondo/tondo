@@ -10,7 +10,7 @@
 //!
 //! A worker runs one test at a time, so there is at most one domain.
 
-use super::tasks::{CANCELLED, Claim, Task, Wait, current};
+use super::tasks::{CANCELLED, Claim, Task, Wait, current, deliver_all};
 use std::collections::BinaryHeap;
 use std::sync::{Arc, Mutex};
 
@@ -178,7 +178,7 @@ fn drive() {
                 }
             }
         }
-        wake.into_iter().for_each(Claim::deliver);
+        deliver_all(wake);
         let mut guard = domain();
         let Some(d) = guard.as_mut() else { return };
         d.driving = false;

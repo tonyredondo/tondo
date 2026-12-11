@@ -304,6 +304,12 @@ impl Claim {
     /// `deliver`, with `run` to make the task runnable and say what wake
     /// that owes.
     pub(super) fn deliver_with(self, run: impl FnOnce(*mut Task) -> Owed) {
+        self.delivered_owing(run).pay();
+    }
+
+    /// `deliver` but the wake it owes, which `deliver_all` pays once every
+    /// claim of a batch is delivered.
+    fn delivered_owing(self, run: impl FnOnce(*mut Task) -> Owed) -> Owed {
         let wait = self.0;
         std::mem::forget(self);
         let owed = unsafe {
@@ -314,8 +320,20 @@ impl Claim {
         };
         #[cfg(any(debug_assertions, feature = "heap-checks"))]
         undelivered(-1);
-        owed.pay();
+        owed
     }
+}
+
+/// Delivers every claim of a batch, and only then pays the wakes they owe:
+/// a wake may let a recorded run's baton go, or take a lock, and a thread
+/// waits for neither with a claim it has not delivered (decision 392).
+pub(crate) fn deliver_all(claims: impl IntoIterator<Item = Claim>) {
+    let mut claims = claims.into_iter();
+    let Some(first) = claims.next() else { return };
+    let first = first.delivered_owing(schedule_owing);
+    let rest: Vec<Owed> = claims.map(|claim| claim.delivered_owing(schedule_owing)).collect();
+    first.pay();
+    rest.into_iter().for_each(Owed::pay);
 }
 
 /// A claim dropped undelivered would hold its task in the wait for good.
@@ -470,5 +488,32 @@ mod tests {
         resume_world();
         wait.fired.store(3 << 1 | DELIVERED, Ordering::Release);
         assert_eq!(task.join().unwrap(), (3, true));
+    }
+
+    /// A batch's wakes are paid once every claim of it is delivered: two
+    /// tasks pinned to their threads, whose wakes tell the condition they
+    /// wait on, and under `--schedules` the network's wait, where a recorded
+    /// run lets its baton go. A wake paid with a claim undelivered faults.
+    #[test]
+    fn a_batch_pays_its_wakes_once_every_claim_is_delivered() {
+        use std::ptr::{null, null_mut};
+        let tasks: Vec<*mut Task> = (0..2)
+            .map(|_| {
+                let task =
+                    new_task(null_mut(), None, null_mut(), null(), ResultKind::Nothing, null_mut(), null_mut(), None);
+                unsafe { (*task).state.store(PINNED, Ordering::SeqCst) };
+                task
+            })
+            .collect();
+        let waits: Vec<Arc<Wait>> =
+            tasks.iter().map(|&task| Arc::new(Wait { task, fired: AtomicUsize::new(NONE) })).collect();
+        let claims: Vec<Claim> = waits.iter().map(|wait| wait.claim(0).expect("a wait no one claimed")).collect();
+        deliver_all(claims);
+        for (wait, &task) in waits.iter().zip(&tasks) {
+            assert_eq!(wait.fired.load(Ordering::Acquire), DELIVERED, "a claim of the batch not delivered");
+            assert_eq!(unsafe { (*task).state.load(Ordering::SeqCst) }, RUNNING, "a pinned task not set running");
+            unregister(task);
+            drop(unsafe { Box::from_raw(task) });
+        }
     }
 }
