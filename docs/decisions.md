@@ -12680,3 +12680,18 @@ ready future's wait left unclaimed, and the code before, which left a
 wait once claimed, each break it. In let_go.to the task now leaves once
 its wait is delivered and `Done` uses `Wait::fire`, in 452 states; with
 delivered waits, the end of an HTTP wait may come before its delivery.
+
+How long a task waits for a delivery was measured at ec1fe96f, with a
+count kept for the measure alone, over the rows tasks, runtime, http and
+net of bench/tondo on two cores (`taskset -c 2,3`), three rounds alone
+and three beside four loops that spin on the same cores. Of about 199
+million deliveries, a task found its claim not yet delivered 9,152 times,
+4,798 of them past the spins, and waited 2.3 ms at most alone and 4.9 ms
+beside the loops, its claimer's thread taken off its core between the
+notify and the mark. All the while the task's worker runs it, so no
+deadlock is judged, which takes every worker at rest; and the scheduler's
+check (`TONDO_CHECK_SCHEDULER=1`) lets a worker stay on one task for 500
+of its looks, a hundred times that window. No run reported a deadlock or
+a task blocked. The cases passed too with every 200th delivery held 1 to
+20 ms between its notify and its mark: 8,490 waits found their claim not
+delivered, the longest for 24 ms.
