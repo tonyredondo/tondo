@@ -893,7 +893,7 @@ impl StreamState {
     pub(crate) fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
         self.unread()?;
         if !self.buffered {
-            return crate::indirect::write(&mut **self.host()?, data);
+            return self.write_now(data);
         }
         self.host()?;
         self.pending.extend_from_slice(data);
@@ -901,6 +901,13 @@ impl StreamState {
             self.flush()?;
         }
         Ok(())
+    }
+
+    /// A write with no buffer, apart, so that a buffered write's path, which
+    /// only appends, keeps its arguments where they come.
+    #[inline(never)]
+    fn write_now(&mut self, data: &[u8]) -> std::io::Result<()> {
+        crate::indirect::write(&mut **self.host()?, data)
     }
 
     pub(crate) fn close(&mut self) -> std::io::Result<()> {
