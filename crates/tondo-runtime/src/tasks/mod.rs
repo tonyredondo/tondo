@@ -949,11 +949,19 @@ pub fn run_main(code: unsafe extern "C" fn() -> i32) -> i32 {
 
 fn with_cleanups<R>(f: impl FnOnce(&mut Vec<(Cleanup, usize)>) -> R) -> R {
     let task = current();
+    if task.is_null() { with_loose_cleanups(f) } else { f(unsafe { &mut (*task).cleanups }) }
+}
+
+/// The cleanups registered outside any task, as in unit tests. Never
+/// inlined: a cleanup that `run_cleanups` ran may have waited, and its task
+/// gone on on another thread, where an address taken before is the old
+/// thread's.
+#[inline(never)]
+fn with_loose_cleanups<R>(f: impl FnOnce(&mut Vec<(Cleanup, usize)>) -> R) -> R {
     thread_local! {
-        /// Cleanups registered outside any task, as in unit tests.
         static LOOSE_CLEANUPS: std::cell::RefCell<Vec<(Cleanup, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
     }
-    if task.is_null() { LOOSE_CLEANUPS.with(|c| f(&mut c.borrow_mut())) } else { f(unsafe { &mut (*task).cleanups }) }
+    LOOSE_CLEANUPS.with(|c| f(&mut c.borrow_mut()))
 }
 
 pub fn push_cleanup(code: Cleanup, closure: *mut u8) {
