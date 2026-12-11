@@ -402,6 +402,22 @@ The scheduler itself is held to its word by four things:
   that code reads the list: a model whose monitor looks at every step cannot
   see a monitor that sleeps.
 
+### Memory touched after it was freed
+
+A crash inside mimalloc or as a program ends, or a value that changes by
+itself, is most often a block of the heap used after it was freed: the
+fault names whatever touched the memory last, not the code at fault.
+
+`tondo test --heap-check`, or `TONDO_HEAP_CHECK=1` in the environment of a
+program, gives each block of the heap pages of its own that a free makes
+unreadable, so the first touch, from Tondo, the runtime or C, stops the
+program there with the stack that touched the block and, under `freed
+at`, the one that freed it (`docs/toolchain/debugging.md`). It checks
+65,536 blocks alive at once and says on stderr when a program has more;
+`TONDO_HEAP_CHECK_BLOCKS=<n>` raises the bound. `local.sh heap` and the
+Nightly run every case under it. Regions have a check of their own,
+`TONDO_CHECK_LIFETIMES=1`.
+
 ### Waits in a test
 
 A test that fails now and then on a slow machine has most often taken time
