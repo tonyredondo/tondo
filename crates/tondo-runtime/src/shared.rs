@@ -868,14 +868,24 @@ impl Segment {
 /// Frees a segment and the values its filled slots hold.
 unsafe fn free_segment(segment: *mut Segment, release: Option<Release>) {
     unsafe {
-        let s = Box::from_raw(segment);
         if let Some(release) = release {
+            let s = &*segment;
             for index in 0..s.capacity {
                 if s.filled(index).load(Ordering::Relaxed) == 1 {
                     release.call(s.value(index));
                 }
             }
         }
+        free_empty_segment(segment);
+    }
+}
+
+/// Frees a segment whose values are gone, or that never held one: no
+/// release runs, so a push that frees the one it made needlessly waits for
+/// nothing while pinned.
+unsafe fn free_empty_segment(segment: *mut Segment) {
+    unsafe {
+        let s = Box::from_raw(segment);
         dealloc(s.slots, Layout::from_size_align(s.slot_size * s.capacity, 8).unwrap());
     }
 }
@@ -904,7 +914,7 @@ impl SharedQueue {
                 ) {
                     Ok(_) => fresh,
                     Err(existing) => {
-                        unsafe { free_segment(fresh, None) };
+                        unsafe { free_empty_segment(fresh) };
                         existing
                     }
                 };
