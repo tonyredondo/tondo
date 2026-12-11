@@ -2,8 +2,9 @@
 # The library of `a_body_read_from_a_thread_of_the_host_lets_the_library_unload`
 # (crates/tondo/tests/library.rs) as the tree $1 builds it, its host run $3
 # times plain and $3 times with shim.so preloaded, which names the stack of
-# each destructor of a thread-local registered on the host's thread, what
-# keeps a library loaded on glibc. Then the test itself. $2 labels the side.
+# each destructor of a thread-local the library registers on any thread,
+# what keeps it loaded on glibc while that thread lives, and the threads
+# alive at each dlclose. Then the test itself. $2 labels the side.
 set -u
 TREE=$1 SIDE=$2 TIMES=$3 HERE=$(cd "$(dirname "$0")" && pwd)
 W=$RUNNER_TEMP/$SIDE; mkdir -p "$W/bodies/src"
@@ -52,12 +53,18 @@ for name in files:
     for line in open(name, errors="replace"):
         if line.startswith("shim: thread-local"):
             if current: stacks[tuple(current)] += 1
-            current = [line.rstrip()]
+            current = [re.sub(r"thread \d+", "thread N", line.rstrip())]
         elif line.startswith("shim:   ") and current is not None:
             current.append(line.rstrip())
     if current: stacks[tuple(current)] += 1
     current = None
 print(f"registrations seen: {sum(stacks.values())}")
+# Each close the shim saw, by whether it left the library loaded and by the
+# threads then alive, their numbers taken out.
+closes = collections.Counter(
+    re.sub(r" \d+:", " ", l.rstrip()) for name in files for l in open(name, errors="replace") if l.startswith("shim: dlclose"))
+for line, count in sorted(closes.items()):
+    print(f"{count} times: {line}")
 for stack, count in stacks.most_common(5):
     print(f"{count} times:")
     for line in stack:
