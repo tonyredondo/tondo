@@ -13,9 +13,11 @@
 //! address of a thread-local is made to where it is used, through every
 //! path of the function. A call may switch when what it calls reaches
 //! `stacks::switch`, except through `work::run`, which switches into a task
-//! and returns on its own thread. A call through a pointer is taken for one
-//! that does not switch: the runtime's closures and wakers never switch the
-//! task that calls them.
+//! and returns on its own thread, or when it reaches a function of the
+//! runtime's `compiled`, through which every call into the program's code
+//! goes: that code may wait. Another call through a pointer is taken for
+//! one that does not switch: the runtime's closures and wakers never switch
+//! the task that calls them.
 
 use object::{Object, ObjectSection, ObjectSymbol};
 use serde_json::{Value, json};
@@ -26,16 +28,33 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 /// one of the thread-local's, and why, in one sentence that names that
 /// state. An entry that matches no use is an error, so that the list
 /// follows the code.
-const ALLOWED: &[(&str, &str, &str)] = &[(
-    "tondo_runtime::http::block_outside",
-    "tokio::runtime::context::CONTEXT",
-    "it runs on a thread with no task, which no call switches",
-)];
+const ALLOWED: &[(&str, &str, &str)] = &[
+    (
+        "tondo_runtime::http::block_outside",
+        "tokio::runtime::context::CONTEXT",
+        "it runs on a thread with no task, which no call switches",
+    ),
+    (
+        "tondo_runtime::diagnostics::serving::answer",
+        "RandomState>::new::KEYS",
+        "it runs on the thread that serves the tools, which has no task, as it checks, and no call switches",
+    ),
+];
 
 /// What switches a task out of a thread, and what switches into a task and
 /// comes back on the same thread.
 const SWITCH: &str = "tondo_runtime::tasks::stacks::switch";
 const INTO: &str = "tondo_runtime::tasks::work::run";
+/// The module of the runtime's calls into the program's code, which may
+/// switch the task.
+const COMPILED: &str = "tondo_runtime::compiled::";
+
+/// Whether a function of the runtime, by its symbol, switches the task or
+/// calls the program's code, which may.
+fn switches(raw: &str) -> bool {
+    let name = shown(raw);
+    name == SWITCH || name.trim_start_matches('<').starts_with(COMPILED)
+}
 
 /// A use of a thread-local's address made before a call that may switch
 /// the task.
@@ -392,10 +411,13 @@ fn analyze(isa: Isa, macho: bool, functions: &[Function]) -> Result<Report, Stri
     let switching = may_switch(functions, &callees);
     let returning = returning(isa, functions);
     let own: HashSet<&str> = functions.iter().map(|f| f.name.as_str()).collect();
-    if !switching.iter().any(|f| shown(f) == SWITCH) || !functions.iter().any(|f| shown(&f.name) == INTO) {
+    if !switching.iter().any(|f| shown(f) == SWITCH)
+        || !switching.iter().any(|f| shown(f) != SWITCH && switches(f))
+        || !functions.iter().any(|f| shown(&f.name) == INTO)
+    {
         return Err(format!(
-            "the runtime has no `{SWITCH}` or no `{INTO}`: the check knows what switches a task by their names, in \
-             crates/tondo/src/thread_locals.rs"
+            "the runtime has no `{SWITCH}`, no function in `{COMPILED}` or no `{INTO}`: the check knows what \
+             switches a task by their names, in crates/tondo/src/thread_locals.rs"
         ));
     }
     let reading: Vec<&Function> =
@@ -867,7 +889,7 @@ fn may_switch(functions: &[Function], callees: &HashMap<&str, Vec<&str>>) -> Has
         }
     }
     let mut seen: HashSet<String> = HashSet::new();
-    let mut work: Vec<&str> = functions.iter().filter(|f| shown(&f.name) == SWITCH).map(|f| f.name.as_str()).collect();
+    let mut work: Vec<&str> = functions.iter().filter(|f| switches(&f.name)).map(|f| f.name.as_str()).collect();
     while let Some(function) = work.pop() {
         if shown(function) == INTO || !seen.insert(function.to_string()) {
             continue;
@@ -877,14 +899,15 @@ fn may_switch(functions: &[Function], callees: &HashMap<&str, Vec<&str>>) -> Has
     seen
 }
 
-/// The shortest way from `call` to `stacks::switch`, through functions that
-/// may switch, by their names as a person reads them.
+/// The shortest way from `call` to `stacks::switch` or to a call into the
+/// program's code, through functions that may switch, by their names as a
+/// person reads them.
 fn path_to_switch(call: &str, callees: &HashMap<&str, Vec<&str>>, switching: &HashSet<String>) -> Vec<String> {
     let mut before: HashMap<&str, &str> = HashMap::new();
     let mut work: VecDeque<&str> = VecDeque::from([call]);
     let mut seen: HashSet<&str> = HashSet::from([call]);
     while let Some(function) = work.pop_front() {
-        if shown(function) == SWITCH {
+        if switches(function) {
             let mut path = vec![shown(function)];
             let mut at = function;
             while let Some(&from) = before.get(at) {
@@ -1346,8 +1369,8 @@ mod tests {
     }
 
     /// The uses the check finds in `functions`, with a runtime's `stacks::switch`,
-    /// `work::run` and `park`, which switches: function, thread-local, where
-    /// and the call before.
+    /// `work::run`, `park`, which switches, and a call into the program's
+    /// code: function, thread-local, where and the call before.
     fn uses(isa: Isa, macho: bool, functions: Vec<Function>) -> Vec<(String, String, Vec<usize>, usize)> {
         let call =
             |target: &str| format!("{} ; call {target}", if isa == Isa::X86 { "call $+0x0" } else { "bl $+0x0" });
@@ -1355,6 +1378,7 @@ mod tests {
             function(SWITCH, &["ret"]),
             function(INTO, &[&call(SWITCH), "ret"]),
             function("park", &[&call(SWITCH), "ret"]),
+            function(RELEASE, &["ret"]),
         ];
         all.extend(functions);
         let report = analyze(isa, macho, &all).unwrap();
@@ -1384,6 +1408,24 @@ mod tests {
             &["mrs x8, tpidr_el0", "add x19, x8, #0x0 ; tls FOO", "bl $+0x0 ; call park", "ldr x0, [x19]", "ret"],
         );
         assert_eq!(uses(Isa::Arm, false, vec![arm]), [found("user", "FOO", &[0xc], 0x8)]);
+    }
+
+    const RELEASE: &str = "tondo_runtime::compiled::Release::call";
+
+    #[test]
+    fn a_call_into_the_programs_code_may_switch() {
+        let user = function(
+            "user",
+            &[
+                "lea rdi, qword [rip] ; tls FOO",
+                "call $+0x0 ; call __tls_get_addr",
+                "mov rbx, rax",
+                &format!("call $+0x0 ; call {RELEASE}"),
+                "mov rax, qword [rbx]",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::X86, false, vec![user]), [found("user", "FOO", &[0x10], 0xc)]);
     }
 
     #[test]

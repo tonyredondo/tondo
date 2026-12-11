@@ -225,7 +225,12 @@ pub(super) fn serve(listener: UnixListener) {
 
 /// Reads what a tool sent and answers its whole lines; false once it is
 /// gone, or sends a line longer than any request.
+///
+/// It runs on a thread with no task: what it shows and changes runs the
+/// program's code, as a value's `Display`, which with no task to switch
+/// stays on this thread, as the thread-local check takes it to (`ALLOWED`).
 pub(super) fn answer(client: &mut UnixStream, pending: &mut Vec<u8>) -> bool {
+    assert!(crate::tasks::current().is_null(), "the thread that serves the tools runs a task");
     let mut buffer = [0; 1024];
     let count = match client.read(&mut buffer) {
         Ok(0) | Err(_) => return false,
