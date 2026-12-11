@@ -12670,6 +12670,22 @@ is the same. The timers, which deliver under the queue's lock, and a
 cancelled join, under its spin lock, paid that wake there before decision
 392 too. A checked build faults where a wake is paid with a claim
 undelivered, and a unit test pays a batch of two pinned tasks' wakes.
+For the same reason a lock's release reads how long its waiters waited,
+and `TONDO_WAKES=1` stamps a wake, outside the recording, as both come
+between a claim and its delivery.
+
+A task that waits past its spins for a delivery leaves Tondo code, and
+keeps on its runner where it stands, from a frame that lives while it
+waits, as a stop of the world keeps it: a dump, or a stop of the
+debugger's as a live patch makes, reads its frames there and not from
+its last switch. A task's kept wait, reused once nothing else holds it,
+is ordered after the drop of its last other holder with a fence, as
+`Arc::get_mut` orders the spare waits. Two faults older than delivered
+waits were found beside it: a task moved off the thread of its C host
+stayed there when it was already notified, and now takes the same state
+and moves; and a reload that claims a task's wait read the task after it
+let go of the set of tasks, which may free it meanwhile, and now claims
+with the set held and delivers after.
 
 Three exits give a wait away and leave without `block_fully`, and each
 ends it as `Wait::leave` does: the task claims the wait itself or, when
