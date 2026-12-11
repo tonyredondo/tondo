@@ -115,6 +115,13 @@ TONDO_CASES_DEBUG=1 cargo test --workspace --test cases
 TONDO_CASES_REPLAY=1 cargo test --workspace --test cases cases
 ```
 
+CI's clippy runs on macOS too, where code under `cfg(target_os = "linux")`
+is not built and what only it used is dead: a change to the tests, or to
+code under a `cfg`, runs `cargo clippy --workspace --all-targets --target
+aarch64-apple-darwin -- -D warnings` and the same for `x86_64-apple-darwin`
+before it is pushed, with a C compiler for the target in
+`CC_<arch>_apple_darwin`.
+
 `TONDO_CASES_ONLY=<text>` runs only the cases whose path holds it, in the
 mode the other variables of `crates/tondo/tests/cases.rs` choose: one
 case in every mode is a loop over them.
@@ -283,7 +290,12 @@ Ask the toolchain before guessing why code is slow or allocates:
 - A debug build of `tondo`, which the tests run, checks the MIR after
   lowering and after each pass (`verify.rs`): a pass that leaves a local
   read on a path that does not assign it fails there, naming the pass and
-  the function, with its MIR.
+  the function, with its MIR. So does a call that may rethrow another
+  task's panic, as the release of a value that holds a task or a group,
+  when the check that unwinds does not follow it on the way that goes on:
+  `RETHROWS` names the runtime's functions that may. A new rule there runs
+  over the programs of `examples/` as well as the cases before it lands,
+  as the examples reach code that no case does.
 - `TONDO_CHECK_LIFETIMES=1` in the environment of a program makes the
   memory of each region that ends unreadable, its addresses never given
   again: a value the compiler put in a region it outlives faults where it
