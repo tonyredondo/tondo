@@ -943,6 +943,9 @@ fn forward(
 /// the build had it; or a reference, which `source` answers from the commit
 /// it was built from, when the editor opens it, as if it were here.
 fn source_of(root: &Path, roots: &Roots, sources: &mut Vec<String>, file: &str) -> Value {
+    if !crate::roots::source_path_is_safe(file) {
+        return json!({ "name": file });
+    }
     let here = crate::debug::source_for_editor(root, file);
     if here == root.join(file) && roots.find(root, file) == crate::roots::Found::Elsewhere {
         let at = sources.iter().position(|known| known == file).unwrap_or_else(|| {
@@ -2312,6 +2315,23 @@ mod tests {
         for bytes in [&b""[..], b"a", b"ab", b"abc", b"abcd", &[0, 255, 16, 200, 7]] {
             assert_eq!(super::from_base64(&crate::runner::base64(bytes)).unwrap(), bytes);
         }
+    }
+
+    #[test]
+    fn an_unsafe_dump_source_has_no_path_or_reference() {
+        let mut sources = Vec::new();
+        for file in ["../outside.to", "/outside.to", r"src\..\outside.to"] {
+            let source = super::source_of(
+                std::path::Path::new("project"),
+                &super::Roots::default(),
+                &mut sources,
+                file,
+            );
+            assert_eq!(source["name"], file);
+            assert!(source.get("path").is_none(), "{source}");
+            assert!(source.get("sourceReference").is_none(), "{source}");
+        }
+        assert!(sources.is_empty());
     }
 
     #[test]
