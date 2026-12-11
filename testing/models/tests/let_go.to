@@ -8,7 +8,7 @@
 // marked, and the task makes its next wait, which is the one it kept if
 // nothing else holds it.
 //
-// What it assumes of the code, read against it on 2026-12-10:
+// What it assumes of the code, read against it on 2026-12-11:
 // - A claim is one compare-and-swap from nothing: of all that may end a
 //   wait, one claims it, and only that one delivers it.
 // - The task may hold a notification that is not for this wait, a stray:
@@ -22,7 +22,8 @@
 //   while it held it. A task that went on past `wait` may end, and its
 //   `Task` be freed or given to another task.
 // - The deadline's timer holds the wait until it fires, whether it claims it
-//   or not, and lets go of it after its delivery.
+//   or not, and lets go of it before it delivers (`fire_timers`, and the
+//   virtual clock's `drive`): the task's own hold keeps the wait meanwhile.
 // - After a cancel or a deadline, `wait` drops the future, whose Done claims
 //   nothing, and goes on once Done marks the end.
 import std.model
@@ -181,7 +182,7 @@ fn steps(world: World, code: Code): Array[model.Step[World]] {
             ),
         )
     }
-    // The deadline's timer fires, claims if it can, delivers, and lets go.
+    // The deadline's timer fires, claims if it can, lets go, and delivers.
     if world.timerArmed and world.timerHolds and not world.timerOwes {
         let won = world.fired == By.Nobody
         next.push(
@@ -191,7 +192,7 @@ fn steps(world: World, code: Code): Array[model.Step[World]] {
                     timerArmed: false
                     fired: if won { By.Deadline } else { world.fired }
                     timerOwes: won
-                    timerHolds: won
+                    timerHolds: false
                 },
             ),
         )
@@ -200,12 +201,7 @@ fn steps(world: World, code: Code): Array[model.Step[World]] {
         next.push(
             model.step(
                 "deadline delivers",
-                world with {
-                    timerOwes: false
-                    timerHolds: false
-                    notes: world.notes + 1
-                    delivered: true
-                },
+                world with { timerOwes: false, notes: world.notes + 1, delivered: true },
             ),
         )
     }
@@ -234,14 +230,16 @@ fn start(within: Bool, strays: Int): World {
 }
 
 // Done's notify reaches the task before it goes on past `wait`, after which
-// it may end and its `Task` be another's.
-fn notifiedFirst(): model.Property[World] {
+// it may end and its `Task` be another's; and once it leaves the wait, no
+// cancel or deadline still owes it a delivery, and with delivered waits the
+// wait is delivered.
+fn notifiedFirst(code: Code): model.Property[World] {
     model.always(
         (world: World) {
-            not world.runtimeOwes or
-                world.task == Pc.Waits or
-                world.task == Pc.Spins or
-                world.task == Pc.Left
+            let waits = world.task == Pc.Waits or world.task == Pc.Spins
+            let owed = world.cancelOwes or world.timerOwes or code.delivered and not world.delivered
+            let left = waits or not owed
+            left and (not world.runtimeOwes or waits or world.task == Pc.Left)
         },
         name: "NotifiedBeforeItGoesOn",
     )
@@ -256,6 +254,7 @@ fn over(world: World, code: Code): Bool {
     world.task == Pc.Done and
         world.runtime == code.order.length() and
         not world.timerHolds and
+        not world.timerOwes and
         not world.cancelOwes
 }
 
@@ -276,26 +275,26 @@ fn check(
 // Done delivers, then marks the end, with a stray, a cancel and a deadline
 // that may claim first: the notify reaches the task before it goes on.
 test aTaskIsNotifiedBeforeItGoesOn {
-    let checked = model.expect(check(now(), true, 1, [notifiedFirst()]))
+    let checked = model.expect(check(now(), true, 1, [notifiedFirst(now())]))
     assert(checked.states == 452, "{checked.states} states")
 }
 
 // With nothing else that holds it, the task's next wait is the one it kept,
 // strays or not.
 test theNextWaitIsTheOneKept {
-    model.expect(check(now(), false, 1, [notifiedFirst(), kept()]))
+    model.expect(check(now(), false, 1, [notifiedFirst(now()), kept()]))
 }
 
 // A task waits for the delivery of its wait, not for the end: the end may
 // come first.
 test theEndMayComeBeforeTheDelivery {
-    model.expect(check(endBeforeDelivery(), true, 1, [notifiedFirst()]))
+    model.expect(check(endBeforeDelivery(), true, 1, [notifiedFirst(endBeforeDelivery())]))
 }
 
 // 84c0e9ff's order, before waits were delivered: a task that a stray let
 // out of its wait goes on past the end, and may end, before Done notifies it.
 test anEndBeforeTheNotifyLetsTheTaskGoOn {
-    match check(endFirst(), false, 1, [notifiedFirst()]) {
+    match check(endFirst(), false, 1, [notifiedFirst(endFirst())]) {
         ok(_) => panic("a task gone on before its notify went unseen")
         err(broken) => assert(broken.property == "NotifiedBeforeItGoesOn", "{broken}")
     }
@@ -303,7 +302,7 @@ test anEndBeforeTheNotifyLetsTheTaskGoOn {
 
 // The order before it, between its claim and its notify, as well.
 test theOrderBeforeLetTheTaskGoOnToo {
-    match check(letGoLast(), false, 1, [notifiedFirst()]) {
+    match check(letGoLast(), false, 1, [notifiedFirst(letGoLast())]) {
         ok(_) => panic("a task gone on before its notify went unseen")
         err(broken) => assert(broken.property == "NotifiedBeforeItGoesOn", "{broken}")
     }
@@ -312,7 +311,7 @@ test theOrderBeforeLetTheTaskGoOnToo {
 // What the commit before mended: Done let go of the wait after its notify,
 // and a task that went on first made its next wait a new one.
 test aWaitHeldPastItsWakeIsMadeAgain {
-    match check(letGoLast(), false, 0, [notifiedFirst(), kept()]) {
+    match check(letGoLast(), false, 0, [notifiedFirst(letGoLast()), kept()]) {
         ok(_) => panic("a wait held past its wake went unseen")
         err(broken) => assert(broken.property == "NextWaitIsTheOneKept", "{broken}")
     }

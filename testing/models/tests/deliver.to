@@ -8,7 +8,7 @@
 // cancel may claim the wait first; then it goes on and ends, and its `Task`
 // and its waits may be another's (decision 392).
 //
-// What it assumes of the code, read against it on 2026-12-10:
+// What it assumes of the code, read against it on 2026-12-11:
 // - A claim is one compare-and-swap from nothing: of all that may end a
 //   wait, one claims it, and only that one delivers it. The task's own claim
 //   goes from nothing to delivered in that one step.
@@ -16,6 +16,12 @@
 //   marks the wait delivered, and its claimer touches neither after; then
 //   it wakes a worker, which touches neither. Between its claim and its
 //   delivery a claimer waits for nothing, so each of its steps comes.
+// - The notify alone may let the task run before the mark, with no wake of
+//   the claimer's: a worker that seeks work once the queue is unlocked, the
+//   task put in a worker's next place, the task's own worker that finds it
+//   notified as it switches out, or a pinned task's look again. It then
+//   spins in `until_delivered`; the task's park after the notify, which
+//   may come before the mark, is any of those.
 // - A notification leaves the task notified until a park takes it: one that
 //   comes while the task runs is taken by the park of its next wait, which
 //   then looks at that wait (park.to holds that no notify is lost).
@@ -68,8 +74,9 @@ type World = {
     readEarly: Bool
     // A claimer touched the task or its wait after the task ended.
     touched: Bool
-    // A worker the claimer woke took the task before the wait was
-    // delivered, and waits for the delivery.
+    // A worker the claimer's wake chose took the task before the wait was
+    // delivered, and waits for the delivery. The task run before the mark
+    // by another way is not counted: the delivery's wake cannot help that.
     wokenWaits: Bool
 }
 
@@ -294,7 +301,8 @@ fn check(code: Code, holds: Array[model.Property[World]]): model.Checked ! model
 // Every claim is delivered before the task goes on, whatever wakes it
 // meanwhile, and nothing waits for good: no claimer touches the task or its
 // wait after it ended, the task reads what the sender handed it, and a
-// worker a claimer woke never waits for the delivery.
+// worker the claimer's wake chose never waits for the delivery, though the
+// task may run, and spin, before the mark.
 test aClaimIsDeliveredBeforeTheTaskGoesOn {
     let checked = model.expect(check(now(), [untouched(), handed(), woken()]))
     assert(checked.states == 103, "{checked.states} states")

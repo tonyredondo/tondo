@@ -12712,13 +12712,20 @@ testing/models/tests/deliver.to gives a task a ready future whose waker
 may wake it then or later, a wait on a channel that a sender and a cancel
 may claim, and its end: in 103 states every claim is delivered before the
 task goes on, it reads what the sender handed it, nothing touches it or
-its wait after it ended, and a worker a claimer woke never finds the wait
-undelivered. A delivery that marks before it notifies, a ready future's
-wait left unclaimed, and the code before, which left a wait once claimed,
-each break it; one that wakes a worker before it marks lets that worker
-take the task and wait for the mark. In let_go.to the task now leaves
-once its wait is delivered and `Done` uses `Wait::fire`, in 452 states;
-with delivered waits, the end of an HTTP wait may come before its
+its wait after it ended, and the worker a claimer's wake chose never
+finds the wait undelivered. The task itself may run before the mark, and
+spin in `until_delivered`: the notify publishes it, and a worker that
+seeks work, a worker's next place, the task's own worker that finds it
+notified as it switches out, or a pinned task's look again may take it
+before any wake; the model lets its park come there. A delivery that
+marks before it notifies, a ready future's wait left unclaimed, and the
+code before, which left a wait once claimed, each break it; one that
+wakes a worker before it marks lets that worker take the task and wait
+for the mark. In let_go.to the task now leaves once its wait is
+delivered and `Done` uses `Wait::fire`, in 452 states, and when it goes
+on its wait is delivered and no cancel or deadline owes it a delivery;
+the deadline's timer lets go of the wait before it delivers, as the code
+does. With delivered waits, the end of an HTTP wait may come before its
 delivery.
 
 How long a task waits for a delivery was measured at ec1fe96f, with a
