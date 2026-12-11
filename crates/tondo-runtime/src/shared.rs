@@ -89,9 +89,27 @@ struct Pin {
     participant: &'static Participant,
 }
 
+/// This thread's participant, and its depth of pins before this one, one
+/// more from now. Never inlined, as `unpinned_here`: the end of a pin lets
+/// go of what was retired, which may run the program's code, and an
+/// operation that pins again after it may go on on another thread, whose
+/// participant and depth are its own.
+#[inline(never)]
+fn pinned_here() -> (&'static Participant, usize) {
+    (LOCAL.with(|p| *p), DEPTH.with(|d| d.replace(d.get() + 1)))
+}
+
+/// This thread's depth of pins, one less from now.
+#[inline(never)]
+fn unpinned_here() -> usize {
+    DEPTH.with(|d| {
+        d.set(d.get() - 1);
+        d.get()
+    })
+}
+
 fn pin() -> Pin {
-    let participant = LOCAL.with(|p| *p);
-    let depth = DEPTH.with(|d| d.replace(d.get() + 1));
+    let (participant, depth) = pinned_here();
     if depth == 0 {
         participant.state.store(EPOCH.load(Ordering::Relaxed) << 1 | 1, Ordering::Relaxed);
         fence(Ordering::SeqCst);
@@ -125,10 +143,7 @@ impl Pin {
 impl Drop for Pin {
     #[inline(always)]
     fn drop(&mut self) {
-        let depth = DEPTH.with(|d| {
-            d.set(d.get() - 1);
-            d.get()
-        });
+        let depth = unpinned_here();
         if depth == 0 {
             self.participant.state.store(0, Ordering::Release);
             collect(self.participant, false);
