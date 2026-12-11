@@ -205,11 +205,20 @@ pub(crate) fn end() {
     }
 }
 
+/// What a future gives on the HTTP runtime, to a thread that runs no task.
+/// Never inlined: `block_on` sets the runtime's thread-locals, and in a
+/// function whose task may wait and go on on another thread their
+/// addresses would be taken once, for both.
+#[inline(never)]
+pub(crate) fn block_outside<T>(future: impl Future<Output = T>) -> T {
+    runtime().block_on(future)
+}
+
 /// What a future gives when the current task waits for it on the HTTP
 /// runtime; `None` when the task is cancelled, which drops the future.
 pub(crate) fn wait<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> Option<T> {
     if current().is_null() {
-        return Some(runtime().block_on(future));
+        return Some(block_outside(future));
     }
     // Wakes the task when the future ends or is dropped.
     struct Done {

@@ -135,7 +135,7 @@ pub(crate) fn wait_for<T>(future: impl std::future::Future<Output = T>) -> Optio
 fn wait_in<T>(context: bool, future: impl std::future::Future<Output = T>) -> Option<T> {
     use std::task::{Poll, Waker};
     if current().is_null() {
-        return Some(super::http::runtime().block_on(future));
+        return Some(super::http::block_outside(future));
     }
     let mut future = std::pin::pin!(future);
     loop {
