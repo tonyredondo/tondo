@@ -250,6 +250,11 @@ impl Server {
                 // The uses of the runtime's thread-locals after a call that
                 // may switch the task, as `asm --runtime --thread-locals`.
                 if args.flag("thread_locals") {
+                    let others = ["all", "reached", "tests", "clif", "rules"].into_iter().filter(|f| args.flag(f));
+                    let texts = ["function", "against", "compiler"].into_iter().filter(|t| args.text(t).is_some());
+                    if !args.flag("runtime") || others.chain(texts).next().is_some() {
+                        return Err("`thread_locals` goes with `runtime` alone: it reads all the runtime's code".into());
+                    }
                     let report = driver::runtime_thread_locals()?;
                     let data = json!({ "ok": report.ok(), "thread_locals": report.json() });
                     return Ok(Reply::new(report.text(), data));

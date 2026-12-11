@@ -2122,6 +2122,11 @@ fn the_machine_code_of_the_runtime() {
     // (tests/switches.rs runs it).
     let (_, stderr, status) = tondo(&dir, &["asm", "--runtime", "--thread-locals", "tondo_rt_array_push"]);
     assert!(status == 2 && stderr.contains("--thread-locals goes with --runtime"), "{stderr}");
+    // Nor how the program's code is built.
+    let (_, stderr, status) = tondo(&dir, &["asm", "--runtime", "--thread-locals", "--cpu", "native"]);
+    assert!(status == 2 && stderr.contains("--thread-locals goes with --runtime"), "{stderr}");
+    let (_, stderr, status) = tondo(&dir, &["asm", "--runtime", "--thread-locals", "--no-logpoints"]);
+    assert!(status == 2 && stderr.contains("--thread-locals goes with --runtime"), "{stderr}");
 }
 
 #[test]

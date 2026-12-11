@@ -961,6 +961,14 @@ fn says_what_a_release_build_makes_of_the_code() {
     let (checked, text) = agent.call("asm", json!({ "runtime": true, "thread_locals": true }));
     assert!(checked["ok"] == true && checked["thread_locals"]["functions"].as_u64() > Some(1000), "{checked}");
     assert!(text.contains("no address of a thread-local outlives"), "{text}");
+    for arguments in
+        [json!({ "thread_locals": true }), json!({ "runtime": true, "thread_locals": true, "function": "sum" })]
+    {
+        let refused = agent.request("tools/call", json!({ "name": "asm", "arguments": arguments }));
+        assert_eq!(refused["isError"], true, "{refused}");
+        let message = refused["structuredContent"]["error"].as_str().unwrap_or_default();
+        assert!(message.contains("`thread_locals` goes with `runtime` alone"), "{refused}");
+    }
     agent.stop();
 }
 

@@ -2615,10 +2615,11 @@ fn asm_command(args: &[OsString]) -> Result<ExitCode, String> {
     let thread_locals = take_flag(&mut args, "--thread-locals");
     let reached = take_flag(&mut args, "--reached");
     let same = take_flag(&mut args, "--same");
-    if take_flag(&mut args, "--no-logpoints") {
+    let (no_logpoints, no_lifetimes) = (take_flag(&mut args, "--no-logpoints"), take_flag(&mut args, "--no-lifetimes"));
+    if no_logpoints {
         driver::set_no_logpoints();
     }
-    if take_flag(&mut args, "--no-lifetimes") {
+    if no_lifetimes {
         driver::set_no_lifetimes();
     }
     let mut valued = |flag: &str| -> Result<Option<String>, String> {
@@ -2629,8 +2630,9 @@ fn asm_command(args: &[OsString]) -> Result<ExitCode, String> {
         Ok(Some(value))
     };
     let (against, compiler) = (valued("--against")?, valued("--compiler")?);
-    if let Some(level) = valued("--cpu")? {
-        driver::set_cpu(&level);
+    let cpu = valued("--cpu")?;
+    if let Some(level) = &cpu {
+        driver::set_cpu(level);
     }
     if let Some(flag) = args.iter().find(|a| a.to_string_lossy().starts_with('-')) {
         return Err(format!("asm does not take {}\n{USAGE}", flag.display()));
@@ -2643,7 +2645,8 @@ fn asm_command(args: &[OsString]) -> Result<ExitCode, String> {
     }
     if thread_locals {
         let alone = runtime && args.is_empty() && !all && compiler.is_none() && !same && !reached;
-        if !alone || ir || rules || tests || against.is_some() {
+        let building = no_logpoints || no_lifetimes || cpu.is_some();
+        if !alone || building || ir || rules || tests || against.is_some() {
             return Err(format!(
                 "--thread-locals goes with --runtime and --json alone: it reads all the runtime's code\n{USAGE}"
             ));
