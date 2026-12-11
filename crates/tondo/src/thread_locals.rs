@@ -620,7 +620,7 @@ fn may_switch(functions: &[Function], callees: &HashMap<&str, Vec<&str>>) -> Has
     let mut seen: HashSet<String> = HashSet::new();
     let mut work: Vec<&str> = functions.iter().filter(|f| shown(&f.name) == SWITCH).map(|f| f.name.as_str()).collect();
     while let Some(function) = work.pop() {
-        if !seen.insert(function.to_string()) || shown(function) == INTO {
+        if shown(function) == INTO || !seen.insert(function.to_string()) {
             continue;
         }
         work.extend(callers.get(function).into_iter().flatten());
@@ -990,6 +990,22 @@ mod tests {
             &["mrs x8, tpidr_el0", "add x19, x8, #0x0 ; tls FOO", "bl $+0x0 ; call park", "ldr x0, [x19]", "ret"],
         );
         assert_eq!(uses(Isa::Arm, false, vec![arm]), [found("user", "FOO", &[0xc], 0x8)]);
+    }
+
+    #[test]
+    fn work_run_comes_back_on_its_thread() {
+        let worker = function(
+            "worker",
+            &[
+                "lea rdi, qword [rip] ; tls FOO",
+                "call $+0x0 ; call __tls_get_addr",
+                "mov rbx, rax",
+                &format!("call $+0x0 ; call {INTO}"),
+                "mov rax, qword [rbx]",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::X86, false, vec![worker]), []);
     }
 
     #[test]
