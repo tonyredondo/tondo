@@ -444,15 +444,20 @@ pub(crate) fn collecting_here() -> bool {
     BUSY.with(|busy| busy.get())
 }
 
+/// Marks this thread as one that collects. Entered and left through calls
+/// never inlined, as a collection releases its garbage, which may wait, and
+/// a task that collects go on on another thread.
 struct Busy(bool);
 
 impl Busy {
+    #[inline(never)]
     fn enter() -> Busy {
         Busy(BUSY.with(|busy| busy.replace(true)))
     }
 }
 
 impl Drop for Busy {
+    #[inline(never)]
     fn drop(&mut self) {
         BUSY.with(|busy| busy.set(self.0));
     }
