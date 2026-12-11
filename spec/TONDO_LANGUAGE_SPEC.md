@@ -4194,6 +4194,10 @@ fn scores(ids: Array[Int]): Array[Int] ! FetchError {
   terminen.
 - `group.length()` y `group.isEmpty()` cuentan las tareas pendientes.
 
+Un pánico de una de sus tareas termina `wait()`, `waitOrCancel()` y `next()`
+como dice 15.9: sigue en quien espera, el primero en el orden en que terminan;
+`waitOrCancel()` cancela antes las demás tareas.
+
 `wait`, `waitOrCancel` y `cancel` consumen el grupo; un grupo que nadie consume
 se espera al terminar su bloque, igual que un `Join`.
 
@@ -5443,7 +5447,9 @@ Reglas:
   parámetro `mut` o `var` no, como tampoco otro cierre (16.5).
 - La expresión diferida debe ser infallible y devolver `Unit`.
 - Un cleanup puede esperar como cualquier llamada, pero no inicia tareas con
-  `spawn`. La llamada no se inicia al registrar el defer: sus operandos y
+  `spawn`. Una espera que encuentra el pánico de una tarea lo informa como
+  suprimido y termina ese cleanup, como un pánico propio; los demás se
+  ejecutan. La llamada no se inicia al registrar el defer: sus operandos y
   ownership se reservan entonces y se invoca al abandonar el scope, en su
   posición LIFO.
 - Una salida por `return`, `fail`, pánico o cancelación no cancela el cleanup que
