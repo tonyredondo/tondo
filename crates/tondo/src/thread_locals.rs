@@ -226,7 +226,7 @@ impl Isa {
 
     /// Whether a branch's `$+n` counts from the instruction's end, as
     /// x86's, or from the instruction itself, as AArch64's.
-    fn from_end(self) -> bool {
+    fn counts_from_end(self) -> bool {
         self == Isa::X86
     }
 
@@ -695,7 +695,7 @@ fn branch(isa: Isa, instruction: &Instruction, operand: &str) -> Option<usize> {
     let rest = operand.strip_prefix('$')?;
     let (sign, hex) = rest.split_at(1);
     let n = i64::from_str_radix(hex.trim_start_matches("0x"), 16).ok()?;
-    let from = if isa.from_end() { instruction.end } else { instruction.at } as i64;
+    let from = if isa.counts_from_end() { instruction.end } else { instruction.at } as i64;
     let to = if sign == "-" { from - n } else { from + n };
     usize::try_from(to).ok()
 }
