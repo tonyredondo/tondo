@@ -54,6 +54,9 @@ struct Uses {
     /// The first statement that may keep it, for what `tondo optimizations`
     /// says.
     kept_by: Option<crate::source::Span>,
+    /// Kept only as a copy of it is, with no statement yet that keeps it
+    /// itself: one that does later is named.
+    kept_as_copied: bool,
     /// Given to a call or an operation, which writes through a loan.
     passed: bool,
 }
@@ -90,7 +93,16 @@ fn lends_in(body: &mut Body, types: &Types, loans: &[Vec<bool>]) {
     for block in &body.blocks {
         for statement in &block.stmts {
             // What this statement is the first to keep, when remarks are
-            // asked for.
+            // asked for. A local kept only as a copy of it is counts as not
+            // kept yet, so that a statement that keeps it itself is named,
+            // whichever of the two comes first in the blocks' order.
+            let naming = crate::mir_text::remarking()
+                && matches!(statement, Statement::Assign(_, value, _) if !matches!(**value, Rvalue::Use(_)));
+            if naming {
+                for u in uses.iter_mut().filter(|u| u.kept_as_copied) {
+                    u.kept = false;
+                }
+            }
             let before: Vec<bool> = match statement {
                 Statement::Assign(..) if crate::mir_text::remarking() => uses.iter().map(|u| u.kept).collect(),
                 _ => Vec::new(),
@@ -121,7 +133,9 @@ fn lends_in(body: &mut Body, types: &Types, loans: &[Vec<bool>]) {
                         }
                         Rvalue::Use(Operand::Copy(source)) if target.path.is_empty() && source.path.is_empty() => {
                             uses[target.local.0 as usize].copy_of = Some(source.clone());
-                            uses[source.local.0 as usize].kept = true;
+                            let source = &mut uses[source.local.0 as usize];
+                            source.kept_as_copied |= !source.kept;
+                            source.kept = true;
                         }
                         // An element, which the array keeps.
                         Rvalue::Use(Operand::Copy(source))
@@ -222,6 +236,12 @@ fn lends_in(body: &mut Body, types: &Types, loans: &[Vec<bool>]) {
                     if !was && uses[local].kept {
                         uses[local].kept_by.get_or_insert(*span);
                     }
+                }
+            }
+            if naming {
+                for u in uses.iter_mut().filter(|u| u.kept_as_copied) {
+                    u.kept_as_copied = !u.kept;
+                    u.kept = true;
                 }
             }
         }
