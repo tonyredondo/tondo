@@ -12715,5 +12715,23 @@ deadlock is judged, which takes every worker at rest; and the scheduler's
 check (`TONDO_CHECK_SCHEDULER=1`) lets a worker stay on one task for 500
 of its looks, a hundred times that window. No run reported a deadlock or
 a task blocked. The cases passed too with every 200th delivery held 1 to
-20 ms between its notify and its mark: 8,490 waits found their claim not
-delivered, the longest for 24 ms.
+20 ms between its push and its mark: at 9bd5757d, 212 waits found their
+claim not delivered, the longest for 42 ms on a loaded machine.
+
+At ec1fe96f, against 35e9b1d9, `tondo test bench/tondo --bench --compiler
+35e9b1d9 --regression-by instructions` found no row with more than 0.4%
+more instructions, the network's echo rows with 0.7% fewer, and the same
+allocations. In time one row moved: http's `echo 1MiB`, 16.5% slower in
+one run with 0.8% fewer instructions, and 7.7% slower over four orders of
+the code, 642 to 673 µs, with 0.1% more. Its delivery woke a worker
+before the mark then, and the row's executable made 1,013 calls of
+`sched_yield`, 47 waits for a delivery out of 18,435 having given their
+thread up. With the wake after the mark, at 9bd5757d, it made none, and
+no wait found its claim undelivered in 27,069 deliveries. Over eight
+orders of the code on each side, the http rows at 9bd5757d read the same
+as 35e9b1d9's: `echo 1MiB` 649.5 µs, from 631.1 to 668.9, with 0.9% more
+instructions, and the other four within 1% in time and 0.5% in
+instructions; 4e2c8034, the wake still before the mark, read the same
+too, 633.4 µs from 551.4 to 655.5, so the 7.7% over four orders did not
+hold. Measured alone under `perf stat`, the row's executable took 0.3%
+more cycles at 9bd5757d than at 35e9b1d9, 700.1 µs a round against 698.7.
