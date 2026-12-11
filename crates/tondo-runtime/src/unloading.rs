@@ -43,7 +43,7 @@ pub(crate) fn running() -> bool {
 /// end, once a stop that runs ends: the runtime reads its settings and the
 /// compiled code hands it its tables. What the library wrote and did not
 /// deliver yet goes out when the process ends, or when the library ends.
-pub(crate) fn start_library(start: unsafe extern "C" fn()) {
+pub(crate) fn start_library(start: crate::compiled::Start) {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if STARTED.load(Ordering::Acquire) {
         return;
@@ -55,7 +55,7 @@ pub(crate) fn start_library(start: unsafe extern "C" fn()) {
         #[cfg(tondo_staticlib)]
         crate::meta::start();
         crate::diagnostics::start();
-        unsafe { start() };
+        unsafe { start.call() };
         state.tables = true;
     } else {
         crate::diagnostics::start_again();

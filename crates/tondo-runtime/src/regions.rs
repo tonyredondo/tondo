@@ -474,7 +474,7 @@ pub unsafe extern "C" fn tondo_rt_fn_new_in(
     region: *mut Region,
     code: *const u8,
     size: usize,
-    release: Option<super::Glue>,
+    release: Option<Release>,
     visit: Option<super::cycles::Visit>,
 ) -> *mut super::functions::FnObject {
     unsafe { super::functions::fn_in_region(region, code, size, release, visit) }
@@ -488,8 +488,8 @@ pub unsafe extern "C" fn tondo_rt_array_push_in(
     slot: *mut *mut ArrayHeader,
     value: *const u8,
     size: usize,
-    retain: Option<Glue>,
-    release: Option<Glue>,
+    retain: Option<Retain>,
+    release: Option<Release>,
 ) {
     unsafe {
         arrays::reserve_in(slot, size, 0, 1, false, retain, release, region);
@@ -507,8 +507,8 @@ pub unsafe extern "C" fn tondo_rt_array_reserve_in(
     slot: *mut *mut ArrayHeader,
     size: usize,
     extra: isize,
-    retain: Option<Glue>,
-    release: Option<Glue>,
+    retain: Option<Retain>,
+    release: Option<Release>,
 ) {
     unsafe { arrays::reserve_hint(slot, size, extra, retain, release, region) }
 }

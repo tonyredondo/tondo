@@ -3,7 +3,7 @@
 
 use super::cycles::{self, Kind, Taken, Visit, Visitor};
 use super::tasks::{CANCELLED, Claim, Task, Wait, current, deliver_all, lock, stops, stops_task, unlock};
-use super::{Glue, LIVE_OBJECTS, Str};
+use super::{LIVE_OBJECTS, Release, Str};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -40,7 +40,7 @@ pub struct SyncObject {
     align: usize,
     /// The size and alignment the cell was made with room for.
     room: (usize, usize),
-    release: Option<Glue>,
+    release: Option<Release>,
     /// Visits the state for the cycle collector, when it may refer back
     /// to the cell, which is then registered with it.
     visit: Option<Visit>,
@@ -101,7 +101,7 @@ const SPIN_ROUNDS: u32 = 8;
 pub extern "C" fn tondo_rt_sync_new(
     size: usize,
     align: usize,
-    release: Option<Glue>,
+    release: Option<Release>,
     visit: Option<Visit>,
 ) -> *mut SyncObject {
     let align = align.max(8);
@@ -148,7 +148,7 @@ pub(crate) unsafe fn clear(cell: *mut u8) -> Option<Taken> {
     let release = o.release.take()?;
     let mut state = vec![0u64; o.size.div_ceil(8).max(1)];
     unsafe { std::ptr::copy_nonoverlapping(o.value, state.as_mut_ptr() as *mut u8, o.size) };
-    Some(Box::new(move || unsafe { release(state.as_mut_ptr() as *mut u8) }))
+    Some(Box::new(move || unsafe { release.call(state.as_mut_ptr() as *mut u8) }))
 }
 
 /// A guard is the object's address, plus 1 when it holds it to read.
@@ -163,7 +163,7 @@ pub(crate) unsafe fn sync_commit(
     value: *mut u8,
     size: usize,
     align: usize,
-    release: Option<Glue>,
+    release: Option<Release>,
     visit: Option<cycles::Visit>,
 ) {
     let o = unsafe { &mut *(cell as *mut SyncObject) };
@@ -177,7 +177,7 @@ pub(crate) unsafe fn sync_commit(
     }
     unsafe {
         if let Some(release) = old_release {
-            release(old);
+            release.call(old);
         }
         free_value(o, old, old_size, old_align);
     }
@@ -744,7 +744,7 @@ pub unsafe extern "C" fn tondo_rt_sync_release(object: *mut SyncObject) {
         }
         let o = &*object;
         if let Some(release) = o.release {
-            release(o.value);
+            release.call(o.value);
         }
         free_value(o, o.value, o.size, o.align);
         let layout = cell_layout(o.room).0;

@@ -65,7 +65,7 @@ pub(crate) fn ref_set_payload(r: *mut u8, value: *mut u8) {
 
 /// Releases a reference; the last one releases the value's contents.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tondo_rt_ref_release(r: *mut RefHeader, release: Option<Glue>) {
+pub unsafe extern "C" fn tondo_rt_ref_release(r: *mut RefHeader, release: Option<Release>) {
     if r.is_null() {
         return;
     }
@@ -76,7 +76,7 @@ pub unsafe extern "C" fn tondo_rt_ref_release(r: *mut RefHeader, release: Option
             // A live build's code may be older than the value.
             let release = if live::on() { live::forget_object(r as usize) } else { release };
             if let Some(release) = release {
-                unsafe { release(value) };
+                unsafe { release.call(value) };
             }
             if live::on() {
                 unsafe { libc::free(value as *mut libc::c_void) };

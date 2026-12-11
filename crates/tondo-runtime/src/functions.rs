@@ -9,7 +9,7 @@ use super::*;
 #[repr(C)]
 pub struct FnObject {
     rc: AtomicUsize,
-    release: Option<Glue>,
+    release: Option<Release>,
     code: *const u8,
     size: usize,
     /// Visits the captures for the cycle collector, when they may refer
@@ -28,7 +28,7 @@ pub(crate) fn fn_layout(size: usize) -> Layout {
 pub extern "C" fn tondo_rt_fn_new(
     code: *const u8,
     size: usize,
-    release: Option<Glue>,
+    release: Option<Release>,
     visit: Option<cycles::Visit>,
 ) -> *mut FnObject {
     let layout = fn_layout(size);
@@ -50,7 +50,7 @@ pub(crate) unsafe fn fn_in_region(
     region: *mut super::regions::Region,
     code: *const u8,
     size: usize,
-    release: Option<Glue>,
+    release: Option<Release>,
     visit: Option<cycles::Visit>,
 ) -> *mut FnObject {
     unsafe {
@@ -68,7 +68,7 @@ pub unsafe extern "C" fn tondo_rt_fn_in(
     room: *mut FnObject,
     code: *const u8,
     size: usize,
-    release: Option<Glue>,
+    release: Option<Release>,
     visit: Option<cycles::Visit>,
 ) -> *mut FnObject {
     unsafe { room.write(FnObject { rc: AtomicUsize::new(IMMORTAL), release, code, size, visit }) };
@@ -81,7 +81,7 @@ pub unsafe extern "C" fn tondo_rt_fn_in(
 pub unsafe extern "C" fn tondo_rt_fn_let_go(f: *mut FnObject) {
     unsafe {
         if let Some(release) = (*f).release {
-            release((f as *mut u8).add(FN_HEADER));
+            release.call((f as *mut u8).add(FN_HEADER));
         }
     }
 }
@@ -111,7 +111,7 @@ pub unsafe extern "C" fn tondo_rt_fn_release(f: *mut FnObject) {
             fence(Ordering::Acquire);
             unsafe {
                 if let Some(release) = (*f).release {
-                    release((f as *mut u8).add(FN_HEADER));
+                    release.call((f as *mut u8).add(FN_HEADER));
                 }
                 LIVE_OBJECTS.gone();
                 dealloc(f as *mut u8, fn_layout((*f).size));

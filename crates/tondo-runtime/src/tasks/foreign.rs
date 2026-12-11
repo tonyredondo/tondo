@@ -510,15 +510,15 @@ pub(super) fn watch_busy() {
 /// A library passes what starts it, for the first call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_callback(
-    inner: unsafe extern "C" fn(*mut u8),
+    inner: crate::compiled::Run,
     frame: *mut u8,
-    library: Option<unsafe extern "C" fn()>,
+    library: Option<crate::compiled::Start>,
 ) {
     if !current().is_null() {
         // A call back from C on a worker: Tondo code again until it returns.
         let _held = crate::replay::held();
         enter_tondo();
-        unsafe { inner(frame) };
+        unsafe { inner.call(frame) };
         leave_tondo();
         return;
     }
@@ -538,7 +538,7 @@ pub unsafe extern "C" fn tondo_rt_callback(
     let kept = kept();
     crate::trace::guard_thread(false, kept);
     // Where it is in the program, the same in another run.
-    crate::replay::entered((inner as usize).wrapping_sub(tondo_rt_callback as *const () as usize));
+    crate::replay::entered(inner.address().wrapping_sub(tondo_rt_callback as *const () as usize));
     // On this thread's own stack, as a task that stays here: no stack of its
     // own nor a switch to one, and if it waits, this thread waits for it. One
     // worker exploring orders runs every task, this one too; and a library's
@@ -606,7 +606,7 @@ pub unsafe extern "C" fn tondo_rt_callback(
 /// Runs a call of C's on the calling thread's stack as a task that stays
 /// there (`Task::native`): it waits on this thread if it waits, and ends as
 /// a task that switched back to its worker would.
-unsafe fn run_here(inner: unsafe extern "C" fn(*mut u8), frame: *mut u8, kept: &Kept) {
+unsafe fn run_here(inner: crate::compiled::Run, frame: *mut u8, kept: &Kept) {
     kept.find_stack();
     // In this thread's block, which the call before left: no allocation.
     let task = new_task(
@@ -632,7 +632,7 @@ unsafe fn run_here(inner: unsafe extern "C" fn(*mut u8), frame: *mut u8, kept: &
     if first && let Some(runner) = kept.runner.get() {
         runner.native.store(true, Ordering::SeqCst);
     }
-    unsafe { inner(frame) };
+    unsafe { inner.call(frame) };
     leave_tondo();
     worker(|w| w.current.set(std::ptr::null_mut()));
     tools::stopped(task, traced);

@@ -518,11 +518,11 @@ unsafe fn release_piece(s: *const Str, rc: usize) {
 /// more (`Pieces::with_array`), and its elements: the references of the
 /// block's own pieces and the one it holds for the array go back in one
 /// operation.
-pub(crate) unsafe fn release_in_block(a: *mut ArrayHeader, size: usize, release: Option<Glue>) {
+pub(crate) unsafe fn release_in_block(a: *mut ArrayHeader, size: usize, release: Option<Release>) {
     unsafe {
         let block = (a as *mut u8).sub(BLOCK) as *mut Block;
         match release {
-            Some(release) if std::ptr::fn_addr_eq(release, tondo_rt_str_release_at as Glue) => {
+            Some(release) if release.is(tondo_rt_str_release_at) => {
                 let mut releasing = Releasing::default();
                 for index in 0..(*a).len {
                     releasing.release(*(element(a, size, index) as *mut *mut Str));

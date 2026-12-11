@@ -196,10 +196,9 @@ pub(super) fn compiled_holds(table: &Table, frames: &[Frame], code: u64, names: 
     let addresses: Option<Vec<u64>> =
         names.iter().map(|name| bound.iter().find(|(b, ..)| b.name == *name).map(|(_, a, _)| *a as u64)).collect();
     let addresses = addresses?;
-    let condition: extern "C" fn(u64, u64) -> u8 = unsafe { std::mem::transmute(code as usize) };
     let _outside = crate::replay::Outside::enter();
     let before = set_showing(true);
-    let held = condition(addresses.as_ptr() as u64, 0) != 0;
+    let held = unsafe { crate::compiled::condition(code, addresses.as_ptr() as u64) };
     set_showing(before);
     Some(held)
 }
@@ -2366,9 +2365,8 @@ pub(super) fn hold(mut state: std::sync::MutexGuard<'static, State>, mut stop: S
             if paused {
                 crate::tasks::enter_tondo();
             }
-            let call: extern "C" fn(u64, u64) -> *mut Str = unsafe { std::mem::transmute(code as usize) };
             CALLING.store(task, Ordering::Relaxed);
-            let made = call(addresses.as_ptr() as u64, 0);
+            let made = unsafe { crate::compiled::evaluate(code, addresses.as_ptr() as u64) };
             CALLING.store(0, Ordering::Relaxed);
             let text = (!made.is_null()).then(|| String::from_utf8_lossy(unsafe { str_bytes(&made) }).into_owned());
             unsafe { crate::tondo_rt_str_release(made) };

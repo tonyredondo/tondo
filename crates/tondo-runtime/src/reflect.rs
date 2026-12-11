@@ -4,7 +4,7 @@
 //! type.
 
 use super::cycles::{Visit, Visitor};
-use super::{Glue, LIVE_OBJECTS, Str, str_bytes};
+use super::{LIVE_OBJECTS, Release, Str, str_bytes};
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::sync::atomic::{AtomicUsize, Ordering, fence};
 
@@ -19,7 +19,7 @@ pub struct Identity {
 pub struct BoxObject {
     rc: AtomicUsize,
     size: usize,
-    release: Option<Glue>,
+    release: Option<Release>,
     identity: *const Identity,
     /// Visits the value for the cycle collector, when it may refer to a
     /// cycle.
@@ -38,7 +38,7 @@ fn layout(size: usize) -> Layout {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_reflect_box(
     size: usize,
-    release: Option<Glue>,
+    release: Option<Release>,
     identity: *const Identity,
     visit: Option<Visit>,
 ) -> *mut BoxObject {
@@ -62,7 +62,7 @@ pub unsafe extern "C" fn tondo_rt_reflect_release(object: *mut BoxObject) {
     fence(Ordering::Acquire);
     unsafe {
         if let Some(release) = (*object).release {
-            release((object as *mut u8).add(VALUE_OFFSET));
+            release.call((object as *mut u8).add(VALUE_OFFSET));
         }
         dealloc(object as *mut u8, layout((*object).size));
     }

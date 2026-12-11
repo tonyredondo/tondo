@@ -15,7 +15,7 @@
 use super::cycles::{self, Kind, Taken, Visit, Visitor};
 use super::recorder;
 use super::trace::Origin;
-use super::{Glue, LIVE_OBJECTS, Str, flush_stdout, runtime_fault};
+use super::{LIVE_OBJECTS, Release, Str, flush_stdout, runtime_fault};
 use std::cell::Cell;
 use std::collections::BinaryHeap;
 use std::collections::HashMap;
@@ -100,7 +100,7 @@ pub(crate) mod wakes;
 // ---------------------------------------------------------------------------
 
 /// A registered `defer` cleanup: its code and the closure it receives.
-pub type Cleanup = unsafe extern "C" fn(*mut u8);
+pub type Cleanup = super::compiled::Run;
 
 /// How the body of a task returns its result, which the compiler knows from
 /// the result's representation.
@@ -287,7 +287,7 @@ pub(crate) struct Probe {
 /// A callback a thread of C makes, which a task runs while the thread
 /// waits for it.
 struct ForeignCall {
-    inner: unsafe extern "C" fn(*mut u8),
+    inner: super::compiled::Run,
     frame: *mut u8,
     /// `CALL_RUNS`, `CALL_DONE`, or `CALL_WAITED` once the thread of C
     /// waits for it: only then does its end take the lock and wake it.
@@ -748,39 +748,15 @@ pub(crate) extern "C" fn trampoline() -> ! {
         let (body, code, kind, join) = ((*task).body, (*task).code, (*task).kind, (*task).join);
         if !(*task).foreign.is_null() {
             let call = &*(*task).foreign;
-            (call.inner)(call.frame);
+            call.inner.call(call.frame);
             call.end();
         } else if (*task).main {
-            let main: unsafe extern "C" fn() -> i32 = std::mem::transmute(code);
-            MAIN_STATUS.store(main() as usize, Ordering::SeqCst);
+            MAIN_STATUS.store(super::compiled::main(code as usize) as usize, Ordering::SeqCst);
             super::panics::unheld(&mut *task);
             end_detached();
         } else {
             let captures = body.add(super::FN_HEADER);
-            let out = (*join).result;
-            match kind {
-                ResultKind::Nothing => {
-                    let f: unsafe extern "C" fn(*mut u8) = std::mem::transmute(code);
-                    f(captures);
-                }
-                ResultKind::Integer => {
-                    let f: unsafe extern "C" fn(*mut u8) -> u64 = std::mem::transmute(code);
-                    let value = f(captures).to_le_bytes();
-                    std::ptr::copy_nonoverlapping(value.as_ptr(), out, (*join).size.min(8));
-                }
-                ResultKind::Float64 => {
-                    let f: unsafe extern "C" fn(*mut u8) -> f64 = std::mem::transmute(code);
-                    (out as *mut f64).write_unaligned(f(captures));
-                }
-                ResultKind::Float32 => {
-                    let f: unsafe extern "C" fn(*mut u8) -> f32 = std::mem::transmute(code);
-                    (out as *mut f32).write_unaligned(f(captures));
-                }
-                ResultKind::Memory => {
-                    let f: unsafe extern "C" fn(*mut u8, *mut u8) = std::mem::transmute(code);
-                    f(out, captures);
-                }
-            }
+            super::compiled::body(kind, code as usize, captures, (*join).result, (*join).size);
             super::tondo_rt_fn_release(body as *mut super::FnObject);
             super::panics::unheld(&mut *task);
             // Before whoever waits for it hears: the request may end then.
@@ -992,7 +968,7 @@ pub fn pop_cleanup() {
 /// that a panic inside one never runs it twice.
 pub fn run_cleanups() {
     while let Some((code, closure)) = with_cleanups(|c| c.pop()) {
-        unsafe { code(closure as *mut u8) };
+        unsafe { code.call(closure as *mut u8) };
     }
 }
 

@@ -185,10 +185,10 @@ pub(crate) unsafe fn visit_map(
 pub struct MapGlue {
     pub(crate) hash: HashGlue,
     pub(crate) key_eq: EqualGlue,
-    pub(crate) key_retain: Option<Glue>,
-    pub(crate) key_release: Option<Glue>,
-    pub(crate) value_retain: Option<Glue>,
-    pub(crate) value_release: Option<Glue>,
+    pub(crate) key_retain: Option<Retain>,
+    pub(crate) key_release: Option<Release>,
+    pub(crate) value_retain: Option<Retain>,
+    pub(crate) value_release: Option<Release>,
     /// For the cycle collector, when keys or values may refer to a cycle.
     pub(crate) key_visit: Option<cycles::Visit>,
     pub(crate) value_visit: Option<cycles::Visit>,
@@ -350,15 +350,13 @@ pub unsafe extern "C" fn tondo_rt_map_retain(m: *mut MapObject) {
 }
 
 pub(crate) unsafe fn release_entries(m: &mut MapObject, glue: &MapGlue) {
-    for index in 0..m.len() {
-        let entry = m.entry_mut(index);
-        unsafe {
-            if let Some(release) = glue.key_release {
-                release(entry);
-            }
-            if let Some(release) = glue.value_release {
-                release(entry.add(m.value_offset));
-            }
+    let (first, count, stride) = (m.entry_mut(0), m.len(), m.entry_size);
+    unsafe {
+        if let Some(release) = glue.key_release {
+            release.each(first, count, stride);
+        }
+        if let Some(release) = glue.value_release {
+            release.each(first.add(m.value_offset), count, stride);
         }
     }
 }
@@ -489,7 +487,7 @@ pub unsafe extern "C" fn tondo_rt_map_insert(
             std::ptr::copy_nonoverlapping(stored, old, value_size);
             std::ptr::copy_nonoverlapping(value, stored, value_size);
             if let Some(release) = glue.key_release {
-                release(key as *mut u8);
+                release.call(key as *mut u8);
             }
             return 1;
         }
@@ -542,7 +540,7 @@ pub unsafe extern "C" fn tondo_rt_map_remove(
         let entry = m.entry_mut(index);
         std::ptr::copy_nonoverlapping(entry.add(m.value_offset), out, m.entry_size - m.value_offset);
         if let Some(release) = glue.key_release {
-            release(entry);
+            release.call(entry);
         }
         let size = m.entry_size;
         m.entries.remove(index * size, (index + 1) * size);
@@ -653,10 +651,10 @@ pub unsafe extern "C" fn tondo_rt_sb_map(
                 (*b).extend(b", ");
             }
             let entry = (*m).entry(index);
-            key(b, entry);
+            key.call(b, entry);
             if let Some(value) = value {
                 (*b).extend(b": ");
-                value(b, entry.add((*m).value_offset));
+                value.call(b, entry.add((*m).value_offset));
             }
         }
         (*b).push(b']');

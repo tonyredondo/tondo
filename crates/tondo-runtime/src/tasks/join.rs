@@ -51,7 +51,7 @@ pub struct JoinObject {
     pub(super) result: *mut u8,
     pub(super) size: usize,
     pub(super) align: usize,
-    pub(super) release: Option<Glue>,
+    pub(super) release: Option<Release>,
     /// The group that observes the task's end, and its index there.
     pub(super) group: *mut GroupObject,
     pub(super) index: usize,
@@ -76,7 +76,7 @@ pub struct JoinObject {
 }
 
 /// How the program shows a value, appended to a builder.
-pub(crate) type Show = unsafe extern "C" fn(*mut crate::Builder, *const u8);
+pub(crate) type Show = crate::compiled::Show;
 
 /// A task that ended with an error its handle holds and nobody read yet,
 /// which a dump tells: as a program that waits for what the task would
@@ -134,7 +134,7 @@ pub(crate) fn unread_failures() -> Vec<(u64, Vec<usize>, String)> {
             let text = match unsafe { (*join).show } {
                 Some(show) => unsafe {
                     let mut builder = crate::Builder::new(0);
-                    show(&mut builder, (*join).result);
+                    show.call(&mut builder, (*join).result);
                     let text = builder.finish();
                     let whole = String::from_utf8_lossy(crate::str_bytes(&text)).into_owned();
                     crate::tondo_rt_str_release(text);
@@ -257,7 +257,7 @@ pub unsafe extern "C" fn tondo_rt_spawn(
     kind: u8,
     size: usize,
     align: usize,
-    release: Option<Glue>,
+    release: Option<Release>,
     visit: Option<Visit>,
     failed: i8,
     show: Option<Show>,
@@ -608,7 +608,7 @@ pub(crate) unsafe fn clear_join(join: *mut u8) -> Option<Taken> {
     j.taken = true;
     let mut result = vec![0u64; j.size.div_ceil(8).max(1)];
     unsafe { std::ptr::copy_nonoverlapping(j.result, result.as_mut_ptr() as *mut u8, j.size) };
-    Some(Box::new(move || unsafe { release(result.as_mut_ptr() as *mut u8) }))
+    Some(Box::new(move || unsafe { release.call(result.as_mut_ptr() as *mut u8) }))
 }
 
 /// Visits a group's joins for the cycle collector; tasks still running
@@ -642,7 +642,7 @@ pub(super) unsafe fn free_join(join: *mut JoinObject) {
         if !(*join).taken
             && let Some(release) = (*join).release
         {
-            release((*join).result);
+            release.call((*join).result);
         }
         LIVE_OBJECTS.gone();
         let_go(join);

@@ -5,7 +5,7 @@
 //! other tables. A live program listens for the tools whatever its
 //! environment says.
 
-use super::{Str, str_bytes};
+use super::{Release, Str, str_bytes};
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -152,8 +152,7 @@ pub(crate) fn eval(rest: &str, client: &std::os::unix::net::UnixStream) -> Strin
     extern "C" fn inner(frame: *mut u8) {
         let call = unsafe { &mut *(frame as *mut Call) };
         super::panics::tondo_rt_recover_enter();
-        let code: extern "C" fn(u64, u64) -> *mut super::Str = unsafe { std::mem::transmute(call.code as usize) };
-        let made = code(call.addresses.as_ptr() as u64, 0);
+        let made = unsafe { super::compiled::evaluate(call.code, call.addresses.as_ptr() as u64) };
         let panicked = super::panics::taken();
         super::panics::tondo_rt_recover_leave();
         call.said = match (panicked, made.is_null()) {
@@ -169,7 +168,7 @@ pub(crate) fn eval(rest: &str, client: &std::os::unix::net::UnixStream) -> Strin
     let started = super::tasks::try_spawn_thread(None, move || {
         use std::io::Write;
         let mut call = Call { code, addresses, said: Err(String::new()) };
-        unsafe { super::tasks::tondo_rt_callback(inner, (&raw mut call).cast(), None) };
+        unsafe { super::tasks::tondo_rt_callback(super::compiled::Run::new(inner), (&raw mut call).cast(), None) };
         let answer = match &call.said {
             Ok(text) => format!("{{\"called\":{}}}\n", quoted(text)),
             Err(message) => format!("{{\"error\":{}}}\n", quoted(message)),
@@ -522,7 +521,7 @@ fn unstage(staged: Vec<Staged>, held: &[Held]) {
                 for at in 0..buffer.len() / h.size.max(1) {
                     buffer.read(at * h.size, value, h.size);
                     if let Some(release) = h.release {
-                        unsafe { release(value) };
+                        unsafe { release.call(value) };
                     }
                 }
                 unsafe { std::alloc::dealloc(value, layout) };
@@ -531,7 +530,7 @@ fn unstage(staged: Vec<Staged>, held: &[Held]) {
         };
         let h = &held[index];
         if let Some(release) = h.release {
-            unsafe { release(value) };
+            unsafe { release.call(value) };
         }
         match freed {
             0 => unsafe { libc::free(value as *mut libc::c_void) },
@@ -560,7 +559,7 @@ fn commit(staged: Vec<Staged>, held: &[Held]) {
             Staged::Ref(object, value, _) => {
                 let old = super::ref_payload(object as *mut u8);
                 if let Some(release) = h.conversion.from {
-                    unsafe { release(old) };
+                    unsafe { release.call(old) };
                 }
                 unsafe { libc::free(old as *mut libc::c_void) };
                 super::ref_set_payload(object as *mut u8, value);
@@ -849,7 +848,6 @@ struct Conversion {
 }
 
 type Convert = unsafe extern "C" fn(*const u8, *mut u8) -> u8;
-type Release = unsafe extern "C" fn(*mut u8);
 
 /// A patch's moves, by the site of the old code, and the slots that lead to
 /// another's code.
@@ -1041,7 +1039,7 @@ unsafe fn transferred(site: i64, found: &Move, old: *const u8, params: *const u6
             if (conversion.convert)(old.add(converted.from as usize), state.add(24 + converted.to as usize)) == 0 {
                 for done in &found.conversions[..index] {
                     if let Some(release) = done.conversion.and_then(|c| c.to) {
-                        release(state.add(24 + done.to as usize));
+                        release.call(state.add(24 + done.to as usize));
                     }
                 }
                 libc::free(state as *mut libc::c_void);
@@ -1055,7 +1053,7 @@ unsafe fn transferred(site: i64, found: &Move, old: *const u8, params: *const u6
                 Err(name) => {
                     for done in &found.conversions {
                         if let Some(release) = done.conversion.and_then(|c| c.to) {
-                            release(state.add(24 + done.to as usize));
+                            release.call(state.add(24 + done.to as usize));
                         }
                     }
                     libc::free(state as *mut libc::c_void);
@@ -1067,7 +1065,7 @@ unsafe fn transferred(site: i64, found: &Move, old: *const u8, params: *const u6
         // The old values are the new ones now.
         for converted in &found.conversions {
             if let Some(release) = converted.conversion.and_then(|c| c.from) {
-                release(old.add(converted.from as usize) as *mut u8);
+                release.call(old.add(converted.from as usize) as *mut u8);
             }
         }
         for &(from, to, size) in &found.copies {
@@ -1158,7 +1156,7 @@ unsafe fn finish(made: Vec<Made>, returned: bool) {
         match made {
             Made::Value { at, release, memory } => {
                 if let Some(release) = release {
-                    unsafe { release(at as *mut u8) };
+                    unsafe { release.call(at as *mut u8) };
                 }
                 if memory {
                     free(at);
@@ -1171,14 +1169,14 @@ unsafe fn finish(made: Vec<Made>, returned: bool) {
                     let again = unsafe { libc::calloc(1, size.max(1) as usize) } as *mut u8;
                     if unsafe { (back.convert)(at as *const u8, again) } != 0 {
                         if let Some(release) = there.from {
-                            unsafe { release(to as *mut u8) };
+                            unsafe { release.call(to as *mut u8) };
                         }
                         unsafe { std::ptr::copy_nonoverlapping(again, to as *mut u8, size as usize) };
                     }
                     free(again as usize);
                 }
                 if let Some(release) = there.to {
-                    unsafe { release(at as *mut u8) };
+                    unsafe { release.call(at as *mut u8) };
                 }
                 free(at);
             }
@@ -1187,7 +1185,7 @@ unsafe fn finish(made: Vec<Made>, returned: bool) {
                     super::runtime_fault("a result did not convert back to the caller's shape");
                 }
                 if returned && let Some(release) = back.from {
-                    unsafe { release(at as *mut u8) };
+                    unsafe { release.call(at as *mut u8) };
                 }
                 free(at);
             }

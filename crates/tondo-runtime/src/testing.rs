@@ -32,7 +32,7 @@ pub struct Node {
 #[repr(C)]
 pub struct Member {
     node: u64,
-    glue: unsafe extern "C" fn(*mut u8),
+    glue: super::compiled::Run,
     object: *mut u8,
 }
 
@@ -228,7 +228,7 @@ pub unsafe extern "C" fn tondo_rt_test_members(members: *const Member, count: us
             crate::profiling::resume();
         }
         let member = &members[member];
-        unsafe { (member.glue)(member.object) };
+        unsafe { member.glue.call(member.object) };
         if profiled {
             crate::profiling::write(node, None);
         }

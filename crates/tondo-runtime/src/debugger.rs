@@ -7,7 +7,7 @@
 //! probe, and they all go on together.
 
 use super::tasks::tools;
-use super::{Builder, Str, str_bytes};
+use super::{Str, str_bytes};
 use expression::{Evaluator, Expr};
 use std::collections::HashMap;
 use std::io::Write;
@@ -24,7 +24,7 @@ pub(crate) use commands::*;
 pub(crate) use stopping::*;
 
 /// Shows a value: appends it, as the debugger writes it, to a builder.
-type Show = unsafe extern "C" fn(*mut Builder, *const u8);
+type Show = super::compiled::Show;
 
 /// The table the compiler writes (`codegen::debug_table`).
 #[repr(C)]

@@ -53,7 +53,7 @@ pub(crate) unsafe fn channel_convert(
     convert: &mut dyn FnMut(*const u8, *mut u8) -> bool,
     size: usize,
     align: usize,
-    release: Option<crate::Glue>,
+    release: Option<Release>,
 ) -> Option<Ring> {
     let c = unsafe { &mut *(channel as *mut ChannelObject) };
     lock(&c.lock);
@@ -79,7 +79,7 @@ pub(crate) unsafe fn channel_convert(
         for index in 0..made {
             out.read(index * size, to, size);
             if let Some(release) = release {
-                unsafe { release(to) };
+                unsafe { release.call(to) };
             }
         }
     }
@@ -98,7 +98,7 @@ pub(crate) unsafe fn channel_commit(
     buffer: Ring,
     size: usize,
     align: usize,
-    release: Option<crate::Glue>,
+    release: Option<Release>,
     visit: Option<crate::cycles::Visit>,
 ) {
     let c = unsafe { &mut *(channel as *mut ChannelObject) };
@@ -120,7 +120,7 @@ pub(crate) unsafe fn channel_commit(
         let value = unsafe { std::alloc::alloc(layout) };
         for index in 0..old.len() / old_size {
             old.read(index * old_size, value, old_size);
-            unsafe { release(value) };
+            unsafe { release.call(value) };
         }
         unsafe { std::alloc::dealloc(value, layout) };
     }

@@ -4,7 +4,7 @@
 //! shares the table of the one that spawns it. Tables never change once
 //! made, so tasks share them without locks.
 
-use super::{Glue, RefHeader, Str};
+use super::{RefHeader, Release, Str};
 use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -12,18 +12,18 @@ use std::time::{Duration, Instant};
 /// What gives a context's initial value: a function of the program. In a
 /// live build, a function takes the state of a frame that moves to new
 /// code, null in an ordinary call; another ignores it.
-type Maker = unsafe extern "C" fn(*const u8) -> *mut RefHeader;
+type Maker = super::compiled::Make;
 /// What shows the fields of a context marked `@log` or `@label`: names
 /// and texts, each followed by a zero character.
-type Shown = unsafe extern "C" fn(*const u8) -> *mut Str;
+type Shown = super::compiled::Shown;
 
 /// What writes a value as the debugger shows it.
-type Show = unsafe extern "C" fn(*mut super::Builder, *const u8);
+type Show = super::compiled::Show;
 
 #[derive(Clone)]
 struct Entry {
     maker: Maker,
-    release: Option<Glue>,
+    release: Option<Release>,
     log: Option<Shown>,
     label: Option<Shown>,
     name: String,
@@ -100,7 +100,7 @@ impl Computed {
                 State::Pending => {
                     *state = State::Computing { task: me, waiting: Vec::new() };
                     drop(state);
-                    let made = unsafe { (self.maker)(std::ptr::null()) };
+                    let made = unsafe { self.maker.call(std::ptr::null()) };
                     let after = if made.is_null() { State::Pending } else { State::Done(made) };
                     let before = std::mem::replace(&mut *self.state.lock().unwrap_or_else(|e| e.into_inner()), after);
                     if let State::Computing { waiting, .. } = before {
@@ -169,7 +169,7 @@ fn entries() -> &'static [Entry] {
 pub unsafe extern "C" fn tondo_rt_context_register(
     index: usize,
     maker: Maker,
-    release: Option<Glue>,
+    release: Option<Release>,
     log: Option<Shown>,
     label: Option<Shown>,
     name: *const Str,
@@ -238,7 +238,7 @@ pub(crate) unsafe fn described(task: *mut crate::tasks::Task) -> Vec<Described> 
             continue;
         }
         let mut builder = super::Builder::new(0);
-        unsafe { show(&mut builder, super::ref_payload(slot as *mut u8)) };
+        unsafe { show.call(&mut builder, super::ref_payload(slot as *mut u8)) };
         let text = builder.finish();
         let whole = String::from_utf8_lossy(unsafe { super::str_bytes(&text) }).into_owned();
         unsafe { super::tondo_rt_str_release(text) };
@@ -280,7 +280,7 @@ unsafe fn fields(entry: &Entry, slot: *mut RefHeader, set: u64, origin: Option<A
             (Some(_), None) => "()".to_string(),
             (Some(holder), Some(show)) => {
                 let mut builder = super::Builder::new(0);
-                unsafe { show(&mut builder, (super::ref_payload(holder as *mut u8) as *const u8).add(*offset)) };
+                unsafe { show.call(&mut builder, (super::ref_payload(holder as *mut u8) as *const u8).add(*offset)) };
                 let text = builder.finish();
                 let value = String::from_utf8_lossy(unsafe { super::str_bytes(&text) }).into_owned();
                 unsafe { super::tondo_rt_str_release(text) };
@@ -317,7 +317,7 @@ pub(crate) fn shown(label: bool) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for entry in entries() {
         let Some(show) = (if label { entry.label } else { entry.log }) else { continue };
-        let text = unsafe { show(std::ptr::null()) };
+        let text = unsafe { show.call(std::ptr::null()) };
         let mut parts = unsafe { super::str_bytes(&text) }.split(|&b| b == 0);
         while let (Some(name), Some(value)) = (parts.next(), parts.next()) {
             out.push((String::from_utf8_lossy(name).into_owned(), String::from_utf8_lossy(value).into_owned()));
@@ -362,7 +362,7 @@ fn root() -> *mut Table {
     if !root.is_null() {
         return root;
     }
-    let slots = entries().iter().map(|entry| unsafe { (entry.maker)(std::ptr::null()) }).collect();
+    let slots = entries().iter().map(|entry| unsafe { entry.maker.call(std::ptr::null()) }).collect();
     let origins = vec![None; entries().len()];
     let set = vec![0; entries().len()];
     let made = Box::into_raw(Box::new(Table { count: AtomicUsize::new(1), slots, set, labels: Vec::new(), origins }));

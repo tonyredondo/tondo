@@ -109,7 +109,7 @@ pub struct ChannelObject {
     pub(super) capacity: usize,
     pub(super) size: usize,
     pub(super) align: usize,
-    pub(super) release: Option<Glue>,
+    pub(super) release: Option<Release>,
     /// Visits a value for the cycle collector, when it may refer back to
     /// the channel, which is then registered with it.
     pub(super) visit: Option<Visit>,
@@ -287,7 +287,7 @@ pub unsafe extern "C" fn tondo_rt_channel_new(
     bounded: u8,
     size: usize,
     align: usize,
-    release: Option<Glue>,
+    release: Option<Release>,
     visit: Option<Visit>,
     location: *const Str,
     discard: u8,
@@ -369,7 +369,7 @@ pub(crate) unsafe fn clear_channel(channel: *mut u8) -> Option<Taken> {
         let mut value = vec![0u64; size.div_ceil(8).max(1)];
         for _ in 0..count {
             buffer.pop(value.as_mut_ptr() as *mut u8, size);
-            unsafe { release(value.as_mut_ptr() as *mut u8) };
+            unsafe { release.call(value.as_mut_ptr() as *mut u8) };
         }
     }))
 }
@@ -636,7 +636,7 @@ pub(crate) unsafe fn offer_latest(sender: *mut SenderObject, value: *mut u8) {
 /// A value a cancelled task did not send: it was the channel's to release.
 pub(super) unsafe fn drop_unsent(c: &ChannelObject, value: *mut u8) {
     if let Some(release) = c.release {
-        unsafe { release(value) };
+        unsafe { release.call(value) };
     }
 }
 
@@ -774,7 +774,7 @@ pub unsafe extern "C" fn tondo_rt_receiver_release(channel: *mut ChannelObject) 
             while c.count > 0 {
                 c.buffer.pop(value, c.size);
                 c.count -= 1;
-                release(value);
+                release.call(value);
             }
             std::alloc::dealloc(value, layout);
         }

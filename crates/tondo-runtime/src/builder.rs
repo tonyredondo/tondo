@@ -336,7 +336,7 @@ pub unsafe extern "C" fn tondo_rt_sb_join(
             if k > 0 {
                 (*b).extend(separator);
             }
-            display(b, element(a, size, k));
+            display.call(b, element(a, size, k));
         }
     }
 }

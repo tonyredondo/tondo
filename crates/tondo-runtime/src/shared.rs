@@ -13,7 +13,7 @@
 
 use super::cycles::{self, Kind, Taken, Visit, Visitor};
 use super::{
-    ArrayHeader, EqualGlue, Glue, LIVE_OBJECTS, MapGlue, MapObject, element, tondo_rt_array_new,
+    ArrayHeader, EqualGlue, LIVE_OBJECTS, MapGlue, MapObject, Release, Retain, element, tondo_rt_array_new,
     tondo_rt_array_release, tondo_rt_map_entry, tondo_rt_map_insert, tondo_rt_map_len, tondo_rt_map_new,
     tondo_rt_map_release,
 };
@@ -266,7 +266,7 @@ fn release(flag: &AtomicBool) {
 }
 
 /// Copies a value of `size` bytes and takes a reference for the copy.
-unsafe fn copy_retained(from: *const u8, to: *mut u8, size: usize, retain: Option<Glue>) {
+unsafe fn copy_retained(from: *const u8, to: *mut u8, size: usize, retain: Option<Retain>) {
     unsafe {
         std::ptr::copy_nonoverlapping(from, to, size);
         if let Some(retain) = retain {
@@ -462,10 +462,10 @@ unsafe fn free_node(node: *mut Node, glue: *const MapGlue, layout: Layout, offse
     unsafe {
         if owned {
             if let Some(release) = (*glue).key_release {
-                release(key_of(node));
+                release.call(key_of(node));
             }
             if let Some(release) = (*glue).value_release {
-                release(key_of(node).add(offset));
+                release.call(key_of(node).add(offset));
             }
         }
         dealloc(node as *mut u8, layout);
@@ -625,7 +625,7 @@ pub unsafe extern "C" fn tondo_rt_shared_map_insert(
         // pinned or holding the stripe.
         drop(pin);
         if unused && let Some(release) = m.glue().key_release {
-            release(key as *mut u8);
+            release.call(key as *mut u8);
         }
         present as u8
     }
@@ -721,7 +721,7 @@ pub unsafe extern "C" fn tondo_rt_shared_map_exchange(
             && !desired.is_null()
             && let Some(release) = glue.value_release
         {
-            release(desired as *mut u8);
+            release.call(desired as *mut u8);
         }
         code
     }
@@ -801,8 +801,8 @@ pub struct SharedQueue {
     head: Padded<AtomicPtr<Segment>>,
     tail: Padded<AtomicPtr<Segment>>,
     size: usize,
-    retain: Option<Glue>,
-    release: Option<Glue>,
+    retain: Option<Retain>,
+    release: Option<Release>,
     visit: Option<Visit>,
     /// Whether a value taken out is let go of at once (`MapGlue::prompt`).
     prompt: bool,
@@ -866,13 +866,13 @@ impl Segment {
 }
 
 /// Frees a segment and the values its filled slots hold.
-unsafe fn free_segment(segment: *mut Segment, release: Option<Glue>) {
+unsafe fn free_segment(segment: *mut Segment, release: Option<Release>) {
     unsafe {
         let s = Box::from_raw(segment);
         if let Some(release) = release {
             for index in 0..s.capacity {
                 if s.filled(index).load(Ordering::Relaxed) == 1 {
-                    release(s.value(index));
+                    release.call(s.value(index));
                 }
             }
         }
@@ -948,8 +948,8 @@ impl SharedQueue {
 pub unsafe extern "C" fn tondo_rt_shared_queue_from(
     source: *mut ArrayHeader,
     size: usize,
-    retain: Option<Glue>,
-    release: Option<Glue>,
+    retain: Option<Retain>,
+    release: Option<Release>,
     visit: Option<Visit>,
     prompt: usize,
 ) -> *mut SharedQueue {
@@ -1025,11 +1025,11 @@ pub unsafe extern "C" fn tondo_rt_shared_queue_pop(queue: *mut SharedQueue, out:
                     if q.size <= 32 {
                         let mut value = [0u64; 4];
                         std::ptr::copy_nonoverlapping(segment.value(position), value.as_mut_ptr() as *mut u8, q.size);
-                        pin.retire_now(true, move || release(value.as_mut_ptr() as *mut u8));
+                        pin.retire_now(true, move || release.call(value.as_mut_ptr() as *mut u8));
                     } else {
                         let mut value = scratch(q.size);
                         std::ptr::copy_nonoverlapping(segment.value(position), value.as_mut_ptr() as *mut u8, q.size);
-                        pin.retire_now(true, move || release(value.as_mut_ptr() as *mut u8));
+                        pin.retire_now(true, move || release.call(value.as_mut_ptr() as *mut u8));
                     }
                 }
                 return 1;
@@ -1152,8 +1152,8 @@ pub struct SharedStack {
     rc: AtomicUsize,
     top: Padded<AtomicPtr<StackNode>>,
     size: usize,
-    retain: Option<Glue>,
-    release: Option<Glue>,
+    retain: Option<Retain>,
+    release: Option<Release>,
     visit: Option<Visit>,
     /// Whether a value taken out is let go of at once (`MapGlue::prompt`).
     prompt: bool,
@@ -1209,8 +1209,8 @@ unsafe fn stack_value(node: *mut StackNode) -> *mut u8 {
 pub unsafe extern "C" fn tondo_rt_shared_stack_from(
     source: *mut ArrayHeader,
     size: usize,
-    retain: Option<Glue>,
-    release: Option<Glue>,
+    retain: Option<Retain>,
+    release: Option<Release>,
     visit: Option<Visit>,
     prompt: usize,
 ) -> *mut SharedStack {
@@ -1264,7 +1264,7 @@ pub unsafe extern "C" fn tondo_rt_shared_stack_pop(stack: *mut SharedStack, out:
                 pin.retire_now(s.prompt, move || {
                     let node = top as *mut StackNode;
                     if let Some(release) = release {
-                        release(stack_value(node));
+                        release.call(stack_value(node));
                     }
                     dealloc(node as *mut u8, layout);
                 });
@@ -1334,7 +1334,7 @@ pub unsafe extern "C" fn tondo_rt_shared_stack_release(stack: *mut SharedStack) 
         let s = Box::from_raw(stack);
         for node in s.nodes() {
             if let Some(release) = s.release {
-                release(stack_value(node));
+                release.call(stack_value(node));
             }
             dealloc(node as *mut u8, s.layout());
         }
@@ -1360,7 +1360,7 @@ pub(crate) unsafe fn clear_stack(stack: *mut u8) -> Option<Taken> {
         for node in nodes {
             unsafe {
                 if let Some(release) = release {
-                    release(stack_value(node as *mut StackNode));
+                    release.call(stack_value(node as *mut StackNode));
                 }
                 dealloc(node as *mut u8, layout);
             }
@@ -1379,8 +1379,8 @@ pub struct SharedArray {
     rc: AtomicUsize,
     length: usize,
     size: usize,
-    retain: Option<Glue>,
-    release: Option<Glue>,
+    retain: Option<Retain>,
+    release: Option<Release>,
     stripes: Box<[Padded<AtomicBool>]>,
     values: *mut u8,
     visit: Option<Visit>,
@@ -1404,8 +1404,8 @@ impl SharedArray {
 pub unsafe extern "C" fn tondo_rt_shared_array_from(
     source: *mut ArrayHeader,
     size: usize,
-    retain: Option<Glue>,
-    release: Option<Glue>,
+    retain: Option<Retain>,
+    release: Option<Release>,
     visit: Option<Visit>,
 ) -> *mut SharedArray {
     unsafe {
@@ -1461,7 +1461,7 @@ pub unsafe extern "C" fn tondo_rt_shared_array_set(
         let a = &*array;
         let Some(index) = position(index, a.length) else {
             if let Some(release) = a.release {
-                release(value as *mut u8);
+                release.call(value as *mut u8);
             }
             return 0;
         };
@@ -1490,7 +1490,7 @@ pub unsafe extern "C" fn tondo_rt_shared_array_exchange(
         let a = &*array;
         let drop_desired = || {
             if let Some(release) = a.release {
-                release(desired as *mut u8);
+                release.call(desired as *mut u8);
             }
         };
         let Some(index) = position(index, a.length) else {
@@ -1554,7 +1554,7 @@ pub unsafe extern "C" fn tondo_rt_shared_array_release(array: *mut SharedArray) 
         let a = Box::from_raw(array);
         if let Some(release) = a.release {
             for index in 0..a.length {
-                release(a.slot(index));
+                release.call(a.slot(index));
             }
         }
         dealloc(a.values, a.layout());
@@ -1579,7 +1579,7 @@ pub(crate) unsafe fn clear_array(array: *mut u8) -> Option<Taken> {
     unsafe { std::ptr::copy_nonoverlapping(a.values, values.as_mut_ptr() as *mut u8, size * length) };
     Some(Box::new(move || {
         for index in 0..length {
-            unsafe { release((values.as_mut_ptr() as *mut u8).add(index * size)) };
+            unsafe { release.call((values.as_mut_ptr() as *mut u8).add(index * size)) };
         }
     }))
 }
