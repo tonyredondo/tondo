@@ -839,7 +839,10 @@ async fn batch<T>(
 /// takes what it held with it; a directory itself is only made or removed,
 /// as what it holds changes on its own. A file whose stamp was racy and is
 /// the same is compared by its content, where the system does not say that
-/// it was written.
+/// it was written. Never inlined: its sets read the keys of Rust's hash
+/// maps, a thread-local, whose address the watch's loop, which waits before
+/// it, would take once, for the thread its task left.
+#[inline(never)]
 fn settled(watch: &mut Watch, roots: &[(String, PathBuf)], changes: Vec<Seen>) -> Vec<String> {
     let read = now();
     // A file the system said was written changed, though a write of the
