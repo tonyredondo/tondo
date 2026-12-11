@@ -371,6 +371,12 @@ holds to these rules:
   guards what it reads, comes with its model or with its reason written
   beside it, and runs on a real arm64 before its push: what a weaker
   ordering breaks does not show on x86-64.
+- A thread-local's address is not kept across a call that may move the
+  task to another thread: the task may go on there, and the address is
+  the thread's it left. The runtime reads and sets such a thread-local
+  through a function never inlined, calls the program's code only
+  through `compiled`, and makes its own calls through a pointer that may
+  wait only through `indirect`.
 
 `TONDO_WAKES=1` in the environment of a program keeps each task's last
 waits and wakes, which `tondo blocked` and a dump show: a task whose wait
@@ -381,6 +387,17 @@ Such a hang is found under load, as the benchmarks of `bench/tondo` give,
 by counting with atomics and printing from a thread of its own what stops
 moving: a lock or a print on the path changes the timing that loses the
 wake.
+
+`tondo asm --runtime --thread-locals --json` reads the machine code of
+the runtime this `tondo` links and lists each use of a thread-local's
+address made before a call that may switch the task, with the call's
+path to `tasks::stacks::switch`; `tests/switches.rs` runs it. A use it
+refuses is mended by the rule above. Where the runtime's state keeps the
+task on its thread, as on a thread with no task, it is an entry of
+`ALLOWED` in `crates/tondo/src/thread_locals.rs` that names that state,
+and a function that may switch and whose address the runtime takes, an
+entry of `ALLOWED_TAKEN` that says how it is called. An entry that no
+longer matches is refused too.
 
 The scheduler itself is held to its word by four things:
 
