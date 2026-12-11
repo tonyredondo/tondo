@@ -296,8 +296,10 @@ impl Isa {
                 "cmp" | "cmn" | "tst" | "nop" | "prfm" | "dmb" | "dsb" | "isb" => NoWrite,
                 m if m.starts_with("st") && !m.starts_with("stx") && !m.starts_with("stlx") => Store,
                 "ldp" | "ldnp" | "ldpsw" => LoadPair,
-                "mov" | "ldr" | "ldur" | "adrp" | "adr" => Copy,
-                "add" | "sub" | "orr" | "and" => Join,
+                "mov" | "movz" | "ldr" | "ldur" | "adrp" | "adr" => Copy,
+                // It sets some bits of its register, and keeps the others.
+                "movk" => NoWrite,
+                "add" | "adds" | "sub" | "subs" | "orr" | "and" => Join,
                 m if m.starts_with("csel") => Join,
                 _ if operands.is_empty() => NoWrite,
                 _ => Other,
@@ -805,11 +807,11 @@ fn joined(mut value: BTreeSet<Held>) -> BTreeSet<Held> {
     let names: Vec<u32> =
         value.iter().filter_map(|h| if let Held::Descriptor(n) = h { Some(*n) } else { None }).collect();
     let pointers: Vec<Held> = value.iter().filter(|h| matches!(h, Held::Address(0, _))).copied().collect();
-    if let (Some(&name), false) = (names.first(), pointers.is_empty()) {
+    if !names.is_empty() && !pointers.is_empty() {
         for pointer in pointers {
             value.remove(&pointer);
             if let Held::Address(_, by) = pointer {
-                value.insert(Held::Address(name, by));
+                value.extend(names.iter().map(|&name| Held::Address(name, by)));
             }
         }
         value.retain(|h| !matches!(h, Held::Descriptor(_)));
@@ -1188,8 +1190,15 @@ fn stale_uses(
                     } else if !memory(first) {
                         // Two operands, as x86's: the first is also read.
                         let sources = if operands.len() == 2 { &operands[..] } else { &operands[1..] };
-                        let mut value: BTreeSet<Held> =
-                            sources.iter().filter(|o| !memory(o)).flat_map(|o| flow.held(&state, o)).collect();
+                        let mut value = BTreeSet::new();
+                        for source in sources {
+                            match memory(source) {
+                                false => value.extend(flow.held(&state, source)),
+                                true => {
+                                    value.extend(flow.slot(&state, source, 0).map(|p| state.get(p)).unwrap_or_default())
+                                }
+                            }
+                        }
                         if let Some(name) = &instruction.thread_local {
                             value.insert(Held::Descriptor(flow.number(&thread_local_name(name))));
                         }
@@ -1494,6 +1503,48 @@ mod tests {
             ],
         );
         assert_eq!(uses(Isa::X86, false, vec![x86]), [found("user", "FOO", &[0xc], 0xc)]);
+    }
+
+    #[test]
+    fn a_value_joined_from_a_slot_keeps_its_address() {
+        let x86 = function(
+            "user",
+            &[
+                "lea rdi, qword [rip] ; tls FOO",
+                "call $+0x0 ; call __tls_get_addr",
+                "mov qword [rsp + 0x8], rax",
+                "call $+0x0 ; call park",
+                "xor ecx, ecx",
+                "cmovne rcx, qword [rsp + 0x8]",
+                "mov rax, qword [rcx]",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::X86, false, vec![x86]), [found("user", "FOO", &[0x18], 0xc)]);
+    }
+
+    #[test]
+    fn adds_and_movk_keep_an_offset() {
+        let adds = function(
+            "adds",
+            &["mrs x8, tpidr_el0", "adds x19, x8, #0x0 ; tls FOO", "bl $+0x0 ; call park", "ldr x0, [x19]", "ret"],
+        );
+        let movk = function(
+            "movk",
+            &[
+                "mrs x8, tpidr_el0",
+                "movz x9, #0x0, lsl #16 ; tls FOO",
+                "movk x9, #0x0 ; tls FOO",
+                "add x19, x8, x9",
+                "bl $+0x0 ; call park",
+                "ldr x0, [x19]",
+                "ret",
+            ],
+        );
+        assert_eq!(
+            uses(Isa::Arm, false, vec![adds, movk]),
+            [found("adds", "FOO", &[0xc], 0x8), found("movk", "FOO", &[0x14], 0x10)]
+        );
     }
 
     #[test]
