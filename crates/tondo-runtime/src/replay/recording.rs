@@ -131,7 +131,7 @@ pub(super) fn calls_from(calls: &Path, first: u32) -> Result<Vec<u8>, String> {
 pub(crate) fn copy_due() -> bool {
     static LOOK: AtomicU64 = AtomicU64::new(0);
     let last = LAST.load(Ordering::Relaxed);
-    if last == 0 || !look_at(&LOOK, 1 << 12) || !PROGRAM.get() || threaded() {
+    if last == 0 || !look_at(&LOOK, 1 << 12) || !program() || threaded() {
         return false;
     }
     let _outside = Outside::enter();

@@ -58,6 +58,20 @@ fn set_inside(inside: bool) -> bool {
     INSIDE.replace(inside)
 }
 
+/// Whether this is the program's thread, read as `inside_now` is: a wrapper
+/// that took the baton may have stopped for the debugger, which runs the
+/// program's code, and gone on on another thread.
+#[inline(never)]
+fn program() -> bool {
+    PROGRAM.get()
+}
+
+/// Sets whether this is the program's thread, and gives what it was.
+#[inline(never)]
+fn set_program(program: bool) -> bool {
+    PROGRAM.replace(program)
+}
+
 const MAGIC: &[u8; 8] = b"TONDORR2";
 
 /// What a recording holds, as it is written: the calls, each with its
@@ -336,7 +350,7 @@ pub(crate) fn entered(function: usize) {
             made => made | 1 << 63,
         });
         take();
-        let first = !PROGRAM.replace(true);
+        let first = !set_program(true);
         // The keys of its hash maps, as in `begin`.
         if first {
             let _ = std::collections::hash_map::RandomState::new();
@@ -346,7 +360,7 @@ pub(crate) fn entered(function: usize) {
 
 pub(crate) fn left() {
     if on() {
-        PROGRAM.set(false);
+        set_program(false);
         let_go(CALL_ENDS);
     }
 }
@@ -375,7 +389,7 @@ pub(crate) fn replaying() -> bool {
 /// A probe the program's thread passed.
 #[inline]
 pub(crate) fn tick() {
-    if PROGRAM.get() {
+    if program() {
         TICKS.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -482,7 +496,7 @@ pub(crate) fn start() -> bool {
 /// From here on, this thread's calls are the program's.
 pub(crate) fn begin() {
     if on() {
-        PROGRAM.set(true);
+        set_program(true);
         NUMBER.set(1);
         HOLDS.set(true);
         // The keys of the thread's hash maps, which the Rust library draws

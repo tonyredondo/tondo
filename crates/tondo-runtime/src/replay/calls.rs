@@ -16,7 +16,7 @@ enum Here {
 fn here() -> Here {
     match MODE.load(Ordering::Relaxed) {
         OFF => Here::Pass,
-        _ if !PROGRAM.get() || inside_now() => Here::Pass,
+        _ if !program() || inside_now() => Here::Pass,
         RECORD => Here::Record,
         _ => Here::Replay,
     }
@@ -839,7 +839,7 @@ pub unsafe extern "C" fn fork_wrapper() -> libc::pid_t {
         Here::Record => {
             let pid = inside(|| unsafe { real() });
             if pid == 0 {
-                PROGRAM.set(false);
+                set_program(false);
                 MODE.store(OFF, Ordering::Relaxed);
                 return 0;
             }
