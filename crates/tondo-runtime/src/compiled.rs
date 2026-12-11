@@ -82,6 +82,28 @@ impl Show {
     pub unsafe fn call(self, builder: *mut super::Builder, value: *const u8) {
         unsafe { (self.0)(builder, value) }
     }
+
+    /// Writes `count` values `stride` bytes apart from `first`, the
+    /// elements of an array, with `separator` between them, in one call of
+    /// this module.
+    #[inline(never)]
+    pub unsafe fn each(
+        self,
+        builder: *mut super::Builder,
+        first: *const u8,
+        count: usize,
+        stride: usize,
+        separator: &[u8],
+    ) {
+        for n in 0..count {
+            unsafe {
+                if n > 0 {
+                    (*builder).extend(separator);
+                }
+                (self.0)(builder, first.add(n * stride))
+            }
+        }
+    }
 }
 
 /// A value as a new text, as its `Display` writes it.

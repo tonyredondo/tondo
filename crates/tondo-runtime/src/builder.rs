@@ -332,12 +332,7 @@ pub unsafe extern "C" fn tondo_rt_sb_join(
             true => b.write(Builder::new(room)),
             false => tondo_rt_sb_start_region(b, room, region),
         }
-        for k in 0..(*a).len {
-            if k > 0 {
-                (*b).extend(separator);
-            }
-            display.call(b, element(a, size, k));
-        }
+        display.each(b, element(a, size, 0), (*a).len, size, separator);
     }
 }
 
