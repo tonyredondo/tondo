@@ -13118,6 +13118,8 @@ past it go to the allocator unchecked, as it says of an area it could not
 set apart or a mapping the system refused. The table where the pages
 keep their stacks is left out of a core file, which otherwise held its
 gigabytes of zeros: a test whose child faulted took 24 s writing them.
+Both variables have their rows in the table of 7.17 of the toolchain's
+specification, which the maintainer approved on 2026-12-11.
 
 Without the variable it costs nothing on any way a program runs. The
 allocator already reads a word of hooks at each call; the check is one
