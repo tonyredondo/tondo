@@ -382,14 +382,14 @@ that touched it, and, under `freed at`, the stack that freed it:
 
 ```text
 $ TONDO_HEAP_CHECK=1 ./tasks_wait_or_cancel_rounds
-fatal: SIGSEGV: invalid memory access at 0x7ba3f317f000, 0 bytes into a block of 640 bytes that was freed: a bug of tondo's, or of C code the program calls
+fatal: SIGSEGV: invalid memory access at 0x7b1a01f7f000, 0 bytes into a block of 640 bytes that was freed: a bug of tondo's, or of C code the program calls
 stack:
   main  tasks_wait_or_cancel_rounds.to:16:22
 freed at:
-  prelude.waitOrCancelTasks[Int, String]  <std>/prelude.to:796:5
+  prelude.waitOrCancelTasks[Int, String]  <std>/prelude.to:897:5
   main                                    tasks_wait_or_cancel_rounds.to:16:22
 tondo runtime: the fault is in tondo_rt_join_release < tondo_glue_release_3 < tondo_rt_array_release < main < tondo_main < tondo_runtime::tasks::trampoline
-tondo runtime: the block was freed in tondo_runtime::tasks::join::let_go < tondo_rt_group_release < prelude.waitOrCancelTasks[Int, String] < main < tondo_main < tondo_runtime::tasks::trampoline
+tondo runtime: the block was freed in tondo_rt_group_release < prelude.waitOrCancelTasks[Int, String] < main < tondo_main < tondo_runtime::tasks::trampoline
 ```
 
 That report is of a bug mended since, in which a group freed the tasks of an

@@ -13094,7 +13094,11 @@ at once, a few words. The blocks of tasks make the room a first push
 made, 4 of their 64, and grow it as the thread keeps more: making all 64
 at once cost 480 bytes more on each C thread that waits for a task, as
 `ffi waits from a C thread 100` showed, 5,908 bytes an operation against
-5,422. JOINS-ASM.
+5,422. Keeping a block tests only the room, 8 instructions where the
+bound made 9, and a vector full under its bound grows in a function
+apart; with 64 kept, a block goes to the heap 3 instructions later than
+it did. The row is back at main's bytes, 5,415 an operation against
+5,430.
 
 What the check shows is a touch of a block the heap freed. A spawned task
 lives in its join's block, which the heap frees once the task has ended
@@ -13119,21 +13123,27 @@ Without the variable it costs nothing on any way a program runs. The
 allocator already reads a word of hooks at each call; the check is one
 more bit in the tests it made for a budget and for a watch, and what it
 does is in functions of their own. A first version sent the budget's
-subtraction there too. The usual way kept its instructions, but not
-what was inlined around it: LLVM weighs a call far above an atomic
+subtraction there too. The usual way kept its instructions, but not what
+was inlined around it: LLVM weighs a call far above an atomic
 subtraction when it chooses what to inline, the runtime kept out of line
 about a hundred functions that main inlined, and `kvstore`'s row ran
 0.88% more instructions. So a free does the budget's subtraction where
 it did and sends only a free watched or checked apart, one call where
-the watch made two; an allocation makes one call where the budget's
-was, which gives mimalloc's way back the block or none. `tondo asm
---runtime --all --compiler` against main gave the retains the same
-code. Allocations and frees run the same instructions in the same order
-on their way without hooks, the tests taking `0x21` and `0x22` where
-they took `0x1` and `0x2`. What grew is the code apart, 764
-instructions. SIZE BENCH.
+the watch made two; an allocation makes one call where the budget's was,
+which gives mimalloc's way back the block or none. `tondo asm --runtime
+--all --compiler` against main gave the retains the same code.
+Allocations and frees run the same instructions in the same order on
+their way without hooks, the tests taking `0x21` and `0x22` where they
+took `0x1` and `0x2`. What grew is the code apart, 764 instructions, and
+the check's own code: `chat` is 8.01 MiB against 8.00, and `todo-api`
+13.46 against 13.45. BENCH.
 
 With the mend of that group taken out, `tasks_wait_or_cancel_rounds`
-under the check stopped at its first touch in each of 20 runs, PROOF.
-`heap_check_freed` lets go of a box twice from C and holds both stacks of
-the report. CASES. The Nightly runs the cases under it.
+under the check stopped at its first touch in each of 20 runs with the
+same report: `main`, at line 16, letting go of a task that
+`waitOrCancelTasks` had freed through `tondo_rt_group_release`, into
+which the runtime inlines the free of the join. Without the check each
+of 20 runs crashed on a null pointer at line 15, saying nothing of where
+the memory had gone. `heap_check_freed` lets go of a box twice from C
+and holds both stacks of the report. CASES. The Nightly runs the cases
+under it.
