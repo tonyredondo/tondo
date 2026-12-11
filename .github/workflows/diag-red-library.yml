@@ -7,8 +7,11 @@ name: diag red library
 # side given in `refs` builds the test's library and runs its host, plain
 # and with a shim that names the stack of each destructor of a thread-local
 # registered on the host's thread, what keeps a library loaded on glibc;
-# then the test. Only when run by hand.
+# then the test. On a push to this branch, with the refs below, as a
+# workflow only on a branch cannot be run by hand.
 on:
+  push:
+    branches: [diag-red-library]
   workflow_dispatch:
     inputs:
       refs:
@@ -29,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ref: ${{ fromJSON(inputs.refs) }}
+        ref: ${{ fromJSON(inputs.refs || '["bb881b78098dbee0cf6d7012e6c718f6057a270c", "0ff3bfe130374a1a820747da474de69b3967b354"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,4 +43,4 @@ jobs:
           path: tree
       - run: rustup show active-toolchain || rustup toolchain install
         working-directory: tree
-      - run: bash diag/.github/diag-red-library/run.sh "$GITHUB_WORKSPACE/tree" "${{ matrix.ref }}" "${{ inputs.times }}"
+      - run: bash diag/.github/diag-red-library/run.sh "$GITHUB_WORKSPACE/tree" "${{ matrix.ref }}" "${{ inputs.times || '30' }}"
