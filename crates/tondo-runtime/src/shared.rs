@@ -595,11 +595,10 @@ pub unsafe extern "C" fn tondo_rt_shared_map_insert(
         let hash = (m.glue().hash)(key);
         let pin = pin();
         let (table, bucket) = m.lock_bucket(hash);
+        let mut unused = false;
         let present = match m.find(table, bucket, hash, key) {
             Some(_) if keep != 0 => {
-                if let Some(release) = m.glue().key_release {
-                    release(key as *mut u8);
-                }
+                unused = true;
                 true
             }
             Some((link, found)) => {
@@ -622,6 +621,12 @@ pub unsafe extern "C" fn tondo_rt_shared_map_insert(
             }
         };
         release(&m.stripe(bucket).lock);
+        // Letting go of a value runs its code, which may wait: never while
+        // pinned or holding the stripe.
+        drop(pin);
+        if unused && let Some(release) = m.glue().key_release {
+            release(key as *mut u8);
+        }
         present as u8
     }
 }
@@ -704,14 +709,19 @@ pub unsafe extern "C" fn tondo_rt_shared_map_exchange(
                 }
                 (None, true) => {}
             }
-        } else if !desired.is_null()
-            && let Some(release) = glue.value_release
-        {
-            release(desired as *mut u8);
         }
         release(&m.stripe(bucket).lock);
         if grow {
             m.grow(table as *const Table as *mut Table);
+        }
+        // `desired`, when it does not move in, is let go of after the pin,
+        // as `insert` lets go of its key.
+        drop(pin);
+        if !matches
+            && !desired.is_null()
+            && let Some(release) = glue.value_release
+        {
+            release(desired as *mut u8);
         }
         code
     }
