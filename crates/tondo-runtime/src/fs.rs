@@ -3,7 +3,7 @@
 //! worker. Each operation returns 0, or 1 plus the index of the `FsError`
 //! variant, and writes its value to `out`.
 
-use super::io::{Mode, StreamObject, StreamState, run, run_ready};
+use super::io::{Mode, StreamObject, StreamState, run, run_ready, write_ready};
 use super::{ArrayHeader, Str, str_bytes, str_new};
 use crate::array_items;
 use crate::byte_array;
@@ -435,13 +435,13 @@ pub unsafe extern "C" fn tondo_rt_fs_read_rest(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_fs_write(file: *mut StreamObject, contents: *const Str) -> i64 {
     let data = unsafe { str_bytes(&contents) };
-    finish(run_ready(file, |s| s.has_room(data.len()), |s| io(s.write(data))), |_| ())
+    finish(write_ready(file, data.len(), |s| io(s.write(data))), |_| ())
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_fs_write_bytes_to(file: *mut StreamObject, contents: *mut ArrayHeader) -> i64 {
     let data = unsafe { array_items::<u8>(contents) };
-    finish(run_ready(file, |s| s.has_room(data.len()), |s| io(s.write(data))), |_| ())
+    finish(write_ready(file, data.len(), |s| io(s.write(data))), |_| ())
 }
 
 #[unsafe(no_mangle)]

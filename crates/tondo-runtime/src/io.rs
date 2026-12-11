@@ -1091,12 +1091,32 @@ pub(crate) fn run_ready<R: Send + 'static>(
     {
         return op(&mut state);
     }
+    run(stream, op)
+}
+
+/// `run_ready` for a write of `count` bytes, in place when they fit among
+/// the gathered writes. Where it waits is a function apart, cold, so that
+/// the code that waits takes none of the registers of a write that only
+/// gathers: inlined, it cost each such write two instructions more. A
+/// read keeps `run_ready`, whose path in place is the shorter with `run`
+/// inlined.
+pub(crate) fn write_ready<R: Send + 'static>(
+    stream: *mut StreamObject,
+    count: usize,
+    mut op: impl FnMut(&mut StreamState) -> R + Send,
+) -> R {
+    if unsafe { (*stream).mode } == Mode::Inline {
+        return op(&mut Shared(stream).state());
+    }
+    if let Ok(mut state) = unsafe { (*stream).state.try_lock() }
+        && state.has_room(count)
+    {
+        return op(&mut state);
+    }
     run_apart(stream, op)
 }
 
-/// `run`, for `run_ready` when the operation cannot run in place: apart,
-/// so that the code that waits takes none of the registers of a write that
-/// only gathers its bytes, or of a read of bytes read ahead.
+/// `run`, for `write_ready` when the write cannot gather.
 #[cold]
 #[inline(never)]
 fn run_apart<R: Send + 'static>(stream: *mut StreamObject, op: impl FnMut(&mut StreamState) -> R + Send) -> R {
@@ -1365,7 +1385,7 @@ impl WaitingRegion {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_io_write(stream: *mut StreamObject, text: *const Str) -> i64 {
     let data = unsafe { str_bytes(&text) };
-    status(run_ready(stream, |s| s.has_room(data.len()), |s| s.write(data)), |_| ())
+    status(write_ready(stream, data.len(), |s| s.write(data)), |_| ())
 }
 
 #[unsafe(no_mangle)]
@@ -1388,7 +1408,7 @@ pub unsafe extern "C" fn tondo_rt_io_write_line(stream: *mut StreamObject, text:
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_io_write_bytes(stream: *mut StreamObject, data: *mut ArrayHeader) -> i64 {
     let data = unsafe { array_items::<u8>(data) };
-    status(run_ready(stream, |s| s.has_room(data.len()), |s| s.write(data)), |_| ())
+    status(write_ready(stream, data.len(), |s| s.write(data)), |_| ())
 }
 
 #[unsafe(no_mangle)]
