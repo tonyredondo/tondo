@@ -13099,10 +13099,10 @@ at once cost 480 bytes more on each C thread that waits for a task, as
 What the check shows is a touch of a block the heap freed. A spawned task
 lives in its join's block, which the heap frees once the task has ended
 and nothing holds the join. A notification that reaches such a task after
-it ended, as the row of `docs/pending.md` on a notification a task carries
-into another wait describes, touches that block, and under the check
-stops the program there, with the waker's stack and the one that let the
-join go. It does not see what lives elsewhere: a task's stack, which the
+it ended, as one a task carried into another wait could before `A task
+goes on from a wait only once its claim is delivered`, touches that
+block, and under the check stops the program there, with the waker's
+stack and the one that let the join go. It does not see what lives elsewhere: a task's stack, which the
 runtime keeps for the next task; a region's memory, which the lifetimes'
 check covers; and what C code takes from an allocator of its own.
 
@@ -13117,16 +13117,21 @@ gigabytes of zeros: a test whose child faulted took 24 s writing them.
 
 Without the variable it costs nothing on any way a program runs. The
 allocator already reads a word of hooks at each call; the check is one
-more bit in the test it made for a budget, and what it does is in
-functions of their own, as the budget's subtraction now is, called last,
-so that the usual way keeps no register for after a call. `tondo asm
---runtime --all --compiler HEAD` against main's runtime gave the
-retains the same code; every release runs the same instructions in the
-same order on its way without hooks, the test taking `0x21` where it
-took `0x1`, and what grew is the code apart, a call where the
-subtraction was. That code is the price: about 13,000 instructions more
-in the runtime, which run only with a budget or the check, and an
-executable a little larger, `chat`'s 8.03 MiB against 7.98. BENCH.
+more bit in the tests it made for a budget and for a watch, and what it
+does is in functions of their own. A first version sent the budget's
+subtraction there too. The usual way kept its instructions, but not
+what was inlined around it: LLVM weighs a call far above an atomic
+subtraction when it chooses what to inline, the runtime kept out of line
+about a hundred functions that main inlined, and `kvstore`'s row ran
+0.88% more instructions. So a free does the budget's subtraction where
+it did and sends only a free watched or checked apart, one call where
+the watch made two; an allocation makes one call where the budget's
+was, which gives mimalloc's way back the block or none. `tondo asm
+--runtime --all --compiler` against main gave the retains the same
+code. Allocations and frees run the same instructions in the same order
+on their way without hooks, the tests taking `0x21` and `0x22` where
+they took `0x1` and `0x2`. What grew is the code apart, 764
+instructions. SIZE BENCH.
 
 With the mend of that group taken out, `tasks_wait_or_cancel_rounds`
 under the check stopped at its first touch in each of 20 runs, PROOF.

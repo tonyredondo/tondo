@@ -196,17 +196,13 @@ impl Counting {
     /// while it frees.
     #[inline(always)]
     unsafe fn take(&self, layout: Layout, hooks: u8) -> *mut u8 {
-        use super::diagnostics::{BUDGET, CHECKED};
+        use super::diagnostics::{BUDGET, CHECKED, WATCHED};
         if hooks & (BUDGET | CHECKED) != 0 {
-            return unsafe { self.held_take(layout, hooks) };
+            let block = self.held_take(layout, hooks);
+            if !block.is_null() {
+                return block;
+            }
         }
-        unsafe { self.heap_take(layout, hooks) }
-    }
-
-    /// mimalloc's block for `layout`, watched.
-    #[inline(always)]
-    unsafe fn heap_take(&self, layout: Layout, hooks: u8) -> *mut u8 {
-        use super::diagnostics::WATCHED;
         let get = || unsafe { if layout.align() <= PLAIN { mi_malloc(layout.size()) } else { Heap.alloc(layout) } };
         let mut block = get();
         if block.is_null() && super::cycles::collect_for_memory() {
@@ -218,48 +214,35 @@ impl Counting {
         block
     }
 
-    /// `take` while a budget counts or under the heap's check, apart, so
-    /// that the usual way keeps nothing for after a call: the block is
-    /// counted against the budget, and is the check's while it has one.
+    /// What `take` does first while a budget counts or under the heap's
+    /// check, apart, one call where the budget's was: the block is counted
+    /// against the budget, and is the check's while it has room, or none,
+    /// for mimalloc's.
     #[cold]
     #[inline(never)]
-    unsafe fn held_take(&self, layout: Layout, hooks: u8) -> *mut u8 {
+    fn held_take(&self, layout: Layout, hooks: u8) -> *mut u8 {
         use super::diagnostics::{BUDGET, CHECKED, WATCHED};
         if hooks & BUDGET != 0 {
             budget(layout.size());
         }
         if hooks & CHECKED != 0 {
             let block = super::heap::checked::take(layout.size(), layout.align());
-            if !block.is_null() {
-                if hooks & WATCHED != 0 {
-                    super::diagnostics::allocated(block, layout.size(), layout.size());
-                }
-                return block;
+            if !block.is_null() && hooks & WATCHED != 0 {
+                super::diagnostics::allocated(block, layout.size(), layout.size());
             }
+            return block;
         }
-        unsafe { self.heap_take(layout, hooks) }
+        std::ptr::null_mut()
     }
 
-    /// Gives a block back to mimalloc, watched.
-    #[inline(always)]
-    unsafe fn heap_dealloc(&self, ptr: *mut u8, layout: Layout, hooks: u8) {
-        use super::diagnostics::WATCHED;
-        if hooks & WATCHED != 0 {
-            super::diagnostics::freed(ptr, unsafe { mi_usable_size(ptr) });
-        }
-        unsafe { Heap.dealloc(ptr, layout) }
-    }
-
-    /// `dealloc` while a budget counts or under the heap's check, apart as
-    /// `held_take` is: the block is counted out of the budget, and goes
-    /// back to the check when it is the check's.
+    /// `dealloc` while a watch counts memory or under the heap's check,
+    /// apart, so that the usual way inlines no more than it did before the
+    /// check: the block goes back to the check when it is the check's, and
+    /// to mimalloc otherwise, seen by the watch.
     #[cold]
     #[inline(never)]
-    unsafe fn held_dealloc(&self, ptr: *mut u8, layout: Layout, hooks: u8) {
-        use super::diagnostics::{BUDGET, CHECKED, WATCHED};
-        if hooks & BUDGET != 0 {
-            HELD.fetch_sub(layout.size(), Ordering::Relaxed);
-        }
+    unsafe fn watched_dealloc(&self, ptr: *mut u8, layout: Layout, hooks: u8) {
+        use super::diagnostics::{CHECKED, WATCHED};
         if hooks & CHECKED != 0 && super::heap::checked::owns(ptr) {
             if hooks & WATCHED != 0 {
                 super::diagnostics::freed(ptr, layout.size());
@@ -267,7 +250,10 @@ impl Counting {
             super::heap::checked::give(ptr, layout.size());
             return;
         }
-        unsafe { self.heap_dealloc(ptr, layout, hooks) }
+        if hooks & WATCHED != 0 {
+            super::diagnostics::freed(ptr, unsafe { mi_usable_size(ptr) });
+        }
+        unsafe { Heap.dealloc(ptr, layout) }
     }
 }
 
@@ -297,12 +283,15 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        use super::diagnostics::{BUDGET, CHECKED, hooks};
+        use super::diagnostics::{BUDGET, CHECKED, WATCHED, hooks};
         let hooks = hooks();
-        if hooks & (BUDGET | CHECKED) != 0 {
-            return unsafe { self.held_dealloc(ptr, layout, hooks) };
+        if hooks & BUDGET != 0 {
+            HELD.fetch_sub(layout.size(), Ordering::Relaxed);
         }
-        unsafe { self.heap_dealloc(ptr, layout, hooks) }
+        if hooks & (WATCHED | CHECKED) != 0 {
+            return unsafe { self.watched_dealloc(ptr, layout, hooks) };
+        }
+        unsafe { Heap.dealloc(ptr, layout) }
     }
 
     /// The system's, which grows and shrinks a block in place when it can.
