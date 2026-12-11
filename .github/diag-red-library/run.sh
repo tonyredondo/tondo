@@ -22,17 +22,29 @@ gcc "$W/host.c" -o "$W/host" -ldl && gcc -shared -fPIC -O1 -o "$W/shim.so" "$HER
 so=$W/bodies/out/libbodies.so
 echo "flags: $(readelf -d "$so" | grep -E 'FLAGS' | tr -s ' ' | tr '\n' ';')"
 echo "unique symbols: $(readelf --dyn-syms "$so" | grep -c UNIQUE)"
-for mode in plain shim; do
+# Plain and with the shim, then both again beside busy loops on every
+# processor twice over, as the job's other tests load the runner.
+busy() { for c in $(seq $(( $(nproc) * 2 ))); do (while :; do :; done) & done; }
+for mode in plain shim loaded-plain loaded-shim; do
+  case $mode in loaded-plain) busy;; esac
   loaded=0
   for i in $(seq "$TIMES"); do
-    if [ $mode = shim ]; then pre=$W/shim.so; else pre=; fi
+    case $mode in *shim) pre=$W/shim.so;; *) pre=;; esac
     SHIM_MATCH=libbodies LD_PRELOAD=$pre TONDO_WORKERS=2 timeout 60 "$W/host" "$so" > "$W/out.$mode.$i" 2> "$W/err.$mode.$i"
     loaded=$((loaded + $(grep -c '^loaded' "$W/out.$mode.$i")))
   done
   echo "$mode: $TIMES runs, $loaded of $((TIMES * 3)) closes left the library loaded"
 done
+# The whole test binary of the libraries, its tests side by side, as the job runs it.
+red=0
+for i in $(seq 10); do
+  cargo test -q --locked -p tondo --test library > "$W/whole.$i.txt" 2>&1 || red=$((red + 1))
+done
+echo "the libraries' tests, 10 times beside the busy loops: $red red"
+grep -h -E '^  left' "$W"/whole.*.txt | sort | uniq -c
+kill $(jobs -p) 2>/dev/null
 # Each distinct stack the shim saw, its frames in the library named.
-python3 - "$so" "$W"/err.shim.* <<'PY2'
+python3 - "$so" "$W"/err.*shim.* <<'PY2'
 import collections, re, subprocess, sys
 so, files = sys.argv[1], sys.argv[2:]
 stacks, current = collections.Counter(), None
