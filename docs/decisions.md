@@ -13315,6 +13315,9 @@ the task's contexts in the process itself, so `runtime_fault` may switch,
 and through it the failure to start a thread and the allocator. A
 function that never returns makes no caller one that may switch, as the
 runtime is built with `panic=abort` and no caller goes on after it.
+An `adrp` gives a page only and takes no address; an entry of
+`ALLOWED_TAKEN` is stale only when it names no function of the runtime,
+as Mach-O takes addresses that ELF loads from the table of addresses.
 
 The maintainer approved on 2026-12-11 the sentences of toolchain 7.19 on
 what the check reads, what counts as a use and what it does not follow,

@@ -40,7 +40,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ),
     (
         "tondo_runtime::debugger::stopping::render",
-        "tondo_runtime::heap::QUIET",
+        "",
         "it runs in the copy of the program a fork makes to show a dump, whose one thread every task stays on",
     ),
     (
@@ -53,8 +53,8 @@ const ALLOWED: &[(&str, &str, &str)] = &[
 /// The functions that may switch and whose address the runtime takes, as a
 /// vtable or a pointer it keeps does: a part of the function's name, and
 /// how it is called, in one sentence that says why no task's thread-local
-/// address is kept across that call. An entry that matches none is an
-/// error, as `ALLOWED`'s is.
+/// address is kept across that call. An entry that names no function of
+/// the runtime is an error.
 const ALLOWED_TAKEN: &[(&str, &str)] = &[
     ("as tondo_runtime::io::Host>::read", "a stream's host, called through `indirect::read`"),
     ("as tondo_runtime::io::Host>::write", "a stream's host, called through `indirect::write`"),
@@ -89,6 +89,12 @@ const ALLOWED_TAKEN: &[(&str, &str)] = &[
         "the debugger's work on a held task, called through `indirect`'s `run`, `read_binding`, `text` or `value`",
     ),
     ("tondo_runtime::tasks::trampoline", "a task's first frame, which a switch enters and nothing calls"),
+    (
+        "tondo_rt_callback",
+        "its own address, which it takes from a callback's to name it in a recording; C calls it by its symbol",
+    ),
+    ("tondo_rt_dump_to", "kept linked for gdb and lldb to call in a stopped program; the runtime never calls it"),
+    ("tondo_rt_debug_to", "kept linked for gdb and lldb to call in a stopped program; the runtime never calls it"),
     (
         "tondo_runtime::trace::fault",
         "the handler of a fault's signal, which the kernel enters on the thread that faulted",
@@ -648,7 +654,9 @@ fn analyze(isa: Isa, macho: bool, functions: &[Function], taken: &BTreeMap<Strin
         .collect();
     // The addresses taken in the code: of one of the runtime's functions,
     // not to call it (a call, a jump or a load from the table of the
-    // image's addresses, which `callees` counts as one).
+    // image's addresses, which `callees` counts as one). AArch64's `adrp`
+    // gives a page only, which the `add` after it makes the function's
+    // address, or the `ldr` a load from that table.
     let mut taken = taken.clone();
     for function in functions {
         for instruction in &function.body {
@@ -656,7 +664,11 @@ fn analyze(isa: Isa, macho: bool, functions: &[Function], taken: &BTreeMap<Strin
             let (mnemonic, operands) = parts(&instruction.text);
             let kind = isa.kind(mnemonic, &[]);
             let loaded = mnemonic != "lea" && operands.iter().skip(1).any(|o| memory(o));
-            if own.contains(target.as_str()) && !matches!(kind, Kind::Call | Kind::Jump | Kind::Branch) && !loaded {
+            if own.contains(target.as_str())
+                && !matches!(kind, Kind::Call | Kind::Jump | Kind::Branch)
+                && !loaded
+                && mnemonic != "adrp"
+            {
                 taken.entry(target.clone()).or_insert_with(|| shown(&function.name));
             }
         }
@@ -676,8 +688,15 @@ fn analyze(isa: Isa, macho: bool, functions: &[Function], taken: &BTreeMap<Strin
         let path = path_to_switch(function, &callees, &switching);
         found.push(Taken { function: name, at: at.clone(), path, allowed });
     }
-    let unmatched_taken =
-        ALLOWED_TAKEN.iter().filter(|(f, _)| !found.iter().any(|t| t.function.contains(f))).map(|e| e.0).collect();
+    // An entry is stale when no function of the runtime has the name it
+    // gives: whether one's address is taken, or whether it may switch,
+    // differs between systems, as Mach-O takes what ELF loads from the table
+    // of addresses.
+    let unmatched_taken = ALLOWED_TAKEN
+        .iter()
+        .filter(|(f, _)| !functions.iter().any(|t| shown(&t.name).contains(f)))
+        .map(|e| e.0)
+        .collect();
     Ok(Report {
         stale,
         unmatched,
@@ -1815,14 +1834,19 @@ mod tests {
     /// The functions that may switch and whose address is taken, with
     /// whether `ALLOWED_TAKEN` names them, and how many are drop glue.
     fn taken(functions: Vec<Function>, data: &[(&str, &str)]) -> (Vec<(String, bool)>, usize) {
+        taken_on(Isa::X86, functions, data)
+    }
+
+    fn taken_on(isa: Isa, functions: Vec<Function>, data: &[(&str, &str)]) -> (Vec<(String, bool)>, usize) {
+        let call = if isa == Isa::X86 { "call" } else { "bl" };
         let mut all = vec![
             function(SWITCH, &["ret"]),
-            function(INTO, &[&format!("call $+0x0 ; call {SWITCH}"), "ret"]),
+            function(INTO, &[&format!("{call} $+0x0 ; call {SWITCH}"), "ret"]),
             function(RELEASE, &["ret"]),
         ];
         all.extend(functions);
         let data = data.iter().map(|(f, s)| (f.to_string(), s.to_string())).collect();
-        let report = analyze(Isa::X86, false, &all, &data).unwrap();
+        let report = analyze(isa, false, &all, &data).unwrap();
         (report.taken.into_iter().map(|t| (t.function, t.allowed.is_some())).collect(), report.drop_glue)
     }
 
@@ -1850,6 +1874,20 @@ mod tests {
             &[("reads", ".data.rel.ro"), ("core::ptr::drop_glue::<T>", ".data.rel.ro")],
         );
         assert_eq!((found, drop_glue), (vec![], 1));
+    }
+
+    #[test]
+    fn an_adrp_takes_no_address_until_an_add_completes_it() {
+        let reads = || function("reads", &["mrs x8, tpidr_el0", "add x19, x8, #0x0 ; tls FOO", "ldr x0, [x19]", "ret"]);
+        let waits = || function("waits", &[&format!("bl $+0x0 ; call {SWITCH}"), "ret"]);
+        // A page, then a load from the table of addresses: not taken.
+        let loads = function("loads", &["adrp x8, $+0x0 ; call waits", "ldr x8, [x8] ; call waits", "ret"]);
+        let (found, _) = taken_on(Isa::Arm, vec![reads(), waits(), loads], &[]);
+        assert_eq!(found, []);
+        // A page, then the address in it: taken.
+        let keeps = function("keeps", &["adrp x8, $+0x0 ; call waits", "add x8, x8, #0x0 ; call waits", "ret"]);
+        let (found, _) = taken_on(Isa::Arm, vec![reads(), waits(), keeps], &[]);
+        assert_eq!(found, [("waits".to_string(), false)]);
     }
 
     #[test]
