@@ -258,7 +258,7 @@ impl Wait {
             let fired = self.fired.load(Ordering::Acquire);
             if fired & DELIVERED != 0 {
                 if paused {
-                    enter_tondo();
+                    go_on_here();
                 }
                 return fired >> 1;
             }
@@ -269,8 +269,9 @@ impl Wait {
                 // Giving its thread up, the task is out of Tondo code, as one
                 // that waits on its thread is: a stop of the world never
                 // waits for it, which a claimer short of memory may wait for.
+                // Its frames are kept for what looks at it meanwhile.
                 if !paused {
-                    paused = pause_here();
+                    paused = pause_standing(crate::trace::frame_pointer());
                 }
                 std::thread::yield_now();
             }

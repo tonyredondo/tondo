@@ -161,6 +161,29 @@ pub(crate) fn pause_here() -> bool {
     worker(|w| w.runner.get()).is_some_and(|runner| runner.running.swap(false, Ordering::SeqCst))
 }
 
+/// `pause_here` for a task that waits on its thread, at `frame`, a frame of
+/// its that lives while it waits: where it stands is kept, as a stop keeps
+/// it, so that a dump or a stop of the debugger's (`standing`) finds its
+/// frames, not those of its last switch. `go_on_here` takes it back.
+pub(crate) fn pause_standing(frame: usize) -> bool {
+    let Some(runner) = worker(|w| w.runner.get()) else { return false };
+    runner.task.store(current(), Ordering::SeqCst);
+    runner.frame.store(frame, Ordering::SeqCst);
+    let paused = runner.running.swap(false, Ordering::SeqCst);
+    if !paused {
+        runner.task.store(std::ptr::null_mut(), Ordering::SeqCst);
+    }
+    paused
+}
+
+/// Back into Tondo code after `pause_standing`.
+pub(crate) fn go_on_here() {
+    enter_tondo();
+    if let Some(runner) = worker(|w| w.runner.get()) {
+        runner.task.store(std::ptr::null_mut(), Ordering::SeqCst);
+    }
+}
+
 /// Where a line of a debug build lets a stop of the world, as a dump's or
 /// the collector's, take its thread: a loop that calls nothing stops at
 /// its next line.
