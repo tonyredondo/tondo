@@ -728,10 +728,12 @@ fn stale_uses(
     let landings: Vec<usize> =
         (1..body.len()).filter(|&i| ends(i - 1) || kinds[i - 1].0 == Kind::Branch || branched.contains(&i)).collect();
     let mut states: Vec<Option<State>> = vec![None; body.len()];
-    let mut work = vec![0];
+    // In the order of the code, which takes each block once its paths in
+    // are done, but around loops.
+    let mut work = BTreeSet::from([0]);
     states[0] = Some(State::new());
     let mut found = BTreeSet::new();
-    while let Some(i) = work.pop() {
+    while let Some(i) = work.pop_first() {
         let mut state = states[i].clone().unwrap_or_default();
         let instruction = &body[i];
         let (kind, operands, mnemonic) = &kinds[i];
@@ -922,7 +924,7 @@ fn stale_uses(
                 }
             };
             if changed {
-                work.push(n);
+                work.insert(n);
             }
         }
     }
