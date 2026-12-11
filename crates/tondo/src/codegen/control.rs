@@ -389,6 +389,9 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 | Rvalue::Convert(_) => true,
                 _ => false,
             },
+            // A check after a release asks for a panic of a task it let go
+            // of, which the runtime gives as it returns (15.9).
+            Statement::Release(_) => false,
             _ => true,
         }
     }

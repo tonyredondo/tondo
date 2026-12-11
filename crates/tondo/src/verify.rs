@@ -11,8 +11,9 @@
 //! message of a failing `assert` is made only on the way that panics, and
 //! released on the way that passes, where it holds zeros.
 
+use crate::hir;
 use crate::mir::*;
-use crate::types::{Ty, TyKind, Types};
+use crate::types::{Handle, Ty, TyKind, Types};
 
 /// Whether the only value of a type is zeros: what holds nothing, and a
 /// result that cannot fail of it, which a function that gives nothing
@@ -303,6 +304,13 @@ fn read_after_release(body: &Body, block: usize, from: usize, local: Local) -> O
                     break;
                 }
                 Statement::Clear(cleared) if *cleared == local => {
+                    done = true;
+                    break;
+                }
+                // A `select` writes a case's local when the case completes,
+                // as a live build's statement that starts again runs it anew.
+                Statement::Assign(_, rvalue, _) if matches!(&**rvalue, Rvalue::Select(cases, ..) if cases.iter().any(|case| case.out == local)) =>
+                {
                     done = true;
                     break;
                 }
@@ -687,6 +695,138 @@ pub fn taken_once(body: &Body) -> Option<String> {
         }
     }
     None
+}
+
+/// What in the MIR calls a function of the runtime that may rethrow a
+/// panic another task ended with: one that leaves the running task
+/// unwinding from it and returns, as `panics::rethrow` does, so that the
+/// code after the call must ask for the unwinding before it goes on
+/// (language 15.9).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Rethrower {
+    /// The release of a value that holds a handle of this kind, or may, as
+    /// a function value or a reflected value may hold anything: the last
+    /// reference waits for the tasks no one waited for (11.11, 11.12).
+    Releasing(Handle),
+    /// A call of the runtime's for the language.
+    Std(hir::StdFn),
+    /// An operation on tasks.
+    Task(hir::TaskOp),
+    /// A `select`, whose cases may wait for a task or a group.
+    Select,
+    /// A wait that a `recover`'s alarm may end: it takes the panic a task
+    /// of the `recover` delivered (`panics::start_noted`).
+    Waiting,
+}
+
+/// The runtime's functions that may rethrow a panic another task ended
+/// with, and what in the MIR calls each. A function that comes to call
+/// `panics::rethrow`, or one of these, joins the list.
+pub(crate) const RETHROWS: &[(&str, Rethrower)] = &[
+    ("tondo_rt_join_release", Rethrower::Releasing(Handle::Join)),
+    ("tondo_rt_group_release", Rethrower::Releasing(Handle::Group)),
+    ("tondo_rt_recover_end", Rethrower::Std(hir::StdFn::RecoverEnd)),
+    ("tondo_rt_recover_leave", Rethrower::Std(hir::StdFn::RecoverLeave)),
+    ("tondo_rt_join_wait", Rethrower::Task(hir::TaskOp::Wait)),
+    ("tondo_rt_join_wait_timeout", Rethrower::Task(hir::TaskOp::WaitTimeout)),
+    ("tondo_rt_group_next", Rethrower::Task(hir::TaskOp::GroupNext)),
+    ("tondo_rt_group_settle", Rethrower::Task(hir::TaskOp::GroupSettle)),
+    ("tondo_rt_group_take", Rethrower::Task(hir::TaskOp::GroupTake)),
+    ("tondo_rt_select", Rethrower::Select),
+    ("panics::start_noted", Rethrower::Waiting),
+];
+
+/// The function of `RETHROWS` a statement may call.
+pub(crate) fn rethrower(
+    types: &Types,
+    held: Holders,
+    statement: &Statement,
+    place_ty: &dyn Fn(&Place) -> Ty,
+) -> Option<&'static str> {
+    let released = match statement {
+        Statement::Release(place) => Some(place_ty(place)),
+        Statement::Assign(_, rvalue, _) => match &**rvalue {
+            Rvalue::Mutate(hir::Mutation::Clear | hir::Mutation::Empty, place, ..) => Some(place_ty(place)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let rvalue = match statement {
+        Statement::Assign(_, rvalue, _) => Some(&**rvalue),
+        _ => None,
+    };
+    RETHROWS.iter().find_map(|&(name, calls)| {
+        let found = match calls {
+            Rethrower::Releasing(handle) => released.is_some_and(|ty| releases(types, ty, handle, held)),
+            Rethrower::Std(function) => {
+                matches!(rvalue, Some(Rvalue::Call(hir::Callee::Std(called), _)) if *called == function)
+            }
+            Rethrower::Task(op) => matches!(rvalue, Some(Rvalue::TaskOp(done, ..)) if *done == op),
+            Rethrower::Select => matches!(rvalue, Some(Rvalue::Select(..))),
+            Rethrower::Waiting => match rvalue {
+                Some(Rvalue::TaskOp(op, ..)) => op.waits(),
+                Some(Rvalue::Call(hir::Callee::Std(function), _)) => function.waits(),
+                _ => false,
+            },
+        };
+        found.then_some(name)
+    })
+}
+
+/// What of a program may hold a task, beyond what its type shows: function
+/// values, when a closure of it captures a value that holds one, and
+/// reflected values, when it boxes such a value.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct Holders {
+    pub(crate) functions: bool,
+    pub(crate) reflected: bool,
+}
+
+/// What of the program's function values and reflected values may hold a
+/// `Join` or a `Group`: what a closure captures and what is boxed for
+/// reflection, until nothing more is found.
+pub(crate) fn holders(bodies: &[Body], types: &Types) -> Holders {
+    let mut held = Holders::default();
+    loop {
+        let mut found = held;
+        for body in bodies {
+            for statement in body.blocks.iter().flat_map(|block| &block.stmts) {
+                let Statement::Assign(_, rvalue, _) = statement else { continue };
+                let (holder, ty) = match &**rvalue {
+                    Rvalue::Erase(Operand::Copy(captures), ..) => {
+                        (&mut found.functions, body.place_ty(types, captures))
+                    }
+                    Rvalue::Reflect(hir::ReflectOp::Box, ty, ..) => (&mut found.reflected, *ty),
+                    _ => continue,
+                };
+                if !*holder && holds_tasks(types, ty, held) {
+                    *holder = true;
+                }
+            }
+        }
+        if found == held {
+            return held;
+        }
+        held = found;
+    }
+}
+
+/// Whether letting go of a value of `ty` may let go of a `Join` or a
+/// `Group`: one it holds, or one a function value or a reflected value it
+/// holds may hold.
+pub(crate) fn holds_tasks(types: &Types, ty: Ty, held: Holders) -> bool {
+    releases(types, ty, Handle::Join, held) || releases(types, ty, Handle::Group, held)
+}
+
+/// Whether letting go of a value of `ty` may let go of a handle of the
+/// kind `handle`.
+fn releases(types: &Types, ty: Ty, handle: Handle, held: Holders) -> bool {
+    types.reach(ty).iter().any(|&part| match types.kind(types.repr(part)) {
+        TyKind::Handle(Handle::ReflectBox, _) => held.reflected,
+        TyKind::Handle(kind, _) => *kind == handle,
+        TyKind::Fn(..) => held.functions,
+        _ => false,
+    })
 }
 
 #[cfg(test)]

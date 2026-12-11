@@ -1,6 +1,7 @@
 // A task's panic that reaches the task waiting for it while that task runs
-// the cleanups of another panic is reported as suppressed, as a panic in a
-// cleanup is: the cleanup goes on, and `recover` gives the first. The task
+// the cleanups of another panic is reported as suppressed, and ends that
+// cleanup, as a panic of the cleanup's own does: the wait has no value to
+// give. The other cleanups run, and `recover` gives the first. The task
 // panics when the cleanup lets it, which a time would not ensure.
 import std.console
 
@@ -15,6 +16,9 @@ fn main() {
         let job = spawn failing(waits)
         {
             defer {
+                console.println("the other cleanup ran")
+            }
+            defer {
                 go.send(true)
                 job.wait()
                 console.println("the cleanup went on")
@@ -27,10 +31,10 @@ fn main() {
     }
 }
 
-// expect-stdout: the cleanup went on
+// expect-stdout: the other cleanup ran
 // expect-stdout: recovered first
 // expect-stderr: suppressed while unwinding: panic[P0008]: explicit-panic: the task's own
-// expect-stderr:  --> recover_task_in_cleanup.to:9:5
-// expect-stderr:   failing  recover_task_in_cleanup.to:9:5
+// expect-stderr:  --> recover_task_in_cleanup.to:10:5
+// expect-stderr:   failing  recover_task_in_cleanup.to:10:5
 // expect-stderr: in a task spawned at:
-// expect-stderr:   main  recover_task_in_cleanup.to:15:19
+// expect-stderr:   main  recover_task_in_cleanup.to:16:19

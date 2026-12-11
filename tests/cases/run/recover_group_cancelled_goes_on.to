@@ -1,0 +1,38 @@
+// A task whose `recover` ended before it panicked gives its panic where
+// the group that `cancel()` makes for an array lets go of it, inside the
+// `recover` around the call: the code after `cancel()` does not run, and
+// the `recover` stops the panic (language 15.9). The task says by its
+// `defer` that it has panicked.
+import std.console
+
+fn failing(go: Receiver[Int], done: Sender[Bool]) {
+    defer {
+        done.send(true)
+    }
+    let _ = go.receive()
+    panic("the task's own")
+}
+
+fn halt(jobs: Array[Join[Unit]]): String {
+    let stopped = recover {
+        jobs.cancel()
+        console.println("after cancel()")
+        return "cancelled"
+    }
+    match stopped {
+        err(fault) => "recovered {fault.message}"
+    }
+}
+
+fn main() {
+    let (go, waits) = channel[Int](1)
+    let (done, ended) = channel[Bool](1)
+    let jobs: Array[Join[Unit]] = recover { [spawn failing(waits, done)] } ?? []
+    go.send(1)
+    let _ = ended.receive()
+    console.println(halt(jobs))
+    console.println("after the call")
+}
+
+// expect-stdout: recovered the task's own
+// expect-stdout: after the call

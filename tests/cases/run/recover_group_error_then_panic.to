@@ -1,0 +1,50 @@
+// `waitOrCancel()` of tasks one of which failed and another panicked gives
+// the panic, though the error came first: a group's wait gives a panic of
+// a task it waited for (language 15.9) before any value or error, so that
+// no `?` takes the error out of the `recover` that stops the panic. Both
+// tasks end before the wait, the first before the second, each telling by
+// its `defer`; their `recover` ended before either did.
+import std.console
+
+fn erring(done: Sender[Int]): Int ! String {
+    defer {
+        done.send(0)
+    }
+    fail "the first's error"
+}
+
+fn failing(go: Receiver[Int], done: Sender[Int]): Int ! String {
+    defer {
+        done.send(1)
+    }
+    let _ = go.receive()
+    panic("the second's panic")
+}
+
+fn gather(jobs: Array[Join[Int ! String]]): String ! String {
+    let stopped = recover {
+        let values = jobs.waitOrCancel()?
+        return "values {values}"
+    }
+    match stopped {
+        err(fault) => "recovered {fault.message}"
+    }
+}
+
+fn main() {
+    let (go, waits) = channel[Int](1)
+    let (done, ended) = channel[Int](2)
+    let first = done.copy()
+    let jobs: Array[Join[Int ! String]] = recover { [spawn erring(first), spawn failing(waits, done)] } ?? []
+    console.println("ended: {ended.receive() ?? -1}")
+    go.send(1)
+    console.println("ended: {ended.receive() ?? -1}")
+    match gather(jobs) {
+        ok(said) => console.println(said)
+        err(error) => console.println("failed with {error}")
+    }
+}
+
+// expect-stdout: ended: 0
+// expect-stdout: ended: 1
+// expect-stdout: recovered the second's panic

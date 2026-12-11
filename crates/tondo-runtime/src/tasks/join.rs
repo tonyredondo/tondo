@@ -59,6 +59,9 @@ pub struct JoinObject {
     pub(super) task: *mut Task,
     /// Let go with `detach()`: the task holds a reference until it ends.
     pub(super) detached: bool,
+    /// The task ended in a panic that went to a `recover` it belongs to,
+    /// rather than to `panic`.
+    pub(super) delivered: bool,
     /// Visits the result for the cycle collector, when it may refer back
     /// to the join, which is then registered with it.
     pub(super) visit: Option<Visit>,
@@ -259,6 +262,7 @@ pub unsafe extern "C" fn tondo_rt_spawn(
             index: 0,
             task: std::ptr::null_mut(),
             detached: false,
+            delivered: false,
             visit,
             holders: AtomicU8::new(2),
             panic: None,
@@ -444,14 +448,49 @@ pub(super) unsafe fn cancel_join(join: *mut JoinObject) {
     }
 }
 
-/// Moves the result out of a finished task into `out`.
-pub(super) unsafe fn take(join: *mut JoinObject, out: *mut u8) {
+/// What a finished task gives the task that waits for it.
+#[must_use]
+pub(super) enum Gave {
+    /// Its result.
+    Value,
+    /// Zeros, and the panic it ended with, taken out of the join so that it
+    /// goes on once, in the task that waits (language 15.9).
+    Panic(Box<crate::panics::Record>),
+    /// Zeros: its panic went to a `recover` of the task that waits, which
+    /// the check after the wait takes.
+    Delivered,
+}
+
+impl Gave {
+    /// The panic goes on in the task that waited, once it holds no lock;
+    /// in a cleanup, it ends that cleanup (`panics::rethrow`).
+    pub(super) fn go_on(self) {
+        match self {
+            Gave::Value => {}
+            Gave::Panic(panic) => crate::panics::rethrow(panic, true),
+            Gave::Delivered => crate::panics::delivered_in_cleanup(),
+        }
+    }
+}
+
+/// Moves the result out of a finished task into `out`, or zeros for one
+/// that ended in a panic.
+pub(super) unsafe fn take(join: *mut JoinObject, out: *mut u8) -> Gave {
     unsafe {
+        (*join).taken = true;
+        if let Some(panic) = (*join).panic.take() {
+            std::ptr::write_bytes(out, 0, (*join).size);
+            return Gave::Panic(panic);
+        }
+        if (*join).delivered {
+            std::ptr::write_bytes(out, 0, (*join).size);
+            return Gave::Delivered;
+        }
         if (*join).size > 0 {
             std::ptr::copy_nonoverlapping((*join).result, out, (*join).size);
         }
-        (*join).taken = true;
         read(join);
+        Gave::Value
     }
 }
 
@@ -464,14 +503,10 @@ pub(super) unsafe fn take(join: *mut JoinObject, out: *mut u8) {
 pub unsafe extern "C" fn tondo_rt_join_wait(join: *mut JoinObject, out: *mut u8) {
     unsafe {
         if !stops() && finish(join, false) {
-            if let Some(panic) = (*join).panic.take() {
-                // The task's panic goes on here (language 15.9).
-                std::ptr::write_bytes(out, 0, (*join).size);
-                crate::panics::rethrow(panic);
-                return;
+            if (*join).panic.is_none() {
+                tools::joined(join as usize);
             }
-            tools::joined(join as usize);
-            take(join, out);
+            take(join, out).go_on();
         } else {
             std::ptr::write_bytes(out, 0, (*join).size);
             crate::panics::start_noted();
@@ -568,13 +603,14 @@ pub(super) unsafe fn free_join(join: *mut JoinObject) {
             cycles::forget(join as *const u8);
         }
         // A cancelled task cancels the tasks it still owns (11.15), and so
-        // does one that unwinds from a panic (language 15.9).
-        if cancelled() || crate::panics::cleaning() {
+        // does one that unwinds from a panic (language 15.9), as soon as
+        // one goes on: one of these tasks' own, given a moment ago.
+        if cancelled() || crate::panics::cleaning() || crate::panics::unwinds() {
             cancel_join(join);
         }
         finish(join, true);
         if let Some(panic) = (*join).panic.take() {
-            crate::panics::rethrow(panic);
+            crate::panics::rethrow(panic, false);
         }
         read(join);
         if !(*join).taken

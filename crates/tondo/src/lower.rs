@@ -46,17 +46,18 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
     // it (toolchain 7.8).
     let level = crate::driver::level();
     // Each function on its own, on every core.
-    let lower_all = |waits: Option<&[bool]>, recovering: bool| -> Vec<Body> {
+    let lower_all = |waits: Option<&[bool]>, recovering: bool, held: crate::verify::Holders| -> Vec<Body> {
         let restart = |index: usize, f: &hir::Function| (live && !f.test).then_some(hir::FnId(index as u32));
         let indices: Vec<usize> = (0..program.functions.len()).collect();
         crate::parallel::map(&indices, 1, |&i| {
             let f = &program.functions[i];
             let functions = debug.then_some(&program.functions[..]);
             let entries = catch_ups.and_then(|plan| plan.get(&(f.name.clone(), f.span.start)));
-            lower_function(&program.types, f, functions, waits, restart(i, f), recovering, &computed, entries, &level)
+            let unwinding = recovering.then_some(held);
+            lower_function(&program.types, f, functions, waits, restart(i, f), unwinding, &computed, entries, &level)
         })
     };
-    let plain = lower_all(None, false);
+    let plain = lower_all(None, false, crate::verify::Holders::default());
     let waits = waiting(&plain);
     // A program with a `recover` unwinds to it from any panic (15.9).
     let recovering = plain.iter().flat_map(|b| &b.blocks).flat_map(|b| &b.stmts).any(|s| {
@@ -66,7 +67,12 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
     let recovering = recovering || live;
     let mut bodies = match !waits.contains(&true) && !recovering {
         true => plain,
-        false => lower_all(waits.contains(&true).then_some(&waits[..]), recovering),
+        false => {
+            // What may hold a task beyond what its type shows, whose release
+            // may then give a panic a task ended with (15.9).
+            let held = crate::verify::holders(&plain, &program.types);
+            lower_all(waits.contains(&true).then_some(&waits[..]), recovering, held)
+        }
     };
     for (base, clone) in &program.clones {
         bodies[base.0 as usize].widest = true;
@@ -76,15 +82,26 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
 }
 
 /// Drops the checks for a panic after statements the optimizations made
-/// unable to panic, as a subtraction proved exact (15.9).
-pub fn drop_dead_checks(bodies: &mut [Body]) {
+/// unable to panic, as a subtraction proved exact (15.9); not after one
+/// that may give a panic another task ended with.
+pub fn drop_dead_checks(bodies: &mut [Body], types: &Types) {
+    let held = crate::verify::holders(bodies, types);
     for body in bodies {
+        let locals = body.locals.clone();
+        let place_ty = |place: &Place| {
+            place.path.iter().fold(locals[place.local.0 as usize], |ty, &step| crate::mir::project(types, ty, step))
+        };
         for block in &mut body.blocks {
             let [.., statement, Statement::Assign(asked, rvalue, _)] = &block.stmts[..] else { continue };
             let Terminator::Branch(Operand::Copy(condition), _, next) = &block.terminator else { continue };
+            // A `defer` run as code goes on may end with its own panic.
+            let ends_defer = matches!(statement, Statement::Assign(_, rvalue, _)
+                if matches!(**rvalue, Rvalue::Call(hir::Callee::Std(hir::StdFn::DeferEnd), _)));
             if !matches!(**rvalue, Rvalue::Unwinding | Rvalue::UnwindingOwn)
                 || condition != asked
                 || may_panic(statement)
+                || ends_defer
+                || crate::verify::rethrower(types, held, statement, &place_ty).is_some()
             {
                 continue;
             }
@@ -634,6 +651,14 @@ struct Builder<'a> {
     /// Whether the program has a `recover`: then a statement that may panic
     /// is followed by a check that unwinds to the nearest one (15.9).
     recovering: bool,
+    /// What of the program's function values and reflected values may hold
+    /// a task, whose release may then give a panic the task ended with.
+    held: crate::verify::Holders,
+    /// The values on their way out of a frame or a scope, given to a local
+    /// that nothing owns yet while what the frame or the scope holds is let
+    /// go of, as a `return`'s or a branch's value: a panic that comes
+    /// meanwhile lets go of them too.
+    in_hand: Vec<Local>,
     /// The `recover` blocks being lowered, innermost last: how many scopes
     /// and frames were open outside it, and where it stops a panic.
     recovers: Vec<(usize, usize, BlockId)>,
@@ -651,7 +676,7 @@ fn lower_function(
     functions: Option<&[hir::Function]>,
     waits: Option<&[bool]>,
     restart: Option<hir::FnId>,
-    recovering: bool,
+    unwinding: Option<crate::verify::Holders>,
     computed: &[u64],
     entries: Option<&crate::live::Entries>,
     level: &crate::target::Cpu,
@@ -690,7 +715,9 @@ fn lower_function(
         deferring: 0,
         held_panics: HashMap::new(),
         moving: None,
-        recovering,
+        recovering: unwinding.is_some(),
+        held: unwinding.unwrap_or_default(),
+        in_hand: Vec::new(),
         recovers: Vec::new(),
         unwinds: HashMap::new(),
         remarks: Vec::new(),
@@ -889,11 +916,24 @@ impl Builder<'_> {
     }
 
     fn push(&mut self, stmt: Statement) {
-        let check = self.recovering && self.cleaning == 0 && may_panic(&stmt) && !self.computes_floats(&stmt);
+        let check = self.recovering
+            && self.cleaning == 0
+            && (may_panic(&stmt) || self.rethrows(&stmt))
+            && !self.computes_floats(&stmt);
         self.blocks[self.current.0 as usize].0.push(stmt);
         if check {
             self.unwind_check();
         }
+    }
+
+    /// Whether a statement may give a panic another task ended with: it lets
+    /// go of a task no one waited for, waits for one, or ends a `recover`
+    /// whose task panicked (15.9).
+    fn rethrows(&self, statement: &Statement) -> bool {
+        // A `recover`'s end asks with its own result.
+        let ends = matches!(statement, Statement::Assign(_, rvalue, _)
+            if matches!(**rvalue, Rvalue::Call(hir::Callee::Std(hir::StdFn::RecoverEnd), _)));
+        !ends && crate::verify::rethrower(self.types, self.held, statement, &|place| self.place_ty(place)).is_some()
     }
 
     /// After a statement that may panic: whether it did, and if so, the
@@ -947,7 +987,16 @@ impl Builder<'_> {
     /// wait for the code to change, and then the statement starts again, with
     /// all the frame has, on the new code; or go on by `unwind`.
     fn held_panic(&mut self, unwind: BlockId) -> BlockId {
-        let Some(again) = self.again.filter(|again| self.restart.is_some() && !again.moved) else { return unwind };
+        // Once the frame of the statement was let go of, as a `return` does
+        // while it releases what the function holds, it cannot start again.
+        let Some(again) = self.again.filter(|again| {
+            self.restart.is_some()
+                && !again.moved
+                && again.frames < self.frames.len()
+                && again.scopes <= self.scopes.len()
+        }) else {
+            return unwind;
+        };
         let key = (unwind, again.block, self.frames[again.frames].len(), self.scopes.len());
         if let Some(&block) = self.held_panics.get(&key) {
             return block;
@@ -1019,6 +1068,8 @@ impl Builder<'_> {
             key.push(u64::MAX);
         }
         key.push(catch.map_or(u64::MAX, |c| u64::from(c.0)));
+        key.push(u64::MAX);
+        key.extend(self.in_hand.iter().map(|local| u64::from(local.0)));
         if let Some(&block) = self.unwinds.get(&key) {
             return block;
         }
@@ -1027,6 +1078,11 @@ impl Builder<'_> {
         self.switch_to(block);
         self.cleaning += 1;
         self.std_call(hir::StdFn::UnwindHold, Span::default());
+        // What was on its way out, which the panic took the place of.
+        for local in self.in_hand.clone().into_iter().rev() {
+            self.push(Statement::Release(Place::local(local)));
+            self.push(Statement::Clear(local));
+        }
         self.cleanup_to(scope_depth, frame_depth);
         match catch {
             Some(catch) => self.goto(catch),
@@ -1084,9 +1140,10 @@ impl Builder<'_> {
         self.in_frame(|b| {
             let value = b.block(block);
             if block.ty != Ty::NEVER {
-                b.store(Place::local(result), value, e.span);
+                b.store_in_hand(result, value, e.span);
             }
         });
+        self.out_of_hand(result);
         self.scopes.pop();
         self.std_call(hir::StdFn::LimitLeave, e.span);
         self.own(result);
@@ -1125,9 +1182,10 @@ impl Builder<'_> {
                     TyKind::Result(..) if matches!(catch_kind, Catch::Within(..)) => value,
                     _ => b.variant(e.ty, OK, vec![value], e.span),
                 };
-                b.store(Place::local(result), value, e.span);
+                b.store_in_hand(result, value, e.span);
             }
         });
+        self.out_of_hand(result);
         self.recovers.pop();
         self.scopes.pop();
         // The way out for what is not its own.
@@ -1141,9 +1199,13 @@ impl Builder<'_> {
                 let given = self.new_block();
                 self.terminate(Terminator::Branch(failed, given, join));
                 self.switch_to(given);
+                // The panic waits for the `recover` meanwhile, as in a
+                // cleanup: another a task gives there is reported.
+                self.cleaning += 1;
                 if block.ty != Ty::NEVER {
                     self.push(Statement::Release(Place::local(result)));
                 }
+                self.cleaning -= 1;
                 self.goto(catch);
             }
             Catch::Within(..) => {
@@ -1271,6 +1333,21 @@ impl Builder<'_> {
 
     /// Stores `value` into `dst`, taking ownership: a temporary of the
     /// current frame is moved, anything else is retained.
+    /// Stores a branch's or a block's value into its result, which nothing
+    /// owns until the frame and the scope it comes out of are let go of: a
+    /// panic that comes meanwhile lets go of it (`in_hand`).
+    fn store_in_hand(&mut self, result: Local, value: Operand, span: Span) {
+        self.store(Place::local(result), value, span);
+        if self.needs_drop(self.locals[result.0 as usize]) {
+            self.in_hand.push(result);
+        }
+    }
+
+    /// Once its frame and its scope were let go of.
+    fn out_of_hand(&mut self, result: Local) {
+        self.in_hand.retain(|&local| local != result);
+    }
+
     fn store(&mut self, dst: Place, value: Operand, span: Span) {
         let counted = self.needs_drop(self.place_ty(&dst));
         let moved = counted && self.take_temporary(&value);
@@ -1513,19 +1590,18 @@ impl Builder<'_> {
             self.in_frame(|b| {
                 let value = b.expr(&arm.body);
                 if let Some(result) = result.filter(|_| arm.body.ty != Ty::NEVER) {
-                    b.store(Place::local(result), value, e.span);
+                    b.store_in_hand(result, value, e.span);
                 }
             });
-            let scope = self.scopes.pop().unwrap();
-            self.leave(scope);
+            self.leave_scope();
+            result.into_iter().for_each(|result| self.out_of_hand(result));
             self.goto(join);
             self.switch_to(next);
         }
         // Exhaustiveness was checked; no value reaches past the last arm.
         self.terminate(Terminator::Unreachable);
         self.switch_to(join);
-        let held = self.scopes.pop().unwrap();
-        self.leave(held);
+        self.leave_scope();
         match result {
             Some(result) => {
                 self.own(result);
@@ -1535,11 +1611,14 @@ impl Builder<'_> {
         }
     }
 
-    /// Leaves a scope: its exits run in reverse order of registration.
-    fn leave(&mut self, scope: Vec<Exit>) {
-        for exit in scope.into_iter().rev() {
+    /// Leaves the innermost scope: its exits run in reverse order of
+    /// registration, each taken off the scope before it runs, so that a
+    /// panic one gives unwinds through the others alone (15.9).
+    fn leave_scope(&mut self) {
+        while let Some(exit) = self.scopes.last_mut().and_then(Vec::pop) {
             self.exit_action(exit);
         }
+        self.scopes.pop();
     }
 
     fn exit_action(&mut self, exit: Exit) {
@@ -1564,27 +1643,56 @@ impl Builder<'_> {
                 self.std_call(hir::StdFn::DeferEnd, Span::default());
                 self.deferring -= 1;
                 self.cleaning -= 1;
+                // Run as code goes on, its panic prevails over the way out
+                // that ran it (13.7): it unwinds through the rest.
+                if self.recovering && self.cleaning == 0 {
+                    self.unwind_check();
+                }
             }
         }
     }
 
-    fn release_all(&mut self, locals: Vec<Local>) {
-        for local in locals.into_iter().rev() {
-            self.push(Statement::Release(Place::local(local)));
+    /// Releases everything owned by scopes and frames deeper than the given
+    /// depths, without popping them: lowering continues structurally. Each
+    /// local and exit is taken off its frame or scope while it goes, and a
+    /// `recover` or `within` it leaves is left after all that is inside it,
+    /// so that a panic one of them gives unwinds through what is still held
+    /// alone, to the `recover` around that (15.9).
+    fn cleanup_to(&mut self, scope_depth: usize, frame_depth: usize) {
+        let held = (self.scopes.clone(), self.frames.clone(), self.recovers.clone());
+        loop {
+            let inner = self.recovers.last().copied().filter(|&(scopes, ..)| scopes > scope_depth);
+            let (scopes, frames) =
+                inner.map_or((scope_depth, frame_depth), |(scopes, frames, _)| (scopes, frames.max(frame_depth)));
+            self.release_to(scopes, frames);
+            if inner.is_none() {
+                break;
+            }
+            // Its own scope, whose exit leaves it.
+            self.recovers.pop();
+            self.release_to(scopes - 1, frames);
         }
+        (self.scopes, self.frames, self.recovers) = held;
     }
 
-    /// Releases everything owned by scopes and frames deeper than the given
-    /// depths, without popping them: lowering continues structurally.
-    fn cleanup_to(&mut self, scope_depth: usize, frame_depth: usize) {
-        let frames: Vec<Local> =
-            self.frames[frame_depth..].iter().rev().flat_map(|f| f.iter().rev().copied()).collect();
-        let scopes: Vec<Exit> = self.scopes[scope_depth..].iter().rev().flat_map(|s| s.iter().rev().cloned()).collect();
-        for local in frames {
-            self.push(Statement::Release(Place::local(local)));
+    /// Lets go of the frames and runs the scopes' exits down to the given
+    /// depths, innermost first, each taken off before it goes.
+    fn release_to(&mut self, scopes: usize, frames: usize) {
+        while self.frames.len() > frames {
+            match self.frames.last_mut().and_then(Vec::pop) {
+                Some(local) => self.push(Statement::Release(Place::local(local))),
+                None => {
+                    self.frames.pop();
+                }
+            }
         }
-        for exit in scopes {
-            self.exit_action(exit);
+        while self.scopes.len() > scopes {
+            match self.scopes.last_mut().and_then(Vec::pop) {
+                Some(exit) => self.exit_action(exit),
+                None => {
+                    self.scopes.pop();
+                }
+            }
         }
     }
 
@@ -2095,16 +2203,20 @@ impl Builder<'_> {
             }
             None => Operand::Const(Const::Unit),
         };
+        let returning = self.ret.filter(|&ret| self.needs_drop(self.locals[ret.0 as usize]));
+        self.in_hand.extend(returning);
         self.cleanup_to(0, 0);
+        self.in_hand.truncate(self.in_hand.len() - usize::from(returning.is_some()));
         self.terminate(Terminator::Return(operand));
     }
 
-    /// Runs `f` in a fresh temporary frame that is released before returning.
+    /// Runs `f` in a fresh temporary frame that is released before
+    /// returning, each local taken off the frame as it goes.
     fn in_frame<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         self.frames.push(Vec::new());
         let result = f(self);
-        let frame = self.frames.pop().unwrap();
-        self.release_all(frame);
+        let (scopes, frames) = (self.scopes.len(), self.frames.len() - 1);
+        self.release_to(scopes, frames);
         result
     }
 
@@ -2152,8 +2264,7 @@ impl Builder<'_> {
             }
             value = Operand::local(copy);
         }
-        let scope = self.scopes.pop().unwrap();
-        self.leave(scope);
+        self.leave_scope();
         value
     }
 
@@ -2423,8 +2534,7 @@ impl Builder<'_> {
                 };
                 self.bind_pattern(pattern, &element);
                 self.in_frame(|b| b.block(body));
-                let scope = self.scopes.pop().unwrap();
-                self.leave(scope);
+                self.leave_scope();
                 self.loops.pop();
                 self.goto(step);
                 self.switch_to(step);
@@ -3113,7 +3223,11 @@ impl Builder<'_> {
             self.switch_to(failed);
             let error = Rvalue::Variant(ERR, vec![Operand::Copy(element.variant_field(ERR, 0))]);
             self.assign(Place::local(result), error, span);
+            if self.needs_drop(e.ty) {
+                self.in_hand.push(result);
+            }
             self.push(Statement::Release(Place::local(values)));
+            self.out_of_hand(result);
             self.goto(exit);
             self.switch_to(succeeded);
             element = element.variant_field(OK, 0);
@@ -3184,11 +3298,11 @@ impl Builder<'_> {
             self.in_frame(|b| {
                 let value = b.expr(body);
                 if let Some(result) = result.filter(|_| body.ty != Ty::NEVER) {
-                    b.store(Place::local(result), value, span);
+                    b.store_in_hand(result, value, span);
                 }
             });
-            let scope = self.scopes.pop().unwrap();
-            self.leave(scope);
+            self.leave_scope();
+            result.into_iter().for_each(|result| self.out_of_hand(result));
             self.goto(join);
             self.switch_to(next);
         }
@@ -3230,9 +3344,10 @@ impl Builder<'_> {
                     (false, None) => return,
                 };
                 if let Some(result) = result.filter(|_| ty != Ty::NEVER) {
-                    b.store(Place::local(result), value, e.span);
+                    b.store_in_hand(result, value, e.span);
                 }
             });
+            result.into_iter().for_each(|result| self.out_of_hand(result));
             return match result {
                 Some(result) => {
                     self.own(result);
@@ -3252,9 +3367,10 @@ impl Builder<'_> {
         self.in_frame(|b| {
             let value = b.block(then);
             if let Some(result) = result.filter(|_| then.ty != Ty::NEVER) {
-                b.store(Place::local(result), value, e.span);
+                b.store_in_hand(result, value, e.span);
             }
         });
+        result.into_iter().for_each(|result| self.out_of_hand(result));
         self.goto(join);
 
         self.switch_to(else_block);
@@ -3262,9 +3378,10 @@ impl Builder<'_> {
             self.in_frame(|b| {
                 let value = b.expr(otherwise);
                 if let Some(result) = result.filter(|_| otherwise.ty != Ty::NEVER) {
-                    b.store(Place::local(result), value, e.span);
+                    b.store_in_hand(result, value, e.span);
                 }
             });
+            result.into_iter().for_each(|result| self.out_of_hand(result));
         }
         self.goto(join);
 

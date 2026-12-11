@@ -1,0 +1,31 @@
+// A `defer` that panics where its scope ends as code goes on: its panic
+// prevails over the `return` that comes after it (language 13.7), and the
+// `recover` around both stops it, so that the function goes on after the
+// `recover` and its caller gets what it gives then.
+import std.console
+
+fn inner(size: Int): String {
+    let stopped = recover {
+        {
+            defer {
+                let values = [1]
+                _ = values[size]
+            }
+        }
+        return "returned"
+    }
+    "after the recover: {stopped.isErr()}"
+}
+
+fn main() {
+    var reached = false
+    let stopped = recover {
+        let got = inner(3)
+        reached = true
+        console.println("inner gave {got}")
+    }
+    console.println("recovered {stopped.isErr()}, the code after the call ran {reached}")
+}
+
+// expect-stdout: inner gave after the recover: true
+// expect-stdout: recovered false, the code after the call ran true

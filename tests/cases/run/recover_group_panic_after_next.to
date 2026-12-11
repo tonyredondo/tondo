@@ -1,0 +1,52 @@
+// `waitOrCancel()` after `next()` took the first error: a task that then
+// panics ends the wait with its panic, and the task still running is
+// cancelled where the group goes, not waited for. Each task's `recover`
+// ended before it ended; the first two say by their `defer` that they
+// have.
+import std.console
+
+fn erring(done: Sender[Int]): Int ! String {
+    defer {
+        done.send(0)
+    }
+    fail "the first's error"
+}
+
+fn failing(go: Receiver[Int], done: Sender[Int]): Int ! String {
+    defer {
+        done.send(1)
+    }
+    let _ = go.receive()
+    panic("the second's panic")
+}
+
+fn waiting(never: Receiver[Int]): Int ! String {
+    never.receive() ?? 0
+}
+
+fn main() {
+    let (go, waits) = channel[Int](1)
+    let (done, ended) = channel[Int](2)
+    let (keep, never) = channel[Int](1)
+    var group = Group[Int ! String]()
+    let first = done.copy()
+    _ = recover {
+        group.add(spawn erring(first))
+        group.add(spawn failing(waits, done))
+        group.add(spawn waiting(never))
+    }
+    console.println("ended: {ended.receive() ?? -1}")
+    console.println("next: {group.next()}")
+    go.send(1)
+    console.println("ended: {ended.receive() ?? -1}")
+    match recover { group.waitOrCancel() } {
+        ok(values) => console.println("gave {values}")
+        err(stopped) => console.println("recovered {stopped.message}")
+    }
+    keep.send(1)
+}
+
+// expect-stdout: ended: 0
+// expect-stdout: next: some(err(the first's error))
+// expect-stdout: ended: 1
+// expect-stdout: recovered the second's panic

@@ -371,14 +371,31 @@ pub(crate) fn deliver(task: &Task, panic: Box<Record>) -> Option<Box<Record>> {
 /// The panic a task of one of its `recover`s delivered goes on in the
 /// running task, which unwinds from here.
 fn take_alarm(task: &mut Task) {
-    if !task.alarm.swap(false, Ordering::AcqRel) {
+    // In a cleanup, it waits in its `recover`: a wait that meets it takes
+    // it (`delivered_in_cleanup`), or the `recover` reports it as it ends.
+    if !task.paused.is_empty() || !task.alarm.swap(false, Ordering::AcqRel) {
         return;
     }
     crate::tasks::attend(false);
     let delivered: Vec<Box<Record>> =
         task.recovers.iter().rev().flatten().filter_map(|o| o.state().panic.take()).collect();
     for panic in delivered {
-        rethrow(panic);
+        rethrow(panic, false);
+    }
+}
+
+/// After a wait in a cleanup for a task whose panic went to a `recover` of
+/// the running task: that panic goes on here, as a wait's (`rethrow`), and
+/// ends the cleanup. Outside a cleanup, the check after the wait takes it.
+pub(crate) fn delivered_in_cleanup() {
+    let Some(task) = task() else { return };
+    if task.paused.is_empty() {
+        return;
+    }
+    let delivered = task.recovers.iter().rev().flatten().find_map(|o| o.state().panic.take());
+    calm(task);
+    if let Some(panic) = delivered {
+        rethrow(panic, true);
     }
 }
 
@@ -502,15 +519,22 @@ pub(crate) fn taken() -> Option<String> {
 
 /// A panic that a task ended with goes on in the task that waits for it:
 /// recorded when a `recover` there stops it, or the end of the program.
-pub(crate) fn rethrow(record: Box<Record>) {
+/// One while another unwinds, or in a cleanup, is reported as suppressed;
+/// one a wait gives in a cleanup ends that cleanup too, as a panic of its
+/// own would, as the code after the wait would read zeros for a value.
+pub(crate) fn rethrow(record: Box<Record>, waited: bool) {
     let code = record.panic.code.strip_prefix('P').and_then(|c| c.parse().ok()).unwrap_or(8);
     let Some(task) = task() else { return };
-    // In a cleanup, it is one more panic while another unwinds.
-    if !task.paused.is_empty() {
+    if task.unwinding.is_some() {
         record.print(false, true);
         return;
     }
-    if task.unwinding.is_some() {
+    if !task.paused.is_empty() {
+        record.print(false, true);
+        if waited {
+            task.unwinding = Some(record);
+            crate::tasks::attend(true);
+        }
         return;
     }
     if recoverable(code) {
@@ -556,12 +580,16 @@ pub extern "C" fn tondo_rt_unwinding() -> u8 {
 /// `recover` starts here, as the check after the call would start it, so
 /// that check delivers it at once and the code after the call does not run
 /// (language 11.15). A task's own cancellation needs nothing, as the check
-/// after a call that waits ends it; nor a wait in the cleanups of an
-/// unwinding, which nothing interrupts, as no check is made there.
+/// after a call that waits ends it. In the cleanups of an unwinding, only
+/// the alarm of a panic a task delivered ends a wait: it ends the cleanup
+/// too, as the wait has no value to give (`delivered_in_cleanup`).
 pub(crate) fn start_noted() {
     let Some(task) = task() else { return };
-    let cleaning = !task.paused.is_empty();
-    if cleaning || crate::tasks::cancelled_itself() {
+    if !task.paused.is_empty() {
+        delivered_in_cleanup();
+        return;
+    }
+    if crate::tasks::cancelled_itself() {
         return;
     }
     tondo_rt_unwinding();
@@ -698,7 +726,7 @@ pub extern "C" fn tondo_rt_recover_enter() {
 pub extern "C" fn tondo_rt_recover_end() -> u8 {
     let Some(task) = task() else { return 0 };
     if let Some(panic) = task.recovers.last().and_then(|o| o.as_ref()?.close()) {
-        rethrow(panic);
+        rethrow(panic, false);
     }
     take_alarm(task);
     match task.unwinding.take() {
@@ -723,7 +751,7 @@ pub extern "C" fn tondo_rt_recover_leave() {
     let delivered = task.recovers.pop().flatten().and_then(|owner| owner.close());
     calm(task);
     if let Some(panic) = delivered {
-        rethrow(panic);
+        rethrow(panic, false);
     }
 }
 

@@ -1791,7 +1791,7 @@ fn optimize(bodies: &mut Vec<crate::mir::Body>, program: &crate::hir::Program, s
     crate::unroll::unroll(bodies, types);
     passed("unroll", bodies, types, sources);
     crate::prove::prove(bodies, types);
-    lower::drop_dead_checks(bodies);
+    lower::drop_dead_checks(bodies, types);
     passed("prove", bodies, types, sources);
     crate::split::split(bodies, types, sources);
     crate::borrowed::borrowed(bodies, types);

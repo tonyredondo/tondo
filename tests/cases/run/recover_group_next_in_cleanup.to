@@ -1,0 +1,42 @@
+// `group.next()` in a cleanup, while a panic unwinds, meets a task that
+// panicked after its `recover` ended: the task's panic is reported as
+// suppressed and stops that cleanup there, as a panic of the cleanup's own
+// does (language 15.7), rather than give a text that is not there. The
+// other cleanups run, and `recover` gives the first panic.
+import std.console
+
+fn failing(go: Receiver[Int], done: Sender[Bool]): String {
+    defer {
+        done.send(true)
+    }
+    let _ = go.receive()
+    panic("the task's own")
+}
+
+fn outer(go: Sender[Int], waits: Receiver[Int], done: Sender[Bool], ended: Receiver[Bool]) {
+    var group = Group[String]()
+    _ = recover { group.add(spawn failing(waits, done)) }
+    defer console.println("the other cleanup ran")
+    defer {
+        go.send(1)
+        let _ = ended.receive()
+        match group.next() {
+            some(text) => console.println("next gave [{text}]")
+            none => console.println("next gave none")
+        }
+    }
+    panic("the first")
+}
+
+fn main() {
+    let (go, waits) = channel[Int](1)
+    let (done, ended) = channel[Bool](1)
+    match recover { outer(go, waits, done, ended) } {
+        ok(_) => console.println("no panic")
+        err(stopped) => console.println("recovered {stopped.message}")
+    }
+}
+
+// expect-stdout: the other cleanup ran
+// expect-stdout: recovered the first
+// expect-stderr: suppressed while unwinding: panic[P0008]: explicit-panic: the task's own

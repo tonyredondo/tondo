@@ -1,0 +1,51 @@
+// A group let go of with two tasks that panicked after their `recover`
+// ended and one that waits: the first panic goes on where the group goes,
+// the second is reported as suppressed, as a panic while another unwinds
+// is (language 15.7), and the task that waits is cancelled rather than
+// waited for, as the unwinding cancels the tasks its task owns. The two
+// panic once their `recover` ended, and say by their `defer` that they
+// have panicked.
+import std.console
+
+fn failing(name: String, go: Receiver[Bool], done: Sender[Bool]): Int {
+    defer {
+        done.send(true)
+    }
+    let _ = go.receive()
+    panic("panic of {name}")
+}
+
+fn waiting(never: Receiver[Int]): Int {
+    never.receive() ?? 0
+}
+
+fn main() {
+    let (done, ended) = channel[Bool](2)
+    let (keep, never) = channel[Int](1)
+    var group = Group[Int]()
+    let other = done.copy()
+    let (startA, goA) = channel[Bool](1)
+    let (startB, goB) = channel[Bool](1)
+    _ = recover {
+        group.add(spawn failing("a", goA, other))
+        group.add(spawn failing("b", goB, done))
+        group.add(spawn waiting(never))
+    }
+    startA.send(true)
+    startB.send(true)
+    let _ = ended.receive()
+    let _ = ended.receive()
+    let stopped = recover {
+        let held = group
+        console.println("the group holds {held.length()}")
+    }
+    match stopped {
+        ok(_) => console.println("no panic")
+        err(fault) => console.println("recovered {fault.message}")
+    }
+    keep.send(1)
+}
+
+// expect-stdout: the group holds 3
+// expect-stdout: recovered panic of a
+// expect-stderr: suppressed while unwinding: panic[P0008]: explicit-panic: panic of b

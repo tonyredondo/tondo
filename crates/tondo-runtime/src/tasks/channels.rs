@@ -940,9 +940,10 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
                 if (*channel).lock.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
                     continue;
                 }
-                let taken = try_case(case);
+                let taken = try_receive(&mut *channel, case.value);
                 unlock(&(*channel).lock);
-                if let Some(woken) = taken {
+                if let Some((found, woken)) = taken {
+                    case.found = found as u8;
                     deliver_all(woken);
                     return index as i64;
                 }
@@ -957,6 +958,9 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
         let lock_all = |locks: &[*const AtomicBool]| locks.iter().for_each(|l| lock(&**l));
         let unlock_all = |locks: &[*const AtomicBool]| locks.iter().for_each(|l| unlock(&**l));
         lock_all(locks);
+        // A task's panic that a case meets goes on once the objects are
+        // unlocked, and the code unwinds (language 15.9).
+        let mut gave = Gave::Value;
         for &index in order.iter() {
             let case = &mut cases[index];
             // A panic that a `recover` stops ends the `select` as a
@@ -966,9 +970,10 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
                 crate::raise(12, CLOSED_MESSAGE, location);
                 return -2;
             }
-            if let Some(woken) = try_case(case) {
+            if let Some(woken) = try_case(case, &mut gave) {
                 unlock_all(locks);
                 deliver_all(woken);
+                gave.go_on();
                 return index as i64;
             }
         }
@@ -1032,10 +1037,10 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
             SEND if waiters[won].state == DISCARDED => {
                 drop_unsent(&*(*(case.handle as *mut SenderObject)).channel, case.value)
             }
-            WAIT => take(case.handle as *mut JoinObject, case.value),
+            WAIT => gave = take(case.handle as *mut JoinObject, case.value),
             NEXT => {
                 let group = &mut *(case.handle as *mut GroupObject);
-                case.found = group_try_next(group, case.value).unwrap_or(false) as u8;
+                case.found = group_try_next(group, case.value, &mut gave).unwrap_or(false) as u8;
             }
             _ => {}
         }
@@ -1043,13 +1048,16 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
         if sleeps > 0 {
             timers_ended(sleeps);
         }
+        gave.go_on();
         won as i64
     }
 }
 
 /// Completes one operation of a `select` if it is ready, with its object
-/// locked; returns a claim to deliver, if any.
-pub(super) unsafe fn try_case(case: &mut Case) -> Option<Option<Claim>> {
+/// locked; returns a claim to deliver, if any, and gives in `gave` the
+/// panic of a task it waited for, which goes on once the objects are
+/// unlocked.
+pub(super) unsafe fn try_case(case: &mut Case, gave: &mut Gave) -> Option<Option<Claim>> {
     unsafe {
         match case.kind {
             RECEIVE => {
@@ -1071,12 +1079,12 @@ pub(super) unsafe fn try_case(case: &mut Case) -> Option<Option<Claim>> {
                 if !(*join).done {
                     return None;
                 }
-                take(join, case.value);
+                *gave = take(join, case.value);
                 Some(None)
             }
             NEXT => {
                 let group = &mut *(case.handle as *mut GroupObject);
-                case.found = group_try_next(group, case.value)? as u8;
+                case.found = group_try_next(group, case.value, gave)? as u8;
                 Some(None)
             }
             _ => (case.nanos <= 0).then_some(None),

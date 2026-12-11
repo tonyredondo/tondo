@@ -1,0 +1,34 @@
+// A `return` that leaves a `recover` lets go of the block's task inside
+// the block, before it leaves it: the task's panic while the return waits
+// for it is the block's, and that `recover` stops it (language 15.9), as a
+// panic prevails over the `return` (13.7). The function goes on after the
+// `recover`, and its caller's code after the call runs.
+import std.console
+
+fn failing(go: Receiver[Int]): Int {
+    let _ = go.receive()
+    panic("the task's own")
+}
+
+fn inner(go: Sender[Int], waits: Receiver[Int]): String {
+    let stopped = recover {
+        let _job = spawn failing(waits)
+        go.send(1)
+        return "returned"
+    }
+    "after the recover: {stopped.isErr()}"
+}
+
+fn main() {
+    let (go, waits) = channel[Int](1)
+    var reached = false
+    let stopped = recover {
+        let got = inner(go, waits)
+        reached = true
+        console.println("inner gave {got}")
+    }
+    console.println("recovered {stopped.isErr()}, the code after the call ran {reached}")
+}
+
+// expect-stdout: inner gave after the recover: true
+// expect-stdout: recovered false, the code after the call ran true

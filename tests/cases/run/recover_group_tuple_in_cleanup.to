@@ -1,0 +1,46 @@
+// A tuple's `waitOrCancel()` in a cleanup, while a panic unwinds, of a
+// task that panicked after its `recover` ended and one that gives four
+// numbers: the task's panic is reported as suppressed and stops that
+// cleanup there, as a panic of the cleanup's own does (language 15.7),
+// rather than give a result that is not there. The other cleanups run, and
+// `recover` gives the first panic.
+import std.console
+
+fn failing(go: Receiver[Int], done: Sender[Bool]): Int ! String {
+    defer {
+        done.send(true)
+    }
+    let _ = go.receive()
+    panic("the task's own")
+}
+
+fn four(): (Int, Int, Int, Int) ! String {
+    (1, 2, 3, 4)
+}
+
+fn outer(go: Sender[Int], waits: Receiver[Int], done: Sender[Bool], ended: Receiver[Bool]) {
+    let tasks = match recover { (spawn failing(waits, done), spawn four()) } {
+        ok(both) => both
+        err(stopped) => stopped.resume()
+    }
+    defer console.println("the other cleanup ran")
+    defer {
+        go.send(1)
+        let _ = ended.receive()
+        console.println("in the cleanup: {tasks.waitOrCancel()}")
+    }
+    panic("the first")
+}
+
+fn main() {
+    let (go, waits) = channel[Int](1)
+    let (done, ended) = channel[Bool](1)
+    match recover { outer(go, waits, done, ended) } {
+        ok(_) => console.println("no panic")
+        err(stopped) => console.println("recovered {stopped.message}")
+    }
+}
+
+// expect-stdout: the other cleanup ran
+// expect-stdout: recovered the first
+// expect-stderr: suppressed while unwinding: panic[P0008]: explicit-panic: the task's own

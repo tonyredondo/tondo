@@ -1,0 +1,50 @@
+// A `select` whose arm waits for a task that panicked after its `recover`
+// ended gives the panic, as the wait outside a `select` does (language
+// 15.9): `group.next()` gives no `some` for it, and `job.wait()` no value.
+// The tasks say by their `defer` that they have panicked.
+import std.console
+
+fn failing(name: String, go: Receiver[Int], done: Sender[Bool]): String {
+    defer {
+        done.send(true)
+    }
+    let _ = go.receive()
+    panic("{name} panicked")
+}
+
+fn main() {
+    let (go, waits) = channel[Int](2)
+    let (done, ended) = channel[Bool](2)
+    var group = Group[String]()
+    let other = done.copy()
+    let job = match recover {
+        group.add(spawn failing("the group's task", waits, other))
+        spawn failing("the job", waits, done)
+    } {
+        ok(job) => job
+        err(stopped) => stopped.resume()
+    }
+    go.send(1)
+    go.send(1)
+    let _ = ended.receive()
+    let _ = ended.receive()
+    match recover {
+        select {
+            let next = group.next() => "next gave {next.isSome()}"
+        }
+    } {
+        ok(said) => console.println(said)
+        err(stopped) => console.println("recovered {stopped.message}")
+    }
+    match recover {
+        select {
+            let text = job.wait() => "the job gave [{text}]"
+        }
+    } {
+        ok(said) => console.println(said)
+        err(stopped) => console.println("recovered {stopped.message}")
+    }
+}
+
+// expect-stdout: recovered the group's task panicked
+// expect-stdout: recovered the job panicked

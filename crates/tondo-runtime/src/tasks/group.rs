@@ -5,8 +5,8 @@
 use super::*;
 
 /// `Group[T]` (11.12): the joins added, in order, which tasks finished and
-/// `next` has not returned yet, and, when `T` is a result, the first task
-/// that finished with an error.
+/// `next` has not returned yet, and how many may have ended in a panic or,
+/// when `T` is a result, with an error.
 #[repr(C)]
 pub struct GroupObject {
     pub(super) rc: AtomicUsize,
@@ -19,7 +19,11 @@ pub struct GroupObject {
     left: usize,
     first_left: usize,
     pub(super) running: usize,
-    pub(super) failed: Option<usize>,
+    /// Counted as the tasks finish, so that a group none of whose tasks
+    /// failed pays a compare; the waits look for which in the order they
+    /// finished, and count none again when they find none.
+    panics: usize,
+    errors: usize,
     pub(super) waiter: Option<(*const Wait, usize)>,
 }
 
@@ -54,6 +58,33 @@ impl GroupObject {
         }
         (self.first_left < self.entries.len()).then_some(self.first_left)
     }
+
+    /// The first task, in the order they finished, whose result is not
+    /// taken and that ended in a panic, and the first that ended with an
+    /// error: what `wait()` and `waitOrCancel()` stop at.
+    unsafe fn failed(&mut self) -> (Option<usize>, Option<usize>) {
+        let (mut panicked, mut erred) = (None, None);
+        let mut index = self.finished.0;
+        while index != NO_ENTRY && (panicked.is_none() || erred.is_none()) {
+            let entry = &self.entries[index];
+            if !entry.taken {
+                let join = unsafe { &*entry.join };
+                if join.panic.is_some() {
+                    panicked = panicked.or(Some(index));
+                } else if entry.fallible && unsafe { *join.result } != 0 {
+                    erred = erred.or(Some(index));
+                }
+            }
+            index = if index == self.finished.1 { NO_ENTRY } else { entry.next };
+        }
+        if panicked.is_none() {
+            self.panics = 0;
+        }
+        if erred.is_none() {
+            self.errors = 0;
+        }
+        (panicked, erred)
+    }
 }
 
 /// `Group[T]()`.
@@ -68,7 +99,8 @@ pub extern "C" fn tondo_rt_group_new() -> *mut GroupObject {
         left: 0,
         first_left: 0,
         running: 0,
-        failed: None,
+        panics: 0,
+        errors: 0,
         waiter: None,
     };
     let group = match spare_group() {
@@ -156,8 +188,10 @@ pub(super) unsafe fn group_completed(group: *mut GroupObject, index: usize) -> O
         }
         g.running -= 1;
         let join = g.entries[index].join;
-        if g.entries[index].fallible && g.failed.is_none() && *(*join).result != 0 {
-            g.failed = Some(index);
+        if (*join).panic.is_some() {
+            g.panics += 1;
+        } else if g.entries[index].fallible && *(*join).result != 0 {
+            g.errors += 1;
         }
         let woken = g.waiter.take().and_then(|(wait, i)| (*wait).claim(i));
         unlock(&g.lock);
@@ -193,8 +227,10 @@ pub unsafe extern "C" fn tondo_rt_group_length(group: *mut GroupObject) -> i64 {
 
 /// Takes the next finished result into `out`, with the group locked:
 /// `Some(true)` when there was one, `Some(false)` when no task is left, and
-/// `None` when it must wait.
-pub(super) unsafe fn group_try_next(g: &mut GroupObject, out: *mut u8) -> Option<bool> {
+/// `None` when it must wait. A task that ended in a panic gives it in
+/// `gave`, to go on once the group is unlocked, and `Some(false)`: no
+/// value of zeros for it (language 15.9).
+pub(super) unsafe fn group_try_next(g: &mut GroupObject, out: *mut u8, gave: &mut Gave) -> Option<bool> {
     if g.left == 0 {
         return Some(false);
     }
@@ -209,22 +245,27 @@ pub(super) unsafe fn group_try_next(g: &mut GroupObject, out: *mut u8) -> Option
         };
         if !g.entries[index].taken {
             let join = g.take(index);
-            unsafe { take(join, out) };
-            return Some(true);
+            *gave = unsafe { take(join, out) };
+            return Some(matches!(gave, Gave::Value));
         }
     }
 }
 
 /// `group.next()`: moves the result of the next task to finish into `out`
-/// and returns 1, or returns 0 when no task is left.
+/// and returns 1, or returns 0 when no task is left, or with the panic of
+/// that task, which goes on here.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_group_next(group: *mut GroupObject, out: *mut u8) -> u8 {
     unsafe {
         let g = &mut *group;
         lock(&g.lock);
+        let mut gave = Gave::Value;
         loop {
-            if let Some(found) = group_try_next(g, out).filter(|_| !stops()) {
+            if !stops()
+                && let Some(found) = group_try_next(g, out, &mut gave)
+            {
                 unlock(&g.lock);
+                gave.go_on();
                 return found as u8;
             }
             if stops() || !group_block(g) {
@@ -239,7 +280,10 @@ pub unsafe extern "C" fn tondo_rt_group_next(group: *mut GroupObject, out: *mut 
 /// The first part of `group.wait()` and `group.waitOrCancel()`: waits
 /// until every task finished or, with `on_error`, one finished with an
 /// error, which cancels the others; returns the index of that task, -1, or
-/// -2 if the waiting task is cancelled.
+/// -2 if the waiting task is cancelled. A task that ended in a panic ends
+/// the wait, `waitOrCancel()`'s after cancelling the others, and its panic
+/// goes on here (language 15.9): -2, as the code unwinds; one among the
+/// tasks an error cancelled goes before the error.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_group_settle(group: *mut GroupObject, on_error: u8) -> i64 {
     unsafe {
@@ -250,10 +294,28 @@ pub unsafe extern "C" fn tondo_rt_group_settle(group: *mut GroupObject, on_error
                 unlock(&g.lock);
                 return -2;
             }
-            if let Some(index) = g.failed.filter(|&i| on_error != 0 && !g.entries[i].taken) {
-                unlock(&g.lock);
-                tondo_rt_group_cancel(group);
-                return index as i64;
+            if g.panics > 0 || (on_error != 0 && g.errors > 0) {
+                match g.failed() {
+                    (Some(index), _) => {
+                        unlock(&g.lock);
+                        if on_error != 0 {
+                            tondo_rt_group_cancel(group);
+                        }
+                        return group_panic(group, index);
+                    }
+                    (None, Some(index)) if on_error != 0 => {
+                        unlock(&g.lock);
+                        tondo_rt_group_cancel(group);
+                        lock(&g.lock);
+                        let (panicked, _) = g.failed();
+                        unlock(&g.lock);
+                        return match panicked {
+                            Some(panicked) => group_panic(group, panicked),
+                            None => index as i64,
+                        };
+                    }
+                    _ => {}
+                }
             }
             if g.running == 0 {
                 unlock(&g.lock);
@@ -261,9 +323,24 @@ pub unsafe extern "C" fn tondo_rt_group_settle(group: *mut GroupObject, on_error
             }
             if !group_block(g) {
                 unlock(&g.lock);
+                crate::panics::start_noted();
                 return -2;
             }
         }
+    }
+}
+
+/// Gives the panic of the task at `index`, which ended the wait: -2.
+unsafe fn group_panic(group: *mut GroupObject, index: usize) -> i64 {
+    unsafe {
+        let g = &mut *group;
+        lock(&g.lock);
+        let join = g.take(index);
+        unlock(&g.lock);
+        if let Some(panic) = (*join).panic.take() {
+            crate::panics::rethrow(panic, true);
+        }
+        -2
     }
 }
 
@@ -304,7 +381,7 @@ pub unsafe extern "C" fn tondo_rt_group_take(group: *mut GroupObject, index: i64
         let join = g.take(index);
         unlock(&g.lock);
         finish(join, true);
-        take(join, out);
+        take(join, out).go_on();
         1
     }
 }
@@ -327,17 +404,17 @@ pub unsafe extern "C" fn tondo_rt_group_release(group: *mut GroupObject) {
         // A join may be held elsewhere too, as an array's whose tasks
         // `waitOrCancel()` gathered here: the group lets go of its own
         // reference only (`tondo_rt_group_add`). A panic a task ended with
-        // goes on here, as where the join is freed (language 15.9), taken
-        // from the join so that it goes on once: the group's waits gave a
-        // value of zeros for it.
+        // that no wait gave goes on here, as where the join is freed
+        // (language 15.9), taken from the join so that it goes on once;
+        // once one goes on, the tasks still running are cancelled.
         for index in 0..(*group).entries.len() {
             let join = (&(*group).entries)[index].join;
-            if cancelled() || crate::panics::cleaning() {
+            if cancelled() || crate::panics::cleaning() || crate::panics::unwinds() {
                 cancel_join(join);
             }
             finish(join, true);
             if let Some(panic) = (*join).panic.take() {
-                crate::panics::rethrow(panic);
+                crate::panics::rethrow(panic, false);
             }
             tondo_rt_join_release(join);
         }

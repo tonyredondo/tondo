@@ -1,0 +1,35 @@
+// A `return` from inside a `recover` lets go of a task whose own `recover`
+// ended before it panicked: the panic goes on there, where the block waits
+// for the task, and that `recover` stops it; the text the `return` was
+// giving is let go of, and the function goes on after the `recover`. The
+// block holds the task's only handle, so that it is let go of there.
+import std.console
+
+fn failing(go: Receiver[Int]): Int {
+    let _ = go.receive()
+    panic("the task's own")
+}
+
+fn named(size: Int): String {
+    let (go, waits) = channel[Int](1)
+    let stopped = recover {
+        let _held = match recover { spawn failing(waits) } {
+            ok(job) => job
+            err(caught) => caught.resume()
+        }
+        let text = "a text of {size} made as the program runs"
+        go.send(1)
+        return text
+    }
+    match stopped {
+        err(fault) => "recovered {fault.message}"
+    }
+}
+
+fn main() {
+    console.println(named(12))
+    console.println("the end")
+}
+
+// expect-stdout: recovered the task's own
+// expect-stdout: the end
