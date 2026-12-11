@@ -2519,6 +2519,8 @@ significan lo de siempre.
 | `TONDO_ZONES` | Quien lo ejecuta | `builtin` usa las zonas horarias que lleva el programa y no las del sistema. |
 | `TONDO_CHECK_SCHEDULER` | Quien lo ejecuta, y los casos del toolchain en su paso de depuración | `1` hace que el runtime compruebe mientras corre lo que el planificador promete (16.14 del lenguaje), contando en miradas propias de un milisegundo: una regla rota termina el programa con el pánico `P0020` y su volcado; sin efecto con `--schedules`, en una ejecución grabada y en su reproducción, donde una sola tarea corre a la vez y no se añaden workers, por diseño. |
 | `TONDO_CHECK_LIFETIMES` | Quien lo ejecuta, y los tests del toolchain | `1` da a las regiones memoria que no se vuelve a usar y la hace ilegible cuando la región acaba: un valor que la sobrevive falla al leerse, con dónde. |
+| `TONDO_HEAP_CHECK` | Quien lo ejecuta, y `tondo test --heap-check` | `1` da a cada bloque del heap páginas propias que no se vuelven a usar y las hace ilegibles cuando se libera: el primer toque de un bloque liberado detiene el programa, con la pila que lo tocó y la que lo liberó. |
+| `TONDO_HEAP_CHECK_BLOCKS` | Quien lo ejecuta | Con `TONDO_HEAP_CHECK`, cuántos bloques vivos comprueba, 65.536 si falta; los que pasan de ahí van al asignador sin comprobar, y lo dice una vez. |
 | `TONDO_DEBUG` | `tondo debug`, el editor y un programa depurado a los hijos que sigue | `1` espera al depurador antes de `main`. |
 | `TONDO_TRACE` | `tondo trace` | `1` traza desde el principio; `cpu` muestrea el procesador sin contar la memoria. |
 | `TONDO_RACE` | `tondo test`, salvo con `--bench`, y `tondo debug` de un test | `1` busca actualizaciones perdidas. |
