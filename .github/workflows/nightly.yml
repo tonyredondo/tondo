@@ -186,7 +186,10 @@ jobs:
   # The cases, the examples' tests and the models' with mimalloc's own
   # checks in the runtime (TONDO_RUNTIME_HEAP_CHECKS): a block freed twice or
   # written after it was freed shows where it happens, which a run without
-  # them may never show. Each part runs, whatever the one before gave.
+  # them may never show. Then the cases under the heap's check
+  # (TONDO_HEAP_CHECK), where the first touch of a block freed ends the
+  # program with the stack that freed it. Each part runs, whatever the one
+  # before gave.
   heap:
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -217,6 +220,11 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: testing/models
         run: ../../target/debug/tondo test --models --repeat 10
+      - name: The cases under the heap's check
+        if: ${{ !cancelled() }}
+        run: cargo test --locked --workspace --test cases cases
+        env:
+          TONDO_HEAP_CHECK: 1
 
   # What the compiler costs against a program's size (docs/speed.md, A2):
   # checking or building a generated project of 8 times the lines may cost

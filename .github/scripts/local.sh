@@ -18,8 +18,8 @@
 # names hold it, and not the cases, and STRESS_CPUS=<n> only on n cores: one
 # test that fails now and then, run until it does. `sweep` runs the tools over every case, as the
 # Nightly does; `heap` the cases, the examples' tests and the models' with
-# mimalloc's own checks in the runtime, as the Nightly does too, and as the
-# gate does for a change to the passes that decide counts; and `editor` the extension in a real VS Code, in a container, so
+# mimalloc's own checks in the runtime, and the cases under the heap's check,
+# as the Nightly does too, and as the gate does for a change to the passes that decide counts; and `editor` the extension in a real VS Code, in a container, so
 # that it touches nothing of this machine's. `containers` runs the scenarios
 # of debugging in containers (containers.sh) with a static tondo built in
 # musl's target, so not beside `musl`; their eighth, across architectures, is
@@ -154,7 +154,9 @@ sweep() {
 
 # With mimalloc's own checks in the runtime (TONDO_RUNTIME_HEAP_CHECKS): a
 # block freed twice or written after it was freed shows where it happens,
-# which a run without them may never show. A target of its own, so that the
+# which a run without them may never show. Then the cases under the heap's
+# check (TONDO_HEAP_CHECK), where the first touch of a block freed ends the
+# program with the stack that freed it. A target of its own, so that the
 # others keep theirs; each part runs, whatever the one before gave.
 heap() {
   export TONDO_RUNTIME_HEAP_CHECKS=1 CARGO_TARGET_DIR=$S/heap-target
@@ -164,6 +166,7 @@ heap() {
   # The models ten times: a count released twice that the compiler made
   # broke their heap in about half the runs (db420526), and ten catch it.
   cargo build -q -p tondo && (cd testing/models && "$CARGO_TARGET_DIR/debug/tondo" test --models --repeat 10) || status=1
+  TONDO_HEAP_CHECK=1 cargo test --workspace --test cases cases || status=1
   return $status
 }
 
