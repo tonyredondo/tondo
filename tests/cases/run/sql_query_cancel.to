@@ -43,6 +43,9 @@ fn main(): !sql.SqlError {
         }
     }
     let db = sql.open("recording:", connections: 1, driver: driver)?
+    // The successful checkout must not mark the next one reusable.
+    assert(db.queryOne[Int]("ready")? == 7)
+    assert(opened.load() == 1)
     let task = spawn waiting(db)
     _ = started.wait()
     task.cancel()

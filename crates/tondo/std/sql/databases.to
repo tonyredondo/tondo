@@ -9,6 +9,17 @@ import std.serialization as __serialization
 import std.sync as __sync
 import std.time as __time
 
+// The pool owns one cleanup flag per connection. Only the task holding
+// the entry may set it, and clears it before returning the entry.
+type PoolEntry = {
+    connection: Connection
+    reusable: __sync.Atomic[Bool]
+}
+
+fn poolEntry(connection: Connection): PoolEntry {
+    PoolEntry { connection, reusable: __sync.Atomic(false) }
+}
+
 /// A database, through a pool of connections that its copies share: tasks
 /// run statements on it at once, each on a connection of its own.
 ///
@@ -38,12 +49,12 @@ pub type Database = {
     priv url: String
     priv name: String
     priv host: String?
-    priv idle: __sync.Mutex[Array[Connection]]
+    priv idle: __sync.Mutex[Array[PoolEntry]]
     priv inMemory: Bool
     priv permits: __sync.Semaphore
     priv layers: Array[fn(Statement, fn(Statement): Outcome ! SqlError): Outcome ! SqlError]
     /// The connection of a transaction, and how deep it is.
-    priv pinned: (Connection, Int)?
+    priv pinned: (PoolEntry, Int)?
 }
 
 /// The database of a URL, with up to `connections` at once:
@@ -67,7 +78,7 @@ pub fn open(url: String, connections: Int = 10, driver: Driver? = none): Databas
         url
         name
         host
-        idle: __sync.Mutex([first])
+        idle: __sync.Mutex([poolEntry(first)])
         inMemory
         permits: __sync.Semaphore(most)
         layers: []
@@ -164,7 +175,7 @@ pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T
         some(_) => none
         none => some(self.permits.acquire())
     }
-    let (connection, depth) = match self.pinned {
+    let (entry, depth) = match self.pinned {
         some(pinned) => pinned
         none => match self.take() {
             ok(taken) => (taken, 0)
@@ -177,7 +188,7 @@ pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T
             }
         }
     }
-    let inner = self with { pinned: (connection, depth + 1) }
+    let inner = self with { pinned: (entry, depth + 1) }
     let point = "tondo_{depth}"
     let (begin, commit, rollback) = if depth == 0 {
         ("BEGIN", "COMMIT", "ROLLBACK")
@@ -187,8 +198,8 @@ pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T
     let done = (outcome: !SqlError) {
         if depth == 0 {
             match outcome {
-                ok(_) => database.give(connection)
-                err(_) => (connection.close)()
+                ok(_) => database.give(entry)
+                err(_) => (entry.connection.close)()
             }
         }
         match held {
@@ -260,14 +271,14 @@ pub fn Database.migrate(self, files: __fs.FileSystem): !SqlError {
 
 /// Closes the connections the pool holds.
 pub fn Database.close(self) {
-    for connection in self.idle.update(
+    for entry in self.idle.update(
         (idle) {
             let all = idle
             idle = []
             all
         },
     ) {
-        (connection.close)()
+        (entry.connection.close)()
     }
 }
 
@@ -292,23 +303,24 @@ fn Database.through(self, statement: Statement, layer: Int): Outcome ! SqlError 
         return middleware(statement, next)?
     }
     match self.pinned {
-        some((connection, _)) => (connection.run)(statement)?
+        some((entry, _)) => (entry.connection.run)(statement)?
         none => {
             let permit = self.permits.acquire()
             defer {
                 permit.release()
             }
-            let connection = self.take()?
-            // A defer captures its values when registered. Share the
-            // decision with it and keep the permit until it runs.
-            let reusable = __sync.Atomic(false)
+            let entry = self.take()?
             defer {
-                if reusable.load() { self.give(connection) } else { (connection.close)() }
+                if entry.reusable.swap(false) {
+                    self.give(entry)
+                } else {
+                    (entry.connection.close)()
+                }
             }
-            let outcome = (connection.run)(statement)
+            let outcome = (entry.connection.run)(statement)
             match outcome {
                 err(error) if error.kind == ErrorKind.Connection => {}
-                _ => reusable.store(true)
+                _ => entry.reusable.store(true)
             }
             outcome?
         }
@@ -316,21 +328,21 @@ fn Database.through(self, statement: Statement, layer: Int): Outcome ! SqlError 
 }
 
 /// An idle connection, or a new one.
-fn Database.take(self): Connection ! SqlError {
+fn Database.take(self): PoolEntry ! SqlError {
     // We hold the only permit of a memory pool. Its connection opened
     // with the pool, so an empty slot means the database was lost.
     match self.idle.update(idle => idle.pop()) {
-        some(connection) => connection
+        some(entry) => entry
         none if self.inMemory => fail SqlError.of(
             ErrorKind.Connection,
             "the in-memory SQLite connection was lost. Open a new database",
         )
-        none => (self.driver.connect)(self.url)?
+        none => poolEntry((self.driver.connect)(self.url)?)
     }
 }
 
-fn Database.give(self, connection: Connection) {
-    self.idle.update(idle => idle.push(connection))
+fn Database.give(self, entry: PoolEntry) {
+    self.idle.update(idle => idle.push(entry))
 }
 
 /// A row as a `T`: a record by its columns' names, or the value of its only
