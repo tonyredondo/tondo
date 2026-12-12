@@ -403,7 +403,10 @@ task on its thread, as on a thread with no task, it is an entry of
 `ALLOWED` in `crates/tondo/src/thread_locals.rs` that names that state,
 and a function that may switch and whose address the runtime takes, an
 entry of `ALLOWED_TAKEN` that says how it is called. An entry that no
-longer matches is refused too.
+longer matches is refused too. A change to the check or to the runtime's
+thread-locals runs `.github/scripts/local.sh emulated` before its push:
+the check reads each target's own code, and aarch64 keeps the thread's
+pointer where x86_64 and Mach-O do not.
 
 The scheduler itself is held to its word by four things:
 

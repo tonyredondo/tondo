@@ -615,6 +615,7 @@ fn analyze(isa: Isa, macho: bool, functions: &[Function], taken: &BTreeMap<Strin
     let returning = returning(isa, functions);
     let switching = may_switch(functions, &callees, &returning);
     let own: HashSet<&str> = functions.iter().map(|f| f.name.as_str()).collect();
+    let never = never_returning(functions, &own, &returning);
     if !switching.iter().any(|f| shown(f) == SWITCH)
         || !switching.iter().any(|f| shown(f) != SWITCH && switches(f))
         || !functions.iter().any(|f| shown(&f.name) == INTO)
@@ -632,11 +633,10 @@ fn analyze(isa: Isa, macho: bool, functions: &[Function], taken: &BTreeMap<Strin
     let mut stale: Vec<Stale> = Vec::new();
     for function in &reading {
         let name = shown(&function.name);
-        let mut uses: Vec<(String, usize, String, usize)> =
-            stale_uses(isa, macho, function, &switching, &returning, &own)
-                .into_iter()
-                .map(|(thread_local, at, call_at, call)| (thread_local, call_at, call, at))
-                .collect();
+        let mut uses: Vec<(String, usize, String, usize)> = stale_uses(isa, macho, function, &switching, &never, &own)
+            .into_iter()
+            .map(|(thread_local, at, call_at, call)| (thread_local, call_at, call, at))
+            .collect();
         uses.sort();
         for (thread_local, call_at, call, at) in uses {
             if let Some(last) = stale.last_mut()
@@ -1268,6 +1268,50 @@ fn returning(isa: Isa, functions: &[Function]) -> HashSet<String> {
     }
 }
 
+/// The functions outside the runtime's own objects, which the check does
+/// not read, that never return: Rust's that end the program on a failure,
+/// the runtime being built with `panic=abort`, and C's ends of the process.
+/// A name that ends with `::` or `_` is the start of theirs.
+const ENDING: &[&str] = &[
+    "core::panicking::",
+    "core::option::unwrap_failed",
+    "core::option::expect_failed",
+    "core::result::unwrap_failed",
+    "core::cell::panic_already_",
+    "core::slice::index::slice_index_fail",
+    "core::str::slice_error_fail",
+    "alloc::raw_vec::handle_error",
+    "alloc::alloc::handle_alloc_error",
+    "std::process::abort",
+    "std::process::exit",
+    "abort",
+    "exit",
+    "_exit",
+];
+
+/// The functions that never return: the runtime's own that do not, and
+/// those that `ENDING` names among the others its code calls.
+fn never_returning<'a>(
+    functions: &'a [Function],
+    own: &HashSet<&'a str>,
+    returning: &HashSet<String>,
+) -> HashSet<&'a str> {
+    let mut out: HashSet<&str> = own.iter().copied().filter(|f| !returning.contains(*f)).collect();
+    let others: HashSet<&str> = functions
+        .iter()
+        .flat_map(|f| &f.body)
+        .filter_map(|i| i.target.as_deref())
+        .filter(|t| !own.contains(t))
+        .collect();
+    for other in others {
+        let name = shown(other);
+        if ENDING.iter().any(|e| if e.ends_with("::") || e.ends_with('_') { name.starts_with(e) } else { name == *e }) {
+            out.insert(other);
+        }
+    }
+    out
+}
+
 /// Where `function` uses the address of a thread-local made before a call
 /// that may switch the task: the thread-local, where, where that call is,
 /// and what it calls.
@@ -1276,7 +1320,7 @@ fn stale_uses(
     macho: bool,
     function: &Function,
     switching: &HashSet<String>,
-    returning: &HashSet<String>,
+    never: &HashSet<&str>,
     own: &HashSet<&str>,
 ) -> BTreeSet<(String, usize, usize, String)> {
     let body = &function.body;
@@ -1288,11 +1332,14 @@ fn stale_uses(
             (isa.kind(mnemonic, &operands), operands, mnemonic)
         })
         .collect();
+    // A function that never returns ends the program: what it is given is
+    // not used on another thread, and nothing runs after its call.
+    let never_returns = |target: &str| never.contains(target);
     let ends = |i: usize| -> bool {
         let (kind, _, _) = &kinds[i];
         match kind {
             Kind::Jump | Kind::Return | Kind::Stop => true,
-            Kind::Call => body[i].target.as_ref().is_some_and(|t| own.contains(t.as_str()) && !returning.contains(t)),
+            Kind::Call => body[i].target.as_deref().is_some_and(never_returns),
             _ => false,
         }
     };
@@ -1322,10 +1369,11 @@ fn stale_uses(
         let instruction = &body[i];
         let (kind, operands, mnemonic) = &kinds[i];
         let (kind, mnemonic) = (*kind, *mnemonic);
-        // A use: memory at a stale address.
+        // A use: memory at a stale address, by the thread-local an offset
+        // added to the thread's pointer names, as AArch64's `[x23, x0]`.
         if mnemonic != "lea" && !mnemonic.starts_with("nop") && !mnemonic.starts_with("prfm") {
             for operand in operands.iter().filter(|o| memory(o)) {
-                for value in flow.held(&state, operand) {
+                for value in joined(flow.held(&state, operand)) {
                     if let Held::Address(name, Some(call)) = value {
                         found.insert((name, instruction.at, call));
                     }
@@ -1352,9 +1400,12 @@ fn stale_uses(
                         .target
                         .as_deref()
                         .or_else(|| through.iter().find(|t| switching.contains(t.as_str())).map(String::as_str));
-                    // A use: a stale address given to the call.
-                    for (name, call) in flow.stale(&state, isa.arguments()) {
-                        found.insert((name, instruction.at, call));
+                    // A use: a stale address given to the call, unless it
+                    // never returns.
+                    if !target.is_some_and(never_returns) {
+                        for (name, call) in flow.stale(&state, isa.arguments()) {
+                            found.insert((name, instruction.at, call));
+                        }
                     }
                     let arguments: BTreeSet<Held> = isa.arguments().iter().flat_map(|r| flow.held(&state, r)).collect();
                     // What the call is given: its operand and first argument.
@@ -1433,8 +1484,8 @@ fn stale_uses(
                     // register that holds one of the runtime's.
                     let tail = instruction.target.is_some() || !flow.functions(&state, first).is_empty();
                     // A use: a stale address given to the function a tail
-                    // call jumps to.
-                    if tail {
+                    // call jumps to, unless it never returns.
+                    if tail && !instruction.target.as_deref().is_some_and(never_returns) {
                         for (name, call) in flow.stale(&state, isa.arguments()) {
                             found.insert((name, instruction.at, call));
                         }
@@ -1447,9 +1498,11 @@ fn stale_uses(
                 }
                 Kind::Branch => match &instruction.target {
                     // A tail call on one condition: a use as a jump's.
-                    Some(_) => {
-                        for (name, call) in flow.stale(&state, isa.arguments()) {
-                            found.insert((name, instruction.at, call));
+                    Some(target) => {
+                        if !never_returns(target) {
+                            for (name, call) in flow.stale(&state, isa.arguments()) {
+                                found.insert((name, instruction.at, call));
+                            }
                         }
                     }
                     None => {
@@ -2174,6 +2227,48 @@ mod tests {
             ],
         );
         assert_eq!(uses(Isa::Arm, false, vec![arm]), [found("user", "FOO", &[0x1c], 0x10)]);
+    }
+
+    #[test]
+    fn memory_at_the_threads_pointer_and_an_offset_is_the_thread_local_the_offset_names() {
+        // AArch64 keeps the thread's pointer and the offset apart, and adds
+        // them in the memory operand, as `io::polled` does with `HELD`.
+        let arm = function(
+            "user",
+            &[
+                "adrp x0, $+0x0 ; tls FOO",
+                "ldr x1, [x0] ; tls FOO",
+                "blr x1 ; tls FOO",
+                "mrs x23, tpidr_el0",
+                "mov x22, x0",
+                "ldr x24, [x23, x0]",
+                "bl $+0x0 ; call park",
+                "str x24, [x23, x22]",
+                "ret",
+            ],
+        );
+        assert_eq!(uses(Isa::Arm, false, vec![arm]), [found("user", "FOO", &[0x1c], 0x18)]);
+    }
+
+    #[test]
+    fn a_function_that_never_returns_uses_nothing_it_is_given() {
+        // The thread's pointer kept in a slot across a switch, as in `dump`,
+        // reaches only a function that ends the program: given it, jumped to
+        // with it, or with nothing after its call.
+        let prefix = ["mrs x23, tpidr_el0", "str x23, [sp, #0x60]", "bl $+0x0 ; call park", "ldr x1, [sp, #0x60]"];
+        let with = |name: &str, rest: &[&str]| {
+            let lines: Vec<&str> = prefix.iter().chain(rest).copied().collect();
+            function(name, &lines)
+        };
+        let functions = vec![
+            with("argument", &["bl $+0x0 ; call alloc::raw_vec::handle_error", "ret"]),
+            with("tail", &["b $+0x0 ; call core::panicking::panic_fmt"]),
+            with("after", &["bl $+0x0 ; call core::option::unwrap_failed", "ldr x0, [x1]", "ret"]),
+        ];
+        assert_eq!(uses(Isa::Arm, false, functions), []);
+        // One that returns uses it.
+        let returns = with("returns", &["bl $+0x0 ; call alloc::raw_vec::finish_grow", "ret"]);
+        assert_eq!(uses(Isa::Arm, false, vec![returns]), [found("returns", POINTER, &[0x10], 0x8)]);
     }
 
     #[test]
