@@ -25,6 +25,7 @@ fn postgres(): Driver {
 type Postgres = {
     wire: Wire
     prepared: __sync.Map[String, Prepared]
+    freed: __sync.Mutex[Array[String]]
     idle: __sync.Mutex[Bool]
 }
 
@@ -59,9 +60,11 @@ fn connectPostgres(url: String): Connection ! SqlError {
             fail unoffered()
         }
     }
+    let names: Array[String] = []
     let session = Postgres {
         wire: Wire.of(stream)
         prepared: __sync.Map[String, Prepared]()
+        freed: __sync.Mutex(names)
         idle: __sync.Mutex(true)
     }
     match session.start(settings) {
@@ -235,11 +238,12 @@ fn Postgres.run(self, statement: Statement): Outcome ! SqlError {
         some(found) => found
         none => self.prepare(statement.text)?
     }
-    match self.bound(prepared, statement) {
+    var invalidated = false
+    match self.bound(prepared, statement, var invalidated) {
         ok(outcome) => outcome
         // A table changed under a kept statement: prepared again, once,
         // outside a transaction, which the failure ended.
-        err(error) if kept.isSome() and error.code == "0A000" and self.idle.get() => {
+        err(error) if kept.isSome() and invalidated and error.code == "0A000" and self.idle.get() => {
             _ = self.prepared.remove(statement.text)
             self.wire.send(
                 framed('C', [Byte(UInt8.wrapping('S'.code()))].concat(cstring(prepared.name))).concat(
@@ -247,7 +251,8 @@ fn Postgres.run(self, statement: Statement): Outcome ! SqlError {
                 ),
             )?
             self.settle()?
-            self.bound(self.prepare(statement.text)?, statement)?
+            self.freed.update(names => names.push(prepared.name))
+            self.bound(self.prepare(statement.text)?, statement, var invalidated)?
         }
         err(error) => fail error
     }
@@ -309,7 +314,13 @@ fn affectedBy(tag: String): Int {
 /// Prepares a statement and asks for its parameters' types and columns.
 fn Postgres.prepare(self, text: String): Prepared ! SqlError {
     let count = self.prepared.length()
-    let name = if count < KeptStatements { "tondo_{count + 1}" } else { "" }
+    // The number kept need not be the highest name still in use.
+    // Retain a freed name until the server accepts its replacement.
+    let name = if count < KeptStatements {
+        self.freed.get().last() ?? "tondo_{count + 1}"
+    } else {
+        ""
+    }
     var out = framed('P', cstring(name).concat(cstring(text)).concat(bigEndianBytes(0, 2)))
     out.extend(framed('D', [Byte(UInt8.wrapping('S'.code()))].concat(cstring(name))))
     out.extend(framed('S', []))
@@ -344,6 +355,7 @@ fn Postgres.prepare(self, text: String): Prepared ! SqlError {
                 }
                 let prepared = Prepared { name, parameters, columns }
                 if not name.isEmpty() {
+                    _ = self.freed.update(names => names.pop())
                     _ = self.prepared.insert(text, prepared)
                 }
                 return prepared
@@ -355,7 +367,12 @@ fn Postgres.prepare(self, text: String): Prepared ! SqlError {
 
 /// Runs a prepared statement with its parameters, as text but for bytes,
 /// and reads its rows, in binary for the types it knows.
-fn Postgres.bound(self, prepared: Prepared, statement: Statement): Outcome ! SqlError {
+fn Postgres.bound(
+    self,
+    prepared: Prepared,
+    statement: Statement,
+    invalidated: var Bool,
+): Outcome ! SqlError {
     let values = statement.parameters
     var body = cstring("").concat(cstring(prepared.name))
     body.extend(bigEndianBytes(values.length(), 2))
@@ -386,10 +403,12 @@ fn Postgres.bound(self, prepared: Prepared, statement: Statement): Outcome ! Sql
     self.wire.send(out)?
     var rows: Array[Array[Value]] = []
     var affected = 0
+    var bindingDone = false
     var failure: SqlError? = none
     for {
         let (kind, row) = self.next()?
         match kind {
+            '2' => bindingDone = true
             'D' => {
                 if statement.operation == Operation.QueryOne and not rows.isEmpty() {
                     continue
@@ -410,7 +429,14 @@ fn Postgres.bound(self, prepared: Prepared, statement: Statement): Outcome ! Sql
             }
             'C' => affected = affectedBy(cstringOf(row))
             'E' => if failure.isNone() {
-                failure = postgresError(row, connecting: false)
+                // BindComplete precedes execution. An error in the user's
+                // function may have the same SQLSTATE after side effects.
+                let fields = postgresFields(row)
+                invalidated =
+                    not bindingDone and
+                        rows.isEmpty() and
+                        fields.get("R") == "RevalidateCachedQuery"
+                failure = postgresFailure(fields, connecting: false)
             }
             'Z' => {
                 self.idle.set(row.get(0) == Byte(UInt8.wrapping('I'.code())))
@@ -606,6 +632,10 @@ fn timestampOf(micros: Int): Value {
 
 /// An `ErrorResponse` as a `SqlError`, by its SQLSTATE.
 fn postgresError(body: Array[Byte], connecting: Bool): SqlError {
+    postgresFailure(postgresFields(body), connecting)
+}
+
+fn postgresFields(body: Array[Byte]): Map[String, String] {
     var fields: Map[String, String] = [:]
     var at = 0
     for at < body.length() and body[at] != Byte(0u8) {
@@ -613,6 +643,10 @@ fn postgresError(body: Array[Byte], connecting: Bool): SqlError {
         at += 1
         _ = fields.insert("{field}", cstringAt(body, var at))
     }
+    fields
+}
+
+fn postgresFailure(fields: Map[String, String], connecting: Bool): SqlError {
     let state = fields.get("C") ?? ""
     let kind = match state {
         "23505" => ErrorKind.Unique
