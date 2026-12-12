@@ -18,61 +18,14 @@ use std::path::{Path, PathBuf};
 /// made, nor the root's mode changed.
 #[test]
 fn archives_extract_inside_their_directory() {
-    let program = r#"import std.archive
-import std.console
-import std.fs
-import std.gzip
-import std.zstd
-
-fn main(): !fs.FsError {
-    for job in fs.readText("jobs.txt")?.lines() {
-        let fields = job.split("\t")
-        let bytes = fs.readBytes(fields[1])?
-        let packed = match fields[0] {
-            "tar.gz" => gzip.compress(bytes)
-            "tar.zst" => zstd.compress(bytes)
-            _ => bytes
-        }
-        let answer = match archive.read(packed) {
-            ok(read) => match read.extract(fields[2]) {
-                ok(_) => "extracted"
-                err(error) => "{error}"
-            }
-            err(error) => "unread: {error}"
-        }
-        console.println("{job}\t{answer}")
-    }
-}
-"#;
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("archives-inside");
-    if dir.exists() {
-        confinement::reopen(&dir);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-    std::fs::create_dir_all(dir.join("archives")).unwrap();
-    let mut jobs = Vec::new();
-    for case in confinement::EXTRACTIONS {
-        let mut written = Vec::new();
-        if case.formats != Formats::Zip {
-            let tar = dir.join("archives").join(format!("{}.tar", case.name));
-            std::fs::write(&tar, archives::tar(case.entries)).unwrap();
-            written.extend([("tar", tar.clone()), ("tar.gz", tar.clone()), ("tar.zst", tar)]);
-        }
-        if case.formats != Formats::Tar {
-            let zip = dir.join("archives").join(format!("{}.zip", case.name));
-            std::fs::write(&zip, archives::zip(case.entries)).unwrap();
-            written.push(("zip", zip));
-        }
-        for (format, archive) in written {
-            let layout = confinement::lay_out(&dir.join(format).join(case.name));
-            let line = format!("{format}\t{}\t{}", archive.display(), layout.root.display());
+    let jobs: Vec<_> = extractions(&dir)
+        .into_iter()
+        .map(|(line, case, layout)| {
             let (outside, mode) = (confinement::Outside::take(&layout), mode_of(&layout.root));
-            jobs.push((line, case, layout, outside, mode));
-        }
-    }
-    let lines: Vec<&str> = jobs.iter().map(|(line, ..)| line.as_str()).collect();
-    std::fs::write(dir.join("jobs.txt"), lines.join("\n")).unwrap();
-    std::fs::write(dir.join("main.to"), program).unwrap();
+            (line, case, layout, outside, mode)
+        })
+        .collect();
     let output = common::command(env!("CARGO_BIN_EXE_tondo"))
         .args(["run", "main.to"])
         .current_dir(&dir)
@@ -114,6 +67,104 @@ fn main(): !fs.FsError {
 fn mode_of(path: &Path) -> u32 {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path).unwrap().permissions().mode()
+}
+
+/// The program that extracts each archive of `jobs.txt` and answers how.
+const EXTRACTING: &str = r#"import std.archive
+import std.console
+import std.fs
+import std.gzip
+import std.zstd
+
+fn main(): !fs.FsError {
+    for job in fs.readText("jobs.txt")?.lines() {
+        let fields = job.split("\t")
+        let bytes = fs.readBytes(fields[1])?
+        let packed = match fields[0] {
+            "tar.gz" => gzip.compress(bytes)
+            "tar.zst" => zstd.compress(bytes)
+            _ => bytes
+        }
+        let answer = match archive.read(packed) {
+            ok(read) => match read.extract(fields[2]) {
+                ok(_) => "extracted"
+                err(error) => "{error}"
+            }
+            err(error) => "unread: {error}"
+        }
+        console.println("{job}\t{answer}")
+    }
+}
+"#;
+
+/// In `dir`, emptied first, `EXTRACTING` as main.to and each archive of
+/// `EXTRACTIONS` in the formats that can hold its entries, beside the
+/// layout it is to be extracted into; jobs.txt names them, a line each,
+/// which comes back with its case and layout.
+fn extractions(dir: &Path) -> Vec<(String, &'static confinement::ExtractCase, confinement::Layout)> {
+    if dir.exists() {
+        confinement::reopen(dir);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    std::fs::create_dir_all(dir.join("archives")).unwrap();
+    let mut jobs = Vec::new();
+    for case in confinement::EXTRACTIONS {
+        let mut written = Vec::new();
+        if case.formats != Formats::Zip {
+            let tar = dir.join("archives").join(format!("{}.tar", case.name));
+            std::fs::write(&tar, archives::tar(case.entries)).unwrap();
+            written.extend([("tar", tar.clone()), ("tar.gz", tar.clone()), ("tar.zst", tar)]);
+        }
+        if case.formats != Formats::Tar {
+            let zip = dir.join("archives").join(format!("{}.zip", case.name));
+            std::fs::write(&zip, archives::zip(case.entries)).unwrap();
+            written.push(("zip", zip));
+        }
+        for (format, archive) in written {
+            let layout = confinement::lay_out(&dir.join(format).join(case.name));
+            let line = format!("{format}\t{}\t{}", archive.display(), layout.root.display());
+            jobs.push((line, case, layout));
+        }
+    }
+    let lines: Vec<&str> = jobs.iter().map(|(line, ..)| line.as_str()).collect();
+    std::fs::write(dir.join("jobs.txt"), lines.join("\n")).unwrap();
+    std::fs::write(dir.join("main.to"), EXTRACTING).unwrap();
+    jobs
+}
+
+/// An ordinary run, of a release build that nothing records, still
+/// resolves each path below a root with the kernel's `openat2`: where that
+/// call answers that the path leaves the root, no archive is extracted,
+/// where cap-std's own resolution of a component at a time would extract
+/// them. Linux only; where no filter of system calls takes, as under an
+/// emulator, it says it skipped.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_ordinary_run_resolves_below_a_root_with_openat2() {
+    use std::os::unix::process::CommandExt;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("archives-openat2");
+    let jobs = extractions(&dir);
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "main.to", "--output", "extracting"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut command = common::command(dir.join("extracting"));
+    command.current_dir(&dir);
+    unsafe { command.pre_exec(|| common::refuse_call(libc::SYS_openat2, libc::EXDEV)) };
+    let output = match command.output() {
+        Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) => {
+            eprintln!("skipped: no filter of system calls takes here: {error}");
+            return;
+        }
+        output => output.unwrap(),
+    };
+    let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(stdout.lines().count(), jobs.len(), "{stdout}");
+    let extracted: Vec<&str> = stdout.lines().filter(|answer| answer.ends_with("\textracted")).collect();
+    assert!(extracted.is_empty(), "extracted where `openat2` refused every path:\n{}", extracted.join("\n"));
 }
 
 /// What a build does with the files a package's manifest names, for each
