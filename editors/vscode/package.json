@@ -528,6 +528,11 @@
         "category": "Tondo"
       },
       {
+        "command": "tondo.checkTests",
+        "title": "Run the Tests with Runtime Checks",
+        "category": "Tondo"
+      },
+      {
         "command": "tondo.bisectTest",
         "title": "Find the Commit That Broke a Test",
         "category": "Tondo"

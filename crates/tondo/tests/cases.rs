@@ -5,6 +5,8 @@
 //! - `// expect-stderr: <line>` — a line the standard error contains;
 //! - `// expect-exit: <status>` — process exit status (default 0);
 //! - `// expect-panic: <code>` — a language panic such as `P0005`;
+//! - `// expect-checks-panic: <code>` — with `TONDO_CASES_CHECKS=1`, a
+//!   check fails before the usual panic and its lines of standard error;
 //! - `// expect-crash` — a signal ends the process, as a fault does;
 //! - `// expect-error: <code> [text]` — compilation fails with this
 //!   diagnostic, whose message contains `text` when given; every error is
@@ -38,7 +40,9 @@
 //! that reference counting frees each string exactly once, and, but with
 //! `TONDO_CASES_STATIC`, which keeps the runtime's usual way, with
 //! `TONDO_CHECK_LIFETIMES=1`, so that a value a release build puts in a region
-//! it outlives faults where it is read. With
+//! it outlives faults where it is read. With `TONDO_CASES_CHECKS=1`,
+//! executables run with `TONDO_CHECKS=1` and a warning that heap blocks or
+//! regions went unchecked fails the case. With
 //! `TONDO_CASES_STATIC` set, cases build static executables (`--static`);
 //! with `TONDO_CASES_DEBUG`, debug builds (`--debug`), whose runtime checks
 //! as it runs what its scheduler promises (`TONDO_CHECK_SCHEDULER`, off by
@@ -104,8 +108,9 @@ struct Expect {
     optimizations: Vec<(String, bool)>,
 }
 
-fn expectations(source: &str) -> Expect {
+fn expectations(source: &str, checks: bool) -> Expect {
     let mut expect = Expect::default();
+    let mut checks_panic = None;
     for line in source.lines() {
         let Some(rest) = line.trim_start().strip_prefix("// expect-") else { continue };
         let (key, value) = rest.split_once(':').unwrap_or((rest, ""));
@@ -115,6 +120,7 @@ fn expectations(source: &str) -> Expect {
             "stderr" => expect.stderr.push(value),
             "exit" => expect.exit = Some(value.trim().parse().expect("numeric exit status")),
             "panic" => expect.panic = Some(value.trim().into()),
+            "checks-panic" => checks_panic = Some(value.trim().into()),
             "crash" => expect.crash = true,
             "error" => expect.errors.push(value.trim().into()),
             "warning" => expect.warnings.push(value.trim().into()),
@@ -132,7 +138,25 @@ fn expectations(source: &str) -> Expect {
             other => panic!("unknown expectation `{other}`"),
         }
     }
+    if checks && checks_panic.is_some() {
+        expect.panic = checks_panic;
+        // The usual panic never ran, so neither did its report.
+        expect.stderr.clear();
+    }
     expect
+}
+
+/// Losing part of the heap or the regions can leave the exit code and
+/// everything the case expects unchanged. Check the replay as well.
+fn check_coverage(stderr: &[u8]) -> Result<(), String> {
+    for line in String::from_utf8_lossy(stderr).lines() {
+        if (line.contains("tondo: TONDO_HEAP_CHECK: ") || line.contains("tondo: TONDO_CHECK_LIFETIMES: "))
+            && line.contains("unchecked")
+        {
+            return Err(line.into());
+        }
+    }
+    Ok(())
 }
 
 /// Runs `command` on the first `count` processors alone: the child's
@@ -216,7 +240,8 @@ fn run_case(path: &Path, scratch: &Path, extra: &[String], slower: &Mutex<Vec<Sl
         sources.push(path.to_path_buf());
     }
     let source: String = sources.iter().map(|p| std::fs::read_to_string(p).unwrap()).collect();
-    let expect = expectations(&source);
+    let checks = std::env::var("TONDO_CASES_CHECKS").as_deref() == Ok("1");
+    let expect = expectations(&source, checks);
     let here = [std::env::consts::OS, std::env::consts::ARCH];
     if !expect.platforms.is_empty() && !expect.platforms.iter().any(|p| here.contains(&p.as_str())) {
         return Ok(());
@@ -318,6 +343,9 @@ fn run_case(path: &Path, scratch: &Path, extra: &[String], slower: &Mutex<Vec<Sl
         // A case that panics on purpose leaves no dump in the user's cache.
         command.env("TONDO_DUMP", "off");
         command.envs(expect.env.iter().map(|(name, value)| (name, value)));
+        if checks {
+            command.env("TONDO_CHECKS", "1");
+        }
         if let Some(count) = expect.processors {
             on_processors(&mut command, count);
         }
@@ -363,6 +391,9 @@ fn run_case(path: &Path, scratch: &Path, extra: &[String], slower: &Mutex<Vec<Sl
                 command.env("TONDO_RT_RECORD", calls).env("TONDO_RT_SCHEDULE", seed);
             }
             let run = run_with_timeout(&mut command, 60, &stops)?;
+            if checks {
+                check_coverage(&run.stderr)?;
+            }
             let stdout = String::from_utf8_lossy(&run.stdout);
             let stderr = String::from_utf8_lossy(&run.stderr);
             let expected_stdout: String = expect.stdout.iter().map(|l| format!("{l}\n")).collect();
@@ -393,6 +424,9 @@ fn run_case(path: &Path, scratch: &Path, extra: &[String], slower: &Mutex<Vec<Sl
                 let again =
                     run_with_timeout(replay.env("TONDO_RT_REPLAY", calls).env("TONDO_RT_SCHEDULE", seed), 60, &stops)
                         .map_err(|e| format!("its replay, of seed {seed}: {e}"))?;
+                if checks {
+                    check_coverage(&again.stderr).map_err(|e| format!("its replay, of seed {seed}: {e}"))?;
+                }
                 if again.stdout != run.stdout || again.status != run.status {
                     let (out, err) = (String::from_utf8_lossy(&again.stdout), String::from_utf8_lossy(&again.stderr));
                     let status = (run.status, again.status);
@@ -812,6 +846,50 @@ fn ended_unreaped(pid: u32) {
         && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
     {}
     unsafe { libc::close(queue) };
+}
+
+#[test]
+fn an_unchecked_block_or_region_fails_the_case() {
+    for warning in [
+        "tondo: TONDO_HEAP_CHECK: the blocks alive reached its bound of 7; those past it go unchecked",
+        "tondo: TONDO_CHECK_LIFETIMES: the area of regions is used up; regions from now on go unchecked",
+    ] {
+        assert_eq!(check_coverage(format!("before\n{warning}\nafter").as_bytes()), Err(warning.into()));
+    }
+    assert!(check_coverage(b"an unchecked value\n").is_ok());
+}
+
+/// The same executable either reaches the deadlock or detects the cycle
+/// before blocking, even when the individual switch says not to look.
+#[test]
+fn checks_catch_the_cycle_before_the_deadlock() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/cases/run/panic_deadlock_locks.to");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("checked-cycle");
+    let _held = hold(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let binary = dir.join("cycle");
+    let mut build = case_build(Path::new(env!("CARGO_BIN_EXE_tondo")), &path, &binary, &dir, &[], false);
+    let built = run_with_timeout(&mut build, 1200, &[]).unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let source = std::fs::read_to_string(&path).unwrap();
+    for checks in ["0", "1"] {
+        let expect = expectations(&source, checks == "1");
+        let mut command = common::command(&binary);
+        command.env("TONDO_DUMP", "off").env("TONDO_LOCK_ORDER", "off").env("TONDO_CHECKS", checks);
+        let run = run_with_timeout(&mut command, 60, &[]).unwrap();
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(101), "{stderr}");
+        if checks == "1" {
+            assert_eq!(expect.panic.as_deref(), Some("P0019"));
+            assert!(stderr.contains("panic[P0019]: lock-order: locks taken in orders that can deadlock"), "{stderr}");
+        } else {
+            assert_eq!(expect.panic.as_deref(), Some("P0013"));
+            assert_eq!(expect.stderr.len(), 2);
+            for line in expect.stderr {
+                assert!(stderr.lines().any(|said| said == line), "{stderr}");
+            }
+        }
+    }
 }
 
 #[test]

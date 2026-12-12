@@ -63,6 +63,11 @@ suite slow {
   `--order random --seed hex`, `--report junit=out.xml`; `--json` gives the
   report as data, and `--test-format events` a line of JSON for each result
   as it comes.
+- `tondo test --checks`, or the tool `test` with `checks: true`, checks heap
+  blocks, region lifetimes, scheduler rules and the order of locks, and
+  keeps each task's recent waits and wakes. A cycle in the order of locks
+  fails the test with `P0019`. An imposed order, recording or replay turns
+  off the scheduler check alone. Leave the checks off when measuring speed.
 - `tondo test --affected <rev>` runs only the tests that reach what changed since a
   commit, through what they call.
 - `tondo test --bisect <commit> --filter text --bench --max-regression 5

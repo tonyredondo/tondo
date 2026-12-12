@@ -1410,6 +1410,7 @@ fn command(name: &str, args: &Args) -> Result<Reply, String> {
             option(&mut argv, "--affected", "affected");
             switch(&mut argv, "--lock-order", "lock_order");
             switch(&mut argv, "--heap-check", "heap_check");
+            switch(&mut argv, "--checks", "checks");
             switch(&mut argv, "--models", "models");
             option(&mut argv, "--schedules", "schedules");
             switch(&mut argv, "--library", "library");
@@ -2888,6 +2889,11 @@ the runs of the tests that fail, which `debug_start` with `replay` debugs again,
             ("exact", "string", "The test with this id."),
             ("affected", "string", "Only the tests that reach what changed since this commit."),
             ("lock_order", "boolean", "Fail a test that takes locks in orders that can deadlock."),
+            (
+                "checks",
+                "boolean",
+                "Check the heap, region lifetimes, scheduler and lock order, and keep each task's waits and wakes.",
+            ),
             (
                 "heap_check",
                 "boolean",

@@ -322,6 +322,7 @@ fn what_observes_is_in_the_tools_and_the_editor() {
         ("--affected", "\"affected\"", "tondo.affectedTests"),
         ("--bisect", "\"test_bisect\"", "tondo.bisectTest"),
         ("--lock-order", "\"lock_order\"", "tondo.lockOrderTests"),
+        ("--checks", "\"checks\"", "tondo.checkTests"),
     ] {
         assert!(CLI.contains(flag), "`{flag}` is gone: take it from this list");
         assert!(MCP.contains(tool), "`{flag}` has no tool");

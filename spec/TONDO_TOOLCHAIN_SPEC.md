@@ -1304,7 +1304,9 @@ orden toma cada tarea los locks de `std.sync` mientras tiene otro, y un ciclo es
 interbloqueo que aún no ocurrió: lo dice por stderr y `why` lo repite, con dónde se
 tomó cada uno, aunque las tareas nunca coincidan. `tondo test` lo mira siempre, salvo
 al medir con `--bench`, y lo da como aviso del test que lo cierra, y `tondo test
---lock-order` hace fallar ese test con `P0019`, también al medir. Dos lectores no se esperan, y no cuentan.
+--lock-order` hace fallar ese test con `P0019`, también al medir. `tondo test --checks`
+y `TONDO_CHECKS=1` hacen lo mismo junto con las demás comprobaciones de 7.17.
+Dos lectores no se esperan, y no cuentan.
 
 `tondo blocked <pid|nombre>` da ese mismo grafo de un programa que corre, con
 las tareas cuyo despertar se perdió y las esperas y despertares de cada una, y
@@ -2511,6 +2513,7 @@ significan lo de siempre.
 | `TONDO_DUMP_COMMAND` | Quien lo ejecuta | Un comando de `sh` que recibe cada volcado escrito, con su ruta en `TONDO_DUMP_FILE`. |
 | `TONDO_PANIC_FORMAT` | Quien lo ejecuta | `json` da en stderr un fallo como JSON. |
 | `TONDO_HEAP_RATE` | Quien lo ejecuta | Los bytes entre dos muestras del heap. |
+| `TONDO_CHECKS` | Quien ejecuta el programa o `tondo test --checks` | Al arrancar, `1` activa `TONDO_HEAP_CHECK=1`, `TONDO_CHECK_LIFETIMES=1`, `TONDO_CHECK_SCHEDULER=1`, `TONDO_WAKES=1` y `TONDO_LOCK_ORDER=fail` sin recompilar. Prevalece sobre los valores individuales y conserva el límite de `TONDO_HEAP_CHECK_BLOCKS`. El planificador no se comprueba cuando se elige el orden de las tareas, se graba la ejecución o se reproduce. Los demás controles siguen activos. La opción no introduce pausas ni elige un orden ni inicia una grabación. |
 | `TONDO_LOCK_ORDER` | Quien lo ejecuta | Si mira en qué orden toman las tareas los locks: `fail` falla donde se cierra un ciclo, `off` no mira, otro valor lo dice en stderr. |
 | `TONDO_WAKES` | Quien lo ejecuta | `1` guarda las últimas esperas y despertares de cada tarea para un volcado y `tondo blocked`. |
 | `TONDO_VERSIONS` | Quien lo ejecuta | `0` corre el código del nivel del build y no las versiones de sus funciones para uno mayor (7.8), como en un procesador sin ese nivel. |

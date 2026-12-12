@@ -29,3 +29,4 @@ fn main() {
 // expect-panic: P0013
 // expect-stderr: panic[P0013]: deadlock: every task waits and none of them can wake the others
 // expect-stderr: task 1 waits for a std.sync lock task 2 holds, taken at panic_deadlock_locks.to:7:5; task 2 waits for a std.sync lock task 1 holds, taken at panic_deadlock_locks.to:21:5
+// expect-checks-panic: P0019
