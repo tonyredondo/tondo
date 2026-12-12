@@ -1,0 +1,41 @@
+// A shared region of an array that the call also lends exclusively is a
+// view, made with the others once every argument has run: a later argument
+// cannot change the array first (16.3, 16.4).
+fn mix(left: mut Array[Int], right: ref Array[Int], tag: Int = 0) {
+    left[0] = right[0] + tag
+}
+
+fn ordered(right: ref Array[Int], tag: Int, left: mut Array[Int]) {
+    left[0] = right[0] + tag
+}
+
+fn replace(xs: var Array[Int]): Int {
+    xs = [7, 8, 9]
+    3
+}
+
+fn bump(xs: mut Array[Int]): Int {
+    xs[2] = 99
+    2
+}
+
+fn named() {
+    var xs = [1, 2, 3]
+    mix(right: ref xs[0:1], tag: replace(var xs), left: mut xs[1:2])
+}
+
+fn positional() {
+    var xs = [1, 2, 3]
+    ordered(ref xs[0:1], replace(var xs), mut xs[1:2])
+}
+
+fn bound(i: Int) {
+    var xs = [1, 2, 3]
+    mix(right: ref xs[i:3], left: mut xs[0:bump(mut xs)])
+}
+
+fn main() {}
+
+// expect-error: E1403 a later argument changes a reserved place
+// expect-error: E1403 a later argument changes a reserved place
+// expect-error: E1403 resolving another loan changes a reserved place

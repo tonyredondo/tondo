@@ -32,6 +32,7 @@ struct RegionCopy {
     ty: Ty,
     span: Span,
     copy: Option<Operand>,
+    shared: bool,
 }
 use crate::source::Span;
 use crate::types::{CursorKind, ERR, NONE, OK, SOME, Ty, TyKind, Types};
@@ -2943,11 +2944,8 @@ impl Builder<'_> {
                 });
                 let shared = matches!(arg.kind, hir::ExprKind::SharedRegion(..));
                 loans.push(Lent { place: place.clone(), region: Some(bounds.clone()), shared });
-                if shared {
-                    let copy = Rvalue::Slice(Operand::Copy(place), bounds, arg.span);
-                    operands.push(self.temp(arg.ty, copy, arg.span));
-                    continue;
-                }
+                // Every view, shared or not, is made after the check, once
+                // all bases and bounds are evaluated (16.4).
                 regions.push(RegionCopy {
                     index: operands.len(),
                     place,
@@ -2955,6 +2953,7 @@ impl Builder<'_> {
                     ty: arg.ty,
                     span: arg.span,
                     copy: None,
+                    shared,
                 });
                 operands.push(Operand::Const(Const::Unit));
                 continue;
@@ -2986,6 +2985,8 @@ impl Builder<'_> {
             operands[region.index] = self.temp(region.ty, copy, region.span);
             region.copy = Some(operands[region.index].clone());
         }
+        // A shared view goes back nowhere.
+        regions.retain(|region| !region.shared);
         (operands, regions)
     }
 

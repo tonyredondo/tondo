@@ -1235,11 +1235,20 @@ impl<'a> Checker<'a> {
         // A projected loan fixes the place now (16.3). A nested call in
         // a later argument could invalidate even a checked map position.
         // Leave the outer loans themselves to the pairwise checks below.
-        // A region keeps its bounds: a later write to an element it leaves
-        // out changes nothing it lends.
+        // A shared region of an array the call also lends exclusively is a
+        // view made with the others after the check (16.4), so it is
+        // reserved as they are. A region keeps its bounds: a later write to
+        // an element it leaves out changes nothing it lends.
         let mut reserved: Vec<(hir::Place, Option<&Bounds>)> = Vec::new();
         let args: Vec<_> = args.collect();
-        for &(arg, _) in &args {
+        let exclusive: Vec<LocalId> = args
+            .iter()
+            .filter_map(|(arg, _)| match &arg.kind {
+                hir::ExprKind::Loan(place) | hir::ExprKind::Region(place, _) => Some(place.local),
+                _ => None,
+            })
+            .collect();
+        for &(arg, shared) in &args {
             if !reserved.is_empty() {
                 let mut conflict = false;
                 let mut write = |root, path: &[hir::PlaceStep]| {
@@ -1282,6 +1291,13 @@ impl<'a> Checker<'a> {
             match &arg.kind {
                 hir::ExprKind::Loan(place) => reserved.push((place.clone(), None)),
                 hir::ExprKind::Region(place, bounds) => reserved.push((place.clone(), Some(bounds))),
+                hir::ExprKind::Slice(base, bounds) if shared => {
+                    if let Some(place) = hir::Place::of((**base).clone())
+                        && exclusive.contains(&place.local)
+                    {
+                        reserved.push((place, Some(bounds)));
+                    }
+                }
                 _ => {}
             }
         }
