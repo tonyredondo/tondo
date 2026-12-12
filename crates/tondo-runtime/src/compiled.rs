@@ -7,6 +7,15 @@
 //! hashing, comparing and visiting a value run code the compiler made that
 //! counts or reads and never waits, and are called directly.
 
+/// The program's code never runs inside an operation of a shared value,
+/// which holds a pin of an epoch or a spin lock and never waits: each entry
+/// here says so in debug builds and with the heap's checks, whether the
+/// code then waits or not.
+#[inline(always)]
+fn entered() {
+    crate::shared::none_pinned("the program's code runs");
+}
+
 /// Retains the counted contents of a value in place.
 pub type Retain = unsafe extern "C" fn(*mut u8);
 
@@ -20,6 +29,7 @@ pub struct Release(unsafe extern "C" fn(*mut u8));
 impl Release {
     #[inline(never)]
     pub unsafe fn call(self, value: *mut u8) {
+        entered();
         unsafe { (self.0)(value) }
     }
 
@@ -27,6 +37,7 @@ impl Release {
     /// elements of an array, in one call of this module.
     #[inline(never)]
     pub unsafe fn each(self, first: *mut u8, count: usize, stride: usize) {
+        entered();
         for n in 0..count {
             unsafe { (self.0)(first.add(n * stride)) }
         }
@@ -56,6 +67,7 @@ impl Run {
 
     #[inline(never)]
     pub unsafe fn call(self, given: *mut u8) {
+        entered();
         unsafe { (self.0)(given) }
     }
 }
@@ -68,6 +80,7 @@ pub struct Start(unsafe extern "C" fn());
 impl Start {
     #[inline(never)]
     pub unsafe fn call(self) {
+        entered();
         unsafe { (self.0)() }
     }
 }
@@ -80,6 +93,7 @@ pub struct Show(unsafe extern "C" fn(*mut super::Builder, *const u8));
 impl Show {
     #[inline(never)]
     pub unsafe fn call(self, builder: *mut super::Builder, value: *const u8) {
+        entered();
         unsafe { (self.0)(builder, value) }
     }
 
@@ -95,6 +109,7 @@ impl Show {
         stride: usize,
         separator: &[u8],
     ) {
+        entered();
         for n in 0..count {
             unsafe {
                 if n > 0 {
@@ -114,6 +129,7 @@ pub struct Shown(unsafe extern "C" fn(*const u8) -> *mut super::Str);
 impl Shown {
     #[inline(never)]
     pub unsafe fn call(self, value: *const u8) -> *mut super::Str {
+        entered();
         unsafe { (self.0)(value) }
     }
 }
@@ -126,6 +142,7 @@ pub struct Make(unsafe extern "C" fn(*const u8) -> *mut super::RefHeader);
 impl Make {
     #[inline(never)]
     pub unsafe fn call(self, captures: *const u8) -> *mut super::RefHeader {
+        entered();
         unsafe { (self.0)(captures) }
     }
 }
@@ -133,6 +150,7 @@ impl Make {
 /// Runs a program's `main` from its code's address, and gives its status.
 #[inline(never)]
 pub unsafe fn main(code: usize) -> i32 {
+    entered();
     let main: unsafe extern "C" fn() -> i32 = unsafe { std::mem::transmute(code) };
     unsafe { main() }
 }
@@ -141,6 +159,7 @@ pub unsafe fn main(code: usize) -> i32 {
 /// its result of `kind` to `out`, which holds `size` bytes.
 #[inline(never)]
 pub unsafe fn body(kind: super::tasks::ResultKind, code: usize, captures: *mut u8, out: *mut u8, size: usize) {
+    entered();
     use super::tasks::ResultKind;
     unsafe {
         match kind {
@@ -173,6 +192,7 @@ pub unsafe fn body(kind: super::tasks::ResultKind, code: usize, captures: *mut u
 /// address and the addresses of the bindings it reads.
 #[inline(never)]
 pub unsafe fn condition(code: u64, addresses: u64) -> bool {
+    entered();
     let condition: extern "C" fn(u64, u64) -> u8 = unsafe { std::mem::transmute(code as usize) };
     condition(addresses, 0) != 0
 }
@@ -181,6 +201,7 @@ pub unsafe fn condition(code: u64, addresses: u64) -> bool {
 /// its code's address and the addresses of the bindings it reads.
 #[inline(never)]
 pub unsafe fn evaluate(code: u64, addresses: u64) -> *mut super::Str {
+    entered();
     let evaluate: extern "C" fn(u64, u64) -> *mut super::Str = unsafe { std::mem::transmute(code as usize) };
     evaluate(addresses, 0)
 }

@@ -83,6 +83,7 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ("replay/calls.rs", "ENTRY", "a directory read in a replay by the wrappers of C, one call at a time"),
     ("shared.rs", "LOCAL", "a thread's place in the reclamation of shared collections, whichever task runs"),
     ("shared.rs", "DEPTH", "set while a shared collection is read, which never waits"),
+    ("shared.rs", "SPINNING", "counted in debug builds while a shared collection holds a spin lock, which never waits"),
     ("trace.rs", "LAST", "where the thread's latest tasks were started, for a fault's report"),
 ];
 

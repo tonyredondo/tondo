@@ -185,6 +185,7 @@ fn take() {
         return;
     }
     crate::tasks::none_undelivered("a thread waits for the baton");
+    crate::shared::none_pinned("a thread waits for the baton");
     // Its waits read the clock, which is not the program's.
     let _outside = Outside::enter();
     let mut baton = baton();

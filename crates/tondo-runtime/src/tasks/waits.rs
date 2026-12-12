@@ -257,6 +257,7 @@ impl Wait {
     #[inline(never)]
     fn until_delivered(&self) -> usize {
         none_undelivered("a task waits for a delivery");
+        crate::shared::none_pinned("a task waits for a delivery");
         let (mut spins, mut paused) = (0, false);
         loop {
             let fired = self.fired.load(Ordering::Acquire);

@@ -81,6 +81,31 @@ thread_local! {
         }
     };
     static DEPTH: Cell<usize> = const { Cell::new(0) };
+    /// The spin locks of shared values this thread holds, counted for
+    /// `none_pinned` where the runtime checks itself.
+    #[cfg(any(debug_assertions, feature = "heap-checks"))]
+    static SPINNING: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Where a thread could wait: an operation of a shared value never waits
+/// while pinned or holding one of their spin locks, as the epoch cannot
+/// move past a pinned thread, and a task that went on on another thread
+/// would end its pin, or let go of the lock, on the thread it left. A
+/// runtime fault in debug builds and with the heap's checks; nothing in a
+/// release.
+#[inline(always)]
+pub(crate) fn none_pinned(at: &str) {
+    #[cfg(any(debug_assertions, feature = "heap-checks"))]
+    {
+        let (pins, locks) = (DEPTH.with(|d| d.get() & !PROMPT), SPINNING.with(|s| s.get()));
+        if pins != 0 || locks != 0 {
+            crate::runtime_fault(&format!(
+                "{at} while an operation of a shared value holds {pins} pins of an epoch and {locks} spin locks: \
+                 such an operation never waits"
+            ));
+        }
+    }
+    let _ = at;
 }
 
 /// Keeps the current epoch pinned: nothing retired from now on is freed
@@ -274,10 +299,14 @@ fn acquire(flag: &AtomicBool) {
             backoff(&mut spins);
         }
     }
+    #[cfg(any(debug_assertions, feature = "heap-checks"))]
+    SPINNING.with(|s| s.set(s.get() + 1));
 }
 
 fn release(flag: &AtomicBool) {
     flag.store(false, Ordering::Release);
+    #[cfg(any(debug_assertions, feature = "heap-checks"))]
+    SPINNING.with(|s| s.set(s.get() - 1));
 }
 
 /// Copies a value of `size` bytes and takes a reference for the copy.
@@ -1611,4 +1640,53 @@ pub(crate) unsafe fn clear_array(array: *mut u8) -> Option<Taken> {
             unsafe { release.call((values.as_mut_ptr() as *mut u8).add(index * size)) };
         }
     }))
+}
+
+#[cfg(all(test, any(debug_assertions, feature = "heap-checks")))]
+mod tests {
+    /// A wait while an operation of a shared value is pinned, or holds one
+    /// of their spin locks, is a runtime fault where the runtime checks
+    /// itself, and so is the program's code run there, whether it then
+    /// waits or not. Each faults, so each runs in a process of its own.
+    #[test]
+    fn a_wait_or_the_programs_code_inside_a_shared_operation_is_a_runtime_fault() {
+        let Some(holding) = std::env::var_os("TONDO_SHARED_WAITS_HOLDING") else {
+            for (holding, said) in [
+                ("pin", "a task parks while an operation of a shared value holds 1 pins of an epoch and 0 spin locks"),
+                ("lock", "a task parks while an operation of a shared value holds 0 pins of an epoch and 1 spin locks"),
+                (
+                    "code",
+                    "the program's code runs while an operation of a shared value holds 0 pins of an epoch and 1 spin \
+                     locks",
+                ),
+            ] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "shared::tests::a_wait_or_the_programs_code_inside_a_shared_operation_is_a_runtime_fault",
+                    ])
+                    .args(["--test-threads", "1", "--nocapture"])
+                    .env("TONDO_SHARED_WAITS_HOLDING", holding)
+                    .env("TONDO_DUMP", "off")
+                    .output()
+                    .unwrap();
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(!output.status.success(), "holding a {holding} went on: {stderr}");
+                assert!(stderr.contains(&format!("tondo runtime fault: {said}")), "{stderr}");
+            }
+            return;
+        };
+        unsafe extern "C" fn nothing(_: *mut u8) {}
+        let lock = std::sync::atomic::AtomicBool::new(false);
+        let _pin = (holding == "pin").then(super::pin);
+        if holding != "pin" {
+            super::acquire(&lock);
+        }
+        if holding == "code" {
+            unsafe { crate::compiled::Run::new(nothing).call(std::ptr::null_mut()) };
+        } else {
+            crate::tasks::Wait::new().block_fully();
+        }
+        unreachable!("it went on");
+    }
 }

@@ -33,6 +33,7 @@ pub(super) fn notify_with(task: *mut Task, run: impl FnOnce(*mut Task) -> Owed) 
 /// Switches the current task out until it is notified; returns at once if
 /// it already was.
 pub(super) fn park() {
+    crate::shared::none_pinned("a task parks");
     let task = current();
     if task.is_null() {
         runtime_fault("waiting outside a task");
