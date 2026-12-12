@@ -1,0 +1,20 @@
+fn share[T: ~Copy + Share](value: T): T {
+    value
+}
+
+fn relay[T: ~Copy + Send](value: Sender[T]): Sender[T] {
+    share(value)
+}
+
+fn bad(value: Sender[Pointer[Int]]) {
+    _ = relay(value)
+}
+
+fn main() {
+    let (out, inbox) = channel[Join[Int]]()
+    let kept = relay(out)
+    kept.close()
+    _ = inbox
+}
+
+// expect-error: E1105 `Pointer[Int]` does not implement `Send`
