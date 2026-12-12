@@ -1,0 +1,36 @@
+// A dynamic read and write of the same element must observe the
+// same old value whichever argument comes first.
+import std.console
+
+type Parcel = {
+    name: String
+    out: Sender[Int]
+}
+
+fn overwrite(a: mut Parcel, b: ref Parcel, replacement: Parcel) {
+    a = replacement
+    console.println("{b.name} {b.out.isClosed()}")
+}
+
+fn example(i: Int, j: Int, reverse: Bool) {
+    let (a, inbox) = channel[Int]()
+    let (b, next) = channel[Int]()
+    var xs = [Parcel { name: "original", out: a }]
+    let other = Parcel { name: "replacement", out: b }
+    if reverse {
+        overwrite(b: ref xs[j], a: mut xs[i], replacement: other)
+    } else {
+        overwrite(mut xs[i], ref xs[j], other)
+    }
+    console.println("{xs[0].name} {inbox.isClosed()} {next.isClosed()}")
+}
+
+fn main() {
+    example(0, 0, true)
+    example(0, 0, false)
+}
+
+// expect-stdout: original false
+// expect-stdout: replacement true false
+// expect-stdout: original false
+// expect-stdout: replacement true false

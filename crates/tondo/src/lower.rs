@@ -2239,10 +2239,15 @@ impl Builder<'_> {
             .collect()
     }
 
+    /// Reordered loans are projected places, not bindings. Alias
+    /// checks still compare the local that owns the whole place.
+    fn root_local(&self, id: LocalId) -> Option<Local> {
+        self.argument_places.get(&id).map(|p| p.local).or(self.hir_locals[id.0 as usize])
+    }
+
     /// An operand, copied if it reads a binding that `later` may change.
     fn kept(&mut self, operand: Operand, later: &[hir::LocalId], e: &hir::Expr) -> Operand {
-        let changed =
-            |this: &Self, place: &Place| later.iter().any(|&l| this.hir_locals[l.0 as usize] == Some(place.local));
+        let changed = |this: &Self, place: &Place| later.iter().any(|&l| this.root_local(l) == Some(place.local));
         match &operand {
             Operand::Copy(place) if changed(self, place) => self.copy_operand(operand, e.ty, e.span),
             _ => operand,
@@ -2953,7 +2958,7 @@ impl Builder<'_> {
             let loan = matches!(arg.kind, hir::ExprKind::Loan(_));
             let reads_lent = !loan
                 && matches!(&operand, Operand::Copy(place)
-                    if lent.iter().any(|&l| self.hir_locals[l.0 as usize] == Some(place.local)));
+                    if lent.iter().any(|&l| self.root_local(l) == Some(place.local)));
             if let (true, Operand::Copy(place)) = (loan, &operand) {
                 loans.push((place.clone(), None));
             }
