@@ -208,6 +208,11 @@ impl Drop for Inner {
 struct Tee(Inner, Inner);
 
 impl Host for Tee {
+    /// The flush of both, as it closes.
+    fn closing_may_wait(&self) -> bool {
+        true
+    }
+
     fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
         for inner in [&self.0, &self.1] {
             let data = data.to_vec();

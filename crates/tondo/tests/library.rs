@@ -650,8 +650,10 @@ static int source = -1, source_port, source_peer, tls_port, tls_client_port, end
    go and waits for the pool, where that reply's read waits, as the
    runtime notes in the directory of `TONDO_RT_STALLS_NOTE`: an end that
    did not wait would let the workers go before, and the read, whose wake
-   is theirs, would wait for good. Marked after, so that an end that
-   returned before the source ended never sees the mark. */
+   is theirs, would wait for good. Marked before: the read the end waits
+   for ends only with the source, so an end that waits for it always sees
+   the mark; one that did not returns as it notes, before this thread,
+   which looks each millisecond, gets to the mark. */
 static void *ending(void *unused) {
     char draining[4096];
     snprintf(draining, sizeof draining, "%s/draining", getenv("TONDO_RT_STALLS_NOTE"));
@@ -662,8 +664,8 @@ static void *ending(void *unused) {
         }
         usleep(1000);
     }
-    shutdown(source, SHUT_RDWR);
     __atomic_store_n(&ended, 1, __ATOMIC_SEQ_CST);
+    shutdown(source, SHUT_RDWR);
     return NULL;
 }
 

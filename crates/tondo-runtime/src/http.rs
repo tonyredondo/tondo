@@ -212,9 +212,19 @@ pub(crate) fn stop() {
         return;
     }
     // Dropping it waits for every thread of it to end; on a thread of the
-    // runtime, as it keeps thread-locals that drop where it waits.
+    // runtime, as it keeps thread-locals that drop where it waits. When the
+    // system gives no thread, here, which may keep the library loaded while
+    // this thread lives.
     let runtime = unsafe { Box::from_raw(runtime) };
-    super::tasks::spawn_thread(None, move || drop(runtime)).join();
+    match super::tasks::start_at_end(None, Box::new(move || drop(runtime))) {
+        Ok(thread) => thread.join(),
+        Err((_, drop_it)) => {
+            super::tasks::said_at_end(
+                "its runtime of HTTP ends on the thread that ends it, which may keep it loaded while that thread lives",
+            );
+            drop_it();
+        }
+    }
     if let Some(before) = PIPE_BEFORE.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let current = unsafe { signal(SIGPIPE, before) };
         if current != SIG_IGN {
@@ -1272,6 +1282,48 @@ mod tests {
         assert_eq!(Body::size(&Ok(Some(bytes::Bytes::from_static(b"hello")))), Some(5));
         assert_eq!(Body::size(&Ok(None)), Some(0));
         assert_eq!(Body::size(&Err(("body", String::new()))), None);
+    }
+
+    /// A library's end frees the runtime of HTTP on a thread of its own, as
+    /// tokio keeps thread-locals that drop where it waits; when the system
+    /// gives none for a second, on its own thread, after saying so, rather
+    /// than end the host. Freed once, a second stop asks for nothing. The
+    /// runtime and the system's threads are the process's, so it runs alone
+    /// in a process of its own.
+    #[test]
+    fn a_stop_the_system_gives_no_thread_frees_the_runtime_itself() {
+        use std::sync::atomic::Ordering::SeqCst;
+        if std::env::var_os("TONDO_HTTP_STOP_ALONE").is_none() {
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "http::tests::a_stop_the_system_gives_no_thread_frees_the_runtime_itself"])
+                .args(["--test-threads", "1", "--nocapture"])
+                .env("TONDO_HTTP_STOP_ALONE", "1")
+                .output()
+                .unwrap();
+            let (out, err) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+            assert!(
+                run.status.success() && out.contains("1 passed"),
+                "the test in its own process failed:\n{out}\n{err}"
+            );
+            assert!(
+                err.contains("its runtime of HTTP ends on the thread that ends it"),
+                "the stop did not say so:\n{err}"
+            );
+            return;
+        }
+        let refusals = &crate::tasks::THREADS_REFUSALS;
+        let _ = super::runtime();
+        crate::tasks::THREADS_REFUSED.store(true, SeqCst);
+        super::stop();
+        assert!(super::RUNTIME.load(SeqCst).is_null(), "the runtime was not freed");
+        assert_eq!(
+            refusals.load(SeqCst),
+            crate::tasks::END_STARTS as usize,
+            "the stop asked for threads past its bound"
+        );
+        super::stop();
+        assert_eq!(refusals.load(SeqCst), crate::tasks::END_STARTS as usize, "a second stop asked for a thread");
+        crate::tasks::THREADS_REFUSED.store(false, SeqCst);
     }
 
     /// At a library's end the runtime of HTTP closes to the threads that

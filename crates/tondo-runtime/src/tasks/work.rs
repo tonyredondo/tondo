@@ -1233,6 +1233,43 @@ mod tests {
         drop_host_ready();
     }
 
+    /// A library's end lets go of the host's futures still listed for the
+    /// workers' turns (`drop_host_ready`): each, ended, would be held into
+    /// the library's next life, and the count with them. It wakes the
+    /// monitor, so it runs alone in a process of its own.
+    #[test]
+    fn a_librarys_end_lets_go_of_the_hosts_ready_futures() {
+        if std::env::var_os("TONDO_HOST_READY_ALONE").is_none() {
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tasks::work::tests::a_librarys_end_lets_go_of_the_hosts_ready_futures"])
+                .args(["--test-threads", "1", "--nocapture"])
+                .env("TONDO_HOST_READY_ALONE", "1")
+                .output()
+                .unwrap();
+            let (out, err) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+            assert!(
+                run.status.success() && out.contains("1 passed"),
+                "the test in its own process failed:\n{out}\n{err}"
+            );
+            return;
+        }
+        struct Ready;
+        impl Turned for Ready {
+            fn turn(self: Arc<Self>) {}
+        }
+        let ready: Vec<Arc<Ready>> = (0..3).map(|_| Arc::new(Ready)).collect();
+        for future in &ready {
+            poll_soon(future.clone());
+        }
+        assert_eq!(HOST_READY.count.load(Ordering::SeqCst), 3, "the futures were not listed for a turn");
+        drop_host_ready();
+        assert_eq!(HOST_READY.count.load(Ordering::SeqCst), 0, "the count stayed after the end");
+        assert!(HOST_READY.list.lock().unwrap().is_empty(), "the list kept futures after the end");
+        for future in &ready {
+            assert_eq!(Arc::strong_count(future), 1, "a ready future was held after the end");
+        }
+    }
+
     /// A recorded run's signals wait for a worker's turn, and their wake
     /// went to a worker as any other: a thread back from a RECHECK looks,
     /// and one that leaves passes the wake on, while they wait, and not

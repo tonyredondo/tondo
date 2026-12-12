@@ -14166,6 +14166,22 @@ client's deadline, and the drop of a request whose body was not read.
 more at each poll of a body's pieces: the load and two branches on it, a
 register cleared and a jump, and two registers more saved and restored.
 
+Nothing is inside the runtime as `http::stop` takes it away and frees it.
+The program's tasks have ended by then; the turns of the host's futures
+closed before the sweep, which waits for the turn inside and lets none in
+after (`a_librarys_end_waits_for_the_turn_inside_and_lets_none_after`);
+`http::close` shut the other threads out
+(`a_closed_runtime_ends_its_waits_and_lets_none_in`); and a library's
+workers never drive the runtime, which only a recorded run does
+(`http::driven`). What its drop wakes as its driver ends queues nothing for
+workers that have gone: the sweep ended every future of the host first,
+and the wake of one that ended is not queued
+(`an_ended_future_is_not_queued_by_its_wake`); one listed before it ended
+is let go of once the threads are joined, and its count with it
+(`a_librarys_end_lets_go_of_the_hosts_ready_futures`), so that the next
+life starts with none (`the_end_of_a_library_ends_the_host_futures_it_left`
+runs a task in it).
+
 ## A library's end gives the host back its handlers of signals
 
 A library that waited for signals, as a server's `wait` does, put its
@@ -14205,3 +14221,45 @@ library now lists those connections, and its end, once nothing of the
 program writes, ends their writing and lets them go, with what the socket
 had not taken, as a program's exit loses it. A program lists none: its end
 is its process's.
+
+## A close that may wait runs on a thread of its own
+
+The streams a poll lets go of close after it, on the I/O pool, as closing
+may wait. Those that may wait for as long as what they write to takes, a
+writer of gzip or zstd and a `Tee`, which write their last bytes as they
+close, each became long work of the pool in the third round of the heap
+check's reviews: queued first, such a close could take the pool's last
+thread of short work and wait there on a close behind it, which then had
+no thread; it was not sure of a thread of its own, as a thread takes the
+job at the front; and each left a thread in the pool for good, past its
+bound, or ended the process when the system gave none.
+
+Such a close now runs on a thread that runs it alone and ends with it,
+which the drain of a library's end waits for, and the poll's other closes
+go first, in one job. A reader's close takes no thread, as it never waits
+itself; what a close lets go of, as the stream a reader of gzip read,
+closes after the poll's others, and on a thread of its own when it may
+wait, so the reader's close never waits on it. A burst of closes that may
+wait starts a thread for each, for as long as each waits. A close the
+system gives no thread waits in the pool's queue, for a thread that frees
+or the drain's, and never ends the program, as nothing waits for it.
+
+## A library's end asks the system for a thread for a second
+
+A library's end needs threads: to end the host's futures off the host's
+thread, to free the runtime of HTTP on one of its own, and for the jobs
+its drain waits for. The system may refuse one at its limit of threads,
+and the end asked again each millisecond, without end, or ended the host.
+It now asks for a second, a thousand times: a refusal that is no limit
+held for good passes as soon as a thread under that limit ends, in
+milliseconds, and refused for a second, the limit is held by threads that
+do not end, as the library's own that wait, which asking longer would not
+free. Past it, the end says on the standard error what it does instead,
+and does it on the thread that ends the library: it ends the host's
+futures there and frees the runtime there, which may keep the library
+loaded while that thread lives, and the drain runs the jobs queued there,
+one after the other, where one that waits on a job behind it waits for
+good. Ending the host would end a process that had too many threads for a
+second; the end goes on and says what it gave up. The end of the host's
+futures asks for no thread when none of them still turns, which their
+list, which keeps those that ended until it fills, did not tell before.

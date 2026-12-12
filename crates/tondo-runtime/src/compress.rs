@@ -258,6 +258,11 @@ impl Packing {
 }
 
 impl Host for Packing {
+    /// Its last bytes, written as it closes.
+    fn closing_may_wait(&self) -> bool {
+        self.packer.is_some()
+    }
+
     fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
         match self.packer.as_mut() {
             None => Err(ErrorKind::NotConnected.into()),

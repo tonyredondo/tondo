@@ -144,6 +144,9 @@ pub(crate) static THREADS_REFUSED: AtomicBool = AtomicBool::new(false);
 /// see that one was asked for before it lets them through.
 #[cfg(test)]
 pub(crate) static THREADS_REFUSALS: AtomicUsize = AtomicUsize::new(0);
+/// For the tests: how many threads the runtime started.
+#[cfg(test)]
+pub(crate) static THREADS_STARTED: AtomicUsize = AtomicUsize::new(0);
 
 /// Starts a runtime thread, or says why the system would not. A thread of
 /// POSIX's: std's `spawn` registers, on the thread that calls it, a
@@ -153,10 +156,57 @@ pub(crate) fn try_spawn_thread(
     stack: Option<usize>,
     body: impl FnOnce() + Send + 'static,
 ) -> std::io::Result<RuntimeThread> {
+    start_boxed(stack, Box::new(body)).map_err(|(error, _)| error)
+}
+
+/// How many times a library's end asks the system again, a millisecond
+/// apart, for a thread it refused: for a second. A refusal (`EAGAIN`) that
+/// is not a limit held for good passes as soon as a thread under that limit
+/// ends, which takes milliseconds; refused for a second, the limit is held
+/// by threads that do not end, as the library's own that wait, and asking
+/// longer would not free one.
+pub(crate) const END_STARTS: u32 = 1000;
+
+/// Starts a runtime thread at a library's end, where a refusal does not end
+/// the host: asks again while the system refuses, `END_STARTS` times, and
+/// past them gives the body back with why, for the caller to run it on its
+/// own thread after saying so (`said_at_end`).
+pub(crate) fn start_at_end(stack: Option<usize>, mut body: Box<dyn FnOnce() + Send>) -> Result<RuntimeThread, Refused> {
+    let mut refused = 0;
+    loop {
+        match start_boxed(stack, body) {
+            Ok(thread) => return Ok(thread),
+            Err((error, back)) => {
+                refused += 1;
+                if refused == END_STARTS {
+                    return Err((error, back));
+                }
+                body = back;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    }
+}
+
+/// Says on the standard error, in one write and with no thread-local of
+/// std's, what a library's end did otherwise as the system gave it no
+/// thread.
+pub(crate) fn said_at_end(what: &str) {
+    let line = format!("tondo: the end of the library had no thread from the system for a second: {what}\n");
+    unsafe { libc::write(2, line.as_ptr().cast(), line.len()) };
+}
+
+/// What a thread runs, boxed.
+pub(crate) type Body = Box<dyn FnOnce() + Send>;
+/// Why the system refused a thread, and the body it was to run.
+pub(crate) type Refused = (std::io::Error, Body);
+
+/// `try_spawn_thread` of a boxed body, which a refusal gives back.
+fn start_boxed(stack: Option<usize>, body: Box<dyn FnOnce() + Send>) -> Result<RuntimeThread, Refused> {
     #[cfg(test)]
     if THREADS_REFUSED.load(Ordering::SeqCst) {
         THREADS_REFUSALS.fetch_add(1, Ordering::SeqCst);
-        return Err(std::io::Error::from_raw_os_error(libc::EAGAIN));
+        return Err((std::io::Error::from_raw_os_error(libc::EAGAIN), body));
     }
     struct Running(Arc<AtomicBool>);
     impl Drop for Running {
@@ -176,7 +226,7 @@ pub(crate) fn try_spawn_thread(
         std::ptr::null_mut()
     }
     let done = Arc::new(AtomicBool::new(false));
-    let start = Box::into_raw(Box::new(Start { body: Box::new(body), done: done.clone() }));
+    let start = Box::into_raw(Box::new(Start { body, done: done.clone() }));
     RUNTIME_THREADS.fetch_add(1, Ordering::SeqCst);
     let mut thread: libc::pthread_t = unsafe { std::mem::zeroed() };
     let status = unsafe {
@@ -190,9 +240,9 @@ pub(crate) fn try_spawn_thread(
         status
     };
     if status != 0 {
-        drop(unsafe { Box::from_raw(start) });
+        let start = unsafe { Box::from_raw(start) };
         RUNTIME_THREADS.fetch_sub(1, Ordering::SeqCst);
-        return Err(std::io::Error::from_raw_os_error(status));
+        return Err((std::io::Error::from_raw_os_error(status), start.body));
     }
     let mut started = STARTED_THREADS.lock().unwrap_or_else(|e| e.into_inner());
     let mut at = 0;
@@ -205,6 +255,8 @@ pub(crate) fn try_spawn_thread(
         }
     }
     started.push(Started { thread, done: done.clone() });
+    #[cfg(test)]
+    THREADS_STARTED.fetch_add(1, Ordering::SeqCst);
     Ok(RuntimeThread { done })
 }
 

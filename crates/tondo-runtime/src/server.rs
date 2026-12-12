@@ -1057,29 +1057,39 @@ pub(crate) fn end() {
 /// once.
 pub(crate) fn end_host_futures() {
     ENDING.store(true, std::sync::atomic::Ordering::SeqCst);
-    if lock(&IN_LIBRARY).is_empty() {
+    // The list keeps those that ended until it fills (`keep`): only one
+    // still turning needs a thread.
+    let pending = still_turning(&IN_LIBRARY);
+    if pending.is_empty() {
         return;
     }
     // On a thread of the runtime: tokio's context keeps a thread-local
     // that drops, which on the thread of the host that ends the library
     // would keep it loaded while that thread lives. The streams they let
-    // go of close on the pool, whose drain comes next. A thread the system
-    // will not start now is asked for again, as the drain's is.
-    let end = || {
-        let pending = still_turning(&IN_LIBRARY);
+    // go of close on the pool, whose drain comes next. When the system
+    // gives no thread, they end here, and the library may stay loaded
+    // while this thread lives.
+    let end = move || {
         super::io::held(|| {
-            if !pending.is_empty() {
-                let _context = runtime().enter();
-                pending.iter().for_each(|turning| turning.abandon());
-            }
-        });
+            let _context = runtime().enter();
+            pending.iter().for_each(|turning| turning.abandon());
+        })
     };
-    loop {
-        match super::tasks::try_spawn_thread(None, end) {
-            Ok(thread) => return thread.join(),
-            Err(_) => std::thread::sleep(std::time::Duration::from_millis(1)),
+    match super::tasks::start_at_end(None, Box::new(end)) {
+        Ok(thread) => thread.join(),
+        Err((_, end)) => {
+            super::tasks::said_at_end(
+                "its host's futures end on the thread that ends it, which may keep it loaded while that thread lives",
+            );
+            end();
         }
     }
+}
+
+/// Whether a library's end has begun to end its host's futures, until the
+/// library starts again.
+pub(crate) fn ending() -> bool {
+    ENDING.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// The library starts again: its host's futures run, as at its first start,
@@ -2570,6 +2580,68 @@ mod tests {
         turning.abandon();
         crate::tasks::Turned::turn(turning.clone());
         assert!(!turning.entered.load(std::sync::atomic::Ordering::SeqCst), "an ended future entered the runtime");
+    }
+
+    /// A library's end starts a thread to end its host's futures only for
+    /// one still turning: their list keeps those that ended, or that
+    /// nothing holds, until it fills, and the stop of a library with none
+    /// would ask the system for a thread for nothing. When the system gives
+    /// none for a second, the end ends them on its own thread, after saying
+    /// so. The list and the system's threads are the process's, so it runs
+    /// alone in a process of its own.
+    #[test]
+    fn a_librarys_end_starts_a_thread_only_for_a_future_still_turning() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        if std::env::var_os("TONDO_SWEEP_ALONE").is_none() {
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "server::tests::a_librarys_end_starts_a_thread_only_for_a_future_still_turning"])
+                .args(["--test-threads", "1", "--nocapture"])
+                .env("TONDO_SWEEP_ALONE", "1")
+                .output()
+                .unwrap();
+            let (out, err) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+            assert!(
+                run.status.success() && out.contains("1 passed"),
+                "the test in its own process failed:\n{out}\n{err}"
+            );
+            assert!(
+                err.contains("its host's futures end on the thread that ends it"),
+                "the end did not say so:\n{err}"
+            );
+            return;
+        }
+        let (refused, refusals) = (&crate::tasks::THREADS_REFUSED, &crate::tasks::THREADS_REFUSALS);
+        let gone = super::Turning::new();
+        super::keep(&super::IN_LIBRARY, &gone);
+        drop(gone);
+        let ended = super::Turning::new();
+        super::keep(&super::IN_LIBRARY, &ended);
+        ended.abandon();
+        refused.store(true, SeqCst);
+        super::end_host_futures();
+        assert_eq!(refusals.load(SeqCst), 0, "the end asked for a thread with no future still turning");
+        super::allow_host_futures();
+        struct Held(Arc<AtomicBool>);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                self.0.store(true, SeqCst);
+            }
+        }
+        let dropped = Arc::new(AtomicBool::new(false));
+        let held = Held(dropped.clone());
+        let turning = super::Turning::new();
+        super::keep(&super::IN_LIBRARY, &turning);
+        assert!(turning.start(async move {
+            let _held = held;
+            std::future::pending::<()>().await
+        }));
+        super::end_host_futures();
+        assert!(dropped.load(SeqCst), "the future still turning did not end");
+        let asked = refusals.load(SeqCst);
+        assert_eq!(asked, crate::tasks::END_STARTS as usize, "the end asked for threads past its bound");
+        refused.store(false, SeqCst);
+        super::allow_host_futures();
     }
 
     /// A wake of a future that ended, as one that what it waited on gives

@@ -21,9 +21,15 @@ struct Pool {
     jobs: VecDeque<Job>,
     idle: usize,
     threads: usize,
+    /// Threads of the pool started that have not taken its lock yet: each
+    /// will take a job queued, as an idle one would.
+    starting: usize,
+    /// Closes that run on threads of their own (`alone`), which a drain
+    /// waits for too.
+    alone: usize,
 }
 
-static POOL: Mutex<Pool> = Mutex::new(Pool { jobs: VecDeque::new(), idle: 0, threads: 0 });
+static POOL: Mutex<Pool> = Mutex::new(Pool { jobs: VecDeque::new(), idle: 0, threads: 0, starting: 0, alone: 0 });
 static WORK: Condvar = Condvar::new();
 /// Threads for short host work; work that may wait indefinitely, such as
 /// reading a terminal or a pipe, may always start another.
@@ -169,69 +175,143 @@ fn wait_in<T>(context: bool, future: impl std::future::Future<Output = T>) -> Op
     }
 }
 
+/// Gives the pool a job that something waits for: one the system gives no
+/// thread for, when it needs one, ends the program, as what waits would
+/// wait for good; once a library's end has begun to end its host's
+/// futures, it waits in the queue, as the drain that comes next starts
+/// threads for it.
 pub(crate) fn submit(job: Job, long: bool) {
-    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
-    pool.jobs.push_back(job);
-    if pool.idle >= pool.jobs.len() {
-        drop(pool);
-        WORK.notify_one();
-        return;
-    }
-    if long || pool.threads < MOST_THREADS {
-        pool.threads += 1;
-        drop(pool);
-        super::tasks::spawn_thread(Some(256 * 1024), serve);
+    if queue(job, long).is_err() && !super::server::ending() {
+        super::panics::runtime_fault("cannot start a thread");
     }
 }
 
-/// Waits until the pool has no job queued and none running, for a
-/// library's end, while the runtime of HTTP and the workers' poll that a
-/// job may wait in still run. When jobs wait and no thread of the pool is
-/// free, it starts another, past the bound of short work: they may all
-/// wait on what a job behind them would close, as the ends of 64
-/// processes whose output a reply read through a pipe, which only the
-/// close of that pipe lets go on, and a job run after the other in one
-/// thread could wait on the next. A thread the system will not start now
-/// is asked for again: the host's call to end the library does not end it.
-/// Its first wait is noted (`tasks::stalls::note_now`), for a test to end what
-/// a job waits on only then.
+/// Queues a job, and starts a thread for it when no thread of the pool is
+/// idle or starting for it: past the bound of short work only for `long`
+/// work. A thread the system will not start leaves the job queued, for the
+/// next thread that frees, a later job's or the drain's, and gives why.
+fn queue(job: Job, long: bool) -> std::io::Result<()> {
+    let mut pool = locked_pool();
+    pool.jobs.push_back(job);
+    if pool.idle + pool.starting >= pool.jobs.len() {
+        drop(pool);
+        WORK.notify_one();
+        return Ok(());
+    }
+    if !long && pool.threads >= MOST_THREADS {
+        return Ok(());
+    }
+    start(pool)
+}
+
+/// Starts a thread of the pool, counted as starting until it takes the
+/// pool's lock, and not at all when the system will not start it.
+fn start(mut pool: MutexGuard<'_, Pool>) -> std::io::Result<()> {
+    pool.threads += 1;
+    pool.starting += 1;
+    drop(pool);
+    let started = super::tasks::try_spawn_thread(Some(256 * 1024), serve);
+    if started.is_err() {
+        let mut pool = locked_pool();
+        pool.threads -= 1;
+        pool.starting -= 1;
+    }
+    started.map(drop)
+}
+
+fn locked_pool() -> MutexGuard<'static, Pool> {
+    POOL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Waits until the pool has no job queued and none running, nor a close
+/// on a thread of its own, for a library's end, while the runtime of HTTP
+/// and the workers' poll that a job may wait in still run. When jobs wait
+/// and no thread of the pool is idle or starting, it starts another, past
+/// the bound of short work: they may all wait on what a job behind them
+/// would close, as the ends of 64 processes whose output a reply read
+/// through a pipe, which only the close of that pipe lets go on, and a job
+/// run after the other in one thread could wait on the next. A thread the
+/// system will not start is asked for again a millisecond later, as the
+/// host's call to end the library does not end it, `END_STARTS` times in a
+/// row; past them, it runs the jobs queued on this thread, one after the
+/// other, after saying so: one that waits on a job behind it then waits
+/// for good. Its first wait is noted (`tasks::stalls::note_now`), for a
+/// test to end what a job waits on only then.
 pub(crate) fn drain() {
-    let mut noted = false;
+    let (mut noted, mut refused) = (false, 0);
     loop {
-        let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
-        if pool.jobs.is_empty() && pool.idle == pool.threads {
+        let pool = locked_pool();
+        if pool.jobs.is_empty() && pool.idle == pool.threads && pool.alone == 0 {
             return;
         }
         if !noted {
             noted = true;
             super::tasks::stalls::note_now("draining");
         }
-        if pool.idle == 0 && !pool.jobs.is_empty() {
-            pool.threads += 1;
-            drop(pool);
-            if super::tasks::try_spawn_thread(Some(256 * 1024), serve).is_err() {
-                POOL.lock().unwrap_or_else(|e| e.into_inner()).threads -= 1;
+        if !pool.jobs.is_empty() && pool.idle + pool.starting == 0 {
+            match start(pool) {
+                Ok(()) => refused = 0,
+                Err(_) => refused += 1,
+            }
+            if refused == super::tasks::END_STARTS {
+                refused = 0;
+                in_line();
             }
         } else {
             drop(pool);
         }
+        #[cfg(test)]
+        DRAIN_TURNS.fetch_add(1, Ordering::SeqCst);
         std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// For the tests: how many times the drain has looked at the pool and
+/// decided, so that a test sees it decide before it changes the pool.
+#[cfg(test)]
+static DRAIN_TURNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Runs the jobs queued on this thread, as the drain does when the system
+/// gives it no thread, after saying how many there were and how many ran.
+fn in_line() {
+    let (queued, running) = {
+        let pool = locked_pool();
+        (pool.jobs.len(), pool.threads - pool.idle + pool.alone)
+    };
+    super::tasks::said_at_end(&format!(
+        "jobs queued in its pool: {queued}, and running: {running}; those queued run on this thread, one after the \
+         other, and one that waits on a job behind it waits for good"
+    ));
+    loop {
+        let job = locked_pool().jobs.pop_front();
+        let Some(job) = job else { return };
+        job();
     }
 }
 
 /// Ends the pool's threads once their jobs are done, for a library's end.
 pub(crate) fn stop() {
-    let _pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let _pool = locked_pool();
     WORK.notify_all();
 }
 
+/// For the tests: while set, a thread of the pool that starts waits before
+/// it takes the pool's lock.
+#[cfg(test)]
+static SERVE_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn serve() {
-    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    #[cfg(test)]
+    while SERVE_HELD.load(Ordering::SeqCst) {
+        std::thread::yield_now();
+    }
+    let mut pool = locked_pool();
+    pool.starting -= 1;
     loop {
         if let Some(job) = pool.jobs.pop_front() {
             drop(pool);
             job();
-            pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+            pool = locked_pool();
             continue;
         }
         if super::tasks::stopping() {
@@ -300,6 +380,13 @@ pub(crate) trait Host: Send {
     /// which a task of a call from C does off the thread of its host
     /// (`leave_host_thread`).
     fn in_runtime(&self) -> bool {
+        false
+    }
+    /// Whether closing it may wait for as long as what it writes to takes,
+    /// as the last bytes of a writer of gzip into a full pipe do: such a
+    /// close, of a stream a poll let go, runs on a thread of its own
+    /// (`close_later`). A reader's never does.
+    fn closing_may_wait(&self) -> bool {
         false
     }
 }
@@ -1316,12 +1403,14 @@ pub(crate) fn held(poll: impl FnOnce()) {
     close_later(let_go);
 }
 
-/// Closes the streams a poll let go on a thread of the pool, as closing
-/// may wait: each that may wait indefinitely, as a writer of gzip over a
-/// full pipe, on one of its own, as long work, since what it waits for may
-/// be the close of one behind it. A recorded run, which calls the system
-/// from its worker alone, closes them there, where closing does its work
-/// in place and never waits.
+/// Closes the streams a poll let go off its thread, as closing may wait:
+/// those that may wait for as long as what they write to takes, as a
+/// writer of gzip over a full pipe, each on a thread that runs that close
+/// alone, as what it waits for may be another close; the others in one
+/// job of the pool, queued first. No close is a job that a thread the
+/// system refuses ends the program for: it waits in the queue instead. A
+/// recorded run, which calls the system from its worker alone, closes them
+/// there, where closing does its work in place and never waits.
 fn close_later(let_go: Vec<usize>) {
     if !let_go.is_empty() {
         closing(let_go);
@@ -1332,20 +1421,72 @@ fn close_later(let_go: Vec<usize>) {
 /// of which let nothing go.
 #[inline(never)]
 fn closing(let_go: Vec<usize>) {
-    fn close(let_go: Vec<usize>) {
+    if super::replay::on() {
         for stream in let_go {
             unsafe { free(stream as *mut StreamObject) };
         }
-    }
-    if super::replay::on() {
-        return close(let_go);
+        return;
     }
     let mut short = let_go;
-    for stream in short.extract_if(.., |&mut stream| unsafe { (*(stream as *mut StreamObject)).mode } == Mode::Long) {
-        submit(Box::new(move || close(vec![stream])), true);
-    }
+    let waiting: Vec<usize> = short.extract_if(.., |&mut stream| closing_may_wait(stream)).collect();
     if !short.is_empty() {
-        submit(Box::new(move || close(short)), false);
+        let _ = queue(Box::new(move || close_here(short)), false);
+    }
+    for stream in waiting {
+        alone(stream);
+    }
+}
+
+/// Closes the streams on this thread, one after the other, and then those
+/// their closes let go of, as the stream a reader of gzip reads: of those,
+/// each that may wait on a thread of its own, so that the close of a
+/// reader, which never waits itself, never waits on what it read either.
+/// It runs as a job of the pool or on a thread of its own, or by a drain
+/// on the thread that ends the library, none of which has a task: never
+/// inlined, so that the thread-local check's entry for its use of `HELD`
+/// across the closes names it alone.
+#[inline(never)]
+fn close_here(mut let_go: Vec<usize>) {
+    while !let_go.is_empty() {
+        let ((), inner) = holding(|| {
+            for stream in let_go.drain(..) {
+                unsafe { free(stream as *mut StreamObject) };
+            }
+        });
+        let_go = inner;
+        for stream in let_go.extract_if(.., |&mut stream| closing_may_wait(stream)) {
+            alone(stream);
+        }
+    }
+}
+
+/// Whether closing the stream may wait for as long as what it writes to
+/// takes (`Host::closing_may_wait`).
+fn closing_may_wait(stream: usize) -> bool {
+    let stream = unsafe { &*(stream as *const StreamObject) };
+    stream.mode == Mode::Long
+        && stream
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .host
+            .as_ref()
+            .is_some_and(|host| host.closing_may_wait())
+}
+
+/// Closes a stream that may wait as it closes on a thread that runs that
+/// close alone, counted for the drain while it runs: it takes no thread of
+/// the pool from a close it may wait on, and ends with it. When the system
+/// gives no thread, it waits in the pool's queue, behind the others.
+fn alone(stream: usize) {
+    locked_pool().alone += 1;
+    let closed = move || {
+        close_here(vec![stream]);
+        locked_pool().alone -= 1;
+    };
+    if super::tasks::try_spawn_thread(Some(256 * 1024), closed).is_err() {
+        locked_pool().alone -= 1;
+        let _ = queue(Box::new(move || close_here(vec![stream])), false);
     }
 }
 
@@ -2129,141 +2270,316 @@ mod tests {
         assert_eq!(arriving.next(), Some(Err(())));
     }
 
+    /// Runs the pool's test `name` alone in a process of its own, as the
+    /// pool is the process's: true in that process, where the test goes
+    /// on. Out of it, checks that the test passed there and, with `said`,
+    /// that its standard error says that.
+    fn in_own_process(name: &str, said: Option<&str>) -> bool {
+        if std::env::var_os("TONDO_POOL_ALONE").is_some() {
+            return true;
+        }
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("io::tests::{name}"), "--test-threads", "1", "--nocapture"])
+            .env("TONDO_POOL_ALONE", "1")
+            .output()
+            .unwrap();
+        let (out, err) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        assert!(run.status.success() && out.contains("1 passed"), "the test in its own process failed:\n{out}\n{err}");
+        if let Some(said) = said {
+            assert!(err.contains(said), "the test did not say {said:?}:\n{err}");
+        }
+        false
+    }
+
+    type Latch = std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
+
+    fn latch() -> Latch {
+        Default::default()
+    }
+
+    fn set(latch: &Latch) {
+        *latch.0.lock().unwrap() = true;
+        latch.1.notify_all();
+    }
+
+    /// Whether the latch is set within `bound`.
+    fn set_within(latch: &Latch, bound: std::time::Duration) -> bool {
+        let set = latch.0.lock().unwrap();
+        *latch.1.wait_timeout_while(set, bound, |set| !*set).unwrap().0
+    }
+
+    const BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// Gives the pool `count` jobs that wait for `until`, and waits until
+    /// each has a thread: what counts the jobs that ended.
+    fn busy(count: usize, until: &Latch) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let (began, ended) = (std::sync::Arc::new(AtomicUsize::new(0)), std::sync::Arc::new(AtomicUsize::new(0)));
+        for _ in 0..count {
+            super::submit(waits(until, &began, &ended), false);
+        }
+        let since = std::time::Instant::now();
+        while began.load(SeqCst) < count {
+            assert!(since.elapsed() < BOUND, "the pool's threads did not all take a job within 10 s");
+            std::thread::yield_now();
+        }
+        ended
+    }
+
+    /// A job that counts itself begun, waits for `until` and counts itself
+    /// ended.
+    fn waits(
+        until: &Latch,
+        began: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        ended: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> super::Job {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (until, began, ended) = (until.clone(), began.clone(), ended.clone());
+        Box::new(move || {
+            began.fetch_add(1, SeqCst);
+            assert!(set_within(&until, 2 * BOUND), "a job's wait did not end within 20 s");
+            ended.fetch_add(1, SeqCst);
+        })
+    }
+
+    /// A drain on a thread of its own: what says it returned.
+    fn draining() -> std::sync::mpsc::Receiver<()> {
+        let (drained, returned) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            super::drain();
+            let _ = drained.send(());
+        });
+        returned
+    }
+
+    /// The host of a stream for the tests: its close waits for `after`,
+    /// when given, then sets `closed`; with `may_wait`, it says its close
+    /// may wait (`Host::closing_may_wait`); it holds `inner`, as a reader
+    /// of gzip holds the stream it reads, and lets go of it as it drops.
+    struct Closes {
+        after: Option<Latch>,
+        closed: Latch,
+        may_wait: bool,
+        inner: Option<usize>,
+    }
+
+    impl super::Host for Closes {
+        fn finish(&mut self) -> std::io::Result<()> {
+            if let Some(after) = &self.after {
+                assert!(set_within(after, 2 * BOUND), "a close's wait did not end within 20 s");
+            }
+            set(&self.closed);
+            Ok(())
+        }
+
+        fn closing_may_wait(&self) -> bool {
+            self.may_wait
+        }
+    }
+
+    impl Drop for Closes {
+        fn drop(&mut self) {
+            if let Some(inner) = self.inner.take() {
+                unsafe { super::tondo_rt_stream_release(inner as *mut super::StreamObject) };
+            }
+        }
+    }
+
+    fn closes(after: Option<&Latch>, closed: &Latch, may_wait: bool, inner: Option<usize>, mode: super::Mode) -> usize {
+        let host = Closes { after: after.cloned(), closed: closed.clone(), may_wait, inner };
+        super::stream(Box::new(host), mode, false) as usize
+    }
+
     /// A library's end drains the pool. With no job and every thread of it
-    /// idle, it needs no thread, and a system that gives none does not end
-    /// the host there. When every thread of short work waits for the last
-    /// job queued, and the first queued waits for it too, the drain starts
-    /// threads, past a while when the system gives none, until all have
+    /// idle, it asks for no thread. When every thread of short work waits
+    /// for the last job queued, and the first queued waits for it too, the
+    /// drain starts threads, after the system refused one, until all have
     /// ended: run one after the other, the first would wait for the last
-    /// for ever. The pool is the process's, so it runs alone in a process
-    /// of its own.
+    /// for ever. Then the last job has run, every one that waited has
+    /// ended, and no job is queued or running.
     #[test]
     fn a_drain_starts_threads_for_jobs_that_wait_on_one_another() {
-        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-        use std::sync::{Arc, Condvar, Mutex};
-        use std::time::{Duration, Instant};
-        if std::env::var_os("TONDO_POOL_ALONE").is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "io::tests::a_drain_starts_threads_for_jobs_that_wait_on_one_another"])
-                .args(["--test-threads", "1", "--nocapture"])
-                .env("TONDO_POOL_ALONE", "1")
-                .status()
-                .unwrap();
-            assert!(status.success(), "the test in its own process failed");
+        use std::sync::atomic::Ordering::SeqCst;
+        if !in_own_process("a_drain_starts_threads_for_jobs_that_wait_on_one_another", None) {
             return;
         }
         let (refused, refusals) = (&crate::tasks::THREADS_REFUSED, &crate::tasks::THREADS_REFUSALS);
-        let bound = Duration::from_secs(10);
-        let draining = || {
-            let (drained, ended) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                super::drain();
-                let _ = drained.send(());
-            });
-            ended
-        };
         refused.store(true, SeqCst);
-        assert!(draining().recv_timeout(bound).is_ok(), "the drain of an idle pool did not return within 10 s");
+        assert!(draining().recv_timeout(BOUND).is_ok(), "the drain of an idle pool did not return within 10 s");
+        assert_eq!(refusals.load(SeqCst), 0, "the drain of an idle pool asked for a thread");
         refused.store(false, SeqCst);
-        let last_ran = Arc::new((Mutex::new(false), Condvar::new()));
-        let waits_for_last = |last_ran: Arc<(Mutex<bool>, Condvar)>| {
-            move || {
-                let (ran, came) = &*last_ran;
-                let mut ran = ran.lock().unwrap();
-                while !*ran {
-                    ran = came.wait(ran).unwrap();
-                }
-            }
-        };
-        let waiting = Arc::new(AtomicUsize::new(0));
-        for _ in 0..super::MOST_THREADS {
-            let (waits, waiting) = (waits_for_last(last_ran.clone()), waiting.clone());
-            super::submit(
-                Box::new(move || {
-                    waiting.fetch_add(1, SeqCst);
-                    waits();
-                }),
-                false,
-            );
-        }
-        let since = Instant::now();
-        while waiting.load(SeqCst) < super::MOST_THREADS {
-            assert!(since.elapsed() < bound, "the pool's threads did not all take a job within 10 s");
-            std::thread::yield_now();
-        }
-        super::submit(Box::new(waits_for_last(last_ran.clone())), false);
-        super::submit(
-            Box::new(move || {
-                *last_ran.0.lock().unwrap() = true;
-                last_ran.1.notify_all();
-            }),
-            false,
-        );
+        let last_ran = latch();
+        let ended = busy(super::MOST_THREADS, &last_ran);
+        let began = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        super::submit(waits(&last_ran, &began, &ended), false);
+        let setting = last_ran.clone();
+        super::submit(Box::new(move || set(&setting)), false);
         refused.store(true, SeqCst);
         let drained = draining();
-        let since = Instant::now();
+        let since = std::time::Instant::now();
         while refusals.load(SeqCst) == 0 {
-            assert!(since.elapsed() < bound, "the drain asked for no thread within 10 s");
+            assert!(since.elapsed() < BOUND, "the drain asked for no thread within 10 s");
             std::thread::yield_now();
         }
         refused.store(false, SeqCst);
-        assert!(drained.recv_timeout(bound).is_ok(), "the drain did not return within 10 s");
+        assert!(drained.recv_timeout(BOUND).is_ok(), "the drain did not return within 10 s");
+        assert!(set_within(&last_ran, std::time::Duration::ZERO), "the last job did not run");
+        assert_eq!(ended.load(SeqCst), super::MOST_THREADS + 1, "not every job that waited ended");
+        let pool = super::locked_pool();
+        assert!(pool.jobs.is_empty(), "jobs were left queued");
+        assert_eq!((pool.threads - pool.idle, pool.starting, pool.alone), (0, 0, 0), "jobs were left running");
     }
 
-    /// A stream that may wait for good as it closes, as a writer of gzip
-    /// over a full pipe, closes on a thread of its own, as long work, even
-    /// when every thread of short work waits: what it waits for may be the
-    /// close of one behind it, or, here, what those threads wait for. The
-    /// pool is the process's, so it runs alone in a process of its own.
+    /// A drain starts a thread for the jobs queued only when none of the
+    /// pool is idle or starting: started each millisecond until the first
+    /// took a job, they were as many as the milliseconds the system took
+    /// to start it. Here the thread started takes the pool's lock only once
+    /// the drain has decided twice (`SERVE_HELD`, `DRAIN_TURNS`).
     #[test]
-    fn a_close_that_may_wait_for_good_has_a_thread_of_its_own() {
-        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-        use std::sync::{Arc, Condvar, Mutex};
-        use std::time::{Duration, Instant};
-        if std::env::var_os("TONDO_POOL_ALONE").is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "io::tests::a_close_that_may_wait_for_good_has_a_thread_of_its_own"])
-                .args(["--test-threads", "1", "--nocapture"])
-                .env("TONDO_POOL_ALONE", "1")
-                .status()
-                .unwrap();
-            assert!(status.success(), "the test in its own process failed");
+    fn a_drain_starts_no_thread_while_one_starts() {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !in_own_process("a_drain_starts_no_thread_while_one_starts", None) {
             return;
         }
-        type Closed = Arc<(Mutex<bool>, Condvar)>;
-        struct Long(Closed);
-        impl super::Host for Long {
-            fn finish(&mut self) -> std::io::Result<()> {
-                *self.0.0.lock().unwrap() = true;
-                self.0.1.notify_all();
-                Ok(())
-            }
-        }
-        let bound = Duration::from_secs(10);
-        let closed: Closed = Arc::new((Mutex::new(false), Condvar::new()));
-        let waiting = Arc::new(AtomicUsize::new(0));
-        for _ in 0..super::MOST_THREADS {
-            let (closed, waiting) = (closed.clone(), waiting.clone());
-            super::submit(
-                Box::new(move || {
-                    waiting.fetch_add(1, SeqCst);
-                    let mut done = closed.0.lock().unwrap();
-                    while !*done {
-                        done = closed.1.wait(done).unwrap();
-                    }
-                }),
-                false,
-            );
-        }
-        let since = Instant::now();
-        while waiting.load(SeqCst) < super::MOST_THREADS {
-            assert!(since.elapsed() < bound, "the pool's threads did not all take a job within 10 s");
+        super::SERVE_HELD.store(true, SeqCst);
+        let ran = latch();
+        let setting = ran.clone();
+        super::queue(Box::new(move || set(&setting)), false).unwrap();
+        let turns = super::DRAIN_TURNS.load(SeqCst);
+        let drained = draining();
+        let since = std::time::Instant::now();
+        while super::DRAIN_TURNS.load(SeqCst) < turns + 2 {
+            assert!(since.elapsed() < BOUND, "the drain did not decide within 10 s");
             std::thread::yield_now();
         }
-        let stream = super::stream(Box::new(Long(closed.clone())), super::Mode::Long, false);
-        super::close_later(vec![stream as usize]);
-        let done = closed.0.lock().unwrap();
-        let (done, _) = closed.1.wait_timeout_while(done, bound, |done| !*done).unwrap();
-        assert!(*done, "the stream did not close within 10 s");
+        super::SERVE_HELD.store(false, SeqCst);
+        assert!(drained.recv_timeout(BOUND).is_ok(), "the drain did not return within 10 s");
+        assert!(set_within(&ran, std::time::Duration::ZERO), "the job did not run");
+        assert_eq!(super::locked_pool().threads, 1, "the drain started threads while one was starting");
+    }
+
+    /// A drain the system gives no thread for a second (`END_STARTS`) runs
+    /// the jobs queued on its own thread, after saying so, rather than ask
+    /// for ever; a job that the system gives no thread is left queued.
+    #[test]
+    fn a_drain_the_system_gives_no_thread_runs_the_jobs_itself() {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !in_own_process(
+            "a_drain_the_system_gives_no_thread_runs_the_jobs_itself",
+            Some("jobs queued in its pool: 1, and running: 0; those queued run on this thread"),
+        ) {
+            return;
+        }
+        crate::tasks::THREADS_REFUSED.store(true, SeqCst);
+        let ran = latch();
+        let setting = ran.clone();
+        assert!(super::queue(Box::new(move || set(&setting)), false).is_err(), "a refused thread was started");
+        assert_eq!(super::locked_pool().jobs.len(), 1, "the job refused a thread was not left queued");
+        assert!(draining().recv_timeout(BOUND).is_ok(), "the drain did not return within 10 s");
+        assert!(set_within(&ran, std::time::Duration::ZERO), "the job did not run");
+        let asked = crate::tasks::THREADS_REFUSALS.load(SeqCst);
+        assert_eq!(asked, 1 + crate::tasks::END_STARTS as usize, "the drain asked for threads past its bound");
+    }
+
+    /// The closes of what a poll let go never end the program when the
+    /// system gives no thread for them, as nothing waits for them, at a
+    /// library's end least of all: they wait in the pool's queue, a close
+    /// that may wait too, which would have a thread of its own, until a
+    /// thread runs them, here the drain's.
+    #[test]
+    fn a_close_the_system_gives_no_thread_waits_in_the_queue() {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !in_own_process("a_close_the_system_gives_no_thread_waits_in_the_queue", None) {
+            return;
+        }
+        crate::tasks::THREADS_REFUSED.store(true, SeqCst);
+        let (short_closed, long_closed) = (latch(), latch());
+        let short = closes(None, &short_closed, false, None, super::Mode::Host);
+        let long = closes(None, &long_closed, true, None, super::Mode::Long);
+        super::close_later(vec![short, long]);
+        assert_eq!(super::locked_pool().jobs.len(), 2, "the closes were not left queued");
+        crate::tasks::THREADS_REFUSED.store(false, SeqCst);
+        assert!(draining().recv_timeout(BOUND).is_ok(), "the drain did not return within 10 s");
+        assert!(set_within(&short_closed, std::time::Duration::ZERO), "the short close did not run");
+        assert!(set_within(&long_closed, std::time::Duration::ZERO), "the close that may wait did not run");
+    }
+
+    /// Once a library's end has begun to end its host's futures, a job the
+    /// system gives no thread for waits in the queue, for the drain's,
+    /// wherever it comes from, as a read of a reply's body that a thread of
+    /// the runtime of HTTP gives the pool: the end must not end its host.
+    #[test]
+    fn a_job_the_system_gives_no_thread_at_a_librarys_end_waits_for_the_drain() {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !in_own_process("a_job_the_system_gives_no_thread_at_a_librarys_end_waits_for_the_drain", None) {
+            return;
+        }
+        crate::server::end_host_futures();
+        crate::tasks::THREADS_REFUSED.store(true, SeqCst);
+        let ran = latch();
+        let setting = ran.clone();
+        super::submit(Box::new(move || set(&setting)), true);
+        assert_eq!(super::locked_pool().jobs.len(), 1, "the job refused a thread was not left queued");
+        crate::tasks::THREADS_REFUSED.store(false, SeqCst);
+        assert!(draining().recv_timeout(BOUND).is_ok(), "the drain did not return within 10 s");
+        assert!(set_within(&ran, std::time::Duration::ZERO), "the job did not run");
+        crate::server::allow_host_futures();
+    }
+
+    /// Of the streams a poll let go, a close that may wait, as a writer of
+    /// gzip's over a full pipe, never keeps from running a close it waits
+    /// on, as that of the pipe's reader: with every thread of short work
+    /// but one busy, the reader's close takes that one, and the writer's a
+    /// thread of its own. Given that last thread first, the writer's would
+    /// wait for good for the reader's, queued with none.
+    #[test]
+    fn a_close_that_may_wait_never_keeps_one_it_waits_on_from_running() {
+        if !in_own_process("a_close_that_may_wait_never_keeps_one_it_waits_on_from_running", None) {
+            return;
+        }
+        let until = latch();
+        busy(super::MOST_THREADS - 1, &until);
+        let (reader_closed, writer_closed) = (latch(), latch());
+        let writer = closes(Some(&reader_closed), &writer_closed, true, None, super::Mode::Long);
+        let reader = closes(None, &reader_closed, false, None, super::Mode::Host);
+        super::close_later(vec![writer, reader]);
+        assert!(set_within(&writer_closed, BOUND), "the writer did not close within 10 s");
+        set(&until);
+        assert!(draining().recv_timeout(BOUND).is_ok(), "the drain did not return within 10 s");
+    }
+
+    /// The close of a reader a poll let go, as one of gzip over a stream,
+    /// takes no thread of its own: it never waits itself. The stream it
+    /// read, let go as it closes, closes after the poll's other streams,
+    /// on a thread of its own as it may wait, as a writer over a full pipe
+    /// does: so the reader's close never waits on it, nor through it on a
+    /// close behind it.
+    #[test]
+    fn a_readers_close_takes_no_thread_and_never_waits_on_what_it_read() {
+        if !in_own_process("a_readers_close_takes_no_thread_and_never_waits_on_what_it_read", None) {
+            return;
+        }
+        let warm = latch();
+        let setting = warm.clone();
+        super::submit(Box::new(move || set(&setting)), false);
+        assert!(set_within(&warm, BOUND), "the pool's first job did not run within 10 s");
+        let since = std::time::Instant::now();
+        while super::locked_pool().idle < 1 {
+            assert!(since.elapsed() < BOUND, "the pool's thread was not idle within 10 s");
+            std::thread::yield_now();
+        }
+        let (other_closed, read_closed, reader_closed) = (latch(), latch(), latch());
+        let read = closes(Some(&other_closed), &read_closed, true, None, super::Mode::Long);
+        let reader = closes(None, &reader_closed, false, Some(read), super::Mode::Long);
+        let other = closes(None, &other_closed, false, None, super::Mode::Host);
+        let started = &crate::tasks::THREADS_STARTED;
+        let before = started.load(std::sync::atomic::Ordering::SeqCst);
+        super::close_later(vec![reader, other]);
+        assert!(set_within(&read_closed, BOUND), "what the reader read did not close within 10 s");
+        assert!(set_within(&reader_closed, std::time::Duration::ZERO), "the reader did not close");
+        assert!(draining().recv_timeout(BOUND).is_ok(), "the drain did not return within 10 s");
+        assert_eq!(super::locked_pool().threads, 1, "the reader's close took a thread of the pool");
+        let took = started.load(std::sync::atomic::Ordering::SeqCst) - before;
+        assert_eq!(took, 1, "the closes took threads other than the one of what the reader read");
     }
 }

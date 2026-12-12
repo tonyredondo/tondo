@@ -49,6 +49,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "a poll switches its task only in a recorded run or while exploring orders, which run every task on one worker: it goes on on this thread",
     ),
     (
+        "tondo_runtime::io::close_here",
+        "tondo_runtime::io::HELD",
+        "it runs as a job of the host pool or on a thread of its own, or by a drain on the thread that ends the library, none of which has a task, and no call switches",
+    ),
+    (
         "tondo_runtime::diagnostics::serving::answer",
         "RandomState>::new::KEYS",
         "it runs on the thread that serves the tools, which has no task, as it checks, and no call switches",
@@ -105,10 +110,17 @@ const ALLOWED_TAKEN: &[(&str, &str)] = &[
         "the handler of a fault's signal, which the kernel enters on the thread that faulted",
     ),
     ("tondo_runtime::live::eval::inner", "given to `tondo_rt_callback` as a `compiled::Run`, called through it"),
-    ("tondo_runtime::io::closing::{closure", "a job of the host pool, run by `io::serve` on a thread with no task"),
+    (
+        "tondo_runtime::io::closing::{closure",
+        "a job of the host pool, run by `io::serve` on a thread with no task, or by a drain on the thread that ends the library, which has none either",
+    ),
+    (
+        "tondo_runtime::io::alone::{closure",
+        "a close run on a thread of its own, or as a job of the host pool, or by a drain on the thread that ends the library, none of which has a task",
+    ),
     (
         "tondo_runtime::server::end_host_futures::{closure",
-        "the end of a library's host futures, run on a thread of its own, which has no task",
+        "the end of a library's host futures, run on a thread of its own or on the thread that ends the library, neither of which has a task",
     ),
     ("tondo_runtime::io::host_cancellable<", "a job of the host pool, run by `io::serve` on a thread with no task"),
     ("tondo_runtime::io::host<", "a job of the host pool, run by `io::serve` on a thread with no task"),
