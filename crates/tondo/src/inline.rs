@@ -999,8 +999,14 @@ fn guard_calls(caller: &Body, guards: &[Option<Guard>]) -> Option<Body> {
                 continue;
             }
             let checked = unwinds(block, at).map(|unwind| (unwind, block.stmts[at + 1].clone()));
-            let rename =
-                bind(&mut body, &guard.body, arguments, &mut current, *span, &|local| guard.named.contains(&local));
+            // An argument read by an index checks its bounds before the
+            // test, as the call does, though the guard never reads it.
+            let read: HashSet<Local> = (guard.body.params.iter().zip(arguments))
+                .filter(|(_, argument)| indexed(std::slice::from_ref(argument)))
+                .map(|(&param, _)| param)
+                .collect();
+            let keep = |local| guard.named.contains(&local) || read.contains(&local);
+            let rename = bind(&mut body, &guard.body, arguments, &mut current, *span, &keep);
             // Unlike a whole inlined call, the guard runs in the
             // caller's block and scope. Its pure tests and early return
             // belong to the call site, even when the callee is elsewhere.

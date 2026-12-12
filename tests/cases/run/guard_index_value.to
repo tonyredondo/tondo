@@ -1,0 +1,22 @@
+import std.console
+import std.env
+
+// A call whose function starts with a test that may return at once reads
+// an argument given by an index, and checks its bounds, though the test
+// never reads it: a release build makes the test before the call (5.12).
+
+fn heavy(flag: Bool, slot: Int): Int {
+    if flag {
+        return 0
+    }
+    defer console.println("done")
+    slot + 1
+}
+
+fn main() {
+    let xs = [1]
+    let flag = env.args().length() < 100
+    console.println("{heavy(flag, xs[99])}")
+}
+
+// expect-panic: P0001
