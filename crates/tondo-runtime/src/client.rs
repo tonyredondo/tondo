@@ -807,8 +807,12 @@ impl Received {
     fn timed_out(&mut self, context: &mut std::task::Context<'_>) -> std::task::Poll<Result<Option<Bytes>, Failure>> {
         use std::future::Future;
         let Some(deadline) = self.deadline else { return std::task::Poll::Pending };
-        // Its timer is the runtime's.
-        let _context = crate::http::runtime().enter();
+        // Its timer is the runtime's; once a library's end closed it, the
+        // body fails.
+        let Some(using) = crate::http::using() else {
+            return std::task::Poll::Ready(Err(failed("body", "the runtime of the library ended")));
+        };
+        let _context = using.runtime().enter();
         let sleep = self.sleep.get_or_insert_with(|| Box::pin(tokio::time::sleep_until(deadline.into())));
         sleep.as_mut().poll(context).map(|()| Err(failed("timeout", "the request timed out")))
     }

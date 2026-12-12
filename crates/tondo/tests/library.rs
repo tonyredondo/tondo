@@ -728,6 +728,118 @@ fn the_end_of_a_library_ends_the_host_futures_it_left() {
     assert!(run.status.success());
 }
 
+/// What the hosts of a library's end share: a stop that never returns ends
+/// the host, saying so, after 10 s.
+const WATCHED_STOP: &str = r#"#include <pthread.h>
+#include <stdio.h>
+#include <unistd.h>
+
+static int stops_done;
+
+static void *watch(void *expected) {
+    sleep(10);
+    if (__atomic_load_n(&stops_done, __ATOMIC_SEQ_CST) < (long)expected) {
+        fprintf(stderr, "the stop did not return within 10 s\n");
+        _exit(3);
+    }
+    return NULL;
+}
+
+static void stop_watched(void (*stop)(void)) {
+    pthread_t thread;
+    pthread_create(&thread, NULL, watch, (void *)(long)(stops_done + 1));
+    pthread_detach(thread);
+    stop();
+    __atomic_add_fetch(&stops_done, 1, __ATOMIC_SEQ_CST);
+}
+"#;
+
+/// The library of `a_library_whose_process_feeds_from_a_silent_socket_ends`.
+const FEEDS: &str = r#"import std.net
+import std.process
+
+/// Starts `cat` with its input from a connection to `port` that sends
+/// nothing and its output nowhere, and lets it go on: a thread of the
+/// runtime feeds it, which waits in the runtime of HTTP for the
+/// connection's bytes. 1 once started, or 0.
+pub extern fn feeds_start(port: Int64): Int64 {
+    let stream = match net.connect("127.0.0.1", port) {
+        ok(stream) => stream
+        err(_) => return 0
+    }
+    match process.command("cat").stdin(process.Input.Reader(stream.reader())).stdout(process.Output.Null).start() {
+        ok(child) => {
+            child.detach()
+            1
+        }
+        err(_) => 0
+    }
+}
+"#;
+
+const FEEDER: &str = r#"#include <arpa/inet.h>
+#include <dlfcn.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    struct sockaddr_in here = {0};
+    here.sin_family = AF_INET;
+    here.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t size = sizeof here;
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    bind(listener, (struct sockaddr *)&here, sizeof here);
+    listen(listener, 1);
+    getsockname(listener, (struct sockaddr *)&here, &size);
+    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    long long (*start)(long long) = (long long (*)(long long))dlsym(library, "feeds_start");
+    void (*stop)(void) = (void (*)(void))dlsym(library, "feeds_stop");
+    printf("started: %lld\n", start(ntohs(here.sin_port)));
+    int source = accept(listener, NULL, NULL);
+    /* The feeder waits in the runtime when the stop begins; later, the
+       stop would refuse it the runtime, which ends it too. */
+    usleep(200000);
+    stop_watched(stop);
+    printf("stopped\n");
+    dlclose(library);
+    printf("%s\n", dlopen(argv[1], RTLD_NOW | RTLD_NOLOAD) ? "loaded" : "unloaded");
+    close(source);
+    return 0;
+}
+"#;
+
+/// A library whose process takes its input from a connection that sends
+/// nothing ends, and unloads: the thread that feeds the process waits in
+/// the runtime of HTTP for the connection's bytes, which no worker's poll
+/// is left to wake once the workers have gone, and the end closes the
+/// runtime to it, which ends that wait, before it frees the runtime and
+/// joins its threads.
+#[test]
+fn a_library_whose_process_feeds_from_a_silent_socket_ends() {
+    let dir = project("feeds", FEEDS);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("host.c"), format!("{WATCHED_STOP}{FEEDER}")).unwrap();
+    let compiled =
+        common::command("cc").args(["host.c", "-o", "host", "-lpthread"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let shared = dir.join(if cfg!(target_os = "macos") { "out/libfeeds.dylib" } else { "out/libfeeds.so" });
+    let child =
+        common::command(dir.join("host")).arg(&shared).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let run = common::ended(child, "a host whose library feeds a process from a silent socket");
+    // As in `a_library_that_tondo_built_ends_and_unloads`.
+    let kept = cfg!(any(target_os = "macos", target_env = "musl"));
+    let unloaded = if kept { "loaded" } else { "unloaded" };
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        format!("started: 1\nstopped\n{unloaded}\n"),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(run.status.success());
+}
+
 const NAPS: &str = r#"import std.diagnostics
 import std.time
 

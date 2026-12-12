@@ -449,8 +449,11 @@ impl Drop for Request {
         if self.version >= hyper::Version::HTTP_2 {
             return;
         }
+        // Unread at a library's end, once its runtime closed, it closes with
+        // its connection.
+        let Some(using) = super::http::using() else { return };
         let idle = self.body_timeout;
-        runtime().spawn(async move {
+        using.runtime().spawn(async move {
             let drained = async {
                 let mut read = 0;
                 while read <= UNREAD_BODY {
@@ -1666,8 +1669,12 @@ impl crate::io::Pieces for Option<http_body_util::Limited<Idle>> {
 
     fn poll_piece(&mut self, context: &mut Context<'_>) -> Poll<BodyFrame> {
         let Some(body) = self.as_mut() else { return Poll::Ready(None) };
-        // Its timer is the runtime's.
-        let _context = runtime().enter();
+        // Its timer is the runtime's; once a library's end closed it, the
+        // body fails.
+        let Some(using) = super::http::using() else {
+            return Poll::Ready(Some(Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into())));
+        };
+        let _context = using.runtime().enter();
         let frame = std::task::ready!(hyper::body::Body::poll_frame(Pin::new(body), context));
         if frame.is_none() {
             *self = None;

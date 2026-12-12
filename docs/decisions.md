@@ -14131,3 +14131,37 @@ connection goes back when its value is released, on every way out.
 A panic still stops the block as soon as it can, at the latest at its next
 wait or its end. recover_atomic_then_defer.to has the panic there at each
 of these operations, in the block and in a function it calls.
+
+## A library's end closes the runtime of HTTP to the threads that use it
+
+The runtime of HTTP was given as a `&'static` and built whenever there was
+none, and a library's end freed it while threads that are neither tasks
+nor turns of the host's futures could still wait in it or ask for another:
+a process's feeder and forwarder, a job of the I/O pool, the collector. A
+process that read its input from a connection that sent nothing kept the
+end waiting for good, as the feeder's read waited in the runtime for a
+wake that only the workers' poll gives, and the workers had gone.
+
+Those threads now go through `http::using`, which lets them in until the
+end closes it, and through `http::outside` when they wait in it. The end
+closes it once the library's tasks have ended and the turns of the host's
+futures are closed, before the workers leave: it lets none in after, tells
+those that wait to stop, which ends their waits as a cancel does, and
+waits for those inside while the runtime and the workers' poll still run.
+Then it frees the runtime once, and a later start opens it again. What a
+refused thread does, an interrupted read, a body's frame that fails, the
+drain of an unread request skipped, no code of the program sees: the
+program's tasks have ended by then.
+
+The admission is a count with a mark, the same `Gate` that closes the
+turns of the host's futures, and not a lock. A lock's read side would be a
+read-modify-write at each use in every program, where a program never
+ends its runtime: there `using` reads whether the runtime is a library's,
+a load and a branch, and counts nothing. Five places ask. Two of them,
+the waits of a thread that runs no task, are off the tasks' paths; the
+other three are on them as well: a body's pieces as a task reads them, a
+client's deadline, and the drop of a request whose body was not read.
+`tondo asm --runtime` of the first of those, the server's
+`poll_piece`, against the commit before gives a program 11 instructions
+more at each poll of a body's pieces: the load and two branches on it, a
+register cleared and a jump, and two registers more saved and restored.

@@ -38,6 +38,11 @@ pub(crate) fn stop_runtime() {
     // of HTTP that closing may wait in ends.
     crate::server::end_host_futures();
     crate::io::drain();
+    // Then the runtime of HTTP closes to the threads that are neither tasks
+    // nor turns, as a process's feeder: those that wait in it stop, and the
+    // end waits for them while the workers' poll runs; none asks for it
+    // after, and `http::stop` below frees it once.
+    crate::http::close();
     STOPPING.store(true, Ordering::Release);
     // A thread that started as that was said is among those joined below.
     starts_settled();
@@ -55,9 +60,6 @@ pub(crate) fn stop_runtime() {
     crate::recorder::give_back();
     crate::http::stop();
     join_threads();
-    // A runtime of HTTP that a thread of the runtime asked for since, as
-    // it ended, ends too: its threads would keep the library loaded.
-    crate::http::stop();
     // The host's futures still listed for a turn, which have all ended.
     work::drop_host_ready();
     give_back_kept();
@@ -93,5 +95,6 @@ pub(crate) fn stop_runtime() {
     crate::profiling::restart();
     HOST_TURNS.open();
     crate::server::allow_host_futures();
+    crate::http::open();
     STOPPING.store(false, Ordering::Release);
 }

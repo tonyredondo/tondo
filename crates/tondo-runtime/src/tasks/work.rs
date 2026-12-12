@@ -798,19 +798,20 @@ static HOST_READY: HostReady = HostReady { list: Mutex::new(Vec::new()), count: 
 /// library loaded. A program never ends its runtime, and counts no turn.
 pub(super) static HOST_TURNS: Gate = Gate::new();
 
-/// What lets turns in, and lets a closer wait out those inside: a count of
-/// those inside and the mark that it closed, each read after the other is
-/// written, sequentially consistent, so that of a turn that counts itself
-/// as it closes and the closer, one sees the other. On a line of its own,
-/// as the workers write it beside nothing else.
+/// What lets users in, and lets a closer wait out those inside, as the
+/// turns of the host's futures and the users of the runtime of HTTP at a
+/// library's end: a count of those inside and the mark that it closed,
+/// each read after the other is written, sequentially consistent, so that
+/// of a user that counts itself as it closes and the closer, one sees the
+/// other. On a line of its own, as its users write it beside nothing else.
 #[repr(align(128))]
-pub(super) struct Gate {
+pub(crate) struct Gate {
     inside: AtomicUsize,
     closed: AtomicBool,
 }
 
 /// One let in, until it drops.
-pub(super) struct Inside<'a>(&'a Gate);
+pub(crate) struct Inside<'a>(&'a Gate);
 
 impl Drop for Inside<'_> {
     fn drop(&mut self) {
@@ -819,12 +820,12 @@ impl Drop for Inside<'_> {
 }
 
 impl Gate {
-    pub(super) const fn new() -> Gate {
+    pub(crate) const fn new() -> Gate {
         Gate { inside: AtomicUsize::new(0), closed: AtomicBool::new(false) }
     }
 
     /// In, unless it closed.
-    pub(super) fn enter(&self) -> Option<Inside<'_>> {
+    pub(crate) fn enter(&self) -> Option<Inside<'_>> {
         self.inside.fetch_add(1, Ordering::SeqCst);
         let inside = Inside(self);
         (!self.closed.load(Ordering::SeqCst)).then_some(inside)
@@ -832,19 +833,29 @@ impl Gate {
 
     /// Lets no other in, and waits for those inside to leave.
     pub(super) fn close(&self) {
+        self.shut();
+        self.wait_out();
+    }
+
+    /// Lets no other in: those inside may be told to leave, after it.
+    pub(crate) fn shut(&self) {
         self.closed.store(true, Ordering::SeqCst);
+    }
+
+    /// Waits for those inside to leave.
+    pub(crate) fn wait_out(&self) {
         while self.inside.load(Ordering::SeqCst) > 0 {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
 
     /// Lets them in again, as before the first call of a library.
-    pub(super) fn open(&self) {
+    pub(crate) fn open(&self) {
         self.closed.store(false, Ordering::SeqCst);
     }
 
     /// Whether it closed, as a look that may be late: only `enter` decides.
-    fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Relaxed)
     }
 }

@@ -4,7 +4,7 @@
 //! as a stream of `std.io`.
 
 use super::native::{self, NativeObject};
-use super::tasks::{CANCELLED, HOST_WORK, Wait, current};
+use super::tasks::{CANCELLED, Gate, HOST_WORK, Inside, Wait, current};
 use super::{ArrayHeader, Str, element};
 use crate::array_items;
 use crate::io::{Host, Mode, StreamObject};
@@ -26,7 +26,19 @@ unsafe extern "C" {
 const SIGPIPE: i32 = 13;
 const SIG_IGN: usize = 1;
 
+/// The runtime, for a task or a turn of the host's futures, which a
+/// library's end has ended before it closes the runtime (`close`); any
+/// other thread asks through `using`.
 pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
+    debug_assert!(
+        !crate::library() || !USERS.is_closed(),
+        "the runtime of HTTP was asked for after a library's end closed it"
+    );
+    built()
+}
+
+/// The runtime, built if it is not.
+fn built() -> &'static tokio::runtime::Runtime {
     if let Some(runtime) = unsafe { RUNTIME.load(Ordering::Acquire).as_ref() } {
         return runtime;
     }
@@ -104,8 +116,96 @@ pub(crate) fn driven() -> Option<&'static tokio::runtime::Runtime> {
     running()
 }
 
-/// At a library's end, once nothing of the program uses the runtime: it
-/// ends, its threads with it, and `SIGPIPE` does what it did before.
+/// The users of the runtime that are neither tasks nor turns of the host's
+/// futures, in a library, which its end shuts out and waits out (`close`).
+static USERS: Gate = Gate::new();
+/// What tells those of them that wait in the runtime that the end closed it.
+static CLOSING: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// A use of the runtime by a thread that runs no task and no turn of the
+/// host's futures, until it drops.
+pub(crate) struct Using {
+    _inside: Option<Inside<'static>>,
+}
+
+impl Using {
+    pub(crate) fn runtime(&self) -> &'static tokio::runtime::Runtime {
+        built()
+    }
+}
+
+/// The runtime, for a thread that runs no task and no turn of the host's
+/// futures: a process's feeder and forwarder, a job of the I/O pool, the
+/// collector. None once a library's end closed it (`close`). The end closes
+/// it only after the library's tasks have ended and its turns are closed:
+/// no code of the program runs then, so none sees a refusal, but only the
+/// runtime's own threads, which give up what they did, as at a cancelled
+/// wait. A program never closes it: there it counts nothing, and costs a
+/// load and a branch.
+pub(crate) fn using() -> Option<Using> {
+    using_in(crate::library())
+}
+
+/// `using`, in a library or in a program.
+fn using_in(library: bool) -> Option<Using> {
+    if !library {
+        return Some(Using { _inside: None });
+    }
+    USERS.enter().map(|inside| Using { _inside: Some(inside) })
+}
+
+/// What `future` gives, waited for in the runtime by a thread that runs no
+/// task; none once a library's end closed the runtime, which ends the wait
+/// as it closes.
+pub(crate) fn outside<T>(future: impl Future<Output = T>) -> Option<T> {
+    outside_in(crate::library(), future)
+}
+
+/// `outside`, in a library or in a program.
+fn outside_in<T>(library: bool, future: impl Future<Output = T>) -> Option<T> {
+    use std::task::Poll;
+    let using = using_in(library)?;
+    if !library {
+        return Some(block_outside(using.runtime(), future));
+    }
+    let mut closing = std::pin::pin!(CLOSING.notified());
+    // Told before it looks: a close after the look tells it, and one before
+    // told the others under the lock that this takes, which the look sees.
+    closing.as_mut().enable();
+    if USERS.is_closed() {
+        return None;
+    }
+    let mut future = std::pin::pin!(future);
+    block_outside(
+        using.runtime(),
+        std::future::poll_fn(|context| {
+            if let Poll::Ready(value) = future.as_mut().poll(context) {
+                return Poll::Ready(Some(value));
+            }
+            closing.as_mut().poll(context).map(|()| None)
+        }),
+    )
+}
+
+/// At a library's end, once its tasks have ended and its turns are closed,
+/// while the runtime and the workers' poll still run: no other user is let
+/// in, those that wait in the runtime stop, and the end waits for every
+/// user to leave. Nothing asks for the runtime after it, which `stop` then
+/// frees once.
+pub(crate) fn close() {
+    USERS.shut();
+    CLOSING.notify_waiters();
+    USERS.wait_out();
+}
+
+/// The library starts again: its runtime is there for its users, as at its
+/// first start.
+pub(crate) fn open() {
+    USERS.open();
+}
+
+/// At a library's end, once nothing uses the runtime (`close`): it ends, its
+/// threads with it, and `SIGPIPE` does what it did before.
 pub(crate) fn stop() {
     let runtime = RUNTIME.swap(std::ptr::null_mut(), Ordering::AcqRel);
     if runtime.is_null() {
@@ -215,20 +315,21 @@ pub(crate) fn end() {
     }
 }
 
-/// What a future gives on the HTTP runtime, to a thread that runs no task.
-/// Never inlined: `block_on` sets the runtime's thread-locals, and in a
-/// function whose task may wait and go on on another thread their
-/// addresses would be taken once, for both.
+/// What a future gives on `runtime`, the HTTP runtime, to a thread that
+/// runs no task. Never inlined: `block_on` sets the runtime's
+/// thread-locals, and in a function whose task may wait and go on on
+/// another thread their addresses would be taken once, for both.
 #[inline(never)]
-pub(crate) fn block_outside<T>(future: impl Future<Output = T>) -> T {
-    runtime().block_on(future)
+fn block_outside<T>(runtime: &'static tokio::runtime::Runtime, future: impl Future<Output = T>) -> T {
+    runtime.block_on(future)
 }
 
 /// What a future gives when the current task waits for it on the HTTP
-/// runtime; `None` when the task is cancelled, which drops the future.
+/// runtime; `None` when the task is cancelled, which drops the future, or,
+/// on a thread that runs no task, once a library's end closed the runtime.
 pub(crate) fn wait<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> Option<T> {
     if current().is_null() {
-        return Some(block_outside(future));
+        return outside(future);
     }
     // Wakes the task when the future ends or is dropped.
     struct Done {
@@ -1150,5 +1251,39 @@ mod tests {
         assert_eq!(Body::size(&Ok(Some(bytes::Bytes::from_static(b"hello")))), Some(5));
         assert_eq!(Body::size(&Ok(None)), Some(0));
         assert_eq!(Body::size(&Err(("body", String::new()))), None);
+    }
+
+    /// At a library's end the runtime of HTTP closes to the threads that
+    /// run no task: one that waits in it stops, the close waits for it to
+    /// leave, and none is let in after, until the library starts again. A
+    /// program's use is never refused.
+    #[test]
+    fn a_closed_runtime_ends_its_waits_and_lets_none_in() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+        let bound = Duration::from_secs(10);
+        let (began, beginning) = channel();
+        let (gave, given) = channel();
+        let waiter = std::thread::spawn(move || {
+            let value = super::outside_in(true, async {
+                let _ = began.send(());
+                std::future::pending::<i32>().await
+            });
+            let _ = gave.send(value);
+        });
+        beginning.recv_timeout(bound).expect("the wait did not begin within 10 s");
+        let (closed, closing) = channel();
+        std::thread::spawn(move || {
+            super::close();
+            let _ = closed.send(());
+        });
+        closing.recv_timeout(bound).expect("the close did not return within 10 s");
+        assert_eq!(given.recv_timeout(bound), Ok(None), "the wait did not end with the close");
+        waiter.join().unwrap();
+        assert!(super::using_in(true).is_none(), "a user was let in after the close");
+        assert_eq!(super::outside_in(true, async { 1 }), None, "a wait began after the close");
+        assert!(super::using_in(false).is_some(), "a program's use was refused");
+        super::open();
+        assert_eq!(super::outside_in(true, async { 1 }), Some(1), "the runtime did not open again");
     }
 }
