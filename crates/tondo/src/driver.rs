@@ -1531,7 +1531,9 @@ pub fn compile(
     drop(lowering);
     let triple = target.map(Target::triple);
     let (types, sources) = (&program.types, &analysis.sources);
-    after("lower", &bodies, types, sources);
+    // A live build is checked here alone: it is never optimized.
+    crate::verify::verify("lower", &bodies, types, sources, live.is_some());
+    crate::mir_text::dump("lower", &bodies, types, sources);
     if !debug && !analysis.meta {
         let _passes = crate::times::part("MIR passes");
         optimize(&mut bodies, program, sources, regions(analysis));
@@ -1798,7 +1800,7 @@ fn optimize(bodies: &mut Vec<crate::mir::Body>, program: &crate::hir::Program, s
     // In most programs no text is only measured: a debug build checks the
     // MIR again only when the pass changed it.
     if crate::measured::measured(bodies, types) {
-        crate::verify::verify("measured", bodies, types, sources);
+        crate::verify::verify("measured", bodies, types, sources, false);
     }
     crate::mir_text::dump("measured", bodies, types, sources);
     crate::takes::takes(bodies, types, program);
@@ -1884,10 +1886,10 @@ fn passed(stage: &str, bodies: &mut [crate::mir::Body], types: &crate::types::Ty
     after(stage, bodies, types, sources);
 }
 
-/// After lowering and each pass: the MIR checked, in a debug build of
-/// `tondo`, and written as `TONDO_DUMP_MIR` asks.
+/// After each pass: the MIR checked, in a debug build of `tondo`, and
+/// written as `TONDO_DUMP_MIR` asks. A live build runs no pass.
 fn after(stage: &str, bodies: &[crate::mir::Body], types: &crate::types::Types, sources: &SourceMap) {
-    crate::verify::verify(stage, bodies, types, sources);
+    crate::verify::verify(stage, bodies, types, sources, false);
     crate::mir_text::dump(stage, bodies, types, sources);
 }
 

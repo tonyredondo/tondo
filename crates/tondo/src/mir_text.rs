@@ -222,6 +222,7 @@ fn rvalue_text(rvalue: &Rvalue, types: &Types) -> String {
         }
         Rvalue::Spawn(body, _, false) => format!("spawn {}", operand_text(body)),
         Rvalue::Spawn(body, _, true) => format!("spawn detached {}", operand_text(body)),
+        Rvalue::Started(join) => format!("started {}", operand_text(join)),
         Rvalue::TaskOp(op, operands, ..) => format!("{op:?}({})", list(operands)),
         Rvalue::Concat(pieces) => {
             let pieces: Vec<String> = pieces

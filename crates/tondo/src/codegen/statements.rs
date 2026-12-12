@@ -778,6 +778,10 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 let arguments = [object, kind, size, align, release, visit, failed, show];
                 Val::Scalar(self.e.call_rt(Rt::Spawn, &arguments).unwrap())
             }
+            Rvalue::Started(join) => {
+                let join = self.scalar(join);
+                Val::Scalar(self.e.fb.ins().icmp_imm_u(IntCC::NotEqual, join, 0))
+            }
             Rvalue::Select(cases, blocking, span) => Val::Scalar(self.select(cases, *blocking, *span)),
             // A live build's patches link only the runtime's functions.
             Rvalue::Cancelled if self.e.cg.live() => Val::Scalar(self.e.call_rt(Rt::Cancelled, &[]).unwrap()),

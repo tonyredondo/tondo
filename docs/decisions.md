@@ -11355,40 +11355,62 @@ before the deadline's timer could, it gives every place back, each to
 the next task that waits, and starts nothing. So it does in a `defer`,
 whose waits a passed deadline ends, while a cancelled task's `defer`
 without a `within` still takes places that are free. Even a cancelled
-task's cleanup can set a deadline of its own. Where any caller can enter a limit, the compiler checks a spawn
-that may wait for cancellation once the frame owns its join, and before
-that for unwinding when the task can unwind: under a `within` with a
-deadline, a `recover`, or in a live build. A function that starts no
-such task keeps its code, as does a program that enters no limit. A
-detached task takes no place, and its spawn no check. A debug build's
-verifier holds every spawn that may wait to its checks before its join
-is used. A live build checks every spawn as if a limit could be entered,
-as a frame of older code may be within one that the new code no longer
-enters, and a live reload does not run again a statement that may wait,
-as one that starts a task under a limit or calls a function that may
-wait: the code an entry runs again asks nothing after it, so a wait cut
-short there would leave the frame a value made up. That frame stays on
-its old code, and the reload says why.
+task's cleanup can set a deadline of its own. Where any caller can enter
+a limit, the compiler tests whether a spawn that may wait gave a join,
+and only where it gave none does the task stop there: it asks whether it
+unwinds, when it can, under a `within` with a deadline, a `recover`, or
+in a live build, then returns as a cancelled task does, through cleanups
+that hold no join. Where it gave one, the frame owns it and the task goes
+on to its next wait, even when it was cancelled meanwhile: a spawn whose
+wait ended, or that took no place, is no wait to stop at (11.15). Asking
+there whether the task was cancelled, as the compiler first did, stopped
+a task at a spawn that a limit elsewhere in the program made no wait at
+all. A function that starts no such task, and calls none that may wait,
+keeps its code, as does a program that enters no limit; a call of one
+that starts such a task is still followed by the check of a call that
+may wait, as that function returns through a cancellation's way. A
+detached task takes no place, and its spawn no test. A debug build's
+verifier holds every spawn that may wait to its test before its join is
+used, to a branch on what the test said, and, where it gave no join, to
+reading nothing of it and to asking first whether the task unwinds, in a
+program that does, and in a live build whether or not it enters a limit.
+The pass that gives an array room before a counted loop reads the way
+with no join as it reads a cancellation's. A live build tests every
+spawn as if a limit could be entered, as a frame of older code may be
+within one that the new code no longer enters, and a live reload does
+not run again a statement that may wait, as one that starts a task under
+a limit or calls a function that may wait: the code an entry runs again
+asks nothing after it, so a wait cut short there would leave the frame a
+value made up. That frame stays on its old code, and the reload says
+why.
 
 tasks_limit_interrupted.to keeps the place taken until the deadline or
 an alarm ends the wait. The test in observe.rs cancels the spawner once
 a dump shows it waiting; tasks_limit_spawner_cancelled.to cancels it
-once its spawn took a place, before its next statement, and
+once its spawn took a place, before its next statement, which it runs
+and in which it sees the cancellation, and
 tasks_limit_woken_cancelled.to once it was woken for one.
-tests/scheduler.rs holds a spawn where it took its places, through
-`TONDO_RT_STALLS_HOLD`, which holds one pass of a stall point until the
-test takes away the file it leaves: while its deadline passes, outside a
-`defer` and in a cancelled task's under grace, and, under two limits,
-while it is cancelled. The spawn started its task each time before, and
-now starts none, and the next task that waits gets the place.
-tasks_limit_detached.to starts a detached task in a function under a
-limit, in a debug build as in a release one. tests/live.rs refuses such a
-statement written as a spawn, as a call of a function that starts a task
-and as a call of a function value; and it keeps safe an old frame inside
-a limit that a patch took out, cancelled while the new code it calls
-waits for a place, which faulted on a null join before. waits.rs checks the waits
-on other tasks in the runtime's sources, including the few whose result
-has no count and whose plain check can start the unwinding itself.
+tasks_spawn_without_a_place_goes_on.to starts a task that takes no place
+in a cancelled task of a program with a limit elsewhere, which stopped
+there before, and now goes on to its next wait; verify.rs's test takes
+out each part of what the verifier holds a spawn to, in a live build
+too, and finds it gone. tasks_limit_reserved.to pushes the join of such
+a spawn in every turn of a counted loop, which takes room for all of
+them before it. tests/scheduler.rs holds a spawn where it took its
+places, through `TONDO_RT_STALLS_HOLD`, which holds one pass of a stall
+point until the test takes away the file it leaves: while its deadline
+passes, outside a `defer` and in a cancelled task's under grace, and,
+under two limits, while it is cancelled. The spawn started its task each
+time before, and now starts none, and the next task that waits gets the
+place. tasks_limit_detached.to starts a detached task in a function
+under a limit, in a debug build as in a release one. tests/live.rs
+refuses such a statement written as a spawn, as a call of a function
+that starts a task and as a call of a function value; and it keeps safe
+an old frame inside a limit that a patch took out, cancelled while the
+new code it calls waits for a place, which faulted on a null join
+before. waits.rs checks the waits on other tasks in the runtime's
+sources, including the few whose result has no count and whose plain
+check can start the unwinding itself.
 
 ## The code the toolchain writes binds names of its own
 

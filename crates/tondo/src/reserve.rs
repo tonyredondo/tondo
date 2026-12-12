@@ -205,23 +205,30 @@ fn refilled(blocks: &[BlockData], block: usize, from: usize, array: Local) -> bo
 }
 
 /// Where a block goes when its task unwinds a panic or is cancelled, as the
-/// checks that end it say, rather than on.
+/// checks that end it say, rather than on: also where a spawn that may wait
+/// for a place gave no join, as a cancellation, a deadline or an alarm
+/// ended that wait (11.17).
 fn abnormal(block: &BlockData) -> Option<usize> {
-    let Terminator::Branch(Operand::Copy(condition), to, _) = &block.terminator else { return None };
+    let Terminator::Branch(Operand::Copy(condition), to, otherwise) = &block.terminator else { return None };
+    if !condition.path.is_empty() {
+        return None;
+    }
     let defined = |local: Local| {
         block.stmts.iter().rev().find_map(|statement| match statement {
             Statement::Assign(place, rvalue, _) if place.path.is_empty() && place.local == local => Some(&**rvalue),
             _ => None,
         })
     };
-    let asked = match defined(condition.local)? {
-        Rvalue::Unwinding | Rvalue::UnwindingOwn => true,
-        Rvalue::Binary(BinOp::Eq, Operand::Copy(flag), Operand::Const(_)) => {
-            matches!(defined(flag.local), Some(Rvalue::Cancelled))
+    match defined(condition.local)? {
+        Rvalue::Unwinding | Rvalue::UnwindingOwn => Some(to.0 as usize),
+        Rvalue::Binary(BinOp::Eq, Operand::Copy(flag), Operand::Const(_))
+            if matches!(defined(flag.local), Some(Rvalue::Cancelled)) =>
+        {
+            Some(to.0 as usize)
         }
-        _ => false,
-    };
-    (asked && condition.path.is_empty()).then_some(to.0 as usize)
+        Rvalue::Started(_) => Some(otherwise.0 as usize),
+        _ => None,
+    }
 }
 
 /// A push to an array once in each turn of a counted loop that leaves only

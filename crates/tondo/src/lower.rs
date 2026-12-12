@@ -97,12 +97,9 @@ pub fn drop_dead_checks(bodies: &mut [Body], types: &Types) {
             // A `defer` run as code goes on may end with its own panic.
             let ends_defer = matches!(statement, Statement::Assign(_, rvalue, _)
                 if matches!(**rvalue, Rvalue::Call(hir::Callee::Std(hir::StdFn::DeferEnd), _)));
-            // Only a spawn that may have waited has a check.
-            let spawned = matches!(statement, Statement::Assign(_, r, _) if matches!(**r, Rvalue::Spawn(_, _, false)));
             if !matches!(**rvalue, Rvalue::Unwinding | Rvalue::UnwindingOwn)
                 || condition != asked
                 || may_panic(types, &place_ty, statement)
-                || spawned
                 || ends_defer
                 || crate::verify::rethrower(types, held, statement, &place_ty).is_some()
             {
@@ -285,6 +282,7 @@ pub(crate) fn may_panic(types: &Types, place_ty: &dyn Fn(&Place) -> Ty, statemen
                     | Rvalue::Layout(..)
                     | Rvalue::Erase(..)
                     | Rvalue::Spawn(..)
+                    | Rvalue::Started(_)
                     | Rvalue::Cancelled
                     | Rvalue::Unwinding
                     | Rvalue::UnwindingOwn
@@ -1153,20 +1151,27 @@ impl Builder<'_> {
         if detached || self.cleaning > 0 || !self.waits.is_some_and(|w| w.limits) {
             return self.temp(e.ty, spawn, e.span);
         }
-        // A wait for a place that ended early gives no join. A deadline or
-        // an alarm unwinds, so it is checked before the frame owns the
-        // join; a cancellation returns through the frame's cleanups, which
-        // let go of no join as of nothing. Only a `within` with a deadline,
-        // a `recover` or a live build makes a task unwind: without them,
-        // only the cancellation is checked. The body was moved, so this
-        // wait cannot start again.
+        // A wait for a place that ended early gives no join, and only then
+        // does the task stop here: one that took its places, or needed
+        // none, goes on to its next wait even when cancelled (11.15). A
+        // deadline or an alarm unwinds; a cancellation returns through the
+        // frame's cleanups, which let go of no join, as the frame owns it
+        // only once there is one. Only a `within` with a deadline, a
+        // `recover` or a live build makes a task unwind. The body was
+        // moved, so this wait cannot start again.
         let join = self.new_local(e.ty);
         self.assign(Place::local(join), spawn, e.span);
+        self.waited += 1;
+        let started = self.temp(Ty::BOOL, Rvalue::Started(Operand::local(join)), e.span);
+        let (refused, next) = (self.new_block(), self.new_block());
+        self.terminate(Terminator::Branch(started, next, refused));
+        self.switch_to(refused);
         if self.recovering {
             self.unwind_check();
         }
+        self.cancel_return(e.span);
+        self.switch_to(next);
         self.own(join);
-        self.cancellation_point(e.span, false);
         Operand::local(join)
     }
 
@@ -1766,18 +1771,7 @@ impl Builder<'_> {
         let (unwind, next) = (self.new_block(), self.new_block());
         self.terminate(Terminator::Branch(cancelled, unwind, next));
         self.switch_to(unwind);
-        let result = match self.ret {
-            Some(ret) => {
-                self.push(Statement::Clear(ret));
-                Operand::local(ret)
-            }
-            None => Operand::Const(Const::Unit),
-        };
-        self.cleaning += 1;
-        self.cleanup_to(0, 0);
-        self.std_call(hir::StdFn::CancelReturn, span);
-        self.cleaning -= 1;
-        self.terminate(Terminator::Return(result));
+        self.cancel_return(span);
         self.switch_to(next);
         // What the statement made since it started goes, and it starts
         // again, unless it gave a binding away.
@@ -1794,6 +1788,24 @@ impl Builder<'_> {
         self.start_again(again);
         self.cleaning -= 1;
         self.switch_to(next);
+    }
+
+    /// Where a wait ended by a cancellation goes: the function returns as
+    /// a `return` does, releasing what it owns and running its cleanups,
+    /// with zeros its caller never uses (11.15).
+    fn cancel_return(&mut self, span: Span) {
+        let result = match self.ret {
+            Some(ret) => {
+                self.push(Statement::Clear(ret));
+                Operand::local(ret)
+            }
+            None => Operand::Const(Const::Unit),
+        };
+        self.cleaning += 1;
+        self.cleanup_to(0, 0);
+        self.std_call(hir::StdFn::CancelReturn, span);
+        self.cleaning -= 1;
+        self.terminate(Terminator::Return(result));
     }
 
     /// In a live build, where a statement starts (toolchain 7.10). The

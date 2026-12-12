@@ -1,0 +1,26 @@
+// A counted loop that pushes a task started under a limit in every turn
+// takes room for all of them before it starts, as any other counted loop
+// does: the way a spawn takes when its wait for a place ended early, and it
+// gave no join, leaves the function as a cancellation does, not the loop
+// before its last turn (11.17).
+import std.console
+import std.tasks
+
+fn square(i: Int): Int {
+    i * i
+}
+
+fn main() {
+    let jobs =
+        within tasks.limit(4) {
+            var jobs: Array[Join[Int]] = []
+            for i in 0..100 {
+                jobs.push(spawn square(i))
+            }
+            jobs
+        }
+    console.println("{jobs.wait().sum()}")
+}
+
+// expect-stdout: 328350
+// expect-optimization: 18:17 reserved takes room for every turn before the loop

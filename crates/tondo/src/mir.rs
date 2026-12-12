@@ -434,6 +434,9 @@ pub enum Rvalue {
     /// second marks a detached task, which takes no place of a limit and so
     /// never waits (11.17).
     Spawn(Operand, bool, bool),
+    /// Whether a `Spawn` that may wait for a place gave a join: none when
+    /// its wait ended early, and it started no task (11.17).
+    Started(Operand),
     /// Gives the runner the members of a suite: each node of the test tree
     /// with the `fn()` value that runs it, taken as `Spawn` takes its body.
     TestMembers(Vec<(u32, Operand, bool)>),
@@ -1003,7 +1006,8 @@ pub(crate) fn rvalue_places(rvalue: &Rvalue, visit: &mut impl FnMut(&Place)) {
         | Rvalue::Length(o)
         | Rvalue::Fixed(o, _)
         | Rvalue::Erase(o, ..)
-        | Rvalue::Spawn(o, ..) => operand(o, visit),
+        | Rvalue::Spawn(o, ..)
+        | Rvalue::Started(o) => operand(o, visit),
         Rvalue::Binary(_, a, b) | Rvalue::Exact(_, a, b) => {
             operand(a, visit);
             operand(b, visit);

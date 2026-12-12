@@ -1,9 +1,11 @@
 // A task cancelled after its spawn under a limit took a place, before its
-// next statement, owns the join all the same (11.15, 11.17): it skips that
-// statement, and as it ends it cancels the task it started, which runs its
-// cleanup and gives the place back for the next spawn. Seed 3 runs the task
-// that was started, then the main task, which cancels the spawner, before
-// the spawner goes on.
+// next statement, owns the join all the same (11.15, 11.17): the spawn's
+// wait ended before the cancellation came, so the task goes on to its next
+// wait and stops there, and as it ends it cancels the task it started,
+// which runs its cleanup and gives the place back for the next spawn. Seed
+// 3 runs the task that was started, then the main task, which cancels the
+// spawner, before the spawner goes on: its next statement says that it saw
+// the cancellation then, as `continued 2`.
 import std.console
 import std.sync
 import std.tasks
@@ -25,7 +27,7 @@ fn parent(
 ) {
     within limit {
         let job = spawn child(ready, gate, cleanup)
-        continued.store(1)
+        continued.store(if tasks.cancelled() { 2 } else { 1 })
         job.wait()
     }
 }
@@ -50,5 +52,5 @@ fn main() {
 // expect-env: TONDO_RT_SCHEDULE=3
 // expect-no-schedule: seed 3 is the order that cancels the spawner between its spawn and its next statement
 // expect-no-replay: a recording takes a seed of its own, and seed 3 is the order this case is about
-// expect-stdout: cleanup 1, continued 0
+// expect-stdout: cleanup 1, continued 2
 // expect-stdout: the place was given back

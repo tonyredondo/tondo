@@ -1,0 +1,29 @@
+// A spawn that takes no place waits for nothing, so a cancelled task does
+// not stop there (11.15, 11.17), even in a program that makes a limit
+// elsewhere: it starts its task, goes on, and stops at its next wait. A
+// limit is not inherited, so the task started within one starts its own
+// within none. It computes, waiting for nothing, until it sees its
+// cancellation, so it reaches the spawn cancelled whichever task runs first.
+import std.console
+import std.sync
+import std.tasks
+
+fn noop() {}
+
+fn parent(wrote: sync.Atomic[Int]) {
+    for not tasks.cancelled() {}
+    let job = spawn noop()
+    wrote.store(1)
+    job.wait()
+}
+
+fn main() {
+    let wrote = sync.Atomic(0)
+    let job = within tasks.limit(1) { spawn parent(wrote) }
+    job.cancel()
+    console.println("wrote {wrote.load()}")
+}
+
+// expect-no-schedule: a seeded order runs the tasks on one worker, which the computation would keep from main
+// expect-no-replay: a recording runs under a seed, on one worker, which the computation would keep from main
+// expect-stdout: wrote 1

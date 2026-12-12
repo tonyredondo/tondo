@@ -527,9 +527,18 @@ fn block_cost(block: &BlockData) -> usize {
     }
 }
 
-/// Where the check that ends the block unwinds to, if one does.
+/// Where the check that ends the block unwinds to, if one does: after a
+/// statement, or alone, as where a spawn gave no join.
 fn checked(block: &BlockData) -> Option<BlockId> {
-    block.stmts.len().checked_sub(2).and_then(|at| unwinds(block, at))
+    let [.., Statement::Assign(asked, rvalue, _)] = &block.stmts[..] else { return None };
+    match &block.terminator {
+        Terminator::Branch(Operand::Copy(condition), unwind, _)
+            if condition == asked && matches!(**rvalue, Rvalue::Unwinding | Rvalue::UnwindingOwn) =>
+        {
+            Some(*unwind)
+        }
+        _ => None,
+    }
 }
 
 /// The blocks a call runs unless a panic unwinds it (15.9).
@@ -1106,13 +1115,15 @@ fn past_cancellation(blocks: &[BlockData], next: BlockId, callee: &Body) -> Bloc
     *after
 }
 
-/// Whether a function may wait, and so be cancelled there.
+/// Whether a function may wait, and so be cancelled there: it asks
+/// whether its task was, or whether a spawn whose wait for a place may
+/// end early started its task.
 fn waits(callee: &Body) -> bool {
     callee
         .blocks
         .iter()
         .flat_map(|b| &b.stmts)
-        .any(|s| matches!(s, Statement::Assign(_, r, _) if matches!(**r, Rvalue::Cancelled)))
+        .any(|s| matches!(s, Statement::Assign(_, r, _) if matches!(**r, Rvalue::Cancelled | Rvalue::Started(_))))
 }
 
 /// How the callee's locals are the caller's: a parameter is the argument,
@@ -1255,7 +1266,8 @@ pub(crate) fn visit_rvalue(rvalue: &mut Rvalue, f: &mut impl FnMut(&mut Place)) 
         | Rvalue::Length(o)
         | Rvalue::Fixed(o, _)
         | Rvalue::Erase(o, ..)
-        | Rvalue::Spawn(o, ..) => visit_operand(o, f),
+        | Rvalue::Spawn(o, ..)
+        | Rvalue::Started(o) => visit_operand(o, f),
         Rvalue::Binary(_, a, b) | Rvalue::Exact(_, a, b) => {
             visit_operand(a, f);
             visit_operand(b, f);

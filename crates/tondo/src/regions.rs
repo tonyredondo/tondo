@@ -2548,6 +2548,7 @@ impl Flow {
                         | Rvalue::ArrayOp(..)
                         | Rvalue::CheckRegion(..)
                         | Rvalue::Length(_)
+                        | Rvalue::Started(_)
                         | Rvalue::StrOp(..)
                         | Rvalue::Pointer(..)
                         | Rvalue::MapOp(..) => {
@@ -3087,6 +3088,7 @@ fn fate_of(
                     | Rvalue::Slice(..)
                     | Rvalue::CheckRegion(..)
                     | Rvalue::Length(_)
+                    | Rvalue::Started(_)
                     | Rvalue::StrOp(..)
                     | Rvalue::Pointer(..)
                     | Rvalue::MapOp(..) => {}
