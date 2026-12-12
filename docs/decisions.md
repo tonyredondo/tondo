@@ -13363,3 +13363,44 @@ as Mach-O takes addresses that ELF loads from the table of addresses.
 The maintainer approved on 2026-12-11 the sentences of toolchain 7.19 on
 what the check reads, what counts as a use and what it does not follow,
 and the guide's.
+
+## The thread-local check is held on each target's own machine code
+
+After the previous decision landed, the check refused eight places on
+aarch64 Linux, in the glibc runtime and the musl one alike, that it
+found nowhere on x86-64 Linux or on macOS. On aarch64, LLVM reads the
+thread's pointer once in a function (`mrs xN, tpidr_el0`) and keeps it,
+or a slot of the frame that holds it, across calls, where x86-64 and
+Mach-O take the address again at each read. Three things followed.
+
+A memory operand that adds the thread's pointer and a thread-local's
+offset is a use of that thread-local, named by it. `io::polled` restores
+`HELD` with `str x24, [x23, x22]`, both registers kept across the poll.
+The check named that use by the pointer, so `HELD`'s entry in `ALLOWED`
+did not match it.
+
+A value given to a function that never returns is not a use, and a call
+to one ends the path. The runtime is built with `panic=abort`, so such a
+function ends the program. In `dump`, the thread's pointer reached
+`alloc::raw_vec::handle_error` through a slot that another path uses for
+a size. The check knew which of the runtime's own functions never
+return. The ones outside its objects, which it does not read, are named
+in `ENDING`: Rust's that end the program on a failure, and C's ends of
+the process. The check does not follow what such a function reads
+through a stale address before the program ends.
+
+`dump`'s other two places were real. The keys of its JSON's hash maps
+(`RandomState`'s `KEYS`) were read through the thread's pointer kept
+from before the program's code that the dump runs: the Show of the
+tasks' contexts and of the failures nobody read, either of which may
+switch the task. Now `dump` only gathers, and `written`, never inlined,
+builds the JSON on the thread the task is on by then. The other way was
+to make that code unable to move its task, with an entry of `ALLOWED`
+for `dump`. That would change how the program's code behaves during a
+dump, only to keep one function's machine code as it is. The split
+changes nothing the program sees.
+
+A `tondo` checks only a runtime of its own architecture, as its
+disassembler decodes that one alone. A change to the check or to the
+runtime's thread-locals therefore runs `local.sh`'s emulated stage
+before its push, as AGENTS.md says.
