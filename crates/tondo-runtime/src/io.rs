@@ -712,6 +712,13 @@ impl Host for Stdin {
             return self.read(buffer);
         }
         if !input.reading {
+            // Nor once a library's end has begun: a thread that is neither
+            // a task nor a turn, as a process's feeder, would give the
+            // pool a read there that the end waits for while the input is
+            // silent, or that no thread takes. It ends as its wait would.
+            if super::server::ending() {
+                return Err(ErrorKind::Interrupted.into());
+            }
             input.reading = true;
             // Output written so far is delivered before waiting for input.
             super::flush_stdout();
@@ -2589,6 +2596,93 @@ mod tests {
         crate::tasks::stop_runtime();
         assert!(queued.load(SeqCst), "the close was not left queued after the drain");
         assert!(set_within(&closed, std::time::Duration::ZERO), "the close queued after the drain did not run");
+    }
+
+    /// A thread of the runtime that reads the console's input once `go` is
+    /// set, as a process's feeder does (`process::feed`), and gives what
+    /// the read gave.
+    fn feeder() -> (Latch, std::sync::mpsc::Receiver<std::io::Result<Option<usize>>>) {
+        let (go, (gave, given)) = (latch(), std::sync::mpsc::channel());
+        let going = go.clone();
+        drop(crate::tasks::spawn_thread(None, move || {
+            if set_within(&going, 2 * BOUND) {
+                let read = super::run(super::console_stream(2), |s| s.read(64 * 1024));
+                let _ = gave.send(read.map(|read| read.map(|bytes| bytes.len())));
+            }
+        }));
+        (go, given)
+    }
+
+    /// Lets a feeder read where a library's end is, and checks that the
+    /// read gave up as its wait would, and left no read of the console
+    /// begun nor a job in the pool.
+    fn reads_nothing_at_the_end(go: Latch, given: std::sync::mpsc::Receiver<std::io::Result<Option<usize>>>, at: &str) {
+        set(&go);
+        let read =
+            given.recv_timeout(BOUND).unwrap_or_else(|_| panic!("the feeder's read {at} did not return within 10 s"));
+        assert_eq!(
+            read.map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::Interrupted),
+            "the feeder's read {at} did not give up"
+        );
+        assert!(!super::console_input().reading, "the feeder {at} left a read of the console begun");
+        let pool = super::locked_pool();
+        assert_eq!((pool.jobs.len(), pool.threads), (0, 0), "the feeder {at} gave the pool a job");
+    }
+
+    /// The feeder of a library's process that reads the console once the
+    /// end has drained the pool, with the system refusing a thread once,
+    /// starts no read that no thread takes: the read gives up, and the
+    /// library started again reads the console's input to its end.
+    #[test]
+    fn a_librarys_end_starts_no_read_of_the_console_after_its_drains() {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !in_own_process("a_librarys_end_starts_no_read_of_the_console_after_its_drains", None) {
+            return;
+        }
+        crate::LIBRARY.store(true, SeqCst);
+        let (go, given) = feeder();
+        *crate::tasks::AFTER_DRAINS.lock().unwrap() = Some(Box::new(move || {
+            crate::tasks::THREADS_REFUSE_NEXT.store(1, SeqCst);
+            reads_nothing_at_the_end(go, given, "after the drains");
+        }));
+        crate::tasks::stop_runtime();
+        crate::tasks::THREADS_REFUSE_NEXT.store(0, SeqCst);
+        let (go, given) = feeder();
+        set(&go);
+        let read = given.recv_timeout(BOUND).expect("a read after the end did not return within 10 s");
+        assert_eq!(read.ok(), Some(None), "a read after the end did not read the input to its end");
+        crate::LIBRARY.store(false, SeqCst);
+    }
+
+    /// Nor between its drains, with a thread refused once, nor after them
+    /// with the thread given, where a read of a silent input would keep
+    /// the end waiting for its thread.
+    #[test]
+    fn a_librarys_end_starts_no_read_of_a_silent_console() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let path = "io::tests::a_librarys_end_starts_no_read_of_a_silent_console";
+        if !crate::alone_with_silent_input(path, |status, out, err| {
+            assert!(
+                status.success() && out.contains("1 passed"),
+                "the test {path} in its own process failed:\n{out}\n{err}"
+            );
+        }) {
+            return;
+        }
+        crate::LIBRARY.store(true, SeqCst);
+        let (go, given) = feeder();
+        *crate::tasks::BETWEEN_DRAINS.lock().unwrap() = Some(Box::new(move || {
+            crate::tasks::THREADS_REFUSE_NEXT.store(1, SeqCst);
+            reads_nothing_at_the_end(go, given, "between the drains");
+        }));
+        crate::tasks::stop_runtime();
+        crate::tasks::THREADS_REFUSE_NEXT.store(0, SeqCst);
+        let (go, given) = feeder();
+        *crate::tasks::AFTER_DRAINS.lock().unwrap() =
+            Some(Box::new(move || reads_nothing_at_the_end(go, given, "after the drains")));
+        crate::tasks::stop_runtime();
+        crate::LIBRARY.store(false, SeqCst);
     }
 
     /// A job queued while a thread of the pool starts counts on that thread

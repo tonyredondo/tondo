@@ -23,6 +23,11 @@ pub(super) fn say_stopping(on: bool) {
 #[cfg(test)]
 pub(crate) static BETWEEN_DRAINS: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> = std::sync::Mutex::new(None);
 
+/// For the tests: what the end runs once, after its last drain, as such a
+/// thread does that gives the pool work then.
+#[cfg(test)]
+pub(crate) static AFTER_DRAINS: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> = std::sync::Mutex::new(None);
+
 /// Ends the tasks and the threads of the runtime, once the calls of the
 /// library in progress on other threads have returned.
 pub(crate) fn stop_runtime() {
@@ -66,6 +71,10 @@ pub(crate) fn stop_runtime() {
     // what a feeder's poll let go: when the system gave no thread for them,
     // they wait in its queue, which this drain owns as the first did.
     crate::io::drain();
+    #[cfg(test)]
+    if let Some(after) = AFTER_DRAINS.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        after();
+    }
     STOPPING.store(true, Ordering::Release);
     // A thread that started as that was said is among those joined below.
     starts_settled();

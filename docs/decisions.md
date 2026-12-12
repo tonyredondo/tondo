@@ -14153,6 +14153,19 @@ refused thread does, an interrupted read, a body's frame that fails, the
 drain of an unread request skipped, no code of the program sees: the
 program's tasks have ended by then.
 
+Nor does the console's input start a read once the end has begun. A
+process's feeder whose input is the console gave the pool a read of it
+there, which no gate counted, and the sixth round of the heap check's
+reviews ran what came of it: with its thread refused once after the last
+drain, the read stayed queued and the console stayed marked as read, so
+that a read after the library started again waited for good, at the
+input's end too; between the drains, the second drain started its thread,
+which waited on a silent input, and the end with it; given its thread
+after them, the end's join waited on it. Main ended the host where the
+thread was refused. The read now gives up as its wait would, with
+`Interrupted`. One started before the end still holds the end while its
+input is silent, as on main.
+
 The admission is a count with a mark, the same `Gate` that closes the
 turns of the host's futures, and not a lock. A lock's read side would be a
 read-modify-write at each use in every program, where a program never
