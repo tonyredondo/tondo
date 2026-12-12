@@ -1,0 +1,45 @@
+// An operation the compiler does in place is deferred as any call: its
+// receiver and arguments are taken when the `defer` is registered, and it
+// runs when the scope ends (13.7).
+import std.console
+import std.sync
+
+fn free(permits: sync.Semaphore): Bool {
+    match permits.tryAcquire() {
+        some(permit) => {
+            permit.release()
+            true
+        }
+        none => false
+    }
+}
+
+fn main() {
+    let n = sync.Atomic(0)
+    let text = sync.Atomic("old")
+    {
+        defer n.store(1)
+        defer text.store("new")
+        console.println("inside {n.load()} {text.load()}")
+    }
+    console.println("after {n.load()} {text.load()}")
+    let (out, inbox) = channel[Int](1)
+    {
+        out.send(5)
+        defer out.close()
+    }
+    console.println("{inbox.receive()} {inbox.receive()}")
+    let permits = sync.Semaphore(1)
+    {
+        let permit = permits.acquire()
+        defer permit.release()
+        console.println("held {not free(permits)}")
+    }
+    console.println("released {not free(permits)}")
+}
+
+// expect-stdout: inside 0 old
+// expect-stdout: after 1 new
+// expect-stdout: some(5) none
+// expect-stdout: held true
+// expect-stdout: released false

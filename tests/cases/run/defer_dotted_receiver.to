@@ -34,3 +34,4 @@ fn main() {
 // expect-stdout: read 3
 // expect-stdout: before 0
 // expect-stdout: after 1
+// expect-warning: W1017 in a cancelled task this `defer` ends here

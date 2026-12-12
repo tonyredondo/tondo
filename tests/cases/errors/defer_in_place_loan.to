@@ -1,0 +1,9 @@
+// A deferred call cannot change its receiver in place: the loan would end
+// before the scope does (13.7).
+fn main() {
+    var xs = [1]
+    defer xs.push(2)
+    _ = xs
+}
+
+// expect-error: E1410 a deferred call cannot borrow: `xs.push(2)` changes its receiver in place, a loan that ends before the scope does; write `xs.push(2)` where the block ends instead

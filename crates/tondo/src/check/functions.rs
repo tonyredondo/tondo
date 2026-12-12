@@ -1009,7 +1009,7 @@ impl<'a> Checker<'a> {
                 self.closure_parts(cx, (&[], None, block), Some(unit), (true, false), false, span)
             }
             ast::Defer::Call(call) => {
-                let ast::ExprKind::Call { args, .. } = &call.kind else {
+                let ast::ExprKind::Call { callee, args } = &call.kind else {
                     self.diags.error(
                         "E1410",
                         call.span,
@@ -1026,6 +1026,7 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 let before = self.error_count();
+                let made = self.made();
                 let value = self.expr(cx, call, Some(Ty::UNIT));
                 if value.ty != Ty::UNIT && !self.types.has_error(value.ty) {
                     let message = format!(
@@ -1035,11 +1036,26 @@ impl<'a> Checker<'a> {
                     self.diags.error("E1410", call.span, message);
                     return None;
                 }
-                if let hir::ExprKind::Block(block) = &value.kind
-                    && block.stmts.iter().any(|s| matches!(s, hir::Stmt::LockSync { .. }))
+                // An operation the compiler does in place, as `lock.read(...)`
+                // or `sender.close()`, is no call that captures can make
+                // later: a closure around it is, which takes its receiver
+                // and arguments now (13.7) and is checked as a cleanup.
+                if !Self::made_by_call(&value)
                     && self.error_count() == before
+                    && matches!(callee.kind, ast::ExprKind::Field(..) | ast::ExprKind::Path(_))
                 {
-                    self.invocation(cx, call)
+                    self.unmake(made);
+                    let closure = self.invocation(cx, call, true);
+                    if self.types.closure_calls(closure.ty).is_some_and(|(mutates, _)| mutates) {
+                        // A `defer` block would change a copy that it captures.
+                        let code = self.sources.slice(call.span).to_string();
+                        let message = format!(
+                            "a deferred call cannot borrow: `{code}` changes its receiver in place, a loan that ends before the scope does; write `{code}` where the block ends instead"
+                        );
+                        self.diags.error("E1410", call.span, message);
+                        return None;
+                    }
+                    closure
                 } else {
                     self.deferred_call(value, span)?
                 }
@@ -1235,12 +1251,36 @@ impl<'a> Checker<'a> {
         self.diags.error("E1303", spawned.span, message);
     }
 
+    /// Whether a checked call is one that captures can make later, rather
+    /// than an operation the compiler does in place.
+    fn made_by_call(expr: &hir::Expr) -> bool {
+        match &expr.kind {
+            hir::ExprKind::Call(..) | hir::ExprKind::CallValue(..) | hir::ExprKind::Error => true,
+            hir::ExprKind::Arguments(block) => block.tail.as_deref().is_some_and(Self::made_by_call),
+            _ => false,
+        }
+    }
+
+    /// What checking has made so far: closures and diagnostics.
+    fn made(&self) -> (usize, usize) {
+        (self.closure_functions.len(), self.diags.list.len())
+    }
+
+    /// Forgets what a check made since `made`, whose result is dropped to
+    /// check the same code again: the closures it made, which nothing
+    /// calls, and the warnings the second check gives again.
+    fn unmake(&mut self, (closures, diagnostics): (usize, usize)) {
+        self.closure_functions.truncate(closures);
+        self.diags.list.truncate(diagnostics);
+    }
+
     /// A native operation made of several steps, such as taking a
     /// lock, calling its callback and releasing it. Only evaluation of
-    /// the receiver and arguments belongs to the enclosing function.
-    fn invocation(&mut self, cx: &mut FnCx, call: &ast::Expr) -> hir::Expr {
+    /// the receiver and arguments belongs to the enclosing function; the
+    /// rest is checked as the body of a cleanup when it is `deferred`.
+    fn invocation(&mut self, cx: &mut FnCx, call: &ast::Expr, deferred: bool) -> hir::Expr {
         let ast::ExprKind::Call { callee, args } = &call.kind else { unreachable!() };
-        let kind = ClosureKind { deferred: false, is_unsafe: false, test: false, infer_error: false };
+        let kind = ClosureKind { deferred, is_unsafe: false, test: false, infer_error: false };
         // The receiver as `call` resolves it: `a.b.method()` is a path whose
         // receiver is `a.b`, and so is a field of `self`.
         let receiver = match &callee.kind {
@@ -1290,24 +1330,18 @@ impl<'a> Checker<'a> {
             return Self::error_expr(span);
         }
         let before = self.error_count();
+        let made = self.made();
         let checked = self.expr(cx, call, None);
         // A method the compiler implements in place, as `lock.get()`, is no
         // call it can hand to a task: a closure around it is, made here and
         // called in the task, as the receiver and arguments are given now.
-        fn spawnable(expr: &hir::Expr) -> bool {
-            match &expr.kind {
-                hir::ExprKind::Call(..) | hir::ExprKind::CallValue(..) | hir::ExprKind::Error => true,
-                hir::ExprKind::Arguments(block) => block.tail.as_deref().is_some_and(spawnable),
-                _ => false,
-            }
-        }
-        let in_place = !spawnable(&checked);
-        if in_place
+        if !Self::made_by_call(&checked)
             && self.error_count() == before
             && let ast::ExprKind::Call { callee, .. } = &call.kind
             && matches!(callee.kind, ast::ExprKind::Field(..) | ast::ExprKind::Path(_))
         {
-            let closure = self.invocation(cx, call);
+            self.unmake(made);
+            let closure = self.invocation(cx, call, false);
             if self.types.closure_calls(closure.ty).is_some_and(|(mutates, _)| mutates) {
                 let message = "a task cannot borrow: this call changes its receiver in place; make the task return the new value instead";
                 self.diags.error("E1609", call.span, message);
