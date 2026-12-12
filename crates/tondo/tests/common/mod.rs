@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+pub mod confinement;
+
 /// The cache every program the tests run keeps its files in: kept builds,
 /// the runtime's archives, the compilers `--compiler` builds and a crash's
 /// dump. One for every test binary of the checkout, under the target's

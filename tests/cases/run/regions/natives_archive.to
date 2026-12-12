@@ -1,0 +1,92 @@
+// The runtime's extraction of an archive reads the names, kinds, link
+// targets, permissions and bodies `Archive.extract` gives it (`READING` in
+// regions.rs). Each loop extracts an archive its turn makes, read from
+// bytes a call writes, with a link whose header it writes too, into a
+// directory whose name the turn makes; what was written is read after the
+// loop, once the regions ended.
+
+import std.archive
+import std.console
+import std.fs
+import std.io
+import std.path
+
+fn noise(): Int {
+    var total = 0
+    for i in 0..200 {
+        let junk = "junk {i} {i} {i} {i}"
+        total += junk.length()
+    }
+    total
+}
+
+/// The bytes of `text`, then zeros up to `width`.
+fn field(text: String, width: Int): Array[Byte] {
+    var out = text.bytes()
+    for _ in out.length()..width {
+        out.push(Byte(0u8))
+    }
+    out
+}
+
+/// A tar's header of a link, which `archive.Writer` does not write: its
+/// checksum counts its own field as spaces.
+fn linkHeader(name: String, target: String): Array[Byte] {
+    let head = field(name, 100)
+        .concat(field("0000777", 8))
+        .concat(field("0000000", 8))
+        .concat(field("0000000", 8))
+        .concat(field("00000000000", 12))
+        .concat(field("00000000000", 12))
+    let kind = field("2", 1).concat(field(target, 100))
+    let sum = head.concat(kind).iter().map(b => Int(b)).reduce(0, (total, b) => total + b) + 8 * 32
+    head
+        .concat(field(sum.toString(radix: 8), 7))
+        .concat(field(" ", 1))
+        .concat(kind)
+        .concat(field("", 255))
+}
+
+/// A directory, a file in it and a link to the file, read from bytes this
+/// call writes.
+fn packed(i: Int): archive.Archive ! archive.ArchiveError {
+    let buffer = io.Buffer()
+    let tar = archive.writer(buffer.writer(), archive.Format.Tar)
+    tar.addDirectory("d{i}")?
+    tar.add("d{i}/f{i}.txt", "text {i} {i}".bytes(), permissions: 0o600)?
+    archive.read(
+        buffer.bytes().concat(linkHeader("d{i}/l{i}.txt", "f{i}.txt")).concat(field("", 1024)),
+    )
+}
+
+fn extracted(dir: String): String ! archive.ArchiveError {
+    var lines: Array[String] = []
+    for i in 0..3 {
+        let site = packed(i)?
+        site.extract(path.join(dir, "out{i}"))?
+        lines.push("{site.entries().length()}")
+    }
+    lines.join(" ")
+}
+
+fn main(): !(archive.ArchiveError | fs.FsError) {
+    let dir = fs.createTemporaryDirectory()?
+    let a = extracted(dir)?
+    let quiet = noise()
+    var later: Array[String] = []
+    for i in 0..3 {
+        let out = path.join(path.join(dir, "out{i}"), "d{i}")
+        let file = path.join(out, "f{i}.txt")
+        let link = path.join(out, "l{i}.txt")
+        later.push(
+            "{fs.readText(file)?} {fs.metadata(file)?.permissions == 0o600} {fs.readSymlink(link)?} {fs.readText(link)?}",
+        )
+    }
+    console.println("{a} {quiet}")
+    console.println(later.join(", "))
+    fs.remove(dir, recursive: true)?
+}
+
+// expect-optimization: 66:22 region goes in the region of a turn of the loop at line 64
+// expect-stdout: 3 3 3 3560
+// expect-stdout: text 0 0 true f0.txt text 0 0, text 1 1 true f1.txt text 1 1, text 2 2 true f2.txt text 2 2

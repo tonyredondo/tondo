@@ -3,9 +3,10 @@
 //! file by `#[path]`, and those of what unpacks or reads files below a
 //! root. `lay_out` makes them; `READS`, `LISTINGS`, `WRITES`, `DIRECTORIES`
 //! and `REMOVALS` say what each path asked below the root gives, in the
-//! order they are asked; `Outside` holds what lies beside the
-//! root to its names, bytes and modes; `replace_parent` swaps a directory of
-//! the root for a link that leaves it, between a resolution and its use.
+//! order they are asked, and `EXTRACTIONS` what archives extracted into it
+//! leave there (`left_behind`); `Outside` holds what lies beside the root to
+//! its names, bytes and modes; `replace_parent` swaps a directory of the
+//! root for a link that leaves it, between a resolution and its use.
 //! `reaching` finds the lines of a source that reach the disk by a path
 //! rather than through a root, which a test holds to a list with reasons.
 //!
@@ -194,6 +195,434 @@ pub const REMOVALS: &[RemoveCase] = &[
     remove("dir", true, true, "a directory is removed with its links, not what they name"),
 ];
 
+/// An entry of an archive that a row of `EXTRACTIONS` holds: a file with
+/// its text and permissions, a directory with its permissions, a link with
+/// its target, a tar's hard link with the entry it names, or an entry of
+/// another kind by its tar type, a character device `3`, a block device `4`
+/// or a FIFO `6`, which a zip says in its mode. Permissions of 0 are none.
+#[derive(Clone, Copy, Debug)]
+pub enum Item {
+    File(&'static str, &'static str, u32),
+    Directory(&'static str, u32),
+    Link(&'static str, &'static str),
+    HardLink(&'static str, &'static str),
+    Special(&'static str, u8),
+}
+
+/// What is at a path below the root after an extraction: a file with its
+/// text and permissions, a directory with its permissions, permissions of
+/// 0 being any, a link with its target, or nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    Text(&'static str, u32),
+    Directory(u32),
+    Link(&'static str),
+    Nothing,
+}
+
+/// The formats a row is written in: every one, or those that can hold its
+/// entries, the tars' or the zip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Formats {
+    All,
+    Tar,
+    Zip,
+}
+
+/// An archive extracted into the root, in a layout of its own: its
+/// entries, whether it extracts (`None`) or stops with a message that holds
+/// these words, and what is then below the root.
+#[derive(Clone, Copy)]
+pub struct ExtractCase {
+    pub name: &'static str,
+    pub formats: Formats,
+    pub entries: &'static [Item],
+    pub stops: Option<&'static str>,
+    pub found: &'static [(&'static str, Found)],
+    pub why: &'static str,
+}
+
+const fn file(path: &'static str, text: &'static str) -> Item {
+    Item::File(path, text, 0)
+}
+
+const fn directory(path: &'static str) -> Item {
+    Item::Directory(path, 0)
+}
+
+const fn link(path: &'static str, target: &'static str) -> Item {
+    Item::Link(path, target)
+}
+
+const fn text(text: &'static str) -> Found {
+    Found::Text(text, 0)
+}
+
+const fn extracts(
+    name: &'static str,
+    entries: &'static [Item],
+    found: &'static [(&'static str, Found)],
+    why: &'static str,
+) -> ExtractCase {
+    ExtractCase { name, formats: Formats::All, entries, stops: None, found, why }
+}
+
+const fn stops(
+    name: &'static str,
+    entries: &'static [Item],
+    stops: &'static str,
+    found: &'static [(&'static str, Found)],
+    why: &'static str,
+) -> ExtractCase {
+    ExtractCase { name, formats: Formats::All, entries, stops: Some(stops), found, why }
+}
+
+const fn only(formats: Formats, case: ExtractCase) -> ExtractCase {
+    ExtractCase { formats, ..case }
+}
+
+const OUTSIDE_LINK: &str = "points outside the archive";
+const OUTSIDE_ENTRY: &str = "would be written outside where the archive is extracted";
+const NOT_THERE: &str = "which is not there, or is a loop of links";
+const HARD_LINK: &str = "which extract does not make";
+
+/// Archives extracted into the root, each in a layout of its own.
+pub const EXTRACTIONS: &[ExtractCase] = &[
+    extracts(
+        "plain",
+        &[file("new.txt", "new"), directory("made"), file("made/deeper/new.txt", "deeper")],
+        &[("new.txt", text("new")), ("made", Found::Directory(0)), ("made/deeper/new.txt", text("deeper"))],
+        "files and directories below the root, with the directories they are in",
+    ),
+    extracts(
+        "permissions",
+        &[
+            Item::Directory("closed", 0o555),
+            Item::File("closed/inside.txt", "inside", 0o640),
+            Item::File("run.sh", "run", 0o750),
+        ],
+        &[
+            ("closed", Found::Directory(0o555)),
+            ("closed/inside.txt", Found::Text("inside", 0o640)),
+            ("run.sh", Found::Text("run", 0o750)),
+        ],
+        "a directory's permissions are given after what it holds is written",
+    ),
+    extracts(
+        "setuid",
+        &[Item::File("setuid.sh", "run", 0o4755), Item::Directory("setgid", 0o4755), Item::Directory("sticky", 0o1777)],
+        &[
+            ("setuid.sh", Found::Text("run", 0o755)),
+            ("setgid", Found::Directory(0o755)),
+            ("sticky", Found::Directory(0o777)),
+        ],
+        "without the setuid, setgid and sticky bits",
+    ),
+    extracts(
+        "zip-root",
+        &[Item::Directory("./", 0o700), file("inside.txt", "inside")],
+        &[("inside.txt", text("inside"))],
+        "the entry of the directory itself adds nothing, not even its permissions",
+    ),
+    extracts(
+        "last-wins",
+        &[file("twice.txt", "first"), file("twice.txt", "second"), link("turned", "file.txt"), file("turned", "file")],
+        &[("twice.txt", text("second")), ("turned", text("file"))],
+        "of two entries of one path, the later is written",
+    ),
+    extracts(
+        "last-link-wins",
+        &[file("turned", "file"), link("turned", "file.txt")],
+        &[("turned", Found::Link("file.txt"))],
+        "a later link replaces an earlier file of its path",
+    ),
+    stops(
+        "through-inside-link",
+        &[file("link-dir/through.txt", "through")],
+        "the link `link-dir`",
+        &[("dir/through.txt", Found::Nothing)],
+        "a link already there is not written through, even one that stays inside",
+    ),
+    stops(
+        "through-leaving-link",
+        &[file("escape-dir/new.txt", "away")],
+        "the link `escape-dir`",
+        &[],
+        "nor one that leaves",
+    ),
+    stops(
+        "through-absolute-link",
+        &[file("absolute-dir/new.txt", "away")],
+        "the link `absolute-dir`",
+        &[],
+        "nor an absolute one",
+    ),
+    stops(
+        "through-link-below",
+        &[file("dir/deep-escape-dir/new.txt", "away")],
+        "the link `dir/deep-escape-dir`",
+        &[],
+        "nor one below a directory",
+    ),
+    stops(
+        "directory-through-link",
+        &[directory("escape-dir/made")],
+        "the link `escape-dir`",
+        &[],
+        "a directory is not made through a link",
+    ),
+    stops(
+        "directory-at-link",
+        &[directory("link-dir")],
+        "the link `link-dir`",
+        &[("link-dir", Found::Link("dir"))],
+        "nor where a link is",
+    ),
+    stops(
+        "through-archive-link",
+        &[directory("sub"), link("alias", "sub"), file("alias/new.txt", "aliased")],
+        "the entry `alias/new.txt` would be written through the link `alias`",
+        &[("alias", Found::Nothing), ("sub", Found::Nothing)],
+        "an entry below a link of the archive stops it before anything is written",
+    ),
+    stops(
+        "through-archive-link-by-case",
+        &[link("Up", "dir"), file("up/new.txt", "cased")],
+        "the entry `up/new.txt` would be written through the link `Up`",
+        &[("up", Found::Nothing), ("Up", Found::Nothing)],
+        "a link of the archive is found whatever the case of its letters, as macOS finds it",
+    ),
+    stops(
+        "chain",
+        &[link("pivot", "."), link("escape", "pivot/../outside"), file("escape/payload", "changed")],
+        "the entry `escape/payload` would be written through the link `escape`",
+        &[("pivot", Found::Nothing), ("escape", Found::Nothing)],
+        "a chain of links that leaves stops it before anything is written",
+    ),
+    extracts(
+        "replaces-inside-link",
+        &[file("link-file", "replaced")],
+        &[("link-file", text("replaced")), ("file.txt", text(INSIDE))],
+        "a file replaces a link at its path, not what the link names",
+    ),
+    extracts(
+        "replaces-leaving-link",
+        &[file("escape-file", "replaced"), file("escape-dangling", "replaced")],
+        &[("escape-file", text("replaced")), ("escape-dangling", text("replaced"))],
+        "a link that leaves is replaced, and what it names left as it was",
+    ),
+    extracts(
+        "replaces-absolute-link",
+        &[file("absolute-out", "replaced")],
+        &[("absolute-out", text("replaced"))],
+        "an absolute link is replaced too",
+    ),
+    extracts(
+        "replaces-directory-link",
+        &[file("link-dir", "replaced")],
+        &[("link-dir", text("replaced")), ("dir/nested.txt", text(NESTED))],
+        "a link to a directory is replaced, and the directory left",
+    ),
+    stops("leaves", &[file("../outside/new.txt", "away")], OUTSIDE_ENTRY, &[], "a `..` that leaves"),
+    stops(
+        "leaves-from-below",
+        &[file("dir/../../outside/new.txt", "away")],
+        OUTSIDE_ENTRY,
+        &[],
+        "a `..` that leaves from below",
+    ),
+    stops("absolute-entry", &[file("/new.txt", "away")], OUTSIDE_ENTRY, &[], "an absolute path"),
+    extracts(
+        "forward-link",
+        &[link("link.txt", "nested/target.txt"), file("nested/target.txt", "linked")],
+        &[("link.txt", Found::Link("nested/target.txt")), ("nested/target.txt", text("linked"))],
+        "a link before the file it names",
+    ),
+    extracts(
+        "forward-chain",
+        &[link("first", "second"), link("second", "third"), file("third", "end")],
+        &[("first", Found::Link("second")), ("second", Found::Link("third"))],
+        "a link to a link that comes later",
+    ),
+    extracts(
+        "only-links",
+        &[link("only", "file.txt"), link("sub/up", "../dir/nested.txt")],
+        &[("only", Found::Link("file.txt")), ("sub/up", Found::Link("../dir/nested.txt"))],
+        "an archive of links alone, with the directories they are in",
+    ),
+    extracts(
+        "through-link-inside",
+        &[link("via", "link-dir/nested.txt"), link("file.txt", "dir/nested.txt")],
+        &[("via", Found::Link("link-dir/nested.txt")), ("file.txt", Found::Link("dir/nested.txt"))],
+        "a target reached through a link already there that stays inside; a link replaces a file",
+    ),
+    stops(
+        "chain-leaves",
+        &[link("pivot", "."), link("escape", "pivot/../outside")],
+        OUTSIDE_LINK,
+        &[("escape", Found::Nothing), ("pivot", Found::Link("."))],
+        "a target that leaves through a link of the archive",
+    ),
+    stops(
+        "leaves-through-link",
+        &[link("out", "escape-dir/secret.txt")],
+        OUTSIDE_LINK,
+        &[("out", Found::Nothing)],
+        "a target that leaves through a link already there",
+    ),
+    stops(
+        "leaves-from-below-through-link",
+        &[link("out", "dir/deep-escape")],
+        OUTSIDE_LINK,
+        &[("out", Found::Nothing)],
+        "a target that leaves from below",
+    ),
+    stops("absolute-target", &[link("out", "/")], OUTSIDE_LINK, &[("out", Found::Nothing)], "an absolute target"),
+    stops(
+        "up-and-back",
+        &[link("back", "../root/file.txt")],
+        OUTSIDE_LINK,
+        &[("back", Found::Nothing)],
+        "a target that leaves for a step",
+    ),
+    stops(
+        "not-there",
+        &[link("lost", "missing-too.txt")],
+        NOT_THERE,
+        &[("lost", Found::Nothing)],
+        "a target that is not there",
+    ),
+    stops(
+        "loop",
+        &[link("ping", "pong"), link("pong", "ping"), link("me", "me")],
+        NOT_THERE,
+        &[("ping", Found::Nothing), ("pong", Found::Nothing), ("me", Found::Nothing)],
+        "links that lead to each other, or to themselves",
+    ),
+    stops(
+        "turned-out",
+        &[link("up", "link-dir/.."), link("link-dir", ".")],
+        "would lead outside after the links that follow it",
+        &[("up", Found::Nothing), ("link-dir", Found::Link("."))],
+        "a link that a later one makes leave is taken out",
+    ),
+    stops(
+        "link-over-directory",
+        &[link("dir", "file.txt")],
+        "would replace the directory there",
+        &[("dir/nested.txt", text(NESTED))],
+        "a link does not replace a directory",
+    ),
+    only(
+        Formats::Tar,
+        stops(
+            "hard-link",
+            &[file("target.txt", "held"), Item::HardLink("copy", "target.txt")],
+            "the entry `copy` is a hard link to `target.txt`, which extract does not make",
+            &[("target.txt", Found::Nothing), ("copy", Found::Nothing)],
+            "a hard link stops it before anything is written",
+        ),
+    ),
+    only(
+        Formats::Tar,
+        stops(
+            "hard-link-outside",
+            &[Item::HardLink("copy", "../outside/secret.txt"), Item::HardLink("through", "link-dir/nested.txt")],
+            HARD_LINK,
+            &[("copy", Found::Nothing), ("through", Found::Nothing)],
+            "whether it names a place outside or one through a link",
+        ),
+    ),
+    only(
+        Formats::Tar,
+        extracts(
+            "devices-and-fifos",
+            &[
+                Item::Special("pipe", b'6'),
+                Item::Special("terminal", b'3'),
+                Item::Special("disk", b'4'),
+                file("after.txt", "after"),
+            ],
+            &[
+                ("pipe", Found::Nothing),
+                ("terminal", Found::Nothing),
+                ("disk", Found::Nothing),
+                ("after.txt", text("after")),
+            ],
+            "a tar's devices and FIFOs are not read, and nothing is made of them",
+        ),
+    ),
+    only(
+        Formats::Zip,
+        extracts(
+            "zip-marked-special",
+            &[Item::Special("pipe", b'6'), Item::Special("terminal", b'3')],
+            &[("pipe", Found::Text("", 0o644)), ("terminal", Found::Text("", 0o644))],
+            "a zip entry whose mode says device or FIFO is a file",
+        ),
+    ),
+];
+
+/// What `case` left below the root of `layout` that it should not have,
+/// or beside it: a disagreement with its `found`, a write's temporary file,
+/// or anything but the root and `outside` in the directory they are in.
+pub fn left_behind(layout: &Layout, case: &ExtractCase) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let beside = layout.root.parent().unwrap();
+    let mut names: Vec<String> = std::fs::read_dir(beside)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    if names != ["outside", "root"] {
+        wrong.push(format!("{}: beside the root there is {names:?}: {}", case.name, case.why));
+    }
+    for &(path, expected) in case.found {
+        let at = layout.root.join(path);
+        // Permissions are compared only where the row gives them.
+        let given = match expected {
+            Found::Text(_, mode) | Found::Directory(mode) => mode,
+            _ => 0,
+        };
+        let mode = |mode: u32| if given == 0 { String::new() } else { format!(" of mode {:o}", mode & 0o7777) };
+        let got = match std::fs::symlink_metadata(&at) {
+            Err(_) => "nothing".to_string(),
+            Ok(found) if found.is_symlink() => format!("a link to `{}`", std::fs::read_link(&at).unwrap().display()),
+            Ok(found) if found.is_dir() => format!("a directory{}", mode(found.permissions().mode())),
+            Ok(found) => {
+                let text = String::from_utf8_lossy(&std::fs::read(&at).unwrap()).into_owned();
+                format!("a file of {text:?}{}", mode(found.permissions().mode()))
+            }
+        };
+        let wanted = match expected {
+            Found::Nothing => "nothing".to_string(),
+            Found::Link(target) => format!("a link to `{target}`"),
+            Found::Directory(given) => format!("a directory{}", mode(given)),
+            Found::Text(text, given) => format!("a file of {text:?}{}", mode(given)),
+        };
+        if got != wanted {
+            wrong.push(format!("{}: `{path}` is {got}, not {wanted}: {}", case.name, case.why));
+        }
+    }
+    if !no_temporary_files(&layout.root) {
+        wrong.push(format!("{}: a write left its temporary file", case.name));
+    }
+    wrong
+}
+
+/// Gives every directory below `directory` its owner's permissions back,
+/// as a row may have closed one, so that it can be removed.
+pub fn reopen(directory: &Path) {
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            let mode = entry.metadata().unwrap().permissions().mode();
+            std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(mode | 0o700)).unwrap();
+            reopen(&entry.path());
+        }
+    }
+}
+
 /// Makes the root and what lies beside it in `base`, which is made.
 pub fn lay_out(base: &Path) -> Layout {
     let (root, outside) = (base.join("root"), base.join("outside"));
@@ -283,13 +712,20 @@ pub fn no_temporary_files(directory: &Path) -> bool {
 /// The lines of `source`, Rust or Tondo, that reach the disk by a path
 /// rather than through a directory held open, as `reaches` says of a line:
 /// each as the function it is in and its line's number. Comments are not
-/// read, nor the name a line declares, which is no call.
+/// read, nor the name a line declares, which is no call, nor a Rust
+/// source's `mod tests`, whose files are the tests' own.
 pub fn reaching(source: &str, reaches: impl Fn(&str) -> bool) -> Vec<(String, usize)> {
     let mut function = String::new();
     let mut found = Vec::new();
+    let mut tests = false;
     for (index, line) in source.lines().enumerate() {
+        match line {
+            "mod tests {" => tests = true,
+            "}" if tests => tests = false,
+            _ => {}
+        }
         let mut code = line.trim_start();
-        if code.starts_with("//") {
+        if tests || code.starts_with("//") {
             continue;
         }
         if let Some((name, rest)) = declared(code) {
@@ -319,6 +755,12 @@ pub fn rust_reaches(code: &str) -> bool {
         || [".canonicalize()", ".exists()", ".read_dir()", ".read_link()", ".symlink_metadata()", ".try_exists()"]
             .iter()
             .any(|method| code.contains(method))
+}
+
+/// Whether a line of Tondo reaches the disk by a path: a function of
+/// `std.fs`, which a lowercase name after `__fs.` is.
+pub fn tondo_reaches(code: &str) -> bool {
+    called(code, "__fs.", |rest| rest.starts_with(|c: char| c.is_ascii_lowercase()))
 }
 
 /// Whether `code` holds `name`, not as the end of a longer name, followed by

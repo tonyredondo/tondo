@@ -82,6 +82,8 @@ native tondo_rt_crypto_seal               cases/run/regions/natives_codec.to
 native tondo_rt_crypto_sign               cases/run/regions/natives_codec.to
 native tondo_rt_crypto_verify             cases/run/regions/natives_codec.to
 native tondo_rt_deflate                   cases/run/regions/natives_codec.to
+native tondo_rt_files_extract_file        cases/run/regions/natives_archive.to
+native tondo_rt_files_extract_start       cases/run/regions/natives_archive.to
 native tondo_rt_files_watch               cases/run/regions/natives_system.to
 native tondo_rt_grpc_frames_of            projects/grpcweb
 native tondo_rt_grpc_open                 projects/grpcweb

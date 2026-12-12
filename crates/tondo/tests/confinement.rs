@@ -1,0 +1,294 @@
+//! What reaches the disk below a directory held open (the runtime's
+//! `confined.rs`) is held here to the places of `common::confinement`: the
+//! archives `std.archive` extracts, and the sources that reach the disk by a
+//! path rather than through such a directory, each with why.
+
+mod common;
+
+use common::confinement::{self, Formats};
+use std::path::{Path, PathBuf};
+
+/// What `Archive.extract` does with the archives of
+/// `common::confinement::EXTRACTIONS`, each written as a tar, a tar.gz, a
+/// tar.zst and a zip, as those that can hold its entries, and extracted
+/// into a root of its own: whether it stops, with what words, and what it
+/// leaves below the root; nothing outside the root is read, changed or
+/// made, nor the root's mode changed.
+#[test]
+fn archives_extract_inside_their_directory() {
+    let program = r#"import std.archive
+import std.console
+import std.fs
+import std.gzip
+import std.zstd
+
+fn main(): !fs.FsError {
+    for job in fs.readText("jobs.txt")?.lines() {
+        let fields = job.split("\t")
+        let bytes = fs.readBytes(fields[1])?
+        let packed = match fields[0] {
+            "tar.gz" => gzip.compress(bytes)
+            "tar.zst" => zstd.compress(bytes)
+            _ => bytes
+        }
+        let answer = match archive.read(packed) {
+            ok(read) => match read.extract(fields[2]) {
+                ok(_) => "extracted"
+                err(error) => "{error}"
+            }
+            err(error) => "unread: {error}"
+        }
+        console.println("{job}\t{answer}")
+    }
+}
+"#;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("archives-inside");
+    if dir.exists() {
+        confinement::reopen(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    std::fs::create_dir_all(dir.join("archives")).unwrap();
+    let mut jobs = Vec::new();
+    for case in confinement::EXTRACTIONS {
+        let mut written = Vec::new();
+        if case.formats != Formats::Zip {
+            let tar = dir.join("archives").join(format!("{}.tar", case.name));
+            std::fs::write(&tar, archives::tar(case.entries)).unwrap();
+            written.extend([("tar", tar.clone()), ("tar.gz", tar.clone()), ("tar.zst", tar)]);
+        }
+        if case.formats != Formats::Tar {
+            let zip = dir.join("archives").join(format!("{}.zip", case.name));
+            std::fs::write(&zip, archives::zip(case.entries)).unwrap();
+            written.push(("zip", zip));
+        }
+        for (format, archive) in written {
+            let layout = confinement::lay_out(&dir.join(format).join(case.name));
+            let line = format!("{format}\t{}\t{}", archive.display(), layout.root.display());
+            let (outside, mode) = (confinement::Outside::take(&layout), mode_of(&layout.root));
+            jobs.push((line, case, layout, outside, mode));
+        }
+    }
+    let lines: Vec<&str> = jobs.iter().map(|(line, ..)| line.as_str()).collect();
+    std::fs::write(dir.join("jobs.txt"), lines.join("\n")).unwrap();
+    std::fs::write(dir.join("main.to"), program).unwrap();
+    let output = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["run", "main.to"])
+        .current_dir(&dir)
+        .env("TONDO_RT_CHECK_LEAKS", "1")
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{stderr}");
+    let answers: Vec<&str> = stdout.lines().collect();
+    assert_eq!(answers.len(), jobs.len(), "{stdout}\n{stderr}");
+    let (mut wrong, mut disagreeing) = (Vec::new(), 0);
+    for ((line, case, layout, outside, mode), answer) in jobs.iter().zip(&answers) {
+        let format = line.split('\t').next().unwrap();
+        let before = wrong.len();
+        let got = answer.strip_prefix(line.as_str()).and_then(|rest| rest.strip_prefix('\t')).unwrap_or(answer);
+        let right = match case.stops {
+            None => got == "extracted",
+            Some(words) => got != "extracted" && got.contains(words),
+        };
+        if !right {
+            let expected = case.stops.map_or("extracted".to_string(), |words| format!("a stop with `{words}`"));
+            wrong.push(format!("{format} {}: answered `{got}`, not {expected}: {}", case.name, case.why));
+        }
+        for disagreement in confinement::left_behind(layout, case) {
+            wrong.push(format!("{format} {disagreement}"));
+        }
+        if &confinement::Outside::take(layout) != outside {
+            wrong.push(format!("{format} {}: what lies outside the root changed", case.name));
+        }
+        if mode_of(&layout.root) != *mode {
+            wrong.push(format!("{format} {}: the root's mode changed", case.name));
+        }
+        confinement::reopen(&layout.root);
+        disagreeing += usize::from(wrong.len() > before);
+    }
+    assert!(wrong.is_empty(), "{disagreeing} of {} extractions disagree:\n{}", jobs.len(), wrong.join("\n"));
+}
+
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).unwrap().permissions().mode()
+}
+
+/// What of `Archive.extract` reaches the disk by a path rather than through
+/// the directory it holds open (`confined.rs`), with why: the runtime's
+/// `files/extract.rs` and `std.archive`. An archive's paths reach the disk
+/// only below that directory, so a line that reaches it otherwise fails
+/// here until its reason is written.
+#[test]
+fn extraction_reaches_the_disk_by_a_path_only_where_it_says_why() {
+    use common::confinement::{rust_reaches, tondo_reaches};
+    let reasons: &[(&str, &str, usize, &str)] = &[
+        ("extract.rs", "start", 1, "the directory the program gave `extract`, made before it is held open"),
+        ("archive.to", "open", 1, "the archive at the path the program gave"),
+        ("archive.to", "Archive.files", 1, "a tree in memory, which no path of the disk reaches"),
+        ("archive.to", "create", 1, "the archive written at the path the program gave"),
+        ("archive.to", "Writer.addFile", 2, "the file the program gave to add, and its metadata"),
+    ];
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sources: [Source; 2] = [
+        (manifest.join("../tondo-runtime/src/files/extract.rs"), rust_reaches),
+        (manifest.join("std/archive.to"), tondo_reaches),
+    ];
+    let wrong = unexplained(&sources, reasons);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A source and what says of a line of it whether it reaches the disk by a
+/// path.
+type Source = (PathBuf, fn(&str) -> bool);
+
+/// The functions of `sources` that reach the disk by a path, as each one's
+/// scanner says of a line, held to `reasons`: each source's name, a
+/// function, how many of its lines do, and why that path is not one that
+/// comes from outside the program. What disagrees, said as what to do.
+fn unexplained(sources: &[Source], reasons: &[(&str, &str, usize, &str)]) -> Vec<String> {
+    use common::confinement::reaching;
+    let mut found: Vec<(String, String, usize)> = Vec::new();
+    for (source, reaches) in sources {
+        let name = source.file_name().unwrap().to_str().unwrap().to_string();
+        let code = std::fs::read_to_string(source).unwrap();
+        for (function, _) in reaching(&code, reaches) {
+            match found.iter_mut().find(|(file, named, _)| *file == name && *named == function) {
+                Some((_, _, count)) => *count += 1,
+                None => found.push((name.clone(), function, 1)),
+            }
+        }
+    }
+    let mut wrong = Vec::new();
+    for (file, function, count) in &found {
+        match reasons.iter().find(|(named, listed, _, _)| named == file && listed == function) {
+            Some((_, _, listed, _)) if listed == count => {}
+            Some((_, _, listed, _)) => wrong.push(format!(
+                "{file}: `{function}` reaches the disk by a path in {count} lines, not {listed}: say why of the new ones, or open them through a root"
+            )),
+            None => wrong.push(format!(
+                "{file}: `{function}` reaches the disk by a path in {count} lines: open it through a root (`confined.rs`), or list it here with why that path does not come from outside the program"
+            )),
+        }
+    }
+    for (file, function, _, _) in reasons {
+        if !found.iter().any(|(named, listed, _)| named == file && listed == function) {
+            wrong.push(format!("{file}: `{function}` no longer reaches the disk by a path: take it out of the list"));
+        }
+    }
+    wrong
+}
+
+/// Archives written here byte by byte, as `std.archive`'s writer makes no
+/// links: a tar as ustar writes it, and a zip whose entries are stored and
+/// marked as made on Unix, with their modes.
+mod archives {
+    use super::confinement::Item;
+
+    /// An entry's name, tar type, bytes and mode, a link's target as its
+    /// bytes.
+    fn parts(item: &Item) -> (String, u8, &[u8], u32) {
+        match *item {
+            Item::File(name, text, mode) => (name.into(), b'0', text.as_bytes(), mode),
+            Item::Directory(name, mode) => (name.into(), b'5', &[], mode),
+            Item::Link(name, target) => (name.into(), b'2', target.as_bytes(), 0o777),
+            Item::HardLink(name, target) => (name.into(), b'1', target.as_bytes(), 0o644),
+            Item::Special(name, kind) => (name.into(), kind, &[], 0o644),
+        }
+    }
+
+    pub fn tar(entries: &[Item]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for item in entries {
+            let (name, kind, data, mode) = parts(item);
+            let mut header = [0u8; 512];
+            header[..name.len()].copy_from_slice(name.as_bytes());
+            let mut number = |at: usize, width: usize, value: usize| {
+                header[at..at + width].copy_from_slice(format!("{value:0w$o}\0", w = width - 1).as_bytes());
+            };
+            number(100, 8, mode as usize);
+            number(108, 8, 0);
+            number(116, 8, 0);
+            // A link's target is in its header, not its body.
+            let linked = matches!(kind, b'1' | b'2');
+            let body = if linked { &[][..] } else { data };
+            number(124, 12, body.len());
+            number(136, 12, 0);
+            header[156] = kind;
+            if linked {
+                header[157..157 + data.len()].copy_from_slice(data);
+            }
+            header[257..263].copy_from_slice(b"ustar\0");
+            header[263..265].copy_from_slice(b"00");
+            header[148..156].fill(b' ');
+            let sum: usize = header.iter().map(|&byte| byte as usize).sum();
+            header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+            out.extend_from_slice(&header);
+            out.extend_from_slice(body);
+            out.resize(out.len().next_multiple_of(512), 0);
+        }
+        out.resize(out.len() + 1024, 0);
+        out
+    }
+
+    pub fn zip(entries: &[Item]) -> Vec<u8> {
+        let (mut out, mut central) = (Vec::new(), Vec::new());
+        for item in entries {
+            let (name, kind, data, mode) = parts(item);
+            let (name, unix) = match kind {
+                b'0' => (name, 0o100000 | mode),
+                b'5' => (format!("{}/", name.trim_end_matches('/')), 0o040000 | mode),
+                b'2' => (name, 0o120000 | mode),
+                b'3' => (name, 0o020000 | mode),
+                b'4' => (name, 0o060000 | mode),
+                b'6' => (name, 0o010000 | mode),
+                _ => panic!("a zip holds no entry of the tar type {}", kind as char),
+            };
+            let (crc, size, offset) = (crc32(data), data.len() as u32, out.len() as u32);
+            let common = |out: &mut Vec<u8>| {
+                for half in [20u16, 0, 0, 0, 0x21] {
+                    out.extend(half.to_le_bytes());
+                }
+                for word in [crc, size, size] {
+                    out.extend(word.to_le_bytes());
+                }
+                out.extend((name.len() as u16).to_le_bytes());
+                out.extend(0u16.to_le_bytes());
+            };
+            out.extend(0x04034b50u32.to_le_bytes());
+            common(&mut out);
+            out.extend(name.as_bytes());
+            out.extend(data);
+            central.extend(0x02014b50u32.to_le_bytes());
+            central.extend((3u16 << 8 | 20).to_le_bytes());
+            common(&mut central);
+            for half in [0u16, 0, 0] {
+                central.extend(half.to_le_bytes());
+            }
+            central.extend((unix << 16).to_le_bytes());
+            central.extend(offset.to_le_bytes());
+            central.extend(name.as_bytes());
+        }
+        let (at, length) = (out.len() as u32, central.len() as u32);
+        out.extend(central);
+        out.extend(0x06054b50u32.to_le_bytes());
+        for half in [0u16, 0, entries.len() as u16, entries.len() as u16] {
+            out.extend(half.to_le_bytes());
+        }
+        out.extend(length.to_le_bytes());
+        out.extend(at.to_le_bytes());
+        out.extend(0u16.to_le_bytes());
+        out
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &byte in data {
+            crc ^= byte as u32;
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 { crc >> 1 ^ 0xedb88320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+}
