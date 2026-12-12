@@ -1,0 +1,32 @@
+import std.console
+
+// A text that starts with the binding it is assigned to grows in place
+// (`appended` in lower.rs), unless a later piece changes that binding: the
+// pieces run in order (5.12), so `{s}` gives the text `s` held before
+// `change(var s)` ran, as it does in a `let`.
+
+fn change(s: var String): Int {
+    s = "new"
+    7
+}
+
+fn main() {
+    var s = "old".repeat(3)
+    s = "{s}-{change(var s)}"
+    var other = "old".repeat(3)
+    let kept = "{other}-{change(var other)}"
+    console.println("{s} {kept}")
+    var line = "a"
+    for _ in 0..3 {
+        line = "{line}{change(var line)}"
+    }
+    var grown = "b"
+    for n in 0..3 {
+        grown = "{grown}{n}"
+    }
+    console.println("{line} {grown}")
+}
+
+// expect-stdout: oldoldold-7 oldoldold-7
+// expect-stdout: a777 b012
+// expect-optimization: 21:16 heap a piece after its start changes `line`

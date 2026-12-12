@@ -370,8 +370,17 @@ fn appended<'e>(
     let (hir::Segment::Value(first), rest) = segments.split_first()? else { return None };
     let mut values = Vec::new();
     interpolated(rest, &mut values);
-    let fits = values.iter().all(|value| plain(types, value.ty) && !rooted(value, local));
+    let fits = values.iter().all(|value| plain(types, value.ty) && !rooted(value, local) && !changes(value, local));
     (first.ty == Ty::STRING && reads_place(first, local, path) && fits).then_some(rest)
+}
+
+/// Whether `expr` changes `local` or a part of it, as `change(var s)`: a
+/// text that starts with `{s}` keeps what `s` held before (5.12), so it
+/// cannot grow `s` in place.
+fn changes(expr: &hir::Expr, local: LocalId) -> bool {
+    let mut changes = false;
+    hir::written(expr, &mut |root, _| changes |= root == local);
+    changes
 }
 
 /// Whether `expr` reads the place at `local` and `path`, a path of fields.
@@ -457,6 +466,11 @@ fn copied_append(
     }
     if values[1..].iter().any(|value| rooted(value, local)) {
         return Some(format!("{copies}: the text reads `{name}` again after its start"));
+    }
+    if values[1..].iter().any(|value| changes(value, local)) {
+        return Some(format!(
+            "{copies}: a piece after its start changes `{name}`; compute that piece into a binding first"
+        ));
     }
     let other = values[1..].iter().find(|value| !plain(types, value.ty))?;
     Some(format!(

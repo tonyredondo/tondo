@@ -2488,6 +2488,12 @@ program can tell. The rest of the text must be of types whose `Display`
 runs no code of the program, and must not read `x` again, whose bytes
 would move under it. `format.Builder` is a string grown so, and a string
 literal, which counts no references, is retained and released no more.
+On 2026-12-12 a piece that changes `x` was found to break the promise:
+`x = "{x}-{change(var x)}"` grew the text that `change` left in `x`,
+where the pieces run in order (5.12) and `{x}` gives what `x` held before
+them. Such a piece now keeps the string from growing in place as well,
+and `tondo optimizations` says so where a loop pays for the copy
+(`interpolation_append_changed`).
 
 ## 2026-10-26 — Cranelift, patched
 
