@@ -1266,17 +1266,19 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// What checking has made so far: closures and diagnostics.
-    fn made(&self) -> (usize, usize) {
-        (self.closure_functions.len(), self.diags.list.len())
+    /// What checking has made so far: closures, diagnostics and templates.
+    fn made(&self) -> (usize, usize, usize) {
+        (self.closure_functions.len(), self.diags.list.len(), self.types.template_count())
     }
 
     /// Forgets what a check made since `made`, whose result is dropped to
     /// check the same code again: the closures it made, which nothing
-    /// calls, and the warnings the second check gives again.
-    fn unmake(&mut self, (closures, diagnostics): (usize, usize)) {
+    /// calls, with their templates, which would name the bodies of the
+    /// closures the second check makes, and the warnings it gives again.
+    fn unmake(&mut self, (closures, diagnostics, templates): (usize, usize, usize)) {
         self.closure_functions.truncate(closures);
         self.diags.list.truncate(diagnostics);
+        self.types.forget_closures(templates);
     }
 
     /// A native operation made of several steps, such as taking a

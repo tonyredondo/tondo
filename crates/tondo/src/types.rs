@@ -1098,6 +1098,25 @@ impl Types {
         self.closures.get_mut(&template).expect("a closure template")
     }
 
+    /// How many templates are declared, for `forget_closures`.
+    pub fn template_count(&self) -> usize {
+        self.templates.len()
+    }
+
+    /// Forgets the closures of the templates declared from `since` on: a
+    /// check whose result is dropped made them, and the indices of their
+    /// bodies go to the closures that the next check makes.
+    pub fn forget_closures(&mut self, since: usize) {
+        self.closures.retain(|template, _| (template.0 as usize) < since);
+    }
+
+    /// The body of each closure, by its template, in the order declared.
+    pub fn closure_bodies(&self) -> Vec<(TemplateId, u32)> {
+        (0..self.templates.len() as u32)
+            .filter_map(|t| self.closures.get(&TemplateId(t)).map(|info| (TemplateId(t), info.body)))
+            .collect()
+    }
+
     /// For the type of a closure: its body and its signature with the
     /// enclosing type parameters replaced by the instance's arguments.
     /// Whether `ty` is the type of a closure.

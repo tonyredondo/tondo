@@ -277,6 +277,17 @@ impl<'a> Checker<'a> {
         let first_closure = functions.len();
         functions.extend(std::mem::take(&mut self.closure_functions).into_iter().map(|f| f.expect("checked closure")));
         let closures: Vec<FnId> = (first_closure..functions.len()).map(|id| FnId(id as u32)).collect();
+        // A debug build holds each closure's template to its own body, the
+        // function whose first parameter is the closure.
+        if cfg!(debug_assertions) {
+            for (template, body) in self.types.closure_bodies() {
+                let function = functions.get(body as usize);
+                let env = function.and_then(|f| f.params.first().map(|env| f.locals[env.0 as usize].ty));
+                let own = env.and_then(|ty| self.types.instance_of(ty)).is_some_and(|(of, _)| of == template);
+                let name = function.map_or("none", |f| f.name.as_str());
+                assert!(own, "the closure of template {} names the body {body}, `{name}`, of another", template.0);
+            }
+        }
         let mut contexts = Vec::new();
         for ContextMade { maker, log, label, initials } in makers {
             let mut add = |function: hir::Function| {
