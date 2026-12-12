@@ -4606,9 +4606,9 @@ let pages = within tasks.limit(64) {
   Esa espera es como cualquier otra (11.10): una cancelación o un plazo la
   terminan.
 - Con varios `within` de límite alrededor, un `spawn` ocupa una plaza de cada
-  uno: todos acotan a la vez las tareas que su bloque lanza. Las toma todas o
-  ninguna, así que dos tareas que anidan los mismos límites en otro orden no
-  se esperan la una a la otra.
+  límite distinto: todos acotan a la vez las tareas que su bloque lanza. Las
+  toma todas o ninguna, así que dos tareas que anidan los mismos límites en
+  otro orden no se esperan la una a la otra.
 - No se hereda: las tareas que lanzan las tareas del bloque no ocupan plazas de
   él, así que una tarea que ocupa una plaza y espera a sus hijas no puede
   detener el programa. Un límite más abajo es un `within` propio. En esto se
@@ -4618,7 +4618,9 @@ let pages = within tasks.limit(64) {
 - Un `tasks.Limit` es un valor, y todos los `within` del mismo límite comparten
   sus plazas: `let fetching = tasks.limit(64)`, guardado en un record o un
   contexto, acota a la vez las peticiones de un servidor que lo usan, cada una
-  en su `within fetching { ... }`.
+  en su `within fetching { ... }`. Si varios `within` anidados usan el mismo
+  límite, un `spawn` ocupa una sola plaza de ese límite y, al salir del
+  `within` interior, sigue vigente el exterior.
 
 Un `within` lleva un plazo, un límite o los dos, separados por una coma:
 `within time.seconds(5), tasks.limit(64) { ... }` es como los dos anidados, en
