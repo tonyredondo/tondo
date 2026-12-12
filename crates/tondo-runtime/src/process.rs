@@ -1778,11 +1778,102 @@ mod tests {
         assert_eq!(sent, [7]);
     }
 
+    const ENVIRONMENT_TEST: &[&str] = &[
+        "--exact",
+        "process::tests::a_child_gets_the_programs_copy_whatever_the_system_does",
+        "--test-threads",
+        "1",
+        "--nocapture",
+    ];
+    /// What makes the test, run again, print its environment: a pattern of
+    /// tests to skip that skips none, given as an argument, as nothing on
+    /// the way to the child may change its name or its environment.
+    const PRINT_ENVIRONMENT: [&str; 2] = ["--skip", "tondo-test-print-environment"];
+
+    /// Whether the arguments, the program's name first, ask to print the
+    /// environment: the pair of `PRINT_ENVIRONMENT` after the name, which a
+    /// launcher may write as it likes.
+    fn printing(arguments: impl Iterator<Item = OsString>) -> bool {
+        let arguments: Vec<OsString> = arguments.skip(1).collect();
+        arguments.windows(2).any(|pair| pair[0] == PRINT_ENVIRONMENT[0] && pair[1] == PRINT_ENVIRONMENT[1])
+    }
+
+    /// NUL separates whole entries even when a value contains a newline.
+    /// Frame them with NULs to leave the test runner's output outside,
+    /// and write them all before it writes anything more.
+    fn print_environment(out: &mut impl Write) {
+        out.write_all(&[0]).unwrap();
+        for (name, value) in std::env::vars_os() {
+            out.write_all(name.as_bytes()).unwrap();
+            out.write_all(b"=").unwrap();
+            out.write_all(value.as_bytes()).unwrap();
+            out.write_all(&[0]).unwrap();
+        }
+        out.flush().unwrap();
+    }
+
+    /// The environment's entries in what `print_environment` wrote.
+    fn entries(printed: &[u8]) -> BTreeMap<Vec<u8>, Vec<u8>> {
+        let mut entries = printed.split(|&b| b == 0);
+        entries.next();
+        assert!(entries.next_back().is_some(), "the child printed no environment");
+        entries
+            .map(|entry| {
+                let at = entry.iter().skip(1).position(|&b| b == b'=').expect("a name=value entry") + 1;
+                (entry[..at].to_vec(), entry[at + 1..].to_vec())
+            })
+            .collect()
+    }
+
+    /// The marker is the option pair after the program's name, and nothing
+    /// else: not the name, which a launcher may rewrite, nor the pattern
+    /// alone.
+    #[test]
+    fn the_environment_is_printed_for_the_pair_after_the_name() {
+        let given = |arguments: &[&str]| printing(arguments.iter().map(OsString::from));
+        let [skip, marker] = PRINT_ENVIRONMENT;
+        assert!(given(&["test", "--exact", "name", skip, marker]));
+        assert!(given(&["test", skip, marker, "--nocapture"]));
+        assert!(!given(&[marker, "--exact", "name"]));
+        assert!(!given(&[skip, marker]));
+        assert!(!given(&["test", marker]));
+        assert!(!given(&["test", marker, skip]));
+    }
+
+    /// The printer flushes what it wrote: the test runner writes to the
+    /// same output as it returns, and an entry it holds back would come
+    /// after that, or never.
+    #[test]
+    fn the_environment_printer_shows_its_last_entry() {
+        /// Bytes that show only once flushed.
+        #[derive(Default)]
+        struct Held {
+            shown: Vec<u8>,
+            held: Vec<u8>,
+        }
+        impl Write for Held {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.held.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.shown.append(&mut self.held);
+                Ok(())
+            }
+        }
+        let mut out = Held::default();
+        print_environment(&mut out);
+        assert!(out.held.is_empty() && out.shown.ends_with(&[0]), "the printer left its last entry unshown");
+        // Other tests may change the environment meanwhile: the entries are
+        // read whole, whatever they are.
+        entries(&out.shown);
+    }
+
     /// What a child started now prints of its environment, given it as a
     /// stage that fixes nothing is.
     fn childs_environment() -> BTreeMap<Vec<u8>, Vec<u8>> {
         let stage = Stage {
-            program: "/usr/bin/env".into(),
+            program: std::env::current_exe().unwrap().into_os_string(),
             arguments: Vec::new(),
             directory: None,
             clear_env: false,
@@ -1796,15 +1887,28 @@ mod tests {
             invoked: None,
         };
         let mut command = std::process::Command::new(&stage.program);
+        // Under a name of its own, as a launcher may give it.
+        command.arg0("tondo-test-launched").args(ENVIRONMENT_TEST).args(PRINT_ENVIRONMENT);
         given_environment(&mut command, &stage, &super::super::env::for_child());
-        let printed = command.output().expect("/usr/bin/env runs").stdout;
-        printed
-            .split(|&b| b == b'\n')
-            .filter_map(|line| {
-                let at = line.iter().skip(1).position(|&b| b == b'=')? + 1;
-                Some((line[..at].to_vec(), line[at + 1..].to_vec()))
-            })
-            .collect()
+        let printed = command.output().unwrap();
+        assert!(printed.status.success(), "environment child failed: {}", printed.status);
+        entries(&printed.stdout)
+    }
+
+    /// Compare all bytes, keeping the values out of a failure report.
+    fn check_copy(what: &str) {
+        let child = childs_environment();
+        let copy = super::super::env::copy();
+        for name in copy.keys().chain(child.keys()) {
+            if child.get(name) != copy.get(name) {
+                panic!(
+                    "{what}: {:?} differs, child {:?} bytes, copy {:?} bytes",
+                    String::from_utf8_lossy(name),
+                    child.get(name).map(Vec::len),
+                    copy.get(name).map(Vec::len)
+                );
+            }
+        }
     }
 
     fn set_in_copy(name: &str, value: &str) {
@@ -1826,31 +1930,32 @@ mod tests {
     /// environment, so it runs alone in a process of its own.
     #[test]
     fn a_child_gets_the_programs_copy_whatever_the_system_does() {
+        if printing(std::env::args_os()) {
+            print_environment(&mut std::io::stdout().lock());
+            return;
+        }
+        // A child asked to print that ran the test instead would start one
+        // of its own, and that one another: it fails here, which its parent
+        // reports.
+        assert!(
+            !std::env::args_os().any(|argument| argument == PRINT_ENVIRONMENT[1]),
+            "a child asked to print its environment ran the test instead"
+        );
         if std::env::var_os("TONDO_ENVIRONMENT_ALONE").is_none() {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "process::tests::a_child_gets_the_programs_copy_whatever_the_system_does"])
-                .args(["--test-threads", "1", "--nocapture"])
+                .args(ENVIRONMENT_TEST)
                 .env("TONDO_ENVIRONMENT_ALONE", "1")
+                .env("TONDO_MULTILINE", "first\nNOT_A_KEY=more=value\n")
                 .status()
                 .unwrap();
             assert!(status.success(), "the test in its own process failed");
             return;
         }
-        // macOS starts a program it protects, as /usr/bin/env, without the
-        // `DYLD_*` variables, which cargo gives its tests there: the process
-        // lets them go before its copy is first read.
-        #[cfg(target_os = "macos")]
-        for name in std::env::vars_os().map(|(name, _)| name).collect::<Vec<_>>() {
-            if name.as_encoded_bytes().starts_with(b"DYLD_") {
-                unsafe { std::env::remove_var(name) };
-            }
-        }
-        let copy = super::super::env::copy;
         assert!(fast(), "nothing changed: the child inherits the system's, which is the copy");
-        assert_eq!(childs_environment(), copy());
+        check_copy("inherited");
         set_in_copy("TONDO_TRIED", "abc");
         assert!(!fast(), "the program changed its copy");
-        assert_eq!(childs_environment(), copy());
+        check_copy("changed copy");
         super::super::env::tondo_rt_env_sync_native();
         assert!(fast(), "syncNative made the system's the copy");
         type Change = Box<dyn Fn()>;
@@ -1890,11 +1995,11 @@ mod tests {
         for (what, change) in &changes {
             change();
             assert!(!fast(), "{what}: the system's is no longer the copy");
-            assert_eq!(childs_environment(), copy(), "{what}: the child gets the copy");
+            check_copy(what);
             assert!(!fast(), "{what}: the copy goes on going to children");
             super::super::env::tondo_rt_env_sync_native();
             assert!(fast(), "{what}: syncNative made them equal again");
-            assert_eq!(childs_environment(), copy());
+            check_copy("after syncNative");
         }
         // A harness that gives the system back its environment after
         // `syncNative`, behind the program's copy.
