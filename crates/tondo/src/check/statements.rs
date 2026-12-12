@@ -853,6 +853,9 @@ impl<'a> Checker<'a> {
         let mut stmts = Vec::new();
         // Each place, and how it is reached, to find places assigned twice.
         let mut places: Vec<Option<(Target, Vec<PlaceKey>, Span)>> = Vec::new();
+        // Each place as written, whose indices tell it apart from what the
+        // value changes, as they are held before it.
+        let mut written = Vec::new();
         for target in targets {
             if matches!(&target.kind, ast::ExprKind::Path(segments) if segments.len() == 1 && segments[0].name == "_") {
                 places.push(None);
@@ -897,6 +900,7 @@ impl<'a> Checker<'a> {
                     hir::PlaceStep::Entry { .. } => PlaceKey::Unknown,
                 })
                 .collect();
+            written.push(hir::Place { local, path: path.clone() });
             // Indices are evaluated now, before the value.
             let path = path
                 .into_iter()
@@ -951,9 +955,8 @@ impl<'a> Checker<'a> {
             }
         };
         // Each place is resolved before the value (13.8).
-        for ((local, path, _), _, _) in places.iter().flatten() {
-            let place = hir::Place { local: *local, path: path.clone() };
-            if !path.is_empty() && self.check_assign_origin(cx, (&place, Reach::Place), &value, "value") {
+        for place in &written {
+            if !place.path.is_empty() && self.check_assign_origin(cx, (place, Reach::Place), &value, "value") {
                 break;
             }
         }

@@ -3,8 +3,9 @@
 // depend on its value, or another entry of the map it inserts into: none
 // of them is an aggregate the place is in (13.8). So may an `=` into a
 // slice change an element of its array, and a region's bound an element
-// of another row. A binding that an index or a bound reads may change too:
-// the place took its value before the value ran.
+// of another row, and the value of a multiple assignment an element of
+// another row than its places'. A binding that an index or a bound reads
+// may change too: the place took its value before the value ran.
 import std.console
 
 type P = { x: Int, y: Int }
@@ -27,6 +28,11 @@ fn widen(n: var Int): Array[Int] {
 fn advance(i: var Int): Int {
     i = 2
     40
+}
+
+fn extend(r: var Array[Int]): Int {
+    r.push(5)
+    1
 }
 
 fn row(r: mut Array[Int]) {
@@ -54,9 +60,14 @@ fn main() {
     var i = 0
     ys[i] = advance(var i)
     console.println("{ys} {n} {i}")
+    var table = [[0], [0]]
+    var other = 0
+    (table[0][0], other) = (extend(var table[1]), 2)
+    console.println("{table} {other}")
 }
 
 // expect-stdout: 5 3 [5, 2]
 // expect-stdout: 3 0 [1: 2, 2: 5]
 // expect-stdout: [5, 7, 3] [[7, 2], [5, 5]]
 // expect-stdout: [40, 4, 3] 3 2
+// expect-stdout: [[1], [0, 5]] 2

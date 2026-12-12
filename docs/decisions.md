@@ -15221,7 +15221,11 @@ map's entry that the `=` inserts is reached after its value, so
 entry that it lends makes the map grow, while
 `m.insert(2, bump(mut m[1, default: 0]))` is `E1403`. The two differ by
 rule: a call reserves its receiver at its turn, before its arguments run,
-and an `=` reaches an entry it inserts only after its value. The cases
+and an `=` reaches an entry it inserts only after its value. A multiple
+assignment holds each of its places before the value, and is checked
+against them as written, whose constant indices tell rows apart:
+`(grid[0][0], other) = (extend(var grid[1]), 2)` stays valid, as
+`grid[0][0] = extend(var grid[1])` does. The cases
 `assign_origin_changed` and `assign_origin_kept` hold both sides.
 
 A slice is part of its array, so an `=` or an `op=` into one is held to
