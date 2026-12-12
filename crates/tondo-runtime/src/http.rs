@@ -94,9 +94,14 @@ pub(crate) fn running() -> Option<&'static tokio::runtime::Runtime> {
 }
 
 /// The runtime the worker of a recorded run or of its replay drives, once
-/// the program has one.
+/// the program has one. Only a program records (`tondo_rt_main`), whose
+/// runtime is never freed: a library's worker gets none without reading
+/// the pointer, so it makes no reference to a runtime its end frees.
 pub(crate) fn driven() -> Option<&'static tokio::runtime::Runtime> {
-    running().filter(|_| super::replay::on())
+    if !super::replay::on() {
+        return None;
+    }
+    running()
 }
 
 /// At a library's end, once nothing of the program uses the runtime: it
