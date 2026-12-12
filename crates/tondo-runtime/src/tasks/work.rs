@@ -1244,6 +1244,31 @@ mod tests {
         }
     }
 
+    /// A library's end lets go of the futures of the host listed for a turn
+    /// once its threads ended (`stop_runtime`, `drop_host_ready`). It ends
+    /// the whole runtime, so it runs alone in a process of its own.
+    #[test]
+    fn a_librarys_stop_lets_go_of_the_hosts_ready_futures() {
+        if !crate::passes_alone("tasks::work::tests::a_librarys_stop_lets_go_of_the_hosts_ready_futures", None) {
+            return;
+        }
+        struct Ready;
+        impl Turned for Ready {
+            fn turn(self: Arc<Self>) {}
+        }
+        let ready: Vec<Arc<Ready>> = (0..3).map(|_| Arc::new(Ready)).collect();
+        for future in &ready {
+            poll_soon(future.clone());
+        }
+        assert_eq!(HOST_READY.count.load(Ordering::SeqCst), 3, "the futures were not listed for a turn");
+        super::super::stop_runtime();
+        assert_eq!(HOST_READY.count.load(Ordering::SeqCst), 0, "the count stayed after the stop");
+        assert!(HOST_READY.list.lock().unwrap().is_empty(), "the list kept futures after the stop");
+        for future in &ready {
+            assert_eq!(Arc::strong_count(future), 1, "a ready future was held after the stop");
+        }
+    }
+
     /// A recorded run's signals wait for a worker's turn, and their wake
     /// went to a worker as any other: a thread back from a RECHECK looks,
     /// and one that leaves passes the wake on, while they wait, and not

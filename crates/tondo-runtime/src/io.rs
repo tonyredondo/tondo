@@ -244,12 +244,17 @@ fn locked_pool() -> MutexGuard<'static, Pool> {
 /// the jobs queued on this thread, one after the other, after saying so:
 /// one that waits on a job behind it then waits for good. Its first wait
 /// is noted (`tasks::stalls::note_now`), for a test to end what a job waits on
-/// only then.
+/// only then, and after it its return, named by what it left queued or
+/// running, which a test checks is nothing.
 pub(crate) fn drain() {
     let (mut noted, mut refused_since) = (false, None);
     loop {
         let pool = locked_pool();
         if pool.jobs.is_empty() && pool.idle == pool.threads && pool.alone == 0 {
+            if noted {
+                let left = pool.jobs.len() + pool.threads - pool.idle + pool.alone;
+                super::tasks::stalls::note_now(&format!("drained-{left}"));
+            }
             return;
         }
         if !noted {
@@ -2427,15 +2432,9 @@ mod tests {
         super::submit(waits(&last_ran, &began, &ended), false);
         let setting = last_ran.clone();
         super::submit(Box::new(move || set(&setting)), false);
-        refused.store(true, SeqCst);
-        let drained = draining();
-        let since = std::time::Instant::now();
-        while refusals.load(SeqCst) == 0 {
-            assert!(since.elapsed() < BOUND, "the drain asked for no thread within 10 s");
-            std::thread::yield_now();
-        }
-        refused.store(false, SeqCst);
-        assert!(drained.recv_timeout(BOUND).is_ok(), "the drain did not return within 10 s");
+        crate::tasks::THREADS_REFUSE_NEXT.store(1, SeqCst);
+        assert!(draining().recv_timeout(BOUND).is_ok(), "the drain did not return within 10 s");
+        assert_eq!(refusals.load(SeqCst), 1, "the drain was not refused once, as the test asked");
         assert!(set_within(&last_ran, std::time::Duration::ZERO), "the last job did not run");
         assert_eq!(ended.load(SeqCst), super::MOST_THREADS + 1, "not every job that waited ended");
         let pool = super::locked_pool();
@@ -2717,6 +2716,54 @@ mod tests {
         assert!(set_within(&writer_closed, BOUND), "the writer did not close within 10 s");
         set(&until);
         assert!(draining().recv_timeout(BOUND).is_ok(), "the drain did not return within 10 s");
+    }
+
+    /// Closes that may wait each run on a thread of their own, so one never
+    /// holds another it waits on: two, the first waiting on the second, as
+    /// a writer of gzip over a pipe whose reader the second holds, close
+    /// with every thread of short work busy, where one thread for both
+    /// would wait for good. And a drain waits for a close that runs alone:
+    /// with the pool idle and such a close held, it decides, twice, and
+    /// returns only once that close ended.
+    #[test]
+    fn closes_that_may_wait_each_run_alone_and_the_drain_waits_for_them() {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !in_own_process("closes_that_may_wait_each_run_alone_and_the_drain_waits_for_them", None) {
+            return;
+        }
+        let until = latch();
+        let ended = busy(super::MOST_THREADS, &until);
+        let (first_closed, second_closed) = (latch(), latch());
+        let first = closes(Some(&second_closed), &first_closed, true, None, super::Mode::Long);
+        let second = closes(None, &second_closed, true, None, super::Mode::Long);
+        super::close_later(vec![first, second]);
+        assert!(set_within(&first_closed, BOUND), "the first close did not close within 10 s");
+        let (released, held_closed) = (latch(), latch());
+        let held = closes(Some(&released), &held_closed, true, None, super::Mode::Long);
+        super::close_later(vec![held]);
+        set(&until);
+        let since = std::time::Instant::now();
+        loop {
+            let pool = super::locked_pool();
+            if ended.load(SeqCst) == super::MOST_THREADS && pool.idle == pool.threads && pool.alone == 1 {
+                break;
+            }
+            drop(pool);
+            assert!(since.elapsed() < BOUND, "the pool was not idle with the close held within 10 s");
+            std::thread::yield_now();
+        }
+        let turns = super::DRAIN_TURNS.load(SeqCst);
+        let drained = draining();
+        while super::DRAIN_TURNS.load(SeqCst) < turns + 2 {
+            assert!(drained.try_recv().is_err(), "the drain returned while a close ran alone");
+            assert!(since.elapsed() < 2 * BOUND, "the drain did not decide within 10 s");
+            std::thread::yield_now();
+        }
+        assert!(drained.try_recv().is_err(), "the drain returned while a close ran alone");
+        set(&released);
+        assert!(drained.recv_timeout(BOUND).is_ok(), "the drain did not return within 10 s");
+        assert!(set_within(&held_closed, std::time::Duration::ZERO), "the close held did not end");
+        assert_eq!(super::locked_pool().alone, 0, "a close alone was still counted");
     }
 
     /// The close of a reader a poll let go, as one of gzip over a stream,

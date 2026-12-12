@@ -693,6 +693,9 @@ int main(int argc, char **argv) {
     pthread_create(&thread, NULL, ending, NULL);
     stop_watched(stop);
     printf("stopped after the source: %s\n", __atomic_load_n(&ended, __ATOMIC_SEQ_CST) ? "yes" : "no");
+    char drained[4096];
+    snprintf(drained, sizeof drained, "%s/drained-0", getenv("TONDO_RT_STALLS_NOTE"));
+    printf("drained to nothing: %s\n", access(drained, F_OK) == 0 ? "yes" : "no");
     pthread_join(thread, NULL);
     printf("let go by the stop: %s\n", !holds(tls_port, tls_client_port) && !holds(source_peer, source_port) ? "yes" : "no");
     printf("again %lld\n", twice(2));
@@ -708,7 +711,9 @@ int main(int argc, char **argv) {
 /// future fails, as nothing else would; the other on a socket, which the
 /// host ends once the first went and the end waits for the pool, and
 /// whose wake comes from the workers' poll, so that the end, which waits
-/// for it, must not have let them go.
+/// for it, must not have let them go; it returns with nothing left in the
+/// pool, which it notes (`drained-0`), so that one that returned while the
+/// read still waited fails whatever the order of the threads.
 /// The library's end of both connections is closed once the stop returns,
 /// and the library's next life runs a task.
 #[test]
@@ -741,7 +746,7 @@ fn the_end_of_a_library_ends_the_host_futures_it_left() {
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
         "tls answered HTTP/1.1 200\nplain answered HTTP/1.1 200\nheld: yes\nstopped after the source: yes\n\
-         let go by the stop: yes\nagain 4\n",
+         drained to nothing: yes\nlet go by the stop: yes\nagain 4\n",
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );

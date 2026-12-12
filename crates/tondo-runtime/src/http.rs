@@ -1288,7 +1288,8 @@ mod tests {
     /// A library's end frees the runtime of HTTP on a thread of its own, as
     /// tokio keeps thread-locals that drop where it waits; when the system
     /// gives none for a second, on its own thread, after saying so, rather
-    /// than end the host. Freed once, a second stop asks for nothing. The
+    /// than end the host: the runtime drops there, with what its tasks
+    /// hold. Freed once, a second stop asks for nothing. The
     /// runtime and the system's threads are the process's, so it runs alone
     /// in a process of its own.
     #[test]
@@ -1301,11 +1302,24 @@ mod tests {
             return;
         }
         let refusals = &crate::tasks::THREADS_REFUSALS;
-        let _ = super::runtime();
+        // What a task of the runtime holds, let go of as the runtime drops.
+        struct Held(std::sync::Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                self.0.store(true, SeqCst);
+            }
+        }
+        let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let held = Held(dropped.clone());
+        super::runtime().spawn(async move {
+            let _held = held;
+            std::future::pending::<()>().await
+        });
         crate::tasks::THREADS_REFUSED.store(true, SeqCst);
         let asked = std::time::Instant::now();
         super::stop();
         assert!(super::RUNTIME.load(SeqCst).is_null(), "the runtime was not freed");
+        assert!(dropped.load(SeqCst), "the runtime was not dropped");
         assert!(asked.elapsed() >= crate::tasks::END_WAIT, "the stop gave up before it asked for a second");
         let after = refusals.load(SeqCst);
         assert!(after > 1, "the stop did not ask again");
