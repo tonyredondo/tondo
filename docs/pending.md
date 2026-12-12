@@ -31,6 +31,11 @@ What is done next, and after it, with the reason for each place. A step's
 detail is in the tables below. The inliner's weighing of step 2 comes
 before the chain's rest because the chain's adapters wait for it too.
 
+Ahead of everything below since 2026-12-12, by the maintainer's word: [the
+stability round](#the-stability-round). The work on speed stops until each
+of its lines is closed, and what was under way waits where its line there
+says.
+
 Ahead of the steps since 2026-11-25, by the maintainer's word: the work of
 another session on speed, three pull requests taken in pieces (Owed now).
 The first two pieces of the first, the compiler's part and the library's
@@ -139,6 +144,52 @@ and then, when they show; the heap's checks on musl and macOS after
 their first clean runs; the scheduler's open mutant; what each worker runs
 in the text of `tondo blocked`; the examples of `tondo explain`; and the
 manual's unheld quotes and listings.
+
+## The stability round
+
+Reports of faults came in on 2026-12-11 and 12, and the maintainer stopped
+the work on speed for them: "no solo corregirlos sino que deberíamos poner
+guardarailes para que no vuelva a suceder". So each line here is closed by
+its mend and by a guardrail, a test, a check or a tool that keeps its kind
+from coming back, named in the mend's commit. Each report gets a session of
+its own, whose mend is read and checked before it lands. What was ready
+when the round began landed first; what was not waits, under
+[the work that waits for the round](#the-work-that-waits-for-the-round).
+
+| What | Since | Detail |
+| --- | --- | --- |
+| Five reports of a review of security, each a draft pull request whose patch is read as a proposal, not taken as it is: the package job runs actions named by tags that can move, before its signing secrets (#54); a generator's inputs and a derive's provider can be read from outside their package (#55); the editor's extension runs a repository's own `tondo` in a workspace that is not trusted (#61); an archive's chains of symbolic links extract outside the destination (#62); and a dump's metadata of its sources can write outside the cache of sources (#63) | 2026-12-03 to 2026-12-11 | Pull requests 54, 55, 61, 62 and 63 |
+| Expanding Context in the editor's debugger runs out its 10 s, and the session answers nothing after it (#60) | 2026-12-11 | Issue 60 |
+| A review of the language's design, its compiler, runtime and library at bb881b78: twenty findings, seven proposed as blockers of a stable release. The owner of a value given to a function depends on inlining, so that Debug and Release close a channel at different points (L01); a generic call drops the obligations of `Share` and `Send` (L02); a receiver is evaluated after named arguments put in another order (C01); one task limit entered twice (R01), and a task started though its wait for a place was cancelled (R02); a transaction's handle used after its callback (S01), and a transaction not finished on a cancel or a deadline (S02). The rest: constants, the capabilities of a channel's ends, the explicit discard of a failure, the compatibility of public fields with defaults, SQLite's figures of a write, decimals, canonical JSON, a number of JSON, URLs, and two bounds of arithmetic. Eight of its points are decisions of the maintainer's, brought to him with each finding reproduced on main | 2026-12-12 | Issue 64 |
+| One more report, kept private until its mend lands | 2026-12-11 | |
+| main's red now and then: a library on arm64 still loaded after its stop, as a worker's turn built the runtime of HTTP again after it ended. The mend, red 1, lands with the five mends its third review asked for: a stop that starts no thread when nothing is left to drain, the drain's jobs run on threads of their own and not one after another, the host's futures cleared at the end, the test's certificate kept whole, and the row of what follows corrected | 2026-12-11 | The branch `red1-v3` |
+| A release build can name a program's lines as the library's: `tondo logpoint <pid> loop.to:8` printed `<std>/prelude.to:8` with the right values. The cause, read on c708857b: `hoist` moved `ByteLength` of an inlined `trimmed` into `main`'s own preheader, where a statement takes the scope of its block and so claims to be `main`'s, and the table of places takes a function's file from its first own place, which was that one. Every printer that places a program counter that is not a return address follows: logpoints, release breakpoints, the samples of the profiles, `tondo trace`, the debugger's bindings and listings, and a fault's own place; callers in dumps and stacks are right. To mend both: a function's file taken from its declaration, and the moved statement keeping the scope it came from. Its guardrails: a check of a debug build, which the cases run, that every statement's place is in the file of its scope's function, naming the pass that broke it; and one test that has each printer name the program's file for a program's line and the library's for a library's, in a release build with library code moved | 2026-12-12 | `trace_table` in `crates/tondo/src/codegen/tables.rs`; `crates/tondo/src/hoist.rs` |
+| Every check of the runtime that needs no rebuild, at once: `tondo test --checks`, `TONDO_CHECKS=1` for a run and a mode of the cases, so that a gate runs them together where today each is a run of its own. Decided on 2026-12-11; its study of which checks compose comes first. A guardrail for the round itself | 2026-12-11 | |
+
+## The work that waits for the round
+
+Each piece stopped where a session can take it up again from its branch.
+
+- The scheduler's consolidation (Owed now; its design in
+  `docs/scheduler-consolidation.md` on the branch): 30 commits on
+  bb881b78, on the branch `sched-c4b`, none pushed. Its gate on 2026-12-12
+  found a timer that a worker going to rest left to no one, the hand-off
+  counting only the timers due, and it is mended there with the marks that
+  follow it. Owed before it lands: that mend's numbers taken again with
+  both sides under the same load, run by run; the count of the tasks that
+  wait on sockets, which the design and the model read and the code does
+  not; the marks' writes kept out of their lock, as a task left in a
+  worker's own queue while another slept showed once in 200 runs on the
+  branch and never in 800 on main's scheduler; then its rebase and its gate.
+
+- `trim`: studied on 2026-12-12, no code. A kept trim runs 312
+  instructions where Go's runs 115: the scan 118 (Go's 91), the cut 77,
+  the region's reset 21, and the rest the loop's own. Without views the
+  copy is the floor. Planned, in order: the cut given offsets the scan
+  proved, without clamps or the checks of a boundary, about 15 fewer; then
+  the check of a short text made once at a function's entry where the
+  entry reads it, about 6 fewer, studied first. Not taken: logpoints left
+  out of the library's code, the maintainer's trade, 13 of the scan's 118.
 
 ## Owed now
 
