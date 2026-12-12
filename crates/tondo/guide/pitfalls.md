@@ -166,6 +166,23 @@ fn main() {
 }
 ```
 
+A call or an `op=` reaches the place it changes before its other operands
+run, so an operand that replaces or lends that value with `mut` or `var` is
+`E1403`. Compute it into a binding first, `let size = grow(var items)`, then
+`items.push(size)`.
+
+```tondo error E1403
+fn grow(items: var Array[Int]): Int {
+    items.push(0)
+    items.length()
+}
+
+fn main() {
+    var items = [1, 2]
+    items.push(grow(var items))
+}
+```
+
 A fallible call's result must be used: `?`, `match`, or `_ = call()`.
 
 ```tondo error E1303
