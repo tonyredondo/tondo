@@ -886,27 +886,45 @@ pub enum Rounding {
     Ceiling
 }
 
+const MaxDecimalExponent: Int = Int.Max
+
+// Each underscore separates two digits of the same part of the mantissa.
+fn decimalDigits(part: String): String? {
+    if part.startsWith("_") or part.endsWith("_") or part.contains("__") {
+        return none
+    }
+    let digits = part.replace("_", "")
+    if digits.chars().all(c => c >= '0' and c <= '9') { digits } else { none }
+}
+
 /// The decimal a text writes: `-12.50`, `1e-3`, `+7`.
 pub fn Decimal.parse(text: String): Decimal ! MathError {
     let lower = text.toLowerAscii()
     let (mantissa, exponent) = match lower.splitOnce("e") {
-        some((before, after)) => match Int.parse(after.removePrefix("+")) {
-            ok(power) => (before, power)
-            err(_) => fail MathError.NotANumber(text)
+        some((before, after)) => match Int.parse(after) {
+            ok(power) if power >= 0 - MaxDecimalExponent and power <= MaxDecimalExponent => (
+                before,
+                power,
+            )
+            _ => fail MathError.NotANumber(text)
         }
         none => (lower, 0)
     }
-    let (whole, fraction) = mantissa.splitOnce(".") ?? (mantissa, "")
-    let signless = whole.removePrefix("-").removePrefix("+")
-    if (signless.isEmpty() and fraction.isEmpty()) or not fraction.chars().all(c => c.isDigit()) {
+    let negative = mantissa.startsWith("-")
+    let body = if negative { mantissa.removePrefix("-") } else { mantissa.removePrefix("+") }
+    let (left, right) = body.splitOnce(".") ?? (body, "")
+    let whole = decimalDigits(left) ?? fail MathError.NotANumber(text)
+    let fraction = decimalDigits(right) ?? fail MathError.NotANumber(text)
+    if whole.isEmpty() and fraction.isEmpty() {
         fail MathError.NotANumber(text)
     }
-    let digits = "{whole}{fraction}"
-    let coefficient = match BigInt.parse(if digits == "-" or digits == "+" { "0" } else { digits }) {
+    let scale = Int(Int128(fraction.length()) - Int128(exponent)) ?? fail MathError.NotANumber(text)
+    let sign = if negative { "-" } else { "" }
+    let coefficient = match BigInt.parse("{sign}{whole}{fraction}") {
         ok(value) => value
         err(_) => fail MathError.NotANumber(text)
     }
-    normalized(coefficient, fraction.length() - exponent)
+    normalized(coefficient, scale)
 }
 
 /// The decimal of a literal, which the compiler calls with its text.
