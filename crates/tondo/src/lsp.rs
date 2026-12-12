@@ -2475,7 +2475,8 @@ impl Server {
             && let Some((_, whole)) = embed_path(&source.text, (offset - source.base) as usize)
         {
             let path = analyzed.paths[file].clone()?;
-            let found = crate::embed::resolve(&path, &whole).ok().filter(|found| found.is_file())?;
+            let found =
+                crate::embed::resolve(&path, &whole).ok().map(|found| found.path()).filter(|found| found.is_file())?;
             let start = json!({ "line": 0, "character": 0 });
             return Some(json!({ "uri": self.uri(&found), "range": { "start": start, "end": start } }));
         }
@@ -5099,7 +5100,8 @@ impl Server {
             for (at, _) in line.match_indices("(\"") {
                 let inside = start + at + 2;
                 let Some((_, whole)) = embed_path(text, inside) else { continue };
-                let read = crate::embed::resolve(&path, &whole).ok().filter(|found| found.is_file());
+                let read =
+                    crate::embed::resolve(&path, &whole).ok().map(|found| found.path()).filter(|found| found.is_file());
                 if let Some(read) = read {
                     links.push(json!({ "range": range(at + 2, at + 2 + whole.len()), "target": self.uri(&read) }));
                 }

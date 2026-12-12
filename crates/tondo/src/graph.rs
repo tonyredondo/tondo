@@ -159,7 +159,7 @@ fn resolve_imports(graph: &mut Graph, aliases: &[Vec<(String, String)>]) -> Resu
         let text = std::fs::read_to_string(&path).unwrap_or_default();
         for (_, written, line) in crate::embed::calls(&path, &text) {
             if let Ok(found) = crate::embed::resolve(&path, &written) {
-                graph.modules[index].embeds.push(Embed { path: found, file: path.clone(), line: line as u32 });
+                graph.modules[index].embeds.push(Embed { path: found.path(), file: path.clone(), line: line as u32 });
             }
         }
     }

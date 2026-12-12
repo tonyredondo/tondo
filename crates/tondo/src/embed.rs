@@ -3,6 +3,8 @@
 //! `embed.text`, `embed.bytes` and `embed.files`; the build's inputs,
 //! `--watch` and `tondo graph` find them in the sources without compiling.
 
+use crate::confined::Root;
+use crate::deps::PackageFile;
 use crate::diag::Diagnostics;
 use crate::lexer::{StrPart, Tok};
 use crate::source::SourceMap;
@@ -36,31 +38,29 @@ pub enum Read {
 }
 
 /// Reads what `embed.<kind>(written)` names from the file `source`, or says
-/// why it cannot and what to write.
+/// why it cannot and what to write: below the package, never through a link
+/// out of it.
 pub fn read(source: &Path, written: &str, kind: Kind) -> Result<Read, String> {
     let target = resolve(source, written)?;
-    let root = package(source);
-    let shown = |path: &Path| shown(&root, path);
+    let cannot = |file: &PackageFile, e: std::io::Error| format!("cannot read `{}`: {e}", shown(file));
     match kind {
-        Kind::Files if !target.is_dir() => Err(format!(
+        Kind::Files if !directory(&target) => Err(format!(
             "`{written}` is a file: `embed.bytes(\"{written}\")` or `embed.text(\"{written}\")` reads it, and `embed.files` a directory"
         )),
         Kind::Files => {
             let mut files = Vec::new();
-            for (name, path) in walk(&target) {
-                let bytes = std::fs::read(&path).map_err(|e| format!("cannot read `{}`: {e}", shown(&path)))?;
+            for (name, file) in walk(&target)? {
+                let bytes = file.read().map_err(|e| cannot(&file, e))?;
                 files.push((name, bytes));
             }
             Ok(Read::Files(files))
         }
-        _ if target.is_dir() => {
+        _ if directory(&target) => {
             Err(format!("`{written}` is a directory: `embed.files(\"{written}\")` reads the files in it"))
         }
-        Kind::Bytes => {
-            std::fs::read(&target).map(Read::Bytes).map_err(|e| format!("cannot read `{}`: {e}", shown(&target)))
-        }
+        Kind::Bytes => target.read().map(Read::Bytes).map_err(|e| cannot(&target, e)),
         Kind::Text => {
-            let bytes = std::fs::read(&target).map_err(|e| format!("cannot read `{}`: {e}", shown(&target)))?;
+            let bytes = target.read().map_err(|e| cannot(&target, e))?;
             String::from_utf8(bytes)
                 .map(Read::Text)
                 .map_err(|_| format!("`{written}` is not UTF-8 text: `embed.bytes(\"{written}\")` gives its bytes"))
@@ -69,103 +69,159 @@ pub fn read(source: &Path, written: &str, kind: Kind) -> Result<Read, String> {
 }
 
 /// The file or directory a path written in `source` names: relative to the
-/// directory of `source`, with `/`, and inside its package.
-pub fn resolve(source: &Path, written: &str) -> Result<PathBuf, String> {
+/// directory of `source`, with `/`, and inside its package, given by its
+/// name below the package, with no link on the way, to be read below it.
+pub fn resolve(source: &Path, written: &str) -> Result<PackageFile, String> {
     if written.is_empty() || written.starts_with('/') || written.contains('\\') {
         return Err(format!(
             "`{written}` is not a path relative to this file: write it from the file's directory with `/`, as `\"static/index.html\"`"
         ));
     }
-    let root = package(source);
-    let dir = source.parent().unwrap_or(Path::new("."));
-    let Ok(found) = dir.join(written).canonicalize() else {
-        // The deepest directory of the path there is, and what it has.
-        let mut there = dir.to_path_buf();
-        for part in written.split('/') {
-            let next = there.join(part);
-            if !next.is_dir() {
-                break;
-            }
-            there = next;
-        }
-        let mut names: Vec<String> = std::fs::read_dir(&there)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .filter_map(|e| {
-                        let name = e.file_name().into_string().ok()?;
-                        let slash = if e.path().is_dir() { "/" } else { "" };
-                        (!name.starts_with('.')).then(|| format!("`{name}{slash}`"))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        names.sort();
-        let has = match names.len() {
-            0 => "nothing".to_string(),
-            1..=12 => names.join(", "),
-            n => format!("{} and {} more", names[..12].join(", "), n - 12),
-        };
-        let place = shown(&root, &there);
-        return Err(format!("there is no `{written}` next to this file: `{place}` has {has}"));
-    };
-    let inside = root.canonicalize().is_ok_and(|root| found.starts_with(root));
-    if !inside {
-        return Err(format!(
-            "`{written}` is outside the package in `{}`: a program embeds the files of its own package",
+    let (root, here) = package(source);
+    let outside = || {
+        format!(
+            "`{written}` is outside the package in `{}`: a program embeds the files of its own package, and follows a link in it only when the link is relative and stays inside",
             root.display()
-        ));
+        )
+    };
+    // What is there, reached below the package: a link that leaves it, or
+    // one by an absolute path, is not followed.
+    match Root::open(&root).and_then(|below| below.resolve(&join(&here, written))) {
+        Err(e) if crate::confined::left(&e) => return Err(outside()),
+        Err(_) => return Err(missing(&root, &here, written)),
+        Ok(_) => {}
     }
-    Ok(found)
+    // Its name below the package with no link on the way, which its reads,
+    // the build's inputs and the templates that include it know it by.
+    let found = root.join(&here).join(written).canonicalize().map_err(|_| missing(&root, &here, written))?;
+    let name = found.strip_prefix(&root).map_err(|_| outside())?;
+    let name = name.to_str().ok_or_else(|| format!("`{written}` leads to a name that is not UTF-8 text"))?;
+    Ok(PackageFile { dir: root.clone(), name: name.to_string() })
 }
 
-/// The directory of the package a source file is in: the nearest one up
-/// with `tondo.toml` or `src/main.to`, or the file's own.
-fn package(source: &Path) -> PathBuf {
+/// Why there is no `written` next to a file in the directory `here` of the
+/// package at `root`: the deepest directory of the path there is below the
+/// package, and what it has.
+fn missing(root: &Path, here: &str, written: &str) -> String {
+    let below = Root::open(root);
+    let is_directory = |name: &str| below.as_ref().is_ok_and(|below| below.resolve(name).is_ok_and(|m| m.is_dir()));
+    let mut there = here.to_string();
+    for part in written.split('/') {
+        let next = join(&there, part);
+        if !is_directory(&next) {
+            break;
+        }
+        there = next;
+    }
+    let mut names: Vec<String> = below
+        .as_ref()
+        .ok()
+        .and_then(|below| below.names(&there).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|name| {
+            let name = name.into_string().ok()?;
+            let slash = if is_directory(&join(&there, &name)) { "/" } else { "" };
+            (!name.starts_with('.')).then(|| format!("`{name}{slash}`"))
+        })
+        .collect();
+    names.sort();
+    let has = match names.len() {
+        0 => "nothing".to_string(),
+        1..=12 => names.join(", "),
+        n => format!("{} and {} more", names[..12].join(", "), n - 12),
+    };
+    // Shown as the package names it, through the directories just found
+    // below it.
+    let place = root.join(&there).canonicalize().ok().and_then(|place| {
+        let place = place.strip_prefix(root).ok()?.to_str()?.to_string();
+        Some(PackageFile { dir: root.to_path_buf(), name: place })
+    });
+    let place = place.map_or_else(|| there.clone(), |place| shown(&place));
+    format!("there is no `{written}` next to this file: `{place}` has {has}")
+}
+
+/// `name` below the directory named `dir`, both relative to a package.
+fn join(dir: &str, name: &str) -> String {
+    match dir {
+        "" => name.to_string(),
+        dir => format!("{dir}/{name}"),
+    }
+}
+
+/// Whether `file` is a directory, following the links in it while they
+/// stay in its package.
+fn directory(file: &PackageFile) -> bool {
+    Root::open(&file.dir).and_then(|root| root.resolve(&file.name)).is_ok_and(|m| m.is_dir())
+}
+
+/// The directory of the package a source file is in, the nearest one up
+/// with `tondo.toml` or `src/main.to`, or the file's own; and the file's
+/// directory below it, empty when it is the same.
+fn package(source: &Path) -> (PathBuf, String) {
     let source = source.canonicalize().unwrap_or_else(|_| source.to_path_buf());
     let ancestors = || source.ancestors().skip(1);
-    ancestors()
+    let root = ancestors()
         .find(|dir| dir.join("tondo.toml").is_file())
         .or_else(|| ancestors().find(|dir| dir.join("src").join("main.to").is_file()))
         .or_else(|| source.parent())
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let here = source.parent().and_then(|dir| dir.strip_prefix(&root).ok()?.to_str().map(str::to_string));
+    // A file that is not there, as one an editor has not saved, is named
+    // as given: its package's directory, by the name a file there leads to.
+    let root = root.canonicalize().unwrap_or(root);
+    (root, here.unwrap_or_default())
 }
 
-/// A path as the package names it: relative to its directory.
-fn shown(root: &Path, path: &Path) -> String {
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    match path.strip_prefix(&root) {
-        Ok(relative) if relative.as_os_str().is_empty() => {
-            root.file_name().map_or_else(|| ".".to_string(), |name| name.to_string_lossy().into_owned())
-        }
-        Ok(relative) => relative.display().to_string(),
-        Err(_) => path.display().to_string(),
+/// A file as the package names it: relative to its directory, or the
+/// directory's own name for the directory itself.
+fn shown(file: &PackageFile) -> String {
+    match file.name.as_str() {
+        "" => file.dir.file_name().map_or_else(|| ".".to_string(), |name| name.to_string_lossy().into_owned()),
+        name => name.to_string(),
     }
 }
 
-/// The files under `dir`, by their paths under it with `/`, in order, but
-/// those whose name, or a directory's on the way, starts with `.`.
-pub fn walk(dir: &Path) -> Vec<(String, PathBuf)> {
-    fn visit(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
-        for entry in entries.flatten() {
-            let Ok(name) = entry.file_name().into_string() else { continue };
-            let path = entry.path();
+/// The files under the directory `top`, by their paths under it with `/`,
+/// in order, but those whose name, or a directory's on the way, starts with
+/// `.`: a link is followed when it is relative and stays in the package,
+/// and one that does not is an error.
+fn walk(top: &PackageFile) -> Result<Vec<(String, PackageFile)>, String> {
+    fn visit(
+        root: &Root,
+        top: &PackageFile,
+        at: &str,
+        prefix: &str,
+        out: &mut Vec<(String, PackageFile)>,
+    ) -> Result<(), String> {
+        let Ok(names) = root.names(at) else { return Ok(()) };
+        for name in names {
+            let Ok(name) = name.into_string() else { continue };
             if name.starts_with('.') {
                 continue;
             }
-            if path.is_dir() {
-                visit(&path, &format!("{prefix}{name}/"), out);
-            } else if path.is_file() {
-                out.push((format!("{prefix}{name}"), path));
+            let path = join(at, &name);
+            match root.resolve(&path) {
+                Ok(entry) if entry.is_dir() => visit(root, top, &path, &format!("{prefix}{name}/"), out)?,
+                Ok(entry) if entry.is_file() => {
+                    out.push((format!("{prefix}{name}"), PackageFile { dir: top.dir.clone(), name: path }))
+                }
+                Err(e) if crate::confined::left(&e) => {
+                    return Err(format!(
+                        "`{path}` leads outside the package, and a program embeds the files of its own package and follows a link in it only when the link is relative and stays inside: copy what it names into the package, or take the link out of `{}`",
+                        shown(top)
+                    ));
+                }
+                _ => {}
             }
         }
+        Ok(())
     }
+    let root = Root::open(&top.dir).map_err(|e| format!("cannot read `{}`: {e}", shown(top)))?;
     let mut out = Vec::new();
-    visit(dir, "", &mut out);
-    out.sort();
-    out
+    visit(&root, top, &top.name, "", &mut out)?;
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
 }
 
 /// The calls of `std.embed` in a source file whose path is a literal: what
@@ -206,12 +262,14 @@ pub fn calls(path: &Path, text: &str) -> Vec<(Kind, String, usize)> {
 }
 
 /// The files a source file embeds, that a build reads: each it names, and
-/// those under each directory it names.
-pub fn inputs(path: &Path, text: &str) -> Vec<PathBuf> {
+/// those under each directory it names, by their names below the package.
+pub fn inputs(path: &Path, text: &str) -> Vec<PackageFile> {
     let mut out = Vec::new();
     for (_, written, _) in calls(path, text) {
         match resolve(path, &written) {
-            Ok(found) if found.is_dir() => out.extend(walk(&found).into_iter().map(|(_, file)| file)),
+            Ok(found) if directory(&found) => {
+                out.extend(walk(&found).unwrap_or_default().into_iter().map(|(_, file)| file))
+            }
             Ok(found) => out.push(found),
             Err(_) => {}
         }
