@@ -377,6 +377,12 @@ holds to these rules:
   through a function never inlined, calls the program's code only
   through `compiled`, and makes its own calls through a pointer that may
   wait only through `indirect`.
+- An operation of a shared value (`shared.rs`) neither waits nor runs
+  the program's code while it holds an epoch's pin or one of its spin
+  locks, and lets go of what it took out only after it has released both:
+  `shared::none_pinned`, called where a task may wait and at each entry
+  of `compiled`, makes a runtime built with debug assertions or with the
+  heap's checks fault otherwise.
 
 `TONDO_WAKES=1` in the environment of a program keeps each task's last
 waits and wakes, which `tondo blocked` and a dump show: a task whose wait
