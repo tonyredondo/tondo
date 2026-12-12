@@ -5423,6 +5423,37 @@ has shown: a load of clients around a stop never reached it, and with `listen` t
 ends at once anyway. Channels, `select`, joins, groups, locks and parking held, which is worth
 knowing too.
 
+## Stoppers take turns in the order they registered
+
+The collector, a dump and a logpoint can each ask the workers to stop.
+When they raced for one flag, whoever let it go could take it again
+before a waiting thread got to run. The waiter could spend its whole
+timeout there without looking at a single worker.
+
+A stopper that finds the turn taken joins a queue. Only the first
+waiter still in time can go next. The owner wakes the waiters when it
+finishes. If the first one cannot run, the others look again at its
+deadline. Waiting for a turn and waiting for safe points share the
+original deadline. The lock protects the queue and the start and end of
+a stop. The scan and the work of the stop run with the lock free. It is
+held for microseconds, so a stopper that finds it taken gives its thread
+up a few times, then sleeps no longer than its deadline leaves; one with
+no time left does not wait for it, and one that gets it only after its
+deadline takes no turn, as the queue would have passed it over. The
+order starts at registration: a stopper that has not got the lock yet is
+not in the queue.
+
+A fork takes the lock too, so its copy sees the stop and its count of
+attention together. The copy drops the parent's owner and queue. The
+tests in `tasks/stop.rs` pause two waiters at registration, let the
+owner try again, and advance a clock past the first or the second
+waiter's deadline. A separate test makes a copy during a stop with
+another stopper waiting, and the copy compares its count of attention
+with the one it was made with. Another holds the lock and reads back
+the sleeps of a stopper with no time left and of one with three
+milliseconds, and another lets a waiting stopper have the lock only
+after its deadline, with the turn free.
+
 ## Every order, in Tondo
 
 Rather than TLA+ in the toolchain, its idea in two pieces. A model and the code are two things,

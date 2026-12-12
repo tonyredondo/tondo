@@ -23,6 +23,16 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "the claims a thread made and has not delivered, which no wait comes between, read through `undelivered`, never inlined",
     ),
     ("tasks/stop.rs", "HERE", "names the thread that stops the world, where no task switches until it resumes"),
+    (
+        "tasks/stop.rs",
+        "NAPS",
+        "a stopper's sleeps, kept only in unit tests, on the test's own thread, which runs no task",
+    ),
+    (
+        "tasks/stop.rs",
+        "AFTER_WAIT",
+        "what a unit test runs after a stopper's wait for a lock, set and run on the test's own thread, which runs no task",
+    ),
     ("debugger/stopping.rs", "PANIC_REGISTERS", "written and read in one panic's report, which never waits"),
     ("debugger/stopping.rs", "PANIC_NUMBERS", "written and read in one panic's report, which never waits"),
     (

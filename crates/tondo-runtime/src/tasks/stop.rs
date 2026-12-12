@@ -7,8 +7,20 @@ use super::*;
 
 /// Set while the cycle collector needs every thread out of Tondo code.
 pub(super) static STOPPING: AtomicBool = AtomicBool::new(false);
-/// Set while someone has the world stopped, or is stopping it.
-pub(super) static STOPPER: AtomicBool = AtomicBool::new(false);
+/// A stop starts and ends under this lock. The scan of the runners and
+/// the work while the world stands still hold no lock on the turns.
+static STOPPER: Mutex<Turns> = Mutex::new(Turns { taken: false, waiting: VecDeque::new() });
+
+struct Turns {
+    taken: bool,
+    waiting: VecDeque<Arc<Stopper>>,
+}
+
+struct Stopper {
+    deadline: Instant,
+    ready: Condvar,
+}
+
 /// The thread that stops the world, by `this_thread`: the Tondo code it
 /// runs while the others stand still, as a context's computed value that
 /// a dump shows, does not wait for its own stop, which would never end.
@@ -207,20 +219,97 @@ pub(super) fn safe_point() {
     }
 }
 
-/// Stops every thread at its next safe point, for the cycle collector;
-/// gives up after `timeout`, when a task runs long without one.
-pub(crate) fn stop_world(timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
-    // One at a time: the first to end would let the world go on under another.
-    while STOPPER.swap(true, Ordering::SeqCst) {
-        if Instant::now() >= deadline {
+impl Turns {
+    /// Once the owner leaves, only the first waiter still in time can
+    /// take the turn. Even a waiter still off its processor can expire.
+    fn take(&mut self, who: Option<&Arc<Stopper>>, now: Instant) -> bool {
+        self.waiting.retain(|w| w.deadline > now);
+        if self.taken {
             return false;
         }
-        std::thread::yield_now();
+        match (self.waiting.front(), who) {
+            (None, None) => {}
+            (Some(first), Some(me)) if Arc::ptr_eq(first, me) => {
+                self.waiting.pop_front();
+            }
+            _ => return false,
+        }
+        self.taken = true;
+        true
     }
+
+    /// The owner wakes everyone on release. If the first waiter then
+    /// stalls, the others look again when its turn expires.
+    fn until(&self, deadline: Instant) -> Instant {
+        if !self.taken
+            && let Some(first) = self.waiting.front()
+        {
+            return deadline.min(first.deadline);
+        }
+        deadline
+    }
+}
+
+/// Register once, with the same deadline the scanner will use. A free
+/// turn can be taken immediately, even for a caller unwilling to wait. One
+/// that had to wait for the lock may get it only once its deadline passed,
+/// and then takes no turn: registered, it would have been passed over.
+fn take_turn(deadline: Instant, #[cfg(test)] registered: Option<&dyn Fn()>) -> bool {
+    let (mut turns, waited) = match STOPPER.try_lock() {
+        Ok(turns) => (turns, false),
+        Err(std::sync::TryLockError::Poisoned(turns)) => (turns.into_inner(), false),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let Some(turns) = held_within(&STOPPER, Waiting::Until(deadline)) else { return false };
+            (turns, true)
+        }
+    };
+    let now = Instant::now();
+    if waited && now >= deadline {
+        return false;
+    }
+    if !turns.take(None, now) {
+        if now >= deadline {
+            return false;
+        }
+        let me = Arc::new(Stopper { deadline, ready: Condvar::new() });
+        turns.waiting.push_back(me.clone());
+        #[cfg(test)]
+        if let Some(registered) = registered {
+            drop(turns);
+            registered();
+            turns = STOPPER.lock().unwrap_or_else(|e| e.into_inner());
+        }
+        loop {
+            let now = Instant::now();
+            if turns.take(Some(&me), now) {
+                break;
+            }
+            if now >= deadline {
+                return false;
+            }
+            let left = turns.until(deadline) - now;
+            turns = me.ready.wait_timeout(turns, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+    // A fork must see both the stop and its count of attention or
+    // neither. Publish and end them under the same lock as the turn.
     STOPPED_BY.store(this_thread(), Ordering::SeqCst);
-    STOPPING.store(true, Ordering::SeqCst);
     attend(true);
+    STOPPING.store(true, Ordering::SeqCst);
+    true
+}
+
+/// Stops every thread at its next safe point. Waiting for the previous
+/// stopper and waiting for the threads share one deadline.
+pub(crate) fn stop_world(timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    if !take_turn(
+        deadline,
+        #[cfg(test)]
+        None,
+    ) {
+        return false;
+    }
     let threads = IN_TONDO.lock().unwrap_or_else(|e| e.into_inner()).clone();
     loop {
         if threads.iter().all(|runner| !runner.running.load(Ordering::SeqCst)) {
@@ -241,23 +330,68 @@ pub(crate) fn soon<T>(lock: &'static Mutex<T>) -> Option<MutexGuard<'static, T>>
 }
 
 /// How long a fork waits for the locks another thread may keep: fifty
-/// tries a millisecond apart for each, or until one time for all of them.
+/// tries a millisecond apart for each; or, until a deadline, a stopper for
+/// its turn and the copy of a dump or a logpoint for its locks
+/// (`inspect::copy_locks`).
 #[derive(Clone, Copy)]
 pub(crate) enum Waiting {
     Each,
     Until(Instant),
 }
 
+/// The tries a wait until a deadline gives its thread up between, before
+/// it sleeps: the stoppers' turns are held for a few microseconds at a
+/// time. The copy's locks may be held longer, and the naps that follow,
+/// none longer than what is left, wait for those.
+const YIELDS: u32 = 64;
+
 impl Waiting {
-    /// After the `tries`-th try that failed: a millisecond, and whether to
-    /// try again.
+    /// After the `tries`-th try that failed: whether to try again, having
+    /// let the holder go on. A wait until a deadline looks at it first, so
+    /// one with none left does not wait, and sleeps no longer than what is
+    /// left.
     pub(crate) fn again(self, tries: u32) -> bool {
-        std::thread::sleep(Duration::from_millis(1));
         match self {
-            Waiting::Each => tries < 50,
-            Waiting::Until(until) => Instant::now() < until,
+            Waiting::Each => {
+                nap(Duration::from_millis(1));
+                tries < 50
+            }
+            Waiting::Until(until) => {
+                let left = until.saturating_duration_since(Instant::now());
+                match (left.is_zero(), tries <= YIELDS) {
+                    (true, _) => return false,
+                    (false, true) => std::thread::yield_now(),
+                    (false, false) => nap(left.min(Duration::from_millis(1))),
+                }
+                #[cfg(test)]
+                {
+                    AFTER_WAIT.with(|after| {
+                        if let Some(after) = after.borrow_mut().as_mut() {
+                            after();
+                        }
+                    });
+                }
+                true
+            }
         }
     }
+}
+
+/// Sleeps for `length`, which a test of this thread reads back.
+fn nap(length: Duration) {
+    #[cfg(test)]
+    {
+        NAPS.with(|naps| naps.borrow_mut().push(length));
+    }
+    std::thread::sleep(length);
+}
+
+#[cfg(test)]
+thread_local! {
+    static NAPS: std::cell::RefCell<Vec<Duration>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// What a test of this thread runs after each wait for a lock until a
+    /// deadline, before the next try: where it holds that try.
+    static AFTER_WAIT: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// A lock if it comes within `waiting`.
@@ -289,6 +423,8 @@ pub(crate) fn fork_copy() -> std::io::Result<i32> {
     // In order, and none after one that does not come.
     let held = (|| {
         Some((
+            soon(&STOPPER)?,
+            soon(&RESUMED_LOCK)?,
             soon(&QUEUE)?,
             soon(&IN_TONDO)?,
             soon(crate::cycles::wanted())?,
@@ -297,53 +433,64 @@ pub(crate) fn fork_copy() -> std::io::Result<i32> {
             crate::regions::shared_held(Waiting::Each).ok()?,
         ))
     })();
-    let Some(held) = held else {
+    let Some(mut held) = held else {
         let why = "another thread holds the scheduler, which a copy could never have: try again";
         return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, why));
     };
     let pid = unsafe { libc::fork() };
+    if pid == 0 {
+        // The owner and the waiters belong to the parent. Each waiter
+        // holds its own reference, so clearing the list frees none here.
+        held.0.taken = false;
+        held.0.waiting.clear();
+    }
     drop(held);
     if pid < 0 {
         return Err(std::io::Error::last_os_error());
     }
     if pid == 0 {
+        #[cfg(test)]
+        FORKED_ATTENTION.store(ATTENTION.load(Ordering::SeqCst), Ordering::SeqCst);
         if STOPPING.swap(false, Ordering::SeqCst) {
             attend(false);
         }
         STOPPED_BY.store(0, Ordering::SeqCst);
-        STOPPER.store(false, Ordering::SeqCst);
         crate::cycles::forked();
     }
     Ok(pid)
 }
 
 pub(crate) fn resume_world() {
+    let mut turns = STOPPER.lock().unwrap_or_else(|e| e.into_inner());
     STOPPING.store(false, Ordering::SeqCst);
     attend(false);
     let resumed = RESUMED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     RESUMED.notify_all();
     drop(resumed);
     STOPPED_BY.store(0, Ordering::SeqCst);
-    STOPPER.store(false, Ordering::SeqCst);
+    turns.taken = false;
+    for waiter in &turns.waiting {
+        waiter.ready.notify_one();
+    }
 }
 
 /// The tests that keep a lock a copy takes, or take them all: one at a
 /// time, as one's copy would wait for what another keeps, or fail on it and
-/// name a lock that is not the one it kept. And those that stop the world
-/// against a timeout, which takes `IN_TONDO`: the stoppers of one, taking
-/// `STOPPER` in turns as fast as they can, would keep another's stop from
-/// ever taking it before its timeout.
+/// name a lock that is not the one it kept. Those that stop the world
+/// against a timeout also take these locks.
 #[cfg(test)]
 pub(super) static COPY_TESTS: Mutex<()> = Mutex::new(());
+
+/// The count of attention a copy had as it was made, before it let go of
+/// the stop it inherited, which a test reads in the copy.
+#[cfg(test)]
+static FORKED_ATTENTION: AtomicU32 = AtomicU32::new(0);
 
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    /// The cycle collector, a dump and a logpoint each stop the world, and
-    /// the first to end must not let it go on under another
-    /// (testing/models/Stop.tla).
     /// A fork while another thread keeps the scheduler's queue longer than it
     /// waits makes no copy: the copy would wait for that lock forever, as a
     /// held copy of a recording once did on a busy machine.
@@ -424,6 +571,211 @@ mod tests {
         assert!(!callers.iter().any(|&c| c as *const super::super::InC as usize == in_c));
     }
 
+    /// Pause two waiters as soon as each finds the turn taken. Let the
+    /// owner retry first, then let the waiters run in reverse order.
+    #[test]
+    fn a_stopper_cannot_pass_a_registered_waiter() {
+        let _one = super::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let until = super::Instant::now() + Duration::from_secs(60);
+        let (taken, order) = std::sync::mpsc::channel();
+        assert!(super::take_turn(super::Instant::now(), None));
+        let waiters = [0, 1].map(|i| {
+            let (registered, ready) = std::sync::mpsc::channel();
+            let (proceed, waiting) = std::sync::mpsc::channel();
+            let taken = taken.clone();
+            let waiter = std::thread::spawn(move || {
+                let got = super::take_turn(
+                    until,
+                    Some(&|| {
+                        registered.send(()).unwrap();
+                        waiting.recv().unwrap();
+                    }),
+                );
+                if got {
+                    taken.send(i).unwrap();
+                    super::resume_world();
+                }
+            });
+            ready.recv().unwrap();
+            (proceed, waiter)
+        });
+        super::resume_world();
+        let passed = super::take_turn(super::Instant::now(), None);
+        if passed {
+            super::resume_world();
+        }
+        for (proceed, _) in waiters.iter().rev() {
+            proceed.send(()).unwrap();
+        }
+        for (_, waiter) in waiters {
+            waiter.join().unwrap();
+        }
+        assert!(!passed, "a later stopper passed a registered waiter");
+        assert_eq!(order.try_iter().collect::<Vec<_>>(), [0, 1]);
+    }
+
+    /// With a clock in our hands, queue two stoppers and let the owner
+    /// retry. All three must take their turns in registration order,
+    /// skipping exactly those that ran out of time.
+    #[test]
+    fn stoppers_take_turns_until_their_deadlines() {
+        use super::{Arc, Condvar, Instant, Stopper, Turns, VecDeque};
+
+        let now = Instant::now();
+        let short = now + Duration::from_secs(1);
+        let long = short + Duration::from_secs(1);
+        for expires in [None, Some(0), Some(1)] {
+            let mut turns = Turns { taken: true, waiting: VecDeque::new() };
+            let waiters = [0, 1, 2].map(|i| {
+                let deadline = if Some(i) == expires { short } else { long };
+                let waiter = Arc::new(Stopper { deadline, ready: Condvar::new() });
+                turns.waiting.push_back(waiter.clone());
+                waiter
+            });
+            assert!(!turns.take(Some(&waiters[0]), now));
+            turns.taken = false;
+            assert_eq!(turns.until(long), waiters[0].deadline);
+            assert!(!turns.take(None, now));
+            assert!(!turns.take(Some(&waiters[1]), now));
+            for (i, waiter) in waiters.iter().enumerate() {
+                if Some(i) == expires {
+                    continue;
+                }
+                assert!(turns.take(Some(waiter), short));
+                assert!(!turns.take(None, short));
+                turns.taken = false;
+            }
+            if let Some(i) = expires {
+                assert!(!turns.take(Some(&waiters[i]), short));
+            }
+            assert!(turns.take(None, short));
+        }
+    }
+
+    /// The scanner itself is a runner that cannot leave until the scan
+    /// returns. Its timeout must let both workers and the next stopper in.
+    #[test]
+    fn giving_up_the_scan_gives_back_the_turn() {
+        let _one = super::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        super::enter_tondo();
+        assert!(!super::stop_world(Duration::ZERO));
+        super::leave_tondo();
+        assert!(!super::STOPPING.load(Ordering::SeqCst));
+        assert_eq!(super::STOPPED_BY.load(Ordering::SeqCst), 0);
+        assert!(super::stop_world(Duration::from_secs(60)));
+        super::resume_world();
+    }
+
+    #[test]
+    fn a_fork_makes_no_copy_while_the_turns_are_held() {
+        no_copy_while(|| super::STOPPER.lock().unwrap_or_else(|e| e.into_inner()));
+        no_copy_while(|| super::RESUMED_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
+    /// Neither the parent holding a turn nor its next stopper may keep a
+    /// copy from stopping its own world. The parent still owes that turn.
+    #[test]
+    fn a_copy_keeps_neither_the_stopper_nor_its_waiters() {
+        let _one = super::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (registered, ready) = std::sync::mpsc::channel();
+        assert!(super::stop_world(Duration::from_secs(60)));
+        let waiter = std::thread::spawn(move || {
+            let until = super::Instant::now() + Duration::from_secs(60);
+            let got = super::take_turn(until, Some(&|| registered.send(()).unwrap()));
+            if got {
+                super::resume_world();
+            }
+            got
+        });
+        ready.recv().unwrap();
+        let forked = super::fork_copy();
+        if let Ok(0) = forked {
+            if super::STOPPING.load(Ordering::SeqCst) || super::STOPPED_BY.load(Ordering::SeqCst) != 0 {
+                unsafe { libc::_exit(1) };
+            }
+            // The stop it inherited counted once, and counts no more.
+            let inherited = super::FORKED_ATTENTION.load(Ordering::SeqCst);
+            if super::ATTENTION.load(Ordering::SeqCst) + 1 != inherited {
+                unsafe { libc::_exit(4) };
+            }
+            // Only here, alone, can we compare the count across a stop.
+            let before = super::ATTENTION.load(Ordering::SeqCst);
+            if !super::take_turn(super::Instant::now(), None) {
+                unsafe { libc::_exit(2) };
+            }
+            super::resume_world();
+            let balanced = super::ATTENTION.load(Ordering::SeqCst) == before;
+            unsafe { libc::_exit(if balanced { 0 } else { 3 }) };
+        }
+        super::resume_world();
+        let pid = forked.expect("a copy while a stopper waits");
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert_eq!(status, 0, "the copy inherited a stop");
+        assert!(waiter.join().unwrap());
+    }
+
+    /// A stopper that finds the turns held gives its thread up for the
+    /// holder, and sleeps no longer than its deadline leaves: with no time
+    /// left, not at all.
+    #[test]
+    fn a_stopper_waits_for_the_turns_no_longer_than_its_deadline() {
+        let _one = super::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let held = super::STOPPER.lock().unwrap_or_else(|e| e.into_inner());
+        let naps = || super::NAPS.with(|naps| std::mem::take(&mut *naps.borrow_mut()));
+        naps();
+        assert!(super::held_within(&super::STOPPER, super::Waiting::Until(super::Instant::now())).is_none());
+        assert_eq!(naps(), Vec::<Duration>::new(), "a stopper with no time left slept");
+        let budget = Duration::from_millis(3);
+        let from = super::Instant::now();
+        assert!(super::held_within(&super::STOPPER, super::Waiting::Until(from + budget)).is_none());
+        let slept: Duration = naps().iter().sum();
+        assert!(slept <= budget, "slept {slept:?} of a budget of {budget:?}");
+        drop(held);
+    }
+
+    /// A stopper that waited for the turns' lock, and got it only once its
+    /// deadline had passed, takes no turn, though the turn is free: a
+    /// registered one with that deadline would have been passed over. The
+    /// try after its first wait is held until the deadline passed, and the
+    /// lock is let go before it.
+    #[test]
+    fn a_stopper_that_gets_the_lock_too_late_takes_no_turn() {
+        let _one = super::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let held = super::STOPPER.lock().unwrap_or_else(|e| e.into_inner());
+        let (ask, asked) = std::sync::mpsc::channel::<()>();
+        let (let_go, gone) = std::sync::mpsc::channel::<()>();
+        let stopper = std::thread::spawn(move || {
+            let deadline = super::Instant::now() + Duration::from_millis(100);
+            let mut first = true;
+            let hold = move || {
+                if std::mem::take(&mut first) {
+                    // Time is what is under test: the deadline passes before
+                    // the lock comes.
+                    while super::Instant::now() <= deadline {
+                        std::thread::yield_now();
+                    }
+                    ask.send(()).unwrap();
+                    gone.recv().unwrap();
+                }
+            };
+            super::AFTER_WAIT.with(|after| *after.borrow_mut() = Some(Box::new(hold)));
+            let got = super::take_turn(deadline, None);
+            super::AFTER_WAIT.with(|after| *after.borrow_mut() = None);
+            if got {
+                super::resume_world();
+            }
+            got
+        });
+        asked.recv().expect("the stopper waited for the lock before its deadline");
+        drop(held);
+        let_go.send(()).unwrap();
+        assert!(!stopper.join().unwrap(), "a stopper took a turn after its deadline");
+    }
+
+    /// The cycle collector, a dump and a logpoint each stop the world, and
+    /// the first to end must not let it go on under another
+    /// (testing/models/Stop.tla).
     #[test]
     fn one_stops_the_world_at_a_time() {
         let _one = super::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
