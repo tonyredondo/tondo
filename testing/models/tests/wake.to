@@ -190,7 +190,7 @@ type Pool = {
     // Apart, a timer waits, Task A's (`queue.timers`).
     timer: Bool = false
     // Apart, a future of the host is ready that no worker turned
-    // (`HOST_READY_COUNT`).
+    // (`HOST_READY.count`).
     host: Bool = false
     // Apart, a recorded run's signals wait for a worker's turn
     // (`signals::pending`).

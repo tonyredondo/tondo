@@ -772,8 +772,24 @@ pub(crate) trait Turned: Send + Sync {
     fn turn(self: Arc<Self>);
 }
 
-static HOST_READY: Mutex<Vec<Arc<dyn Turned>>> = Mutex::new(Vec::new());
-static HOST_READY_COUNT: AtomicUsize = AtomicUsize::new(0);
+/// The host's futures ready for a worker's turn.
+#[repr(align(128))]
+struct HostReady {
+    list: Mutex<Vec<Arc<dyn Turned>>>,
+    /// The length of `list`, for a look without its lock: written under the
+    /// lock with each change of the list, so that a turn that takes one a
+    /// wake listed never counts it out before the wake counted it in. A
+    /// look that reads it late takes the lock for nothing once, and then
+    /// reads what it is; before it sleeps, a worker reads it holding the
+    /// queue's lock, which a wake on another thread than a worker's takes
+    /// after it counts (`poll_soon`).
+    count: AtomicUsize,
+}
+
+/// On a line of its own, the count beside its lock: on another, which every
+/// worker that looks reads, whoever writes it waits for that line with the
+/// lock held, and those that want the lock sleep.
+static HOST_READY: HostReady = HostReady { list: Mutex::new(Vec::new()), count: AtomicUsize::new(0) };
 
 /// The turns of the host's futures in a library, whose end closes it first:
 /// a turn let in polls in the runtime of HTTP and gives the pool what it
@@ -837,12 +853,12 @@ impl Gate {
 /// at a library's end, once its threads have ended: each ended, and kept
 /// there, it would hold the count up into the next life, where a worker
 /// would be woken or added for nothing, and outlive the library's unload.
-/// Taken as a turn takes them, so that the count stays that of the list
-/// while a wake adds to both, and dropped once the lock is let go, as a
-/// drop may wake.
+/// Dropped once the lock is let go, as a drop may wake.
 pub(super) fn drop_host_ready() {
-    let ready = std::mem::take(&mut *HOST_READY.lock().unwrap_or_else(|e| e.into_inner()));
-    HOST_READY_COUNT.fetch_sub(ready.len(), Ordering::SeqCst);
+    let mut list = HOST_READY.list.lock().unwrap_or_else(|e| e.into_inner());
+    let ready = std::mem::take(&mut *list);
+    HOST_READY.count.store(0, Ordering::SeqCst);
+    drop(list);
     drop(ready);
 }
 
@@ -855,8 +871,10 @@ pub(super) fn drop_host_ready() {
 /// wait for good, as on main: owed first in the scheduler's follow-up
 /// series (docs/pending.md, the wakes for the host's futures).
 pub(crate) fn poll_soon(future: Arc<dyn Turned>) {
-    HOST_READY.lock().unwrap_or_else(|e| e.into_inner()).push(future);
-    HOST_READY_COUNT.fetch_add(1, Ordering::SeqCst);
+    let mut list = HOST_READY.list.lock().unwrap_or_else(|e| e.into_inner());
+    list.push(future);
+    HOST_READY.count.store(list.len(), Ordering::SeqCst);
+    drop(list);
     if own_next().is_none() {
         wake_one(queue());
     }
@@ -867,7 +885,7 @@ pub(crate) fn poll_soon(future: Arc<dyn Turned>) {
 /// worker goes on to the network's poll, which what the end waits for
 /// needs, rather than back to a turn it may not take.
 pub(super) fn host_waits() -> bool {
-    HOST_READY_COUNT.load(Ordering::SeqCst) > 0 && !HOST_TURNS.is_closed()
+    HOST_READY.count.load(Ordering::SeqCst) > 0 && !HOST_TURNS.is_closed()
 }
 
 /// Polls what the host has ready. A turn may queue another future, as
@@ -907,8 +925,10 @@ pub(super) fn turn_host() {
         w.turns.get()
     });
     let mut ready = std::mem::take(unsafe { &mut *turns });
-    std::mem::swap(&mut ready, &mut *HOST_READY.lock().unwrap_or_else(|e| e.into_inner()));
-    HOST_READY_COUNT.fetch_sub(ready.len(), Ordering::SeqCst);
+    let mut list = HOST_READY.list.lock().unwrap_or_else(|e| e.into_inner());
+    std::mem::swap(&mut ready, &mut *list);
+    HOST_READY.count.store(list.len(), Ordering::SeqCst);
+    drop(list);
     let turned = !ready.is_empty();
     for future in ready.drain(..) {
         crate::indirect::turn(future);
@@ -1072,6 +1092,87 @@ mod tests {
         assert_eq!(GATE.inside.load(Ordering::SeqCst), 0, "one refused stayed counted");
         GATE.open();
         assert!(GATE.enter().is_some(), "a gate open again let none in");
+    }
+
+    /// The count of the host's ready futures is the length of their list,
+    /// whatever wakes list and turns take at once: one taken as soon as it
+    /// was listed was counted out before it was counted in, and the count,
+    /// gone below nothing, said the host had futures ready that no turn
+    /// would find. Whoever takes the lock finds it exact, so that a worker
+    /// that looked for nothing does so once. It wakes the monitor, so it runs
+    /// alone in a process of its own.
+    #[test]
+    fn the_count_of_the_hosts_ready_futures_never_goes_below_nothing() {
+        if std::env::var_os("TONDO_HOST_READY_ALONE").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tasks::work::tests::the_count_of_the_hosts_ready_futures_never_goes_below_nothing"])
+                .args(["--test-threads", "1", "--nocapture"])
+                .env("TONDO_HOST_READY_ALONE", "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "the test in its own process failed");
+            return;
+        }
+        struct Ready;
+        impl Turned for Ready {
+            fn turn(self: Arc<Self>) {}
+        }
+        let listing = AtomicBool::new(true);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..200_000 {
+                    poll_soon(Arc::new(Ready));
+                }
+                listing.store(false, Ordering::SeqCst);
+            });
+            while listing.load(Ordering::SeqCst) {
+                drop_host_ready();
+                let count = HOST_READY.count.load(Ordering::SeqCst);
+                assert!(count <= 200_000, "the count of the host's ready futures went below nothing: {count}");
+                let list = HOST_READY.list.lock().unwrap();
+                let count = HOST_READY.count.load(Ordering::SeqCst);
+                assert_eq!(count, list.len(), "the count is not the list's length with its lock free");
+            }
+        });
+        drop_host_ready();
+        assert_eq!(HOST_READY.count.load(Ordering::SeqCst), 0, "the count stayed after the list emptied");
+    }
+
+    /// A future of the host is listed and counted before its wake takes the
+    /// queue's lock, which a worker holds from its last look at the count
+    /// until it sleeps: so either the look finds the future or the wake
+    /// finds the worker asleep. It holds the queue's lock, so it runs alone
+    /// in a process of its own.
+    #[test]
+    fn a_future_of_the_host_is_counted_before_its_wake_takes_the_queue() {
+        if std::env::var_os("TONDO_HOST_COUNTED_ALONE").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tasks::work::tests::a_future_of_the_host_is_counted_before_its_wake_takes_the_queue",
+                ])
+                .args(["--test-threads", "1", "--nocapture"])
+                .env("TONDO_HOST_COUNTED_ALONE", "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "the test in its own process failed");
+            return;
+        }
+        struct Ready;
+        impl Turned for Ready {
+            fn turn(self: Arc<Self>) {}
+        }
+        let held = queue();
+        let wake = std::thread::spawn(|| poll_soon(Arc::new(Ready)));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !host_waits() {
+            assert!(Instant::now() < deadline, "the wake waited 10 s for the queue before it counted its future");
+            std::thread::yield_now();
+        }
+        assert_eq!(HOST_READY.list.lock().unwrap().len(), 1, "the wake counted a future it did not list");
+        drop(held);
+        wake.join().unwrap();
+        drop_host_ready();
     }
 
     /// A recorded run's signals wait for a worker's turn, and their wake
