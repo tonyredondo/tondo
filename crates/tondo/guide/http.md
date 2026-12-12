@@ -92,6 +92,7 @@ fn main(): !http.HttpError {
     // A line on standard error for each request: `GET /users/1 200 85µs`.
     app.accessLog()
 
+    // A path with `..` is 403, and one that a link takes out of the folder 404.
     app.files("/downloads", fs.disk("public"))    // GET with ranges: downloads resume
     app.files("/browse", fs.disk("public"), listing: true)   // and a page of each folder
     app.uploads("/downloads", "public")       // PUT (resumable) and multipart POST

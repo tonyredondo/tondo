@@ -383,7 +383,9 @@ copy of the receiver is left.
 pub fn disk(root: String = "."): FileSystem
 ```
 
-The directory `root` of the disk as a tree.
+The directory `root` of the disk as a tree, which keeps its paths
+inside: a relative link that stays inside is followed, and an absolute
+one, or one that leaves, is `PermissionDenied`.
 
 #### memory
 
@@ -760,7 +762,11 @@ console.println("{files.readText("draft.txt")?} {files.list()?.length()}")
 pub fn FileSystem.sub(self, directory: String): FileSystem
 ```
 
-The tree under `directory` of this one.
+The tree under `directory` of this one. Of a disk's tree, its paths leave
+neither that directory nor this tree: when `directory` is a link that
+leaves it, each operation is `PermissionDenied`. A `directory` that
+leaves any tree by its name, as `../x`, gives one whose operations are
+all `InvalidName`.
 
 #### FileSystem.directory
 
@@ -769,7 +775,9 @@ pub fn FileSystem.directory(self): String?
 ```
 
 The directory of the disk this tree is, when it is one, for what hands
-paths to the system, as another program.
+paths to the system, as another program. The path is only a name: what
+opens it follows its links, also those that leave the tree, which this
+tree's operations refuse.
 
 #### FileSystem.tag
 

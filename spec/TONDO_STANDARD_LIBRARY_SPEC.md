@@ -1411,7 +1411,13 @@ pub fn FileSystem.tag(self, path: String): String?
 ~~~
 
 - Sus copias lo comparten: lo que una escribe lo leen las demás. Un path que
-  saldría de la cima, `../x`, es `InvalidName`.
+  saldría de la cima, `../x`, es `InvalidName`. En un árbol del disco, un
+  enlace relativo cuya resolución queda dentro de la cima se sigue; uno
+  absoluto, aunque nombre un sitio de dentro, y uno que sale de la cima,
+  aunque sea un paso, son `PermissionDenied`, al leer, listar, escribir o
+  borrar. `sub` de un árbol del disco es el árbol del disco de ese
+  directorio, abierto desde el primero: lo que está debajo no sale de él ni
+  del árbol del que es parte.
 - En memoria, los directorios de un archivo existen con él. Los archivos que el
   ejecutable lleva solo se leen: escribir en ellos es `PermissionDenied`.
 - `overlay` lee un path de la primera capa que lo tiene, escribe en la
@@ -5459,11 +5465,12 @@ pub alias TlsVersion = net.TlsVersion
   `If-Modified-Since` con `304`, y a un rango fuera del archivo con `416`;
   `If-Range` mantiene el rango solo si el archivo no cambió. `download` lo
   envía como adjunto con ese nombre. `App.files` sirve así los archivos de un
-  árbol de `std.fs` (10.5), sin dejar salir de él un path con `..` (`403`):
-  los de un directorio del disco desde el disco, y los de otro árbol, como
-  `embed.files` (14.27), desde la memoria, con un `ETag` de su contenido,
-  `304`, rangos y `416`. El path de una carpeta responde con su `index.html`,
-  si lo tiene; con `listing`, con una página HTML de sus entradas, primero
+  árbol de `std.fs` (10.5), sin dejar salir de él un path con `..` (`403`)
+  ni por un enlace (`404`, como lo que no está; 10.5): los de un directorio
+  del disco desde el disco, y los de otro árbol, como `embed.files` (14.27),
+  desde la memoria, con un `ETag` de su contenido, `304`, rangos y `416`. El
+  path de una carpeta, o de un enlace a una de dentro, responde con su
+  `index.html`, si lo tiene; con `listing`, con una página HTML de sus entradas, primero
   las carpetas, cada una con un enlace para abrirla y cada archivo con su
   tamaño y un enlace para descargarlo; y si no, es `404`.
 - `App.uploads` recibe archivos en una carpeta: `PUT` escribe el cuerpo en ese

@@ -2309,10 +2309,12 @@ pub fn App.files(mut self, prefix: String, files: fs.FileSystem, listing: Bool =
 
 Serves the files of a tree at `{prefix}/...`: `GET` and `HEAD`, with
 ranges, so downloads resume, the content type of each file's extension
-and an `ETag`. A folder's path answers with its `index.html`, or, with
-`listing`, with a page of its entries, to open them or download the
-files. Paths cannot leave the tree. `fs.disk("public")` serves a
-directory, and `embed.files("public")` the files kept in the executable.
+and an `ETag`. A folder's path, or that of a link to a folder inside,
+answers with its `index.html`, or, with `listing`, with a page of its
+entries, to open them or download the files. Paths cannot leave the
+tree: one with `..` is `403`, and one that a link takes out of it `404`,
+as one that is not there. `fs.disk("public")` serves a directory, and
+`embed.files("public")` the files kept in the executable.
 
 #### App.uploads
 

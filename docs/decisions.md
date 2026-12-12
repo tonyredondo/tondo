@@ -13846,15 +13846,16 @@ workspace moves it to the user settings or to a VS Code profile.
 
 ## A path from outside the program is resolved below a directory held open
 
-A path that comes from outside the program, as a name an archive's
-extraction, a dump's sources or a package's files give, is opened below a
-directory chosen for it, through `crates/tondo-runtime/src/confined.rs`,
-which the runtime uses and the compiler includes: the directory is opened
-once, by its own path, and each path below it is resolved by the system
-from that handle, with `openat2` and `RESOLVE_BENEATH` where Linux has it
-and a component at a time with `O_NOFOLLOW` elsewhere. That is cap-std's
-work, which `confined.rs` uses rather than writing it again, as security
-code is used here and not written anew.
+A path that comes from outside the program, as a request's, or a name an
+archive's extraction, a dump's sources or a package's files give, is
+opened below a directory chosen for it, through
+`crates/tondo-runtime/src/confined.rs`, which the runtime uses and the
+compiler includes: the directory is opened once, by its own path, and
+each path below it is resolved by the system from that handle, with
+`openat2` and `RESOLVE_BENEATH` where Linux has it and a component at a
+time with `O_NOFOLLOW` elsewhere. That is cap-std's work, which
+`confined.rs` uses rather than writing it again, as security code is
+used here and not written anew.
 
 A check of a path's spelling, or of where its links lead, followed by an
 open of its name cannot keep a path inside: the open resolves the name
@@ -13865,7 +13866,9 @@ was, and a path resolved again meets the link that replaced it.
 A relative link whose resolution stays inside the directory is followed.
 An absolute link is refused, even one that names a place inside, as is a
 link whose resolution leaves the directory for a step, `../root/x`, and a
-`..` that leaves it: the operation fails as `PermissionDenied`. Tony
+`..` that leaves it: the operation fails as `PermissionDenied`, and what
+serves the path answers as for one that is not there. A path refused for
+its spelling, before any of this, keeps its own answer. The maintainer
 chose this on 2026-12-12, and cap-std with cap-fs-ext as the one way for
 both the runtime and the compiler.
 
@@ -14548,3 +14551,54 @@ thread's first call and waits again before that thread runs. They,
 `a_thread_from_before_the_program_that_ended_hides_none` and
 `a_program_with_no_descriptor_left_waits_for_a_thread_of_c` fail every time
 without this.
+
+## A tree of the disk, and what std.http serves and takes, stay below their directory
+
+Every operation of a tree of the disk, `fs.disk`, goes through
+`confined.rs` from the tree's directory: reading, an entry, whether a path
+exists, listing, writing, making directories and removing. The tree's own
+directory, which the program named, is asked as any path of the
+program's, and is made with what is made below it.
+
+`sub` of a disk's tree is a tree whose paths leave neither its directory
+nor the tree it is of: the runtime opens the directory the program named,
+then that of each `sub` below the one before it, and the last is the root
+of what is asked. The name given to `sub` is often data, as a user's
+folder or a theme, so it is held to the tree as any path is: a link that
+stays is followed, and one that leaves is `PermissionDenied`. A name that
+leaves by its spelling, as `../x`, gives a tree of any kind whose
+operations are all `InvalidName`, as 10.5 says of such a path, where it
+gave the whole tree before. `FileSystem.directory` gives a path for other
+programs, which is no boundary.
+
+`std.http` takes a tree's directories from a private operation of
+`std.fs`. The standard library is one package: its modules call each
+other's private operations, though a field stays its module's. A program
+cannot: the checker knows the library by the files the toolchain reads
+for it, not by a name.
+
+`App.files` sends a disk tree's file opened below the directory when it
+sends it, through a payload of `std.http`'s own, so that a parent replaced
+between the handler's reply and its sending leads nowhere outside.
+`App.uploads` writes a `PUT`'s body, a resumed one too, and each file of a
+multipart `POST` below its directory, and so a body that a middleware
+gives on, which replaces the file at once unless it resumes one. A path
+whose links would leave answers `404`, as one that is not there, and one
+that leaves by its spelling keeps its `403`: the first is what the disk
+says, the second what the request says. A final link to a folder inside is
+followed to its `index.html` or its listing, as a path through it already
+was. The maintainer approved the sentences of 10.5 and 14.24 that say this
+on 2026-12-12.
+
+The table of `crates/tondo/tests/common/confinement.rs` gains, for its
+reads, the entry each path is, index files in its layout, and the trees
+that `sub` makes, one below another too, and every user runs it: a program
+over a disk's tree, `App.files` over a disk's tree, an overlay and a `sub`
+with each kind of request and a parent, or the directory of the `sub`,
+replaced before the sending, and `App.uploads` with a `PUT`, a resumed
+one, both with a body given on too, and a multipart `POST`. A test of
+`crates/tondo/tests/confinement.rs` reads `server.rs` and the sources of
+`std.http` for every line that reaches the disk by a path rather than
+through a directory held open, and holds them to a list that says why each
+path is the program's, not a request's: a new one fails there until it
+says so.
