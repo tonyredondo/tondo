@@ -1,15 +1,16 @@
 //! `TONDO_RT_STALLS`, a seed, with `TONDO_CHECK_SCHEDULER` (toolchain 7.17):
 //! one thread at a time stops where the seed says, as a busy machine
 //! deschedules one thread while the others run, where the cases' runner
-//! stops every thread at once (`TONDO_CASES_STALLS`). Seven places, none on
+//! stops every thread at once (`TONDO_CASES_STALLS`). Eight places, none on
 //! the path a task's wake takes: the monitor before it looks, the monitor
 //! between reading a held worker's count and marking it, a worker that
 //! took a task from the queue every worker takes from, or from another
 //! worker, before it runs it, a worker another stood in for, back from its
 //! call of C before it gives that one back, a job of the host that ended,
 //! before it gives its result to the task that waits for it, a task that
-//! ended a process's stages, before it looks whether they were reaped, and
-//! a worker that claimed the network's wait at a pick, before it polls.
+//! ended a process's stages, before it looks whether they were reaped, a
+//! worker that claimed the network's wait at a pick, before it polls, and
+//! a task that starts another under limits, once it took their places.
 //! Each thread stops three times at most.
 //!
 //! With `TONDO_RT_STALLS_NOTE`, a directory, the monitor leaves there an
@@ -17,13 +18,21 @@
 //! `refused`, when under the lock it marks nothing: a test then ends a
 //! hold inside that stop, and knows the race opened, with no guess of
 //! when the stop comes.
+//!
+//! With `TONDO_RT_STALLS_HOLD`, a point's name and a pass, as `place 3`,
+//! and that directory, the thread that makes that pass over the point, the
+//! passes of every thread counted, leaves there an empty file named for the
+//! point and stands still until a test takes the file away, its task aside
+//! as one a tool holds, so that the others run: a window held open for as
+//! long as the test needs to act in it, with no time guessed, and no stop
+//! drawn but those of a seed given too.
 
 use super::*;
 use std::cell::Cell;
 use std::path::PathBuf;
 
 /// Where a thread may stop.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Point {
     /// The monitor, before a look.
     Look,
@@ -49,15 +58,24 @@ pub(crate) enum Point {
     /// queued, the lock let go, before it polls: a retirement may become
     /// owed meanwhile, whose wake that poll takes (`work_loop`).
     Pick,
+    /// A task that starts another under limits, once it took a place of
+    /// each: a cancel or a deadline may come meanwhile, which it must see
+    /// before the new task starts (`limits::taken`).
+    Place,
 }
+
+/// Every point, in order.
+const POINTS: [Point; 8] =
+    [Point::Look, Point::Mark, Point::Take, Point::Leave, Point::Give, Point::Kill, Point::Pick, Point::Place];
 
 impl Point {
     /// The passes over which a thread makes its stops at this point, about
     /// three: the monitor looks once a millisecond, marks a worker seldom,
     /// a worker takes from the shared queue now and then, one comes back
     /// from a call another stood in for seldom, a job of the host ends now
-    /// and then, a task ends a process's stages seldom, and a worker looks
-    /// at the network at a pick now and then.
+    /// and then, a task ends a process's stages seldom, a worker looks at
+    /// the network at a pick now and then, and a task takes a place of a
+    /// limit now and then.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -67,13 +85,38 @@ impl Point {
             Point::Give => 8,
             Point::Kill => 8,
             Point::Pick => 8,
+            Point::Place => 8,
+        }
+    }
+
+    /// Its name in `TONDO_RT_STALLS_HOLD`, and the file a hold leaves.
+    fn name(self) -> &'static str {
+        match self {
+            Point::Look => "look",
+            Point::Mark => "mark",
+            Point::Take => "take",
+            Point::Leave => "leave",
+            Point::Give => "give",
+            Point::Kill => "kill",
+            Point::Pick => "pick",
+            Point::Place => "place",
         }
     }
 }
 
+/// Whether a seed or a hold was given: until then a point costs a load.
 static ON: AtomicBool = AtomicBool::new(false);
+/// Whether a seed was given, and which.
+static SEEDED: AtomicBool = AtomicBool::new(false);
 static SEED: AtomicU64 = AtomicU64::new(0);
-/// The directory of `TONDO_RT_STALLS_NOTE`, if one was given with a seed.
+/// The point and the pass of `TONDO_RT_STALLS_HOLD`, and how many passes
+/// every thread made over that point.
+static HOLD: std::sync::OnceLock<(Point, u64)> = std::sync::OnceLock::new();
+static HOLD_PASSES: AtomicU64 = AtomicU64::new(0);
+/// How long a hold waits at most for its file to go: only the bound of a
+/// test that hangs.
+const HOLD_CAP: Duration = Duration::from_secs(60);
+/// The directory of `TONDO_RT_STALLS_NOTE`, if one was given.
 static NOTES: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 /// The thread a draw takes the monitor for, as it has no slot.
 const MONITOR: u64 = u64::MAX;
@@ -87,23 +130,39 @@ const LONGEST_MS: u64 = 50;
 /// The stops a thread makes at most.
 const STOPS: u32 = 3;
 
-/// Turns the stops on when the checker starts, with a seed given.
+/// Turns the stops on when the checker starts, with a seed given, and the
+/// hold, with a point, a pass and a directory given.
 pub(super) fn start() {
-    let given = crate::config::config().stalls.as_deref().and_then(|seed| seed.to_str()?.trim().parse::<u64>().ok());
+    let config = crate::config::config();
+    if let Some(dir) = &config.stalls_note {
+        let _ = NOTES.set(PathBuf::from(dir));
+    }
+    let given = config.stalls.as_deref().and_then(|seed| seed.to_str()?.trim().parse::<u64>().ok());
     if let Some(seed) = given {
-        if let Some(dir) = &crate::config::config().stalls_note {
-            let _ = NOTES.set(PathBuf::from(dir));
-        }
         SEED.store(seed, Ordering::Relaxed);
+        SEEDED.store(true, Ordering::Relaxed);
         ON.store(true, Ordering::Relaxed);
     }
+    if let Some(held) = config.stalls_hold.as_deref().and_then(|hold| held(hold.to_str()?))
+        && NOTES.get().is_some()
+    {
+        let _ = HOLD.set(held);
+        ON.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The point and the pass that `TONDO_RT_STALLS_HOLD` names, as `place 3`.
+fn held(hold: &str) -> Option<(Point, u64)> {
+    let (name, pass) = hold.trim().split_once(' ')?;
+    let point = POINTS.into_iter().find(|point| point.name() == name)?;
+    Some((point, pass.trim().parse().ok().filter(|&pass| pass > 0)?))
 }
 
 /// Leaves an empty file named `what` in the directory of
 /// `TONDO_RT_STALLS_NOTE`, if one was given with the stops.
 #[inline]
 pub(crate) fn note(what: &str) {
-    if ON.load(Ordering::Relaxed)
+    if SEEDED.load(Ordering::Relaxed)
         && let Some(dir) = NOTES.get()
     {
         // By a thread of its own: a busy disk may hold the one that makes a
@@ -113,7 +172,8 @@ pub(crate) fn note(what: &str) {
     }
 }
 
-/// Stops this thread here, if the seed says so.
+/// Stops this thread here, if the seed says so, or holds it, if the hold
+/// does.
 #[inline]
 pub(crate) fn here(point: Point) {
     if ON.load(Ordering::Relaxed) {
@@ -123,12 +183,21 @@ pub(crate) fn here(point: Point) {
 
 thread_local! {
     /// This thread's passes at each point, and the stops it has made.
-    static PASSES: Cell<[u64; 7]> = const { Cell::new([0; 7]) };
+    static PASSES: Cell<[u64; 8]> = const { Cell::new([0; 8]) };
     static STOPPED: Cell<u32> = const { Cell::new(0) };
 }
 
 #[inline(never)]
 fn stop(point: Point) {
+    if let Some(&(held, pass)) = HOLD.get()
+        && held == point
+        && HOLD_PASSES.fetch_add(1, Ordering::SeqCst) + 1 == pass
+    {
+        hold(point);
+    }
+    if !SEEDED.load(Ordering::Relaxed) {
+        return;
+    }
     let at = point as usize;
     let pass = PASSES.with(|passes| {
         let mut all = passes.get();
@@ -151,6 +220,30 @@ fn stop(point: Point) {
     std::thread::sleep(Duration::from_millis(lasting));
 }
 
+/// Stands here until the test takes away the file this leaves, its task
+/// aside, as one a tool holds, while another worker runs the others.
+/// Nothing tells it the file is gone, so it asks at a pace, with a cap that
+/// only bounds a test that hangs.
+#[cold]
+fn hold(point: Point) {
+    let Some(dir) = NOTES.get() else { return };
+    let file = dir.join(point.name());
+    if std::fs::File::create(&file).is_err() {
+        return;
+    }
+    let aside = !current().is_null();
+    if aside {
+        step_aside();
+    }
+    let since = Instant::now();
+    while file.exists() && since.elapsed() < HOLD_CAP {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    if aside {
+        step_back();
+    }
+}
+
 /// The stop a seed gives a thread at its `pass` over a point, as its
 /// length in milliseconds, or none: about three of a point's passes stop.
 fn drawn(seed: u64, point: Point, thread: u64, pass: u64) -> Option<u64> {
@@ -168,13 +261,23 @@ fn mix(mut z: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{LONGEST_MS, MONITOR, Point, SHORTEST_MS, drawn};
+    use super::{LONGEST_MS, MONITOR, Point, SHORTEST_MS, drawn, held};
+
+    /// A hold names a point and a pass from one, or nothing.
+    #[test]
+    fn a_hold_names_a_point_and_a_pass() {
+        assert!(matches!(held("place 3"), Some((Point::Place, 3))));
+        assert!(matches!(held(" mark 1 "), Some((Point::Mark, 1))));
+        assert!(held("place 0").is_none());
+        assert!(held("place").is_none());
+        assert!(held("nowhere 2").is_none());
+    }
 
     /// A seed gives each thread about three stops at each point, and each
     /// lasts from 5 to 50 ms.
     #[test]
     fn a_seed_gives_a_few_stops_of_a_bounded_length() {
-        for point in [Point::Look, Point::Mark, Point::Take, Point::Leave, Point::Give, Point::Kill, Point::Pick] {
+        for point in super::POINTS {
             let mut total = 0;
             for seed in 0..100u64 {
                 for lasting in (1..=point.passes()).filter_map(|pass| drawn(seed, point, 3, pass)) {

@@ -209,7 +209,9 @@ fn taken(mut limits: Vec<*mut NativeObject>) -> Option<Box<Limits>> {
             woken = Some(object);
             continue 'again;
         }
-        // Every one taken: the task keeps a reference to each.
+        // Every one taken.
+        super::stalls::here(super::stalls::Point::Place);
+        // The task keeps a reference to each.
         for &object in &limits {
             unsafe { crate::native::retain(object) };
         }

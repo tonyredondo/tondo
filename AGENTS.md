@@ -458,7 +458,10 @@ The scheduler itself is held to its word by four things:
   reads as one, is found by a stop put inside it, not by rounds: a stall
   point (`stalls::here`) in the gap, which every seed of the stops opens,
   where a loop of hundreds of plain rounds may never meet it. The case that
-  fails with the stop and passes with the fix is the test that stays.
+  fails with the stop and passes with the fix is the test that stays. A
+  window the test must act in is held open instead: `TONDO_RT_STALLS_HOLD`
+  keeps one pass of a stall point there until the test takes away the file
+  it leaves (`tests/scheduler.rs`).
 - A model says at its top what it assumes of the code, and whoever changes
   that code reads the list: a model whose monitor looks at every step cannot
   see a monitor that sleeps.
