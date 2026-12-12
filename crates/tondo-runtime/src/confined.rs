@@ -9,13 +9,15 @@
 //! A relative link whose resolution stays inside is followed. An absolute
 //! link, even one that names a place inside, and one whose resolution leaves
 //! the directory, even for a step, fail as `PermissionDenied`, as a `..`
-//! that leaves it does. `crates/tondo/tests/common/confinement.rs` is the
-//! table of places every user of this file is held to.
+//! that leaves it does; `Root::unlinked`, which reaches the directories an
+//! archive writes in, follows none. `crates/tondo/tests/common/confinement.rs`
+//! is the table of places every user of this file is held to.
 
-use cap_std::fs::{Dir, OpenOptions, OpenOptionsExt};
+use cap_fs_ext::DirExt as _;
+use cap_std::fs::{Dir, Metadata, OpenOptions, OpenOptionsExt, Permissions};
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A directory that the paths given to it stay inside.
@@ -91,20 +93,46 @@ impl Root {
             _ => self.dir.try_clone()?,
         };
         let permissions = parent.metadata(name).ok().map(|found| found.permissions());
-        let temporary = temporary_name(name);
-        let written = (|| {
-            let mut file = parent.open_with(&temporary, OpenOptions::new().write(true).create_new(true))?;
-            if let Some(permissions) = permissions {
-                file.set_permissions(permissions)?;
+        write_beside(&parent, name, data, permissions)
+    }
+
+    /// The directory at `relative`, each step of it made when missing and
+    /// reached from the root without following a link: a step that is one,
+    /// even a link that stays inside, is `Unlinked::Link`, so that what is
+    /// written there lands where its path says.
+    pub fn unlinked(&self, relative: &str) -> Result<Dir, Unlinked> {
+        let mut directory = self.dir.try_clone().map_err(Unlinked::Failed)?;
+        let mut walked = String::new();
+        for step in at(relative).components() {
+            let name = match step {
+                Component::CurDir => continue,
+                Component::Normal(name) => name,
+                _ => return Err(Unlinked::Failed(io::ErrorKind::InvalidInput.into())),
+            };
+            if !walked.is_empty() {
+                walked.push('/');
             }
-            io::Write::write_all(&mut file, data)?;
-            io::Write::flush(&mut file)?;
-            parent.rename(&temporary, &parent, name)
-        })();
-        if written.is_err() {
-            let _ = parent.remove_file(&temporary);
+            walked.push_str(&name.to_string_lossy());
+            if let Err(error) = directory.create_dir(name)
+                && error.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(Unlinked::Failed(error));
+            }
+            directory = match directory.open_dir_nofollow(name) {
+                Ok(next) => next,
+                Err(error) => {
+                    let linked = directory.symlink_metadata(name).is_ok_and(|found| found.file_type().is_symlink());
+                    return Err(if linked { Unlinked::Link(walked) } else { Unlinked::Failed(error) });
+                }
+            };
         }
-        written
+        Ok(directory)
+    }
+
+    /// What is at `relative`, each link on the way and at its end followed
+    /// while it stays inside.
+    pub fn resolve(&self, relative: &str) -> io::Result<Metadata> {
+        self.dir.metadata(at(relative))
     }
 
     /// Removes the file, the link or the empty directory at `relative`;
@@ -118,6 +146,34 @@ impl Root {
             false => self.dir.remove_file(path),
         }
     }
+}
+
+/// Why `Root::unlinked` did not reach a directory: the step of the path,
+/// below the root, that is a link, or the system's error.
+pub enum Unlinked {
+    Link(String),
+    Failed(io::Error),
+}
+
+/// Writes `name` in `directory` through a temporary file beside it,
+/// `.{name}.tondo-{process}-{count}`, given `permissions` before its first
+/// byte, and a rename over the name, which replaces what is there, a link
+/// too, rather than write through it.
+pub fn write_beside(directory: &Dir, name: &OsStr, data: &[u8], permissions: Option<Permissions>) -> io::Result<()> {
+    let temporary = temporary_name(name);
+    let written = (|| {
+        let mut file = directory.open_with(&temporary, OpenOptions::new().write(true).create_new(true))?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        io::Write::write_all(&mut file, data)?;
+        io::Write::flush(&mut file)?;
+        directory.rename(&temporary, directory, name)
+    })();
+    if written.is_err() {
+        let _ = directory.remove_file(&temporary);
+    }
+    written
 }
 
 /// Whether a failure of a `Root` is a path that would leave it, which the
@@ -153,7 +209,7 @@ fn at(relative: &str) -> &Path {
 
 #[cfg(test)]
 #[path = "../../tondo/tests/common/confinement.rs"]
-mod confinement;
+pub(crate) mod confinement;
 
 #[cfg(test)]
 mod tests {

@@ -15,6 +15,7 @@
 import std.fs as __fs
 import std.gzip as __gzip
 import std.internal.codec as codecNative
+import std.internal.fs as fsNative
 import std.internal.text as textNative
 import std.io as __io
 import std.path as __path
@@ -169,6 +170,9 @@ pub type Archive = {
     priv shape: Format
     priv listed: Array[Entry]
     priv bodies: Array[Array[Byte]]
+    // A tar's hard links, which `entries` does not list and `extract`
+    // refuses.
+    priv hardLinks: Array[Entry]
 }
 
 /// The archive in the file at `path`, of the format its contents say;
@@ -257,48 +261,55 @@ pub fn Archive.readText(self, name: String): String ! ArchiveError {
 /// it, as one that a crafted archive holds.
 pub fn Archive.extract(self, into: String): !ArchiveError {
     let root = __path.clean(into)
-    for (index, entry) in self.listed.iter().enumerate() {
-        let target = inside(root, entry.name)?
-        let parent = __path.parent(target) ?? root
-        failed(__fs.createDirectory(parent), parent)?
-        match entry.kind {
-            EntryKind.Directory => failed(__fs.createDirectory(target), target)?
-            EntryKind.File => {
-                failed(__fs.writeBytes(target, self.bodies[index]), target)?
-                if entry.permissions != 0 {
-                    failed(__fs.setPermissions(target, entry.permissions), target)?
-                }
-            }
-            EntryKind.Symlink => {
-                let pointed = entry.target ?? ""
-                if __path.isAbsolute(pointed) {
-                    fail problem(
-                        "the link `{entry.name}` points outside the archive, to `{pointed}`",
-                    )
-                }
-                _ = inside(root, __path.join(__path.parent(entry.name) ?? "", pointed))?
-                // A link of an earlier extraction gives way.
-                _ = __fs.remove(target)
-                failed(__fs.createSymlink(pointed, target), target)?
+    // The runtime's plan checks every entry before it writes one; its
+    // numbers of kinds are those of `files/extract.rs`.
+    let all = self.listed.concat(self.hardLinks)
+    let kinds = self.listed
+        .map(entry => match entry.kind {
+            EntryKind.File => 0
+            EntryKind.Directory => 1
+            EntryKind.Symlink => 2
+        })
+        .concat(self.hardLinks.map(_ => 3))
+    let started = fsNative.extractStart(
+        root,
+        all.map(entry => entry.name),
+        kinds,
+        all.map(entry => entry.target ?? ""),
+        all.map(entry => entry.permissions),
+    )
+    stopped(started, root)?
+    for index in fsNative.numbers(started) {
+        stopped(fsNative.extractFile(started, index, self.bodies[index]), root)?
+    }
+    stopped(fsNative.extractFinish(started), root)?
+}
+
+/// Why a step of `extract` stopped, when it did: what the archive holds, or
+/// the error of `std.fs` at a path below `root`.
+fn stopped(outcome: fsNative.Native, root: String): !ArchiveError {
+    let said = fsNative.texts(outcome)
+    let error = match fsNative.failure(outcome) {
+        0 => {
+            match said.first() {
+                some(message) => fail problem(message)
+                none => return
             }
         }
+        1 => __fs.FsError.NotFound
+        2 => __fs.FsError.PermissionDenied
+        3 => __fs.FsError.AlreadyExists
+        4 => __fs.FsError.NotADirectory
+        5 => __fs.FsError.IsADirectory
+        6 => __fs.FsError.InvalidData
+        7 => __fs.FsError.InvalidName
+        _ => __fs.FsError.Host(fsNative.hostError(outcome))
     }
-}
-
-/// The path under `root` of an entry, or why it would leave it.
-fn inside(root: String, name: String): String ! ArchiveError {
-    let cleaned = __path.clean(name)
-    if __path.isAbsolute(name) or cleaned == ".." or cleaned.startsWith("../") {
-        fail problem("the entry `{name}` would be written outside where the archive is extracted")
+    let at = match said.first() {
+        some(path) if not path.isEmpty() => __path.join(root, path)
+        _ => root
     }
-    __path.join(root, cleaned)
-}
-
-fn failed(result: !__fs.FsError, path: String): !ArchiveError {
-    match result {
-        ok(_) => {}
-        err(error) => fail problem("{path}: {error}")
-    }
+    fail problem("{at}: {error}")
 }
 
 /// The files of the archive as a tree of `std.fs`, in memory.
@@ -588,6 +599,7 @@ fn readTar(bytes: Array[Byte], format: Format): Archive ! ArchiveError {
     }
     var entries: Array[Entry] = []
     var contents: Array[Array[Byte]] = []
+    var hardLinks: Array[Entry] = []
     var at = 0
     var longName: String? = none
     var longTarget: String? = none
@@ -681,10 +693,20 @@ fn readTar(bytes: Array[Byte], format: Format): Archive ! ArchiveError {
                 )
                 contents.push(if found == EntryKind.File { data } else { [] })
             }
+            none if kind == 0x31 => hardLinks.push(
+                Entry {
+                    name: name
+                    kind: EntryKind.File
+                    size: size
+                    modified: modified
+                    permissions: permissions & 0o7777
+                    target: target
+                },
+            )
             none => {}
         }
     }
-    Archive { shape: format, listed: entries, bodies: contents }
+    Archive { shape: format, listed: entries, bodies: contents, hardLinks: hardLinks }
 }
 
 /// A number of a tar header: octal text, or base 256 when its first byte
@@ -930,7 +952,7 @@ fn readZip(bytes: Array[Byte], most: Int): Archive ! ArchiveError {
         )
         contents.push(if kind == EntryKind.File { data } else { [] })
     }
-    Archive { shape: Format.Zip, listed: entries, bodies: contents }
+    Archive { shape: Format.Zip, listed: entries, bodies: contents, hardLinks: [] }
 }
 
 /// The time of MS-DOS, which zip keeps, as UTC.

@@ -12,6 +12,8 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+mod extract;
+
 fn text(s: &*const Str) -> &str {
     unsafe { crate::str_text(s) }
 }
@@ -46,13 +48,15 @@ fn clean(path: &str) -> String {
 // ---------------------------------------------------------------------------
 
 /// What an operation of the filesystem gives: its texts and numbers, or
-/// the code of its `FsError` (1 and on); and a watch it started.
+/// the code of its `FsError` (1 and on); and a watch or an archive's
+/// extraction it started.
 #[derive(Default)]
 struct Done {
     failure: i64,
     texts: Vec<String>,
     numbers: Vec<i64>,
     watch: Option<Mutex<Watch>>,
+    extraction: Option<Box<extract::Extraction>>,
 }
 
 /// The code of an error's `FsError`, as `fs.rs` gives it; for `Host`, the
@@ -88,7 +92,7 @@ fn failure(error: &std::io::Error) -> i64 {
 const INVALID_NAME: i64 = 7;
 
 /// Runs `job` on a host thread and gives its outcome as a `Done`.
-fn done(job: impl FnOnce() -> Result<Done, i64> + Send + 'static) -> *mut NativeObject {
+fn done(job: impl FnOnce() -> Result<Done, i64> + Send) -> *mut NativeObject {
     let outcome = super::io::host(false, job);
     native::new(outcome.unwrap_or_else(|failure| Done { failure, ..Done::default() }))
 }
