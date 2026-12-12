@@ -255,9 +255,16 @@ The text of the UTF-8 file `name`.
 pub fn Archive.extract(self, into: String): !ArchiveError
 ```
 
-Writes the entries under the directory `into`, with their permissions.
-An entry whose path, or a link whose target, would leave `into` stops
-it, as one that a crafted archive holds.
+Writes the entries under the directory `into` with their permissions,
+without the setuid, setgid and sticky bits; a directory's after what it
+holds; and the links last. Of two entries with one path, the later is
+written. An entry whose path would leave `into`, or that would be
+written through a link, of the archive or one already in `into`, stops
+it, as does a link whose target would leave `into`, does not exist or
+leads back to itself. A link where a file goes is replaced, not written
+through. `extract` makes no hard links: a tar that has one stops it
+before anything is written. A tar's devices and FIFOs are not read, and
+a zip entry marked as one of them gives a plain file.
 
 #### Archive.files
 
