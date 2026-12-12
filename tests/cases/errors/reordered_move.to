@@ -1,0 +1,10 @@
+fn both(taken: Sender[Int], _seen: ref Sender[Int]): Sender[Int] {
+    taken
+}
+
+fn main() {
+    let (sender, _inbox) = channel[Int]()
+    _ = both(_seen: ref sender, taken: sender)
+}
+
+// expect-error: E1401 `sender` was moved before this use

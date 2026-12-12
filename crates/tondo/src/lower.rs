@@ -2058,7 +2058,7 @@ impl Builder<'_> {
             self.scopes.push(Vec::new());
             for at in lets {
                 match self.lets.get(at).cloned() {
-                    Some(hir::Stmt::Let(id, value)) => self.in_frame(|b| {
+                    Some(hir::Stmt::Let(id, value) | hir::Stmt::Observe(id, value)) => self.in_frame(|b| {
                         let value = b.expr(&value);
                         let local = b.bind(id);
                         b.store(Place::local(local), value, Span::default());
@@ -2439,7 +2439,7 @@ impl Builder<'_> {
         self.restart_point(stmt_span(stmt), stmt_kind(stmt));
         let mut declared = Vec::new();
         match stmt {
-            hir::Stmt::Let(id, _) => declared.push(*id),
+            hir::Stmt::Let(id, _) | hir::Stmt::Observe(id, _) => declared.push(*id),
             hir::Stmt::Destructure(pattern, _) => pattern_locals(pattern, &mut declared),
             _ => {}
         }
@@ -2458,7 +2458,7 @@ impl Builder<'_> {
             self.start(stmt_span(stmt));
         }
         match stmt {
-            hir::Stmt::Let(id, value) => {
+            hir::Stmt::Let(id, value) | hir::Stmt::Observe(id, value) => {
                 let value = self.expr(value);
                 let local = self.bind(*id);
                 self.store(Place::local(local), value, Span::default());
@@ -2944,7 +2944,13 @@ impl Builder<'_> {
             if let (true, Operand::Copy(place)) = (loan, &operand) {
                 loans.push((place.clone(), None));
             }
-            let operand = match (reads_lent, loan) {
+            // An indexed read can panic. Force it before evaluating a
+            // later argument even when that argument writes nothing.
+            let indexed = index + 1 < args.len()
+                && !loan
+                && matches!(&operand, Operand::Copy(place)
+                if place.path.iter().any(|step| matches!(step, Proj::Index(..))));
+            let operand = match (reads_lent || indexed, loan) {
                 (true, _) => self.copy_operand(operand, arg.ty, arg.span),
                 (false, false) => self.kept(operand, &later[index], arg),
                 (false, true) => operand,
@@ -3221,7 +3227,12 @@ impl Builder<'_> {
             }
             hir::ExprKind::CursorNext(cursor, kind) => self.cursor_next(cursor, *kind, e),
             hir::ExprKind::CallValue(callee, args) => {
-                let callee = self.expr(callee);
+                let value = self.expr(callee);
+                let mut changed = Vec::new();
+                for arg in args {
+                    hir::written(arg, &mut |id, _| changed.push(id));
+                }
+                let callee = self.kept(value, &changed, callee);
                 let (operands, regions) = self.call_operands(args, e.span);
                 let result = self.temp(e.ty, Rvalue::CallIndirect(callee, operands), e.span);
                 self.finish_call(e.ty, regions);
@@ -3595,6 +3606,7 @@ impl Builder<'_> {
 fn stmt_span(stmt: &hir::Stmt) -> Span {
     match stmt {
         hir::Stmt::Let(_, value)
+        | hir::Stmt::Observe(_, value)
         | hir::Stmt::Destructure(_, value)
         | hir::Stmt::Expr(value)
         | hir::Stmt::Fail(value)
@@ -3630,6 +3642,7 @@ fn pattern_locals(pattern: &hir::Pattern, found: &mut Vec<LocalId>) {
 fn stmt_kind(stmt: &hir::Stmt) -> &'static str {
     match stmt {
         hir::Stmt::Let(..) => "let",
+        hir::Stmt::Observe(..) => "observe",
         hir::Stmt::Destructure(..) => "let",
         hir::Stmt::Assign { .. } | hir::Stmt::AssignSlice { .. } => "assign",
         hir::Stmt::Defer { .. } => "defer",

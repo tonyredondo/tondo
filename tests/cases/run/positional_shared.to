@@ -1,0 +1,20 @@
+import std.console
+
+fn mark(): Int {
+    console.println("unexpected")
+    1
+}
+
+fn read(s: ref Sender[Int], a: Int) {
+    console.println("{s.isClosed()} {a}")
+}
+
+fn main() {
+    let xs: Array[Sender[Int]] = []
+    match recover { read(ref xs[99], mark()) } {
+        ok(_) => console.println("missed panic")
+        err(problem) => console.println(problem.code)
+    }
+}
+
+// expect-stdout: P0001

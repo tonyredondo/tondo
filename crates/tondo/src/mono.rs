@@ -500,9 +500,11 @@ impl Mono<'_> {
 
     fn stmt(&mut self, stmt: &mut Stmt, map: &HashMap<Ty, Ty>) {
         match stmt {
-            Stmt::Let(_, value) | Stmt::Expr(value) | Stmt::Fail(value) | Stmt::Return(Some(value)) => {
-                self.expr(value, map)
-            }
+            Stmt::Let(_, value)
+            | Stmt::Observe(_, value)
+            | Stmt::Expr(value)
+            | Stmt::Fail(value)
+            | Stmt::Return(Some(value)) => self.expr(value, map),
             Stmt::Defer { closure, call, .. } => {
                 self.expr(closure, map);
                 self.expr(call, map);

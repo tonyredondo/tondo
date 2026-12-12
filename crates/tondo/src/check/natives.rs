@@ -1717,6 +1717,7 @@ impl<'a> Checker<'a> {
             self.diags.error("E1605", span, message);
         }
         let (mut capacity, mut discard) = (None, None);
+        let mut stmts = Vec::new();
         for (index, arg) in args.iter().enumerate() {
             let name = arg.name.as_ref().map(|n| n.name.as_str());
             let slot = match name {
@@ -1734,14 +1735,20 @@ impl<'a> Checker<'a> {
             }
             let ty = if name == Some("discardWhenAbandoned") { Ty::BOOL } else { Ty::INT };
             let value = self.expr(cx, &arg.value, Some(ty));
-            *slot = Some(self.coerce(value, ty));
+            let mut value = self.coerce(value, ty);
+            // The runtime takes the abandonment policy first (11.12).
+            if ty == Ty::INT && index == 0 && args.len() > 1 {
+                self.save_argument(cx, &mut value, false, &mut stmts);
+            }
+            *slot = Some(value);
         }
         let sender = self.types.handle(Handle::Sender, value);
         let receiver = self.types.handle(Handle::Receiver, value);
         let ty = self.types.intern(TyKind::Tuple(vec![sender, receiver]));
         let discard = discard.unwrap_or_else(|| Self::mk(hir::ExprKind::Bool(false), Ty::BOOL, span));
         let operands = std::iter::once(discard).chain(capacity).collect();
-        Self::mk(hir::ExprKind::TaskOp(hir::TaskOp::Channel, operands), ty, span)
+        let channel = Self::mk(hir::ExprKind::TaskOp(hir::TaskOp::Channel, operands), ty, span);
+        Self::with_arguments(stmts, channel)
     }
 
     /// The methods of `Join`, `Group`, `Sender` and `Receiver` (11.11 to

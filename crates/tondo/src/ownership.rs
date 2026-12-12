@@ -160,8 +160,16 @@ impl Checker<'_> {
 
     fn stmt(&mut self, stmt: &Stmt, flow: Flow) -> Option<Flow> {
         match stmt {
-            Stmt::Let(local, value) => {
-                let mut flow = self.consume(value, flow)?;
+            Stmt::Let(local, value) | Stmt::Observe(local, value) => {
+                let mut flow = if matches!(stmt, Stmt::Observe(..)) {
+                    // The saved read keeps its source lent until the call.
+                    if let Some(root) = Self::root(value) {
+                        self.argument_roots.insert(*local, root);
+                    }
+                    self.observe(value, flow)?
+                } else {
+                    self.consume(value, flow)?
+                };
                 self.declare(*local, &mut flow);
                 Some(flow)
             }

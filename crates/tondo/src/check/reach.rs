@@ -186,6 +186,7 @@ pub(crate) fn each_expr(block: &hir::Block, f: &mut impl FnMut(&hir::Expr)) {
     for stmt in &block.stmts {
         match stmt {
             hir::Stmt::Let(_, value)
+            | hir::Stmt::Observe(_, value)
             | hir::Stmt::Destructure(_, value)
             | hir::Stmt::Expr(value)
             | hir::Stmt::Fail(value)

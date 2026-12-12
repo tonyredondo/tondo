@@ -1,0 +1,37 @@
+import std.console
+
+fn capacity(): Int {
+    console.println("capacity")
+    1
+}
+
+fn discard(): Bool {
+    console.println("discard")
+    false
+}
+
+fn old(n: Int): Int {
+    n
+}
+
+fn new(n: Int): Int {
+    n + 10
+}
+
+fn change(f: var fn(Int): Int): Int {
+    f = new
+    1
+}
+
+fn main() {
+    let (_out, _inbox) = channel[Int](capacity: capacity(), discardWhenAbandoned: discard())
+    let (_other, _recv) = channel[Int](discardWhenAbandoned: discard(), capacity: capacity())
+    var f: fn(Int): Int = old
+    console.println("{f(change(var f))} {f(2)}")
+}
+
+// expect-stdout: capacity
+// expect-stdout: discard
+// expect-stdout: discard
+// expect-stdout: capacity
+// expect-stdout: 1 12

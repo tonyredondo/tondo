@@ -312,6 +312,8 @@ pub struct Block {
 #[derive(Clone)]
 pub enum Stmt {
     Let(LocalId, Expr),
+    /// Read a shared argument now without moving the place it observes.
+    Observe(LocalId, Expr),
     /// `let pattern = value` with an irrefutable pattern.
     Destructure(Pattern, Expr),
     /// Assignment to a binding or to a path inside it.
@@ -2620,9 +2622,11 @@ pub fn written(e: &Expr, out: &mut dyn FnMut(LocalId, &[PlaceStep])) {
 fn written_block(block: &Block, out: &mut dyn FnMut(LocalId, &[PlaceStep])) {
     for statement in &block.stmts {
         match statement {
-            Stmt::Let(_, value) | Stmt::Destructure(_, value) | Stmt::Expr(value) | Stmt::Fail(value) => {
-                written(value, out)
-            }
+            Stmt::Let(_, value)
+            | Stmt::Observe(_, value)
+            | Stmt::Destructure(_, value)
+            | Stmt::Expr(value)
+            | Stmt::Fail(value) => written(value, out),
             Stmt::Assign { local, path, value, .. } => {
                 out(*local, path);
                 written_path(path, out);

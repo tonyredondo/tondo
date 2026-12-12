@@ -1,0 +1,44 @@
+import std.console
+
+type Holder = {
+    name: String
+    out: Sender[Int]
+}
+
+fn Holder.show(self, a: Int, b: Int) {
+    console.println("{self.name} {a} {b}")
+}
+
+fn swap(h: var Holder, out: Sender[Int]): Int {
+    h = Holder { name: "new", out }
+    2
+}
+
+fn mark(): Int {
+    console.println("unexpected argument")
+    1
+}
+
+fn inspect(a: Int, sender: ref Sender[Int]) {
+    console.println("{a} {sender.isClosed()}")
+}
+
+fn main() {
+    let xs: Array[Sender[Int]] = []
+    match recover { inspect(sender: ref xs[99], a: mark()) } {
+        ok(_) => console.println("missed panic")
+        err(problem) => console.println(problem.code)
+    }
+    let (a, _b) = channel[Int]()
+    let (c, _d) = channel[Int]()
+    var h = Holder { name: "old", out: a }
+    h.show(b: swap(var h, c), a: 1)
+    let (e, _f) = channel[Int]()
+    let (g, _i) = channel[Int]()
+    var k = Holder { name: "deferred", out: e }
+    defer k.show(b: swap(var k, g), a: 1)
+}
+
+// expect-stdout: P0001
+// expect-stdout: old 1 2
+// expect-stdout: deferred 1 2

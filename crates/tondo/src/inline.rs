@@ -206,9 +206,7 @@ fn writes(body: &Body) -> Writes {
                     Rvalue::Call(_, arguments) | Rvalue::CallIndirect(_, arguments) => {
                         // What a call is lent it may change whole.
                         for argument in arguments {
-                            if let Operand::Copy(place) = argument
-                                && !place.path.is_empty()
-                            {
+                            if let Operand::Copy(place) = argument {
                                 add(place);
                             }
                         }
@@ -299,10 +297,11 @@ fn made(body: &Body, writes: &[Writes], seed: &Made) -> Made {
         }
     }
     let spoiled = |local: Local, path: &[u32]| {
-        !path.is_empty()
-            && changed
-                .get(&local)
-                .is_some_and(|paths| paths.iter().any(|prefix| path.starts_with(prefix) || prefix.starts_with(path)))
+        // An assignment through a loan can replace a function value
+        // itself, including one held directly in a local.
+        changed
+            .get(&local)
+            .is_some_and(|paths| paths.iter().any(|prefix| path.starts_with(prefix) || prefix.starts_with(path)))
     };
     let holds = |local: Local, path: &[u32]| valid(local) && !spoiled(local, path);
     // By local, what each holds, as copies find it.

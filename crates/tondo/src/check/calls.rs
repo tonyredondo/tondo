@@ -3955,7 +3955,13 @@ impl<'a> Checker<'a> {
         (stmts, call)
     }
 
-    fn save_argument(&mut self, cx: &mut FnCx, value: &mut hir::Expr, shared: bool, stmts: &mut Vec<hir::Stmt>) {
+    pub(super) fn save_argument(
+        &mut self,
+        cx: &mut FnCx,
+        value: &mut hir::Expr,
+        shared: bool,
+        stmts: &mut Vec<hir::Stmt>,
+    ) {
         use hir::ExprKind as E;
         let borrowed = shared && !self.types.is_copy(value.ty);
         match &mut value.kind {
@@ -3974,31 +3980,14 @@ impl<'a> Checker<'a> {
                 }
                 return;
             }
-            // A shared read of an affine place must not move its owner.
-            E::Local(_) if borrowed => return,
-            E::Field(base, _) | E::Retype(base) | E::RefValue(base) if borrowed => {
-                self.save_argument(cx, base, true, stmts);
-                return;
-            }
-            E::Index(base, index) if borrowed => {
-                self.save_argument(cx, base, true, stmts);
-                self.save_argument(cx, index, false, stmts);
-                return;
-            }
-            E::Slice(base, bounds) if borrowed => {
-                self.save_argument(cx, base, true, stmts);
-                for bound in bounds.iter_mut().flatten() {
-                    self.save_argument(cx, bound, false, stmts);
-                }
-                return;
-            }
             // Instructions that require a literal still see the literal.
             E::Int(_) => return,
             _ => {}
         }
         let local = self.hidden_local(cx, value.ty);
         let read = Self::mk(E::Local(local), value.ty, value.span);
-        stmts.push(hir::Stmt::Let(local, std::mem::replace(value, read)));
+        let value = std::mem::replace(value, read);
+        stmts.push(if borrowed { hir::Stmt::Observe(local, value) } else { hir::Stmt::Let(local, value) });
     }
 
     /// One argument as written, before its parameter type is final; a
