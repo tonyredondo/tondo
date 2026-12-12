@@ -3879,7 +3879,7 @@ impl<'a> Checker<'a> {
                     let mut value =
                         signature.defaults[first + position].clone().expect("an omitted argument has a default");
                     self.instantiate(&mut value, &inference.map);
-                    value.span = span;
+                    hir::locate_constant(&mut value, span);
                     ordered.push(value);
                 }
             }

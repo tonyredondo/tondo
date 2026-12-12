@@ -17,6 +17,7 @@
 
 use crate::hir::{Callee, StrOp};
 use crate::mir::*;
+use crate::source::Span;
 use crate::types::{TyKind, Types};
 
 pub fn hoist(bodies: &mut [Body], types: &Types) {
@@ -114,10 +115,15 @@ fn hoist_body(body: &mut Body, types: &Types, loans: &[Vec<bool>]) {
                         let early = Local(body.locals.len() as u32);
                         body.locals.push(body.locals[into.0 as usize]);
                         body.names.push(None);
+                        let at = moved_span(body, block, before, span);
+                        let mut early_read = rvalue;
+                        if let Rvalue::StrOp(_, _, span) = &mut early_read {
+                            *span = at;
+                        }
                         body.blocks[before].stmts.push(Statement::Assign(
                             Place::local(early),
-                            Box::new(rvalue.clone()),
-                            span,
+                            Box::new(early_read),
+                            at,
                         ));
                         hoisted.push((key, early));
                         early
@@ -151,6 +157,14 @@ fn hoist_body(body: &mut Body, types: &Types, loans: &[Vec<bool>]) {
     }
 }
 
+/// Moving the read out of an inlined call leaves the original use
+/// with its site. A synthetic read in another scope has no source
+/// statement there. Giving it the call site would log an extra hit
+/// before the first iteration, even if the loop never runs.
+fn moved_span(body: &Body, from: usize, to: usize, span: Span) -> Span {
+    if body.scope(from) == body.scope(to) { span } else { Span::default() }
+}
+
 /// The texts the loop reads in place and does not change, as a loop over a
 /// text's characters reads its bytes: each is put in place once, before
 /// the loop (`StrOp::InPlace`), and the loop reads that, which the code
@@ -177,7 +191,7 @@ fn in_place(
             if changed || !matches!(types.kind(types.repr(body.locals[at])), TyKind::String) {
                 continue;
             }
-            let span = *span;
+            let span = moved_span(body, block, before, *span);
             let held = match placed.iter().find(|(of, _)| *of == text) {
                 Some(&(_, held)) => held,
                 None => {

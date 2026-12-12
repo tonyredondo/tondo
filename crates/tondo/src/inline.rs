@@ -94,7 +94,7 @@ fn note_calls(bodies: &mut [Body], refused: &HashMap<CallSite, String>) {
                 false if !fits(&bodies[callee], &bodies[index]) => {
                     "it needs features of the processor this function does not (toolchain 7.8)".to_string()
                 }
-                false => match refused.get(&(index, scope_of(&bodies[index], block), *span, callee)) {
+                false => match refused.get(&(index, bodies[index].scope(block), *span, callee)) {
                     Some(why) => why.clone(),
                     None => {
                         not_small(&bodies[callee]).unwrap_or_else(|| format!("inlining stops after {ROUNDS} rounds"))
@@ -712,7 +712,7 @@ fn inline_matching<'b>(
         let quiet = quieted(block, &|stmt| callee_at(index, last_call, stmt));
         let block = quiet.as_ref().unwrap_or(block);
         starts.push(BlockId(blocks.len() as u32));
-        let scope = caller.scopes.get(index).copied().flatten();
+        let scope = caller.scope(index);
         let mut current = Vec::new();
         // A call inlined unwinds to the caller's way itself: the check
         // after it goes, and so does the check for a cancellation after
@@ -797,7 +797,7 @@ fn inline_matching<'b>(
             }));
             let after = BlockId(entry.0 + callee.blocks.len() as u32);
             for (at, callee_block) in callee.blocks.iter().enumerate() {
-                let inner = callee.scopes.get(at).copied().flatten();
+                let inner = callee.scope(at);
                 scopes.push(Some(inner.map_or(call, |inner| base + inner)));
                 let mut copied = callee_block.clone();
                 for statement in &mut copied.stmts {
@@ -971,7 +971,7 @@ fn guard_calls(caller: &Body, guards: &[Option<Guard>]) -> Option<Body> {
     let mut checks = Vec::new();
     for (index, block) in caller.blocks.iter().enumerate() {
         starts.push(BlockId(blocks.len() as u32));
-        let scope = caller.scopes.get(index).copied().flatten();
+        let scope = caller.scope(index);
         let mut current = Vec::new();
         let mut resume = None;
         for (at, statement) in block.stmts.iter().enumerate() {
@@ -993,12 +993,21 @@ fn guard_calls(caller: &Body, guards: &[Option<Guard>]) -> Option<Body> {
             let checked = unwinds(block, at).map(|unwind| (unwind, block.stmts[at + 1].clone()));
             let rename =
                 bind(&mut body, &guard.body, arguments, &mut current, *span, &|local| guard.named.contains(&local));
+            // Unlike a whole inlined call, the guard runs in the
+            // caller's block and scope. Its pure tests and early return
+            // belong to the call site, even when the callee is elsewhere.
+            let copy = |statement: &mut Statement| {
+                rename.statement(statement);
+                if let Statement::Assign(_, _, site) = statement {
+                    *site = *span;
+                }
+            };
             // The test, then the way out, then the call, then the rest of
             // the caller's block.
             let test = &guard.body.blocks[0];
             current.extend(test.stmts.iter().map(|statement| {
                 let mut statement = statement.clone();
-                rename.statement(&mut statement);
+                copy(&mut statement);
                 statement
             }));
             let first = blocks.len() as u32;
@@ -1014,7 +1023,7 @@ fn guard_calls(caller: &Body, guards: &[Option<Guard>]) -> Option<Body> {
             for out in &guard.body.blocks[1..] {
                 let mut copied = out.clone();
                 for statement in &mut copied.stmts {
-                    rename.statement(statement);
+                    copy(statement);
                 }
                 copied.terminator = match copied.terminator {
                     Terminator::Return(mut value) => {
@@ -1471,11 +1480,6 @@ type CallSite = (usize, Option<u32>, Span, usize);
 
 /// A caller's trials, and why the calls past its bound stay calls.
 type Weighed = (Vec<Trial>, Vec<(CallSite, String)>);
-
-/// The copy of inlined code a block of a body is of.
-fn scope_of(body: &Body, block: usize) -> Option<u32> {
-    body.scopes.get(block).copied().flatten()
-}
 
 /// The blocks a way from the entry reaches.
 pub(crate) fn reachable(body: &Body) -> Vec<bool> {
@@ -1982,7 +1986,7 @@ fn trials(bodies: &[Body], index: usize, candidates: &[Option<CalleeSlot>], type
         if clues.iter().all(|c| matches!(c, ArgClue::Param)) {
             continue;
         }
-        let site = (index, scope_of(caller, b), *span, callee);
+        let site = (index, caller.scope(b), *span, callee);
         if found.len() == TRIALS {
             unweighed.push((
                 site,

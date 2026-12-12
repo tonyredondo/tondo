@@ -15169,3 +15169,27 @@ checker replaces that call with the construction of its captures. The
 operands still run in the enclosing scope. If one fails, no cleanup or
 task has been registered. The cases `named_order`, `named_borrow`,
 `named_defer` and `named_defer_errors` exercise these rules.
+
+## A function's trace takes its file from the declaration
+
+The trace table saves one file per function and one per inlined call.
+Its runs of machine code need only a line and an inlining scope. Taking
+the file from the first instruction with a line let a single misplaced
+read rename every line that followed. A loop over `padded.trim()` could
+put the whole of `main` in the prelude.
+
+Each trace now takes the file from the declaration of the body it
+compiled. The compiler checks after lowering and every pass that each
+source site belongs to its scope's file. A constant, default or annotation
+copied into a body takes the location of that use throughout. The test
+and early return copied into a caller as a guard take the call's site.
+The test runner has no source of its own. Each test keeps its file.
+
+When a length or a string moves out of an inlined call, the preheader gets a
+synthetic instruction. The original use keeps its source site. Assigning
+the call site to the new instruction would give a logpoint an extra hit
+before the loop runs.
+
+The release loop in `tests/observe.rs` checks the program and the inlined
+library through logpoints, a breakpoint, a dump, both CPU and memory
+profiles, a trace and a panic report.

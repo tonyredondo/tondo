@@ -1094,7 +1094,7 @@ impl<'a> Checker<'a> {
         if let Some(defaults) = defaults {
             for (index, default) in defaults.into_iter().enumerate() {
                 if let (false, Some(mut default)) = (seen[index], default) {
-                    default.span = span;
+                    hir::locate_constant(&mut default, span);
                     values.push((index as u32, default));
                     seen[index] = true;
                 }

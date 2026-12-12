@@ -318,6 +318,12 @@ pub enum Origin {
 }
 
 impl Body {
+    /// The inlined call that owns the statements of this block. Before
+    /// inlining, every block belongs to the function itself.
+    pub fn scope(&self, block: usize) -> Option<u32> {
+        self.scopes.get(block).copied().flatten()
+    }
+
     pub fn place_ty(&self, types: &Types, place: &Place) -> Ty {
         place.path.iter().fold(self.locals[place.local.0 as usize], |ty, &proj| project(types, ty, proj))
     }

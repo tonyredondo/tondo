@@ -136,7 +136,7 @@ impl<'a> Checker<'a> {
                 moves: HashSet::new(),
                 test: false,
                 needs: 0,
-                span: Span::default(),
+                span: decl.span,
             };
             self.ownership(&mut maker, &[]);
             let log = self.context_shown(decl, "log");
@@ -194,8 +194,14 @@ impl<'a> Checker<'a> {
     /// The function that gives a computed initial value whose `?` may fail
     /// (11.16): the record `computes` makes, or a panic that names the field
     /// and describes the error.
-    pub(super) fn initial_failing(&mut self, computes: FnId, reference: Ty, error: Ty, named: &str) -> hir::Function {
-        let span = Span::default();
+    pub(super) fn initial_failing(
+        &mut self,
+        computes: FnId,
+        reference: Ty,
+        error: Ty,
+        named: &str,
+        span: Span,
+    ) -> hir::Function {
         let mut cx = self.new_cx(reference);
         let (made, failure) = (self.hidden_local(&mut cx, reference), self.hidden_local(&mut cx, error));
         let result = self.types.intern(TyKind::Result(reference, error));
@@ -328,7 +334,7 @@ impl<'a> Checker<'a> {
             moves: HashSet::new(),
             test: false,
             needs: 0,
-            span: Span::default(),
+            span,
         };
         self.ownership(&mut function, &cx.params);
         Some(function)

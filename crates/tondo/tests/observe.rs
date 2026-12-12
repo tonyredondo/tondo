@@ -6329,6 +6329,198 @@ fn a_step_asked_for_as_a_stop_is_told_finds_its_task_standing() {
 }
 
 #[test]
+fn a_release_loop_keeps_its_file_when_it_hoists_an_inlined_length() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("loop-places");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // The first statement with a source site used to be the read of
+    // padded's length, moved from prelude.trimmed to the loop preheader.
+    // The reader ends the loop on request, after all the tools have seen it.
+    // The helper in this file and the library calls each give the printers
+    // a distinct place to name. repeat allocates and waitTasks can park.
+    let program = r#"import std.console
+
+fn loop(out: Sender[String], answers: Receiver[Bool]) {
+    let padded = "   the quick brown fox jumps over the lazy dog\t\n"
+    var total = 0
+    for true {
+        for i in 0..20000 {
+            total += i
+            total += width(padded)
+        }
+        out.send("round complete with total {total}".repeat(2))
+        if (answers.receive() ?? false) {
+            let empty: Int? = none
+            total += empty.expect("done")
+        }
+    }
+}
+
+fn stop(signal: Sender[Int]) {
+    _ = console.readLine()
+    signal.close()
+}
+
+fn main() {
+    let (signal, done) = channel[Int]()
+    let reader = spawn stop(signal)
+    let (out, messages) = channel[String]()
+    let (reply, answers) = channel[Bool]()
+    let job = spawn loop(out, answers)
+    var first = true
+    for message in messages {
+        if first {
+            console.println(message)
+            _ = console.flush()
+            first = false
+        }
+        if done.isClosed() {
+            reply.send(true)
+            break
+        }
+        _ = [spawn respond(reply.copy())].wait()
+    }
+    reader.wait()
+    job.wait()
+}
+
+fn width(text: String): Int {
+    text.trim().byteLength()
+}
+
+fn respond(reply: Sender[Bool]): Int {
+    reply.send(false)
+    1
+}
+"#;
+    std::fs::write(dir.join("loop.to"), program).unwrap();
+    let command = || {
+        let mut cmd = common::command(env!("CARGO_BIN_EXE_tondo"));
+        cmd.current_dir(&dir);
+        cmd
+    };
+    let run = |args: &[&str]| {
+        let output = command().args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?} {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let built =
+        command().args(["build", "loop.to", "--output", "loop"]).env("TONDO_DUMP_MIR", "loop@hoist").output().unwrap();
+    let mir = String::from_utf8_lossy(&built.stderr);
+    assert!(built.status.success() && mir.contains("note hoist:") && mir.contains("ByteLength("), "{mir}");
+    let mut child = Started::new(
+        common::command(dir.join("loop"))
+            .current_dir(&dir)
+            .env("TONDO_DIAGNOSTICS", "1")
+            .env("TONDO_HEAP_RATE", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let pid = child.id().to_string();
+    let mut ready = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut ready).unwrap();
+    assert!(ready.starts_with("round complete"), "{ready}");
+
+    let hit = run(&["logpoint", &pid, "loop.to:8", "--max", "1"]);
+    assert!(hit.contains("loop.to:8 in loop"), "{hit}");
+    let at = include_str!("../std/prelude.to")
+        .lines()
+        .position(|line| line.contains("= whitespaceRange(text, ends)"))
+        .unwrap()
+        + 1;
+    let here = format!("prelude.to:{at}");
+    let library = format!("<std>/{here} in prelude.trimmed");
+    let hit = run(&["logpoint", &pid, &here, "--dump", "loop.dump"]);
+    assert!(hit.contains(&library), "{hit}");
+    let dump = run(&["dump", "read", "loop.dump", "stacks", "--json"]);
+    for frame in [&library, "loop.to:48 in width", "loop.to:9 in loop", "loop.to:29 in spawn loop"] {
+        assert!(dump.contains(frame), "{frame} missing from {dump}");
+    }
+    for (where_, expected) in [("loop.to:8", "loop.to:8 in loop"), (here.as_str(), library.as_str())] {
+        let mut stop = Started::new(
+            command()
+                .args(["logpoint", &pid, where_, "--stop", "60"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut output = BufReader::new(stop.stdout.take().unwrap());
+        let mut shown = String::new();
+        while !shown.contains("stands here") {
+            assert!(output.read_line(&mut shown).unwrap() > 0, "{shown}");
+        }
+        assert!(shown.contains(expected), "{shown}");
+        std::io::Write::write_all(stop.stdin.as_mut().unwrap(), b"\n").unwrap();
+        assert!(stop.wait().unwrap().success());
+    }
+
+    // Check every sample of the loop, wherever the sampler caught it.
+    // The allocation at the send also checks return-address records.
+    for (kind, file) in [("--cpu", "cpu.pprof"), ("--memory", "heap.pprof")] {
+        until("a sample of the loop", || {
+            run(&["profile", &pid, kind, "--duration", "1", "--output", file]);
+            let mut args = vec!["profile", "show", file, "--json", "--top", "500"];
+            if kind == "--memory" {
+                args.extend(["--sample", "alloc_objects"]);
+            }
+            let profile: Value = serde_json::from_str(&run(&args)).unwrap();
+            let lines = profile["lines"].as_array().unwrap();
+            let callee = if kind == "--cpu" { "prelude.trimmed" } else { "String.repeat" };
+            let (mut own, mut library) = (false, false);
+            for line in lines {
+                if line["function"] == "loop" {
+                    assert_eq!(line["file"], "loop.to", "{kind} {line}");
+                    own |= kind == "--cpu" || line["line"] == 11;
+                } else if line["function"] == callee {
+                    assert_eq!(line["file"], "<std>/prelude.to", "{kind} {line}");
+                    library = true;
+                }
+            }
+            (own && library).then_some(())
+        });
+    }
+    until("a wait in the loop and one in the library", || {
+        run(&["trace", &pid, "--duration", "1", "--output", "rounds"]);
+        let trace: Value = serde_json::from_slice(&std::fs::read(dir.join("rounds.json")).unwrap()).unwrap();
+        let (mut own, mut library) = (false, false);
+        for event in trace["traceEvents"].as_array().unwrap() {
+            if let Some(place) = event["args"]["then"].as_str().and_then(|s| s.strip_prefix("waits at ")) {
+                if event["name"] == "loop" {
+                    assert!(place.starts_with("loop.to:"), "{event}");
+                    own = true;
+                } else if place.ends_with("in prelude.waitTasks[Int]") {
+                    assert!(place.starts_with("<std>/prelude.to:"), "{event}");
+                    library = true;
+                }
+            }
+        }
+        (own && library).then_some(())
+    });
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"end\n").unwrap();
+    let ended = common::ended(child.take(), "the loop");
+    let panic = String::from_utf8_lossy(&ended.stderr);
+    assert_eq!(ended.status.code(), Some(101), "{panic}");
+    for (function, file) in
+        [("Option.expect[Int]", "<std>/prelude.to:"), ("loop", "loop.to:14:"), ("main", "loop.to:29:")]
+    {
+        assert!(
+            panic.lines().any(|line| {
+                let mut fields = line.split_whitespace();
+                fields.next() == Some(function) && fields.next().is_some_and(|at| at.starts_with(file))
+            }),
+            "{panic}"
+        );
+    }
+}
+
+#[test]
 fn a_logpoint_reads_a_running_release_build() {
     // Only Linux lets a program change its code.
     if !cfg!(target_os = "linux") {

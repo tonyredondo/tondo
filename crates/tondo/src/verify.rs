@@ -13,6 +13,7 @@
 
 use crate::hir;
 use crate::mir::*;
+use crate::source::{SourceMap, Span};
 use crate::types::{Handle, Ty, TyKind, Types};
 
 /// Whether the only value of a type is zeros: what holds nothing, and a
@@ -30,11 +31,11 @@ pub(crate) fn nothing(types: &Types, ty: Ty) -> bool {
 /// Panics, in a debug build of `tondo`, at the first body that reads a
 /// local before every path to the read assigns it, after `stage`, with
 /// its MIR. `live` is whether the bodies are a live build's.
-pub fn verify(stage: &str, bodies: &[Body], types: &Types, sources: &crate::source::SourceMap, live: bool) {
+pub fn verify(stage: &str, bodies: &[Body], types: &Types, sources: &SourceMap, live: bool) {
     if !cfg!(debug_assertions) {
         return;
     }
-    if let Some((body, problem)) = problem(bodies, types, live) {
+    if let Some((body, problem)) = problem(bodies, types, sources, live) {
         let text = crate::mir_text::text(body, types, sources);
         panic!("the MIR of `{}` after {stage} {problem}\n{text}", body.name);
     }
@@ -42,12 +43,13 @@ pub fn verify(stage: &str, bodies: &[Body], types: &Types, sources: &crate::sour
 
 /// The first body that breaks a rule, and how. A live build checks every
 /// spawn as if a limit could be entered, as its lowering does (11.17).
-fn problem<'a>(bodies: &'a [Body], types: &Types, live: bool) -> Option<(&'a Body, String)> {
+fn problem<'a>(bodies: &'a [Body], types: &Types, sources: &SourceMap, live: bool) -> Option<(&'a Body, String)> {
     let unwinds = bodies.iter().any(asks_for_unwinding);
     let held = if unwinds { holders(bodies, types) } else { Holders::default() };
     let limits = live || bodies.iter().any(enters_a_limit);
     bodies.iter().find_map(|body| {
-        unassigned(body, types)
+        misplaced(body, sources)
+            .or_else(|| unassigned(body, types))
             .or_else(|| moved_read(body))
             .or_else(|| released_read(body))
             .or_else(|| taken_once(body))
@@ -56,6 +58,57 @@ fn problem<'a>(bodies: &'a [Body], types: &Types, live: bool) -> Option<(&'a Bod
             .or_else(|| limits.then(|| spawn_unchecked(body, unwinds)).flatten())
             .map(|problem| (body, problem))
     })
+}
+
+/// A trace encodes a line number relative to the file of its scope.
+/// A declaration spans the signature alone, so compare files. The
+/// optional callee of a Failing statement has its own declaration.
+fn misplaced(body: &Body, sources: &SourceMap) -> Option<String> {
+    for (index, block) in body.blocks.iter().enumerate() {
+        let scope = body.scope(index);
+        let owner = scope.map_or(body.span, |scope| body.inlined[scope as usize].span);
+        let file = (owner != Span::default()).then(|| sources.file_of(owner.start));
+        let check = |span: Span| {
+            if span == Span::default()
+                || file.is_some_and(|file| (file.base..=file.base + file.text.len() as u32).contains(&span.start))
+            {
+                return None;
+            }
+            let at = file.map_or_else(|| "no source".to_string(), |_| sources.location(owner));
+            Some(format!(
+                "has a site in b{index} at {} outside the file of scope {scope:?} at {at}",
+                sources.location(span)
+            ))
+        };
+        for stmt in &block.stmts {
+            let at = match stmt {
+                Statement::Assign(_, value, span) => check(*span).or_else(|| match &**value {
+                    Rvalue::Fixed(_, at)
+                    | Rvalue::TaskOp(.., at)
+                    | Rvalue::Select(.., at)
+                    | Rvalue::ArrayOp(.., at)
+                    | Rvalue::Slice(.., at)
+                    | Rvalue::AssignSlice(.., at)
+                    | Rvalue::CheckRegion(.., at)
+                    | Rvalue::StrOp(.., at)
+                    | Rvalue::MapOp(.., at)
+                    | Rvalue::Mutate(.., at) => check(*at),
+                    _ => None,
+                }),
+                Statement::Failing(_, span, _) => check(*span),
+                _ => None,
+            };
+            if at.is_some() {
+                return at;
+            }
+        }
+        if let Terminator::Panic { span, .. } = block.terminator
+            && let Some(problem) = check(span)
+        {
+            return Some(problem);
+        }
+    }
+    None
 }
 
 /// A set of locals, one bit each.
@@ -1719,7 +1772,7 @@ mod tests {
         let analysis = crate::driver::analyze(&path).unwrap();
         let program = analysis.program.as_ref().unwrap();
         let mut bodies = crate::lower::lower(program, true, true, None);
-        assert_eq!(problem(&bodies, &program.types, true).map(|(_, problem)| problem), None);
+        assert_eq!(problem(&bodies, &program.types, &analysis.sources, true).map(|(_, problem)| problem), None);
         let live = bodies.iter_mut().find(|body| body.name.ends_with("start")).unwrap();
         let index = live
             .blocks
@@ -1730,7 +1783,10 @@ mod tests {
             .expect("the spawn");
         let Terminator::Branch(_, started, _) = live.blocks[index].terminator else { panic!("the test of the join") };
         live.blocks[index].terminator = Terminator::Goto(started);
-        expect(problem(&bodies, &program.types, true).map(|(_, problem)| problem), "goes on whatever the answer");
+        expect(
+            problem(&bodies, &program.types, &analysis.sources, true).map(|(_, problem)| problem),
+            "goes on whatever the answer",
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

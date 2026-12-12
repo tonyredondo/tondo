@@ -97,6 +97,16 @@ pub fn constant_parts(value: &mut Expr) -> Option<Vec<&mut Expr>> {
     })
 }
 
+/// A constant copied into a body belongs at its use, including the
+/// operations that construct its fields. Its declaration may be in
+/// another file entirely.
+pub fn locate_constant(value: &mut Expr, span: Span) {
+    value.span = span;
+    for part in constant_parts(value).unwrap_or_default() {
+        locate_constant(part, span);
+    }
+}
+
 /// A constant of generic types with the arguments `map` gives them.
 pub fn instantiate_constant(types: &mut Types, value: &mut Expr, map: &HashMap<Ty, Ty>) {
     value.ty = types.subst(value.ty, map);

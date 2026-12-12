@@ -47,7 +47,9 @@ impl Codegen<'_> {
             // Each run of code of one line, and of one inlined call: its
             // line is in the inlined function's file. Code of no statement,
             // as the moves and jumps between two, is the one before's.
-            let mut file = None;
+            // A function owns the file of its declaration, independent
+            // of which statement the code generator happens to put first.
+            let file = function.declaration.map(|span| self.sources.position(span.start).0);
             let placed: Vec<(u32, Option<(i64, u32)>)> = function
                 .lines
                 .iter()
@@ -56,7 +58,7 @@ impl Codegen<'_> {
                         let (source, _, scope) = function.sites[site as usize - 1];
                         let (path, line, _) = self.sources.position(source);
                         if scope.is_none() {
-                            file.get_or_insert(path);
+                            debug_assert_eq!(file.as_ref(), Some(&path), "own site in {}", function.name);
                         }
                         (line as i64, scope.map_or(0, |scope| scope + 1))
                     });

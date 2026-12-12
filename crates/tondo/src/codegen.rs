@@ -586,12 +586,14 @@ pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options:
                    context: &mut cranelift_codegen::Context,
                    traced: Option<&str>,
                    (sites, latent): (Vec<Site>, Latent),
-                   inlined,
+                   source: Option<&Body>,
                    body,
                    needs| {
         let func = std::mem::replace(&mut context.func, ir::Function::new());
         let traced = traced.map(str::to_string);
-        jobs.push(Job { id, func, traced, shown: None, sites, latent, inlined, body, needs, file: None });
+        let declaration = source.map(|body| body.span).filter(|&span| span != Span::default());
+        let inlined = source.map(|body| body.inlined.clone()).unwrap_or_default();
+        jobs.push(Job { id, func, traced, shown: None, sites, latent, inlined, declaration, body, needs, file: None });
     };
     // Each function, then the versions of those that have one.
     let built = {
@@ -621,11 +623,11 @@ pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options:
             context.func.signature = cg.signature(body);
             context.func.name = UserFuncName::user(0, index as u32);
             let built = FnCodegen::new(&mut cg, body, bodies, &mut context.func, &mut builder_context).run();
-            job(id, &mut context, traced, built, body.inlined.clone(), index, needs);
+            job(id, &mut context, traced, built, Some(body), index, needs);
         } else {
             worker::replay(&mut cg, bodies, &mut built);
             context.func = built.func;
-            job(id, &mut context, traced, (built.sites, built.latent), body.inlined.clone(), index, needs);
+            job(id, &mut context, traced, (built.sites, built.latent), Some(body), index, needs);
         }
         cg.module.clear_context(&mut context);
     }
@@ -638,13 +640,13 @@ pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options:
         context.func.signature = cg.module.declarations().get_function_decl(id).signature.clone();
         context.func.name = UserFuncName::user(0, index as u32);
         define_dispatcher(&mut cg, versions, &mut context.func, &mut builder_context);
-        job(id, &mut context, Some(""), (Vec::new(), Latent::default()), Vec::new(), 0, 0);
+        job(id, &mut context, Some(""), (Vec::new(), Latent::default()), None, 0, 0);
         cg.module.clear_context(&mut context);
         if let Some(bridge) = versions.bridge {
             context.func.signature = cg.module.declarations().get_function_decl(bridge).signature.clone();
             context.func.name = UserFuncName::user(0, index as u32);
             define_bridge(&mut cg, body, versions.version, &mut context.func, &mut builder_context);
-            job(bridge, &mut context, Some(""), (Vec::new(), Latent::default()), Vec::new(), 0, body.needs | VERSION);
+            job(bridge, &mut context, Some(""), (Vec::new(), Latent::default()), None, 0, body.needs | VERSION);
             cg.module.clear_context(&mut context);
         }
     }
@@ -660,15 +662,15 @@ pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options:
             let main = main.0 as usize;
             let entry =
                 cg.entry_point(main, bodies[main].result, &program.tests, trace, &mut context, &mut builder_context)?;
-            job(entry, &mut context, None, (Vec::new(), Latent::default()), Vec::new(), 0, 0);
+            job(entry, &mut context, None, (Vec::new(), Latent::default()), None, 0, 0);
             cg.module.clear_context(&mut context);
             let start =
                 cg.process_main(entry, !program.exports.is_empty(), bodies, &mut context, &mut builder_context)?;
-            job(start, &mut context, None, (Vec::new(), Latent::default()), Vec::new(), 0, 0);
+            job(start, &mut context, None, (Vec::new(), Latent::default()), None, 0, 0);
         }
         None => {
             let init = cg.library_start(trace, &mut context, &mut builder_context)?;
-            job(init, &mut context, None, (Vec::new(), Latent::default()), Vec::new(), 0, 0);
+            job(init, &mut context, None, (Vec::new(), Latent::default()), None, 0, 0);
             cg.library = Some(init);
             // `<name>_stop`, and the same under a name every library of
             // Tondo has, by which `ffi.Library` knows one (toolchain 7.7).
@@ -676,7 +678,7 @@ pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options:
                 for symbol in [format!("{name}_stop"), crate::header::STOP.to_string()] {
                     cg.module.clear_context(&mut context);
                     let stop = cg.library_stop(&symbol, &mut context, &mut builder_context)?;
-                    job(stop, &mut context, None, (Vec::new(), Latent::default()), Vec::new(), 0, 0);
+                    job(stop, &mut context, None, (Vec::new(), Latent::default()), None, 0, 0);
                 }
             }
         }
@@ -687,21 +689,21 @@ pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options:
         context.func.name = UserFuncName::user(3, thunk.as_u32());
         define_thunk(&mut cg, &bodies[target.0 as usize], target, &mut context.func, &mut builder_context);
         // In the table of the trace, without lines, for its handler.
-        job(thunk, &mut context, Some(""), (Vec::new(), Latent::default()), Vec::new(), 0, 0);
+        job(thunk, &mut context, Some(""), (Vec::new(), Latent::default()), None, 0, 0);
         cg.module.clear_context(&mut context);
     }
     while let Some((target, forward)) = cg.pending_forwarders.pop() {
         context.func.signature = cg.module.declarations().get_function_decl(forward).signature.clone();
         context.func.name = UserFuncName::user(6, forward.as_u32());
         define_forwarder(&mut cg, target, &mut context.func, &mut builder_context);
-        job(forward, &mut context, Some(""), (Vec::new(), Latent::default()), Vec::new(), 0, 0);
+        job(forward, &mut context, Some(""), (Vec::new(), Latent::default()), None, 0, 0);
         cg.module.clear_context(&mut context);
     }
     while let Some(callback) = cg.pending_callbacks.pop() {
         context.func.signature = cg.module.declarations().get_function_decl(callback.adapter).signature.clone();
         context.func.name = UserFuncName::user(4, callback.adapter.as_u32());
         define_adapter(&mut cg, &callback, &mut context.func, &mut builder_context);
-        job(callback.adapter, &mut context, None, (Vec::new(), Latent::default()), Vec::new(), 0, 0);
+        job(callback.adapter, &mut context, None, (Vec::new(), Latent::default()), None, 0, 0);
         cg.module.clear_context(&mut context);
         context.func.signature = cg.module.declarations().get_function_decl(callback.inner).signature.clone();
         context.func.name = UserFuncName::user(5, callback.inner.as_u32());
@@ -711,7 +713,7 @@ pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options:
             &mut context,
             Some(&bodies[callback.target.0 as usize].name),
             (Vec::new(), Latent::default()),
-            Vec::new(),
+            None,
             0,
             0,
         );
@@ -730,7 +732,7 @@ pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options:
         context.func.signature = signature;
         context.func.name = UserFuncName::user(7, id.as_u32());
         define_conversion(&mut cg, body, function, &mut context.func, &mut builder_context);
-        job(id, &mut context, None, (Vec::new(), Latent::default()), Vec::new(), 0, 0);
+        job(id, &mut context, None, (Vec::new(), Latent::default()), None, 0, 0);
         cg.module.clear_context(&mut context);
         let TyKind::Option(new) = *cg.types.kind(body.result) else { unreachable!("a conversion gives `T?`") };
         let old = body.locals[body.params[0].0 as usize];
@@ -752,7 +754,7 @@ pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options:
         context.func.signature = cg.glue_signature(kind);
         context.func.name = UserFuncName::user(2, id.as_u32());
         define_glue(&mut cg, kind, ty, &mut context.func, &mut builder_context);
-        job(id, &mut context, None, (Vec::new(), Latent::default()), Vec::new(), 0, 0);
+        job(id, &mut context, None, (Vec::new(), Latent::default()), None, 0, 0);
         if asking {
             shown.insert(id, glue::shown(&cg, kind, ty));
         }
@@ -1013,6 +1015,7 @@ struct Traced {
     lines: Vec<(u32, u32)>,
     sites: Vec<Site>,
     inlined: Vec<crate::mir::Inlined>,
+    declaration: Option<Span>,
     /// What a dump finds in it, by the function's number, and where.
     body: usize,
     labelled: Vec<(u32, u32, u32, Located)>,
@@ -1071,6 +1074,7 @@ struct Job {
     sites: Vec<Site>,
     latent: Latent,
     inlined: Vec<crate::mir::Inlined>,
+    declaration: Option<Span>,
     /// The body it is of.
     body: usize,
     /// The features of the processor it needs beyond the level, which pick
@@ -2257,6 +2261,7 @@ impl Codegen<'_> {
                 fresh(&mut labelled, &latent, &job.latent);
                 let follows = job.latent.follows;
                 self.traced.push(Traced {
+                    declaration: job.declaration,
                     version: job.needs & VERSION != 0,
                     latent,
                     follows,
@@ -4546,7 +4551,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         let mut ended: Vec<Option<(String, usize)>> = vec![None; self.body.blocks.len()];
         let mut latent_ended: Vec<Option<LatentLines>> = vec![None; if latent { leading.len() } else { 0 }];
         for (index, block) in self.body.blocks.iter().enumerate() {
-            self.scope = self.body.scopes.get(index).copied().flatten();
+            self.scope = self.body.scope(index);
             if index > 0 {
                 self.e.fb.switch_to_block(self.blocks[index]);
             } else if self.e.cg.meta() {

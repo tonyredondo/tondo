@@ -673,7 +673,7 @@ impl<'a> Checker<'a> {
                 ast::TestNode::Suite(s) => s.module,
             };
             let outer_module = std::mem::replace(&mut self.module, module);
-            let closure =
+            let mut closure =
                 self.closure_with(cx, (&[], None), Some(unit), kind, node.span(), |this, inner, _| match node {
                     ast::TestNode::Test(t) => this.block(inner, &t.body, Some(Ty::UNIT)),
                     ast::TestNode::Suite(s) => this.suite_body(inner, s, index, &id),
@@ -682,7 +682,13 @@ impl<'a> Checker<'a> {
             self.measuring = outer;
             let Some((body, _, info)) = self.types.closure(closure.ty) else { continue };
             let erased = self.types.intern(TyKind::Fn(Vec::new(), info.result, false, Vec::new(), false));
-            members.push((index, Self::mk(hir::ExprKind::Erase(Box::new(closure), FnId(body)), erased, name.span)));
+            // The root builds an array of closures from many files. The
+            // closures have their own source, their registration has none.
+            let site = if parent == 0 { Span::default() } else { name.span };
+            if parent == 0 {
+                closure.span = site;
+            }
+            members.push((index, Self::mk(hir::ExprKind::Erase(Box::new(closure), FnId(body)), erased, site)));
         }
         Self::mk(hir::ExprKind::TestMembers(members), Ty::UNIT, span)
     }
@@ -709,7 +715,7 @@ impl<'a> Checker<'a> {
     pub(super) fn const_value(&mut self, id: usize, span: Span) -> hir::Expr {
         if let Some(value) = &self.consts[id].value {
             let mut value = value.clone();
-            value.span = span;
+            hir::locate_constant(&mut value, span);
             if let hir::ExprKind::Int(_) = value.kind {
                 self.const_uses.insert(span);
             }
@@ -766,7 +772,7 @@ impl<'a> Checker<'a> {
         self.type_params = outer_types;
         self.self_type = outer_self;
         self.consts[id].value = Some(value.clone());
-        value.span = span;
+        hir::locate_constant(&mut value, span);
         if let hir::ExprKind::Int(_) = value.kind {
             self.const_uses.insert(span);
         }

@@ -361,7 +361,13 @@ impl<'a> Checker<'a> {
             .and_then(|annotated| self.annotation_values.iter().find(|(at, _)| *at == annotated))
             .map(|(_, values)| values.clone())
             .unwrap_or_default();
-        let items = values.into_iter().map(|value| self.reflect_value(value)).collect();
+        let items = values
+            .into_iter()
+            .map(|mut value| {
+                hir::locate_constant(&mut value, span);
+                self.reflect_value(value)
+            })
+            .collect();
         Self::mk(hir::ExprKind::Array(items), result, span)
     }
 

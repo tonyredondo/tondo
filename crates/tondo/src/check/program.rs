@@ -288,12 +288,13 @@ impl<'a> Checker<'a> {
             let mut computed = Vec::new();
             for initial in initials {
                 let (field, reference, named) = (initial.field, initial.function.result, initial.named.clone());
+                let span = initial.function.span;
                 let computes = add(initial.function);
                 let id = match initial.error {
                     None => computes,
                     Some(error) => {
                         let TyKind::Result(reference, _) = *self.types.kind(reference) else { unreachable!() };
-                        add(self.initial_failing(computes, reference, error, &named))
+                        add(self.initial_failing(computes, reference, error, &named, span))
                     }
                 };
                 computed.push((field, id, named));
@@ -1179,7 +1180,14 @@ impl<'a> Checker<'a> {
             let raw = values.remove(1);
             let encoding = &self.signatures[encode.0 as usize];
             let options = (1..encoding.params.len()).map(|at| {
-                encoding.defaults.get(at).cloned().flatten().expect("every option of `json.encodeText` has a default")
+                let mut value = encoding
+                    .defaults
+                    .get(at)
+                    .cloned()
+                    .flatten()
+                    .expect("every option of `json.encodeText` has a default");
+                hir::locate_constant(&mut value, span);
+                value
             });
             let arguments = std::iter::once(raw).chain(options).collect();
             let text = hir::ExprKind::Call(Callee::Fn(encode), vec![ty], arguments);
