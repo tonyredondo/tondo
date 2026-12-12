@@ -1048,6 +1048,7 @@ impl<'a> Checker<'a> {
     /// and the call is made at the end of the scope.
     pub(super) fn deferred_call(&mut self, call: hir::Expr, span: Span) -> Option<hir::Expr> {
         let (stmts, call) = Self::call_parts(call);
+        let stmts = Self::captured(stmts);
         let args = match &call.kind {
             hir::ExprKind::Call(_, _, args) | hir::ExprKind::CallValue(_, args) => args,
             hir::ExprKind::Error => return None,
@@ -1062,6 +1063,19 @@ impl<'a> Checker<'a> {
         }
         let name = format!("defer in {}", self.naming);
         Some(Self::with_arguments(stmts, self.call_closure(call, &name, span)))
+    }
+
+    /// The operands of a call that becomes captures. A shared read saved
+    /// for an ordinary call leaves its owner in place, but the captures
+    /// take the value, as they do when the call is written in order
+    /// (11.11, 13.7): a loan, an element of an array or a later use of the
+    /// owner is then refused as it is there.
+    fn captured(stmts: Vec<hir::Stmt>) -> Vec<hir::Stmt> {
+        let take = |stmt| match stmt {
+            hir::Stmt::Observe(local, value) => hir::Stmt::Let(local, value),
+            stmt => stmt,
+        };
+        stmts.into_iter().map(take).collect()
     }
 
     /// A closure that makes `call` later with its callee and arguments,
@@ -1283,6 +1297,7 @@ impl<'a> Checker<'a> {
 
     pub(super) fn spawn_call(&mut self, call: hir::Expr, span: Span) -> hir::Expr {
         let (stmts, call) = Self::call_parts(call);
+        let stmts = Self::captured(stmts);
         match call.kind {
             hir::ExprKind::Call(_, _, ref args) | hir::ExprKind::CallValue(_, ref args) => {
                 if args.iter().any(|a| matches!(a.kind, hir::ExprKind::Loan(_) | hir::ExprKind::Region(..))) {

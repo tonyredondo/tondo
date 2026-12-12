@@ -1,0 +1,45 @@
+import std.console
+
+type Holder = {
+    name: String
+    out: Sender[Int]
+}
+
+fn Holder.show(self, a: Int, b: Int) {
+    console.println("{self.name} {a} {b} {self.out.isClosed()}")
+}
+
+fn mark(n: Int): Int {
+    console.println("arg {n}")
+    n
+}
+
+fn main() {
+    // An ordinary call reads its receiver and leaves it in place.
+    let (a, _ra) = channel[Int]()
+    let shared = Holder { name: "shared", out: a }
+    shared.show(b: mark(2), a: mark(1))
+    shared.show(b: 4, a: 3)
+    // A task and a cleanup take theirs, in any order the arguments are
+    // written.
+    let (b, _rb) = channel[Int]()
+    let task = Holder { name: "task", out: b }
+    let job = spawn task.show(b: mark(6), a: mark(5))
+    job.wait()
+    let (c, _rc) = channel[Int]()
+    let cleanup = Holder { name: "cleanup", out: c }
+    defer cleanup.show(b: mark(8), a: mark(7))
+    console.println("body")
+}
+
+// expect-stdout: arg 2
+// expect-stdout: arg 1
+// expect-stdout: shared 1 2 false
+// expect-stdout: shared 3 4 false
+// expect-stdout: arg 6
+// expect-stdout: arg 5
+// expect-stdout: task 5 6 false
+// expect-stdout: arg 8
+// expect-stdout: arg 7
+// expect-stdout: body
+// expect-stdout: cleanup 7 8 false

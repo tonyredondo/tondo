@@ -1,0 +1,70 @@
+// A task or a cleanup takes its receiver and arguments, in any order they
+// are written, as it does when they are written in order (11.11, 13.7).
+type Holder = {
+    out: Sender[Int]
+}
+
+fn Holder.show(self, a: Int, b: Int) {
+    _ = self.out.isClosed()
+    _ = a + b
+}
+
+fn swap(h: var Holder, out: Sender[Int]): Int {
+    h = Holder { out }
+    2
+}
+
+type Box = {
+    g: Group[Int]
+}
+
+fn Box.noop(self, a: Int, b: Int) {
+    _ = a + b
+}
+
+fn work(): Int { 1 }
+
+fn send(h: ref Holder) {
+    let job = spawn h.show(b: 2, a: 1)
+    job.wait()
+}
+
+fn later(h: ref Holder) {
+    defer h.show(b: 2, a: 1)
+}
+
+fn group() {
+    var b = Box { g: Group[Int]() }
+    let t = spawn b.noop(b: 2, a: 1)
+    b.g.add(spawn work())
+    t.wait()
+}
+
+fn element(xs: Array[Box]) {
+    let t = spawn xs[0].noop(b: 2, a: 1)
+    t.wait()
+}
+
+fn replaced() {
+    let (e, _f) = channel[Int]()
+    let (g, _i) = channel[Int]()
+    var k = Holder { out: e }
+    defer k.show(b: swap(var k, g), a: 1)
+}
+
+fn replacedInTask() {
+    let (e, _f) = channel[Int]()
+    let (g, _i) = channel[Int]()
+    var k = Holder { out: e }
+    let job = spawn k.show(b: swap(var k, g), a: 1)
+    job.wait()
+}
+
+fn main() {}
+
+// expect-error: E1406 `h` is a loan, so its value of type `Holder` cannot be moved out of it
+// expect-error: E1406 `h` is a loan, so its value of type `Holder` cannot be moved out of it
+// expect-error: E1401 `b` was moved before this use
+// expect-error: E1406 this copies a value of type `Box` out of `xs`
+// expect-error: E1401 `k` was moved before this use
+// expect-error: E1401 `k` was moved before this use

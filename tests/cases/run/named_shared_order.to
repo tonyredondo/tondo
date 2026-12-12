@@ -33,12 +33,7 @@ fn main() {
     let (c, _d) = channel[Int]()
     var h = Holder { name: "old", out: a }
     h.show(b: swap(var h, c), a: 1)
-    let (e, _f) = channel[Int]()
-    let (g, _i) = channel[Int]()
-    var k = Holder { name: "deferred", out: e }
-    defer k.show(b: swap(var k, g), a: 1)
 }
 
 // expect-stdout: P0001
 // expect-stdout: old 1 2
-// expect-stdout: deferred 1 2
