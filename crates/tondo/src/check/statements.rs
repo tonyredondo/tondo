@@ -808,8 +808,8 @@ impl<'a> Checker<'a> {
                 let place = hir::Place { local, path };
                 // The map is resolved before the key and the value (13.8).
                 if !self.changes_itself(&place, span) {
-                    let _ = self.check_assign_origin(cx, (&place, true), &key_value, "key")
-                        || self.check_assign_origin(cx, (&place, true), &new, "value");
+                    let _ = self.check_assign_origin(cx, (&place, Reach::Inserted), &key_value, "key")
+                        || self.check_assign_origin(cx, (&place, Reach::Inserted), &new, "value");
                 }
                 let insert = hir::ExprKind::Mutate(hir::Mutation::Insert, place, vec![key_value, new]);
                 return Some(hir::Stmt::Expr(Self::mk(insert, result, span)));
@@ -953,7 +953,7 @@ impl<'a> Checker<'a> {
         // Each place is resolved before the value (13.8).
         for ((local, path, _), _, _) in places.iter().flatten() {
             let place = hir::Place { local: *local, path: path.clone() };
-            if !path.is_empty() && self.check_assign_origin(cx, (&place, false), &value, "value") {
+            if !path.is_empty() && self.check_assign_origin(cx, (&place, Reach::Place), &value, "value") {
                 break;
             }
         }
@@ -1026,7 +1026,7 @@ impl<'a> Checker<'a> {
                 let value = self.expr(cx, value, Some(ty));
                 let value = self.coerce(value, ty);
                 if !changes_itself {
-                    self.check_compound_target(cx, &target, op, &value);
+                    self.check_compound_target(cx, (&target, None), op, &value);
                 }
                 // The key of a map's entry, read and then written, once.
                 let (mut stmts, path) = self.hoisted_keys(cx, path);
@@ -1061,9 +1061,9 @@ impl<'a> Checker<'a> {
             }
         };
         match op {
-            Some(op) if !changes_itself => self.check_compound_target(cx, &target, op, &value),
+            Some(op) if !changes_itself => self.check_compound_target(cx, (&target, None), op, &value),
             None if !changes_itself && !target.path.is_empty() => {
-                self.check_assign_origin(cx, (&target, false), &value, "value");
+                self.check_assign_origin(cx, (&target, Reach::Place), &value, "value");
             }
             _ => {}
         }
@@ -1309,7 +1309,12 @@ impl<'a> Checker<'a> {
     /// 16.4): a provable overlap is `E1403`; indices and regions known only
     /// at run time are checked then (`P0004`) between exclusive loans.
     /// `args` tells which arguments are shared `ref` loans.
-    pub(super) fn check_loan_overlap<'e>(&mut self, args: impl Iterator<Item = (&'e hir::Expr, bool)>, span: Span) {
+    pub(super) fn check_loan_overlap<'e>(
+        &mut self,
+        cx: &FnCx,
+        args: impl Iterator<Item = (&'e hir::Expr, bool)>,
+        span: Span,
+    ) {
         // A projected loan fixes the place now (16.3). A nested call in
         // a later argument could invalidate even a checked map position.
         // Leave the outer loans themselves to the pairwise checks below.
@@ -1344,6 +1349,36 @@ impl<'a> Checker<'a> {
                         _ => "a later argument",
                     };
                     let message = format!("{what} changes a reserved place; evaluate it before lending the place");
+                    self.diags.error("E1403", arg.span, message);
+                    return;
+                }
+            }
+            // A region's bounds run after its steps, as an index after the
+            // steps before it: one that changes the array they reached, or
+            // what holds it, is refused as such an index is.
+            let region = match &arg.kind {
+                hir::ExprKind::Region(place, bounds) => Some((place.clone(), bounds)),
+                hir::ExprKind::Slice(base, bounds) if shared => hir::Place::of((**base).clone()).map(|p| (p, bounds)),
+                _ => None,
+            };
+            if let Some((place, bounds)) = region {
+                let mut changed = None;
+                for bound in bounds.iter().flatten() {
+                    hir::written(bound, &mut |root, path| {
+                        if changed.is_none()
+                            && path.len() <= place.path.len()
+                            && overlaps_reserved(&[(place.clone(), None)], root, path)
+                        {
+                            changed = Some(hir::Place { local: root, path: path.to_vec() });
+                        }
+                    });
+                }
+                if let Some(changed) = changed {
+                    let name = self.place_name(cx, &changed);
+                    let held = if changed.path.len() < place.path.len() { "which holds " } else { "" };
+                    let message = format!(
+                        "a bound of this region changes `{name}`, {held}its array; evaluate the bound into a binding first"
+                    );
                     self.diags.error("E1403", arg.span, message);
                     return;
                 }
@@ -1439,15 +1474,15 @@ impl<'a> Checker<'a> {
     /// `m[1, default: q].x = wipe(var m)` change. The place itself may
     /// change, as it is overwritten without being read; the map that an
     /// insertion goes into is an origin of the entry, which it reaches
-    /// after the operand.
+    /// after the operand, and an array is an origin of its slice.
     fn check_assign_origin(
         &mut self,
         cx: &FnCx,
-        (place, inserted): (&hir::Place, bool),
+        (place, reach): (&hir::Place, Reach),
         operand: &hir::Expr,
         what: &str,
     ) -> bool {
-        let limit = place.path.len() + usize::from(inserted);
+        let limit = place.path.len() + usize::from(!matches!(reach, Reach::Place));
         let mut origin = None;
         hir::written(operand, &mut |root, path| {
             if origin.is_none() && path.len() < limit && overlaps_reserved(&[(place.clone(), None)], root, path) {
@@ -1456,10 +1491,11 @@ impl<'a> Checker<'a> {
         });
         let Some(origin) = origin else { return false };
         let name = self.place_name(cx, &origin);
-        let reached = match (inserted, origin.path.len() == place.path.len()) {
-            (true, true) => "the map this `=` inserts into".to_string(),
-            (true, false) => "which holds the map this `=` inserts into".to_string(),
-            (false, _) => "which holds the place this `=` writes".to_string(),
+        let held = if origin.path.len() < place.path.len() { "which holds " } else { "" };
+        let reached = match reach {
+            Reach::Place => "which holds the place this `=` writes".to_string(),
+            Reach::Inserted => format!("{held}the map this `=` inserts into"),
+            Reach::Slice(op) => format!("{held}the array this `{}=` writes a slice of", op.map_or("", BinOp::as_str)),
         };
         let message = format!(
             "the {what} changes `{name}`, {reached}, reached before the {what}; write `let {what} = {}` before it, and use `{what}`",
@@ -1474,14 +1510,20 @@ impl<'a> Checker<'a> {
     /// `m[1, default: 0] += wipe(var m)` does to the entry it resolved. A
     /// whole binding's location does not depend on its value: the operator
     /// reads it before the value (5.12), so `n += bump(var n)` adds to the
-    /// `n` it read.
-    fn check_compound_target(&mut self, cx: &FnCx, place: &hir::Place, op: BinOp, value: &hir::Expr) {
-        if place.path.is_empty() {
+    /// `n` it read. A slice, with its bounds, is part of its array.
+    fn check_compound_target(
+        &mut self,
+        cx: &FnCx,
+        (place, bounds): (&hir::Place, Option<&Bounds>),
+        op: BinOp,
+        value: &hir::Expr,
+    ) {
+        if place.path.is_empty() && bounds.is_none() {
             return;
         }
         let mut changed = None;
         hir::written(value, &mut |root, path| {
-            if changed.is_none() && overlaps_reserved(&[(place.clone(), None)], root, path) {
+            if changed.is_none() && overlaps_reserved(&[(place.clone(), bounds)], root, path) {
                 changed = Some(hir::Place { local: root, path: path.to_vec() });
             }
         });
@@ -1616,6 +1658,22 @@ impl<'a> Checker<'a> {
                 return None;
             }
         };
+        // A slice is part of its array, which the place's steps reach before
+        // the bounds and the value run, and which the statement writes after
+        // them (13.8).
+        let place = hir::Place { local, path: path.clone() };
+        if !self.changes_itself(&place, span) {
+            let operands = bounds.iter().flatten().map(|bound| (bound, "bound")).chain([(&value, "value")]);
+            let changed = operands
+                .into_iter()
+                .any(|(operand, what)| self.check_assign_origin(cx, (&place, Reach::Slice(op)), operand, what));
+            if let Some(op) = op
+                && !changed
+            {
+                let reserved: Bounds = bounds.clone().map(|bound| bound.map(Box::new));
+                self.check_compound_target(cx, (&place, Some(&reserved)), op, &value);
+            }
+        }
         Some(hir::Stmt::AssignSlice { local, path, bounds, op, value, span })
     }
 
@@ -2290,6 +2348,19 @@ fn constant_range(bounds: &Bounds) -> Option<(i128, Option<i128>)> {
         return None;
     }
     Some((constant(&bounds[0])?.unwrap_or(0), constant(&bounds[1])?))
+}
+
+/// What an assignment writes, whose origins its operands may not change
+/// (13.8).
+#[derive(Clone, Copy)]
+enum Reach {
+    /// A field, an element or an entry, reached before the operands.
+    Place,
+    /// An entry the `=` inserts, which it reaches after them: the map is an
+    /// origin too.
+    Inserted,
+    /// A slice that `=` or `op=` writes: the array is an origin too.
+    Slice(Option<BinOp>),
 }
 
 /// Whether a constant index is outside a region, both counted from the

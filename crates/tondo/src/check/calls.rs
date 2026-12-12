@@ -1571,7 +1571,7 @@ impl<'a> Checker<'a> {
         // is (16.3): a value that changes it is `E1403`.
         let place = hir::Place { local, path };
         let receiver = Self::mk(hir::ExprKind::Loan(place.clone()), ty, receiver_span);
-        self.check_loan_overlap(std::iter::once((&receiver, false)).chain(values.iter().map(|v| (v, false))), span);
+        self.check_loan_overlap(cx, std::iter::once((&receiver, false)).chain(values.iter().map(|v| (v, false))), span);
         Self::mk(hir::ExprKind::Mutate(mutation, place, values), result, span)
     }
 
@@ -3656,7 +3656,7 @@ impl<'a> Checker<'a> {
         // `self` receiver is one.
         let lent = values.iter().enumerate().filter_map(|(i, v)| v.as_ref().map(|v| (v, mode_of(i) == ast::Mode::Ref)));
         let receiver_shared = signature.modes.first() == Some(&ast::Mode::Ref);
-        self.check_loan_overlap(receiver.iter().map(|r| (r, receiver_shared)).chain(lent), span);
+        self.check_loan_overlap(cx, receiver.iter().map(|r| (r, receiver_shared)).chain(lent), span);
         // Preserve the base of a shared slice until the dynamic
         // disjointness check, even when arguments change slots (16.4).
         let exclusive: Vec<_> = receiver

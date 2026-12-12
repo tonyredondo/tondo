@@ -15222,6 +15222,27 @@ rule: a call reserves its receiver at its turn, before its arguments run,
 and an `=` reaches an entry it inserts only after its value. The cases
 `assign_origin_changed` and `assign_origin_kept` hold both sides.
 
+A slice is part of its array, so an `=` or an `op=` into one is held to
+the same rule: neither its bounds nor its value may move, replace or lend
+exclusively the array or what holds it, as `xs[0:2] = regrow(var xs)`,
+`grid[0][0:1] = regrid(var grid)` and
+`m[1, default: [0, 0]][0:cut(var m)] = [5]` would, and the value of its
+`op=` may not change an element of the slice either, as
+`xs[0:2] += raise(mut xs[1])` would. A region's bounds run after its
+steps, as an index runs after the steps before it, so a bound that
+changes the array they reached, or what holds it, is `E1403` as well,
+whether the region is shared or not: `row(mut grid[0][0:shrink(var grid)])`
+and `peek(ref xs[0:grow(var xs)])`. e6000e86 compiled all of these.
+Through a map's entry reached with `default:`,
+`m[1, default: [0, 0]][0:1] = empty(var m)` and
+`m[1, default: [0, 0]][0:cut(var m)] = [5]` wrote through the saved
+position of an entry of the map that the call had emptied, and faulted in
+Release and in Debug. The other forms are memory-safe, since the store
+checks its bounds against the array that is there by then, and the same
+rule refuses them. An `=` into a slice may still change an element of
+its array, which it overwrites or leaves as it is, and a region's bound
+may change an element of another row (`assign_origin_kept`).
+
 Among shared operands, only a region is reserved. A shared region,
 `ref xs[a:b]`, keeps its origin and bounds and is reserved from its turn
 as an exclusive loan is, whether or not the call also lends its array

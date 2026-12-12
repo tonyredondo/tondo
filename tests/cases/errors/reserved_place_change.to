@@ -6,7 +6,10 @@
 // `op=`, whether it changes what holds the place, the place itself or a
 // part of it. An array's element and a record's field are held to the same
 // rule, as a method's `var self` already is, and so is a binding a closure
-// captures. A whole binding's `op=` is not: run/compound_whole_binding.
+// captures. A slice is part of its array: the value of its `op=` may not
+// change the array, what holds it or an element of the slice, and the
+// bounds of a region, shared or not, may not change what its steps
+// reached. A whole binding's `op=` is not: run/compound_whole_binding.
 type Point = {
     x: Int
     y: Int
@@ -56,6 +59,24 @@ fn lift(x: mut Int): Array[Int] {
     [1, 1]
 }
 
+fn refill(xs: var Array[Int]): Array[Int] {
+    xs = [100, 200, 300]
+    [1, 1]
+}
+
+fn raise(x: mut Int): Array[Int] {
+    x = 0
+    [2, 2]
+}
+
+fn row(r: mut Array[Int]) {
+    r[0] = 9
+}
+
+fn peek(r: ref Array[Int]): Int {
+    r.length()
+}
+
 fn main() {
     var m = [1: [0]]
     m[1, default: []].push(replace(var m))
@@ -71,6 +92,12 @@ fn main() {
     p.x += reset(var p)
     a[0][0] += take(mut a[0][0])
     a[0] += lift(mut a[0][1])
+    var zs = [1, 2, 3]
+    zs[0:2] += refill(var zs)
+    zs[0:2] += raise(mut zs[1])
+    row(mut a[0][0:shrink(var a)])
+    _ = peek(ref xs[0:grow(var xs)])
+    _ = zs
     var q = Point { x: 1, y: 2 }
     var tallies = [1: 10]
     let change = () {
@@ -92,6 +119,10 @@ fn main() {
 // expect-error: E1403 a later argument changes a reserved place
 // expect-error: E1403 an index or key of this place changes what the steps before it reached
 // expect-error: E1403 the value changes `p`, which holds the place this `+=` reaches before the value and writes after it
+// expect-error: E1403 the value changes `zs`, the array this `+=` writes a slice of, reached before the value; write `let value = refill(var zs)` before it, and use `value`
+// expect-error: E1403 the value changes part of the place this `+=` reaches before the value and writes after it; write `let value = raise(mut zs[1])` before it
+// expect-error: E1403 a bound of this region changes `a`, which holds its array; evaluate the bound into a binding first
+// expect-error: E1403 a bound of this region changes `xs`, its array; evaluate the bound into a binding first
 // expect-error: E1403 the value changes `q`, which holds the place this `+=` reaches before the value and writes after it
 // expect-error: E1403 the value changes `tallies`, which holds the place this `+=` reaches before the value and writes after it; write `let value = wipe(var tallies)` before it
 // expect-error: E1403 the value changes the place this `+=` reaches before the value and writes after it

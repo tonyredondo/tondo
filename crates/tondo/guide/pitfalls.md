@@ -166,14 +166,15 @@ fn main() {
 }
 ```
 
-A call, or an `op=` on a field, an element or a map's entry, reaches the
-place it changes before its other operands run, so an operand that replaces
-or lends that value with `mut` or `var` is `E1403`; `n += bump(var n)` on a
-whole binding adds to the `n` it read first. An `=` into a field, an element or a map's entry reaches that place
-before its value runs too, so the value cannot replace or lend what holds it:
-`xs[0] = grow(var xs)` is `E1403`, `xs[0] = bump(mut xs[0])` is not. Compute
-it into a binding first, `let size = grow(var items)`, then
-`items.push(size)`.
+A call, or an `op=` on a field, an element, a slice or a map's entry,
+reaches the place it changes before its other operands run, so an operand
+that replaces or lends that value with `mut` or `var` is `E1403`;
+`n += bump(var n)` on a whole binding adds to the `n` it read first. An `=`
+into a field, an element, a slice or a map's entry reaches that place
+before its value runs too, so the value cannot replace or lend what holds
+it, nor can a slice's bounds: `xs[0] = grow(var xs)` is `E1403`,
+`xs[0] = bump(mut xs[0])` is not. Compute it into a binding first,
+`let size = grow(var items)`, then `items.push(size)`.
 
 ```tondo error E1403
 fn grow(items: var Array[Int]): Int {

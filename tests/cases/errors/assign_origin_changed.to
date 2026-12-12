@@ -3,8 +3,10 @@
 // aggregate it is in (13.8): a key or a value that replaces or lends
 // exclusively that aggregate is refused, through a map's entry, a nested
 // map's key or value, a record's field, an array's element, a place of a
-// multiple assignment, or a map that the entry goes into. In a closure or a
-// `defer` block, a captured binding is such an aggregate too.
+// multiple assignment, or a map that the entry goes into. A slice is part
+// of its array, so neither its value nor its bounds may change the array
+// or what holds it. In a closure or a `defer` block, a captured binding is
+// such an aggregate too.
 type P = { x: Int, y: Int }
 
 fn wipe(m: var Map[Int, P]): Int {
@@ -32,6 +34,26 @@ fn clear(m: var Map[Int, Int]): Int {
     6
 }
 
+fn regrow(xs: var Array[Int]): Array[Int] {
+    xs = [10, 20, 30]
+    [7, 8]
+}
+
+fn regrid(grid: var Array[Array[Int]]): Array[Int] {
+    grid = [[10, 20], [30, 40]]
+    [7]
+}
+
+fn empty(rows: var Map[Int, Array[Int]]): Array[Int] {
+    rows = [:]
+    [5]
+}
+
+fn cut(rows: var Map[Int, Array[Int]]): Int {
+    rows = [:]
+    1
+}
+
 fn main() {
     var m = [1: P { x: 0, y: 0 }]
     var b = [1: [3: 5]]
@@ -45,6 +67,13 @@ fn main() {
     xs[0] = grow(var xs)
     (xs[1], p.y) = (grow(var xs), 1)
     counts[1] = clear(var counts)
+    var zs = [1, 2, 3]
+    var grid = [[1, 2], [3, 4]]
+    var rows = [1: [0, 0]]
+    zs[0:2] = regrow(var zs)
+    grid[0][0:1] = regrid(var grid)
+    rows[1, default: [0, 0]][0:1] = empty(var rows)
+    rows[1, default: [0, 0]][0:cut(var rows)] = [5]
     var q = P { x: 1, y: 2 }
     var ys = [1, 2]
     var tallies = [1: 1]
@@ -64,6 +93,9 @@ fn main() {
     _ = p
     _ = xs
     _ = counts
+    _ = zs
+    _ = grid
+    _ = rows
 }
 
 // expect-error: E1403 the value changes `m`, which holds the place this `=` writes, reached before the value; write `let value = wipe(var m)` before it, and use `value`
@@ -73,6 +105,10 @@ fn main() {
 // expect-error: E1403 the value changes `xs`, which holds the place this `=` writes
 // expect-error: E1403 the value changes `xs`, which holds the place this `=` writes, reached before the value; write `let value = (grow(var xs), 1)` before it
 // expect-error: E1403 the value changes `counts`, the map this `=` inserts into, reached before the value; write `let value = clear(var counts)` before it, and use `value`
+// expect-error: E1403 the value changes `zs`, the array this `=` writes a slice of, reached before the value; write `let value = regrow(var zs)` before it, and use `value`
+// expect-error: E1403 the value changes `grid`, which holds the array this `=` writes a slice of, reached before the value; write `let value = regrid(var grid)` before it
+// expect-error: E1403 the value changes `rows`, which holds the array this `=` writes a slice of, reached before the value; write `let value = empty(var rows)` before it
+// expect-error: E1403 the bound changes `rows`, which holds the array this `=` writes a slice of, reached before the bound; write `let bound = cut(var rows)` before it, and use `bound`
 // expect-error: E1403 the value changes `q`, which holds the place this `=` writes, reached before the value; write `let value = reset(var q)` before it
 // expect-error: E1403 the value changes `ys`, which holds the place this `=` writes, reached before the value; write `let value = grow(var ys)` before it
 // expect-error: E1403 the value changes `ys`, which holds the place this `=` writes, reached before the value; write `let value = (grow(var ys), 1)` before it
