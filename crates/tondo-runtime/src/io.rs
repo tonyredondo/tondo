@@ -270,28 +270,35 @@ fn locked_pool() -> MutexGuard<'static, Pool> {
 /// once for another refusal, it runs the jobs queued on this thread, one
 /// after the other, after saying so: one that waits on a job behind it
 /// then waits for good. Its first wait
-/// is noted (`tasks::stalls::note_now`), for a test to end what a job waits on
-/// only then, and after it its return, named by what it left queued or
-/// running, which a test checks is nothing. The `last` drain marks its
+/// is noted (`tasks::stalls::note_now`), as `draining-first` or
+/// `draining-last`, for a test to end what a job waits on only then and
+/// know which drain waited, and after it its return, as `drained-first-` or
+/// `drained-last-` and what it left queued or running, which a test checks
+/// is nothing. The `last` drain marks its
 /// return under the lock of its last look: a thread refused after it ends
 /// the program, as no drain would run its job.
 pub(crate) fn drain(last: bool) {
-    let (mut noted, mut refused_since) = (false, None);
+    let (drain, mut noted, mut refused_since) = (if last { "last" } else { "first" }, false, None);
     loop {
         let mut pool = locked_pool();
         if pool.jobs.is_empty() && pool.idle == pool.threads && pool.alone == 0 {
             if last {
                 pool.last_drained = true;
             }
-            if noted {
-                let left = pool.jobs.len() + pool.threads - pool.idle + pool.alone;
-                super::tasks::stalls::note_now(&format!("drained-{left}"));
+            let left = pool.jobs.len() + pool.threads - pool.idle + pool.alone;
+            drop(pool);
+            if noted && super::tasks::stalls::noting() {
+                super::tasks::stalls::note_now(&format!("drained-{drain}-{left}"));
             }
             return;
         }
         if !noted {
             noted = true;
-            super::tasks::stalls::note_now("draining");
+            drop(pool);
+            if super::tasks::stalls::noting() {
+                super::tasks::stalls::note_now(&format!("draining-{drain}"));
+            }
+            continue;
         }
         if !pool.jobs.is_empty() && pool.idle + pool.starting == 0 {
             match start(pool) {
@@ -2808,6 +2815,43 @@ mod tests {
         set(&go);
         let read = given.recv_timeout(BOUND).expect("a read after the end did not return within 10 s");
         assert_eq!(read.ok(), Some(None), "a read after the end did not read the input to its end");
+        crate::LIBRARY.store(false, SeqCst);
+    }
+
+    /// A thread let into the runtime of HTTP before a library's end closes
+    /// it, as a job of the pool or a process's forwarder, may give the pool
+    /// a close while the end waits for it to leave, after the first drain:
+    /// the last drain comes after the runtime of HTTP has closed, and runs
+    /// it, so that the close, refused a thread by the system, waits in the
+    /// queue for that drain rather than end the program, as it would after
+    /// the last drain.
+    #[test]
+    fn a_close_given_as_the_runtime_of_http_closes_runs_in_the_last_drain() {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !in_own_process("a_close_given_as_the_runtime_of_http_closes_runs_in_the_last_drain", None) {
+            return;
+        }
+        crate::LIBRARY.store(true, SeqCst);
+        let (admitted, closed) = (latch(), latch());
+        let (admitting, closing) = (admitted.clone(), closed.clone());
+        let user = std::thread::spawn(move || {
+            let using = crate::http::using().expect("the runtime of HTTP was closed before the end");
+            set(&admitting);
+            let since = std::time::Instant::now();
+            while !crate::http::shut() {
+                assert!(since.elapsed() < BOUND, "the end did not close the runtime of HTTP within 10 s");
+                std::thread::yield_now();
+            }
+            crate::tasks::THREADS_REFUSE_NEXT.store(1, SeqCst);
+            super::close_later(vec![closes(None, &closing, false, None, super::Mode::Long)]);
+            drop(using);
+        });
+        assert!(set_within(&admitted, BOUND), "the user was not let into the runtime of HTTP within 10 s");
+        let before = crate::tasks::THREADS_REFUSALS.load(SeqCst);
+        crate::tasks::stop_runtime();
+        user.join().unwrap();
+        assert_eq!(crate::tasks::THREADS_REFUSALS.load(SeqCst) - before, 1, "the close's thread was not refused");
+        assert!(set_within(&closed, std::time::Duration::ZERO), "the close did not run before the end returned");
         crate::LIBRARY.store(false, SeqCst);
     }
 

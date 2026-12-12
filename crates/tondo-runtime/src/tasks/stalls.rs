@@ -27,8 +27,10 @@
 //! long as the test needs to act in it, with no time guessed, and no stop
 //! drawn but those of a seed given too.
 //!
-//! With or without a seed, a library's end leaves `draining` as it first
-//! waits for the pool's jobs (`io::drain`).
+//! With or without a seed, a library's end leaves `draining-first` or
+//! `draining-last` as its first or last drain first waits for the pool's
+//! jobs, and `drained-first-0` or `drained-last-0` as that drain returns
+//! with none left (`io::drain`).
 
 use super::*;
 use std::cell::Cell;
@@ -194,6 +196,12 @@ pub(crate) fn note_now(what: &str) {
     if let Some(dir) = notes() {
         let _ = std::fs::File::create(dir.join(what));
     }
+}
+
+/// Whether notes are left (`TONDO_RT_STALLS_NOTE`), for a note whose name
+/// costs a format to make only then.
+pub(crate) fn noting() -> bool {
+    notes().is_some()
 }
 
 fn notes() -> Option<&'static PathBuf> {

@@ -198,6 +198,12 @@ pub(crate) fn close() {
     USERS.wait_out();
 }
 
+/// For the tests: whether a library's end has shut the runtime to its users.
+#[cfg(test)]
+pub(crate) fn shut() -> bool {
+    USERS.is_closed()
+}
+
 /// The library starts again: its runtime is there for its users, as at its
 /// first start.
 pub(crate) fn open() {

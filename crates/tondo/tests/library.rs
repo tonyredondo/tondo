@@ -656,7 +656,7 @@ static int source = -1, source_port, source_peer, tls_port, tls_client_port, end
    which looks each millisecond, gets to the mark. */
 static void *ending(void *unused) {
     char draining[4096];
-    snprintf(draining, sizeof draining, "%s/draining", getenv("TONDO_RT_STALLS_NOTE"));
+    snprintf(draining, sizeof draining, "%s/draining-first", getenv("TONDO_RT_STALLS_NOTE"));
     for (int waited = 0; holds(tls_port, tls_client_port) || access(draining, F_OK) != 0; waited++) {
         if (waited == 10000) {
             fprintf(stderr, "the end did not let the TLS connection go and wait for the pool within 10 s\n");
@@ -694,7 +694,7 @@ int main(int argc, char **argv) {
     stop_watched(stop);
     printf("stopped after the source: %s\n", __atomic_load_n(&ended, __ATOMIC_SEQ_CST) ? "yes" : "no");
     char drained[4096];
-    snprintf(drained, sizeof drained, "%s/drained-0", getenv("TONDO_RT_STALLS_NOTE"));
+    snprintf(drained, sizeof drained, "%s/drained-first-0", getenv("TONDO_RT_STALLS_NOTE"));
     printf("drained to nothing: %s\n", access(drained, F_OK) == 0 ? "yes" : "no");
     pthread_join(thread, NULL);
     printf("let go by the stop: %s\n", !holds(tls_port, tls_client_port) && !holds(source_peer, source_port) ? "yes" : "no");
@@ -712,8 +712,10 @@ int main(int argc, char **argv) {
 /// host ends once the first went and the end waits for the pool, and
 /// whose wake comes from the workers' poll, so that the end, which waits
 /// for it, must not have let them go; it returns with nothing left in the
-/// pool, which it notes (`drained-0`), so that one that returned while the
-/// read still waited fails whatever the order of the threads.
+/// pool, which its first drain notes (`draining-first`, `drained-first-0`),
+/// so that one that returned while the read still waited fails whatever
+/// the order of the threads, as does an end whose first drain did not wait
+/// for it.
 /// The library's end of both connections is closed once the stop returns,
 /// and the library's next life runs a task.
 #[test]
