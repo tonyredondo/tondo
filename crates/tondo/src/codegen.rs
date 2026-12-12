@@ -4552,6 +4552,9 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         let mut latent_ended: Vec<Option<LatentLines>> = vec![None; if latent { leading.len() } else { 0 }];
         for (index, block) in self.body.blocks.iter().enumerate() {
             self.scope = self.body.scope(index);
+            // A generated statement at the head of this block cannot
+            // inherit a line from the block emitted just before it.
+            self.e.fb.set_srcloc(ir::SourceLoc::default());
             if index > 0 {
                 self.e.fb.switch_to_block(self.blocks[index]);
             } else if self.e.cg.meta() {

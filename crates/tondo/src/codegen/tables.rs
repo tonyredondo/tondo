@@ -47,24 +47,7 @@ impl Codegen<'_> {
             // Each run of code of one line, and of one inlined call: its
             // line is in the inlined function's file. Code of no statement,
             // as the moves and jumps between two, is the one before's.
-            // A function owns the file of its declaration, independent
-            // of which statement the code generator happens to put first.
-            let file = function.declaration.map(|span| self.sources.position(span.start).0);
-            let placed: Vec<(u32, Option<(i64, u32)>)> = function
-                .lines
-                .iter()
-                .map(|&(start, site)| {
-                    let placed = (site != 0).then(|| {
-                        let (source, _, scope) = function.sites[site as usize - 1];
-                        let (path, line, _) = self.sources.position(source);
-                        if scope.is_none() {
-                            debug_assert_eq!(file.as_ref(), Some(&path), "own site in {}", function.name);
-                        }
-                        (line as i64, scope.map_or(0, |scope| scope + 1))
-                    });
-                    (start, placed)
-                })
-                .collect();
+            let (file, placed) = place_lines(self.sources, function.declaration, &function.lines, &function.sites);
             // Code before the first statement is the first statement's;
             // a debugger's builds keep it of none, which it does not stop in.
             let mut known = placed.iter().find_map(|&(_, placed)| placed).unwrap_or((0, 0));
@@ -92,9 +75,13 @@ impl Codegen<'_> {
             // Each inlined call: the function inlined, where it was called,
             // the inlined call that holds it, and the inlined function's file.
             for inlined in &function.inlined {
-                let (path, line, column) = self.sources.position(inlined.call.start);
+                let (path, line, column) = if inlined.call == Span::default() {
+                    (String::new(), 0, 0)
+                } else {
+                    self.sources.position(inlined.call.start)
+                };
                 let (called, path) = (name(&mut files, inlined.name.clone()), name(&mut files, path));
-                let own = name(&mut files, self.sources.position(inlined.span.start).0);
+                let own = declaration_file(self.sources, inlined.span).map_or(u32::MAX, |path| name(&mut files, path));
                 let parent = inlined.parent.unwrap_or(u32::MAX);
                 for value in [called, line as u32, column as u32, path, parent, own] {
                     blob.extend_from_slice(&value.to_le_bytes());
@@ -598,4 +585,60 @@ impl Codegen<'_> {
         self.module.define_data(id, &data).expect("test table definition");
         id
     }
+}
+
+/// Offset zero is a valid start in the first file. A generated body
+/// without a declaration has no file, including when it was inlined.
+fn declaration_file(sources: &SourceMap, span: Span) -> Option<String> {
+    (span != Span::default()).then(|| sources.position(span.start).0)
+}
+
+#[test]
+fn a_synthetic_scope_has_no_file() {
+    let mut sources = SourceMap::default();
+    sources.add(std::path::Path::new("first.to"), "first".into());
+    assert_eq!(declaration_file(&sources, Span::default()), None);
+    assert_eq!(declaration_file(&sources, Span::new(0, 5)).as_deref(), Some("first.to"));
+}
+
+type PlacedLine = (u32, Option<(i64, u32)>);
+
+fn place_lines(
+    sources: &SourceMap,
+    declaration: Option<Span>,
+    lines: &[(u32, u32)],
+    sites: &[Site],
+) -> (Option<String>, Vec<PlacedLine>) {
+    // A function owns the file of its declaration, independent
+    // of which statement the code generator happens to put first.
+    let file = declaration.and_then(|span| declaration_file(sources, span));
+    let placed = lines
+        .iter()
+        .map(|&(start, site)| {
+            let placed = (site != 0).then(|| {
+                let (source, _, scope) = sites[site as usize - 1];
+                let (path, line, _) = sources.position(source);
+                if scope.is_none() {
+                    debug_assert_eq!(file.as_ref(), Some(&path));
+                }
+                (line as i64, scope.map_or(0, |scope| scope + 1))
+            });
+            (start, placed)
+        })
+        .collect();
+
+    (file, placed)
+}
+
+#[test]
+fn a_function_with_only_inlined_sites_keeps_its_file() {
+    let mut sources = SourceMap::default();
+    sources.add(std::path::Path::new("other.to"), "other".into());
+    sources.add(std::path::Path::new("owner.to"), "owner".into());
+    let declaration = Span::new(6, 11);
+    let lines = [(0, 0), (12, 1)];
+    let sites = [(0, None, Some(0))];
+    let (file, placed) = place_lines(&sources, Some(declaration), &lines, &sites);
+    assert_eq!(file.as_deref(), Some("owner.to"));
+    assert_eq!(placed, [(0, None), (12, Some((1, 1)))]);
 }

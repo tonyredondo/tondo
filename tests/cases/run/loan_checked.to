@@ -1,0 +1,15 @@
+import std.console
+
+fn ignore(_x: mut Int) {}
+
+fn main() {
+    var xs = [1]
+    match recover { ignore(mut xs[2]) } {
+        ok(_) => console.println("missed panic")
+        err(problem) => console.println(problem.code)
+    }
+    console.println("{xs}")
+}
+
+// expect-stdout: P0001
+// expect-stdout: [1]

@@ -1,0 +1,33 @@
+import scopes.parts
+import std.console
+
+fn build(n: Int): Array[Int] {
+    var items: Array[Int] = []
+    for i in 1..=n {
+        parts.append(var items, i)
+    }
+    items
+}
+
+fn read(items: Array[Int], i: Int): Int {
+    if i < 0 {
+        return 0
+    }
+    parts.withinBounds(items, i)
+}
+
+fn main() {
+    var items = build(4)
+    parts.bump(mut items[0])
+    console.println("{items}")
+    for i in [-1, 0, 3, 5] {
+        console.println("{read(items, i)}")
+    }
+}
+
+// expect-stdout: [2, 2, 3, 4]
+// expect-stdout: 0
+// expect-stdout: 2
+// expect-stdout: 4
+// expect-stdout: 0
+// expect-optimization: 2:5 reserved takes room for every turn

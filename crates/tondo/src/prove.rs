@@ -651,7 +651,9 @@ impl Prover<'_> {
                 _ => continue,
             };
             let b2 = non_neg.0 as usize;
-            if b2 == b1 {
+            // The fused comparison and its length reads would run in
+            // b1. Keep both tests when they belong to different calls.
+            if b2 == b1 || self.body.scope(b1) != self.body.scope(b2) {
                 continue;
             }
             let exit = follow(&self.body.blocks, neg);

@@ -80,7 +80,40 @@ fn misplaced(body: &Body, sources: &SourceMap) -> Option<String> {
                 sources.location(span)
             ))
         };
+        // An index can panic at its own site even when the enclosing
+        // statement has no site. Check both reads and destinations.
+        let place = |p: &Place| {
+            p.path.iter().find_map(|step| match step {
+                Proj::Index(_, at) => check(*at),
+                _ => None,
+            })
+        };
+        let operand = |value: &Operand| match value {
+            Operand::Copy(p) => place(p),
+            Operand::Const(_) => None,
+        };
         for stmt in &block.stmts {
+            let problem = match stmt {
+                Statement::Assign(target, value, _) => {
+                    let mut found = place(target);
+                    rvalue_places(value, &mut |p| {
+                        if found.is_none() {
+                            found = place(p);
+                        }
+                    });
+                    found
+                }
+                Statement::Retain(p)
+                | Statement::Release(p)
+                | Statement::DeferPush(_, p)
+                | Statement::Lend(_, p)
+                | Statement::Moved(p) => place(p),
+                Statement::LendAt(_, value) | Statement::Failing(value, ..) => operand(value),
+                Statement::Clear(_) | Statement::DeferPop | Statement::OsrLoad(_) => None,
+            };
+            if problem.is_some() {
+                return problem;
+            }
             let at = match stmt {
                 Statement::Assign(_, value, span) => check(*span).or_else(|| match &**value {
                     Rvalue::Fixed(_, at)
@@ -102,10 +135,13 @@ fn misplaced(body: &Body, sources: &SourceMap) -> Option<String> {
                 return at;
             }
         }
-        if let Terminator::Panic { span, .. } = block.terminator
-            && let Some(problem) = check(span)
-        {
-            return Some(problem);
+        let problem = match &block.terminator {
+            Terminator::Panic { span, message, .. } => check(*span).or_else(|| message.as_ref().and_then(operand)),
+            Terminator::Branch(value, ..) | Terminator::Return(value) => operand(value),
+            _ => None,
+        };
+        if problem.is_some() {
+            return problem;
         }
     }
     None
@@ -1354,6 +1390,84 @@ mod tests {
 
     fn read(target: Local, source: Local) -> Statement {
         Statement::Assign(Place::local(target), Box::new(Rvalue::Use(Operand::local(source))), Default::default())
+    }
+
+    fn sites() -> (SourceMap, Span, Span) {
+        let mut sources = SourceMap::default();
+        sources.add(std::path::Path::new("caller.to"), "caller".into());
+        sources.add(std::path::Path::new("callee.to"), "callee".into());
+        (sources, Span::new(1, 2), Span::new(8, 9))
+    }
+
+    #[test]
+    fn checks_statement_and_index_sites_against_their_scope() {
+        let (sources, caller, callee) = sites();
+        let mut body =
+            taking(|p, _, other| vec![block(vec![read(other, p)], Terminator::Return(Operand::local(other)))]);
+        let (xs, i) = (body.params[0], body.params[1]);
+        let element = Local(body.locals.len() as u32 - 1);
+        body.locals[i.0 as usize] = Ty::INT;
+        body.locals[element.0 as usize] = Ty::INT;
+        body.span = caller;
+        body.scopes = vec![None];
+        body.inlined = vec![Inlined { name: "inner".into(), span: callee, call: caller, parent: None }];
+        let statement = |at, index| {
+            let from = Place::local(xs).index(i, index);
+            Statement::Assign(Place::local(element), Box::new(Rvalue::Use(Operand::Copy(from))), at)
+        };
+        for (scope, good, wrong) in [(None, caller, callee), (Some(0), callee, caller)] {
+            body.scopes[0] = scope;
+            for (at, index) in [(good, good), (Span::default(), good), (good, Span::default())] {
+                body.blocks[0].stmts[0] = statement(at, index);
+                assert_eq!(misplaced(&body, &sources), None);
+            }
+            for (at, index) in [(wrong, good), (good, wrong)] {
+                body.blocks[0].stmts[0] = statement(at, index);
+                let error = misplaced(&body, &sources).expect("a site from the other file");
+                assert!(error.contains("caller.to") && error.contains("callee.to"), "{error}");
+            }
+        }
+        body.inlined[0].span = Span::default();
+        body.blocks[0].stmts[0] = statement(Span::default(), caller);
+        assert!(misplaced(&body, &sources).unwrap().contains("no source"));
+    }
+
+    #[test]
+    fn range_fusion_keeps_the_scope_of_a_length_read() {
+        use crate::ast::BinOp;
+        let (sources, caller, callee) = sites();
+        let mut types = Types::default();
+        let array = types.intern(crate::types::TyKind::Array(Ty::INT));
+        let mut body = taking(|_, _, _| Vec::new());
+        let [xs, i, negative, length, past, element] = [0, 1, 2, 3, 4, 5].map(Local);
+        body.locals = vec![array, Ty::INT, Ty::BOOL, Ty::INT, Ty::BOOL, Ty::INT];
+        body.params = vec![xs, i];
+        body.span = caller;
+        body.inlined = vec![Inlined { name: "inner".into(), span: callee, call: caller, parent: None }];
+        let assign = |local, value, span| Statement::Assign(Place::local(local), Box::new(value), span);
+        for (scope, at) in [(None, caller), (Some(0), callee)] {
+            body.scopes = vec![None, scope, None, scope];
+            let zero = Operand::Const(Const::Int(0, Ty::INT));
+            let lower = Rvalue::Binary(BinOp::Lt, Operand::local(i), zero.clone());
+            let upper = Rvalue::Binary(BinOp::Ge, Operand::local(i), Operand::local(length));
+            let get = Rvalue::Use(Operand::Copy(Place::local(xs).index(i, at)));
+            body.blocks = vec![
+                block(vec![assign(negative, lower, caller)], branch(negative, 2, 1)),
+                block(
+                    vec![assign(length, Rvalue::Length(Operand::local(xs)), at), assign(past, upper, at)],
+                    branch(past, 2, 3),
+                ),
+                block(Vec::new(), Terminator::Return(zero)),
+                block(vec![assign(element, get, at)], Terminator::Return(Operand::local(element))),
+            ];
+            assert_eq!(misplaced(&body, &sources), None);
+            crate::prove::prove(std::slice::from_mut(&mut body), &types);
+            assert_eq!(misplaced(&body, &sources), None);
+            let fused = body.blocks[0].stmts.iter().any(
+                |stmt| matches!(stmt, Statement::Assign(_, rv, _) if matches!(**rv, Rvalue::Exact(BinOp::Ge, ..))),
+            );
+            assert_eq!(fused, scope.is_none());
+        }
     }
 
     /// Two ways into a block, one that moved the parameter and one that

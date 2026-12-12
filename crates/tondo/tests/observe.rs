@@ -6410,7 +6410,9 @@ fn respond(reply: Sender[Bool]): Int {
     let built =
         command().args(["build", "loop.to", "--output", "loop"]).env("TONDO_DUMP_MIR", "loop@hoist").output().unwrap();
     let mir = String::from_utf8_lossy(&built.stderr);
-    assert!(built.status.success() && mir.contains("note hoist:") && mir.contains("ByteLength("), "{mir}");
+    assert!(built.status.success() && mir.contains("note hoist:"), "{mir}");
+    let lengths: Vec<_> = mir.lines().filter(|line| line.contains(" = ByteLength(")).collect();
+    assert!(!lengths.is_empty() && lengths.iter().all(|line| !line.contains("  @")), "{mir}");
     let mut child = Started::new(
         common::command(dir.join("loop"))
             .current_dir(&dir)

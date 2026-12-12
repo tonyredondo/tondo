@@ -38,8 +38,9 @@ pub fn reserve(bodies: &mut [Body], types: &Types) {
         for (span, why) in grown {
             crate::mir_text::remark(body, span, "grown", || format!("grows as it is pushed to: {why}"));
         }
-        for Found { before, array, counter, last, from_zero, inclusive, span } in found {
+        for Found { before, pushing, array, counter, last, from_zero, inclusive, span } in found {
             crate::mir_text::remark(body, span, "reserved", || "takes room for every turn before the loop".into());
+            let span = body.moved_span(pushing, before, span);
             if noting {
                 body.notes.push(format!("reserve: l{} takes room for l{} pushes after b{before}", array.0, last.0));
             }
@@ -237,6 +238,7 @@ fn abnormal(block: &BlockData) -> Option<usize> {
 /// loop runs the turn of the bound too, and where the push is.
 struct Found {
     before: usize,
+    pushing: usize,
     array: Local,
     counter: Local,
     last: Local,
@@ -359,7 +361,7 @@ fn loops(body: &Body, types: &Types) -> (Vec<Found>, Grown) {
                 _ if around => "the loop pushes to it in some turns only",
                 _ => {
                     let inclusive = latch.is_some();
-                    found.push(Found { before, array, counter, last, from_zero, inclusive, span });
+                    found.push(Found { before, pushing, array, counter, last, from_zero, inclusive, span });
                     continue;
                 }
             };

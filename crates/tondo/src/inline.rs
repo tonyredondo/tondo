@@ -1155,8 +1155,13 @@ fn bind(
     let defined = defined(callee);
     for (index, (&param, argument)) in callee.params.iter().zip(arguments).enumerate() {
         match argument {
+            // An indexed loan must check its bounds at the call,
+            // even if the callee never uses it. Its site belongs to
+            // the caller, so pass the checked address into the body.
             Operand::Copy(place) if loan(callee, index) => {
-                rename.places.insert(param, place.clone());
+                if !place.path.iter().any(|p| matches!(p, Proj::Index(..))) {
+                    rename.places.insert(param, place.clone());
+                }
             }
             Operand::Copy(place) if place.path.is_empty() && !defined.contains(&param) => {
                 rename.locals.insert(param, place.local);
@@ -1174,8 +1179,14 @@ fn bind(
         body.names.push(None);
         body.origins.push(Origin::Made(Vec::new(), 0));
     }
-    for (param, argument) in callee.params.iter().zip(arguments) {
+    for (index, (param, argument)) in callee.params.iter().zip(arguments).enumerate() {
         let Some(&local) = rename.locals.get(param) else { continue };
+        if let Operand::Copy(place) = argument
+            && loan(callee, index)
+        {
+            into.push(Statement::Lend(local, place.clone()));
+            continue;
+        }
         // A parameter that is the argument's local needs no copy.
         if !matches!(argument, Operand::Copy(place) if place.path.is_empty() && place.local == local) {
             into.push(Statement::Assign(Place::local(local), Box::new(Rvalue::Use(argument.clone())), span));
@@ -1363,7 +1374,13 @@ fn indexed(arguments: &[Operand]) -> bool {
 
 /// Whether a parameter's assignment reads its argument by an index.
 fn reads_index(statement: &Statement) -> bool {
-    matches!(statement, Statement::Assign(_, rvalue, _) if matches!(&**rvalue, Rvalue::Use(argument) if indexed(std::slice::from_ref(argument))))
+    match statement {
+        Statement::Assign(_, rvalue, _) => {
+            matches!(&**rvalue, Rvalue::Use(argument) if indexed(std::slice::from_ref(argument)))
+        }
+        Statement::Lend(_, place) => place.path.iter().any(|p| matches!(p, Proj::Index(..))),
+        _ => false,
+    }
 }
 
 /// What a body costs on the ways that do not panic: its statements and

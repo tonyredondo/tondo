@@ -324,6 +324,13 @@ impl Body {
         self.scopes.get(block).copied().flatten()
     }
 
+    /// A read or reservation moved outside its inlined call is
+    /// synthetic there. Using the call site would log an extra hit
+    /// before the first iteration, even if the loop never runs.
+    pub fn moved_span(&self, from: usize, to: usize, span: Span) -> Span {
+        if self.scope(from) == self.scope(to) { span } else { Span::default() }
+    }
+
     pub fn place_ty(&self, types: &Types, place: &Place) -> Ty {
         place.path.iter().fold(self.locals[place.local.0 as usize], |ty, &proj| project(types, ty, proj))
     }

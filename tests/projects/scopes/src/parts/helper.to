@@ -1,0 +1,14 @@
+pub fn append(items: var Array[Int], n: Int) {
+    items.push(n)
+}
+
+pub fn withinBounds(items: Array[Int], i: Int): Int {
+    if i >= items.length() {
+        return 0
+    }
+    items[i]
+}
+
+pub fn bump(n: mut Int) {
+    n += 1
+}

@@ -631,6 +631,9 @@ enum Exit {
 #[derive(Clone, Copy)]
 struct Again {
     block: BlockId,
+    /// The statement's span, which code made for it, as the call that
+    /// holds its panic, is at: codegen starts each block at no line.
+    span: Span,
     scopes: usize,
     frames: usize,
     temps: usize,
@@ -1137,11 +1140,9 @@ impl Builder<'_> {
         self.cleaning += 1;
         let held = self.new_local(Ty::BOOL);
         let call = Rvalue::Call(hir::Callee::Std(hir::StdFn::PanicHeld), Vec::new());
-        self.blocks[self.current.0 as usize].0.push(Statement::Assign(
-            Place::local(held),
-            Box::new(call),
-            Span::default(),
-        ));
+        // The frame waits at the statement whose panic it holds, which is
+        // where `tondo values` finds it and where the fix starts it again.
+        self.blocks[self.current.0 as usize].0.push(Statement::Assign(Place::local(held), Box::new(call), again.span));
         let back = self.new_block();
         self.terminate(Terminator::Branch(Operand::local(held), back, unwind));
         self.switch_to(back);
@@ -1936,7 +1937,7 @@ impl Builder<'_> {
         self.switch_to(start);
         let frames = self.frames.len() - 1;
         let temps = self.frames[frames].len();
-        self.again = Some(Again { block: start, scopes: self.scopes.len(), frames, temps, moved: false });
+        self.again = Some(Again { block: start, span, scopes: self.scopes.len(), frames, temps, moved: false });
         let asked = self.new_local(Ty::INT);
         self.assign(Place::local(asked), Rvalue::Restart(point), span);
         let (again, check, transfer, moving, next) =
