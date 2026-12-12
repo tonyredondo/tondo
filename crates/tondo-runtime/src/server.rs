@@ -2629,11 +2629,8 @@ mod tests {
             let _held = held;
             std::future::pending::<()>().await
         }));
-        let asked = std::time::Instant::now();
-        super::end_host_futures();
+        crate::tasks::asks_again_until_the_end_waited(super::end_host_futures);
         assert!(dropped.load(SeqCst), "the future still turning did not end");
-        assert!(asked.elapsed() >= crate::tasks::END_WAIT, "the end gave up before it asked for a second");
-        assert!(refusals.load(SeqCst) > 1, "the end did not ask again");
         refused.store(false, SeqCst);
         super::allow_host_futures();
     }

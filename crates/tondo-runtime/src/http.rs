@@ -1316,13 +1316,10 @@ mod tests {
             std::future::pending::<()>().await
         });
         crate::tasks::THREADS_REFUSED.store(true, SeqCst);
-        let asked = std::time::Instant::now();
-        super::stop();
+        crate::tasks::asks_again_until_the_end_waited(super::stop);
         assert!(super::RUNTIME.load(SeqCst).is_null(), "the runtime was not freed");
         assert!(dropped.load(SeqCst), "the runtime was not dropped");
-        assert!(asked.elapsed() >= crate::tasks::END_WAIT, "the stop gave up before it asked for a second");
         let after = refusals.load(SeqCst);
-        assert!(after > 1, "the stop did not ask again");
         super::stop();
         assert_eq!(refusals.load(SeqCst), after, "a second stop asked for a thread");
         crate::tasks::THREADS_REFUSED.store(false, SeqCst);

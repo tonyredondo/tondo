@@ -197,6 +197,53 @@ pub(crate) fn try_spawn_thread(
 /// or an emulator stretches.
 pub(crate) const END_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// The clock of a library's end's shortages of threads: the monotonic
+/// clock, or in the tests one that a test holds and moves (`END_CLOCK`).
+pub(crate) fn end_clock() -> std::time::Instant {
+    #[cfg(test)]
+    {
+        let held = END_CLOCK.load(Ordering::SeqCst);
+        if held != u64::MAX {
+            return *END_CLOCK_BASE.get_or_init(std::time::Instant::now) + std::time::Duration::from_millis(held);
+        }
+    }
+    std::time::Instant::now()
+}
+
+/// Whether a shortage of threads that began at `since`, a refusal of the
+/// system before, has lasted `END_WAIT`: none that began not before does.
+pub(crate) fn waited_at_end(since: Option<std::time::Instant>) -> bool {
+    since.is_some_and(|since| end_clock().saturating_duration_since(since) >= END_WAIT)
+}
+
+/// For the tests: the end's clock held at this many milliseconds past the
+/// moment of its first reading, or `u64::MAX` for the monotonic clock.
+#[cfg(test)]
+pub(crate) static END_CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+#[cfg(test)]
+static END_CLOCK_BASE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// For the tests: runs `end` on a thread of its own with the end's clock
+/// held, checks that it asks the system for a thread again and again while
+/// the clock stands, then moves the clock past `END_WAIT` and gives back
+/// what `end` gave once it did without.
+#[cfg(test)]
+pub(crate) fn asks_again_until_the_end_waited<T: Send + 'static>(end: impl FnOnce() -> T + Send + 'static) -> T {
+    let since = std::time::Instant::now();
+    END_CLOCK.store(0, Ordering::SeqCst);
+    let before = THREADS_REFUSALS.load(Ordering::SeqCst);
+    let ending = std::thread::spawn(end);
+    while THREADS_REFUSALS.load(Ordering::SeqCst) < before + 3 {
+        assert!(since.elapsed() < std::time::Duration::from_secs(10), "the end did not ask three times within 10 s");
+        std::thread::yield_now();
+    }
+    assert!(!ending.is_finished(), "the end did without while its clock stood");
+    END_CLOCK.store(END_WAIT.as_millis() as u64, Ordering::SeqCst);
+    let given = ending.join().unwrap();
+    END_CLOCK.store(u64::MAX, Ordering::SeqCst);
+    given
+}
+
 /// Whether the system may give later a thread it refused so: only at its
 /// limit of threads (`EAGAIN`), which passes as threads under it end; a
 /// lack of memory, a permission or an attribute it does not take would be
@@ -206,16 +253,17 @@ pub(crate) fn refused_for_now(error: &std::io::Error) -> bool {
 }
 
 /// Starts a runtime thread at a library's end, where a refusal does not end
-/// the host: asks again while the system refuses for now, for `END_WAIT`,
-/// and past it, or at once for another refusal, gives the body back with
-/// why, for the caller to run it on its own thread after saying so
-/// (`said_at_end`).
+/// the host: asks again while the system refuses for now, for `END_WAIT`
+/// from its first refusal, and past it, or at once for another refusal,
+/// gives the body back with why, for the caller to run it on its own thread
+/// after saying so (`said_at_end`).
 pub(crate) fn start_at_end(stack: Option<usize>, mut body: Box<dyn FnOnce() + Send>) -> Result<RuntimeThread, Refused> {
-    let asked = std::time::Instant::now();
+    let mut refused_since = None;
     loop {
         match start_boxed(stack, body) {
             Ok(thread) => return Ok(thread),
-            Err((error, back)) if refused_for_now(&error) && asked.elapsed() < END_WAIT => {
+            Err((error, back)) if refused_for_now(&error) && !waited_at_end(refused_since) => {
+                refused_since.get_or_insert_with(end_clock);
                 body = back;
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
@@ -750,10 +798,8 @@ mod tests {
         assert!(refused.is_err(), "a refused thread was started");
         assert_eq!(refusals(), 1, "the end asked again after a refusal that would come again");
         THREADS_REFUSED_WITH.store(libc::EAGAIN, Ordering::SeqCst);
-        let asked = std::time::Instant::now();
-        assert!(start_at_end(None, Box::new(|| {})).is_err(), "a refused thread was started");
-        assert!(asked.elapsed() >= END_WAIT, "the end gave up before it asked for a second");
-        assert!(refusals() > 2, "the end did not ask again");
+        let refused = asks_again_until_the_end_waited(|| start_at_end(None, Box::new(|| {})).is_err());
+        assert!(refused, "a refused thread was started");
         THREADS_REFUSED.store(false, Ordering::SeqCst);
         let before = refusals();
         THREADS_REFUSE_NEXT.store(1, Ordering::SeqCst);
@@ -763,5 +809,39 @@ mod tests {
         started.unwrap_or_else(|_| panic!("the end did not ask again")).join();
         assert_eq!(refusals() - before, 1, "the end asked past the start it was given");
         assert!(ran.load(Ordering::SeqCst), "the thread given did not run its body");
+    }
+
+    /// The end's second begins at the first refusal, not at the first ask:
+    /// a start that the system refuses only after a stall of two seconds,
+    /// on the end's clock, which the test holds and moves, is asked for
+    /// again, and the end does without once a second has passed from it.
+    #[test]
+    fn the_end_asks_again_after_a_refusal_slow_to_come() {
+        if !crate::passes_alone("tasks::threads::tests::the_end_asks_again_after_a_refusal_slow_to_come", None) {
+            return;
+        }
+        let since = std::time::Instant::now();
+        let waits = |what: &str, done: &dyn Fn() -> bool| {
+            while !done() {
+                assert!(since.elapsed() < std::time::Duration::from_secs(10), "{what} within 10 s");
+                std::thread::yield_now();
+            }
+        };
+        let (holding, refusals) = (THREADS_HOLDING.load(Ordering::SeqCst), THREADS_REFUSALS.load(Ordering::SeqCst));
+        THREADS_REFUSED.store(true, Ordering::SeqCst);
+        THREADS_HELD.store(true, Ordering::SeqCst);
+        END_CLOCK.store(0, Ordering::SeqCst);
+        let ending = std::thread::spawn(|| start_at_end(None, Box::new(|| {})).is_err());
+        waits("the start was not held", &|| THREADS_HOLDING.load(Ordering::SeqCst) > holding);
+        END_CLOCK.store(2 * END_WAIT.as_millis() as u64, Ordering::SeqCst);
+        THREADS_HELD.store(false, Ordering::SeqCst);
+        waits("the end did not ask three times", &|| {
+            ending.is_finished() || THREADS_REFUSALS.load(Ordering::SeqCst) >= refusals + 3
+        });
+        assert!(!ending.is_finished(), "the end did without at a refusal that came after a second");
+        END_CLOCK.store(3 * END_WAIT.as_millis() as u64, Ordering::SeqCst);
+        assert!(ending.join().unwrap(), "a refused thread was started");
+        END_CLOCK.store(u64::MAX, Ordering::SeqCst);
+        THREADS_REFUSED.store(false, Ordering::SeqCst);
     }
 }

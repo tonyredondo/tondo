@@ -14300,3 +14300,12 @@ threads for a second; the end goes on and says what it gave up. The end of
 the host's futures asks for no thread when none of them still turns, which
 their list, which keeps those that ended until it fills, did not tell
 before.
+
+The second begins at the first refusal, not at the first ask, so that a
+start slow to be refused still asks again, and it is each shortage's own:
+the drain's while ends when no job waits without a thread, as when a
+thread of the pool took the job refused one, and a later shortage asks
+for a second of its own rather than run its jobs on the drain's thread at
+once, where one that waits on a job queued with it would wait for good.
+The tests hold and move the clock of the end rather than wait the second
+out.
