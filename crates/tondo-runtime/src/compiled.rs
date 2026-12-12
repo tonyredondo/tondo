@@ -172,6 +172,10 @@ pub unsafe fn body(kind: super::tasks::ResultKind, code: usize, captures: *mut u
                 let value = f(captures).to_le_bytes();
                 std::ptr::copy_nonoverlapping(value.as_ptr(), out, size.min(8));
             }
+            ResultKind::Integer128 => {
+                let f: unsafe extern "C" fn(*mut u8) -> u128 = std::mem::transmute(code);
+                (out as *mut u128).write_unaligned(f(captures));
+            }
             ResultKind::Float64 => {
                 let f: unsafe extern "C" fn(*mut u8) -> f64 = std::mem::transmute(code);
                 (out as *mut f64).write_unaligned(f(captures));

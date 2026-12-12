@@ -1,0 +1,38 @@
+import std.console
+
+// A task gives back an integer of 128 bits as any value: it comes back in
+// two registers, rax and rdx on x64 and x0 and x1 on arm64, and the runtime
+// reads both. The spawn, an array of tasks and a group read it, with a high
+// half that is not zero, as a negative number's.
+
+fn top(): Int128 {
+    Int128.Max
+}
+
+fn times(n: Int128): Int128 {
+    n * -3
+}
+
+fn below(n: UInt128): UInt128 {
+    UInt128.Max - n
+}
+
+fn main() {
+    console.println("{(spawn top()).wait()}")
+    console.println("{(spawn times(5)).wait()}")
+    console.println("{(spawn below(1)).wait()}")
+    let parts: Array[Int128] = [1, 2]
+    console.println("{parts.map(n => spawn times(n << 64)).wait()}")
+    var group = Group[UInt128]()
+    group.add(spawn below(7))
+    console.println("{group.next()}")
+    group.add(spawn below(1 << 100))
+    console.println("{group.wait()}")
+}
+
+// expect-stdout: 170141183460469231731687303715884105727
+// expect-stdout: -15
+// expect-stdout: 340282366920938463463374607431768211454
+// expect-stdout: [-55340232221128654848, -110680464442257309696]
+// expect-stdout: some(340282366920938463463374607431768211448)
+// expect-stdout: [340282365653287863235145205935065006079]

@@ -759,6 +759,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     Class::Zero => 0,
                     Class::Scalar(types::F64) => 2,
                     Class::Scalar(types::F32) => 3,
+                    Class::Scalar(types::I128) => 7,
                     Class::Scalar(vector) if vector.is_vector() => match vector.bits() {
                         128 => 5,
                         bits => {

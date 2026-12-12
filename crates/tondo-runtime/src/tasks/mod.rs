@@ -117,6 +117,9 @@ pub enum ResultKind {
     Vector128 = 5,
     /// A vector of 256 bits, in a register of an x64 with AVX2.
     Vector256 = 6,
+    /// An integer of 128 bits, in two registers: rax and rdx on x64, x0
+    /// and x1 on arm64.
+    Integer128 = 7,
 }
 
 /// The states of a task: it runs, it is switching out to wait, it waits,

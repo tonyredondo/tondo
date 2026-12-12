@@ -338,6 +338,7 @@ pub unsafe extern "C" fn tondo_rt_spawn(
         3 => ResultKind::Float32,
         5 => ResultKind::Vector128,
         6 => ResultKind::Vector256,
+        7 => ResultKind::Integer128,
         _ => ResultKind::Memory,
     };
     let task = new_task(current(), None, body, code, kind, join, unsafe { (&raw mut (*block).task).cast() }, None);
