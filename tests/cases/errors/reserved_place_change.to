@@ -92,6 +92,8 @@ fn main() {
     p.x += reset(var p)
     a[0][0] += take(mut a[0][0])
     a[0] += lift(mut a[0][1])
+    let (i, j) = (0, 1)
+    xs[i] += take(mut xs[j])
     var zs = [1, 2, 3]
     zs[0:2] += refill(var zs)
     zs[0:2] += raise(mut zs[1])
@@ -125,5 +127,6 @@ fn main() {
 // expect-error: E1403 a bound of this region changes `xs`, its array; evaluate the bound into a binding first
 // expect-error: E1403 the value changes `q`, which holds the place this `+=` reaches before the value and writes after it
 // expect-error: E1403 the value changes `tallies`, which holds the place this `+=` reaches before the value and writes after it; write `let value = wipe(var tallies)` before it
-// expect-error: E1403 the value changes the place this `+=` reaches before the value and writes after it
+// expect-error: E1403 the value changes `a[..][..]`, which may be the place this `+=` reaches before the value and writes after it; write `let value = take(mut a[0][0])` before it
+// expect-error: E1403 the value changes `xs[..]`, which may be the place this `+=` reaches before the value and writes after it; write `let value = take(mut xs[j])` before it
 // expect-error: E1403 the value changes part of the place this `+=` reaches before the value and writes after it

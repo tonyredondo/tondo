@@ -75,16 +75,16 @@ fn main() {
     _ = counter
 }
 
-// expect-error: E1410 `counter.renew()` changes `counter`, a copy the block took when the `defer` ran, so the change ends with the block; write `counter.renew()` where the scope of the `defer` ends instead, or change the object `counter` refers to through its own operations, which the block shares
-// expect-error: E1410 a `defer` block cannot change what it captures: `n = 5` changes `n`, a copy the block took when the `defer` ran, so the change ends with the block; write `n = 5` where the scope of the `defer` ends instead, or keep `n` in a `sync.Mutex[Int]`, which the block shares
+// expect-error: E1410 `counter.renew()` changes `counter`, the value the block took when the `defer` ran, so the change ends with the block; write `counter.renew()` where the scope of the `defer` ends instead, or change the object `counter` refers to through its own operations, which the block shares
+// expect-error: E1410 a `defer` block cannot change what it captures: `n = 5` changes `n`, the value the block took when the `defer` ran, so the change ends with the block; write `n = 5` where the scope of the `defer` ends instead, or keep `n` in a `sync.Mutex[Int]`, which the block shares
 // expect-error: E1410 `n += 1` changes `n`
-// expect-error: E1410 `box.n = 7` changes `box`, a copy the block took when the `defer` ran, so the change ends with the block; write `box.n = 7` where the scope of the `defer` ends instead, or keep `box` in a `sync.Mutex[Box]`, which the block shares
+// expect-error: E1410 `box.n = 7` changes `box`, the value the block took when the `defer` ran, so the change ends with the block; write `box.n = 7` where the scope of the `defer` ends instead, or keep `box` in a `sync.Mutex[Box]`, which the block shares
 // expect-error: E1410 `xs[0] = 5` changes `xs`
 // expect-error: E1410 `bump(mut n)` changes `n`
 // expect-error: E1410 `fixed = 2` changes `fixed`
 // expect-error: E1410 `counter = sync.Atomic(5)` changes `counter`
-// expect-error: E1410 `renew(mut counter)` changes `counter`, a copy the block took when the `defer` ran, so the change ends with the block; write `renew(mut counter)` where the scope of the `defer` ends instead, or change the object `counter` refers to through its own operations, which the block shares
-// expect-error: E1410 `xs.push(i)` changes `xs`, a copy the block took when the `defer` ran, so the change ends with the block; write `xs.push(i)` where the scope of the `defer` ends instead, or keep `xs` in a `sync.Mutex[Array[Int]]`, which the block shares
+// expect-error: E1410 `renew(mut counter)` changes `counter`, the value the block took when the `defer` ran, so the change ends with the block; write `renew(mut counter)` where the scope of the `defer` ends instead, or change the object `counter` refers to through its own operations, which the block shares
+// expect-error: E1410 `xs.push(i)` changes `xs`, the value the block took when the `defer` ran, so the change ends with the block; write `xs.push(i)` where the scope of the `defer` ends instead, or keep `xs` in a `sync.Mutex[Array[Int]]`, which the block shares
 // expect-error: E1410 `xs.push(3)` changes `xs`
 // expect-error: E1411 the value of a `Ref` never changes
 // expect-error: E1411 `push` would change it, but the value of a `Ref` never changes

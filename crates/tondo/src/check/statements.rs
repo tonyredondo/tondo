@@ -509,7 +509,7 @@ impl<'a> Checker<'a> {
             _ => format!("keep `{name}` in a `sync.Mutex[{}]`", self.types.display(ty)),
         };
         let message = format!(
-            "a `defer` block cannot change what it captures: {what} changes `{name}`, a copy the block took when the `defer` ran, so the change ends with the block; {fix} where the scope of the `defer` ends instead, or {shared}, which the block shares"
+            "a `defer` block cannot change what it captures: {what} changes `{name}`, the value the block took when the `defer` ran, so the change ends with the block; {fix} where the scope of the `defer` ends instead, or {shared}, which the block shares"
         );
         self.diags.error("E1410", span, message);
     }
@@ -1541,9 +1541,11 @@ impl<'a> Checker<'a> {
             }
         });
         let Some(changed) = changed else { return };
+        // A place of as many steps may be the place, or one beside it whose
+        // index or key is not known to differ.
         let changes = match changed.path.len().cmp(&place.path.len()) {
             std::cmp::Ordering::Less => format!("`{}`, which holds the place", self.place_name(cx, &changed)),
-            std::cmp::Ordering::Equal => "the place".to_string(),
+            std::cmp::Ordering::Equal => format!("`{}`, which may be the place", self.place_name(cx, &changed)),
             std::cmp::Ordering::Greater => "part of the place".to_string(),
         };
         let message = format!(
