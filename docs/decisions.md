@@ -13538,7 +13538,9 @@ compiler accepts cannot fail at run time for exceeding that bound.
 A caller asking for the first row used to pay for every row twice in
 SQLite, once in the runtime and again in the driver. MySQL and PostgreSQL
 also kept the whole result. `Operation.QueryOne` tells a driver and its
-middleware how many rows to keep.
+middleware how many rows to keep. Middleware that matches every
+`Operation` must add a `QueryOne` arm. It can handle it like `Query` if
+it needs only the first row.
 
 The driver reads until the end. Stopping at the first row could hide a
 later error or leave unread replies for the next caller. Adding `LIMIT`

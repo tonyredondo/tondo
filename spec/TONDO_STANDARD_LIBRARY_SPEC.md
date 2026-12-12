@@ -6838,7 +6838,7 @@ pub fn identifier(name: String): Query
 pub fn join(parts: Array[Query], separator: String = ", "): Query
 pub fn array[T: serialization.Encode](values: Array[T]): Query
 
-pub enum Operation { Query, Execute, Begin, Commit, Rollback }
+pub enum Operation { Query, QueryOne, Execute, Begin, Commit, Rollback }
 pub type Statement = { text: String, parameters: Array[Value], operation: Operation,
     system: String, database: String, host: String? }
 pub type Outcome = { columns: Array[String], rows: Array[Array[Value]], affected: Int, lastId: Int? }
@@ -6884,8 +6884,13 @@ Consultas:
 Filas:
 
 - `query[T]` lee cada fila en un `T`; `queryOne[T]` la primera: sin filas da
-  `none` si `T` es opcional, y `ErrorKind.NoRows` si no. Un record lee sus
-  campos de las columnas del mismo nombre sin distinguir mayúsculas ni `_`
+  `none` si `T` es opcional, y `ErrorKind.NoRows` si no. El middleware y el
+  driver reciben `Operation.QueryOne`. El driver conserva solo la primera
+  fila, lee las demás hasta el final sin acumularlas y devuelve también un
+  error que llegue después de la primera. No añade `LIMIT` al SQL. Si se
+  cancela la lectura o no puede terminarla, descarta la conexión.
+  Un record lee sus campos de las columnas del mismo nombre sin distinguir
+  mayúsculas ni `_`
   (`created_at` es `createdAt`), ignora las demás, y aplica las reglas de
   `std.validate` como cualquier lectura; una fila de una columna se lee como
   ese valor, y un record o una lista de una columna de texto, como su JSON.
