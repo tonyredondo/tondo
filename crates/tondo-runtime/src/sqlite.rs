@@ -1,13 +1,15 @@
 //! The SQLite of `std.sql` (standard library 14.37): the C library, built
 //! into the runtime, behind a connection whose statements run on the host's
-//! threads, prepared once and kept. Parameters and rows cross as bytes, a
+//! threads, with prepared reads kept. Parameters and rows cross as bytes, a
 //! tag and a value each: 0 null, 1 an integer, 2 a float, 3 text, 4 bytes.
 
 use super::native::{self, NativeObject};
 use super::{ArrayHeader, Str};
 use crate::array_items;
+use rusqlite::fallible_iterator::FallibleIterator;
+use rusqlite::hooks::{Action, AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn text(s: *const Str) -> String {
@@ -16,8 +18,109 @@ fn text(s: *const Str) -> String {
 
 /// A connection, or why there is none.
 enum Database {
-    Open(Mutex<rusqlite::Connection>),
+    Open(Mutex<Connection>),
     Failed(String),
+}
+
+// The authorizer identifies the target at prepare time. The update hook
+// then distinguishes an actual insert from an ignored row or an upsert
+// that updated instead. Both callbacks run under the connection lock.
+#[derive(Default)]
+enum Write {
+    #[default]
+    None,
+    Schema,
+    Rows,
+    Insert {
+        database: String,
+        table: String,
+        last: Option<i64>,
+    },
+}
+
+impl Write {
+    fn authorize(&mut self, context: AuthContext<'_>) {
+        use AuthAction::{Delete, Insert, Update};
+        let database = context.database_name.unwrap_or_default();
+        match context.action {
+            Insert { table_name } if context.accessor.is_some() => {
+                // A trigger can insert into the same table. Its update
+                // hook gives no depth, so the id would be ambiguous.
+                if self.target(database, table_name).is_some() {
+                    *self = Self::Rows;
+                }
+            }
+            Insert { table_name } | Delete { table_name } | Update { table_name, .. }
+                if context.accessor.is_none() && matches!(self, Self::None) =>
+            {
+                *self = if matches!(table_name, "sqlite_master" | "sqlite_temp_master") {
+                    // DROP TABLE can cascade to rows in other tables.
+                    Self::Schema
+                } else if matches!(context.action, Insert { .. }) {
+                    Self::Insert { database: database.into(), table: table_name.into(), last: None }
+                } else {
+                    Self::Rows
+                };
+            }
+            _ => {}
+        }
+    }
+
+    fn target(&mut self, db: &str, name: &str) -> Option<&mut Option<i64>> {
+        match self {
+            Self::Insert { database, table, last } if database == db && table == name => Some(last),
+            _ => None,
+        }
+    }
+}
+
+struct Connection {
+    db: rusqlite::Connection,
+    write: Arc<Mutex<Write>>,
+}
+
+impl Connection {
+    fn new(mut db: rusqlite::Connection) -> rusqlite::Result<Self> {
+        let write = Arc::new(Mutex::new(Write::None));
+        let prepared = Arc::clone(&write);
+        db.authorizer(Some(move |context: AuthContext<'_>| {
+            prepared.lock().unwrap_or_else(|e| e.into_inner()).authorize(context);
+            Authorization::Allow
+        }))?;
+        let executed = Arc::clone(&write);
+        db.update_hook(Some(move |action: Action, db: &str, table: &str, id: i64| {
+            if action == Action::SQLITE_INSERT
+                && let Some(last) = executed.lock().unwrap_or_else(|e| e.into_inner()).target(db, table)
+            {
+                *last = Some(id);
+            }
+        }))?;
+        Ok(Self { db, write })
+    }
+
+    fn start(&self) {
+        *self.write.lock().unwrap_or_else(|e| e.into_inner()) = Write::None;
+    }
+
+    fn done(&self) -> (u64, Option<i64>) {
+        match *self.write.lock().unwrap_or_else(|e| e.into_inner()) {
+            Write::None | Write::Schema => (0, None),
+            Write::Rows => (self.db.changes(), None),
+            Write::Insert { last, .. } => (self.db.changes(), last),
+        }
+    }
+
+    fn batch(&self, sql: &str) -> rusqlite::Result<(u64, Option<i64>)> {
+        let mut batch = rusqlite::Batch::new(&self.db, sql);
+        let mut last = (0, None);
+        loop {
+            self.start();
+            let Some(mut statement) = batch.next()? else { return Ok(last) };
+            // Step once as execute_batch does, ignoring any returned rows.
+            statement.raw_query().next()?;
+            last = self.done();
+        }
+    }
 }
 
 /// `open`: the database in the file at `path`, made if it is not there, or
@@ -32,7 +135,7 @@ pub unsafe extern "C" fn tondo_rt_sqlite_open(path: *const Str) -> *mut NativeOb
         }?;
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.execute_batch("PRAGMA foreign_keys = ON")?;
-        Ok::<_, rusqlite::Error>(connection)
+        Connection::new(connection)
     });
     native::new(match opened {
         Ok(connection) => Database::Open(Mutex::new(connection)),
@@ -51,8 +154,8 @@ pub extern "C" fn tondo_rt_sqlite_failure(object: *mut NativeObject, region: *mu
 
 /// Runs a statement with its parameters, encoded, or, as a `batch`, the
 /// statements of a text without parameters, and gives what it did: 0, then
-/// the rows it changed, the last row's id, the names of the columns and the
-/// rows; or 1, the kind of the error, its message, the database's code and
+/// the rows it changed, the last row's id, a byte saying if it has one,
+/// the column names and the rows, or 1, the error kind, message, code and
 /// the constraint it names.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_sqlite_run(
@@ -67,11 +170,11 @@ pub unsafe extern "C" fn tondo_rt_sqlite_run(
     };
     let (sql, parameters) = (text(sql), unsafe { array_items::<u8>(parameters) }.to_vec());
     // The connection outlives the work, which the program waits for.
-    let connection: &'static Mutex<rusqlite::Connection> = unsafe { &*(connection as *const _) };
+    let connection: &'static Mutex<Connection> = unsafe { &*(connection as *const _) };
     let out = crate::io::host(true, move || {
         let connection = connection.lock().unwrap_or_else(|e| e.into_inner());
         let done = match batch != 0 {
-            true => connection.execute_batch(&sql).map(|()| outcome(&connection, &[], 0, Vec::new())),
+            true => connection.batch(&sql).map(|done| outcome(done, &[], 0, Vec::new())),
             false => run(&connection, &sql, &parameters),
         };
         done.unwrap_or_else(|error| refused(&error))
@@ -79,8 +182,23 @@ pub unsafe extern "C" fn tondo_rt_sqlite_run(
     crate::arrays::byte_array_in(region, &out)
 }
 
-fn run(connection: &rusqlite::Connection, sql: &str, parameters: &[u8]) -> rusqlite::Result<Vec<u8>> {
-    let mut statement = connection.prepare_cached(sql)?;
+fn run(connection: &Connection, sql: &str, parameters: &[u8]) -> rusqlite::Result<Vec<u8>> {
+    connection.start();
+    let mut statement = connection.db.prepare_cached(sql)?;
+    let result = execute(connection, &mut statement, parameters);
+    // The authorizer only runs at prepare time. Even a failed write
+    // must pass it again the next time we see the same SQL.
+    if !statement.readonly() {
+        statement.discard();
+    }
+    result
+}
+
+fn execute(
+    connection: &Connection,
+    statement: &mut rusqlite::Statement<'_>,
+    parameters: &[u8],
+) -> rusqlite::Result<Vec<u8>> {
     let mut at = 0;
     let mut index = 1;
     while at < parameters.len() {
@@ -137,13 +255,14 @@ fn run(connection: &rusqlite::Connection, sql: &str, parameters: &[u8]) -> rusql
             }
         }
     }
-    Ok(outcome(connection, &columns, count, rows))
+    Ok(outcome(connection.done(), &columns, count, rows))
 }
 
-fn outcome(connection: &rusqlite::Connection, columns: &[String], count: u32, rows: Vec<u8>) -> Vec<u8> {
+fn outcome((affected, last_id): (u64, Option<i64>), columns: &[String], count: u32, rows: Vec<u8>) -> Vec<u8> {
     let mut out = vec![0];
-    out.extend((connection.changes() as i64).to_le_bytes());
-    out.extend(connection.last_insert_rowid().to_le_bytes());
+    out.extend(affected.to_le_bytes());
+    out.extend(last_id.unwrap_or_default().to_le_bytes());
+    out.push(u8::from(last_id.is_some()));
     out.extend((columns.len() as u32).to_le_bytes());
     for name in columns {
         put(&mut out, 3, name.as_bytes());
