@@ -4172,7 +4172,7 @@ impl<'a> Checker<'a> {
         operation: &str,
         structural: bool,
     ) -> Option<hir::Place> {
-        let span = value.span;
+        let (span, ty) = (value.span, value.ty);
         let mut steps = Vec::new();
         let mut current = value;
         let local = loop {
@@ -4216,9 +4216,14 @@ impl<'a> Checker<'a> {
         if Some(local) == cx.env
             && let Some(hir::PlaceStep::Field(index)) = steps.first()
         {
-            // Changing a capture changes the closure's own copy (11.8).
+            // Changing a capture changes the closure's own copy (11.8),
+            // which a `defer` block cannot (13.7). An operation of a
+            // handle, as `group.next()`, acts on the runtime's object it
+            // refers to, which the block shares or was given.
             let capture = &cx.captures[*index as usize];
-            if !capture.mutable {
+            if cx.cleanup && !matches!(self.types.kind(ty), TyKind::Handle(..)) {
+                cx.changed_capture.get_or_insert_with(|| (capture.name.clone(), capture.ty));
+            } else if !capture.mutable {
                 let message = format!(
                     "{operation} changes `{0}`, which is not declared with `var`: declare it as `var {0}`",
                     capture.name

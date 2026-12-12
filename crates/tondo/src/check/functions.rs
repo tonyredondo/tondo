@@ -33,6 +33,8 @@ impl<'a> Checker<'a> {
             infer_result: false,
             params: Vec::new(),
             deferred: false,
+            cleanup: false,
+            changed_capture: None,
             body: false,
             unsafe_region: false,
             unsafe_body: false,
@@ -799,7 +801,10 @@ impl<'a> Checker<'a> {
             cx.closure_body = !deferred;
             cx.arrow_body = arrow;
             cx.arrow_head = head.filter(|_| plain);
-            this.block(cx, closure_body, success)
+            cx.cleanup = deferred;
+            let block = this.block(cx, closure_body, success);
+            this.changed_capture(cx, closure_body.span);
+            block
         };
         self.closure_with(cx, (closure_params, closure_result), expected, kind, span, body)
     }

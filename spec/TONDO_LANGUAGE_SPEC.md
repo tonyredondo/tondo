@@ -5463,7 +5463,8 @@ Reglas:
 - En un defer de llamada, el callee, los receptores y los argumentos se evalúan
   al registrar el defer. Un argumento afín se mueve entonces al defer y su
   binding deja de estar disponible.
-- Un bloque defer captura valores `Copy` al registrarse. No puede capturar un valor afín; su cleanup utiliza la forma de llamada.
+- Un bloque defer captura al registrarse: copia los valores `Copy` y se lleva los afines, cuyo binding deja de estar disponible, como con un argumento de un defer de llamada.
+- Un bloque defer no puede cambiar lo que captura: asignar un binding capturado, cambiar en su lugar un valor capturado, como `xs.push(1)` sobre un `Array`, o prestarlo como `mut` o `var` es un error, porque solo cambiaría lo que el bloque tomó al registrarse. El cambio se escribe donde termina el scope, o el valor se guarda en un `Mutex`, que el bloque comparte. Un handle (16.11) sí puede usarse: sus operaciones actúan sobre el objeto al que se refiere, que el bloque comparte o se llevó, como `counter.add(1)` con un `Atomic` o `group.next()` con un `Group`. Asignar el binding que lo contiene sigue siendo un error.
 - No se difiere un préstamo `ref`, `mut` o `var`: termina antes que el scope.
   Un bloque defer sí usa un parámetro `ref` de su función, cuyo préstamo
   dura toda la llamada: lo lee como el préstamo que es, sin moverlo, como
@@ -9674,7 +9675,7 @@ oculten un diagnóstico independiente.
 | `E1405` | `duplicate-assignment-destination` | Destinos que deben ser distintos se solapan estáticamente. |
 | `E1406` | `invalid-affine-transfer` | Movimiento parcial, duplicado o handoff afín no confirmable. |
 | `E1407` | `invalid-call-mode` | El callable requiere `CallMut` o `CallOnce` y el lvalue/ownership no lo permite. |
-| `E1410` | `invalid-defer` | Un `defer` no es una llamada o un bloque, presta un valor, devuelve un resultado o puede fallar. |
+| `E1410` | `invalid-defer` | Un `defer` no es una llamada o un bloque, presta un valor, cambia lo que captura, devuelve un resultado o puede fallar. |
 | `E1411` | `invalid-assignment-target` | El lvalue no concede la escritura, preservación de extensión o presencia que exige la asignación. |
 
 #### Visibilidad y API

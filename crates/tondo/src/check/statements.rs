@@ -234,6 +234,7 @@ impl<'a> Checker<'a> {
                 let entries = cx.entry_values.len();
                 cx.wants = Self::passed(t, tail_wants);
                 let value = self.expr(cx, t, expected);
+                self.changed_capture(cx, t.span);
                 self.unchanged_entries(cx, entries);
                 if expected == Some(Ty::UNIT) {
                     let hint = match (cx.turn_body, &cx.end_arrow) {
@@ -480,6 +481,7 @@ impl<'a> Checker<'a> {
             }
             let entries = cx.entry_values.len();
             let checked = self.statement(cx, stmt);
+            self.changed_capture(cx, stmt.span);
             self.unchanged_entries(cx, entries);
             if let Some(stmt) = checked
                 && reachable
@@ -488,6 +490,23 @@ impl<'a> Checker<'a> {
             }
         }
         out
+    }
+
+    /// In a `defer` block, the statement that changed a capture, the
+    /// block's own copy taken when the `defer` ran (13.7), whose change no
+    /// one would see.
+    pub(super) fn changed_capture(&mut self, cx: &mut FnCx, span: Span) {
+        let Some((name, ty)) = cx.changed_capture.take() else { return };
+        let written = self.sources.slice(span);
+        let (what, fix) = match written.contains('\n') {
+            true => ("this statement".to_string(), "write it".to_string()),
+            false => (format!("`{written}`"), format!("write `{written}`")),
+        };
+        let shared = format!("sync.Mutex[{}]", self.types.display(ty));
+        let message = format!(
+            "a `defer` block cannot change what it captures: {what} changes `{name}`, a copy the block took when the `defer` ran, so the change ends with the block; {fix} where the scope of the `defer` ends instead, or keep `{name}` in a `{shared}`, which the block shares"
+        );
+        self.diags.error("E1410", span, message);
     }
 
     pub(super) fn statement(&mut self, cx: &mut FnCx, stmt: &ast::Stmt) -> Option<hir::Stmt> {
@@ -1043,8 +1062,10 @@ impl<'a> Checker<'a> {
     pub(super) fn ref_value_target(&self, cx: &FnCx, target: &ast::Expr) -> Option<Span> {
         match &target.kind {
             ast::ExprKind::Path(segments) => {
-                let local = self.lookup(cx, &segments[0].name)?;
-                let mut ty = cx.locals[local.0 as usize].ty;
+                let mut ty = match self.lookup(cx, &segments[0].name) {
+                    Some(local) => cx.locals[local.0 as usize].ty,
+                    None => self.captured_type(cx, &segments[0].name)?,
+                };
                 for segment in &segments[1..] {
                     if let TyKind::Handle(Handle::Ref, _) = self.types.kind(ty) {
                         return (segment.name == "value").then_some(segment.span);
@@ -1066,6 +1087,19 @@ impl<'a> Checker<'a> {
             | ast::ExprKind::Slice { base, .. }
             | ast::ExprKind::TupleSlot(base, _) => self.ref_value_target(cx, base),
             _ => None,
+        }
+    }
+
+    /// The type of the binding a closure captures by that name, without
+    /// capturing it.
+    fn captured_type(&self, cx: &FnCx, name: &str) -> Option<Ty> {
+        if let Some(capture) = cx.captures.iter().find(|c| c.name == name) {
+            return Some(capture.ty);
+        }
+        let parent = cx.parent.as_deref()?;
+        match self.lookup(parent, name) {
+            Some(local) => Some(parent.locals[local.0 as usize].ty),
+            None => self.captured_type(parent, name),
         }
     }
 
@@ -1118,9 +1152,10 @@ impl<'a> Checker<'a> {
                 if self.lookup(cx, &root.name).is_none()
                     && let Some(captured) = self.capture(cx, &root.name, root.span)
                 {
-                    // Assigning a capture changes the closure's own copy (11.8).
+                    // Assigning a capture changes the closure's own copy (11.8),
+                    // which a `defer` block cannot (13.7).
                     let hir::ExprKind::Field(_, index) = captured.kind else { unreachable!() };
-                    if !cx.captures[index as usize].mutable {
+                    if !cx.cleanup && !cx.captures[index as usize].mutable {
                         let message = format!(
                             "cannot assign to `{0}`: it is not declared with `var`; declare it as `var {0}`",
                             root.name
@@ -1134,6 +1169,9 @@ impl<'a> Checker<'a> {
                         let (index, field_ty) = self.field_of(ty, FieldRef::Name(&segment.name), segment.span)?;
                         path.extend(index.map(hir::PlaceStep::Field));
                         ty = field_ty;
+                    }
+                    if cx.cleanup {
+                        cx.changed_capture.get_or_insert_with(|| (root.name.clone(), captured.ty));
                     }
                     return Some((cx.env.unwrap(), path, ty));
                 }

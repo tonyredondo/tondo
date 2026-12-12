@@ -1,0 +1,61 @@
+// A `defer` block uses a handle as any code does: its operations act on the
+// runtime's object it refers to, which the block shares or was given, so what
+// the block does is seen after it, and a `Group`'s `next` takes the task's
+// result. A value the block changes is kept in a `sync.Mutex`, which it
+// shares. Reading a `Ref` or a `WeakRef`, making a copy of its own and
+// changing it, and a closure of its own are as anywhere (13.7).
+import std.console
+import std.sync
+
+type Box = { n: Int }
+
+fn twice(n: Int): Int {
+    n * 2
+}
+
+fn main() {
+    let counter = sync.Atomic(0)
+    let guarded = sync.Mutex(Box { n: 1 })
+    let table = sync.RwLock([1])
+    let last = sync.RwLock(0)
+    let (out, inbox) = channel[Int](2)
+    let shared = Ref(Box { n: 3 })
+    let weak = WeakRef(shared)
+    let xs = [1]
+    var group = Group[Int]()
+    group.add(spawn twice(4))
+    {
+        defer {
+            match group.next() {
+                some(value) => console.println("next {value}")
+                none => console.println("next none")
+            }
+        }
+        defer { counter.add(1) }
+        defer { guarded.update((box) { box.n += 1 }) }
+        defer { table.update(rows => rows.push(2)) }
+        defer { last.set(9) }
+        defer {
+            out.send(7)
+            out.close()
+        }
+        defer {
+            var copy = xs
+            copy.push(2)
+            let sizes = copy.map(x => x + xs.length())
+            console.println("copy {copy} {sizes} {shared.value.n} {weak.get().isSome()}")
+        }
+        console.println("inside {counter.load()} {guarded.update(box => box.n)} {table.get()} {last.get()}")
+    }
+    console.println("after {counter.load()} {guarded.update(box => box.n)} {table.get()} {last.get()} {xs}")
+    console.println("{inbox.receive()} {inbox.receive()}")
+}
+
+// expect-warning: W1017 in a cancelled task this `defer` ends here
+// expect-warning: W1017 in a cancelled task this `defer` ends here
+// expect-warning: W1017 in a cancelled task this `defer` ends here
+// expect-stdout: inside 0 1 [1] 0
+// expect-stdout: copy [1, 2] [2, 3] 3 true
+// expect-stdout: next 8
+// expect-stdout: after 1 2 [1, 2] 9 [1]
+// expect-stdout: some(7) none

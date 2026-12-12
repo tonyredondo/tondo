@@ -1283,6 +1283,13 @@ struct FnCx {
     params: Vec<Option<ast::Mode>>,
     /// The body of a `defer` block, which cannot leave its scope (13.7).
     deferred: bool,
+    /// The body of a `defer` block, whose captures are copies taken when
+    /// it was registered, which it cannot change (13.7); `within` leaves
+    /// it as it is.
+    cleanup: bool,
+    /// The capture that the statement being checked in such a body
+    /// changes, and its type, reported when that statement ends.
+    changed_capture: Option<(String, Ty)>,
     /// Set while the next block checked is a function's body, whose value
     /// the function returns.
     body: bool,

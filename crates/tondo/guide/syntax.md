@@ -197,3 +197,9 @@ fn main() {
     work()
 }
 ```
+
+A `defer { ... }` block takes a copy of each value it uses when the `defer`
+runs, so it cannot change one: `defer { count += 1 }` would change only its
+copy, and is `E1410`. Write the change where the block ends, or keep it in
+a handle, as a `sync.Atomic`, whose operations act on one shared object:
+`defer { count.add(1) }`.

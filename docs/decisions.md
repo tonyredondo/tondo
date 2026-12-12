@@ -15230,6 +15230,38 @@ lent, so not where it indexes by one or binds one whole (`loans_misplaced`);
 lowering reads a loan used as an index into a local of its own, which keeps
 such bodies open to inlining.
 
+## A `defer` block cannot change what it captures
+
+A `defer` block is a closure made when the `defer` runs: it takes a copy of
+each `Copy` value it uses, and an affine one into itself (13.7). Assigning
+a captured binding, changing a captured value in place, as `xs.push(x)`, or
+lending it as `mut` or `var` changed only that copy, which the block drops
+when it ends: `defer { n += 1 }` compiled and left `n` as it was. The
+maintainer chose to refuse it, `E1410`, at the statement that makes the
+change, with the fix the call form gives, to write it where the scope of
+the `defer` ends, and a second one, to keep the value in a `sync.Mutex` of
+its type, which the block shares. A `let` capture gets the same error and
+not `E1411`, whose `var` would not help. The check is made where any
+closure learns that it changes a capture, so a change under a `for` or a
+`within` of the block is found too (`defer_block_changes_capture`). A
+`Ref` is no such place: its value never changes (16.10), and assigning
+`captured.value` in any closure is now the `E1411` that says so, where it
+was `E1102`, a `Ref` with no field `value`.
+
+13.7 now also says what the checker has done since affine values came: a
+block takes an affine value it uses into itself, as a deferred call takes
+its argument, and its binding is no longer available. It said before that
+a block could not capture one, a sentence from when every value was
+`Copy`.
+
+A handle is not such a copy. An operation of a value whose type is a handle
+of the runtime, and a `mut` or `var` loan of one, acts on the runtime's
+object, which the block shares, as with an `Atomic`, a `Mutex` or a `Ref`,
+or was given, as with a `Sender` or a `Group`. So `defer { counter.add(1) }`
+and `group.next()` in a cleanup stay valid (`defer_block_shared_handles`,
+`recover_group_next_in_cleanup`). Assigning the binding that holds a handle
+still changes the copy, and is refused.
+
 ## A function's trace takes its file from the declaration
 
 The trace table saves one file per function and one per inlined call.

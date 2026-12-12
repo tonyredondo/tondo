@@ -104,7 +104,11 @@ pub const CODES: &[(&str, &str, &str)] = &[
         "A partial, duplicated or unconfirmable move of a value that cannot be copied.",
     ),
     ("E1407", "invalid-call-mode", "A callable needs `CallMut` or `CallOnce`, which its place does not allow."),
-    ("E1410", "invalid-defer", "A `defer` that is not a call or a block, lends, returns or can fail."),
+    (
+        "E1410",
+        "invalid-defer",
+        "A `defer` that is not a call or a block, lends, changes what it captures, returns or can fail.",
+    ),
     ("E1411", "invalid-assignment-target", "What is assigned to does not allow the write the assignment needs."),
     ("E1501", "inaccessible-symbol", "A declaration or field exists but is not visible from this module."),
     ("E1502", "invalid-public-construction", "A construction from outside names or sets private state."),

@@ -183,6 +183,20 @@ fn main() {
 }
 ```
 
+A `defer { ... }` block takes a copy of each value it uses when the `defer`
+runs, so it cannot change one, as Go's `defer func() { count++ }()` changes
+`count`: that is `E1410`. Write the change where the block ends, or keep it
+in a handle, as a `sync.Atomic`, whose operations act on one shared object:
+`defer { count.add(1) }`.
+
+```tondo error E1410
+fn main() {
+    var count = 0
+    defer { count += 1 }
+    _ = count
+}
+```
+
 A fallible call's result must be used: `?`, `match`, or `_ = call()`.
 
 ```tondo error E1303

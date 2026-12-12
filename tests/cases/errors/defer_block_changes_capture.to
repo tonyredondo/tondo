@@ -1,0 +1,64 @@
+// A `defer` block takes a copy of each value it uses when the `defer` runs:
+// changing one, by assignment, in place or through a `mut` loan, would change
+// only that copy, so it is refused, also under a `for` or a `within`. A
+// handle's own operations act on the runtime's object, but assigning the
+// binding that holds it changes the copy as well (13.7). The value of a
+// `Ref` never changes, in a block or in any closure (16.10).
+import std.sync
+import std.time
+
+type Box = { n: Int }
+
+fn bump(x: mut Int) {
+    x += 1
+}
+
+fn main() {
+    let fixed = 1
+    var n = 1
+    var xs = [1]
+    var box = Box { n: 1 }
+    var counter = sync.Atomic(0)
+    let count = Ref(0)
+    let items = Ref([1])
+    defer { n = 5 }
+    defer { n += 1 }
+    defer { box.n = 7 }
+    defer { xs[0] = 5 }
+    defer { bump(mut n) }
+    defer { fixed = 2 }
+    defer { counter = sync.Atomic(5) }
+    defer {
+        for i in 0..2 {
+            xs.push(i)
+        }
+    }
+    defer {
+        _ = within time.seconds(1) {
+            xs.push(3)
+        }
+    }
+    defer { count.value = 5 }
+    defer { items.value.push(2) }
+    let set = () {
+        count.value = 6
+    }
+    set()
+    _ = n
+    _ = xs
+    _ = box
+    _ = counter
+}
+
+// expect-error: E1410 a `defer` block cannot change what it captures: `n = 5` changes `n`, a copy the block took when the `defer` ran, so the change ends with the block; write `n = 5` where the scope of the `defer` ends instead, or keep `n` in a `sync.Mutex[Int]`, which the block shares
+// expect-error: E1410 `n += 1` changes `n`
+// expect-error: E1410 `box.n = 7` changes `box`, a copy the block took when the `defer` ran, so the change ends with the block; write `box.n = 7` where the scope of the `defer` ends instead, or keep `box` in a `sync.Mutex[Box]`, which the block shares
+// expect-error: E1410 `xs[0] = 5` changes `xs`
+// expect-error: E1410 `bump(mut n)` changes `n`
+// expect-error: E1410 `fixed = 2` changes `fixed`
+// expect-error: E1410 `counter = sync.Atomic(5)` changes `counter`
+// expect-error: E1410 `xs.push(i)` changes `xs`, a copy the block took when the `defer` ran, so the change ends with the block; write `xs.push(i)` where the scope of the `defer` ends instead, or keep `xs` in a `sync.Mutex[Array[Int]]`, which the block shares
+// expect-error: E1410 `xs.push(3)` changes `xs`
+// expect-error: E1411 the value of a `Ref` never changes
+// expect-error: E1411 `push` would change it, but the value of a `Ref` never changes
+// expect-error: E1411 the value of a `Ref` never changes
