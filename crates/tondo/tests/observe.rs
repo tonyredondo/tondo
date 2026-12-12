@@ -4617,7 +4617,7 @@ fn a_request_is_followed_through_its_tasks() {
     adapter.ask("initialize", json!({ "adapterID": "tondo" }));
     adapter.ask("launch", json!({ "dump": dump, "cwd": dir }));
     assert_eq!(adapter.ask("requests", json!({}))["served"][0]["path"], "/slow");
-    adapter.ask("disconnect", json!({}));
+    adapter.stop();
     let _ = server.kill();
     let _ = server.wait();
 
@@ -4659,7 +4659,7 @@ fn a_request_is_followed_through_its_tasks() {
         adapter.ask("setBreakpoints", json!({ "source": { "path": path }, "breakpoints": [] }));
         adapter.ask("continue", json!({ "threadId": stopped["threadId"] }));
     });
-    adapter.ask("disconnect", json!({}));
+    adapter.stop();
 }
 
 /// A breakpoint from the editor in a Release build that runs: its task stops
@@ -6349,9 +6349,8 @@ fn a_debugger_ended_by_a_signal_ends_its_program() {
     adapter.ask("initialize", json!({ "adapterID": "tondo" }));
     adapter.ask("launch", json!({ "program": "endless", "cwd": dir }));
     adapter.ask("configurationDone", json!({}));
-    let program = until("the adapter's program", || children(adapter.child.id()).first().copied());
-    unsafe { libc::kill(adapter.child.id() as i32, libc::SIGTERM) };
-    adapter.child.wait().unwrap();
+    let program = until("the adapter's program", || children(adapter.id()).first().copied());
+    assert!(adapter.terminate(), "the adapter never ended after SIGTERM");
     soon("the end of the adapter's program", || ended(program));
     // A program it attached to, stopped at a breakpoint, goes on.
     let printed = dir.join("printed");
@@ -6380,12 +6379,45 @@ fn a_debugger_ended_by_a_signal_ends_its_program() {
     // Time is what is under test: a program that went on would print.
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(lines(), stopped, "the program went on at its breakpoint");
-    unsafe { libc::kill(adapter.child.id() as i32, libc::SIGTERM) };
-    adapter.child.wait().unwrap();
+    assert!(adapter.terminate(), "the adapter never ended after SIGTERM");
     soon("a line of the program once its debugger is gone", || lines() > stopped);
     assert!(running.try_wait().unwrap().is_none(), "the program the adapter attached to ended");
     let _ = running.kill();
     let _ = running.wait();
+}
+
+/// A test that drops its adapter while the program it launched runs, as
+/// one that fails before its end does, after `disconnect` or without it,
+/// leaves no program running: a program left behind would outlive the
+/// test, holding what the test's process held.
+#[test]
+fn a_dropped_adapter_ends_the_program_it_launched() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dropped-adapter");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // It ends by itself long past the cap, so that a program this test
+    // fails to end does not run for ever.
+    let program = "import std.time\n\nfn main() {\n    let start = time.now()\n    \
+        for start.elapsed() < time.minutes(10) {\n        time.sleep(time.milliseconds(20))\n    }\n}\n";
+    std::fs::write(dir.join("waiting.to"), program).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "waiting.to", "--debug", "--output", "waiting"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for disconnected in [false, true] {
+        let mut adapter = Adapter::start();
+        adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+        adapter.ask("launch", json!({ "program": "waiting", "cwd": dir }));
+        adapter.ask("configurationDone", json!({}));
+        let program = until("the adapter's program", || children(adapter.id()).first().copied());
+        if disconnected {
+            adapter.ask("disconnect", json!({}));
+        }
+        drop(adapter);
+        soon(&format!("the end of the program, disconnected: {disconnected}"), || ended(program));
+    }
 }
 
 /// A task a logpoint holds goes on as soon as the tool that holds it
@@ -7297,9 +7329,11 @@ fn debugger_logs_counts_changes_and_stops_at_panics() {
 }
 
 /// The Debug Adapter Protocol for one test: requests in order, and what
-/// comes back.
+/// comes back. Dropped, as when an assertion fails before the end, it ends
+/// the adapter as `terminate` does, which ends the program it launched too.
 struct Adapter {
-    child: Started,
+    /// The adapter, until it is waited for.
+    child: Option<Started>,
     input: std::process::ChildStdin,
     output: BufReader<std::process::ChildStdout>,
     seq: u64,
@@ -7334,7 +7368,7 @@ impl Adapter {
         );
         let input = child.stdin.take().unwrap();
         let output = BufReader::new(child.stdout.take().unwrap());
-        Adapter { child, input, output, seq: 0, events: Vec::new() }
+        Adapter { child: Some(child), input, output, seq: 0, events: Vec::new() }
     }
 
     fn ask(&mut self, command: &str, arguments: Value) -> Value {
@@ -7406,10 +7440,52 @@ impl Adapter {
         }
     }
 
+    /// Ends the session as an editor does, and waits until the adapter has
+    /// ended the program it launched, and itself.
     fn stop(mut self) {
         self.ask("disconnect", json!({}));
-        drop(self.input);
-        self.child.wait().unwrap();
+        assert!(self.ended(), "the adapter never ended after `disconnect`");
+    }
+
+    /// The adapter's process id.
+    fn id(&self) -> u32 {
+        self.child.as_ref().expect("the adapter, before it was waited for").id()
+    }
+
+    /// Ends the adapter as an editor that goes away does, by SIGTERM, on
+    /// which it ends the program it launched before itself, and waits for
+    /// it: whether it ended. Killing it outright would leave that program
+    /// running with no parent, and so would a kill right after `disconnect`,
+    /// which the adapter answers before it ends the program.
+    fn terminate(&mut self) -> bool {
+        if let Some(child) = &self.child {
+            // Until it is waited for, its pid is no other process's.
+            unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+        }
+        self.ended()
+    }
+
+    /// Waits for the adapter to end, at most the cap of a hang, after which
+    /// it kills it: whether it ended by itself.
+    fn ended(&mut self) -> bool {
+        let Some(started) = self.child.take() else { return true };
+        let mut child = started.take();
+        let pid = child.id() as i32;
+        let (done, waited) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(child.wait()));
+        let ended = waited.recv_timeout(common::CAP).is_ok();
+        if !ended {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        ended
+    }
+}
+
+impl Drop for Adapter {
+    fn drop(&mut self) {
+        if !self.terminate() && !std::thread::panicking() {
+            panic!("the adapter never ended in {} s after SIGTERM", common::CAP.as_secs());
+        }
     }
 }
 
