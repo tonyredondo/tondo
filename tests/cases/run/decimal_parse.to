@@ -1,0 +1,55 @@
+import std.math
+
+fn reject(text: String) {
+    match math.Decimal.parse(text) {
+        err(math.MathError.NotANumber(input)) => assert(input == text)
+        _ => panic("expected NotANumber for {text}")
+    }
+}
+
+fn main(): !math.MathError {
+    for letter in ["e", "E"] {
+        for sign in ["+", "-"] {
+            for other in ["+", "-"] {
+                reject("1{letter}{sign}{other}1")
+                reject("{sign}{other}1")
+            }
+            reject("1{letter}{sign}")
+        }
+        for tail in [
+            "",
+            "_1",
+            "1_",
+            "1__0",
+            "+_1",
+            "1.0",
+            "1e2",
+            " 1",
+            "1 ",
+            "9223372036854775808",
+            "-9223372036854775808",
+            "-9223372036854775809",
+        ] {
+            reject("1{letter}{tail}")
+        }
+        reject("1.1{letter}-9223372036854775807")
+    }
+    for text in ["", "+", "-", ".", "-.", "1._5", "1_.5", "1.5_", "1__2", "1.0__5"] {
+        reject(text)
+    }
+    for (text, expected) in [
+        ("+1e+1", "10"),
+        ("-1E-1", "-0.1"),
+        ("0e+1", "0"),
+        ("1e1_0", "10000000000"),
+        ("1_2.3_4e-0_1", "1.234"),
+        ("-.5", "-0.5"),
+        ("1.", "1"),
+    ] {
+        let value = math.Decimal.parse(text)?
+        assert("{value}" == expected, text)
+        assert(math.Decimal.parse("{value}")? == value)
+    }
+}
+
+// expect-exit: 0
