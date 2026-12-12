@@ -106,6 +106,45 @@ impl Drop for Started {
     }
 }
 
+/// A program a test started in a process group of its own, with what it
+/// starts, as `tondo run --watch` and the program it runs as its child.
+/// Dropped, as when an assertion fails or an answer never comes, it ends
+/// the whole group and waits for it: a `tondo` killed alone cannot end its
+/// program, which would outlive the test with what the test held. Its
+/// `wait` is the one to call, which tells the drop that the ID is free.
+pub struct Group {
+    pub child: std::process::Child,
+    reaped: bool,
+}
+
+impl Group {
+    /// Starts `command` in a process group of its own.
+    pub fn start(command: &mut std::process::Command) -> Group {
+        use std::os::unix::process::CommandExt;
+        Group { child: command.process_group(0).spawn().unwrap(), reaped: false }
+    }
+
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        let status = self.child.wait();
+        self.reaped = true;
+        status
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        // Until the child is reaped, its ID is the group's and no other's.
+        if !self.reaped {
+            unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
+            let _ = self.child.wait();
+        }
+    }
+}
+
 /// Makes `command`, and what it starts, run as on a system that refuses
 /// `perf_event_open`, as the filter of system calls of a container does on
 /// a runner: the side of a test where nothing counts the processor's

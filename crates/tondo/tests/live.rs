@@ -6,7 +6,7 @@ mod common;
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Stdio};
+use std::process::{ChildStdin, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -45,7 +45,8 @@ fn dir(name: &str) -> PathBuf {
 const BUILDING: Duration = Duration::from_secs(600);
 
 struct Running {
-    child: Child,
+    /// Ended with what it started when the test ends, whichever way.
+    child: common::Group,
     input: ChildStdin,
     lines: mpsc::Receiver<String>,
     errors: mpsc::Receiver<String>,
@@ -57,14 +58,15 @@ struct Running {
 
 impl Running {
     fn start(dir: &Path, args: &[&str]) -> Running {
-        let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
-            .args(args)
-            .current_dir(dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut group = common::Group::start(
+            common::command(env!("CARGO_BIN_EXE_tondo"))
+                .args(args)
+                .current_dir(dir)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        );
+        let child = &mut group.child;
         let lines = |stream: Box<dyn std::io::Read + Send>| {
             let (send, lines) = mpsc::channel();
             std::thread::spawn(move || {
@@ -77,7 +79,7 @@ impl Running {
         let input = child.stdin.take().unwrap();
         let out = lines(Box::new(child.stdout.take().unwrap()));
         let errors = lines(Box::new(child.stderr.take().unwrap()));
-        Running { child, input, lines: out, errors, answered: false }
+        Running { child: group, input, lines: out, errors, answered: false }
     }
 
     /// The next line it writes for `sent`.
@@ -110,10 +112,8 @@ impl Running {
         self.child.id().to_string()
     }
 
-    fn stop(mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
+    /// Ends it and what it started: dropping its `Group` does.
+    fn stop(self) {}
 }
 
 fn reload(dir: &Path, pid: &str) -> (bool, String) {

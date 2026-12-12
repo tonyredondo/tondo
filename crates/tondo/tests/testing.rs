@@ -2568,15 +2568,15 @@ fn watches_and_runs_what_a_change_affects() {
         "import app.shapes\n\ntest usesShapes {\n    assert(shapes.sides() == 3)\n}\n",
     )
     .unwrap();
-    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
-        .args(["test", "--watch", "--test-format", "events"])
-        .current_dir(&dir)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child = common::Group::start(
+        common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["test", "--watch", "--test-format", "events"])
+            .current_dir(&dir)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null()),
+    );
     let (sender, lines) = std::sync::mpsc::channel();
-    let stdout = child.stdout.take().unwrap();
+    let stdout = child.child.stdout.take().unwrap();
     std::thread::spawn(move || {
         for line in std::io::BufReader::new(stdout).lines() {
             let _ = sender.send(line.unwrap());
@@ -4425,14 +4425,15 @@ fn a_change_runs_the_tests_it_reaches() {
     git(&["init", "--quiet"]);
     git(&["add", "-A"]);
     git(&["commit", "--quiet", "-m", "one"]);
-    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
-        .args(["run", ".", "--watch", "--tests"])
-        .current_dir(&dir)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let stderr = child.stderr.take().unwrap();
+    // Its group ends with the test: `tondo` and the program it runs.
+    let mut child = common::Group::start(
+        common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["run", ".", "--watch", "--tests"])
+            .current_dir(&dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
+    let stderr = child.child.stderr.take().unwrap();
     let (said, heard) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in std::io::BufRead::lines(std::io::BufReader::new(stderr)).map_while(Result::ok) {
@@ -4441,7 +4442,7 @@ fn a_change_runs_the_tests_it_reaches() {
     });
     // Once it runs, the change breaks the test.
     let mut ready = String::new();
-    std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut ready).unwrap();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(child.child.stdout.take().unwrap()), &mut ready).unwrap();
     assert_eq!(ready, "ready\n");
     std::fs::write(dir.join("src/main.to"), main.replace("n * 2", "n * 3")).unwrap();
     let mut lines = Vec::new();
@@ -4452,8 +4453,7 @@ fn a_change_runs_the_tests_it_reaches() {
             break;
         }
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(child);
     assert!(lines.iter().any(|l| l.starts_with("tondo: tests:")), "{lines:?}");
 }
 
