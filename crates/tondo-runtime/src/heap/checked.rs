@@ -304,6 +304,11 @@ mod tests {
                 // test's child.
                 -1 => panic!("no child was made: {}", std::io::Error::last_os_error()),
                 0 => {
+                    // A child that faults on purpose leaves no core, nor
+                    // the note of a crash that Linux makes under a limit of 0.
+                    libc::setrlimit(libc::RLIMIT_CORE, &libc::rlimit { rlim_cur: 0, rlim_max: 0 });
+                    #[cfg(any(target_os = "linux", target_os = "android"))]
+                    libc::prctl(libc::PR_SET_DUMPABLE, 0);
                     if !reserve() {
                         libc::_exit(2);
                     }

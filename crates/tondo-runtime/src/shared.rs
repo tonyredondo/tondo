@@ -1676,6 +1676,13 @@ mod tests {
             }
             return;
         };
+        // A child that faults on purpose leaves no core, nor the note of a
+        // crash that Linux makes under a limit of 0.
+        unsafe { libc::setrlimit(libc::RLIMIT_CORE, &libc::rlimit { rlim_cur: 0, rlim_max: 0 }) };
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        unsafe {
+            libc::prctl(libc::PR_SET_DUMPABLE, 0)
+        };
         unsafe extern "C" fn nothing(_: *mut u8) {}
         let lock = std::sync::atomic::AtomicBool::new(false);
         let _pin = (holding == "pin").then(super::pin);
