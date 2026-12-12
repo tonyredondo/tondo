@@ -303,7 +303,7 @@ fn expr(e: &hir::Expr, f: &mut impl FnMut(&hir::Expr)) {
             bounds.iter().flatten().for_each(|bound| expr(bound, f));
         }
         E::Loan(place) | E::CursorNext(place, _) | E::PlaceValue(place) => steps(&place.path, f),
-        E::Region(place, bounds) => {
+        E::Region(place, bounds) | E::SharedRegion(place, bounds) => {
             steps(&place.path, f);
             bounds.iter().flatten().for_each(|bound| expr(bound, f));
         }

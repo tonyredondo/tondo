@@ -3652,6 +3652,27 @@ impl<'a> Checker<'a> {
         let lent = values.iter().enumerate().filter_map(|(i, v)| v.as_ref().map(|v| (v, mode_of(i) == ast::Mode::Ref)));
         let receiver_shared = signature.modes.first() == Some(&ast::Mode::Ref);
         self.check_loan_overlap(receiver.iter().map(|r| (r, receiver_shared)).chain(lent), span);
+        // Preserve the base of a shared slice until the dynamic
+        // disjointness check, even when arguments change slots (16.4).
+        let exclusive: Vec<_> = receiver
+            .iter()
+            .chain(values.iter().flatten())
+            .filter_map(|arg| match &arg.kind {
+                hir::ExprKind::Loan(place) | hir::ExprKind::Region(place, _) => Some(place.local),
+                _ => None,
+            })
+            .collect();
+        let mut receiver = receiver;
+        if !exclusive.is_empty() {
+            if receiver_shared && let Some(receiver) = &mut receiver {
+                Self::shared_region(receiver, &exclusive);
+            }
+            for (i, arg) in values.iter_mut().enumerate() {
+                if mode_of(i) == ast::Mode::Ref {
+                    Self::shared_region(arg.as_mut().unwrap(), &exclusive);
+                }
+            }
+        }
         let type_args: Vec<Ty> = signature.generics.iter().map(|g| inference.map[g]).collect();
         if let (Callee::Fn(id), Some(&served)) = (callee, type_args.first()) {
             self.serving(id, served);
@@ -3858,7 +3879,6 @@ impl<'a> Checker<'a> {
         // A call has two orders (5.12). The receiver and the supplied
         // expressions run in written order. Only then do their values fill
         // the parameter slots. A call already in order needs no bindings.
-        let mut receiver = receiver;
         let mut stmts = Vec::new();
         let indices = slots.iter().flatten().chain(&pack).chain(&spread);
         if !indices.is_sorted() {
@@ -3955,6 +3975,15 @@ impl<'a> Checker<'a> {
         (stmts, call)
     }
 
+    fn shared_region(arg: &mut hir::Expr, exclusive: &[LocalId]) {
+        if let hir::ExprKind::Slice(base, bounds) = &mut arg.kind
+            && let Some(place) = hir::Place::of((**base).clone())
+            && exclusive.contains(&place.local)
+        {
+            arg.kind = hir::ExprKind::SharedRegion(place, std::mem::take(bounds));
+        }
+    }
+
     pub(super) fn save_argument(
         &mut self,
         cx: &mut FnCx,
@@ -3965,7 +3994,7 @@ impl<'a> Checker<'a> {
         use hir::ExprKind as E;
         let borrowed = shared && !self.types.is_copy(value.ty);
         match &mut value.kind {
-            E::Loan(place) | E::Region(place, _) => {
+            E::Loan(place) | E::Region(place, _) | E::SharedRegion(place, _) => {
                 // Keep the place itself for overlap checks and writeback.
                 // Looking up a map entry can run its default here.
                 if !place.path.is_empty() {
@@ -3973,7 +4002,7 @@ impl<'a> Checker<'a> {
                     let place = std::mem::replace(place, hir::Place { local, path: Vec::new() });
                     stmts.push(hir::Stmt::Lend { local, place, argument: Some(value.span) });
                 }
-                if let E::Region(_, bounds) = &mut value.kind {
+                if let E::Region(_, bounds) | E::SharedRegion(_, bounds) = &mut value.kind {
                     for bound in bounds.iter_mut().flatten() {
                         self.save_argument(cx, bound, false, stmts);
                     }

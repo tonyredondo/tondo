@@ -466,6 +466,9 @@ pub enum ExprKind {
     /// the callee changes the selected elements of the array in place
     /// (16.4).
     Region(Place, [Option<Box<Expr>>; 3]),
+    /// A shared slice alongside an exclusive loan of the same array.
+    /// It participates in disjointness checks but has no writeback.
+    SharedRegion(Place, [Option<Box<Expr>>; 3]),
     /// The number of elements of any collection, or of scalars of a string.
     Length(Box<Expr>),
     /// An intrinsic string operation; the string comes first.
@@ -2506,8 +2509,10 @@ pub fn written(e: &Expr, out: &mut dyn FnMut(LocalId, &[PlaceStep])) {
             out(place.local, &place.path);
             written_path(&place.path, out);
         }
-        ExprKind::Region(place, bounds) => {
-            out(place.local, &place.path);
+        ExprKind::Region(place, bounds) | ExprKind::SharedRegion(place, bounds) => {
+            if matches!(e.kind, ExprKind::Region(..)) {
+                out(place.local, &place.path);
+            }
             written_path(&place.path, out);
             bounds.iter().flatten().for_each(|bound| written(bound, out));
         }

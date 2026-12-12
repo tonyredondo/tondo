@@ -17,7 +17,11 @@ use crate::hir::{self, LocalId};
 use crate::mir::*;
 
 /// A place a call lends, with the region of it when it lends one.
-type Lent = (Place, Option<[Option<Operand>; 3]>);
+struct Lent {
+    place: Place,
+    region: Option<[Option<Operand>; 3]>,
+    shared: bool,
+}
 
 /// A region a call borrows: the argument it is, the array place and bounds
 /// it selects, and the copy the callee changes.
@@ -2264,61 +2268,73 @@ impl Builder<'_> {
         Operand::local(local)
     }
 
-    /// Exclusive loans of one call that select elements of the same array
-    /// by run-time indices or regions must reach different elements
-    /// (`P0004`). The checker already rejected loans that overlap for sure.
+    /// Two loans can overlap only if every step selects the same
+    /// place. On equality keep comparing, since grid[i][j] and
+    /// grid[k][l] may name disjoint elements of one row (16.4).
     fn check_disjoint(&mut self, loans: &[Lent], span: Span) {
-        for (index, (first, first_region)) in loans.iter().enumerate() {
-            for (second, second_region) in &loans[index + 1..] {
-                if first.local != second.local {
-                    continue;
+        for (index, first) in loans.iter().enumerate() {
+            for second in &loans[index + 1..] {
+                if first.place.local == second.place.local && !(first.shared && second.shared) {
+                    self.check_pair(first, second, span);
                 }
-                let shared = first.path.iter().zip(&second.path).take_while(|(a, b)| a == b).count();
-                let (region, other, array) = match (first.path.get(shared), second.path.get(shared)) {
-                    (Some(Proj::Index(..)), Some(Proj::Index(..))) => (None, None, None),
-                    (None, None) => match (first_region, second_region) {
-                        (Some(a), Some(b)) => (Some(a), Some(Overlap::Region(b.clone())), Some(first)),
-                        _ => continue,
-                    },
-                    (None, Some(Proj::Index(b, _))) if first_region.is_some() => {
-                        (first_region.as_ref(), Some(Overlap::Index(Operand::local(*b))), Some(first))
-                    }
-                    (Some(Proj::Index(a, _)), None) if second_region.is_some() => {
-                        (second_region.as_ref(), Some(Overlap::Index(Operand::local(*a))), Some(second))
-                    }
-                    _ => continue,
-                };
-                if let (Some(region), Some(other), Some(array)) = (region, other, array) {
-                    let check = Rvalue::CheckRegion(Operand::Copy(array.clone()), region.clone(), other, span);
-                    self.temp(Ty::UNIT, check, span);
-                    continue;
-                }
-                let (Some(Proj::Index(a, _)), Some(Proj::Index(b, _))) =
-                    (first.path.get(shared), second.path.get(shared))
-                else {
-                    continue;
-                };
-                let array = Place { local: first.local, path: first.path[..shared].to_vec() };
-                let length = self.temp(Ty::INT, Rvalue::Length(Operand::Copy(array)), span);
-                let a = self.position(Operand::local(*a), length.clone(), span);
-                let b = self.position(Operand::local(*b), length, span);
-                let same = Rvalue::Binary(BinOp::Eq, Operand::local(a), Operand::local(b));
-                let same = self.temp(Ty::BOOL, same, span);
-                let (overlap, next) = (self.new_block(), self.new_block());
-                self.terminate(Terminator::Branch(same, overlap, next));
-                self.switch_to(overlap);
-                // The message goes on this way alone, as an `assert`'s does.
-                self.in_frame(|builder| {
-                    let pieces = vec![
-                        Piece::Text("one call cannot lend an element twice: two of its arguments reach index ".into()),
-                        Piece::Value(Operand::local(a), Ty::INT),
-                        Piece::Text(" of the same array".into()),
-                    ];
-                    let message = builder.temp(Ty::STRING, Rvalue::Concat(pieces), span);
-                    builder.panic_with(4, message, span);
-                });
-                self.switch_to(next);
             }
+        }
+    }
+
+    fn check_pair(&mut self, first: &Lent, second: &Lent, span: Span) {
+        let (left, right) = (&first.place, &second.place);
+        let mut last_index = None;
+        let mut done = None;
+        for (depth, (a, b)) in left.path.iter().zip(&right.path).enumerate() {
+            let (Proj::Index(a, _), Proj::Index(b, _)) = (a, b) else {
+                if a != b {
+                    if let Some(done) = done {
+                        self.goto(done);
+                        self.switch_to(done);
+                    }
+                    return;
+                }
+                continue;
+            };
+            let array = Place { local: left.local, path: left.path[..depth].to_vec() };
+            let length = self.temp(Ty::INT, Rvalue::Length(Operand::Copy(array)), span);
+            let a = self.position(Operand::local(*a), length.clone(), span);
+            let b = self.position(Operand::local(*b), length, span);
+            let same = Rvalue::Binary(BinOp::Eq, Operand::local(a), Operand::local(b));
+            let same = self.temp(Ty::BOOL, same, span);
+            let next = self.new_block();
+            let distinct = *done.get_or_insert_with(|| self.new_block());
+            self.terminate(Terminator::Branch(same, next, distinct));
+            self.switch_to(next);
+            last_index = Some(a);
+        }
+        let common = left.path.len().min(right.path.len());
+        let overlap = match (left.path.get(common), right.path.get(common), &first.region, &second.region) {
+            (None, None, Some(a), Some(b)) => Some((left, a, Overlap::Region(b.clone()))),
+            (None, Some(Proj::Index(b, _)), Some(a), _) => Some((left, a, Overlap::Index(Operand::local(*b)))),
+            (Some(Proj::Index(a, _)), None, _, Some(b)) => Some((right, b, Overlap::Index(Operand::local(*a)))),
+            _ => None,
+        };
+        if let Some((array, region, other)) = overlap {
+            let check = Rvalue::CheckRegion(Operand::Copy(array.clone()), region.clone(), other, span);
+            self.temp(Ty::UNIT, check, span);
+            if let Some(done) = done {
+                self.goto(done);
+            }
+        } else if let Some(index) = last_index {
+            // The message goes on this way alone, as an `assert`'s does.
+            self.in_frame(|builder| {
+                let pieces = vec![
+                    Piece::Text("one call cannot lend an element twice: two of its arguments reach index ".into()),
+                    Piece::Value(Operand::local(index), Ty::INT),
+                    Piece::Text(" of the same array".into()),
+                ];
+                let message = builder.temp(Ty::STRING, Rvalue::Concat(pieces), span);
+                builder.panic_with(4, message, span);
+            });
+        }
+        if let Some(done) = done {
+            self.switch_to(done);
         }
     }
 
@@ -2915,7 +2931,7 @@ impl Builder<'_> {
         let mut regions = Vec::new();
         let later = later_written(&args.iter().collect::<Vec<_>>());
         for (index, arg) in args.iter().enumerate() {
-            if let hir::ExprKind::Region(place, bounds) = &arg.kind {
+            if let hir::ExprKind::Region(place, bounds) | hir::ExprKind::SharedRegion(place, bounds) = &arg.kind {
                 // The place and bounds are fixed now, for the copy back.
                 let place = self.place(place.local, &place.path);
                 let bounds = bounds.each_ref().map(|b| {
@@ -2924,7 +2940,13 @@ impl Builder<'_> {
                         constant => constant,
                     })
                 });
-                loans.push((place.clone(), Some(bounds.clone())));
+                let shared = matches!(arg.kind, hir::ExprKind::SharedRegion(..));
+                loans.push(Lent { place: place.clone(), region: Some(bounds.clone()), shared });
+                if shared {
+                    let copy = Rvalue::Slice(Operand::Copy(place), bounds, arg.span);
+                    operands.push(self.temp(arg.ty, copy, arg.span));
+                    continue;
+                }
                 regions.push(RegionCopy {
                     index: operands.len(),
                     place,
@@ -2942,7 +2964,7 @@ impl Builder<'_> {
                 && matches!(&operand, Operand::Copy(place)
                     if lent.iter().any(|&l| self.root_local(l) == Some(place.local)));
             if let (true, Operand::Copy(place)) = (loan, &operand) {
-                loans.push((place.clone(), None));
+                loans.push(Lent { place: place.clone(), region: None, shared: false });
             }
             // An indexed read can panic. Force it before evaluating a
             // later argument even when that argument writes nothing.
@@ -3115,7 +3137,9 @@ impl Builder<'_> {
             hir::ExprKind::Loan(place) => Operand::Copy(self.place(place.local, &place.path)),
             // A map's entry, found or added, read where it is.
             hir::ExprKind::PlaceValue(place) => Operand::Copy(self.place(place.local, &place.path)),
-            hir::ExprKind::Region(..) => unreachable!("a region is only lent to a call"),
+            hir::ExprKind::Region(..) | hir::ExprKind::SharedRegion(..) => {
+                unreachable!("a region is only lent to a call")
+            }
             hir::ExprKind::Length(collection) => {
                 let collection = self.expr(collection);
                 self.temp(e.ty, Rvalue::Length(collection), e.span)

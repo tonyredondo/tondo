@@ -1,0 +1,33 @@
+import std.console
+
+fn mix(left: mut Array[Int], right: ref Array[Int]) {
+    left[0] = right[0]
+}
+
+fn pair(left: mut Int, right: mut Int) {
+    left += 10
+    right += 20
+}
+
+fn example(i: Int, j: Int) {
+    var xs = [1, 2, 3]
+    match recover { mix(right: ref xs[i:3], left: mut xs[0:2]) } {
+        ok(_) => console.println("region {xs}")
+        err(problem) => console.println("region {problem.code} {xs}")
+    }
+    var grid = [[1, 2]]
+    match recover { pair(right: mut grid[0][j], left: mut grid[0][0]) } {
+        ok(_) => console.println("nested {grid}")
+        err(problem) => console.println("nested {problem.code} {grid}")
+    }
+}
+
+fn main() {
+    example(1, 1)
+    example(2, -2)
+}
+
+// expect-stdout: region P0004 [1, 2, 3]
+// expect-stdout: nested [[11, 22]]
+// expect-stdout: region [3, 2, 3]
+// expect-stdout: nested P0004 [[1, 2]]

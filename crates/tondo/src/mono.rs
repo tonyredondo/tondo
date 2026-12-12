@@ -669,7 +669,7 @@ impl Mono<'_> {
             ExprKind::Loan(place) | ExprKind::CursorNext(place, _) | ExprKind::PlaceValue(place) => {
                 self.place(place, map)
             }
-            ExprKind::Region(place, parts) => {
+            ExprKind::Region(place, parts) | ExprKind::SharedRegion(place, parts) => {
                 self.place(place, map);
                 for part in parts.iter_mut().flatten() {
                     self.expr(part, map);

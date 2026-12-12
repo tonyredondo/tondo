@@ -667,7 +667,7 @@ impl Checker<'_> {
                 self.use_local(place.local, expr.span, &flow);
                 Some(flow)
             }
-            ExprKind::Region(place, bounds) => {
+            ExprKind::Region(place, bounds) | ExprKind::SharedRegion(place, bounds) => {
                 let mut flow = self.indices(&place.path, flow)?;
                 for bound in bounds.iter().flatten() {
                     flow = self.consume(bound, flow)?;
