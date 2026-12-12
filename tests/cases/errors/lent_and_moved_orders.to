@@ -1,0 +1,29 @@
+// A call that moves a binding and lends it reads the loan after the move,
+// whichever argument is written first and whatever their names reorder:
+// each spelling is the same fault, reported where the binding moves.
+type Pair = { sender: Sender[Int], count: Int }
+
+fn lentFirst(_seen: ref Sender[Int], taken: Sender[Int]) {
+    taken.close()
+}
+
+fn takenFirst(taken: Sender[Int], _seen: ref Sender[Int]) {
+    taken.close()
+}
+
+fn counted(_count: ref Int, taken: Pair) {
+    taken.sender.close()
+}
+
+fn main() {
+    let (named, _) = channel[Int]()
+    lentFirst(taken: named, _seen: ref named)
+    let (positional, _) = channel[Int]()
+    takenFirst(positional, ref positional)
+    let pair = Pair { sender: channel[Int]().0, count: 1 }
+    counted(taken: pair, _count: ref pair.count)
+}
+
+// expect-error: E1406 `named` moves into this call, which also lends it and would use it after the move: pass `named.copy()` instead
+// expect-error: E1406 `positional` moves into this call, which also lends it and would use it after the move: pass `positional.copy()` instead
+// expect-error: E1406 `pair` moves into this call, which also lends it and would use it after the move

@@ -97,6 +97,7 @@ pub fn check(
         loops: Vec::new(),
         reported: HashSet::new(),
         argument_roots: HashMap::new(),
+        saved_moves: Vec::new(),
         moves: HashSet::new(),
         quiet: false,
         gives: false,
@@ -118,6 +119,9 @@ struct Checker<'a> {
     reported: HashSet<(&'static str, u32)>,
     /// An earlier operand may lend a place that a later one moves.
     argument_roots: HashMap<LocalId, LocalId>,
+    /// The bindings the saved operands of a call written in another order
+    /// than its parameters moved, with where, for the call that follows.
+    saved_moves: Vec<(LocalId, Span)>,
     moves: HashSet<(LocalId, Span)>,
     /// Inside the operations of a `select`, which take their values only in
     /// the arm that wins: such moves are not recorded for lowering.
@@ -638,25 +642,21 @@ impl Checker<'_> {
                 };
                 merge(then, otherwise)
             }
-            ExprKind::Block(block)
-            | ExprKind::Arguments(block)
-            | ExprKind::Template(block, _)
-            | ExprKind::Recover(block, _) => self.block(block, flow),
+            ExprKind::Arguments(block) => self.arguments(block, flow),
+            ExprKind::Block(block) | ExprKind::Template(block, _) | ExprKind::Recover(block, _) => {
+                self.block(block, flow)
+            }
             ExprKind::Within(limit, block, _) => {
                 let flow = self.consume(limit, flow)?;
                 self.block(block, flow)
             }
-            ExprKind::Call(callee, _, args) => {
-                let modes = (self.modes)(*callee);
-                let taken =
-                    args.iter().enumerate().map(|(i, arg)| (arg, matches!(modes.get(i), Some(Mode::Value) | None)));
-                self.call_operands(taken, flow)
+            ExprKind::Call(..) => {
+                let operands = self.call_takes(expr);
+                self.call_operands(operands, flow)
             }
-            ExprKind::CallValue(callee, args) => {
-                let modes = self.value_modes(callee.ty);
-                let taken =
-                    args.iter().enumerate().map(|(i, arg)| (arg, matches!(modes.get(i), Some(Mode::Value) | None)));
-                let mut flow = self.call_operands(std::iter::once((&**callee, false)).chain(taken), flow)?;
+            ExprKind::CallValue(callee, _) => {
+                let operands = self.call_takes(expr);
+                let mut flow = self.call_operands(operands, flow)?;
                 if self.once.contains(&callee.ty) || self.types.closure(callee.ty).is_some_and(|(_, _, info)| info.once)
                 {
                     flow = self.call_once(callee, flow);
@@ -746,8 +746,9 @@ impl Checker<'_> {
                 }
                 out
             }
-            ExprKind::TaskOp(op, operands) => {
-                self.call_operands(operands.iter().enumerate().map(|(i, operand)| (operand, op.takes(i))), flow)
+            ExprKind::TaskOp(..) => {
+                let operands = self.call_takes(expr);
+                self.call_operands(operands, flow)
             }
             ExprKind::Assert { condition, parts, detail, .. } => {
                 let flow = self.consume(condition, flow)?;
@@ -802,32 +803,124 @@ impl Checker<'_> {
         flow
     }
 
+    /// The operands of a call saved in the order they are written, then the
+    /// call. An operand that lends a binding an earlier one moved is the
+    /// same fault as one that moves what an earlier one lends.
+    fn arguments(&mut self, block: &Block, flow: Flow) -> Option<Flow> {
+        let Some(tail) = &block.tail else { return self.block(block, flow) };
+        // The saved values the call lends, as a `ref` of a `Copy` value.
+        let operands = self.call_takes(tail);
+        let lent: Vec<LocalId> =
+            operands.into_iter().filter(|&(_, take)| !take).filter_map(|(operand, _)| Self::root(operand)).collect();
+        let mut flow = flow;
+        let mut taken = Vec::new();
+        for stmt in &block.stmts {
+            match stmt {
+                Stmt::Let(local, value)
+                    if lent.contains(local)
+                        && let Some(root) = Self::root(value) =>
+                {
+                    flow = self.lent_after(&taken, root, flow, |this, flow| this.stmt(stmt, flow))?
+                }
+                Stmt::Let(_, value) => {
+                    let moved = Self::root(value).filter(|local| !flow.moved.contains_key(local));
+                    flow = self.stmt(stmt, flow)?;
+                    taken.extend(moved.filter(|local| flow.moved.contains_key(local)).map(|local| (local, value.span)));
+                }
+                Stmt::Lend { place, .. } => {
+                    flow = self.lent_after(&taken, place.local, flow, |this, flow| this.stmt(stmt, flow))?
+                }
+                Stmt::Observe(_, value) if let Some(root) = Self::root(value) => {
+                    flow = self.lent_after(&taken, root, flow, |this, flow| this.stmt(stmt, flow))?
+                }
+                _ => flow = self.stmt(stmt, flow)?,
+            }
+        }
+        if matches!(tail.kind, ExprKind::Call(..) | ExprKind::CallValue(..) | ExprKind::TaskOp(..)) {
+            self.saved_moves = taken;
+        }
+        let flow = self.consume(tail, flow);
+        self.saved_moves.clear();
+        flow
+    }
+
+    /// The operands of a call, each with whether the call takes it; none for
+    /// another expression.
+    fn call_takes<'e>(&mut self, call: &'e Expr) -> Vec<(&'e Expr, bool)> {
+        let takes = |modes: &[Mode], i: usize| matches!(modes.get(i), Some(Mode::Value) | None);
+        match &call.kind {
+            ExprKind::Call(callee, _, args) => {
+                let modes = (self.modes)(*callee);
+                args.iter().enumerate().map(|(i, arg)| (arg, takes(&modes, i))).collect()
+            }
+            ExprKind::CallValue(callee, args) => {
+                let modes = self.value_modes(callee.ty);
+                let args = args.iter().enumerate().map(|(i, arg)| (arg, takes(&modes, i)));
+                std::iter::once((&**callee, false)).chain(args).collect()
+            }
+            ExprKind::TaskOp(op, operands) => operands.iter().enumerate().map(|(i, o)| (o, op.takes(i))).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Lends `root` by `lend` after the operands `taken` of the same call:
+    /// one of them that moved it is reported there, and the loan then reads
+    /// it as if it had not moved.
+    fn lent_after(
+        &mut self,
+        taken: &[(LocalId, Span)],
+        root: LocalId,
+        mut flow: Flow,
+        lend: impl FnOnce(&mut Self, Flow) -> Option<Flow>,
+    ) -> Option<Flow> {
+        let root = self.argument_roots.get(&root).copied().unwrap_or(root);
+        let Some(&(_, span)) = taken.iter().find(|&&(local, _)| local == root) else { return lend(self, flow) };
+        let Some(state) = flow.moved.remove(&root) else { return lend(self, flow) };
+        self.moved_and_lent(root, span);
+        let mut flow = lend(self, flow)?;
+        flow.moved.insert(root, state);
+        Some(flow)
+    }
+
+    /// `local` moves into a call at `span` that also lends it: the call
+    /// reads the loan when it runs, after the move, whichever is written
+    /// first.
+    fn moved_and_lent(&mut self, local: LocalId, span: Span) {
+        let local = self.local(local);
+        let hint = match self.types.kind(local.ty) {
+            TyKind::Handle(Handle::Sender, _) => format!(": pass `{}.copy()` instead", local.name),
+            _ => self.copy_hint(local.ty).into(),
+        };
+        let message =
+            format!("`{}` moves into this call, which also lends it and would use it after the move{hint}", local.name);
+        self.error("E1406", span, message);
+    }
+
     /// Evaluates the operands of a call in order, taking those `take` says.
-    /// One that moves a binding an earlier operand lends is an error: the
-    /// call reads the loan when it runs, after the move.
+    /// One that moves a binding another operand lends is an error, whichever
+    /// comes first: the call reads the loan when it runs, after the move.
     fn call_operands<'e>(&mut self, operands: impl IntoIterator<Item = (&'e Expr, bool)>, flow: Flow) -> Option<Flow> {
         let mut flow = flow;
         let mut lent: Vec<LocalId> = Vec::new();
+        let mut taken = std::mem::take(&mut self.saved_moves);
         for (operand, take) in operands {
             if !take {
-                lent.extend(Self::root(operand));
-                flow = self.observe(operand, flow)?;
+                match Self::root(operand) {
+                    Some(root) => {
+                        lent.push(self.argument_roots.get(&root).copied().unwrap_or(root));
+                        flow = self.lent_after(&taken, root, flow, |this, flow| this.observe(operand, flow))?;
+                    }
+                    None => flow = self.observe(operand, flow)?,
+                }
                 continue;
             }
             let before: Vec<bool> = lent.iter().map(|local| flow.moved.contains_key(local)).collect();
+            let moved = Self::root(operand).filter(|local| !flow.moved.contains_key(local));
             flow = self.consume(operand, flow)?;
+            taken.extend(moved.filter(|local| flow.moved.contains_key(local)).map(|local| (local, operand.span)));
             let moved = lent.iter().zip(before).find(|&(local, was)| !was && flow.moved.contains_key(local));
             if let Some((&local, _)) = moved {
-                let local = self.local(local);
-                let hint = match self.types.kind(local.ty) {
-                    TyKind::Handle(Handle::Sender, _) => format!(": pass `{}.copy()` instead", local.name),
-                    _ => self.copy_hint(local.ty).into(),
-                };
-                let message = format!(
-                    "`{}` moves into this call, which also lends it and would use it after the move{hint}",
-                    local.name
-                );
-                self.error("E1406", operand.span, message);
+                self.moved_and_lent(local, operand.span);
             }
         }
         Some(flow)

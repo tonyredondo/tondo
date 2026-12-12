@@ -7,4 +7,4 @@ fn main() {
     _ = both(_seen: ref sender, taken: sender)
 }
 
-// expect-error: E1401 `sender` was moved before this use
+// expect-error: E1406 `sender` moves into this call, which also lends it and would use it after the move: pass `sender.copy()` instead
