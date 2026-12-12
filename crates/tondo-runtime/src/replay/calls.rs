@@ -44,6 +44,7 @@ const NAMES: &[&str] = &[
     "epoll_ctl",
     "epoll_wait",
     "eventfd",
+    "faccessat",
     "fchmod",
     "fcntl",
     "fcntl64",
@@ -83,6 +84,7 @@ const NAMES: &[&str] = &[
     "lstat",
     "lstat64",
     "mkdir",
+    "mkdirat",
     "nanosleep",
     "open",
     "open64",
@@ -104,12 +106,14 @@ const NAMES: &[&str] = &[
     "readdir",
     "readdir64",
     "readlink",
+    "readlinkat",
     "readv",
     "realpath",
     "recv",
     "recvfrom",
     "recvmsg",
     "rename",
+    "renameat",
     "rmdir",
     "sched_getaffinity",
     "send",
@@ -128,6 +132,7 @@ const NAMES: &[&str] = &[
     "statvfs",
     "statx",
     "symlink",
+    "symlinkat",
     "sysconf",
     "tcgetattr",
     "tcsetattr",
@@ -170,6 +175,7 @@ const NAMES: &[&str] = &[
     "confstr",
     "statfs",
     "fstatfs",
+    "fstatfs64",
     "futimes",
     "fsetattrlist",
     "fclonefileat",
@@ -649,23 +655,41 @@ wrap!(fstat64(fd: c_int, out: *mut libc::stat) -> c_int, |r| [of(out)]);
 wrap!(fstatat(dir: c_int, path: *const c_char, out: *mut libc::stat, flags: c_int) -> c_int, |r| [of(out)]);
 #[cfg(target_os = "linux")]
 wrap!(fstatat64(dir: c_int, path: *const c_char, out: *mut libc::stat, flags: c_int) -> c_int, |r| [of(out)]);
+// What a file system is, which cap-std asks of `/proc` before it sets
+// permissions through it on Linux.
+wrap!(fstatfs(fd: c_int, out: *mut libc::statfs) -> c_int, |r| [of(out)]);
+#[cfg(target_os = "linux")]
+wrap!(fstatfs64(fd: c_int, out: *mut libc::statfs) -> c_int, |r| [of(out)]);
 wrap!(statvfs(path: *const c_char, out: *mut libc::statvfs) -> c_int, |r| [of(out)]);
 wrap!(access(path: *const c_char, mode: c_int) -> c_int, |r| none(r));
+// Whether `.` may be searched, which cap-std asks of a directory as it
+// resolves a `..` itself.
+wrap!(faccessat(dir: c_int, path: *const c_char, mode: c_int, flags: c_int) -> c_int, |r| none(r));
 wrap!(chdir(path: *const c_char) -> c_int, |r| none(r));
 wrap!(chmod(path: *const c_char, mode: libc::mode_t) -> c_int, |r| none(r));
 wrap!(fchmod(fd: c_int, mode: libc::mode_t) -> c_int, |r| none(r));
 wrap!(chown(path: *const c_char, user: libc::uid_t, group: libc::gid_t) -> c_int, |r| none(r));
 wrap!(mkdir(path: *const c_char, mode: libc::mode_t) -> c_int, |r| none(r));
+wrap!(mkdirat(dir: c_int, path: *const c_char, mode: libc::mode_t) -> c_int, |r| none(r));
 wrap!(rmdir(path: *const c_char) -> c_int, |r| none(r));
 wrap!(unlink(path: *const c_char) -> c_int, |r| none(r));
 wrap!(unlinkat(dir: c_int, path: *const c_char, flags: c_int) -> c_int, |r| none(r));
 wrap!(rename(from: *const c_char, to: *const c_char) -> c_int, |r| none(r));
+wrap!(
+    renameat(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char) -> c_int,
+    |r| none(r)
+);
 wrap!(symlink(target: *const c_char, path: *const c_char) -> c_int, |r| none(r));
+wrap!(symlinkat(target: *const c_char, dir: c_int, path: *const c_char) -> c_int, |r| none(r));
 wrap!(
     linkat(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char, flags: c_int) -> c_int,
     |r| none(r)
 );
 wrap!(readlink(path: *const c_char, buf: *mut c_char, size: size_t) -> ssize_t, |r| [filled(buf.cast(), r)]);
+wrap!(
+    readlinkat(dir: c_int, path: *const c_char, buf: *mut c_char, size: size_t) -> ssize_t,
+    |r| [filled(buf.cast(), r)]
+);
 wrap!(ftruncate(fd: c_int, length: libc::off_t) -> c_int, |r| none(r));
 #[cfg(target_os = "linux")]
 wrap!(ftruncate64(fd: c_int, length: libc::off_t) -> c_int, |r| none(r));
@@ -1159,9 +1183,9 @@ wrap!(
 
 weak!("dlsym");
 
-#[cfg(target_os = "linux")]
-/// The functions the Rust library looks up as it runs, as `statx`,
-/// which the linker cannot give their wrappers: the lookup gives them.
+/// The functions the Rust library and rustix look up as they run, as
+/// `statx` on Linux and `renameat` on macOS, which the linker cannot give
+/// their wrappers: the lookup gives them.
 #[unsafe(export_name = "tondo_rr_dlsym")]
 pub unsafe extern "C" fn dlsym_wrapper(handle: *mut c_void, name: *const c_char) -> *mut c_void {
     unsafe extern "C" {
@@ -1173,9 +1197,25 @@ pub unsafe extern "C" fn dlsym_wrapper(handle: *mut c_void, name: *const c_char)
         return found;
     }
     match unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes() {
+        #[cfg(target_os = "linux")]
         b"statx" => statx::wrapper as *mut c_void,
+        #[cfg(target_os = "linux")]
         b"copy_file_range" => copy_file_range::wrapper as *mut c_void,
+        #[cfg(target_os = "linux")]
         b"getrandom" => getrandom::wrapper as *mut c_void,
+        // What rustix looks up there for an older macOS that lacks it.
+        #[cfg(target_os = "macos")]
+        b"renameat" => renameat::wrapper as *mut c_void,
+        #[cfg(target_os = "macos")]
+        b"unlinkat" => unlinkat::wrapper as *mut c_void,
+        #[cfg(target_os = "macos")]
+        b"linkat" => linkat::wrapper as *mut c_void,
+        #[cfg(target_os = "macos")]
+        b"utimensat" => utimensat::wrapper as *mut c_void,
+        #[cfg(target_os = "macos")]
+        b"futimens" => futimens::wrapper as *mut c_void,
+        #[cfg(target_os = "macos")]
+        b"faccessat" => faccessat::wrapper as *mut c_void,
         _ => found,
     }
 }
@@ -1507,8 +1547,6 @@ wrap!(confstr(name: c_int, buf: *mut c_char, length: size_t) -> size_t, |r| [(
 )]);
 #[cfg(target_os = "macos")]
 wrap!(statfs(path: *const c_char, out: *mut libc::statfs) -> c_int, |r| [of(out)]);
-#[cfg(target_os = "macos")]
-wrap!(fstatfs(fd: c_int, out: *mut libc::statfs) -> c_int, |r| [of(out)]);
 #[cfg(target_os = "macos")]
 wrap!(futimes(fd: c_int, times: *const libc::timeval) -> c_int, |r| none(r));
 #[cfg(target_os = "macos")]
