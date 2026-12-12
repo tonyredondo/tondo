@@ -13432,3 +13432,40 @@ own host left the library loaded or crashed 5 times before the change,
 and never after it. Which ends first at a library's stop, the
 workers or the HTTP runtime, and what of the host's futures is still
 queued then, are left to the change that rewrites the end of the stop.
+
+## A path from outside the program is resolved below a directory held open
+
+A path that comes from outside the program, as a name an archive's
+extraction, a dump's sources or a package's files give, is opened below a
+directory chosen for it, through `crates/tondo-runtime/src/confined.rs`,
+which the runtime uses and the compiler includes: the directory is opened
+once, by its own path, and each path below it is resolved by the system
+from that handle, with `openat2` and `RESOLVE_BENEATH` where Linux has it
+and a component at a time with `O_NOFOLLOW` elsewhere. That is cap-std's
+work, which `confined.rs` uses rather than writing it again, as security
+code is used here and not written anew.
+
+A check of a path's spelling, or of where its links lead, followed by an
+open of its name cannot keep a path inside: the open resolves the name
+again, and a link or a directory replaced between the two takes it
+elsewhere. A handle resolved below the directory stays the directory it
+was, and a path resolved again meets the link that replaced it.
+
+A relative link whose resolution stays inside the directory is followed.
+An absolute link is refused, even one that names a place inside, as is a
+link whose resolution leaves the directory for a step, `../root/x`, and a
+`..` that leaves it: the operation fails as `PermissionDenied`. Tony
+chose this on 2026-12-12, and cap-std with cap-fs-ext as the one way for
+both the runtime and the compiler.
+
+`crates/tondo/tests/common/confinement.rs` is the table of places a path
+below a directory can lead: files, links inside and out, relative and
+absolute, chains, dangling links, `..`, directories to list and places to
+write, and a parent replaced by a link that leaves between a resolution
+and its use. Each user of `confined.rs` runs it with its own reading of
+the outcomes, and checks that what lies beside the directory kept its
+names, bytes and modes. Against paths joined by name, as before, every
+row that should be refused reads, lists or writes outside it.
+
+cap-std adds eleven crates to the runtime on Linux, among them rustix,
+which makes the system calls itself there.

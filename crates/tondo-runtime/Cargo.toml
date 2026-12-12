@@ -17,6 +17,9 @@ argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "pa
 bcrypt = { version = "0.19.3", default-features = false, features = ["std"] }
 brotli-decompressor = "6.0.1"
 bytes = "1.12.1"
+# Paths resolved below a directory held open, which neither a link nor a
+# parent replaced meanwhile takes out of it (`confined.rs`).
+cap-std = "4.0.3"
 cookie = "0.18.2"
 cookie_store = "0.22.1"
 # zlib-rs, a port of zlib-ng with vectors, writes gzip in half the time of

@@ -869,7 +869,7 @@ fn settled(watch: &mut Watch, roots: &[(String, PathBuf)], changes: Vec<Seen>) -
     let mut states: BTreeMap<String, &str> = BTreeMap::new();
     while let Some(path) = pending.pop() {
         // A file `fs` writes whole appears or changes at once.
-        if crate::fs::temporary(&path) {
+        if crate::confined::temporary(&path) {
             continue;
         }
         let after = stamp(&path);
