@@ -6973,6 +6973,19 @@ Transacciones y migraciones:
   sigue. `work` recibe un `Database` que ejecuta en esa conexión, así que una
   función que toma un `Database` trabaja dentro; una transacción dentro de
   otra es un `SAVEPOINT`, que se libera o se deshace.
+- El `Database` que recibe `work`, y sus copias, solo sirven mientras se
+  ejecuta esa llamada, también desde otras tareas. Cuando `work` termina,
+  por éxito, error, cancelación, vencimiento del plazo o pánico, deja de
+  admitir operaciones y se espera a las ya empezadas antes de terminar la
+  transacción. Usarlo después, también mediante un `next` de middleware
+  guardado, da `ErrorKind.Other` con `transaction expired`. Un savepoint
+  sigue la misma regla con su propio `work`; abrirlo mientras otra
+  operación está en curso, o usar la transacción exterior mientras está
+  abierto, da `ErrorKind.Other` con `a savepoint needs exclusive use of the
+  transaction`. Si una cancelación, el plazo o un pánico terminan `work`,
+  el rollback tiene un plazo propio de cinco segundos. Una conexión cuyo
+  estado se desconoce se descarta, y un commit de resultado incierto no se
+  reintenta.
 - `migrate` aplica los archivos `.sql` de un árbol de `std.fs` (10.5) en el
   orden de sus nombres, cada uno una vez, entero y en una transacción, y
   guarda en la tabla `tondo_migrations` su nombre, un SHA-256 y cuándo; un
