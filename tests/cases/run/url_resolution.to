@@ -1,0 +1,40 @@
+// RFC 3986 resolves escaped segments. Only a literal slash separates
+// segments, and an empty query replaces a base query.
+import std.url
+
+fn main(): !url.UrlError {
+    let base = url.parse("https://example.org/a%2Fb/c?old=1#before")?
+    for (reference, expected) in [
+        ("x", "https://example.org/a%2Fb/x"),
+        ("d%2Fe", "https://example.org/a%2Fb/d%2Fe"),
+        ("d%2Fe f", "https://example.org/a%2Fb/d%2Fe%20f"),
+        ("%2Fz", "https://example.org/a%2Fb/%2Fz"),
+        ("../z", "https://example.org/z"),
+        ("%2e/%2E%2e/z", "https://example.org/a%2Fb/%2e/%2E%2e/z"),
+        ("./d//../z", "https://example.org/a%2Fb/d/z"),
+        ("/a%2fb/../z", "https://example.org/z"),
+        ("?", "https://example.org/a%2Fb/c?"),
+        ("#", "https://example.org/a%2Fb/c?old=1#"),
+        ("?#", "https://example.org/a%2Fb/c?#"),
+        ("#part", "https://example.org/a%2Fb/c?old=1#part"),
+        ("", "https://example.org/a%2Fb/c?old=1"),
+        ("//other/a%2Fb/./x?", "https://other/a%2Fb/x?"),
+        ("///x", "https:///x"),
+        ("//", "https://"),
+        ("s:/a%2Fb/./x", "s:/a%2Fb/x"),
+        ("https://other/a%2Fb/../x", "https://other/x"),
+    ] {
+        let got = base.resolve(reference)?
+        assert("{got}" == expected, "{reference} resolved to {got}, expected {expected}")
+        assert(got == url.parse(expected)?, "different components for {reference}")
+    }
+    let empty = base.resolve("?")?
+    assert("{empty.resolve("#part")?}" == "https://example.org/a%2Fb/c?#part")
+    let changed = base with { path: "/new path/file" }
+    let resolved = changed.resolve("d%2Fe")?
+    assert(resolved.path == "/new path/d/e")
+    assert(resolved.escapedPath() == "/new%20path/d%2Fe")
+    assert((resolved with { path: "/new/path" }).escapedPath() == "/new/path")
+}
+
+// expect-exit: 0

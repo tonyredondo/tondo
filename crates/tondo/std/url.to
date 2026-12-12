@@ -44,6 +44,10 @@ pub type Url = {
     /// The path as it was written when encoding `path` writes it otherwise,
     /// as `/a%2Fb`; empty when it does not.
     priv written: String = ""
+    // A delimiter alone still supplies a component (RFC 3986, 5.2.2).
+    priv emptyAuthority: Bool = false
+    priv emptyQuery: Bool = false
+    priv emptyFragment: Bool = false
 }
 
 /// Why a text is not a URL: what to fix, and where, in characters.
@@ -87,6 +91,7 @@ pub fn parse(text: String): Url ! UrlError {
     match rest.find("#") {
         some(hash) => {
             parsed.fragment = decoded(rest.slice(hash + 1, rest.length()) ?? "", hash + 1)?
+            parsed.emptyFragment = parsed.fragment.isEmpty()
             rest = rest.slice(0, hash) ?? rest
         }
         none => {}
@@ -94,6 +99,7 @@ pub fn parse(text: String): Url ! UrlError {
     match rest.find("?") {
         some(question) => {
             parsed.query = rest.slice(question + 1, rest.length()) ?? ""
+            parsed.emptyQuery = parsed.query.isEmpty()
             rest = rest.slice(0, question) ?? rest
         }
         none => {}
@@ -119,6 +125,7 @@ pub fn parse(text: String): Url ! UrlError {
         let after = rest.slice(2, rest.length()) ?? ""
         let end = after.find("/") ?? after.length()
         let authority = after.slice(0, end) ?? ""
+        parsed.emptyAuthority = authority.isEmpty()
         rest = (after.slice(end, after.length()) ?? "")
         // Where the authority starts, and the path after it.
         let start = at + 2
@@ -189,12 +196,20 @@ pub fn parse(text: String): Url ! UrlError {
         }
         parsed.host = hostPort.removePrefix("[").removeSuffix("]")
     }
-    parsed.path = decoded(rest, at)?
-    // Kept when it is a valid encoding that encoding the path changes.
-    if encoded(parsed.path, ":@/") != rest and encoded(rest, ":@/%") == rest {
-        parsed.written = rest
+    parsed.withEscapedPath(rest, at)?
+}
+
+fn Url.withEscapedPath(self, escaped: String, at: Int): Url ! UrlError {
+    let path = decoded(escaped, at)?
+    // Keep valid escapes even when another byte needs encoding.
+    var written = ""
+    if escaped.contains("%") {
+        let spelling = encoded(escaped, ":@/%")
+        if spelling != encoded(path, ":@/") {
+            written = spelling
+        }
     }
-    parsed
+    self with { path: path, written: written }
 }
 
 /// Whether `text` is a scheme: a letter, then letters, digits, `+`, `-`
@@ -261,30 +276,41 @@ pub fn Url.isAbsolute(self): Bool {
 /// a link (RFC 3986, 5.2): with its `.` and `..` removed.
 pub fn Url.resolve(self, reference: String): Url ! UrlError {
     let target = parse(reference)?
-    if target.isAbsolute() {
-        return target with { path: withoutDots(target.path) }
+    // Split and remove literal dot segments before decoding. An escaped
+    // slash or dot belongs to its segment.
+    let path = target.escapedPath()
+    if target.isAbsolute() or hasAuthority(target) {
+        let scheme = if target.isAbsolute() { target.scheme } else { self.scheme }
+        return (target with { scheme: scheme }).withEscapedPath(withoutDots(path), 0)?
     }
-    if hasAuthority(target) {
-        return target with { scheme: self.scheme, path: withoutDots(target.path) }
+    let base = self with { fragment: target.fragment, emptyFragment: target.emptyFragment }
+    if path.isEmpty() and target.query.isEmpty() and not target.emptyQuery {
+        return base
     }
-    let (path, query) = if target.path.isEmpty() {
-        (self.path, if target.query.isEmpty() { self.query } else { target.query })
-    } else if target.path.startsWith("/") {
-        (withoutDots(target.path), target.query)
+    let result = base with { query: target.query, emptyQuery: target.emptyQuery }
+    if path.isEmpty() {
+        return result
+    }
+    let merged = if path.startsWith("/") {
+        path
     } else {
-        // The reference's path after the base's last `/`.
-        let directory = match self.path.findLast("/") {
-            some(slash) => self.path.slice(0, slash + 1) ?? ""
+        let original = self.escapedPath()
+        let directory = match original.findLast("/") {
+            some(slash) => original.slice(0, slash + 1) ?? ""
             none if hasAuthority(self) => "/"
             none => ""
         }
-        (withoutDots("{directory}{target.path}"), target.query)
+        "{directory}{path}"
     }
-    self with { path: path, query: query, fragment: target.fragment }
+    result.withEscapedPath(withoutDots(merged), 0)?
 }
 
 fn hasAuthority(url: Url): Bool {
-    not url.host.isEmpty() or not url.user.isEmpty() or url.port.isSome()
+    url.emptyAuthority or
+        not url.host.isEmpty() or
+        not url.user.isEmpty() or
+        url.password.isSome() or
+        url.port.isSome()
 }
 
 /// The path with its `.` and `..` segments removed (RFC 3986, 5.2.4).
@@ -369,10 +395,7 @@ impl Display for Url {
         // A path that starts with `//` would read as an authority: an empty
         // one goes before it (RFC 3986, 3.3).
         var path = self.escapedPath()
-        let authority =
-            hasAuthority(self) or
-                path.startsWith("//") or
-                (not self.scheme.isEmpty() and path.startsWith("/"))
+        let authority = hasAuthority(self) or path.startsWith("//")
         // And a `:` in the first segment of a relative path, as a scheme (4.2).
         if self.scheme.isEmpty() and not authority {
             let first = path.find("/") ?? path.length()
@@ -396,10 +419,10 @@ impl Display for Url {
             }
         }
         out.push(path)
-        if not self.query.isEmpty() {
+        if self.emptyQuery or not self.query.isEmpty() {
             out.push("?{self.query}")
         }
-        if not self.fragment.isEmpty() {
+        if self.emptyFragment or not self.fragment.isEmpty() {
             out.push("#{encoded(self.fragment, ":@/?")}")
         }
         out.join("")
