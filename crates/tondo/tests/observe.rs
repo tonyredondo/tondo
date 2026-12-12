@@ -3467,7 +3467,6 @@ fn a_recording_replays_elsewhere() {
 /// recording's one write of `hello\n` is made to say it wrote 600.
 #[test]
 fn a_replay_of_a_shorter_write_ends_there() {
-    use std::io::Read;
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return;
     }
@@ -3482,43 +3481,13 @@ fn a_replay_of_a_shorter_write_ends_there() {
         .output()
         .unwrap();
     assert!(recorded.status.success(), "{}", String::from_utf8_lossy(&recorded.stderr));
-    // The calls, as the runtime writes them: after its magic, blocks of
-    // their length, their stored length and their bytes, deflated where
-    // the two differ; each call a head of 25 bytes, its function's FNV-1a
-    // hash, the probe, the result, `errno` and how many outputs follow,
-    // each its length and its bytes.
-    let file = std::fs::read(dir.join("run/calls")).unwrap();
-    let (magic, mut blocks) = file.split_at(8);
-    let mut calls = Vec::new();
-    while let Some((head, rest)) = blocks.split_first_chunk::<8>() {
-        let length = u32::from_le_bytes(head[..4].try_into().unwrap()) as usize;
-        let stored = u32::from_le_bytes(head[4..].try_into().unwrap()) as usize;
-        let (block, rest) = rest.split_at(stored);
-        match stored == length {
-            true => calls.extend_from_slice(block),
-            false => {
-                flate2::read::DeflateDecoder::new(block).read_to_end(&mut calls).unwrap();
-            }
-        }
-        blocks = rest;
-    }
-    let write = b"write".iter().fold(0x811c_9dc5u32, |hash, &byte| (hash ^ byte as u32).wrapping_mul(0x0100_0193));
-    let (mut at, mut found) = (0, false);
-    while at + 25 <= calls.len() {
-        let id = u32::from_le_bytes(calls[at..at + 4].try_into().unwrap());
-        let result = i64::from_le_bytes(calls[at + 12..at + 20].try_into().unwrap());
-        if id == write && result == 6 && !found {
-            calls[at + 12..at + 20].copy_from_slice(&600i64.to_le_bytes());
-            found = true;
-        }
-        let outputs = calls[at + 24];
-        at += 25;
-        for _ in 0..outputs {
-            at += 4 + u32::from_le_bytes(calls[at..at + 4].try_into().unwrap()) as usize;
-        }
-    }
-    assert!(found, "no write of 6 bytes in the recording");
-    let mut doctored = magic.to_vec();
+    let (magic, mut calls) = common::recorded_calls(&dir.join("run/calls"));
+    let write = common::recorded_id("write");
+    let result = |at: usize| i64::from_le_bytes(calls[at + 12..at + 20].try_into().unwrap());
+    let found = common::each_call(&calls).into_iter().find(|&(at, id)| id == write && result(at) == 6);
+    let (at, _) = found.expect("no write of 6 bytes in the recording");
+    calls[at + 12..at + 20].copy_from_slice(&600i64.to_le_bytes());
+    let mut doctored = magic;
     doctored.extend_from_slice(&(calls.len() as u32).to_le_bytes());
     doctored.extend_from_slice(&(calls.len() as u32).to_le_bytes());
     doctored.extend_from_slice(&calls);

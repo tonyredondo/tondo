@@ -125,20 +125,89 @@ pub fn uncounted(command: &mut std::process::Command) -> &mut std::process::Comm
     unsafe {
         use std::os::unix::process::CommandExt;
         command.pre_exec(|| {
-            // Load the call's number; if it is `perf_event_open`'s, refuse
-            // it as a system that does not allow it does; else let it be.
-            let filter = [
-                libc::sock_filter { code: 0x20, jt: 0, jf: 0, k: 0 },
-                libc::sock_filter { code: 0x15, jt: 0, jf: 1, k: libc::SYS_perf_event_open as u32 },
-                libc::sock_filter { code: 0x06, jt: 0, jf: 0, k: 0x0005_0000 | libc::EPERM as u32 },
-                libc::sock_filter { code: 0x06, jt: 0, jf: 0, k: 0x7fff_0000 },
-            ];
-            let program = libc::sock_fprog { len: filter.len() as u16, filter: filter.as_ptr().cast_mut() };
-            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 {
-                libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &program as *const libc::sock_fprog);
-            }
+            // Refused as a system that does not allow it refuses it.
+            let _ = refuse_call(libc::SYS_perf_event_open, libc::EPERM);
             Ok(())
         });
     }
     command
+}
+
+/// Sets, in the process that calls it, as a `pre_exec` does, a filter of
+/// system calls under which the call numbered `call` answers `errno` and
+/// every other goes through; what the process then runs or starts keeps it.
+/// The call is made once, with no arguments, to see that the filter took.
+/// Linux only. The filter compares the call's number for the architecture
+/// the test is built for. Where it cannot be set, as under an emulator that
+/// refuses `PR_SET_SECCOMP`, this gives that error, and `ENOSYS` where it
+/// did not take, as under one that ignores it.
+#[cfg(target_os = "linux")]
+pub fn refuse_call(call: libc::c_long, errno: libc::c_int) -> std::io::Result<()> {
+    // Load the call's number; if it is `call`, answer `errno`; else let it be.
+    let filter = [
+        libc::sock_filter { code: 0x20, jt: 0, jf: 0, k: 0 },
+        libc::sock_filter { code: 0x15, jt: 0, jf: 1, k: call as u32 },
+        libc::sock_filter { code: 0x06, jt: 0, jf: 0, k: 0x0005_0000 | errno as u32 },
+        libc::sock_filter { code: 0x06, jt: 0, jf: 0, k: 0x7fff_0000 },
+    ];
+    let program = libc::sock_fprog { len: filter.len() as u16, filter: filter.as_ptr().cast_mut() };
+    unsafe {
+        if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+            || libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &program as *const libc::sock_fprog) != 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        if libc::syscall(call, 0, 0, 0, 0, 0, 0) != -1 || std::io::Error::last_os_error().raw_os_error() != Some(errno)
+        {
+            return Err(std::io::Error::from_raw_os_error(libc::ENOSYS));
+        }
+    }
+    Ok(())
+}
+
+/// The calls of a recording (toolchain 7.6), as the runtime writes them:
+/// after its magic, blocks of their length, their stored length and their
+/// bytes, deflated where the two differ. Gives the magic and the calls one
+/// after the other, each a head of 25 bytes, its function's number
+/// (`recorded_id`), the probe, the result, `errno` and how many outputs
+/// follow, then each output's length and its bytes (`each_call`).
+pub fn recorded_calls(file: &Path) -> (Vec<u8>, Vec<u8>) {
+    use std::io::Read;
+    let file = std::fs::read(file).unwrap();
+    let (magic, mut blocks) = file.split_at(8);
+    let mut calls = Vec::new();
+    while let Some((head, rest)) = blocks.split_first_chunk::<8>() {
+        let length = u32::from_le_bytes(head[..4].try_into().unwrap()) as usize;
+        let stored = u32::from_le_bytes(head[4..].try_into().unwrap()) as usize;
+        let (block, rest) = rest.split_at(stored);
+        match stored == length {
+            true => calls.extend_from_slice(block),
+            false => {
+                flate2::read::DeflateDecoder::new(block).read_to_end(&mut calls).unwrap();
+            }
+        }
+        blocks = rest;
+    }
+    (magic.to_vec(), calls)
+}
+
+/// Where each call of `recorded_calls` starts, with its function's number.
+pub fn each_call(calls: &[u8]) -> Vec<(usize, u32)> {
+    let (mut at, mut each) = (0, Vec::new());
+    while at + 25 <= calls.len() {
+        each.push((at, u32::from_le_bytes(calls[at..at + 4].try_into().unwrap())));
+        let outputs = calls[at + 24];
+        at += 25;
+        for _ in 0..outputs {
+            at += 4 + u32::from_le_bytes(calls[at..at + 4].try_into().unwrap()) as usize;
+        }
+    }
+    each
+}
+
+/// The number a function's calls have in a recording: the FNV-1a hash of
+/// its name. A system call made through `syscall` has that of `syscall`
+/// with the call's own number xored into it.
+pub fn recorded_id(name: &str) -> u32 {
+    name.bytes().fold(0x811c_9dc5, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193))
 }
