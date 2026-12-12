@@ -1068,10 +1068,14 @@ pub(crate) fn end_host_futures() {
     // would keep it loaded while that thread lives. The streams they let
     // go of close on the pool, whose drain comes next. When the system
     // gives no thread, they end here, and the library may stay loaded
-    // while this thread lives.
+    // while this thread lives. In the context of the runtime of HTTP only
+    // when one runs: with none, as for a TLS connection accepted without
+    // `std.http`, no future holds what needs it, and building one here
+    // would ask the system for threads that it may refuse, and end the
+    // host.
     let end = move || {
         super::io::held(|| {
-            let _context = runtime().enter();
+            let _context = super::http::running().map(|runtime| runtime.enter());
             pending.iter().for_each(|turning| turning.abandon());
         })
     };
@@ -2632,6 +2636,35 @@ mod tests {
         assert!(refusals.load(SeqCst) > 1, "the end did not ask again");
         refused.store(false, SeqCst);
         super::allow_host_futures();
+    }
+
+    /// A library's end ends the futures of its host still turning in the
+    /// context of the runtime of HTTP only when one runs: with none, as for
+    /// a TLS connection accepted without `std.http`, it builds none, which
+    /// would ask the system for threads and end the host when it refused
+    /// them. So on a thread of its own, and on its own thread when the
+    /// system gives none. As a library's, in a process of its own.
+    #[test]
+    fn a_librarys_end_with_no_runtime_of_http_builds_none() {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !crate::passes_alone(
+            "server::tests::a_librarys_end_with_no_runtime_of_http_builds_none",
+            Some("its host's futures end on the thread that ends it"),
+        ) {
+            return;
+        }
+        crate::LIBRARY.store(true, SeqCst);
+        for refused in [false, true] {
+            let turning = super::Turning::new();
+            assert!(turning.start(std::future::pending::<()>()), "the future did not start");
+            crate::tasks::THREADS_REFUSED.store(refused, SeqCst);
+            super::end_host_futures();
+            crate::tasks::THREADS_REFUSED.store(false, SeqCst);
+            assert!(turning.done.load(SeqCst), "the future still turning did not end");
+            assert!(crate::http::running().is_none(), "the end built a runtime of HTTP");
+            super::allow_host_futures();
+        }
+        crate::LIBRARY.store(false, SeqCst);
     }
 
     /// A wake of a future that ended, as one that what it waited on gives
