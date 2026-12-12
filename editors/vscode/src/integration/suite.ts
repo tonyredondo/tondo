@@ -16,6 +16,54 @@ const manifest = () => {
 
 const folder = () => vscode.workspace.workspaceFolders![0].uri.fsPath;
 
+// Keep the pages VS Code receives. A tab alone does not say whether its
+// editor rendered the profile or left it blank.
+const pages = new Map<string, string>();
+
+async function activate(): Promise<void> {
+  const window: Pick<typeof vscode.window, 'registerCustomEditorProvider'> = vscode.window;
+  const register = window.registerCustomEditorProvider;
+  window.registerCustomEditorProvider = (type, provider, options) => {
+    if ('resolveCustomEditor' in provider) {
+      const resolve = provider.resolveCustomEditor.bind(provider);
+      provider.resolveCustomEditor = async (document, panel, token) => {
+        await resolve(document, panel, token);
+        pages.set(document.uri.fsPath, panel.webview.html);
+      };
+    }
+    return register(type, provider, options);
+  };
+  try {
+    // Create the project here so workspaceContains cannot activate the
+    // extension before we can observe its editors.
+    fs.mkdirSync(path.join(folder(), 'src'));
+    fs.writeFileSync(path.join(folder(), 'tondo.toml'), '[package]\nname = "app"\n');
+    fs.writeFileSync(path.join(folder(), 'src/main.to'), `import std.console
+
+fn nobody() {}
+
+fn main() {
+    console.println("hello")
+}
+`);
+    fs.writeFileSync(path.join(folder(), 'src/main_test.to'), `fn fib(n: Int): Int {
+    if n < 2 {
+        return n
+    }
+    fib(n - 1) + fib(n - 2)
+}
+
+test slow {
+    assert(fib(35) == 9227465)
+}
+`);
+    const extension = vscode.extensions.all.find((one) => one.packageJSON.name === 'tondo');
+    await extension!.activate();
+  } finally {
+    window.registerCustomEditorProvider = register;
+  }
+}
+
 /** What the window asks next is answered by these, in order. */
 function answering(answers: string[]): () => void {
   const window = vscode.window as { showQuickPick: unknown; showInputBox: unknown };
@@ -98,8 +146,7 @@ const tests: [string, () => Promise<void>][] = [
   [
     'every command is registered',
     async () => {
-      const extension = vscode.extensions.all.find((one) => one.packageJSON.name === 'tondo');
-      await extension!.activate();
+      await activate();
       const known = new Set(await vscode.commands.getCommands(true));
       const missing = manifest().contributes.commands.map(({ command }) => command).filter((command) => !known.has(command));
       assert.deepEqual(missing, []);
@@ -167,6 +214,57 @@ const tests: [string, () => Promise<void>][] = [
       const document = await openMain();
       await execute('tondo.unreached');
       await until(() => vscode.languages.getDiagnostics(document.uri).find((one) => one.message.includes('nobody')), 'a mark');
+    },
+  ],
+  [
+    'Profile Test, the saved profile opened as a file, and Show a Profile',
+    async () => {
+      const file = path.join(folder(), 'target/profiles/app.unit.app.slow.cpu.pprof');
+      const window: Pick<typeof vscode.window, 'createWebviewPanel' | 'showOpenDialog' | 'tabGroups'> = vscode.window;
+      const { createWebviewPanel, showOpenDialog } = window;
+      let panel: vscode.WebviewPanel | undefined;
+      window.createWebviewPanel = (...args) => (panel = createWebviewPanel(...args));
+      window.showOpenDialog = async () => [vscode.Uri.file(file)];
+      const profile = (html: string) => {
+        assert.match(html, /<svg [^>]*role="img"/);
+        assert.match(html, /<h2>Functions<\/h2>[\s\S]*<code>fib<\/code>/);
+      };
+      try {
+        await vscode.commands.executeCommand('testing.refreshTests');
+        await execute('tondo.profileTest');
+        const first = await until(() => panel, 'Profile Test');
+        profile(first.webview.html);
+        first.dispose();
+        panel = undefined;
+        const saved = fs.readFileSync(file);
+        await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(file));
+        const tab = await until(() => {
+          const current = window.tabGroups.activeTabGroup.activeTab;
+          return current?.label === path.basename(file) ? current : undefined;
+        }, 'the profile tab');
+        assert.ok(tab.input instanceof vscode.TabInputCustom);
+        assert.equal(tab.input.uri.fsPath, file);
+        profile(await until(() => pages.get(file), 'the saved flame graph'));
+        assert.deepEqual(fs.readFileSync(file), saved);
+        await window.tabGroups.close(tab);
+        await execute('tondo.showProfile');
+        profile((await until(() => panel, 'Show a Profile')).webview.html);
+      } finally {
+        Object.assign(window, { createWebviewPanel, showOpenDialog });
+        await execute('tondo.clearProfile');
+      }
+    },
+  ],
+  [
+    'a file that is not a profile says why it cannot be opened',
+    async () => {
+      const file = path.join(folder(), 'broken.pprof');
+      fs.writeFileSync(file, 'not a profile');
+      await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(file));
+      const page = await until(() => pages.get(file), 'the profile error');
+      assert.match(page, /broken\.pprof is not a profile in pprof's format/);
+      assert.doesNotMatch(page, /<svg/);
+      await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
     },
   ],
   [

@@ -719,6 +719,7 @@ export interface HotLines {
 export function hotLines(json: string): HotLines {
   const shown = JSON.parse(json) as {
     format?: string;
+    message?: string;
     type: string;
     unit: string;
     total: number;
@@ -726,7 +727,7 @@ export function hotLines(json: string): HotLines {
     no_remarks?: string | null;
   };
   if (shown.format !== 'tondo-profile-show-0.1/1') {
-    throw new Error('tondo profile show gave no profile');
+    throw new Error(shown.message ?? 'tondo profile show gave no profile');
   }
   const lines = shown.lines.map(({ remarks, ...line }) => ({
     ...line,

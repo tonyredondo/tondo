@@ -30,6 +30,18 @@
     "onDebugDynamicConfigurations:tondo"
   ],
   "contributes": {
+    "customEditors": [
+      {
+        "viewType": "tondo.profile",
+        "displayName": "Tondo Profile",
+        "selector": [
+          {
+            "filenamePattern": "*.pprof"
+          }
+        ],
+        "priority": "default"
+      }
+    ],
     "languages": [
       {
         "id": "tondo",

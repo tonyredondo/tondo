@@ -126,9 +126,13 @@ project, running, debugging and testing it.
   test needs a millisecond of processor for a sample: fast code is
   profiled through a benchmark. Each
   hot line of the program then shows its share at its end, as `🔥 64.4%
-  (94ms)`, and the flame graph opens beside the code. *Show a Profile…*
-  opens any pprof file, a CI artifact or one `std.profile` wrote, and
-  *Clear the Profile* takes it away. *Show the Hot Instructions of the
+  (94ms)`, and the flame graph opens beside the code. Open a saved
+  `.pprof` in the Explorer or with *File → Open File…* to see the flame
+  graph and functions table again. *Profile Test* saves its files in
+  `target/profiles/`. If another editor opens the file, choose *Open
+  With… → Tondo Profile*. The viewer is read-only. *Show a Profile…*
+  also accepts pprof files named `.pb.gz` or `.prof`. *Clear the Profile*
+  clears the hot lines. *Show the Hot Instructions of the
   Profile* opens beside the code the instructions of the function that
   took the most, each with its share.
 - **Optimizations**: *Show the Optimizations* tells, from `tondo

@@ -160,7 +160,9 @@ In VS Code, and Cursor, VSCodium and Windsurf, the Tondo extension
 language server below, debugging with `tondo dap`, live builds that change
 as files are saved, the tests in the Testing view, profiles with each hot
 line's share at its end, tasks, and the tools of `tondo mcp` for VS Code's
-agents. *Tondo: Get Started* walks through it.
+agents. *Tondo: Get Started* walks through it. Open a saved `.pprof` in
+the Explorer to see its flame graph and functions table. If another
+editor opens it, choose *Open With… → Tondo Profile*.
 
 `tondo lsp` is a language server: diagnostics as you type, hover, go to
 definition, references, rename, completion, signatures, inlay types,

@@ -42,6 +42,9 @@ more lines, and `profile_show` reads a profile written before; with `asm`, the
 instructions of the function that took the most, each with its share. A
 sample often falls on the instruction after the slow one, which waits for it.
 
+In VS Code, open the `.pprof` that *Profile Test* saved in `target/profiles/`
+to see the flame graph and functions table without running the test again.
+
 `optimizations` says it of the whole program, sampled or not: the calls it
 inlined and those it kept, with why; the texts and closures it made without the
 heap, and what keeps the others on it, naming the code; the checks it dropped,

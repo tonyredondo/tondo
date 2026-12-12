@@ -15,6 +15,25 @@ import { hotLines, share } from './report';
 /** What shows a profile: given the project's directory and the file. */
 export type ShowProfile = (dir: string, file: string) => Promise<void>;
 
+function folder(uri: vscode.Uri): string {
+  return vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath ?? path.dirname(uri.fsPath);
+}
+
+async function readProfile(dir: string, file: string, token?: vscode.CancellationToken) {
+  // Two editors may open at once, each with its own flame graph.
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'tondo-flame-'));
+  try {
+    const html = path.join(temp, 'profile.html');
+    const ran = await exec(['profile', 'show', file, '--json', '--top', '500', '--html', html], dir, token);
+    if (!ran.stdout) {
+      throw new Error(ran.stderr.trim() || `Tondo cannot read the profile ${file}`);
+    }
+    return { hot: hotLines(ran.stdout), page: await fs.readFile(html, 'utf8') };
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+}
+
 export function registerProfiles(context: vscode.ExtensionContext, output: vscode.LogOutputChannel): ShowProfile {
   const decoration = vscode.window.createTextEditorDecorationType({
     after: { margin: '0 0 0 2em', color: new vscode.ThemeColor('editorCodeLens.foreground') },
@@ -41,41 +60,74 @@ export function registerProfiles(context: vscode.ExtensionContext, output: vscod
     }
   };
 
-  const show: ShowProfile = async (dir, file) => {
-    last = { dir, file };
-    const html = path.join(os.tmpdir(), `tondo-flame-${process.pid}.html`);
-    const ran = await exec(['profile', 'show', file, '--json', '--top', '500', '--html', html], dir);
-    let hot;
+  const show = async (dir: string, file: string, editor?: vscode.WebviewPanel, token?: vscode.CancellationToken) => {
+    let profile;
     try {
-      hot = hotLines(ran.stdout);
-    } catch {
-      void vscode.window.showErrorMessage(ran.stderr.trim() || `tondo cannot read the profile ${file}`);
+      profile = await readProfile(dir, file, token);
+    } catch (error) {
+      if (token?.isCancellationRequested) {
+        return;
+      }
+      const message = (error as Error).message;
+      if (editor) {
+        const detail = message.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+        editor.webview.html = `<h1>Tondo could not open this profile</h1><p>${detail}</p><p>Choose a pprof file, such as one saved by Profile Test in <code>target/profiles</code>.</p>`;
+      } else {
+        void vscode.window.showErrorMessage(message);
+      }
       return;
     }
-    shown = new Map();
+    if (token?.isCancellationRequested) {
+      return;
+    }
+    const { hot, page } = profile;
+    const lines: typeof shown = new Map();
     for (const line of hot.lines) {
       const text = share(line.flat, line.cum, hot.total, hot.unit);
       if (text) {
         const file = path.resolve(dir, line.file);
-        shown.set(file, [...(shown.get(file) ?? []), { line: line.line, text, said: line.said }]);
+        lines.set(file, [...(lines.get(file) ?? []), { line: line.line, text, said: line.said }]);
       }
     }
-    decorate(vscode.window.visibleTextEditors);
-    void vscode.commands.executeCommand('setContext', 'tondo.profiled', true);
+    const select = () => {
+      last = { dir, file };
+      shown = lines;
+      decorate(vscode.window.visibleTextEditors);
+      void vscode.commands.executeCommand('setContext', 'tondo.profiled', true);
+    };
     output.info(`profile ${file}: ${hot.type}, ${hot.lines.length} lines of the program`);
     if (hot.noRemarks) {
       output.info(`what the compiler made of each line is not shown: ${hot.noRemarks}`);
     }
-    panel ??= vscode.window.createWebviewPanel('tondoProfile', 'Tondo Profile', vscode.ViewColumn.Beside, {});
-    panel.onDidDispose(() => (panel = undefined));
+    if (editor) {
+      editor.webview.html = page;
+      editor.onDidChangeViewState(() => {
+        if (editor.active) {
+          select();
+        }
+      });
+      if (editor.active) {
+        select();
+      }
+      return;
+    }
+    select();
+    if (!panel) {
+      panel = vscode.window.createWebviewPanel('tondoProfile', 'Tondo Profile', vscode.ViewColumn.Beside, {});
+      panel.onDidDispose(() => (panel = undefined));
+    }
     panel.title = `Profile: ${path.basename(file)}`;
-    panel.webview.html = await fs.readFile(html, 'utf8').catch(() => '');
+    panel.webview.html = page;
     panel.reveal(vscode.ViewColumn.Beside, true);
   };
 
   context.subscriptions.push(
     decoration,
     vscode.window.onDidChangeVisibleTextEditors(decorate),
+    vscode.window.registerCustomEditorProvider('tondo.profile', {
+      openCustomDocument: (uri) => ({ uri, dispose() {} }),
+      resolveCustomEditor: (document, editor, token) => show(folder(document.uri), document.uri.fsPath, editor, token),
+    }),
     // A program profiled until it ends, in a terminal it can be stopped in.
     vscode.commands.registerCommand('tondo.profile', async (uri?: vscode.Uri) => {
       const file = uri?.scheme === 'file' ? uri.fsPath : vscode.window.activeTextEditor?.document.uri.fsPath;
@@ -104,8 +156,7 @@ export function registerProfiles(context: vscode.ExtensionContext, output: vscod
     vscode.commands.registerCommand('tondo.showProfile', async () => {
       const picked = await vscode.window.showOpenDialog({ filters: { Profiles: ['pprof', 'pb.gz', 'prof'] }, openLabel: 'Show the Profile' });
       if (picked?.[0]) {
-        const folder = vscode.workspace.getWorkspaceFolder(picked[0])?.uri.fsPath ?? path.dirname(picked[0].fsPath);
-        await show(folder, picked[0].fsPath);
+        await show(folder(picked[0]), picked[0].fsPath);
       }
     }),
     vscode.commands.registerCommand('tondo.showProfileInstructions', async () => {

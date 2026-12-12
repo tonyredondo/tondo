@@ -410,6 +410,7 @@ test("a profile's hot lines, and how much each took at its end", () => {
   assert.equal(share(100, 100, hot.total, hot.unit), undefined);
   assert.equal(share(3 << 20, 3 << 20, 4 << 20, 'bytes'), '🔥 75.0% (3.0MiB)');
   assert.throws(() => hotLines('{"format":"tondo-error-0.1/1"}'));
+  assert.throws(() => hotLines('{"format":"tondo-error-0.1/1","message":"bad.pprof is not a profile"}'), /bad.pprof is not a profile/);
   const report = testEvent(JSON.stringify({ event: 'report', report: { compiled: true, profiles: [{ test: 'p::unit::p::slow', bench: null, profile: 'target/profiles/p.unit.p.slow.cpu.pprof' }] } }));
   assert.ok(report?.event === 'report');
   assert.deepEqual(report.profiles, [{ test: 'p::unit::p::slow', bench: undefined, file: 'target/profiles/p.unit.p.slow.cpu.pprof' }]);
