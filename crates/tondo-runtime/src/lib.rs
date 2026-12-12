@@ -24,10 +24,9 @@ mod codec;
 mod compiled;
 mod compress;
 mod config;
-// Its users, an archive's extraction here and, in the compiler, which
-// includes this file, a dump's sources and a package's files, come with
-// their own changes. It is public because the compiler uses functions of it
-// that the runtime does not.
+// Used here by an archive's extraction, and included by the compiler for a
+// dump's sources and a package's files: public because the compiler uses
+// functions of it that the runtime does not.
 pub mod confined;
 mod console;
 mod contexts;

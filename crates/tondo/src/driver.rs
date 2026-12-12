@@ -940,7 +940,8 @@ fn analyze_with(path: &Path, tests: bool, meta: bool, editor: bool, root: Root) 
                 regions,
             });
         }
-        let mut providers: Vec<Vec<(String, PathBuf)>> = packages.iter().map(|p| p.providers.clone()).collect();
+        let mut providers: Vec<Vec<(String, deps::PackageFile)>> =
+            packages.iter().map(|p| p.providers.clone()).collect();
         let generators: Vec<Vec<deps::Generator>> = packages.iter().map(|p| p.generators.clone()).collect();
         let mut packages: Vec<modules::PackageInfo> = packages
             .into_iter()
@@ -1300,8 +1301,34 @@ fn load(path: &Path, sources: &mut SourceMap, diags: &mut Diagnostics) -> Result
     Ok(Some(file))
 }
 
+/// A file a build reads: where it is, which is watched, and for a file a
+/// package's manifest names, the package it is read below.
+pub struct Input {
+    pub path: PathBuf,
+    below: Option<deps::PackageFile>,
+}
+
+impl Input {
+    fn at(path: PathBuf) -> Input {
+        Input { path, below: None }
+    }
+
+    fn of(file: deps::PackageFile) -> Input {
+        Input { path: file.path(), below: Some(file) }
+    }
+
+    /// Its bytes, as the build reads them: a package's file below the
+    /// package, never through a link out of it.
+    pub fn bytes(&self) -> std::io::Result<Vec<u8>> {
+        match &self.below {
+            Some(file) => file.read(),
+            None => std::fs::read(&self.path),
+        }
+    }
+}
+
 /// The source files a build of `path` reads, for cache keys.
-pub fn inputs(path: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn inputs(path: &Path) -> Result<Vec<Input>, String> {
     let mut inputs = sources(path)?;
     embedded(&mut inputs);
     Ok(inputs)
@@ -1310,42 +1337,42 @@ pub fn inputs(path: &Path) -> Result<Vec<PathBuf>, String> {
 /// Adds the files the sources among `inputs` embed (standard library
 /// 14.27), and those of the repository whose commit `env.build()` reports
 /// (14.3.6).
-fn embedded(inputs: &mut Vec<PathBuf>) {
+fn embedded(inputs: &mut Vec<Input>) {
     let mut found = Vec::new();
     let mut reports = None;
-    for input in inputs.iter().filter(|p| p.extension().is_some_and(|e| e == "to")) {
-        if let Ok(text) = std::fs::read_to_string(input) {
-            let embedded = crate::embed::inputs(input, &text);
-            found.extend(crate::templates::inputs(input, &embedded));
+    for input in inputs.iter().filter(|input| input.path.extension().is_some_and(|e| e == "to")) {
+        if let Some(text) = input.bytes().ok().and_then(|bytes| String::from_utf8(bytes).ok()) {
+            let embedded = crate::embed::inputs(&input.path, &text);
+            found.extend(crate::templates::inputs(&input.path, &embedded));
             found.extend(embedded);
             if text.contains("build()") {
-                reports = input.parent().map(Path::to_path_buf);
+                reports = input.path.parent().map(Path::to_path_buf);
             }
         }
     }
     if let Some(dir) = reports {
         found.extend(crate::built::inputs(&dir));
     }
-    inputs.extend(found);
+    inputs.extend(found.into_iter().map(Input::at));
 }
 
 /// The files of a build but those its sources embed.
-fn sources(path: &Path) -> Result<Vec<PathBuf>, String> {
+fn sources(path: &Path) -> Result<Vec<Input>, String> {
     if !path.is_dir() && !deps::is_script_package(path) {
-        return Ok(vec![path.to_path_buf()]);
+        return Ok(vec![Input::at(path.to_path_buf())]);
     }
     let mut inputs = Vec::new();
     for package in deps::resolve(path, None)? {
         let (files, _) = package.sources(None)?;
-        inputs.extend(files.into_iter().map(|f| f.path));
+        inputs.extend(files.into_iter().map(|f| Input::at(f.path)));
         let manifest = package.dir.join("tondo.toml");
         if package.script.is_none() && manifest.is_file() {
-            inputs.push(manifest);
+            inputs.push(Input::at(manifest));
         }
-        inputs.extend(package.providers.into_iter().map(|(_, file)| file));
+        inputs.extend(package.providers.into_iter().map(|(_, file)| Input::of(file)));
         for generator in package.generators {
-            inputs.push(generator.program);
-            inputs.extend(generator.inputs.into_iter().map(|(_, file)| file));
+            inputs.push(Input::of(generator.program));
+            inputs.extend(generator.inputs.into_iter().map(Input::of));
         }
     }
     Ok(inputs)
@@ -1353,10 +1380,10 @@ fn sources(path: &Path) -> Result<Vec<PathBuf>, String> {
 
 /// The files a test build of the project at `path` reads: those of its
 /// build, its unit test companions and its integration test roots.
-pub fn test_inputs(path: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn test_inputs(path: &Path) -> Result<Vec<Input>, String> {
     let mut inputs = sources(path)?;
     let (companions, roots) = project::test_sources(path, "", None)?;
-    inputs.extend(companions.into_iter().chain(roots).map(|f| f.path));
+    inputs.extend(companions.into_iter().chain(roots).map(|f| Input::at(f.path)));
     embedded(&mut inputs);
     Ok(inputs)
 }

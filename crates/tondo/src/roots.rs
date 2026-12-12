@@ -327,11 +327,16 @@ impl Roots {
 }
 
 /// Whether `name` is one a build gives its files, which a table or a
-/// program's lines may hold: relative, its parts separated by `/`, none of
-/// them empty, `.` or `..`, and no `\` or NUL in it; a file of the standard
-/// library's after its `<std>/`.
+/// program's lines may hold: `plain`, or a file of the standard library's
+/// whose name after its `<std>/` is.
 pub fn clean(name: &str) -> bool {
-    let name = name.strip_prefix("<std>/").unwrap_or(name);
+    plain(name.strip_prefix("<std>/").unwrap_or(name))
+}
+
+/// Whether `name` names a file below a directory, as a build and a
+/// manifest name their files: relative, its parts separated by `/`, none
+/// of them empty, `.` or `..`, and no `\` or NUL in it.
+pub fn plain(name: &str) -> bool {
     !name.contains(['\\', '\0']) && name.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
