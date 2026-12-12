@@ -5,7 +5,7 @@
 use crate::project::{Arch, ProjectFile, System, is_identifier};
 use crate::toml::{self, Value};
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub struct Package {
@@ -245,6 +245,31 @@ fn script_manifest(path: &Path) -> Result<Manifest, String> {
     Ok(manifest)
 }
 
+/// A regular file declared by a package, resolved without letting its
+/// manifest escape the package through an absolute path, `..` or a symlink.
+fn package_file(dir: &Path, file: &str, what: &str) -> Result<PathBuf, String> {
+    let relative = Path::new(file);
+    let escapes = relative.is_absolute()
+        || relative
+            .components()
+            .any(|part| matches!(part, Component::Prefix(_) | Component::RootDir | Component::ParentDir));
+    if escapes {
+        return Err(format!("{what} `{file}` must be a relative path inside the package without `..`"));
+    }
+    let root = std::fs::canonicalize(dir).map_err(|e| format!("cannot read the package directory: {e}"))?;
+    let resolved = std::fs::canonicalize(root.join(relative))
+        .map_err(|e| format!("cannot read {what} `{file}` inside the package: {e}"))?;
+    if !resolved.starts_with(&root) {
+        return Err(format!("{what} `{file}` resolves outside the package"));
+    }
+    let metadata =
+        std::fs::metadata(&resolved).map_err(|e| format!("cannot read {what} `{file}` inside the package: {e}"))?;
+    if !metadata.is_file() {
+        return Err(format!("{what} `{file}` is not a regular file"));
+    }
+    Ok(resolved)
+}
+
 /// Reads `tondo.toml` in `dir`; a missing file declares nothing.
 fn manifest(dir: &Path) -> Result<Manifest, String> {
     let path = dir.join("tondo.toml");
@@ -398,7 +423,8 @@ fn manifest(dir: &Path) -> Result<Manifest, String> {
                     if !is_identifier(&key) {
                         return Err(at(line, format!("`{key}` is not the name of a trait")));
                     }
-                    manifest.providers.push((key, dir.join(file)));
+                    let provider = package_file(dir, file, "the provider").map_err(|e| at(line, e))?;
+                    manifest.providers.push((key, provider));
                 }
             }
             (name, false) if name.starts_with("generators.") => {
@@ -446,10 +472,17 @@ fn generator(name: &str, entries: Vec<(String, Value, usize)>, dir: &Path) -> Re
         match key.as_str() {
             "program" => {
                 let file = value.as_str().filter(|f| f.ends_with(".to")).ok_or((line, usage.to_string()))?;
-                generator.program = dir.join(file);
+                generator.program = package_file(dir, file, "the generator program").map_err(|e| (line, e))?;
             }
             "inputs" => {
-                generator.inputs = strings(&value, line)?.into_iter().map(|i| (i.clone(), dir.join(i))).collect()
+                generator.inputs = strings(&value, line)?
+                    .into_iter()
+                    .map(|input| {
+                        package_file(dir, &input, "the generator input")
+                            .map(|file| (input, file))
+                            .map_err(|e| (line, e))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
             }
             "outputs" => generator.outputs = strings(&value, line)?,
             "roots" => generator.roots = strings(&value, line)?,
