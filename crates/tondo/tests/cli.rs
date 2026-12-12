@@ -843,6 +843,26 @@ fn builds_for_a_level_of_processor() {
     assert!(err.contains("tondo.toml:5: unknown key `opt` in `[build]`, which has `cpu`"), "{err}");
 }
 
+/// A spawned call keeps an operand that must be a constant, as `halves` of
+/// `x64.carrylessMultiply`, where the build's level has the instruction:
+/// the task's call is the closure's, which gets the literal, not a field.
+#[test]
+fn a_task_keeps_the_constant_of_an_instruction() {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("pclmulqdq") {
+        let dir = scratch("task-constant");
+        let source = "import std.console\nimport std.cpu.x64\nimport std.simd\n\nfn main() {\n    \
+            let a = simd.Vector128[UInt].of(2, 3)\n    let b = simd.Vector128[UInt].of(5, 7)\n    \
+            let job = spawn x64.carrylessMultiply(halves: 17, b: b, a: a)\n    _ = job.wait()\n    \
+            console.println(\"done\")\n}\n";
+        std::fs::write(dir.join("main.to"), source).unwrap();
+        for build in [&[][..], &["--debug"]] {
+            let (out, err, code) = tondo(&dir, &[&["run", "--cpu", "native"][..], build, &["main.to"]].concat());
+            assert_eq!((out.as_str(), code), ("done\n", 0), "{err}");
+        }
+    }
+}
+
 /// `cpu.has` (standard library 14.44): a feature of the build's level and
 /// one of the other architecture are known when compiling, with no test
 /// and nothing of the way that does not run; one above the level asks

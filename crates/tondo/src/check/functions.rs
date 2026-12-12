@@ -1123,10 +1123,15 @@ impl<'a> Checker<'a> {
         };
         self.types.declare_closure(template, info);
         let env = Self::mk(hir::ExprKind::Local(LocalId(0)), env_ty, span);
+        // An integer literal stays one, as an instruction that takes an
+        // immediate, as `x64.carrylessMultiply(halves: 17, ...)`, needs it.
         let mut fields: Vec<hir::Expr> = values
             .iter()
             .enumerate()
-            .map(|(i, a)| Self::mk(hir::ExprKind::Field(Box::new(env.clone()), i as u32), a.ty, a.span))
+            .map(|(i, a)| match a.kind {
+                hir::ExprKind::Int(_) => a.clone(),
+                _ => Self::mk(hir::ExprKind::Field(Box::new(env.clone()), i as u32), a.ty, a.span),
+            })
             .collect();
         let invoke = match callee {
             Err((callee, type_args)) => hir::ExprKind::Call(callee, type_args, fields),
