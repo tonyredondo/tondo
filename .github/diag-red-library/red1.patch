@@ -1,0 +1,109 @@
+From 14c2ea43e395bbba682ebd2080467adfc1a64f15 Mon Sep 17 00:00:00 2001
+From: Tony Redondo <tonyredondo@gmail.com>
+Date: Sat, 12 Dec 2026 01:02:10 +0100
+Subject: [PATCH] End no library with a turn of the host's futures still to
+ come
+
+The library of a_body_read_from_a_thread_of_the_host_lets_the_library_unload
+stayed loaded now and then on main's arm64 job (CI 48876457260). A shim on
+the runner's arm64 named why: at each close that left it loaded a worker of
+a tokio runtime was alive, built after the stop had dropped the runtime, by
+a task worker's turn of a server connection the drop had woken
+(Turning::turn calls http::runtime().enter()). No one ended that runtime,
+and the destructors of its threads' thread-locals kept the library.
+
+A turn no longer starts once the library's end began, the end waits for a
+turn in progress before the runtime goes, and a runtime asked for since
+ends with the threads.
+---
+ crates/tondo-runtime/src/tasks/unload.rs | 13 +++++++++++--
+ crates/tondo-runtime/src/tasks/work.rs   | 23 +++++++++++++++++++++++
+ 2 files changed, 34 insertions(+), 2 deletions(-)
+
+diff --git a/crates/tondo-runtime/src/tasks/unload.rs b/crates/tondo-runtime/src/tasks/unload.rs
+index 6d45dad1..98fb0b8c 100644
+--- a/crates/tondo-runtime/src/tasks/unload.rs
++++ b/crates/tondo-runtime/src/tasks/unload.rs
+@@ -5,10 +5,13 @@
+ use super::*;
+ 
+ /// Set while a library's runtime ends: the threads it started end too.
++/// Sequentially consistent, as a turn of the host's futures reads it after
++/// it counts itself (`work::turning`), and the end reads that count after
++/// it sets it: one of the two sees the other.
+ static STOPPING: AtomicBool = AtomicBool::new(false);
+ 
+ pub(crate) fn stopping() -> bool {
+-    STOPPING.load(Ordering::Acquire)
++    STOPPING.load(Ordering::SeqCst)
+ }
+ 
+ /// Ends the tasks and the threads of the runtime, once the calls of the
+@@ -28,7 +31,7 @@ pub(crate) fn stop_runtime() {
+     while live_tasks() > 0 {
+         std::thread::sleep(Duration::from_millis(1));
+     }
+-    STOPPING.store(true, Ordering::Release);
++    STOPPING.store(true, Ordering::SeqCst);
+     // Every worker leaves as a surplus one does.
+     queue().surplus = usize::MAX / 2;
+     wake_every_sleeper();
+@@ -41,8 +44,14 @@ pub(crate) fn stop_runtime() {
+     crate::io::stop();
+     crate::diagnostics::stop();
+     crate::recorder::give_back();
++    while turning() {
++        std::thread::sleep(Duration::from_millis(1));
++    }
+     crate::http::stop();
+     join_threads();
++    // A runtime of HTTP that a thread of the runtime asked for since, as
++    // it ended, ends too: its threads would keep the library loaded.
++    crate::http::stop();
+     give_back_kept();
+     // As before the first call.
+     MONITOR.clear();
+diff --git a/crates/tondo-runtime/src/tasks/work.rs b/crates/tondo-runtime/src/tasks/work.rs
+index b9b7aee9..48856b88 100644
+--- a/crates/tondo-runtime/src/tasks/work.rs
++++ b/crates/tondo-runtime/src/tasks/work.rs
+@@ -773,6 +773,16 @@ pub(crate) trait Turned: Send + Sync {
+ 
+ static HOST_READY: Mutex<Vec<Arc<dyn Turned>>> = Mutex::new(Vec::new());
+ static HOST_READY_COUNT: AtomicUsize = AtomicUsize::new(0);
++/// The workers in a turn of the host's futures now (`turning`).
++static TURNING: AtomicUsize = AtomicUsize::new(0);
++
++/// Whether a worker is in a turn of the host's futures, which a library's
++/// end waits out before its HTTP runtime ends: a turn polls in that
++/// runtime, and once it ended would build another, whose threads no one
++/// ends and which keep the library loaded.
++pub(super) fn turning() -> bool {
++    TURNING.load(Ordering::SeqCst) > 0
++}
+ 
+ /// Polls `future` at a worker's turn: on a worker, its next, once the task
+ /// it runs waits or ends, or after the events of the network it woke for,
+@@ -809,6 +819,19 @@ pub(super) fn turn_host() {
+     if !host_waits() {
+         return;
+     }
++    struct InTurn;
++    impl Drop for InTurn {
++        fn drop(&mut self) {
++            TURNING.fetch_sub(1, Ordering::SeqCst);
++        }
++    }
++    TURNING.fetch_add(1, Ordering::SeqCst);
++    let _in_turn = InTurn;
++    // A library's runtime that ends turns none: its end waits for those
++    // in a turn, and no other starts once it began (`turning`).
++    if super::unload::stopping() {
++        return;
++    }
+     // What they allocate is sampled with this thread's stack, which a
+     // worker started before the sampling began looks up now.
+     super::find_thread_stack();
+-- 
+2.56.0
+

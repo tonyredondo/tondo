@@ -7,16 +7,15 @@ name: diag red library
 # side given in `refs` builds the test's library and runs its host, plain
 # and with a shim that names the stack of each destructor of a thread-local
 # registered on the host's thread, what keeps a library loaded on glibc;
-# then the test. On a push to this branch, with the refs below, as a
-# workflow only on a branch cannot be run by hand.
+# then the test. On a push to this branch, with the sides below, as a
+# workflow only on a branch cannot be run by hand. The library stays
+# loaded when a runtime of HTTP is built after the stop dropped its own:
+# the side `mend` is bb881b78 with red1.patch, the mend of that, applied.
 on:
   push:
     branches: [diag-red-library]
   workflow_dispatch:
     inputs:
-      refs:
-        description: JSON array of the commits to run, as ["bb881b78", "0ff3bfe1"]
-        required: true
       times:
         description: Runs of the host in each mode
         default: "30"
@@ -26,13 +25,19 @@ permissions:
 
 jobs:
   library:
-    name: library (${{ matrix.ref }})
+    name: library (${{ matrix.side }})
     runs-on: ubuntu-22.04-arm
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        ref: ${{ fromJSON(inputs.refs || '["bb881b78098dbee0cf6d7012e6c718f6057a270c", "0ff3bfe130374a1a820747da474de69b3967b354"]') }}
+        include:
+          - side: parent
+            ref: bb881b78098dbee0cf6d7012e6c718f6057a270c
+            patch: ""
+          - side: mend
+            ref: bb881b78098dbee0cf6d7012e6c718f6057a270c
+            patch: red1.patch
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,6 +46,12 @@ jobs:
         with:
           ref: ${{ matrix.ref }}
           path: tree
+      - if: matrix.patch != ''
+        run: |
+          git apply "$GITHUB_WORKSPACE/diag/.github/diag-red-library/${{ matrix.patch }}"
+          git add -A
+          echo "tree with ${{ matrix.patch }}: $(git write-tree)"
+        working-directory: tree
       - run: rustup show active-toolchain || rustup toolchain install
         working-directory: tree
-      - run: bash diag/.github/diag-red-library/run.sh "$GITHUB_WORKSPACE/tree" "${{ matrix.ref }}" "${{ inputs.times || '80' }}"
+      - run: bash diag/.github/diag-red-library/run.sh "$GITHUB_WORKSPACE/tree" "${{ matrix.side }}" "${{ inputs.times || '80' }}"

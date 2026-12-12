@@ -9,7 +9,7 @@ set -u
 TREE=$1 SIDE=$2 TIMES=$3 HERE=$(cd "$(dirname "$0")" && pwd)
 W=$RUNNER_TEMP/$SIDE; mkdir -p "$W/bodies/src"
 cd "$TREE" || exit 1
-echo "== $SIDE: $(git log --oneline -1)"
+echo "== $SIDE: $(git log --oneline -1), tree $(git add -A && git write-tree)"
 cargo build -q --locked -p tondo || exit 1
 python3 - "$W" <<'PY'
 import re, sys
