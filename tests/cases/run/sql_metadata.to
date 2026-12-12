@@ -1,0 +1,74 @@
+// Every Done describes one statement, even on a connection just used
+// by another copy of the pool.
+import std.sql
+
+fn check(done: sql.Done, count: Int, id: Int?) {
+    assert(done.affected == count, "changed {done.affected}, expected {count}")
+    assert(done.lastId == id, "last id {done.lastId}, expected {id}")
+}
+
+fn main(): !sql.SqlError {
+    let db = sql.open("sqlite::memory:")?
+    let peer = db
+    check(db.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, label TEXT UNIQUE)")?, 0, none)
+    check(db.execute("INSERT INTO t VALUES(7,'a')")?, 1, 7)
+    check(peer.execute("UPDATE t SET label={"b"} WHERE id=7")?, 1, none)
+    check(peer.execute("CREATE TABLE audit(n INTEGER)")?, 0, none)
+    check(db.execute("INSERT INTO t VALUES(0,'zero')")?, 1, 0)
+    check(db.execute("INSERT OR IGNORE INTO t VALUES(7,'ignored')")?, 0, none)
+    check(db.execute("UPDATE t SET label='missing' WHERE id=77")?, 0, none)
+    check(
+        db.execute(
+            "CREATE TRIGGER ins AFTER INSERT ON t BEGIN INSERT INTO audit VALUES(NEW.id); END",
+        )?,
+        0,
+        none,
+    )
+    check(
+        db.execute(
+            "CREATE TRIGGER upd AFTER UPDATE ON t BEGIN INSERT INTO audit VALUES(NEW.id); END",
+        )?,
+        0,
+        none,
+    )
+    for (id, expected) in [(-5, some(-5)), (8, some(8)), (8, none), (0, none)] {
+        let added =
+            db.execute(
+                "/* upsert */ INSERT INTO t VALUES({id},{"row {id}"}) ON CONFLICT(id) DO UPDATE SET label=excluded.label",
+            )?
+        check(added, 1, expected)
+    }
+    check(db.execute("WITH c(v) AS (VALUES(12)) INSERT INTO t SELECT v,'cte' FROM c")?, 1, 12)
+    check(db.execute("DELETE FROM t WHERE id=12; INSERT INTO t VALUES(12,'cte')")?, 1, 12)
+    check(db.execute("INSERT INTO t VALUES(20,'e'),(21,'f')")?, 2, 21)
+    check(
+        db.execute("INSERT INTO t VALUES(22,'g'); CREATE TABLE extra(k INTEGER); -- end")?,
+        0,
+        none,
+    )
+    check(
+        db.execute("CREATE TABLE w(k TEXT PRIMARY KEY) WITHOUT ROWID; INSERT INTO w VALUES('k')")?,
+        1,
+        none,
+    )
+    check(db.execute("BEGIN; INSERT INTO t VALUES(25,'h'); ROLLBACK")?, 0, none)
+    check(db.execute("INSERT INTO t VALUES(25,'h')")?, 1, 25)
+    check(
+        db.execute(
+            "CREATE TABLE p(id INTEGER PRIMARY KEY); CREATE TABLE child(k REFERENCES p(id) ON DELETE CASCADE); INSERT INTO p VALUES(1); INSERT INTO child VALUES(1)",
+        )?,
+        1,
+        1,
+    )
+    check(db.execute("DROP TABLE p")?, 0, none)
+    check(
+        db.execute(
+            "CREATE TRIGGER self AFTER UPDATE ON t BEGIN INSERT INTO t VALUES(88,'self'); END; INSERT INTO t VALUES(7,'same') ON CONFLICT(id) DO UPDATE SET label=excluded.label",
+        )?,
+        1,
+        none,
+    )
+    db.close()
+}
+
+// expect-exit: 0

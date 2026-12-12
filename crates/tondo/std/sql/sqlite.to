@@ -51,7 +51,8 @@ fn runSqlite(opened: sqlNative.Native, statement: Statement): Outcome ! SqlError
     }
     let affected = unsigned(reply, at, 8)
     let lastId = unsigned(reply, at + 8, 8)
-    at += 16
+    let hasId = reply.get(at + 16) == Byte(1u8)
+    at += 17
     let count = unsigned(reply, at, 4)
     at += 4
     var columns: Array[String] = []
@@ -73,7 +74,7 @@ fn runSqlite(opened: sqlNative.Native, statement: Statement): Outcome ! SqlError
         columns
         rows
         affected: if query { 0 } else { affected }
-        lastId: if query or lastId == 0 { none } else { lastId }
+        lastId: if query or not hasId { none } else { lastId }
     }
 }
 
