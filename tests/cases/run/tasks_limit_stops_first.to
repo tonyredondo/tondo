@@ -1,0 +1,33 @@
+// A spawn within a limit is a wait like any other (11.17), and a task that
+// must stop stops at its next wait (11.15): cancelled, it starts no task,
+// even with a place free, as a receive takes no value that is there. The
+// task computes, waiting for nothing, until it sees its cancellation, so
+// it reaches the spawn cancelled whichever of the two tasks runs first.
+import std.console
+import std.sync
+import std.tasks
+
+fn child(ran: sync.Atomic[Int]) {
+    ran.store(1)
+}
+
+fn parent(limit: tasks.Limit, ran: sync.Atomic[Int], continued: sync.Atomic[Int]) {
+    for not tasks.cancelled() {}
+    within limit {
+        let job = spawn child(ran)
+        continued.store(1)
+        job.wait()
+    }
+}
+
+fn main() {
+    let ran = sync.Atomic(0)
+    let continued = sync.Atomic(0)
+    let job = spawn parent(tasks.limit(1), ran, continued)
+    job.cancel()
+    console.println("ran {ran.load()}, continued {continued.load()}")
+}
+
+// expect-no-schedule: a seeded order runs the tasks on one worker, which the computation would keep from main
+// expect-no-replay: a recording runs under a seed, on one worker, which the computation would keep from main
+// expect-stdout: ran 0, continued 0

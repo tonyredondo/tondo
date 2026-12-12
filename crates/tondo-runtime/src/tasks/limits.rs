@@ -166,6 +166,16 @@ fn taken(mut limits: Vec<*mut NativeObject>) -> Option<Box<Limits>> {
     // limit's other waiters.
     let mut woken: Option<*mut NativeObject> = None;
     'again: loop {
+        // A task that must stop stops here before it takes a place, as a
+        // receive does before it takes a value (11.15, 11.17): at the
+        // spawn, and woken, when it still waits for a place, with the wake
+        // passed on to the next task that waits.
+        if stops() {
+            if let Some(woke) = woken {
+                limit_of(woke).pass_on();
+            }
+            return None;
+        }
         for (index, &object) in limits.iter().enumerate() {
             if limit_of(object).take() {
                 continue;
@@ -194,14 +204,6 @@ fn taken(mut limits: Vec<*mut NativeObject>) -> Option<Box<Limits>> {
                 lock(&limit.lock);
                 unsafe { (*limit.places()).waiting.retain(|&w| w != Arc::as_ptr(&wait)) };
                 unlock(&limit.lock);
-                return None;
-            }
-            // Woken, it has no place yet and still waits for one: a
-            // cancellation or a deadline that came meanwhile ends that wait
-            // as it would have ended the park, and the place that woke it
-            // goes to the next task that waits.
-            if stops() {
-                limit.pass_on();
                 return None;
             }
             woken = Some(object);
