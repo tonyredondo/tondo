@@ -54,8 +54,9 @@ fn main() {
 - `within tasks.limit(64) { ... }` (`import std.tasks`) bounds how many of
   the tasks a block starts are alive at once: a `spawn` in it waits for a
   place before its task exists. The tasks those tasks start are not counted,
-  `spawn detached` takes no place, and a limit kept in a value is shared by
-  every `within` of it. With a deadline:
+  `spawn detached` takes no place, a limit kept in a value is shared by
+  every `within` of it, and a `spawn` under nested `within`s of one limit
+  takes one place of it. With a deadline:
   `within time.seconds(5), tasks.limit(64) { ... }`.
 - A `Group` is for tasks added as the work goes and results taken as they
   finish: `group.next()`, or `for value in group { ... }`, which leaves the
