@@ -1311,11 +1311,11 @@ impl<'a> Checker<'a> {
     /// An exclusive loan of a call must not overlap its other loans (16.3,
     /// 16.4): a provable overlap is `E1403`; indices and regions known only
     /// at run time are checked then (`P0004`) between exclusive loans.
-    /// `args` tells which arguments are shared `ref` loans.
+    /// `args` tells how the call takes each argument.
     pub(super) fn check_loan_overlap<'e>(
         &mut self,
         cx: &FnCx,
-        args: impl Iterator<Item = (&'e hir::Expr, bool)>,
+        args: impl Iterator<Item = (&'e hir::Expr, Passed)>,
         span: Span,
     ) {
         // A projected loan fixes the place now (16.3). A nested call in
@@ -1327,7 +1327,7 @@ impl<'a> Checker<'a> {
         // to an element it leaves out changes nothing it lends.
         let mut reserved: Vec<(hir::Place, Option<&Bounds>)> = Vec::new();
         let args: Vec<_> = args.collect();
-        for &(arg, shared) in &args {
+        for &(arg, passed) in &args {
             if let hir::ExprKind::Loan(place) | hir::ExprKind::Region(place, _) = &arg.kind
                 && self.changes_itself(place, arg.span)
             {
@@ -1361,7 +1361,9 @@ impl<'a> Checker<'a> {
             // what holds it, is refused as such an index is.
             let region = match &arg.kind {
                 hir::ExprKind::Region(place, bounds) => Some((place.clone(), bounds)),
-                hir::ExprKind::Slice(base, bounds) if shared => hir::Place::of((**base).clone()).map(|p| (p, bounds)),
+                hir::ExprKind::Slice(base, bounds) if passed == Passed::Lent => {
+                    hir::Place::of((**base).clone()).map(|p| (p, bounds))
+                }
                 _ => None,
             };
             if let Some((place, bounds)) = region {
@@ -1389,7 +1391,7 @@ impl<'a> Checker<'a> {
             match &arg.kind {
                 hir::ExprKind::Loan(place) => reserved.push((place.clone(), None)),
                 hir::ExprKind::Region(place, bounds) => reserved.push((place.clone(), Some(bounds))),
-                hir::ExprKind::Slice(base, bounds) if shared => {
+                hir::ExprKind::Slice(base, bounds) if passed == Passed::Lent => {
                     if let Some(place) = hir::Place::of((**base).clone()) {
                         reserved.push((place, Some(bounds)));
                     }
@@ -1401,14 +1403,14 @@ impl<'a> Checker<'a> {
         // is exclusive.
         let loans: Vec<(hir::Place, bool, bool, Option<&Bounds>)> = args
             .into_iter()
-            .filter_map(|(a, shared)| match &a.kind {
+            .filter_map(|(a, passed)| match &a.kind {
                 hir::ExprKind::Loan(place) => Some((place.clone(), false, true, None)),
                 hir::ExprKind::Region(place, bounds) => Some((place.clone(), true, true, Some(bounds))),
-                hir::ExprKind::Slice(base, bounds) if shared => {
+                _ if passed == Passed::Given => None,
+                hir::ExprKind::Slice(base, bounds) => {
                     Some((hir::Place::of((**base).clone())?, true, false, Some(bounds)))
                 }
-                _ if shared => Some((hir::Place::of(a.clone())?, false, false, None)),
-                _ => None,
+                _ => Some((hir::Place::of(a.clone())?, false, false, None)),
             })
             .collect();
         for (index, (first, first_region, first_exclusive, first_bounds)) in loans.iter().enumerate() {
@@ -2337,6 +2339,18 @@ fn overlaps_reserved(reserved: &[(hir::Place, Option<&Bounds>)], root: LocalId, 
                 .zip(path.get(place.path.len()))
                 .is_some_and(|(bounds, step)| matches!(step, hir::PlaceStep::Index(index) if outside(bounds, index)))
     })
+}
+
+/// How a call takes an argument, for the overlaps of its loans.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Passed {
+    /// By value, or as the exclusive loan its expression is.
+    Given,
+    /// A `ref` loan, reserved until the call when it is a slice.
+    Lent,
+    /// A plain `self` receiver, read at its turn (16.3): nothing reserves
+    /// it, and only an overlap known now is an error.
+    Read,
 }
 
 /// A region's `(start, end)`, `None` for the length, when its bounds are

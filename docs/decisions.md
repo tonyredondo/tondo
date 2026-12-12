@@ -15268,9 +15268,14 @@ does not, the region is the slice made at its turn, which the reservation
 keeps from changing before the call. A shared read of a whole value, a
 field or an element, as `ref x`, `ref xs[i]` or a plain `self`, is a read
 at its turn instead, and is not reserved: a later operand may change what
-it read, and the call sees the value of its turn. A call where such a
-read overlaps an exclusive loan of the same call whatever the indices is
-still `E1403`, as `both(ref xs, mut xs)` and `element(ref xs[0], mut xs)`
+it read, and the call sees the value of its turn. A slice given as a
+plain `self` is such a read as well, before the dot or as the first
+argument of `Total.plusTotal(xs[0:2], …)`: it is the copy made at its turn,
+never a view nor reserved, so `xs[0:2].plusTotal(grow(var xs))` sums the
+elements of its turn, and a method that also lends a part of `xs`
+exclusively does not see what it writes there (`slice_receiver_turn`).
+A call where such a read overlaps an exclusive loan of the same call
+whatever the indices is still `E1403`, as `both(ref xs, mut xs)` and `element(ref xs[0], mut xs)`
 are (`ref_overlap_errors`); where the overlap depends on an index known
 only when the call runs, nothing checks it, no `P0004` either. So
 `overwrite(mut xs[i], ref xs[j])` with `i = j` reads the element before it

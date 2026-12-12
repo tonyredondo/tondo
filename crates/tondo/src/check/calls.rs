@@ -1,5 +1,6 @@
 //! Calls: generic, method, language, trait and dot calls, function values, arguments.
 
+use super::statements::Passed;
 use super::*;
 
 /// How a function form calls what it names, given the closure's parameters
@@ -1571,7 +1572,7 @@ impl<'a> Checker<'a> {
         // is (16.3): a value that changes it is `E1403`.
         let place = hir::Place { local, path };
         let receiver = Self::mk(hir::ExprKind::Loan(place.clone()), ty, receiver_span);
-        self.check_loan_overlap(cx, std::iter::once((&receiver, false)).chain(values.iter().map(|v| (v, false))), span);
+        self.check_loan_overlap(cx, std::iter::once(&receiver).chain(&values).map(|v| (v, Passed::Given)), span);
         Self::mk(hir::ExprKind::Mutate(mutation, place, values), result, span)
     }
 
@@ -3652,13 +3653,7 @@ impl<'a> Checker<'a> {
             *value = Some(self.finish_argument(cx, raw, ty, mode_of(index)));
         }
         self.c_arguments = c_arguments;
-        // Arguments with whether they are shared `ref` loans; a plain
-        // `self` receiver is one.
-        let lent = values.iter().enumerate().filter_map(|(i, v)| v.as_ref().map(|v| (v, mode_of(i) == ast::Mode::Ref)));
-        let receiver_shared = signature.modes.first() == Some(&ast::Mode::Ref);
-        self.check_loan_overlap(cx, receiver.iter().map(|r| (r, receiver_shared)).chain(lent), span);
-        // Preserve the base of a shared slice until the dynamic
-        // disjointness check, even when arguments change slots (16.4).
+        // The bindings the call lends exclusively.
         let exclusive: Vec<_> = receiver
             .iter()
             .chain(values.iter().flatten())
@@ -3667,13 +3662,23 @@ impl<'a> Checker<'a> {
                 _ => None,
             })
             .collect();
+        // A plain `self` receiver is read at its turn, before the dot or
+        // as the first argument of `Trait.method(value)`.
+        let receiver_shared = signature.modes.first() == Some(&ast::Mode::Ref);
+        let taken = |index: usize| match mode_of(index) {
+            ast::Mode::Ref if first == 0 && signature.receiver.is_some() && parameter_of(index) == 0 => Passed::Read,
+            ast::Mode::Ref => Passed::Lent,
+            _ => Passed::Given,
+        };
+        let read = receiver.iter().map(|r| (r, if receiver_shared { Passed::Read } else { Passed::Given }));
+        let lent = values.iter().enumerate().filter_map(|(i, v)| v.as_ref().map(|v| (v, taken(i))));
+        self.check_loan_overlap(cx, read.chain(lent), span);
+        // Preserve the base of a shared slice until the dynamic
+        // disjointness check, even when arguments change slots (16.4).
         let mut receiver = receiver;
         if !exclusive.is_empty() {
-            if receiver_shared && let Some(receiver) = &mut receiver {
-                Self::shared_region(receiver, &exclusive);
-            }
             for (i, arg) in values.iter_mut().enumerate() {
-                if mode_of(i) == ast::Mode::Ref {
+                if taken(i) == Passed::Lent {
                     Self::shared_region(arg.as_mut().unwrap(), &exclusive);
                 }
             }

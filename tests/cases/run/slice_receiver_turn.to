@@ -1,0 +1,68 @@
+import std.console
+
+// A plain `self` receiver is read at its turn and is not reserved (16.3):
+// a slice given as one is the copy made there, so a later argument may
+// change its array, and the method reads the elements of its turn. So it
+// is beside an exclusive loan of another binding, and as the first argument
+// of `Trait.method(value)`. One whose method also lends a part of
+// the same array exclusively, at an index known only when it runs, is the
+// copy of its turn too: nothing is checked, and what the method writes does
+// not reach it.
+
+trait Total {
+    fn plusTotal(self, extra: Int): Int
+}
+
+impl Total for Array[Int] {
+    fn plusTotal(self, extra: Int): Int {
+        var sum = extra
+        for x in self {
+            sum += x
+        }
+        sum
+    }
+}
+
+trait Mix {
+    fn mix(self, extra: Int, other: mut Array[Int]): Int
+}
+
+impl Mix for Array[Int] {
+    fn mix(self, extra: Int, other: mut Array[Int]): Int {
+        other[0] = self.plusTotal(extra)
+        other[0]
+    }
+}
+
+fn grow(xs: var Array[Int]): Int {
+    xs = [10, 20, 30]
+    0
+}
+
+fn main() {
+    var xs = [1, 2, 3]
+    let total = xs[0:2].plusTotal(grow(var xs))
+    console.println("{total} {xs}")
+    var ys = [4, 5]
+    let mixed = xs[0:2].mix(grow(var xs), mut ys)
+    console.println("{mixed} {ys}")
+    xs = [1, 2, 3]
+    let named = Total.plusTotal(xs[0:2], grow(var xs))
+    console.println("{named} {xs}")
+    var grid = [[1, 2, 3], [4, 5]]
+    let other = grid[0][0:2].mix(grow(var grid[0]), mut grid[1])
+    console.println("{other} {grid}")
+    xs = [1, 2, 3]
+    let zero = 0
+    let late = xs[0:2].mix(0, mut xs[zero:zero + 1])
+    console.println("{late} {xs}")
+    let last = xs[0:2].mix(other: mut xs[zero:zero + 1], extra: 0)
+    console.println("{last} {xs}")
+}
+
+// expect-stdout: 3 [10, 20, 30]
+// expect-stdout: 30 [30, 5]
+// expect-stdout: 3 [10, 20, 30]
+// expect-stdout: 3 [[10, 20, 30], [3, 5]]
+// expect-stdout: 3 [3, 2, 3]
+// expect-stdout: 5 [5, 2, 3]

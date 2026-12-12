@@ -2,6 +2,17 @@ fn both(seen: ref Array[Int], changed: mut Array[Int]) {}
 fn element(seen: ref Int, changed: mut Array[Int]) {}
 fn parts(seen: ref Array[Int], changed: mut Int) {}
 
+trait Mix {
+    fn mix(self, other: mut Array[Int]): Int
+}
+
+impl Mix for Array[Int] {
+    fn mix(self, other: mut Array[Int]): Int {
+        other[0] = self[0]
+        1
+    }
+}
+
 type Pair = { left: Array[Int], right: Array[Int] }
 
 fn main() {
@@ -14,8 +25,14 @@ fn main() {
     parts(ref xs[0:1], mut xs[2])
     let copy = xs
     both(ref copy, mut xs)
+    // A plain `self` is not reserved, but an overlap known now is an error,
+    // before the dot or as an argument.
+    _ = xs[0:2].mix(mut xs[0:1])
+    _ = Mix.mix(xs[0:2], mut xs[0:1])
 }
 
+// expect-error: E1403 a `ref` loan overlaps an exclusive loan of the same call; copy the value it observes into a binding first
+// expect-error: E1403 a `ref` loan overlaps an exclusive loan of the same call; copy the value it observes into a binding first
 // expect-error: E1403 a `ref` loan overlaps an exclusive loan of the same call; copy the value it observes into a binding first
 // expect-warning: W1003 the parameter `seen` is never used: write `_` instead, or `_seen` to hold its value until the function ends
 // expect-warning: W1003 the parameter `changed` is never used: write `_` instead, or `_changed` to hold its value until the function ends
