@@ -43,6 +43,11 @@ outputs = ["palette"]          # the module app.palette
 roots = ["models.User"]
 ```
 
+The files a `tondo.toml` names, a provider and a generator's program and
+inputs, are inside the package, written from its directory with `/` and no
+`.` or `..`, and read without following a link out of it; any other name is
+an error of the manifest.
+
 ## Reflection
 
 ```tondo
