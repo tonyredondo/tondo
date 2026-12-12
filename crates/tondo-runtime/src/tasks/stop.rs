@@ -329,7 +329,10 @@ pub(crate) fn resume_world() {
 
 /// The tests that keep a lock a copy takes, or take them all: one at a
 /// time, as one's copy would wait for what another keeps, or fail on it and
-/// name a lock that is not the one it kept.
+/// name a lock that is not the one it kept. And those that stop the world
+/// against a timeout, which takes `IN_TONDO`: the stoppers of one, taking
+/// `STOPPER` in turns as fast as they can, would keep another's stop from
+/// ever taking it before its timeout.
 #[cfg(test)]
 pub(super) static COPY_TESTS: Mutex<()> = Mutex::new(());
 
@@ -423,6 +426,7 @@ mod tests {
 
     #[test]
     fn one_stops_the_world_at_a_time() {
+        let _one = super::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         static INSIDE: AtomicUsize = AtomicUsize::new(0);
         let stoppers: Vec<_> = (0..4)
             .map(|_| {

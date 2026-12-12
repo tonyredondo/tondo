@@ -467,6 +467,7 @@ mod tests {
     /// without it, where it would wait for it until its timeout.
     #[test]
     fn a_stop_of_the_world_goes_on_while_a_task_waits_for_a_delivery() {
+        let _one = super::super::stop::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let wait = Arc::new(Wait { task: std::ptr::null_mut(), fired: AtomicUsize::new(NONE) });
         // The claim has no task to notify: the test marks the wait delivered
         // as its delivery would.
