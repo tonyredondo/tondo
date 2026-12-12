@@ -272,11 +272,13 @@ pub fn Archive.extract(self, into: String): !ArchiveError {
     // numbers of kinds are those of `files/extract.rs`.
     let all = self.listed.concat(self.hardLinks)
     let kinds = self.listed
-        .map(entry => match entry.kind {
-            EntryKind.File => 0
-            EntryKind.Directory => 1
-            EntryKind.Symlink => 2
-        })
+        .map(
+            entry => match entry.kind {
+                EntryKind.File => 0
+                EntryKind.Directory => 1
+                EntryKind.Symlink => 2
+            },
+        )
         .concat(self.hardLinks.map(_ => 3))
     let started = fsNative.extractStart(
         root,
