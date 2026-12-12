@@ -13735,6 +13735,14 @@ A replay that answered `openat2` with `ENOSYS`, so that cap-std resolved a
 component at a time with calls the recording already held, was weighed and
 not written: with `openat2` recorded, nothing needs it.
 
+`crates/tondo/tests/confinement.rs` records the extraction of each archive
+of its table in a debug build. It checks that the recording holds the
+calls of `openat2` on Linux, and replays it in a directory that holds only
+the program and the recording. A release build's extractions run under a
+filter of system calls that makes `openat2` fail: none of them extracts,
+so an ordinary run still resolves with `openat2`. `archive.to` and
+`natives_archive.to` run in the replay of the cases on both systems.
+
 A build of the workspace, as `cargo test --workspace` and
 `cargo clippy --workspace`, gives the compiler's cap-std `use-libc` too,
 as cargo unifies a crate's features among the packages it builds

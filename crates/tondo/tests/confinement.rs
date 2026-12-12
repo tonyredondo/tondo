@@ -132,6 +132,54 @@ fn extractions(dir: &Path) -> Vec<(String, &'static confinement::ExtractCase, co
     jobs
 }
 
+/// The same extractions in a debug build whose run is recorded and then
+/// replayed (toolchain 7.6): each call of the system an extraction makes
+/// below its root, cap-std's too, is in the recording, so the replay,
+/// which makes none of them, answers each archive as the run did with
+/// nothing left beside it but the executable and the recording. On Linux
+/// the recording holds the `openat2` calls that resolve the paths.
+#[test]
+fn archives_extract_the_same_in_a_replay() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("archives-replayed");
+    let jobs = extractions(&dir);
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "--debug", "main.to", "--output", "extracting"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let run = |variable: &str| {
+        let output = common::command(dir.join("extracting"))
+            .current_dir(&dir)
+            .env(variable, dir.join("calls"))
+            .output()
+            .unwrap();
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned(), output.stderr)
+    };
+    let (recorded, answers, stderr) = run("TONDO_RT_RECORD");
+    assert_eq!(recorded, Some(0), "{}", String::from_utf8_lossy(&stderr));
+    assert_eq!(answers.lines().count(), jobs.len(), "{answers}");
+    #[cfg(target_os = "linux")]
+    {
+        let (_, calls) = common::recorded_calls(&dir.join("calls"));
+        let openat2 = common::recorded_id("syscall") ^ libc::SYS_openat2 as u32;
+        let held = common::each_call(&calls).into_iter().filter(|&(_, id)| id == openat2).count();
+        assert!(held > 0, "the recording holds no call of `openat2`: the replay would make them itself");
+    }
+    // A call that got past the recorder would find no job, archive or root.
+    confinement::reopen(&dir);
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            std::fs::remove_dir_all(&path).unwrap();
+        } else if !path.ends_with("extracting") && !path.ends_with("calls") {
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
+    let (replayed, again, stderr) = run("TONDO_RT_REPLAY");
+    assert_eq!((replayed, &again), (Some(0), &answers), "{}", String::from_utf8_lossy(&stderr));
+}
+
 /// An ordinary run, of a release build that nothing records, still
 /// resolves each path below a root with the kernel's `openat2`: where that
 /// call answers that the path leaves the root, no archive is extracted,
