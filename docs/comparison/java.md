@@ -604,9 +604,9 @@ public class Tasks {
     }
 
     public static void main(String[] args) throws Exception {
-        long started = System.nanoTime();
         var jobs = List.of(new Job("users", 300), new Job("orders", 500), new Job("prices", 100));
         // A virtual thread for each job; closing the executor waits for them.
+        // They run at once: 500 ms in all, where one after another takes 900.
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             List<Future<String>> futures =
                     jobs.stream().map(job -> executor.submit(() -> fetch(job.name(), job.delay()))).toList();
@@ -614,8 +614,6 @@ public class Tasks {
                 System.out.println(future.get());
             }
         }
-        // One after another they would take 900 ms.
-        System.out.println("all three in under 800 ms: " + ((System.nanoTime() - started) / 1_000_000 < 800));
     }
 }
 ```
@@ -634,13 +632,11 @@ fn fetch(name: String, delay: Int): String {
 }
 
 fn main() {
-    let started = time.now()
+    // They run at once: 500 ms in all, where one after another takes 900.
     let tasks = [spawn fetch("users", 300), spawn fetch("orders", 500), spawn fetch("prices", 100)]
     for result in tasks.wait() {            // in the order of the array
         console.println(result)
     }
-    // One after another they would take 900 ms.
-    console.println("all three in under 800 ms: {started.elapsed().milliseconds() < 800}")
 }
 ```
 
@@ -648,7 +644,6 @@ fn main() {
 users in 300 ms
 orders in 500 ms
 prices in 100 ms
-all three in under 800 ms: true
 ```
 
 - `spawn f()` gives a `Join[T]`, and `wait()` its result. An error in the

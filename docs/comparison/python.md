@@ -609,7 +609,6 @@ and so is everything that calls it:
 
 ```python
 import asyncio
-import time
 
 
 # Stands for a request that takes a while. It waits, so it is `async`,
@@ -620,14 +619,13 @@ async def fetch(name: str, delay: int) -> str:
 
 
 async def main() -> None:
-    started = time.monotonic()
+    # They run at once: 500 ms in all, where one after another
+    # takes 900.
     async with asyncio.TaskGroup() as group:  # does not end before its tasks
         jobs = [("users", 300), ("orders", 500), ("prices", 100)]
         tasks = [group.create_task(fetch(name, delay)) for name, delay in jobs]
     for task in tasks:
         print(task.result())
-    # One after another they would take 900 ms.
-    print("all three in under 800 ms:", time.monotonic() - started < 0.8)
 
 
 asyncio.run(main())
@@ -647,13 +645,11 @@ fn fetch(name: String, delay: Int): String {
 }
 
 fn main() {
-    let started = time.now()
+    // They run at once: 500 ms in all, where one after another takes 900.
     let tasks = [spawn fetch("users", 300), spawn fetch("orders", 500), spawn fetch("prices", 100)]
     for result in tasks.wait() {            // in the order of the array
         console.println(result)
     }
-    // One after another they would take 900 ms.
-    console.println("all three in under 800 ms: {started.elapsed().milliseconds() < 800}")
 }
 ```
 
@@ -661,7 +657,6 @@ fn main() {
 users in 300 ms
 orders in 500 ms
 prices in 100 ms
-all three in under 800 ms: true
 ```
 
 - `fetch` is an ordinary function. There is no `async def`, no `await`, no

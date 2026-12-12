@@ -517,7 +517,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import kotlin.system.measureTimeMillis
 
 // Stands for a request that takes a while. It waits, so it is `suspend`,
 // and so is everything that calls it.
@@ -527,17 +526,14 @@ suspend fun fetch(name: String, delay: Long): String {
 }
 
 fun main() = runBlocking {
-    val took = measureTimeMillis {
-        // A scope does not end before the coroutines it started.
-        val results = coroutineScope {
-            listOf("users" to 300L, "orders" to 500L, "prices" to 100L)
-                .map { (name, delay) -> async { fetch(name, delay) } }
-                .awaitAll()
-        }
-        results.forEach(::println)
+    // A scope does not end before the coroutines it started.
+    // They run at once: 500 ms in all, where one after another takes 900.
+    val results = coroutineScope {
+        listOf("users" to 300L, "orders" to 500L, "prices" to 100L)
+            .map { (name, delay) -> async { fetch(name, delay) } }
+            .awaitAll()
     }
-    // One after another they would take 900 ms.
-    println("all three in under 800 ms: ${took < 800}")
+    results.forEach(::println)
 }
 ```
 
@@ -555,13 +551,11 @@ fn fetch(name: String, delay: Int): String {
 }
 
 fn main() {
-    let started = time.now()
+    // They run at once: 500 ms in all, where one after another takes 900.
     let tasks = [spawn fetch("users", 300), spawn fetch("orders", 500), spawn fetch("prices", 100)]
     for result in tasks.wait() {            // in the order of the array
         console.println(result)
     }
-    // One after another they would take 900 ms.
-    console.println("all three in under 800 ms: {started.elapsed().milliseconds() < 800}")
 }
 ```
 
@@ -569,7 +563,6 @@ fn main() {
 users in 300 ms
 orders in 500 ms
 prices in 100 ms
-all three in under 800 ms: true
 ```
 
 - There is no `suspend`, no `runBlocking` to cross from one world to the

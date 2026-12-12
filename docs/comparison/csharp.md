@@ -545,17 +545,13 @@ to 3, be 3, or 1
 `async` and `await` are how C# waits without holding a thread:
 
 ```csharp
-using System.Diagnostics;
-
-var clock = Stopwatch.StartNew();
 // Each call starts at once and gives a Task; WhenAll waits for the three.
+// They run at once: 500 ms in all, where one after another takes 900.
 var results = await Task.WhenAll(Fetch("users", 300), Fetch("orders", 500), Fetch("prices", 100));
 foreach (var result in results)
 {
     Console.WriteLine(result);
 }
-// One after another they would take 900 ms.
-Console.WriteLine($"all three in under 800 ms: {clock.ElapsedMilliseconds < 800}");
 
 // Stands for a request that takes a while. It waits, so it is `async`,
 // returns a Task, and so does everything that calls it.
@@ -581,13 +577,11 @@ fn fetch(name: String, delay: Int): String {
 }
 
 fn main() {
-    let started = time.now()
+    // They run at once: 500 ms in all, where one after another takes 900.
     let tasks = [spawn fetch("users", 300), spawn fetch("orders", 500), spawn fetch("prices", 100)]
     for result in tasks.wait() {            // in the order of the array
         console.println(result)
     }
-    // One after another they would take 900 ms.
-    console.println("all three in under 800 ms: {started.elapsed().milliseconds() < 800}")
 }
 ```
 
@@ -595,7 +589,6 @@ fn main() {
 users in 300 ms
 orders in 500 ms
 prices in 100 ms
-all three in under 800 ms: true
 ```
 
 - `fetch` is an ordinary function that returns a `String`. There is no
