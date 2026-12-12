@@ -30,13 +30,6 @@ impl Root {
         Dir::open_ambient_dir(path, cap_std::ambient_authority()).map(|dir| Root { dir })
     }
 
-    /// The directory at `relative`, as a root of its own: what is below it
-    /// stays below it, and it stays the directory it was when a parent is
-    /// replaced after.
-    pub fn narrow(&self, relative: &str) -> io::Result<Root> {
-        self.dir.open_dir(at(relative)).map(|dir| Root { dir })
-    }
-
     /// The regular file at `relative`, open to read.
     pub fn open_regular(&self, relative: &str) -> io::Result<std::fs::File> {
         self.open_file(relative, OpenOptions::new().read(true))
@@ -125,6 +118,13 @@ impl Root {
             false => self.dir.remove_file(path),
         }
     }
+}
+
+/// Whether a failure of a `Root` is a path that would leave it, which the
+/// system's own refusals, as a file the process may not open, are not:
+/// those carry the system's error number, and this one none.
+pub fn left(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::PermissionDenied && error.raw_os_error().is_none()
 }
 
 /// The name of the file a write of `name` goes through before its rename,
@@ -233,8 +233,6 @@ mod tests {
         for case in confinement::LISTINGS {
             let listed = root.names(case.path).map(sorted);
             seen.check("listing", case.path, outcome(listed), case.lists(), case.why);
-            let narrowed = root.narrow(case.path).and_then(|inner| inner.names("")).map(sorted);
-            seen.check("narrowing to", case.path, outcome(narrowed), case.lists(), case.why);
         }
         seen.none();
         assert_eq!(Outside::take(&layout), before);
@@ -289,34 +287,38 @@ mod tests {
         let layout = laid_out("removals");
         let before = Outside::take(&layout);
         let root = Root::open(&layout.root).unwrap();
-        let removed = |path: &str, recursive: bool| outcome(root.remove(path, recursive).map(|()| String::new()));
         let mut seen = Disagreements::default();
-        let through = "a removal below a link that leaves";
-        seen.check(
-            "removing",
-            "escape-dir/secret.txt",
-            removed("escape-dir/secret.txt", false),
-            Read::Refused,
-            through,
-        );
-        let below = "a removal below a link that leaves, from below";
-        seen.check(
-            "removing",
-            "dir/deep-escape-dir/nested.txt",
-            removed("dir/deep-escape-dir/nested.txt", false),
-            Read::Refused,
-            below,
-        );
-        for link in ["absolute-dir", "escape-dir", "escape-file"] {
-            let why = "a link is removed itself, not what it names";
-            seen.check("removing", link, removed(link, true), Read::Gives("".into()), why);
+        for case in confinement::REMOVALS {
+            let removed = outcome(root.remove(case.path, case.recursive).map(|()| String::new()));
+            let expected = if case.gone { Read::Gives("".into()) } else { Read::Refused };
+            seen.check("removing", case.path, removed, expected, case.why);
+            let there = std::fs::symlink_metadata(layout.root.join(case.path)).is_ok();
+            if case.gone && there {
+                seen.check("finding after removing", case.path, Read::Gives("".into()), Read::Missing, case.why);
+            }
         }
-        let why = "a directory is removed with its links, not what they name";
-        seen.check("removing", "dir", removed("dir", true), Read::Gives("".into()), why);
         seen.none();
-        for gone in ["absolute-dir", "escape-dir", "escape-file", "dir"] {
-            assert!(std::fs::symlink_metadata(layout.root.join(gone)).is_err(), "`{gone}` was not removed");
+        assert_eq!(Outside::take(&layout), before);
+    }
+
+    #[test]
+    fn directories_made_stay_inside_the_root() {
+        let layout = laid_out("directories");
+        let before = Outside::take(&layout);
+        let root = Root::open(&layout.root).unwrap();
+        let mut seen = Disagreements::default();
+        for case in confinement::DIRECTORIES {
+            let made = outcome(root.create_directories(case.path).map(|()| String::new()));
+            let expected = match case.write {
+                confinement::Write::Lands(place) => match layout.root.join(place).is_dir() {
+                    true => Read::Gives("".into()),
+                    false => Read::Missing,
+                },
+                confinement::Write::Refused => Read::Refused,
+            };
+            seen.check("making", case.path, made, expected, case.why);
         }
+        seen.none();
         assert_eq!(Outside::take(&layout), before);
     }
 
@@ -325,18 +327,8 @@ mod tests {
         let layout = laid_out("replaced");
         let before = Outside::take(&layout);
         let root = Root::open(&layout.root).unwrap();
-        let resolved = root.narrow("dir").unwrap();
         confinement::replace_parent(&layout);
         let mut seen = Disagreements::default();
-        let held = outcome(text(resolved.open_regular("nested.txt")));
-        let why = "a narrowed root keeps the directory it resolved";
-        seen.check(
-            "opening, below what was resolved,",
-            "nested.txt",
-            held,
-            Read::Gives(confinement::NESTED.into()),
-            why,
-        );
         let why = "the path resolved again meets the link that leaves";
         seen.check("opening", "dir/nested.txt", outcome(text(root.open_regular("dir/nested.txt"))), Read::Refused, why);
         seen.check("listing", "dir", outcome(root.names("dir").map(|_| String::new())), Read::Refused, why);
