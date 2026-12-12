@@ -6712,11 +6712,13 @@ región solapada y vuelve a estar disponible al terminar.
 Los argumentos de préstamo se resuelven y reservan de izquierda a derecha en su
 posición de evaluación. Desde esa reserva hasta el retorno, argumentos
 posteriores solo pueden crear préstamos compatibles sobre una región solapada;
-no pueden moverla ni obtener acceso exclusivo incompatible. El callee comienza
-después de resolver todos los argumentos. Si una evaluación falla antes, se
-liberan las reservas ya creadas y ningún préstamo escapa de la llamada. La regla
-especial para resolver varias regiones de un mismo origen sin detach intermedio
-se define en 16.4.
+no pueden moverla ni obtener acceso exclusivo incompatible. Lo mismo rige dentro
+de un argumento: un índice o una clave de su lugar se evalúa después de los
+pasos que lo preceden, que ya quedan reservados, y no puede reasignarlos ni
+prestarlos en exclusiva. El callee comienza después de resolver todos los
+argumentos. Si una evaluación falla antes, se liberan las reservas ya creadas y
+ningún préstamo escapa de la llamada. La regla especial para resolver varias
+regiones de un mismo origen sin detach intermedio se define en 16.4.
 
 ### 16.4 Préstamos de regiones
 
