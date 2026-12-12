@@ -8,7 +8,6 @@ use super::{ArrayHeader, Str, str_bytes, str_new};
 use crate::array_items;
 use crate::byte_array;
 use std::io::{ErrorKind, Read, Write};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn host<R: Send + 'static>(job: impl FnOnce() -> R + Send) -> R {
     super::io::host(false, job)
@@ -126,25 +125,14 @@ fn finish<T>(outcome: Outcome<T>, store: impl FnOnce(T)) -> i64 {
 // Whole files and directories
 // ---------------------------------------------------------------------------
 
-/// Whether a file is one `write_atomically` writes through,
-/// `.{name}.tondo-{process}-{count}`, which watches do not report.
-pub(crate) fn temporary(path: &std::path::Path) -> bool {
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else { return false };
-    let Some((_, rest)) = name.strip_prefix('.').and_then(|name| name.rsplit_once(".tondo-")) else { return false };
-    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-    rest.split_once('-').is_some_and(|(process, count)| digits(process) && digits(count))
-}
-
 /// Writes through a temporary file in the same directory and a rename: the
 /// file a link names, keeping the permissions of the one it replaces.
 fn write_atomically(path: &str, data: &[u8]) -> Outcome<()> {
     let real = std::fs::canonicalize(path).ok();
     let target = real.as_deref().unwrap_or(std::path::Path::new(path));
     let permissions = std::fs::metadata(target).ok().map(|m| m.permissions());
-    let name = target.file_name().ok_or(FsError::InvalidName)?.to_string_lossy();
-    static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    let unique = format!(".{name}.tondo-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
-    let temporary = target.with_file_name(unique);
+    let name = target.file_name().ok_or(FsError::InvalidName)?;
+    let temporary = target.with_file_name(crate::confined::temporary_name(name));
     let written = (|| {
         let mut file = std::fs::File::create(&temporary)?;
         if let Some(permissions) = permissions {
