@@ -1,0 +1,35 @@
+import std.console
+import std.env
+
+// A check that failed shows nothing after a `recover` that stopped its
+// panic: the index of a read that panicked is not known within the array
+// when the program goes on, so a write at that index keeps its check. On
+// the way that did not panic, the read shows it, and the write needs none.
+
+fn main() {
+    var xs: Array[Int] = []
+    let at = env.args().length() + 98
+    match recover {
+        let value = xs[at]
+        value
+    } {
+        ok(_) => console.println("missed read")
+        err(problem) => console.println(problem.code)
+    }
+    match recover { xs[at] = 1 } {
+        ok(_) => console.println("missed write")
+        err(problem) => console.println(problem.code)
+    }
+    var ys = [1, 2, 3]
+    ys.push(at)
+    let first = at / 1000
+    let value = ys[first]
+    ys[first] = value + 10
+    console.println("{ys[0]}")
+}
+
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: 11
+// expect-no-optimization: 19:24 unchecked
+// expect-optimization: 27:8 unchecked stays within its array

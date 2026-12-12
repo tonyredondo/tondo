@@ -1113,7 +1113,7 @@ impl Prover<'_> {
                             let Some(mut facts) = entry[block].clone() else { continue };
                             let mut tests = HashMap::new();
                             for statement in &self.body.blocks[block].stmts[..at] {
-                                self.step(statement, &mut facts, &mut tests);
+                                self.step(statement, &mut facts, &mut tests, true);
                             }
                             let Statement::Assign(_, rvalue, _) = &self.body.blocks[block].stmts[at] else { continue };
                             let (Rvalue::Binary(_, a, b) | Rvalue::Exact(_, a, b)) = &**rvalue else { continue };
@@ -1194,14 +1194,23 @@ impl Prover<'_> {
     /// rewriting what they prove when `rewrite` is set.
     fn exits(&mut self, block: usize, mut facts: Facts, rewrite: bool) -> Vec<(usize, Option<Facts>)> {
         let mut tests: HashMap<Local, Test> = HashMap::new();
+        let failing = checked_for_panic(&self.body.blocks[block]);
         let mut statements = std::mem::take(&mut self.body.blocks[block].stmts);
         let mut remarks = Vec::new();
         let mut reasons = Vec::new();
-        for statement in &mut statements {
+        // What holds on the way the check for a panic takes when the
+        // statement before it panicked (15.9).
+        let mut unwound = None;
+        for (at, statement) in statements.iter_mut().enumerate() {
             if rewrite {
                 self.rewrite(statement, &facts, &mut remarks, &mut reasons);
             }
-            self.step(statement, &mut facts, &mut tests);
+            if failing == Some(at) {
+                let mut before = facts.clone();
+                self.step(statement, &mut before, &mut HashMap::new(), false);
+                unwound = Some(before);
+            }
+            self.step(statement, &mut facts, &mut tests, true);
         }
         self.reasons.extend(reasons);
         self.body.blocks[block].stmts = statements;
@@ -1218,7 +1227,7 @@ impl Prover<'_> {
                 };
                 let (then, otherwise) = (then.0 as usize, otherwise.0 as usize);
                 let Some((op, a, b)) = test else {
-                    return vec![(then, Some(facts.clone())), (otherwise, Some(facts))];
+                    return vec![(then, Some(unwound.unwrap_or_else(|| facts.clone()))), (otherwise, Some(facts))];
                 };
                 let mut yes = facts.clone();
                 let mut no = facts;
@@ -1378,8 +1387,9 @@ impl Prover<'_> {
         }
     }
 
-    /// The facts after a statement.
-    fn step(&self, statement: &Statement, facts: &mut Facts, tests: &mut HashMap<Local, Test>) {
+    /// What a statement shows and changes; one that did not complete, as
+    /// one that panicked, shows nothing and may have changed what it would.
+    fn step(&self, statement: &Statement, facts: &mut Facts, tests: &mut HashMap<Local, Test>, completed: bool) {
         let forget_local = |facts: &mut Facts, tests: &mut HashMap<Local, Test>, local: Local| {
             tests.remove(&local);
             if self.relevant[local.0 as usize] {
@@ -1395,14 +1405,14 @@ impl Prover<'_> {
                 // `xs[i].a` and then `xs[i].b`, the fields of a copied
                 // element; not that it was not negative, which counts from
                 // the end. Before the statement assigns, which may change
-                // the index. A failed check that unwinds leads to cleanups
-                // only, which compare no index: `recover` and `defer` run
-                // functions of their own.
+                // the index. A failed check that unwinds goes the way of the
+                // check for a panic after the statement, which `exits` gives
+                // what held before it, as a `recover` goes on there.
                 let read = match &**rvalue {
                     Rvalue::Use(Operand::Copy(from)) => Some(from),
                     _ => None,
                 };
-                for checked in [Some(place), read].into_iter().flatten() {
+                for checked in [Some(place), read].into_iter().flatten().filter(|_| completed) {
                     if let Some(&Proj::Index(index, _)) = checked.path.first()
                         && self.array(checked.local)
                         && self.int(index)
@@ -1429,7 +1439,7 @@ impl Prover<'_> {
                     return;
                 }
                 let local = place.local;
-                if !self.int(local) {
+                if !self.int(local) || !completed {
                     forget_local(facts, tests, local);
                     if let Rvalue::Binary(op, a, b) = &**rvalue
                         && matches!(
@@ -1735,4 +1745,15 @@ fn order(successors: &[Vec<usize>]) -> (Vec<usize>, Vec<bool>) {
     }
     post.reverse();
     (post, heads)
+}
+
+/// The statement a check for a panic follows, when the block ends with one,
+/// `asked = Unwinding` and a branch on it to where the panic unwinds (15.9).
+fn checked_for_panic(block: &BlockData) -> Option<usize> {
+    let at = block.stmts.len().checked_sub(2)?;
+    let Statement::Assign(asked, rvalue, _) = &block.stmts[at + 1] else { return None };
+    if !matches!(**rvalue, Rvalue::Unwinding | Rvalue::UnwindingOwn) || !asked.path.is_empty() {
+        return None;
+    }
+    matches!(&block.terminator, Terminator::Branch(Operand::Copy(condition), ..) if condition == asked).then_some(at)
 }
