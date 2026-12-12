@@ -488,7 +488,8 @@ pub fn Decimal.divide(self, by: Decimal, decimals: Int, mode: Rounding = Roundin
 pub fn Decimal.scale(self): Int
 ```
 
-How many decimals the value has after the point.
+How many digits the value has after the point, ignoring trailing zeros.
+An integer such as `1e3` has scale zero.
 
 #### Decimal.toFloat
 

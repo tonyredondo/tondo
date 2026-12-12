@@ -1,0 +1,89 @@
+// Compact powers of ten must behave like ordinary decimal literals.
+// The last tests use scales too far apart to align in a machine Int.
+import std.hash
+import std.json
+import std.math
+
+fn main(): !(json.JsonError | math.MathError) {
+    let ten: math.Decimal = 10
+    let raised: math.Decimal = 1e1
+    let two: math.Decimal = 2
+    let one: math.Decimal = 1
+    let zero: math.Decimal = 0
+    // A very coarse rounding has a small answer.
+    assert(one.round(Int.Min) == zero)
+    for value in [
+        raised,
+        math.Decimal.parse("+10.00")?,
+        Number.fromInt[math.Decimal](10),
+        json.decode[math.Decimal]("10")?,
+        json.decode[math.Decimal]("1.0e1")?,
+        two * 5,
+        one + 9,
+        two - (-8),
+        one / 0.1,
+        ten.divide(1, 0),
+    ] {
+        assert(value == ten)
+        assert(value.scale() == 0)
+        let bytes = json.encode(value)?
+        assert(bytes == "10")
+        assert(hash.fnv64a(bytes.bytes()) == hash.fnv64a(json.encode(ten)?.bytes()))
+        assert(json.decode[math.Decimal](bytes)? == value)
+    }
+    for value in [math.Decimal.parse("-0e10000")?, two - two, zero * ten, zero.divide(ten, 7)] {
+        assert(value == zero and value.scale() == 0 and "{value}" == "0")
+    }
+    let million: math.Decimal = 1e6
+    assert(million + 0.05 == 1000000.05)
+    assert(million - 1 == 999999)
+    assert(zero - million == -1000000)
+    assert(million / 8 == 125000)
+    assert(one.divide(two, Int.Max) == 0.5)
+    assert(one.divide(8, Int.Max) == 0.125)
+    assert("{one.divide(3, 80)}" == "0.{"3".repeat(80)}")
+    assert(one.divide(3, Int.Min) == zero)
+    assert(one.round(-2, mode: math.Rounding.Up) == 100)
+    let negative: math.Decimal = -1
+    assert(negative.round(-2, mode: math.Rounding.Floor) == -100)
+    assert(negative.round(-2, mode: math.Rounding.Ceiling) == zero)
+    assert(math.Decimal.parse("150e2")?.round(-4) == 20000)
+    assert(math.Decimal.parse("250e2")?.round(-4) == 20000)
+    assert(million.toFloat() == 1000000.0)
+    assert(math.Decimal.parse("-12.50")?.toFloat() == -12.5)
+    // Compare signed arithmetic at unlike scales with integer arithmetic
+    // in thousandths. Both inputs can have a trailing factor of ten.
+    for a in -10..11 {
+        let left = math.Decimal.parse("{a}e3")?
+        for b in -10..11 {
+            let right = math.Decimal.parse("{b}e-3")?
+            let units = a * 1000000
+            assert((left < right) == (units < b))
+            assert(left + right == math.Decimal.parse("{units + b}e-3")?)
+            assert(left - right == math.Decimal.parse("{units - b}e-3")?)
+            assert(left * right == Number.fromInt[math.Decimal](a * b))
+        }
+    }
+    let large: math.Decimal = 1e10000
+    let small: math.Decimal = 1e-10000
+    assert(large * small == one)
+    assert(large.divide(8, 2) * 8 == large)
+    assert(json.decode[math.Decimal](json.encode(large)?)? == large)
+    assert(json.decode[math.Decimal](json.encode(small)?)? == small)
+    var high = ten
+    var low: math.Decimal = 0.1
+    for _ in 0..62 {
+        high = high * high
+        low = low * low
+    }
+    assert(high > low and low > zero and high > ten)
+    assert(high * low == one)
+    assert(high + zero == high and zero - low < zero)
+    assert(low.round(0) == zero)
+    assert(low.divide(high, 0, mode: math.Rounding.Ceiling) == one)
+    assert(high / high == one)
+    assert((high / low) * low == high)
+    assert((high * high) * low == high)
+}
+
+// expect-exit: 0
