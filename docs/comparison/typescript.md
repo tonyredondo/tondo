@@ -532,14 +532,12 @@ async function fetchOne(name: string, delay: number): Promise<string> {
   return `${name} in ${delay} ms`;
 }
 
-const started = performance.now();
 // Each call starts at once; Promise.all waits for the three.
+// They run at once: 500 ms in all, where one after another takes 900.
 const results = await Promise.all([fetchOne("users", 300), fetchOne("orders", 500), fetchOne("prices", 100)]);
 for (const result of results) {
   console.log(result);
 }
-// One after another they would take 900 ms.
-console.log("all three in under 800 ms:", performance.now() - started < 800);
 ```
 
 Tondo has one kind of function. Any of them can wait, and doing several
@@ -556,13 +554,11 @@ fn fetch(name: String, delay: Int): String {
 }
 
 fn main() {
-    let started = time.now()
+    // They run at once: 500 ms in all, where one after another takes 900.
     let tasks = [spawn fetch("users", 300), spawn fetch("orders", 500), spawn fetch("prices", 100)]
     for result in tasks.wait() {            // in the order of the array
         console.println(result)
     }
-    // One after another they would take 900 ms.
-    console.println("all three in under 800 ms: {started.elapsed().milliseconds() < 800}")
 }
 ```
 
@@ -570,7 +566,6 @@ fn main() {
 users in 300 ms
 orders in 500 ms
 prices in 100 ms
-all three in under 800 ms: true
 ```
 
 - No `async`, no `await`, no `Promise<T>` in a signature. A function that

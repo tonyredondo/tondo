@@ -539,17 +539,14 @@ func fetch(_ name: String, _ delay: Int) async -> String {
     return "\(name) in \(delay) ms"
 }
 
-let clock = ContinuousClock()
-let started = clock.now
 // Three child tasks, which this scope does not leave before they end.
+// They run at once: 500 ms in all, where one after another takes 900.
 async let users = fetch("users", 300)
 async let orders = fetch("orders", 500)
 async let prices = fetch("prices", 100)
 for result in await [users, orders, prices] {
     print(result)
 }
-// One after another they would take 900 ms.
-print("all three in under 800 ms: \(clock.now - started < .milliseconds(800))")
 ```
 
 Tondo's is the same structure, without `async`. `fetch` is an ordinary
@@ -566,13 +563,11 @@ fn fetch(name: String, delay: Int): String {
 }
 
 fn main() {
-    let started = time.now()
+    // They run at once: 500 ms in all, where one after another takes 900.
     let tasks = [spawn fetch("users", 300), spawn fetch("orders", 500), spawn fetch("prices", 100)]
     for result in tasks.wait() {            // in the order of the array
         console.println(result)
     }
-    // One after another they would take 900 ms.
-    console.println("all three in under 800 ms: {started.elapsed().milliseconds() < 800}")
 }
 ```
 
@@ -580,7 +575,6 @@ fn main() {
 users in 300 ms
 orders in 500 ms
 prices in 100 ms
-all three in under 800 ms: true
 ```
 
 - No `async`, no `await`, and no `Task { }` to cross from code that is not

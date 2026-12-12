@@ -581,7 +581,7 @@ the ones it started:
 
 ```rust
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Stands for a request that takes a while.
 fn fetch(name: &str, delay: u64) -> String {
@@ -590,9 +590,9 @@ fn fetch(name: &str, delay: u64) -> String {
 }
 
 fn main() {
-    let started = Instant::now();
     let jobs = [("users", 300), ("orders", 500), ("prices", 100)];
     // A scope does not end before the threads it started: they may borrow from it.
+    // They run at once: 500 ms in all, where one after another takes 900.
     let results: Vec<String> = thread::scope(|scope| {
         let handles: Vec<_> = jobs.iter().map(|&(name, delay)| scope.spawn(move || fetch(name, delay))).collect();
         handles.into_iter().map(|handle| handle.join().unwrap()).collect()
@@ -600,8 +600,6 @@ fn main() {
     for result in results {
         println!("{result}");
     }
-    // One after another they would take 900 ms.
-    println!("all three in under 800 ms: {}", started.elapsed() < Duration::from_millis(800));
 }
 ```
 
@@ -621,13 +619,11 @@ fn fetch(name: String, delay: Int): String {
 }
 
 fn main() {
-    let started = time.now()
+    // They run at once: 500 ms in all, where one after another takes 900.
     let tasks = [spawn fetch("users", 300), spawn fetch("orders", 500), spawn fetch("prices", 100)]
     for result in tasks.wait() {            // in the order of the array
         console.println(result)
     }
-    // One after another they would take 900 ms.
-    console.println("all three in under 800 ms: {started.elapsed().milliseconds() < 800}")
 }
 ```
 
@@ -635,7 +631,6 @@ fn main() {
 users in 300 ms
 orders in 500 ms
 prices in 100 ms
-all three in under 800 ms: true
 ```
 
 - `spawn f()` gives a `Join[T]`, and `wait()` its result. An error or a

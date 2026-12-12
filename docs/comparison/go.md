@@ -631,13 +631,13 @@ func fetch(name string, delay int) string {
 }
 
 func main() {
-	started := time.Now()
 	jobs := []struct {
 		name  string
 		delay int
 	}{{"users", 300}, {"orders", 500}, {"prices", 100}}
 	results := make([]string, len(jobs)) // a place for each result, by index
 	var wg sync.WaitGroup
+	// They run at once: 500 ms in all, where one after another takes 900.
 	for i, job := range jobs {
 		wg.Add(1)
 		go func() {
@@ -649,8 +649,6 @@ func main() {
 	for _, result := range results {
 		fmt.Println(result)
 	}
-	// One after another they would take 900 ms.
-	fmt.Println("all three in under 800 ms:", time.Since(started) < 800*time.Millisecond)
 }
 ```
 
@@ -668,13 +666,11 @@ fn fetch(name: String, delay: Int): String {
 }
 
 fn main() {
-    let started = time.now()
+    // They run at once: 500 ms in all, where one after another takes 900.
     let tasks = [spawn fetch("users", 300), spawn fetch("orders", 500), spawn fetch("prices", 100)]
     for result in tasks.wait() {            // in the order of the array
         console.println(result)
     }
-    // One after another they would take 900 ms.
-    console.println("all three in under 800 ms: {started.elapsed().milliseconds() < 800}")
 }
 ```
 
@@ -682,7 +678,6 @@ fn main() {
 users in 300 ms
 orders in 500 ms
 prices in 100 ms
-all three in under 800 ms: true
 ```
 
 - `spawn f()` gives a `Join[T]`, the task and its result. `job.wait()` is
