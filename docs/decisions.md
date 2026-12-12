@@ -14269,7 +14269,13 @@ instead: once the end of the host's futures begins, a job refused a
 thread waits there, and the drain starts threads for the jobs queued, or
 runs them itself. It drains again after the runtime of HTTP closes, for
 what the threads that are neither tasks nor turns gave the pool after the
-first drain, as the closes of what a process's feeder let go of.
+first drain, as the closes of what a process's feeder let go of. The
+drains own the queue until the last one returns, which it marks under the
+lock that a refused start takes to give the start back: a job refused a
+thread after it, as a close that such a thread gives as the end joins the
+threads, ends the program, as on main, rather than wait in a queue that
+no drain will look at, which the sixth round of the heap check's reviews
+found. The mark goes as the library starts again.
 
 ## A library's end asks the system for a thread for a second
 

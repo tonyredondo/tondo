@@ -27,9 +27,13 @@ struct Pool {
     /// Closes that run on threads of their own (`alone`), which a drain
     /// waits for too.
     alone: usize,
+    /// Set as the last drain of a library's end returns, until the library
+    /// starts again: no drain will look at the queue then.
+    last_drained: bool,
 }
 
-static POOL: Mutex<Pool> = Mutex::new(Pool { jobs: VecDeque::new(), idle: 0, threads: 0, starting: 0, alone: 0 });
+static POOL: Mutex<Pool> =
+    Mutex::new(Pool { jobs: VecDeque::new(), idle: 0, threads: 0, starting: 0, alone: 0, last_drained: false });
 static WORK: Condvar = Condvar::new();
 /// Threads for short host work; work that may wait indefinitely, such as
 /// reading a terminal or a pipe, may always start another.
@@ -180,17 +184,29 @@ fn wait_in<T>(context: bool, future: impl std::future::Future<Output = T>) -> Op
 /// it, or what it closes; so a job queued has a thread idle, or one that
 /// starts, for it, and a later job may count on that thread. Once a
 /// library's end has begun to end its host's futures, the job waits in the
-/// queue instead, as the drain that comes next owns it: it starts threads
-/// for the jobs queued, or runs them itself.
+/// queue instead, as long as a drain is to come, which owns it: it starts
+/// threads for the jobs queued, or runs them itself. After the last drain,
+/// none will, and the program ends again.
 pub(crate) fn submit(job: Job, long: bool) {
     submit_in(locked_pool(), job, long);
 }
 
 /// `submit`, under the pool's lock taken already.
 fn submit_in(pool: MutexGuard<'_, Pool>, job: Job, long: bool) {
-    if queue_in(pool, job, long).is_err() && !super::server::ending() {
+    if let Err(refused) = queue_in(pool, job, long)
+        && !refused.drain_to_come
+    {
         super::panics::runtime_fault("cannot start a thread");
     }
+}
+
+/// A thread of the pool that the system did not start: why, and whether a
+/// drain of a library's end will still look at the queue, where the job
+/// that asked for it waits.
+#[cfg_attr(test, derive(Debug))]
+struct NotStarted {
+    error: std::io::Error,
+    drain_to_come: bool,
 }
 
 /// Queues a job, under the pool's lock taken already, and starts a thread
@@ -198,7 +214,7 @@ fn submit_in(pool: MutexGuard<'_, Pool>, job: Job, long: bool) {
 /// bound of short work only for `long` work. A thread the system will not
 /// start leaves the job queued and gives why, for `submit` to end the
 /// program or leave it to the drain.
-fn queue_in(mut pool: MutexGuard<'_, Pool>, job: Job, long: bool) -> std::io::Result<()> {
+fn queue_in(mut pool: MutexGuard<'_, Pool>, job: Job, long: bool) -> Result<(), NotStarted> {
     pool.jobs.push_back(job);
     if pool.idle + pool.starting >= pool.jobs.len() {
         drop(pool);
@@ -212,18 +228,27 @@ fn queue_in(mut pool: MutexGuard<'_, Pool>, job: Job, long: bool) -> std::io::Re
 }
 
 /// Starts a thread of the pool, counted as starting until it takes the
-/// pool's lock, and not at all when the system will not start it.
-fn start(mut pool: MutexGuard<'_, Pool>) -> std::io::Result<()> {
+/// pool's lock, and not at all when the system will not start it. Whether
+/// a drain is to come is read under the lock that takes the start back,
+/// which the last drain takes as it returns: it returns only with no job
+/// queued nor thread starting, so a job queued before has a drain.
+fn start(mut pool: MutexGuard<'_, Pool>) -> Result<(), NotStarted> {
     pool.threads += 1;
     pool.starting += 1;
     drop(pool);
-    let started = super::tasks::try_spawn_thread(Some(256 * 1024), serve);
-    if started.is_err() {
-        let mut pool = locked_pool();
-        pool.threads -= 1;
-        pool.starting -= 1;
-    }
-    started.map(drop)
+    let Err(error) = super::tasks::try_spawn_thread(Some(256 * 1024), serve) else {
+        return Ok(());
+    };
+    let mut pool = locked_pool();
+    pool.threads -= 1;
+    pool.starting -= 1;
+    Err(NotStarted { error, drain_to_come: super::server::ending() && !pool.last_drained })
+}
+
+/// The library starts again: the drains of its next end own the queue
+/// again.
+pub(crate) fn open() {
+    locked_pool().last_drained = false;
 }
 
 fn locked_pool() -> MutexGuard<'static, Pool> {
@@ -245,12 +270,17 @@ fn locked_pool() -> MutexGuard<'static, Pool> {
 /// one that waits on a job behind it then waits for good. Its first wait
 /// is noted (`tasks::stalls::note_now`), for a test to end what a job waits on
 /// only then, and after it its return, named by what it left queued or
-/// running, which a test checks is nothing.
-pub(crate) fn drain() {
+/// running, which a test checks is nothing. The `last` drain marks its
+/// return under the lock of its last look: a thread refused after it ends
+/// the program, as no drain would run its job.
+pub(crate) fn drain(last: bool) {
     let (mut noted, mut refused_since) = (false, None);
     loop {
-        let pool = locked_pool();
+        let mut pool = locked_pool();
         if pool.jobs.is_empty() && pool.idle == pool.threads && pool.alone == 0 {
+            if last {
+                pool.last_drained = true;
+            }
             if noted {
                 let left = pool.jobs.len() + pool.threads - pool.idle + pool.alone;
                 super::tasks::stalls::note_now(&format!("drained-{left}"));
@@ -264,7 +294,7 @@ pub(crate) fn drain() {
         if !pool.jobs.is_empty() && pool.idle + pool.starting == 0 {
             match start(pool) {
                 Ok(()) => refused_since = None,
-                Err(error) => {
+                Err(NotStarted { error, .. }) => {
                     let since = *refused_since.get_or_insert_with(std::time::Instant::now);
                     if !super::tasks::refused_for_now(&error) || since.elapsed() >= super::tasks::END_WAIT {
                         refused_since = None;
@@ -2371,7 +2401,7 @@ mod tests {
     fn draining() -> std::sync::mpsc::Receiver<()> {
         let (drained, returned) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            super::drain();
+            super::drain(false);
             let _ = drained.send(());
         });
         returned
@@ -2584,18 +2614,48 @@ mod tests {
         if !in_own_process("a_close_queued_after_the_drain_runs_before_the_end_goes_on", None) {
             return;
         }
+        // In the library's first life, and in the next, whose end's drains
+        // own the queue as the first's did.
+        for life in ["first", "second"] {
+            let closed = latch();
+            let stream = closes(None, &closed, false, None, super::Mode::Long);
+            let queued = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let queueing = queued.clone();
+            *crate::tasks::BETWEEN_DRAINS.lock().unwrap() = Some(Box::new(move || {
+                crate::tasks::THREADS_REFUSE_NEXT.store(1, SeqCst);
+                super::close_later(vec![stream]);
+                queueing.store(super::locked_pool().jobs.len() == 1, SeqCst);
+            }));
+            crate::tasks::stop_runtime();
+            assert!(queued.load(SeqCst), "the close was not left queued after the drain in the {life} life");
+            assert!(
+                set_within(&closed, std::time::Duration::ZERO),
+                "the close queued after the drain did not run in the {life} life"
+            );
+        }
+    }
+
+    /// A close given after the last drain of a library's end, as by a
+    /// thread that is neither a task nor a turn, whose thread the system
+    /// refuses, ends the program, as on main: no drain would run it.
+    #[test]
+    fn a_close_refused_a_thread_after_the_last_drain_ends_the_program() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let path = "io::tests::a_close_refused_a_thread_after_the_last_drain_ends_the_program";
+        if !crate::alone_in_process(path, |status, out, err| {
+            assert!(crate::aborted(status), "the close refused a thread did not end the program:\n{out}\n{err}");
+            assert!(err.contains("cannot start a thread"), "the program did not say why it ended:\n{err}");
+        }) {
+            return;
+        }
         let closed = latch();
         let stream = closes(None, &closed, false, None, super::Mode::Long);
-        let queued = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let queueing = queued.clone();
-        *crate::tasks::BETWEEN_DRAINS.lock().unwrap() = Some(Box::new(move || {
+        *crate::tasks::AFTER_DRAINS.lock().unwrap() = Some(Box::new(move || {
             crate::tasks::THREADS_REFUSE_NEXT.store(1, SeqCst);
             super::close_later(vec![stream]);
-            queueing.store(super::locked_pool().jobs.len() == 1, SeqCst);
         }));
         crate::tasks::stop_runtime();
-        assert!(queued.load(SeqCst), "the close was not left queued after the drain");
-        assert!(set_within(&closed, std::time::Duration::ZERO), "the close queued after the drain did not run");
+        println!("the close refused a thread after the last drain was left queued");
     }
 
     /// A thread of the runtime that reads the console's input once `go` is

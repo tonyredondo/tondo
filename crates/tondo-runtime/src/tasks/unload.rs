@@ -54,7 +54,7 @@ pub(crate) fn stop_runtime() {
     // pool's jobs end, while what they wait on runs and before the runtime
     // of HTTP that closing may wait in ends.
     crate::server::end_host_futures();
-    crate::io::drain();
+    crate::io::drain(false);
     #[cfg(test)]
     if let Some(between) = BETWEEN_DRAINS.lock().unwrap_or_else(|e| e.into_inner()).take() {
         between();
@@ -69,8 +69,10 @@ pub(crate) fn stop_runtime() {
     crate::http::close();
     // What those threads gave the pool after the drain, as the closes of
     // what a feeder's poll let go: when the system gave no thread for them,
-    // they wait in its queue, which this drain owns as the first did.
-    crate::io::drain();
+    // they wait in its queue, which this drain owns as the first did. Once
+    // it returns, none does: a thread refused after it ends the host, as
+    // on main.
+    crate::io::drain(true);
     #[cfg(test)]
     if let Some(after) = AFTER_DRAINS.lock().unwrap_or_else(|e| e.into_inner()).take() {
         after();
@@ -130,6 +132,7 @@ pub(crate) fn stop_runtime() {
     crate::profiling::restart();
     HOST_TURNS.open();
     crate::server::allow_host_futures();
+    crate::io::open();
     crate::http::open();
     STOPPING.store(false, Ordering::Release);
 }
