@@ -10,7 +10,8 @@ name: diag red library
 # then the test. On a push to this branch, with the sides below, as a
 # workflow only on a branch cannot be run by hand. The library stays
 # loaded when a runtime of HTTP is built after the stop dropped its own:
-# the side `mend` is bb881b78 with red1.patch, the mend of that, applied.
+# the side `mend` is bb881b78 with red1.patch, the series that mends it
+# as of 3fe6d960, whose tree it makes, applied.
 on:
   push:
     branches: [diag-red-library]
