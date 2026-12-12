@@ -197,10 +197,8 @@ pub(super) fn compiled_holds(table: &Table, frames: &[Frame], code: u64, names: 
         names.iter().map(|name| bound.iter().find(|(b, ..)| b.name == *name).map(|(_, a, _)| *a as u64)).collect();
     let addresses = addresses?;
     let _outside = crate::replay::Outside::enter();
-    let before = set_showing(true);
-    let held = unsafe { crate::compiled::condition(code, addresses.as_ptr() as u64) };
-    set_showing(before);
-    Some(held)
+    let _showing = Showing::enter();
+    Some(unsafe { crate::compiled::condition(code, addresses.as_ptr() as u64) })
 }
 
 /// When a breakpoint stops by its count of hits: at the `n`th, from it on,

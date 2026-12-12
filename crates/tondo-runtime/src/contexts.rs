@@ -223,6 +223,10 @@ pub(crate) struct Field {
 /// The contexts of `task`, which runs no Tondo code meanwhile.
 pub(crate) unsafe fn described(task: *mut crate::tasks::Task) -> Vec<Described> {
     let Some(task) = (unsafe { task.as_ref() }) else { return Vec::new() };
+    // Even looking up the table can run the program's code: the first
+    // look makes the initial records. Its probes must not park the very
+    // thread that answers the debugger and lets the tasks go on.
+    let _showing = crate::debugger::Showing::enter();
     let table = table(Some(&task.context));
     let mut out = Vec::new();
     for (index, entry) in entries().iter().enumerate() {

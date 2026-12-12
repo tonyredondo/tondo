@@ -19,6 +19,7 @@ mod bindings;
 mod commands;
 mod expression;
 mod stopping;
+pub(crate) use bindings::Showing;
 use bindings::*;
 pub(crate) use commands::*;
 pub(crate) use stopping::*;

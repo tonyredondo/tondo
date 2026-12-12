@@ -1751,6 +1751,7 @@ fn debug_adapter_runs_a_test() {
     };
     assert_eq!(shown(&scopes[0]["variablesReference"]), [r#""sum" = "3""#, r#""base" = "1""#]);
     assert_eq!(shown(&scopes[1]["variablesReference"]), [r#""unused" = "5""#]);
+    assert!(shown(&scopes[2]["variablesReference"]).is_empty());
     // The failing assertion stops on its line again as it reports.
     let mut said = String::new();
     send("continue", json!({ "threadId": 1 }));
@@ -1768,6 +1769,120 @@ fn debug_adapter_runs_a_test() {
     send("disconnect", json!({}));
     drop(input);
     child.wait().unwrap();
+}
+
+/// The test can be the first code in the program to look at a context,
+/// simply by opening its scope, even when it never reads the context.
+#[test]
+fn debug_adapter_opens_an_unread_context_in_a_standalone_test() {
+    let source = r#"context Marker = {
+    id: String = ""
+}
+
+test single {
+    let answer = 42
+    assert(answer == 42)
+}
+"#;
+    let (mut adapter, thread, frames) = Adapter::in_test("dapunread", source, "single", 7);
+    let shown = adapter.expand_scopes(&frames[0]["id"], &["Locals", "Context"]);
+    assert_eq!(shown["Locals"][0]["value"], "42", "{shown}");
+    let fields = adapter.marker(&shown);
+    assert_eq!(fields[0]["value"], "\"\"", "{fields}");
+    adapter.pass(&thread);
+}
+
+/// Opening each scope, including each enclosing suite, leaves the stopped
+/// task able to step and continue. A computed default stays unevaluated.
+#[test]
+fn debug_adapter_opens_every_scope_of_a_suite_test() {
+    let source = r#"import std.http
+
+fn initial(): String {
+    "computed"
+}
+
+context Marker = {
+    id: String = ""
+    later: String = initial()
+}
+
+suite files {
+    let _outer = 7
+
+    suite fileServerHttp {
+        let client = http.Client()
+        let _unused = 5
+
+        test downloadsFiles {
+            var app = http.App()
+            app.get("/file", _ => http.Reply.text("ok"))
+            let server = app.start(port: 0)?
+            defer server.stop()
+            let response = client.get("{server.url()}/file")?
+            let status = response.status()
+            assert(status == 200)
+        }
+    }
+}
+"#;
+    let (mut adapter, thread, frames) =
+        Adapter::in_test("dapcontexts", source, "files::fileServerHttp::downloadsFiles", 25);
+    let shown = adapter.expand_scopes(&frames[0]["id"], &["Locals", "suite fileServerHttp", "suite files", "Context"]);
+    let locals = shown["Locals"].as_array().unwrap();
+    assert!(locals.iter().any(|binding| binding["name"] == "client"), "{shown}");
+    assert!(locals.iter().any(|binding| binding["name"] == "response"), "{shown}");
+    assert_eq!(shown["suite fileServerHttp"][0]["value"], "5", "{shown}");
+    assert_eq!(shown["suite files"][0]["value"], "7", "{shown}");
+    let fields = adapter.marker(&shown);
+    assert_eq!(fields[0]["value"], "\"\"", "{fields}");
+    assert_eq!(fields[1]["value"], "(computed when first read)", "{fields}");
+    adapter.ask("next", json!({ "threadId": thread }));
+    let stopped = adapter.until("stopped");
+    assert_eq!(stopped["reason"], "step", "{stopped}");
+    assert_eq!(stopped["threadId"], thread, "{stopped}");
+    adapter.pass(&thread);
+}
+
+#[test]
+fn debug_adapter_shows_an_inherited_context_and_a_default_already_read() {
+    let source = r#"context Marker = {
+    id: String = ""
+}
+
+fn read(): String {
+    let value = Marker.id
+    value
+}
+
+test inherited {
+    with Marker { id: "in-test" }
+    let job = spawn read()
+    assert(job.wait() == "in-test")
+}
+
+test warm {
+    let value = Marker.id
+    assert(value == "")
+}
+"#;
+    let (mut adapter, thread, frames) = Adapter::in_test("dapinherited", source, "inherited", 7);
+    let shown = adapter.expand_scopes(&frames[0]["id"], &["Locals", "Context"]);
+    let fields = adapter.marker(&shown);
+    let value = fields[0]["value"].as_str().unwrap();
+    assert!(
+        value.starts_with("\"in-test\"  (with at ") && value.ends_with("main_test.to:11:5 in test inherited)"),
+        "{value}"
+    );
+    assert_eq!(frames[1]["name"], "spawned at", "{frames}");
+    adapter.expand_scopes(&frames[2]["id"], &[]);
+    adapter.pass(&thread);
+
+    let (mut adapter, thread, frames) = Adapter::in_test("dapinherited", source, "warm", 18);
+    let shown = adapter.expand_scopes(&frames[0]["id"], &["Locals", "Context"]);
+    let fields = adapter.marker(&shown);
+    assert_eq!(fields[0]["value"], "\"\"", "{fields}");
+    adapter.pass(&thread);
 }
 
 #[test]
@@ -2125,7 +2240,18 @@ fn debug_adapter_watches_and_pages() {
     // the present again.
     ask("stepBack", json!({ "threadId": 1 }));
     assert_eq!(ask("", Value::Null)["reason"], "step");
-    assert_eq!(ask("stackTrace", json!({ "threadId": 1 }))["stackFrames"][0]["line"], 17);
+    let stack = ask("stackTrace", json!({ "threadId": 1 }));
+    assert_eq!(stack["stackFrames"][0]["line"], 17);
+    // History keeps bindings only for the innermost frame. The caller
+    // still has its scopes and can show the task's contexts.
+    let caller = &stack["stackFrames"][1];
+    assert_eq!(caller["name"], "main", "{stack}");
+    let scopes = ask("scopes", json!({ "frameId": caller["id"] }));
+    assert_eq!(scopes["scopes"][0]["name"], "Locals", "{scopes}");
+    let context = &scopes["scopes"][1];
+    assert_eq!(context["name"], "Context", "{scopes}");
+    let values = ask("variables", json!({ "variablesReference": context["variablesReference"] }));
+    assert_eq!(values["variables"], json!([]), "{values}");
     ask("next", json!({ "threadId": 1 }));
     ask("", Value::Null);
     assert_eq!(ask("stackTrace", json!({ "threadId": 1 }))["stackFrames"][0]["line"], 13);
@@ -4726,10 +4852,9 @@ fn a_breakpoint_stops_one_task_of_a_release_build() {
     assert_eq!(stack["stackFrames"][1]["line"], 25, "{stack}");
     assert!(top["source"]["path"].as_str().unwrap().ends_with("orders.to"), "{stack}");
     let frame = top["id"].clone();
-    let scopes = adapter.ask("scopes", json!({ "frameId": frame }));
-    let locals = scopes["scopes"][0]["variablesReference"].clone();
-    let variables = adapter.ask("variables", json!({ "variablesReference": locals }));
-    let order = &variables["variables"][0];
+    let variables = adapter.expand_scopes(&frame, &["Locals", "Context"]);
+    assert_eq!(variables["Context"], json!([]), "{variables}");
+    let order = &variables["Locals"][0];
     assert_eq!((order["name"].as_str(), order["type"].as_str()), (Some("order"), Some("Order")), "{variables}");
     let parts = adapter.ask("variables", json!({ "variablesReference": order["variablesReference"] }));
     let id = parts["variables"][0]["value"].as_str().unwrap().parse::<u64>().unwrap();
@@ -4743,8 +4868,12 @@ fn a_breakpoint_stops_one_task_of_a_release_build() {
     assert_eq!(total["result"], "10.0", "{total}");
     // The caller's frame, with what it holds in registers.
     let caller = stack["stackFrames"][1]["id"].clone();
+    let shown = adapter.expand_scopes(&caller, &["Locals", "Context"]);
+    assert_eq!(shown["Context"], json!([]), "{shown}");
     let round = adapter.ask("evaluate", json!({ "expression": "round", "frameId": caller, "context": "watch" }));
     assert_eq!(round["result"], id.to_string(), "{round}");
+    let locals = shown["Locals"].as_array().unwrap();
+    assert!(locals.iter().any(|v| v["name"] == "round" && v["value"] == round["result"]), "{shown}");
 
     // The rest of the program goes on.
     let length = || std::fs::metadata(&printed).unwrap().len();
@@ -7185,6 +7314,69 @@ impl Adapter {
         }
     }
 
+    /// Stops at a verified breakpoint in a single test and removes it
+    /// before stepping, as one line can have several probes.
+    fn in_test(project: &str, source: &str, name: &str, line: u64) -> (Self, Value, Value) {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(project);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/main.to"), "fn main() {}\n").unwrap();
+        let file = dir.join("src/main_test.to");
+        std::fs::write(&file, source).unwrap();
+        let mut adapter = Self::start();
+        adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+        let test = format!("{project}::unit::{project}::{name}");
+        adapter.ask("launch", json!({ "program": ".", "cwd": dir, "test": test }));
+        let source = json!({ "path": file });
+        let set = adapter.ask("setBreakpoints", json!({ "source": source, "breakpoints": [{ "line": line }] }));
+        assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
+        adapter.ask("configurationDone", json!({}));
+        let stop = adapter.until("stopped");
+        assert_eq!(stop["reason"], "breakpoint", "{stop}");
+        let thread = stop["threadId"].clone();
+        let frames = adapter.ask("stackTrace", json!({ "threadId": thread }))["stackFrames"].take();
+        assert_eq!(frames[0]["line"], line, "{frames}");
+        adapter.ask("setBreakpoints", json!({ "source": source, "breakpoints": [] }));
+        (adapter, thread, frames)
+    }
+
+    /// Ask for the variables of every scope the adapter offers, including
+    /// any new one. Check the names separately so a missing scope fails too.
+    fn expand_scopes(&mut self, frame: &Value, expected: &[&str]) -> Value {
+        let scopes = self.ask("scopes", json!({ "frameId": frame }));
+        let mut shown = json!({});
+        let mut names = Vec::new();
+        for scope in scopes["scopes"].as_array().unwrap() {
+            let name = scope["name"].as_str().unwrap();
+            let reference = &scope["variablesReference"];
+            assert!(reference.as_u64().unwrap() > 0, "{scope}");
+            let values = self.ask("variables", json!({ "variablesReference": reference }));
+            assert!(values["variables"].is_array(), "{name}: {values}");
+            shown[name] = values["variables"].clone();
+            names.push(name);
+        }
+        assert_eq!(names, expected, "{scopes}");
+        shown
+    }
+
+    fn marker(&mut self, shown: &Value) -> Value {
+        let context = &shown["Context"][0];
+        assert_eq!(context["name"], "Marker", "{shown}");
+        let fields = self.ask("variables", json!({ "variablesReference": context["variablesReference"] }));
+        assert_eq!(fields["variables"][0]["name"], "id", "{fields}");
+        fields["variables"].clone()
+    }
+
+    fn pass(mut self, thread: &Value) {
+        self.ask("continue", json!({ "threadId": thread }));
+        self.until("terminated");
+        assert!(
+            self.events.iter().any(|e| e["body"]["output"].as_str().is_some_and(|s| s.contains("the test passed"))),
+            "{:?}",
+            self.events
+        );
+        self.stop();
+    }
+
     fn stop(mut self) {
         self.ask("disconnect", json!({}));
         drop(self.input);
@@ -7317,21 +7509,19 @@ fn debug_adapter_stops_at_panics_and_opens_dumps() {
     // its task. The index is always there, as the check reads it; the
     // array only where the code that reports the panic left its register
     // alone, as on x86-64 and not on aarch64.
-    let scopes = adapter.ask("scopes", json!({ "frameId": pick["id"] }));
-    let scope = |name: &str| {
-        let scope = scopes["scopes"].as_array().unwrap().iter().find(|s| s["name"] == name);
-        scope.unwrap_or_else(|| panic!("{scopes}"))["variablesReference"].clone()
-    };
-    let bindings = adapter.ask("variables", json!({ "variablesReference": scope("Bindings") }));
+    let scopes = adapter.expand_scopes(&pick["id"], &["Bindings", "Task", "Memory"]);
+    let bindings = &scopes["Bindings"];
     let shown: Vec<_> =
-        bindings["variables"].as_array().unwrap().iter().map(|v| format!("{} = {}", v["name"], v["value"])).collect();
+        bindings.as_array().unwrap().iter().map(|v| format!("{} = {}", v["name"], v["value"])).collect();
     assert!(shown.contains(&"\"at\" = \"6\"".to_string()), "{bindings}");
     assert!(shown.iter().all(|s| ["\"at\" = \"6\"", "\"values\" = \"[1, 2]\""].contains(&s.as_str())), "{bindings}");
     if cfg!(target_arch = "x86_64") {
         assert!(shown.contains(&"\"values\" = \"[1, 2]\"".to_string()), "{bindings}");
     }
-    let task = adapter.ask("variables", json!({ "variablesReference": scope("Task") }));
-    assert_eq!(task["variables"][0]["name"], "state");
+    assert_eq!(scopes["Task"][0]["name"], "state");
+    for site in scopes["Memory"].as_array().unwrap() {
+        assert!(site["value"].as_str().unwrap().contains(" bytes in "), "{site}");
+    }
     adapter.stop();
 }
 

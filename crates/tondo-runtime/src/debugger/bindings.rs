@@ -142,14 +142,29 @@ pub(super) fn show(glue: Show, address: usize) -> String {
 /// A value as the debugger shows it, on this thread; a view's code that
 /// runs meanwhile passes its probes.
 pub(super) fn shown_here(glue: Show, address: usize) -> String {
-    let before = set_showing(true);
+    let _showing = Showing::enter();
     let mut builder = crate::Builder::new(0);
     unsafe { glue.call(&mut builder, address as *const u8) };
     let text = builder.finish();
     let shown = String::from_utf8_lossy(unsafe { str_bytes(&text) }).into_owned();
     unsafe { crate::tondo_rt_str_release(text) };
-    set_showing(before);
     shown
+}
+
+/// Code the debugger runs to inspect a value must pass its probes, even
+/// when it calls more such code. Save the flag, never its address.
+pub(crate) struct Showing(bool);
+
+impl Showing {
+    pub(crate) fn enter() -> Self {
+        Self(set_showing(true))
+    }
+}
+
+impl Drop for Showing {
+    fn drop(&mut self) {
+        set_showing(self.0);
+    }
 }
 
 thread_local! {
@@ -167,7 +182,7 @@ pub(super) fn showing() -> bool {
 
 /// Sets whether this thread shows a value, and gives what it was.
 #[inline(never)]
-pub(super) fn set_showing(showing: bool) -> bool {
+fn set_showing(showing: bool) -> bool {
     SHOWING.replace(showing)
 }
 

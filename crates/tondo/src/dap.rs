@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// The path of the handle of a frame's contexts, before a context's name.
 const CONTEXT: &str = "@context ";
@@ -145,15 +146,25 @@ fn failed_write(to: &'static str, error: &std::io::Error) {
 /// How long the adapter waits for the program to answer a command.
 const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Replies on the program's socket are ordered but have no request id.
+#[derive(Clone, Copy, PartialEq)]
+enum Replies {
+    Ready,
+    /// A reply may still arrive, or it may never come.
+    Uncertain,
+    /// A read-only `sources` was sent after it. Wait for that reply.
+    UntilSources,
+}
+
 /// The program being debugged: the connection, the answers to commands,
 /// and the program it started.
 struct Debuggee {
     pid: u32,
     writer: UnixStream,
     answers: mpsc::Receiver<Value>,
-    /// Answers owed to commands the program did not answer in time, which
-    /// arrive first and answer nothing now; and how long it is waited for.
-    late: usize,
+    replies: Replies,
+    /// One limit for the whole inspection, including any late replies.
+    deadline: Option<Instant>,
     wait: std::time::Duration,
     child: Option<std::process::Child>,
     /// Where relative paths of the program's sources are.
@@ -231,7 +242,7 @@ impl Debuggee {
         std::thread::spawn(move || pumped.pump(id, said.into_iter().map(Ok), answer));
         self.writer = session.writer;
         self.answers = answers;
-        self.late = 0;
+        self.replies = Replies::Ready;
         // It keeps checkpoints as it runs, to go back from.
         let _ = self.ask(crate::debug::CHECKPOINTING);
         self.pid = running.pid();
@@ -311,29 +322,66 @@ impl Debuggee {
         Ok(answer)
     }
 
-    /// The program's answer as it is, with its `error`: a reload reads
-    /// why the program refused it. A program that says nothing for
-    /// `ANSWER_WAIT` leaves the editor an error rather than a session that
-    /// answers nothing more; its answer, when it comes, is let go.
-    fn answer(&mut self, command: &str) -> Result<Value, String> {
-        writeln!(self.writer, "{command}").map_err(|error| {
-            failed_write("the program", &error);
-            ENDED.to_string()
-        })?;
-        loop {
-            match self.answers.recv_timeout(self.wait) {
-                Ok(_) if self.late > 0 => self.late -= 1,
-                Ok(answer) => return Ok(answer),
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    self.late += 1;
-                    return Err(format!(
-                        "the program has not answered for {} seconds; the session goes on, and ends when the program does",
-                        self.wait.as_secs()
-                    ));
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(ENDED.to_string()),
+    fn timeout(&self) -> String {
+        format!(
+            "the program has not answered for {} seconds; the session goes on, and ends when the program does",
+            self.wait.as_secs()
+        )
+    }
+
+    fn remaining(&self, deadline: Instant) -> Result<std::time::Duration, String> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() { Err(self.timeout()) } else { Ok(left) }
+    }
+
+    fn send(&mut self, command: &str, deadline: Instant) -> Result<(), String> {
+        use std::io::ErrorKind;
+        let left = self.remaining(deadline)?;
+        self.writer.set_write_timeout(Some(left)).and_then(|()| writeln!(self.writer, "{command}")).map_err(|error| {
+            if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) {
+                self.replies = Replies::Uncertain;
+                self.timeout()
+            } else {
+                failed_write("the program", &error);
+                ENDED.to_string()
+            }
+        })
+    }
+
+    fn receive(&self, deadline: Instant) -> Result<Value, String> {
+        let left = self.remaining(deadline)?;
+        self.answers.recv_timeout(left.min(self.wait)).map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => self.timeout(),
+            mpsc::RecvTimeoutError::Disconnected => ENDED.to_string(),
+        })
+    }
+
+    /// Only `sources` answers with a sources string. Once it arrives all
+    /// earlier replies have passed, even if the missing one never came.
+    /// A marker still on its way serves the next request too.
+    fn synchronize(&mut self, deadline: Instant) -> Result<(), String> {
+        if self.replies == Replies::Uncertain {
+            self.send("sources", deadline)?;
+            self.replies = Replies::UntilSources;
+        }
+        while self.replies == Replies::UntilSources {
+            if self.receive(deadline)?["sources"].is_string() {
+                self.replies = Replies::Ready;
             }
         }
+        Ok(())
+    }
+
+    /// The answer as it is, with its `error`: a reload reads why the
+    /// program refused it. Never repeat the command on a timeout.
+    fn answer(&mut self, command: &str) -> Result<Value, String> {
+        let deadline = self.deadline.unwrap_or_else(|| Instant::now() + ANSWER_WAIT);
+        self.synchronize(deadline)?;
+        self.send(command, deadline)?;
+        self.replies = if command == "sources" { Replies::UntilSources } else { Replies::Uncertain };
+        let answer = self.receive(deadline)?;
+        self.replies = Replies::Ready;
+        Ok(answer)
     }
 }
 
@@ -555,9 +603,11 @@ pub fn serve(builds: Builds) -> Result<(), String> {
 
 /// The reference to the bytes of a part of a binding, when they are
 /// known: not those of a part of a map, say.
-fn memory_of(program: &mut Debuggee, path: &str) -> Option<String> {
-    let found = program.ask(&format!("memories {path}")).ok()?;
-    found["memories"][path].as_u64().map(|memory| format!("{memory:#x}"))
+fn memory_of(program: &mut Debuggee, path: &str) -> Result<Option<String>, String> {
+    // A build without probes can refuse `memories`. A timeout, however,
+    // ends the inspection, even on the first of a page of children.
+    let found = program.answer(&format!("memories {path}"))?;
+    Ok(found["memories"][path].as_u64().map(|memory| format!("{memory:#x}")))
 }
 
 /// The address a memory request names: its reference and offset.
@@ -1127,7 +1177,8 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
         pid,
         writer,
         answers,
-        late: 0,
+        replies: Replies::Ready,
+        deadline: None,
         wait: ANSWER_WAIT,
         child,
         root,
@@ -1345,6 +1396,16 @@ fn handle(
     arguments: &Value,
     breakpoints: &mut std::collections::HashMap<String, Vec<u64>>,
 ) -> Result<Value, String> {
+    if matches!(command, "disconnect" | "terminate") {
+        return Ok(json!({}));
+    }
+    // Recover before changing the editor's state, in particular before
+    // forgetting the stopped frame's handles on a step or a continue.
+    program.deadline = (matches!(command, "scopes" | "variables") || program.replies != Replies::Ready)
+        .then(|| Instant::now() + ANSWER_WAIT);
+    if let Some(deadline) = program.deadline {
+        program.synchronize(deadline)?;
+    }
     match command {
         "setBreakpoints" => {
             let path = arguments["source"]["path"].as_str().unwrap_or_default().to_string();
@@ -1886,13 +1947,16 @@ fn handle(
             if index >= SPAWNED {
                 return Ok(json!({ "scopes": [] }));
             }
-            let locals = program.handle(task, index, String::new());
-            let mut scopes = vec![json!({ "name": "Locals", "variablesReference": locals, "expensive": false })];
             // The bindings of the functions this one is written in, as a
             // test's suites, a scope for each.
             program.ask(&format!("select {task} {index}"))?;
+            // A refusal leaves the enclosing scopes unknown. The editor
+            // gets the reason when it opens Locals and can still open Context.
+            let bindings = program.answer("locals")?;
+            let locals = program.handle(task, index, String::new());
+            let mut scopes = vec![json!({ "name": "Locals", "variablesReference": locals, "expensive": false })];
             let mut outers: Vec<String> = Vec::new();
-            for local in program.ask("locals").ok().iter().flat_map(|l| l["locals"].as_array().cloned()).flatten() {
+            for local in bindings["locals"].as_array().into_iter().flatten() {
                 if let Some(from) = local["from"].as_str().filter(|from| !outers.iter().any(|o| o == from)) {
                     outers.push(from.to_string());
                 }
@@ -1938,7 +2002,7 @@ fn handle(
             } else if path.is_empty() || path.starts_with(OUTER) {
                 let outer = path.strip_prefix(OUTER);
                 let locals = program.ask("locals")?;
-                let memories = program.ask("memories").unwrap_or_default();
+                let memories = program.answer("memories")?;
                 // What a function returned in the step that stopped here.
                 if let (Some(returned), None) = (locals.get("returned"), outer) {
                     let name = format!("({} returned)", returned["function"].as_str().unwrap_or_default());
@@ -1972,7 +2036,7 @@ fn handle(
                     let path = part["path"].as_str().unwrap_or_default().to_string();
                     let mut variable =
                         json!({ "name": shown, "value": part["value"], "evaluateName": path, "variablesReference": 0 });
-                    if let Some(memory) = memory_of(program, &path) {
+                    if let Some(memory) = memory_of(program, &path)? {
                         variable["memoryReference"] = json!(memory);
                     }
                     opened(program, task, index, &path, part, &mut variable);
@@ -2156,7 +2220,7 @@ fn handle(
                 Err(read) => return Err(read),
             };
             let mut result = json!({ "result": value["value"], "type": value["type"], "variablesReference": 0 });
-            if let Some(memory) = memory_of(program, &path) {
+            if let Some(memory) = memory_of(program, &path)? {
                 result["memoryReference"] = json!(memory);
             }
             if let Some(path) = value["path"].as_str() {
@@ -2174,7 +2238,6 @@ fn handle(
                 Err(refused) => Ok(refused.json()),
             }
         }
-        "disconnect" | "terminate" => Ok(json!({})),
         other => Err(format!("tondo dap does not do `{other}`")),
     }
 }
@@ -2190,6 +2253,7 @@ fn is_order(order: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::hexadecimal;
+    use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
 
     /// What the editor is sent, kept.
@@ -2255,11 +2319,9 @@ mod tests {
         }
     }
 
-    /// A program that does not answer in time leaves the editor an error,
-    /// not a session that answers nothing more; its late answer, when it
-    /// comes, is not taken for the next command's.
-    #[test]
-    fn an_answer_that_does_not_come_leaves_the_editor_an_error() {
+    /// No time elapses in the script. Replies are ready before the request,
+    /// or absent, so a receive on the empty channel times out at once.
+    fn peer() -> (super::Debuggee, std::sync::mpsc::Sender<Value>, std::os::unix::net::UnixStream) {
         let editor = super::Editor { out: Arc::new(Mutex::new((Box::new(Kept::default()), 0))) };
         let pumped = super::Pumped {
             events: editor,
@@ -2269,14 +2331,15 @@ mod tests {
             checkpointed: Arc::new(Mutex::new(Vec::new())),
             current: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         };
-        let (writer, _program) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (writer, program) = std::os::unix::net::UnixStream::pair().unwrap();
         let (answer, answers) = std::sync::mpsc::channel();
-        let mut debuggee = super::Debuggee {
+        let debuggee = super::Debuggee {
             pid: 0,
             writer,
             answers,
-            late: 0,
-            wait: std::time::Duration::from_millis(20),
+            replies: super::Replies::Ready,
+            deadline: None,
+            wait: std::time::Duration::ZERO,
             child: None,
             root: std::path::PathBuf::new(),
             handles: Vec::new(),
@@ -2289,11 +2352,163 @@ mod tests {
             roots: super::Roots::default(),
             sources: Vec::new(),
         };
-        let slow = debuggee.answer("tasks").unwrap_err();
+        (debuggee, answer, program)
+    }
+
+    fn request(program: &mut super::Debuggee, command: &str, arguments: Value) -> Result<Value, String> {
+        super::handle(program, command, &arguments, &mut Default::default())
+    }
+
+    /// The exact commands, including whether the adapter repeated one.
+    fn sent(program: super::Debuggee, mut socket: std::os::unix::net::UnixStream) -> String {
+        program.writer.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut commands = String::new();
+        std::io::Read::read_to_string(&mut socket, &mut commands).unwrap();
+        commands
+    }
+
+    #[test]
+    fn an_answer_that_does_not_come_leaves_the_editor_an_error() {
+        let (mut program, answer, socket) = peer();
+        let slow = program.answer("tasks").unwrap_err();
         assert!(slow.contains("has not answered"), "{slow}");
-        answer.send(serde_json::json!({ "tasks": "late" })).unwrap();
-        answer.send(serde_json::json!({ "tasks": "now" })).unwrap();
-        assert_eq!(debuggee.answer("tasks").unwrap()["tasks"], "now");
+        answer.send(json!({ "tasks": "late" })).unwrap();
+        answer.send(json!({ "sources": "" })).unwrap();
+        answer.send(json!({ "tasks": "now" })).unwrap();
+        assert_eq!(program.answer("tasks").unwrap()["tasks"], "now");
+        assert_eq!(sent(program, socket), "tasks\nsources\ntasks\n");
+    }
+
+    /// Each read in an inspection may be the last one the program
+    /// answered slowly, or the one it never answered at all.
+    #[test]
+    fn a_late_or_missing_inspection_reply_does_not_take_the_next_answer() {
+        let selected = json!({ "selected": 1 });
+        let parts = json!({ "children": [{ "name": ".a", "path": "x.a" }, { "name": ".b", "path": "x.b" }] });
+        for (path, prefix, last) in [
+            (None, vec![], "select 1 0"),
+            (None, vec![selected.clone()], "locals"),
+            (Some(""), vec![selected.clone()], "locals"),
+            (Some(""), vec![selected.clone(), json!({ "locals": [] })], "memories"),
+            (Some(super::CONTEXT), vec![selected.clone()], "context"),
+            (Some("x"), vec![selected.clone()], "children x"),
+            (Some("x"), vec![selected.clone(), parts], "memories x.a"),
+        ] {
+            for late in [false, true] {
+                let (mut program, answer, socket) = peer();
+                for reply in &prefix {
+                    answer.send(reply.clone()).unwrap();
+                }
+                let inspection = match path {
+                    None => request(&mut program, "scopes", json!({ "frameId": 10000 })),
+                    Some(path) => {
+                        let reference = program.handle(1, 0, path.into());
+                        request(&mut program, "variables", json!({ "variablesReference": reference }))
+                    }
+                };
+                let error = inspection.unwrap_err();
+                assert!(error.contains("has not answered"), "{last}: {error}");
+                if late {
+                    answer.send(json!({ "error": "late" })).unwrap();
+                }
+                answer.send(json!({ "sources": "project" })).unwrap();
+                answer.send(selected.clone()).unwrap();
+                answer.send(json!({ "locals": [{ "from": "suite fresh" }] })).unwrap();
+                let scopes = request(&mut program, "scopes", json!({ "frameId": 10000 })).unwrap();
+                assert_eq!(scopes["scopes"][1]["name"], "suite fresh", "{last}: {scopes}");
+                answer.send(json!({ "running": true })).unwrap();
+                request(&mut program, "continue", json!({})).unwrap();
+                let commands = sent(program, socket);
+                assert!(commands.ends_with(&format!("{last}\nsources\nselect 1 0\nlocals\ncontinue\n")), "{commands}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_refusal_is_an_answer_and_a_build_can_lack_memories() {
+        let (mut program, answer, socket) = peer();
+        answer.send(json!({})).unwrap();
+        answer.send(json!({ "error": "no bindings" })).unwrap();
+        let scopes = request(&mut program, "scopes", json!({})).unwrap();
+        let scopes = scopes["scopes"].as_array().unwrap();
+        assert_eq!(scopes.len(), 2);
+        assert_eq!(scopes[0]["name"], "Locals");
+        assert_eq!(scopes[1]["name"], "Context");
+        let locals = &scopes[0]["variablesReference"];
+        let context = &scopes[1]["variablesReference"];
+        answer.send(json!({})).unwrap();
+        answer.send(json!({ "error": "no bindings" })).unwrap();
+        let error = request(&mut program, "variables", json!({ "variablesReference": locals })).unwrap_err();
+        assert_eq!(error, "no bindings");
+        answer.send(json!({})).unwrap();
+        answer.send(json!({ "error": "no context" })).unwrap();
+        let error = request(&mut program, "variables", json!({ "variablesReference": context })).unwrap_err();
+        assert_eq!(error, "no context");
+        answer.send(json!({})).unwrap();
+        answer.send(json!({ "locals": [{ "name": "x", "value": "42" }] })).unwrap();
+        answer.send(json!({ "error": "memories needs probes" })).unwrap();
+        let values = request(&mut program, "variables", json!({ "variablesReference": locals })).unwrap();
+        assert_eq!(values["variables"][0]["value"], "42", "{values}");
+        answer.send(json!({ "running": true })).unwrap();
+        request(&mut program, "next", json!({})).unwrap();
+        assert_eq!(
+            sent(program, socket),
+            "select 1 0\nlocals\nselect 1 0\nlocals\nselect 1 0\ncontext\nselect 1 0\nlocals\nmemories\nnext\n"
+        );
+    }
+
+    #[test]
+    fn a_full_socket_does_not_mean_the_program_ended() {
+        use std::io::{ErrorKind, Read, Write};
+        let (mut program, answer, mut socket) = peer();
+        // Fill the socket without waiting for a real write timeout.
+        program.writer.set_nonblocking(true).unwrap();
+        let mut filled = 0;
+        loop {
+            match program.writer.write_all(b" ") {
+                Ok(()) => filled += 1,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                Err(error) => panic!("{error}"),
+            }
+        }
+        let error = request(&mut program, "threads", json!({})).unwrap_err();
+        assert!(error.contains("has not answered"), "{error}");
+        socket.read_exact(&mut vec![0; filled]).unwrap();
+        answer.send(json!({ "sources": "" })).unwrap();
+        answer.send(json!({ "tasks": [{ "task": 7 }] })).unwrap();
+        let tasks = request(&mut program, "threads", json!({})).unwrap();
+        assert_eq!(tasks["threads"][0]["id"], 7, "{tasks}");
+        assert_eq!(sent(program, socket), "sources\ntasks\n");
+    }
+
+    #[test]
+    fn a_silent_peer_does_not_prevent_disconnect_or_queue_steps() {
+        for end in ["terminate", "disconnect"] {
+            let (mut program, _answer, socket) = peer();
+            let reference = program.handle(1, 0, super::CONTEXT.into());
+            for command in ["variables", "next", "continue"] {
+                let error = request(&mut program, command, json!({ "variablesReference": reference })).unwrap_err();
+                assert!(error.contains("has not answered"), "{command}: {error}");
+            }
+            assert_eq!(program.handles.len(), 1);
+            request(&mut program, end, json!({})).unwrap();
+            assert_eq!(sent(program, socket), "select 1 0\nsources\n");
+        }
+    }
+
+    #[test]
+    fn an_expired_inspection_sends_no_more_reads_and_a_slow_marker_serves_once() {
+        let (mut program, answer, socket) = peer();
+        program.deadline = Some(std::time::Instant::now());
+        assert!(program.ask("memories x").unwrap_err().contains("has not answered"));
+        let error = request(&mut program, "scopes", json!({})).unwrap_err();
+        assert!(error.contains("has not answered"));
+        let error = request(&mut program, "next", json!({})).unwrap_err();
+        assert!(error.contains("has not answered"));
+        answer.send(json!({ "sources": "" })).unwrap();
+        answer.send(json!({ "running": true })).unwrap();
+        request(&mut program, "continue", json!({})).unwrap();
+        assert_eq!(sent(program, socket), "select 1 0\nsources\ncontinue\n");
     }
 
     #[test]
