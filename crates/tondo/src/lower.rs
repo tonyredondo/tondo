@@ -2628,7 +2628,9 @@ impl Builder<'_> {
             }
             hir::Stmt::AssignSlice { local, path, bounds, op, value, span } => {
                 let place = self.place(*local, path);
-                let bounds = bounds.each_ref().map(|bound| bound.as_ref().map(|b| self.expr(b)));
+                // The bounds are fixed with the place, before the value
+                // runs, as its indices are (13.8).
+                let bounds = bounds.each_ref().map(|bound| bound.as_ref().map(|b| Operand::local(self.index_local(b))));
                 let value = self.expr(value);
                 let ty = self.place_ty(&place);
                 let value = match op {

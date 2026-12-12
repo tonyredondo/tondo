@@ -15241,7 +15241,11 @@ Release and in Debug. The other forms are memory-safe, since the store
 checks its bounds against the array that is there by then, and the same
 rule refuses them. An `=` into a slice may still change an element of
 its array, which it overwrites or leaves as it is, and a region's bound
-may change an element of another row (`assign_origin_kept`).
+may change an element of another row (`assign_origin_kept`). Its bounds
+are fixed with the place, before the value runs, as its indices are:
+`ys[0:n] = widen(var n)` writes the slice of the `n` it read, where
+e6000e86 read `n` after the value and failed with `P0006` when the
+lengths then differed.
 
 Among shared operands, only a region is reserved. A shared region,
 `ref xs[a:b]`, keeps its origin and bounds and is reserved from its turn
