@@ -1,0 +1,24 @@
+import std.console
+import std.tasks
+
+fn hold(wait: Receiver[Int]) {
+    _ = wait.receive()
+}
+
+fn signal(value: Int, out: Sender[Int]) {
+    out.send(value)
+}
+
+fn main() {
+    let (release, gate) = channel[Int](1)
+    let (out, inbox) = channel[Int](1)
+    within tasks.limit(1) {
+        let held = spawn hold(gate)
+        spawn detached signal(out: out, value: 7)
+        console.println("{inbox.receive() ?? 0}")
+        release.send(1)
+        held.wait()
+    }
+}
+
+// expect-stdout: 7

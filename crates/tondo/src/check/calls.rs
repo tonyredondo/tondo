@@ -3961,12 +3961,12 @@ impl<'a> Checker<'a> {
         }
         let (ty, span) = (call.ty, call.span);
         let block = hir::Block { stmts, tail: Some(Box::new(call)), ty };
-        Self::mk(hir::ExprKind::Block(block), ty, span)
+        Self::mk(hir::ExprKind::Arguments(block), ty, span)
     }
 
     pub(super) fn call_parts(mut call: hir::Expr) -> (Vec<hir::Stmt>, hir::Expr) {
         let mut stmts = Vec::new();
-        while let hir::ExprKind::Block(block) = &mut call.kind
+        while let hir::ExprKind::Arguments(block) = &mut call.kind
             && let Some(tail) = block.tail.take()
         {
             stmts.append(&mut block.stmts);

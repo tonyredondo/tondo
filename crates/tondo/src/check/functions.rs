@@ -9,6 +9,7 @@ impl<'a> Checker<'a> {
             _ => (result, None),
         };
         FnCx {
+            immediate: Vec::new(),
             errors_before: self.error_count(),
             entry_values: Vec::new(),
             withs: Vec::new(),
@@ -1008,7 +1009,6 @@ impl<'a> Checker<'a> {
                     );
                     return None;
                 };
-                let value = self.expr(cx, call, Some(Ty::UNIT));
                 if let Some(arg) = args.iter().find(|arg| arg.mode == ast::Mode::Ref) {
                     self.diags.error(
                         "E1410",
@@ -1017,6 +1017,8 @@ impl<'a> Checker<'a> {
                     );
                     return None;
                 }
+                let before = self.error_count();
+                let value = self.expr(cx, call, Some(Ty::UNIT));
                 if value.ty != Ty::UNIT && !self.types.has_error(value.ty) {
                     let message = format!(
                         "a deferred call must return `Unit` and cannot fail, but this one returns {}; handle it in `defer {{ ... }}`",
@@ -1025,7 +1027,14 @@ impl<'a> Checker<'a> {
                     self.diags.error("E1410", call.span, message);
                     return None;
                 }
-                self.deferred_call(value, span)?
+                if let hir::ExprKind::Block(block) = &value.kind
+                    && block.stmts.iter().any(|s| matches!(s, hir::Stmt::LockSync { .. }))
+                    && self.error_count() == before
+                {
+                    self.invocation(cx, call)
+                } else {
+                    self.deferred_call(value, span)?
+                }
             }
         };
         let local = self.hidden_local(cx, closure.ty);
@@ -1164,22 +1173,11 @@ impl<'a> Checker<'a> {
             let written = ast::Expr { kind: call.kind.clone(), span };
             self.failure_lost(&written, true);
         }
-        Self::detached(join, span)
-    }
-
-    /// The detach of a join, on the spawn itself where named arguments out
-    /// of order made a block of their temporaries around it: that spawn
-    /// starts its task detached, which takes no place of a limit (11.17).
-    fn detached(join: hir::Expr, span: Span) -> hir::Expr {
-        match join.kind {
-            hir::ExprKind::Block(mut block) if block.tail.is_some() => {
-                let tail = Self::detached(*block.tail.take().unwrap(), span);
-                block.ty = tail.ty;
-                block.tail = Some(Box::new(tail));
-                Self::mk(hir::ExprKind::Block(block), Ty::UNIT, span)
-            }
-            _ => Self::mk(hir::ExprKind::TaskOp(hir::TaskOp::Detach, vec![join]), Ty::UNIT, span),
-        }
+        // Detachment belongs to the spawn itself, before it can wait
+        // for a place under tasks.limit (11.17).
+        let (stmts, join) = Self::call_parts(join);
+        let detached = Self::mk(hir::ExprKind::TaskOp(hir::TaskOp::Detach, vec![join]), Ty::UNIT, span);
+        Self::with_arguments(stmts, detached)
     }
 
     /// E1303: a task that can fail, whose `Join` is dropped where it is
@@ -1208,6 +1206,22 @@ impl<'a> Checker<'a> {
             ),
         };
         self.diags.error("E1303", spawned.span, message);
+    }
+
+    /// A native operation made of several steps, such as taking a
+    /// lock, calling its callback and releasing it. Only evaluation of
+    /// the receiver and arguments belongs to the enclosing function.
+    fn invocation(&mut self, cx: &mut FnCx, call: &ast::Expr) -> hir::Expr {
+        let ast::ExprKind::Call { callee, args } = &call.kind else { unreachable!() };
+        let kind = ClosureKind { deferred: false, is_unsafe: false, test: false, infer_error: false };
+        self.closure_with(cx, (&[], None), None, kind, call.span, |this, inner, _| {
+            if let ast::ExprKind::Field(receiver, _) = &callee.kind {
+                inner.immediate.push(receiver.span);
+            }
+            inner.immediate.extend(args.iter().map(|arg| arg.value.span));
+            let tail = this.expr(inner, call, None);
+            hir::Block { stmts: Vec::new(), ty: tail.ty, tail: Some(Box::new(tail)) }
+        })
     }
 
     /// `spawn call(arguments)` (11.11): the callee and arguments are
@@ -1245,7 +1259,7 @@ impl<'a> Checker<'a> {
         fn spawnable(expr: &hir::Expr) -> bool {
             match &expr.kind {
                 hir::ExprKind::Call(..) | hir::ExprKind::CallValue(..) | hir::ExprKind::Error => true,
-                hir::ExprKind::Block(block) => block.tail.as_deref().is_some_and(spawnable),
+                hir::ExprKind::Arguments(block) => block.tail.as_deref().is_some_and(spawnable),
                 _ => false,
             }
         }
@@ -1255,10 +1269,7 @@ impl<'a> Checker<'a> {
             && let ast::ExprKind::Call { callee, .. } = &call.kind
             && matches!(callee.kind, ast::ExprKind::Field(..) | ast::ExprKind::Path(_))
         {
-            let body = ast::Block { stmts: Vec::new(), tail: Some(Box::new(call.clone())), span: call.span };
-            let closure = ast::Closure { is_unsafe: false, params: Vec::new(), result: None, body, arrow: false };
-            let wrapped = ast::Expr { kind: ast::ExprKind::Closure(Box::new(closure)), span: call.span };
-            let closure = self.expr(cx, &wrapped, None);
+            let closure = self.invocation(cx, call);
             if self.types.closure_calls(closure.ty).is_some_and(|(mutates, _)| mutates) {
                 let message = "a task cannot borrow: this call changes its receiver in place; make the task return the new value instead";
                 self.diags.error("E1609", call.span, message);

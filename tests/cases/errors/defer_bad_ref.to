@@ -1,0 +1,8 @@
+fn ignore(_x: Int) {}
+
+fn main() {
+    let x = 1
+    defer ignore(ref x)
+}
+
+// expect-error: E1410 a deferred call cannot borrow

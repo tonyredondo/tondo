@@ -1225,6 +1225,9 @@ impl Scopes {
 
 /// Per-function checking state.
 struct FnCx {
+    /// Operands of an in-place operation checked in a generated
+    /// closure, evaluated in the enclosing function at registration.
+    immediate: Vec<Span>,
     locals: Vec<hir::Local>,
     /// The `with`s that hold where the code is checked (11.16): the
     /// context, its fields changed, a bit each, and where it is.

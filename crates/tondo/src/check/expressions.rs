@@ -341,6 +341,15 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn expr(&mut self, cx: &mut FnCx, e: &ast::Expr, expected: Option<Ty>) -> hir::Expr {
+        // In a closure around a built-in operation, capture each whole
+        // operand, including any calls and side effects of the receiver.
+        if cx.immediate.contains(&e.span) {
+            let outer = cx.parent.as_deref_mut().expect("an invocation closure");
+            let source = self.expr(outer, e, expected);
+            let name = format!("<argument{}>", cx.captures.len());
+            cx.captures.push(Capture { name: name.clone(), ty: source.ty, source, mutable: false });
+            return self.capture(cx, &name, e.span).expect("a saved operand");
+        }
         // A value that takes its type from the one expected, and is never an
         // option itself, is typed as the `T` of an expected `T?` and then
         // becomes one (9.7): `[]`, `3` as a `Float?`, `ok(value)`.

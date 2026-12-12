@@ -9,5 +9,5 @@ fn main() {
     defer change(_b: mut values[0:1], _a: 2)
 }
 
-// expect-error: E1410 a deferred call cannot borrow
-// expect-error: E1410 a deferred call cannot borrow
+// expect-error: E1410 a deferred call cannot borrow: pass a value
+// expect-error: E1410 a deferred call cannot borrow: loans end before the scope does

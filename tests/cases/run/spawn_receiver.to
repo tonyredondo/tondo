@@ -1,0 +1,18 @@
+import std.console
+
+fn choose(first: Receiver[Int], second: Receiver[Int], which: var Int): Receiver[Int] {
+    which += 1
+    if which == 1 { first } else { second }
+}
+
+fn main() {
+    let (a, first) = channel[Int](1)
+    let (b, second) = channel[Int](1)
+    a.send(7)
+    b.send(9)
+    var count = 0
+    let reading = spawn choose(first, second, var count).receive()
+    console.println("{count} {reading.wait() ?? 0}")
+}
+
+// expect-stdout: 1 7

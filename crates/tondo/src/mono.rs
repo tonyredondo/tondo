@@ -762,7 +762,9 @@ impl Mono<'_> {
                     self.expr(otherwise, map);
                 }
             }
-            ExprKind::Block(block) | ExprKind::Template(block, _) => self.block(block, map),
+            ExprKind::Block(block) | ExprKind::Arguments(block) | ExprKind::Template(block, _) => {
+                self.block(block, map)
+            }
             ExprKind::Recover(block, caught) => {
                 self.block(block, map);
                 self.expr(caught, map);

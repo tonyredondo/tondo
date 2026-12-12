@@ -537,6 +537,9 @@ pub enum ExprKind {
     Binary(BinOp, Box<Expr>, Box<Expr>),
     If(Box<Expr>, Block, Option<Box<Expr>>),
     Block(Block),
+    /// A call's argument preparation. Only this prefix may be split
+    /// from its invocation by defer and spawn.
+    Arguments(Block),
     /// Code expanded from a template. The span names the template
     /// itself and the expression's span says where it was expanded.
     Template(Block, Span),
@@ -2599,7 +2602,7 @@ pub fn written(e: &Expr, out: &mut dyn FnMut(LocalId, &[PlaceStep])) {
             written_block(then, out);
             otherwise.iter().for_each(|otherwise| written(otherwise, out));
         }
-        ExprKind::Block(block) | ExprKind::Template(block, _) => written_block(block, out),
+        ExprKind::Block(block) | ExprKind::Arguments(block) | ExprKind::Template(block, _) => written_block(block, out),
         ExprKind::Recover(block, caught) => {
             written_block(block, out);
             written(caught, out);

@@ -1,0 +1,12 @@
+import std.console
+import std.sync
+
+fn main() {
+    let lock = sync.RwLock(1)
+    defer lock.read(value => console.println("deferred {value}"))
+    lock.set(2)
+    console.println("before")
+}
+
+// expect-stdout: before
+// expect-stdout: deferred 2

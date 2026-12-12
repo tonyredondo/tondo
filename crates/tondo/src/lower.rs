@@ -3354,7 +3354,7 @@ impl Builder<'_> {
                 self.temp(e.ty, Rvalue::Binary(*op, left, right), e.span)
             }
             hir::ExprKind::If(condition, then, otherwise) => self.if_expr(e, condition, then, otherwise.as_deref()),
-            hir::ExprKind::Block(block) => self.block(block),
+            hir::ExprKind::Block(block) | hir::ExprKind::Arguments(block) => self.block(block),
             hir::ExprKind::Template(block, origin) => {
                 let parent = self.template;
                 self.template = Some(self.templates.len() as u32);

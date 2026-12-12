@@ -1169,7 +1169,9 @@ impl<'a> Checker<'a> {
         fn inner(expr: &mut hir::Expr) -> Option<(Ty, &mut Vec<hir::Expr>)> {
             match &mut expr.kind {
                 hir::ExprKind::Call(_, types, values) => Some((types[0], values)),
-                hir::ExprKind::Block(block) => block.tail.as_deref_mut().and_then(inner),
+                hir::ExprKind::Block(block) | hir::ExprKind::Arguments(block) => {
+                    block.tail.as_deref_mut().and_then(inner)
+                }
                 _ => None,
             }
         }

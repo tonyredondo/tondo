@@ -1,0 +1,15 @@
+import std.console
+import std.sync
+
+fn make(i: var Int): sync.RwLock[Int] {
+    i += 1
+    sync.RwLock(i)
+}
+
+fn main() {
+    var count = 0
+    let reading = spawn make(var count).get()
+    console.println("{count} {reading.wait()}")
+}
+
+// expect-stdout: 1 1
