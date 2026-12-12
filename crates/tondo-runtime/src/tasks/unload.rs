@@ -38,6 +38,9 @@ pub(crate) fn stop_runtime() {
     // of HTTP that closing may wait in ends.
     crate::server::end_host_futures();
     crate::io::drain();
+    // Nothing of the program writes now: the connections let go with bytes
+    // to send end without them, as at a program's exit.
+    crate::net::let_go_kept();
     // Then the runtime of HTTP closes to the threads that are neither tasks
     // nor turns, as a process's feeder: those that wait in it stop, and the
     // end waits for them while the workers' poll runs; none asks for it

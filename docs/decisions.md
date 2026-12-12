@@ -14193,3 +14193,15 @@ instructions to its call, the host's handler's own run, and 11 after it.
 A handler cannot count itself before its first instruction runs, and the
 system does not say which threads are inside one, so that window stays,
 and docs/pending.md holds it.
+
+## A library's end lets go of the connections left with bytes to send
+
+A connection whose writing stream let go of it with bytes the socket had
+not taken holds itself until they go, and then ends its writing: a
+program that writes and returns has its bytes sent. To a peer that reads
+no more, in a library, that connection outlived the library's end, its
+socket among those the workers' poll of the next life would watch. A
+library now lists those connections, and its end, once nothing of the
+program writes, ends their writing and lets them go, with what the socket
+had not taken, as a program's exit loses it. A program lists none: its end
+is its process's.

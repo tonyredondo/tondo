@@ -990,6 +990,105 @@ fn a_library_that_heard_signals_gives_the_host_its_handlers() {
     assert!(run.status.success());
 }
 
+/// The library of `a_library_that_let_go_of_a_connection_with_bytes_to_send_ends_it`.
+const KEEPS: &str = r#"import std.net
+
+/// Connects to `port` and writes `size` bytes, more than the connection
+/// takes while the other side reads nothing, and lets the stream go with
+/// the rest to send, which the connection then holds itself to send. 1
+/// once written, or 0.
+pub extern fn keeps_write(port: Int64, size: Int64): Int64 {
+    let stream = match net.connect("127.0.0.1", port) {
+        ok(stream) => stream
+        err(_) => return 0
+    }
+    match stream.write("x".repeat(size)) {
+        ok(_) => 1
+        err(_) => 0
+    }
+}
+"#;
+
+const KEEPER: &str = r#"#include <arpa/inet.h>
+#include <dlfcn.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+
+#define SIZE (32 << 20)
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    struct sockaddr_in here = {0};
+    here.sin_family = AF_INET;
+    here.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t size = sizeof here;
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    int small = 4096;
+    setsockopt(listener, SOL_SOCKET, SO_RCVBUF, &small, sizeof small);
+    bind(listener, (struct sockaddr *)&here, sizeof here);
+    listen(listener, 1);
+    getsockname(listener, (struct sockaddr *)&here, &size);
+    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    long long (*write_rest)(long long, long long) =
+        (long long (*)(long long, long long))dlsym(library, "keeps_write");
+    void (*stop)(void) = (void (*)(void))dlsym(library, "keeps_stop");
+    printf("written: %lld\n", write_rest(ntohs(here.sin_port), SIZE));
+    int peer = accept(listener, NULL, NULL);
+    stop_watched(stop);
+    printf("stopped\n");
+    /* Read only now: what the library held past its end would never come,
+       nor the end after it, with no worker left to send it. */
+    struct timeval bound = {10, 0};
+    setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, &bound, sizeof bound);
+    static char room[1 << 16];
+    long long got = 0;
+    ssize_t read_now;
+    while ((read_now = read(peer, room, sizeof room)) > 0) {
+        got += read_now;
+    }
+    if (read_now < 0) {
+        fprintf(stderr, "the connection did not end within 10 s of its last byte, after %lld\n", got);
+        return 4;
+    }
+    printf("ended %s\n", got < SIZE ? "before its rest" : "after all of it");
+    dlclose(library);
+    printf("%s\n", dlopen(argv[1], RTLD_NOW | RTLD_NOLOAD) ? "loaded" : "unloaded");
+    close(peer);
+    return 0;
+}
+"#;
+
+/// A library that let go of a connection with bytes to send, to a peer
+/// that reads nothing, ends it: the connection holds itself to send them,
+/// which no worker does once the workers have gone, and the end ends its
+/// writing without them, as a program's exit does, rather than leave the
+/// socket open for the next life's workers to go on with.
+#[test]
+fn a_library_that_let_go_of_a_connection_with_bytes_to_send_ends_it() {
+    let dir = project("keeps", KEEPS);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("host.c"), format!("{WATCHED_STOP}{KEEPER}")).unwrap();
+    let compiled =
+        common::command("cc").args(["host.c", "-o", "host", "-lpthread"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let shared = dir.join(if cfg!(target_os = "macos") { "out/libkeeps.dylib" } else { "out/libkeeps.so" });
+    let child =
+        common::command(dir.join("host")).arg(&shared).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let run = common::ended(child, "a host whose library let go of a connection with bytes to send");
+    // As in `a_library_that_tondo_built_ends_and_unloads`.
+    let kept = cfg!(any(target_os = "macos", target_env = "musl"));
+    let unloaded = if kept { "loaded" } else { "unloaded" };
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        format!("written: 1\nstopped\nended before its rest\n{unloaded}\n"),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(run.status.success());
+}
+
 const NAPS: &str = r#"import std.diagnostics
 import std.time
 

@@ -17,7 +17,7 @@ use crate::io::{Host, Mode, Ready, StreamObject, retain, run, run_until, wait_fo
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
@@ -112,6 +112,42 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A connection whose writing stream let go of it with bytes to send, which
+/// holds itself until they go.
+trait Kept: Send + Sync {
+    /// Ends its writing and lets go of itself, with what the socket did not
+    /// take, as a program's exit loses it.
+    fn let_go(&self);
+}
+
+/// In a library, the connections that hold themselves, which its end lets
+/// go of (`let_go_kept`): to a peer that reads no more, each would hold its
+/// socket past the end, for the workers' poll of the next life to send its
+/// rest. A program ends with its process, and lists none.
+static KEPT: Mutex<Vec<Weak<dyn Kept>>> = Mutex::new(Vec::new());
+
+/// Lists a connection that holds itself, in a library; those gone since go
+/// as the list grows.
+fn listed(connection: Weak<dyn Kept>) {
+    if !crate::library() {
+        return;
+    }
+    let mut kept = lock(&KEPT);
+    if kept.len() == kept.capacity() {
+        kept.retain(|connection| connection.strong_count() > 0);
+    }
+    kept.push(connection);
+}
+
+/// At a library's end, once nothing of the program writes: each connection
+/// that still holds itself ends its writing and lets go of itself.
+pub(crate) fn let_go_kept() {
+    let kept = std::mem::take(&mut *lock(&KEPT));
+    for connection in kept.iter().filter_map(Weak::upgrade) {
+        connection.let_go();
+    }
+}
+
 /// The addresses of `host`, a name or an IP address, in the system's order.
 async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, Failure> {
     let found = addresses(host, port).await.map_err(|_| failure(NOT_FOUND, host))?;
@@ -166,6 +202,16 @@ struct Session {
     /// The writing stream let go with bytes to send: the connection ends its
     /// writing after them, and holds itself until then.
     keep: Option<Arc<Secure>>,
+}
+
+impl Kept for Secure {
+    fn let_go(&self) {
+        let mut session = lock(&self.session);
+        let Some(keep) = session.keep.take() else { return };
+        let _ = self.socket.io().end();
+        drop(session);
+        drop(keep);
+    }
 }
 
 /// The socket, as rustls reads and writes it.
@@ -510,6 +556,18 @@ impl<S: Wire> Tcp<S> {
     }
 }
 
+impl<S: Wire> Kept for Tcp<S> {
+    fn let_go(&self) {
+        let mut unsent = lock(&self.unsent);
+        let Some(keep) = unsent.keep.take() else { return };
+        if !self.upgraded.load(std::sync::atomic::Ordering::Acquire) {
+            let _ = self.socket.io().end();
+        }
+        drop(unsent);
+        drop(keep);
+    }
+}
+
 /// Notes that sending failed, which every write after says.
 fn fail<S: Wire>(unsent: &mut Unsent<S>, error: std::io::Error) -> std::io::Error {
     let failure = Failure::from(error);
@@ -686,6 +744,8 @@ impl<S: Wire> Drop for TcpOut<S> {
             let _ = self.tcp.socket.io().end();
         } else {
             unsent.keep = Some(self.tcp.clone());
+            drop(unsent);
+            listed(Arc::downgrade(&self.tcp) as Weak<dyn Kept>);
         }
     }
 }
@@ -744,6 +804,8 @@ impl Drop for SecureOut {
             let _ = self.secure.socket.io().end();
         } else {
             session.keep = Some(self.secure.clone());
+            drop(session);
+            listed(Arc::downgrade(&self.secure) as Weak<dyn Kept>);
         }
     }
 }
