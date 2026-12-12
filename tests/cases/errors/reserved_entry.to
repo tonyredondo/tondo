@@ -1,0 +1,30 @@
+fn replace(m: var Map[Int, Int]): Int {
+    m = [2: 90]
+    1
+}
+
+fn wipe(m: var Map[Int, Int]): Int {
+    m = [:]
+    0
+}
+
+fn add(delta: Int, slot: mut Int) {
+    slot += delta
+}
+
+fn pair(left: mut Int, right: mut Int) {
+    left += 1
+    right += 1
+}
+
+fn main() {
+    var m = [1: 10]
+    add(slot: mut m[1, default: 0], delta: replace(var m))
+    var xs = [1]
+    pair(mut m[1, default: 0], mut xs[wipe(var m)])
+    _ = m
+    _ = xs
+}
+
+// expect-error: E1403 a later argument changes a reserved place
+// expect-error: E1403 resolving another loan changes a reserved place

@@ -2030,4 +2030,36 @@ mod tests {
         assert_eq!(room_for_program(51_200), 1024);
         assert_eq!(room_for_program(102_400), 2048);
     }
+
+    /// Lowering reads a loan used as an index into a local of its own, so
+    /// no program reaches the rule: a body that indexes by the loan itself,
+    /// which would index by the caller's place once opened, is refused.
+    #[test]
+    fn a_body_that_indexes_by_a_loan_is_not_opened() {
+        let dir = std::env::temp_dir().join(format!("tondo-inline-loan-index-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("main.to");
+        let source = "fn element(at: var Int, xs: Array[Int]): Int {\n    xs[at]\n}\n\n\
+            fn main() {\n    var at = 0\n    let _ = element(var at, [1])\n}\n";
+        std::fs::write(&path, source).unwrap();
+        let analysis = crate::driver::analyze(&path).unwrap();
+        let bodies = crate::lower::lower(analysis.program.as_ref().unwrap(), false, false, None);
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut body = bodies.into_iter().find(|body| body.name.ends_with("element")).unwrap();
+        assert_eq!(loans_misplaced(&body), None, "lowering reads the loan before it indexes");
+        let at = body.params[0];
+        let mut indexes = 0;
+        for statement in body.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+            visit_statement(statement, &mut |place: &mut Place| {
+                for projection in &mut place.path {
+                    if let Proj::Index(index, _) = projection {
+                        *index = at;
+                        indexes += 1;
+                    }
+                }
+            });
+        }
+        assert_eq!(indexes, 1);
+        assert!(loans_misplaced(&body).is_some());
+    }
 }

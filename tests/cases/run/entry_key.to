@@ -1,0 +1,29 @@
+import std.console
+
+type Maps = {
+    left: Map[Int, Int]
+    right: Map[Int, Int]
+}
+
+fn replace(m: var Map[Int, Int]): Int {
+    m = [2: 90]
+    1
+}
+
+fn next(i: var Int): Int {
+    i += 1
+    10
+}
+
+fn add(delta: Int, slot: mut Int) {
+    slot += delta
+}
+
+fn main() {
+    var key = 0
+    var m = Maps { left: [:], right: [:] }
+    add(slot: mut m.left[key, default: next(var key)], delta: replace(var m.right))
+    console.println("{m.left} {m.right} {key}")
+}
+
+// expect-stdout: [0: 11] [2: 90] 1

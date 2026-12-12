@@ -1232,10 +1232,57 @@ impl<'a> Checker<'a> {
     /// at run time are checked then (`P0004`) between exclusive loans.
     /// `args` tells which arguments are shared `ref` loans.
     pub(super) fn check_loan_overlap<'e>(&mut self, args: impl Iterator<Item = (&'e hir::Expr, bool)>, span: Span) {
+        // A projected loan fixes the place now (16.3). A nested call in
+        // a later argument could invalidate even a checked map position.
+        // Leave the outer loans themselves to the pairwise checks below.
+        let mut reserved: Vec<&hir::Place> = Vec::new();
+        let args: Vec<_> = args.collect();
+        for &(arg, _) in &args {
+            if !reserved.is_empty() {
+                let mut conflict = false;
+                let mut write = |root, path: &[hir::PlaceStep]| {
+                    conflict |= reserved.iter().any(|place| {
+                        place.local == root
+                            && !place.path.iter().zip(path).any(|steps| match steps {
+                                (hir::PlaceStep::Field(a), hir::PlaceStep::Field(b)) => a != b,
+                                (hir::PlaceStep::Index(a), hir::PlaceStep::Index(b)) => {
+                                    // Different signs may count to the same position.
+                                    matches!((&a.kind, &b.kind), (hir::ExprKind::Int(i), hir::ExprKind::Int(j))
+                                    if i != j && (*i < 0) == (*j < 0))
+                                }
+                                _ => false,
+                            })
+                    });
+                };
+                match &arg.kind {
+                    hir::ExprKind::Loan(place) => hir::written_path(&place.path, &mut write),
+                    hir::ExprKind::Region(place, bounds) => {
+                        hir::written_path(&place.path, &mut write);
+                        for bound in bounds.iter().flatten() {
+                            hir::written(bound, &mut write);
+                        }
+                    }
+                    _ => hir::written(arg, &mut write),
+                }
+                if conflict {
+                    let what = match arg.kind {
+                        hir::ExprKind::Loan(_) | hir::ExprKind::Region(..) => "resolving another loan",
+                        _ => "a later argument",
+                    };
+                    let message = format!("{what} changes a reserved place; evaluate it before lending the place");
+                    self.diags.error("E1403", arg.span, message);
+                    return;
+                }
+            }
+            if let hir::ExprKind::Loan(place) | hir::ExprKind::Region(place, _) = &arg.kind {
+                reserved.push(place);
+            }
+        }
         // Each loan, whether it lends a region of its place, and whether it
         // is exclusive.
         type Bounds = [Option<Box<hir::Expr>>; 3];
         let loans: Vec<(hir::Place, bool, bool, Option<&Bounds>)> = args
+            .into_iter()
             .filter_map(|(a, shared)| match &a.kind {
                 hir::ExprKind::Loan(place) => Some((place.clone(), false, true, None)),
                 hir::ExprKind::Region(place, bounds) => Some((place.clone(), true, true, Some(bounds))),

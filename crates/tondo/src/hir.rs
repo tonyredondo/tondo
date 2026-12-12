@@ -2478,20 +2478,40 @@ pub const NATIVES: &[Native] = {
     ]
 };
 
-/// The locals an expression may change: those it lends to a call or a
+/// Writes made while resolving a place include a map's lazy default.
+pub fn written_path(path: &[PlaceStep], out: &mut dyn FnMut(LocalId, &[PlaceStep])) {
+    for step in path {
+        match step {
+            PlaceStep::Field(_) => {}
+            PlaceStep::Index(index) => written(index, out),
+            PlaceStep::Entry { key, default } => {
+                written(key, out);
+                written(default, out);
+            }
+        }
+    }
+}
+
+/// The places an expression may change: those it lends to a call or a
 /// method, changes in place or assigns, in any block it holds. A closure
 /// changes only its own copies of what it captures (11.8), so calling one
 /// changes none.
-pub fn written(e: &Expr, out: &mut Vec<LocalId>) {
-    let many = |items: &[Expr], out: &mut Vec<LocalId>| items.iter().for_each(|item| written(item, out));
+pub fn written(e: &Expr, out: &mut dyn FnMut(LocalId, &[PlaceStep])) {
+    let many =
+        |items: &[Expr], out: &mut dyn FnMut(LocalId, &[PlaceStep])| items.iter().for_each(|item| written(item, out));
     match &e.kind {
-        ExprKind::Loan(place) | ExprKind::CursorNext(place, _) | ExprKind::PlaceValue(place) => out.push(place.local),
+        ExprKind::Loan(place) | ExprKind::CursorNext(place, _) | ExprKind::PlaceValue(place) => {
+            out(place.local, &place.path);
+            written_path(&place.path, out);
+        }
         ExprKind::Region(place, bounds) => {
-            out.push(place.local);
+            out(place.local, &place.path);
+            written_path(&place.path, out);
             bounds.iter().flatten().for_each(|bound| written(bound, out));
         }
         ExprKind::Mutate(_, place, arguments) => {
-            out.push(place.local);
+            out(place.local, &place.path);
+            written_path(&place.path, out);
             many(arguments, out);
         }
         ExprKind::Int(_)
@@ -2597,23 +2617,28 @@ pub fn written(e: &Expr, out: &mut Vec<LocalId>) {
     }
 }
 
-fn written_block(block: &Block, out: &mut Vec<LocalId>) {
+fn written_block(block: &Block, out: &mut dyn FnMut(LocalId, &[PlaceStep])) {
     for statement in &block.stmts {
         match statement {
             Stmt::Let(_, value) | Stmt::Destructure(_, value) | Stmt::Expr(value) | Stmt::Fail(value) => {
                 written(value, out)
             }
-            Stmt::Assign { local, value, .. } => {
-                out.push(*local);
+            Stmt::Assign { local, path, value, .. } => {
+                out(*local, path);
+                written_path(path, out);
                 written(value, out);
             }
-            Stmt::AssignSlice { local, bounds, value, .. } => {
-                out.push(*local);
+            Stmt::AssignSlice { local, path, bounds, value, .. } => {
+                out(*local, path);
+                written_path(path, out);
                 bounds.iter().flatten().for_each(|bound| written(bound, out));
                 written(value, out);
             }
             Stmt::Defer { closure, .. } => written(closure, out),
-            Stmt::Lend { place, .. } => out.push(place.local),
+            Stmt::Lend { place, .. } => {
+                out(place.local, &place.path);
+                written_path(&place.path, out);
+            }
             Stmt::LockSync { handle, .. } => written(handle, out),
             Stmt::ContextSet { value, .. } => written(value, out),
             Stmt::ContextsActivate { activate, .. } => written(activate, out),

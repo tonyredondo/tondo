@@ -1,0 +1,18 @@
+import std.console
+
+fn inc(x: mut Int): Int {
+    x += 1
+    x
+}
+
+fn add(delta: Int, slot: mut Int) {
+    slot += delta
+}
+
+fn main() {
+    var xs = [1, 2]
+    add(slot: mut xs[0], delta: inc(mut xs[1]))
+    console.println("{xs}")
+}
+
+// expect-stdout: [4, 3]

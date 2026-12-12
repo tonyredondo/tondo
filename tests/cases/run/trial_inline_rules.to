@@ -6,9 +6,9 @@
 // more than a statement, of each kind: an array, a text joined or made by
 // the runtime, a map, an array made empty and a closure; two copies of a
 // call say each its own reason; a call in an arm a trial folded away is not
-// told; a caller weighs at most 64 calls; a function with a `defer`, one
-// that lends what it takes as an index, and a call of itself are not
-// weighed.
+// told; a caller weighs at most 64 calls; a function with a `defer` and a
+// call of itself are not weighed, and one that indexes by a loan it takes
+// is, as the index is read into a local of its own before the element.
 
 import std.console
 import std.env
@@ -935,5 +935,5 @@ fn main() {
 // expect-optimization: 893:12 inlined is inlined: the body of `pick` is copied here
 // expect-optimization: 904:11 call stays a call of `deferring`: it has a `defer`
 // expect-no-optimization: 904:11 inlined
-// expect-optimization: 904:32 call stays a call of `indexed`: its body costs 43, more than the 31 inlining takes
-// expect-no-optimization: 904:32 inlined
+// expect-optimization: 904:32 inlined is inlined: the body of `indexed` is copied here
+// expect-no-optimization: 904:32 call stays a call of `indexed`

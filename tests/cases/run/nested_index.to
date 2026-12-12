@@ -1,0 +1,19 @@
+import std.console
+
+fn advance(i: var Int): Int {
+    i = 1
+    0
+}
+
+fn add(delta: Int, slot: mut Int) {
+    slot += delta
+}
+
+fn main() {
+    var i = 0
+    var grid = [[1], [2]]
+    add(slot: mut grid[i][advance(var i)], delta: 1)
+    console.println("{grid}")
+}
+
+// expect-stdout: [[2], [2]]

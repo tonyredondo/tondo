@@ -2264,28 +2264,6 @@ impl Builder<'_> {
         Operand::local(local)
     }
 
-    /// The place with its indices copied, so that later changes to the
-    /// bindings that held them do not move it.
-    fn frozen(&mut self, place: Place, span: Span) -> Place {
-        let mut path = Vec::new();
-        for step in place.path {
-            path.push(match step {
-                Proj::Index(index, at) => {
-                    let copy = self.new_local(Ty::INT);
-                    self.assign(Place::local(copy), Rvalue::Use(Operand::local(index)), span);
-                    Proj::Index(copy, at)
-                }
-                Proj::InBounds(index) => {
-                    let copy = self.new_local(Ty::INT);
-                    self.assign(Place::local(copy), Rvalue::Use(Operand::local(index)), span);
-                    Proj::InBounds(copy)
-                }
-                step => step,
-            });
-        }
-        Place { local: place.local, path }
-    }
-
     /// Exclusive loans of one call that select elements of the same array
     /// by run-time indices or regions must reach different elements
     /// (`P0004`). The checker already rejected loans that overlap for sure.
@@ -2490,8 +2468,7 @@ impl Builder<'_> {
             }
             hir::Stmt::Lend { local, place, argument } => {
                 let place = self.place(place.local, &place.path);
-                if let Some(span) = argument {
-                    let place = self.frozen(place, *span);
+                if argument.is_some() {
                     self.argument_places.insert(*local, place);
                 } else {
                     let local = self.bind(*local);
@@ -2825,8 +2802,11 @@ impl Builder<'_> {
 
     /// A local holding the value of an index expression.
     fn index_local(&mut self, index: &hir::Expr) -> Local {
+        // Fix each index before evaluating the next projection. Copying
+        // all indices at the end is too late for grid[i][advance(var i)].
+        let mutable = matches!(index.kind, hir::ExprKind::Local(id) if self.function.locals[id.0 as usize].mutable);
         match self.expr(index) {
-            Operand::Copy(Place { local, path }) if path.is_empty() => local,
+            Operand::Copy(Place { local, path }) if path.is_empty() && !mutable => local,
             value => {
                 let local = self.new_local(Ty::INT);
                 self.assign(Place::local(local), Rvalue::Use(value), index.span);
@@ -2860,7 +2840,10 @@ impl Builder<'_> {
     /// `default` only then.
     fn entry(&mut self, map: Place, key: &hir::Expr, default: &hir::Expr) -> Place {
         let (span, key_ty) = (key.span, key.ty);
-        let key = match self.expr(key) {
+        let mut changed = Vec::new();
+        hir::written(default, &mut |local, _| changed.push(local));
+        let operand = self.expr(key);
+        let key = match self.kept(operand, &changed, key) {
             Operand::Copy(Place { local, path }) if path.is_empty() => Operand::local(local),
             value => {
                 let local = self.new_local(key_ty);
@@ -2935,7 +2918,6 @@ impl Builder<'_> {
             if let hir::ExprKind::Region(place, bounds) = &arg.kind {
                 // The place and bounds are fixed now, for the copy back.
                 let place = self.place(place.local, &place.path);
-                let place = self.frozen(place, arg.span);
                 let bounds = bounds.each_ref().map(|b| {
                     b.as_ref().map(|b| match self.expr(b) {
                         read @ Operand::Copy(_) => self.copy_operand(read, Ty::INT, b.span),
@@ -3668,7 +3650,7 @@ fn later_written(exprs: &[&hir::Expr]) -> Vec<Vec<hir::LocalId>> {
     let mut later = vec![Vec::new(); exprs.len()];
     for at in (0..exprs.len().saturating_sub(1)).rev() {
         let mut changed = later[at + 1].clone();
-        hir::written(exprs[at + 1], &mut changed);
+        hir::written(exprs[at + 1], &mut |local, _| changed.push(local));
         later[at] = changed;
     }
     later

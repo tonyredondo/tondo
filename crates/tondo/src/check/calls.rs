@@ -3651,7 +3651,7 @@ impl<'a> Checker<'a> {
         // `self` receiver is one.
         let lent = values.iter().enumerate().filter_map(|(i, v)| v.as_ref().map(|v| (v, mode_of(i) == ast::Mode::Ref)));
         let receiver_shared = signature.modes.first() == Some(&ast::Mode::Ref);
-        self.check_loan_overlap(lent.chain(receiver.iter().map(|r| (r, receiver_shared))), span);
+        self.check_loan_overlap(receiver.iter().map(|r| (r, receiver_shared)).chain(lent), span);
         let type_args: Vec<Ty> = signature.generics.iter().map(|g| inference.map[g]).collect();
         if let (Callee::Fn(id), Some(&served)) = (callee, type_args.first()) {
             self.serving(id, served);
