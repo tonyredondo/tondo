@@ -381,7 +381,9 @@ pub(crate) fn deliver(task: &Task, panic: Box<Record>) -> Option<Box<Record>> {
 fn take_alarm(task: &mut Task) {
     // In a cleanup, it waits in its `recover`: a wait that meets it takes
     // it (`delivered_in_cleanup`), or the `recover` reports it as it ends.
-    if !task.paused.is_empty() || !task.alarm.swap(false, Ordering::AcqRel) {
+    // Under the grace of a `within`, it waits for that `within` to end, as
+    // a cancellation does, whose deadline alone ends its waits (11.15).
+    if !task.paused.is_empty() || task.grace.is_some() || !task.alarm.swap(false, Ordering::AcqRel) {
         return;
     }
     crate::tasks::attend(false);

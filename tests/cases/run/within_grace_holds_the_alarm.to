@@ -1,0 +1,52 @@
+// The panic a task of a `recover` ended with stops the task that runs the
+// `recover` as soon as it can (15.9), but not inside the `within` a `defer`
+// of that task, cancelled, entered: there only the deadline ends a wait,
+// as for a cancellation (11.15, 11.17). The panic waits for that `within`
+// to end, and the deadline of one inside it gives `err(TimedOut)` first.
+// The outer deadline only bounds a hang; the inner one passed at its wait.
+import std.console
+import std.time
+
+fn crash(go: Receiver[Unit]) {
+    _ = go.receive()
+    panic("sibling")
+}
+
+fn cleanup(go: Sender[Unit], sibling: Join[Unit], stuck: Receiver[Unit]) {
+    _ =
+        within time.seconds(60) {
+            go.send(())
+            sibling.wait()
+            let late = within time.milliseconds(0) { stuck.receive() }
+            console.println("cleanup timeout {late.isErr()}")
+        }
+}
+
+fn work(ready: Sender[Unit], idle: Receiver[Unit], stuck: Receiver[Unit]) {
+    _ =
+        recover {
+            let (go, told) = channel[Unit](1)
+            let sibling = spawn crash(told)
+            defer cleanup(go, sibling, stuck)
+            ready.send(())
+            _ = idle.receive()
+        }
+}
+
+fn main() {
+    let (release, stuck) = channel[Unit](1)
+    let (ready, started) = channel[Unit](1)
+    let (stay, idle) = channel[Unit](1)
+    let caught =
+        recover {
+            let job = spawn work(ready, idle, stuck)
+            _ = started.receive()
+            job.cancel()
+        }
+    console.println("caught {caught.isErr()}")
+    stay.close()
+    release.close()
+}
+
+// expect-stdout: cleanup timeout true
+// expect-stdout: caught true
