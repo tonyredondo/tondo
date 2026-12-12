@@ -413,18 +413,22 @@ pub(crate) fn look_at(next: &AtomicU64, every: u64) -> bool {
 
 /// While it lives, the calls of the program's thread are not the
 /// program's but the debugger's, or the runtime's own, which a replay makes
-/// again.
-pub(crate) struct Outside(bool);
+/// again. With nothing recorded or replayed, as the mode is set before the
+/// program's first call, it leaves `INSIDE` alone: only a recording or a
+/// replay reads it, and each wait would pay two calls for nothing.
+pub(crate) struct Outside(Option<bool>);
 
 impl Outside {
     pub(crate) fn enter() -> Outside {
-        Outside(set_inside(true))
+        Outside(on().then(|| set_inside(true)))
     }
 }
 
 impl Drop for Outside {
     fn drop(&mut self) {
-        set_inside(self.0);
+        if let Some(was) = self.0 {
+            set_inside(was);
+        }
     }
 }
 
