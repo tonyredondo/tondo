@@ -743,7 +743,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 self.test_members(members);
                 Val::Zero
             }
-            Rvalue::Spawn(body, retain) => {
+            Rvalue::Spawn(body, retain, _) => {
                 let TyKind::Fn(_, result, ..) = *self.e.cg.types().kind(self.operand_ty(body)) else {
                     unreachable!("a task runs a `fn()` value")
                 };

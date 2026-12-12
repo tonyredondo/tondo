@@ -1137,8 +1137,12 @@ code needs and the call already passed runs as it moves, a new `let`, `var` or
 `defer`, or one of another type, and so does a `let` written anew above the
 loop; a `var` keeps its value, and reload says what ran again. Where a call
 cannot move yet, as inside a `lock`, it stays on the old code until another
-statement, and reload says which lines and why. Under `--watch` a panic does not end the
-program: the task waits, and when a fix is saved the function that panicked starts
+statement, and reload says which lines and why; so does one whose new `let`
+may wait, as it starts a task or calls a function or a function value that may
+wait, since nothing there would see that wait cut short. A task waiting for a
+place of a limit stays on the old code until it has it. Under `--watch` a
+panic does not end the program: the task waits, and when a fix is saved the
+function that panicked starts
 again from its caller's statement, with all the caller has. `tondo eval <pid|name>
 "total(order())"` says what an expression gives in the running program, on the code
 as it is now, with the bindings of a task a panic holds, and `tondo values <pid|name> app.to` what each line left the last time
@@ -1154,12 +1158,13 @@ shape. What a `Ref`, a channel or a `Mutex` holds converts once, in place,
 while every task stops at a statement: a task waiting for a channel, a lock
 or a line starts that statement again with the new code. Reload refuses, and
 `--watch` starts the program again, when a statement may still use what they
-hold with the old code after a wait it cannot end, as reading a file, or
-when a task holds the lock; write such a wait in a `let` statement of its
-own. A value kept in a task or a `std.sync` collection does not convert. Old
-code is never freed, and a call that moves leaves its old frame below it:
-each reload takes a little memory, and each move one frame of stack, which
-only reloading in the middle of very deep recursion notices. Under `tondo
+hold with the old code after a wait it cannot end, as reading a file or a
+spawn's wait for a place, or when a task holds the lock; write such a wait
+in a `let` statement of its own. A value kept in a task or a `std.sync`
+collection does not convert. Old code is never freed, and a call that moves
+leaves its old frame below it: each reload takes a little memory, and each
+move one frame of stack, which only reloading in the middle of very deep
+recursion notices. Under `tondo
 debug --live app.to`, `reload` works where the program stopped: edit the
 function, reload, continue; or `restart`, which runs the stopped function
 again from its first line, with its new code.

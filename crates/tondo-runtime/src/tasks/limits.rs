@@ -46,10 +46,26 @@ impl Limit {
     /// which tries again.
     fn give_back(&self) {
         lock(&self.lock);
+        unsafe { (*self.places()).taken -= 1 };
+        self.wake_next();
+    }
+
+    /// Passes on the wake of a task that will not try again, to the next
+    /// task that waits, if a place is still free: the wake was all that
+    /// told the others.
+    fn pass_on(&self) {
+        lock(&self.lock);
+        self.wake_next();
+    }
+
+    /// Wakes the first task that waits for a place, if one is free, and
+    /// lets go of the lock the caller took.
+    fn wake_next(&self) {
         let places = unsafe { &mut *self.places() };
-        places.taken -= 1;
         let mut woken = None;
-        while let Some(wait) = places.waiting.pop_front() {
+        while places.taken < self.places
+            && let Some(wait) = places.waiting.pop_front()
+        {
             woken = unsafe { (*wait).claim(0) };
             if woken.is_some() {
                 break;
@@ -112,30 +128,27 @@ pub unsafe extern "C" fn tondo_rt_tasks_limit_leave() {
     }
 }
 
-/// The places a task the running task starts takes, in a program that
-/// made a limit; none in a task that runs within no limit.
+/// The places of the new task, null when it needs none. Only an
+/// interrupted wait gives `None`: there must be no new task then.
 #[inline(never)]
-pub(super) fn take_places() -> *mut Limits {
-    let Some(task) = (unsafe { current().as_mut() }) else { return std::ptr::null_mut() };
-    match unsafe { task.limits.as_ref() } {
-        Some(limits) if !limits.entered.is_empty() => taken(task).map_or(std::ptr::null_mut(), Box::into_raw),
-        _ => std::ptr::null_mut(),
+pub(super) fn take_places() -> Option<*mut Limits> {
+    if let Some(task) = unsafe { current().as_ref() }
+        && !task.detaching
+        && let Some(limits) = unsafe { task.limits.as_ref() }
+        && !limits.entered.is_empty()
+    {
+        return taken(limits.entered.clone()).map(Box::into_raw);
     }
+    Some(std::ptr::null_mut())
 }
 
 /// One place of every limit the running task runs within, all or none.
 /// While one is full, it holds none of the others, so that two tasks
 /// whose blocks nest the same limits in other orders cannot wait for each
-/// other; it waits for that one and tries all again. None when it starts
-/// a detached task, or is cancelled, or its deadline passes, while it
-/// waits: the task it starts then holds no place, and the cancellation
-/// ends the spawner at its next wait.
+/// other. It waits for that one and tries all again unless a deadline,
+/// cancellation or alarm ended the wait.
 #[inline(never)]
-fn taken(task: &mut Task) -> Option<Box<Limits>> {
-    if task.detaching {
-        return None;
-    }
-    let limits = unsafe { task.limits.as_ref() }.map(|limits| limits.entered.clone()).unwrap_or_default();
+fn taken(limits: Vec<*mut NativeObject>) -> Option<Box<Limits>> {
     'again: loop {
         for (index, &object) in limits.iter().enumerate() {
             if limit_of(object).take() {
@@ -158,6 +171,14 @@ fn taken(task: &mut Task) -> Option<Box<Limits>> {
                 lock(&limit.lock);
                 unsafe { (*limit.places()).waiting.retain(|&w| w != Arc::as_ptr(&wait)) };
                 unlock(&limit.lock);
+                return None;
+            }
+            // Woken, it has no place yet and still waits for one: a
+            // cancellation or a deadline that came meanwhile ends that wait
+            // as it would have ended the park, and the place that woke it
+            // goes to the next task that waits.
+            if stops() {
+                limit.pass_on();
                 return None;
             }
             continue 'again;

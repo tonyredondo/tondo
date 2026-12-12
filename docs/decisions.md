@@ -11319,12 +11319,12 @@ the runtime that can come back so:
 | a context's computed value (`Computed::value`) | its `Ref` | yes | the task's own | yes, now |
 | `send` (`tondo_rt_channel_send`) | nothing | | | no: the plain check follows it |
 | `offer` (`tondo_rt_channel_offer`) | its outcome | no | shut | no: the plain check |
-| a group's `wait()` and `waitOrCancel()`, and an array's `waitOrCancel()` through them (`tondo_rt_group_settle`) | an index | no | -2 | no: the plain check, before any value is taken |
+| a group's `wait()` and `waitOrCancel()`, and an array's `waitOrCancel()` through them (`tondo_rt_group_settle`) | an index | no | -2 | yes, after `group_block`. Before the wait the plain check suffices |
 | `Barrier.wait()` (`tondo_rt_barrier_wait`) | `Bool` | no | false | no: the plain check |
 | `time.sleep`, a virtual clock's waits | nothing | | | no: the plain check |
 | a live build's: a panic held for a fix (`live::wait_for_patch`), a statement held for a reload (`live::park`) | whether a fix came; nothing | no | false; nothing | no: the held panic goes on unwinding; past the statement's probe, the next check takes the deadline, as after `tasks.checkpoint()` |
 | a host thread's, the poller's and the runtime's futures' waits (`io::host_cancellable`, `io::wait_in`, `http::wait`) | | | null | yes, since the decision above |
-| a `spawn` within a limit, waiting for a place (`limits::taken`) | a `Join` | yes | a task that holds no place | not mended here: the task is made though the wait ended, and no check follows a spawn; the next series |
+| a `spawn` within a limit, waiting for a place (`limits::taken`) | a `Join` | yes | null | yes, in `tondo_rt_spawn` |
 
 task_waits_give_nothing.to runs each wait past a deadline, under a
 `recover`'s alarm, and in time, and the join under its task's own cancel.
@@ -11335,6 +11335,40 @@ each in a process of its own, the shapes said above crashed or gave those
 values, and under an alarm the statement after the wait ran for the join,
 the receive, the group, the permit and the computed value, and the lock
 crashed; the others gave what they give now.
+
+A `spawn` that waited for a place used to start a task even when a
+deadline ended the wait. The native now lets go of the body and starts
+the unwinding before making a task or a join, and a task woken for a
+place once it must stop takes none and passes the wake on to the next
+task that waits. Even a cancelled task's cleanup can set a deadline of
+its own. Where any caller can enter a limit, the compiler checks a spawn
+that may wait for cancellation once the frame owns its join, and before
+that for unwinding when the task can unwind: under a `within` with a
+deadline, a `recover`, or in a live build. A function that starts no
+such task keeps its code, as does a program that enters no limit. A
+detached task takes no place, and its spawn no check. A debug build's
+verifier holds every spawn that may wait to its checks before its join
+is used. A live build checks every spawn as if a limit could be entered,
+as a frame of older code may be within one that the new code no longer
+enters, and a live reload does not run again a statement that may wait,
+as one that starts a task under a limit or calls a function that may
+wait: the code an entry runs again asks nothing after it, so a wait cut
+short there would leave the frame a value made up. That frame stays on
+its old code, and the reload says why.
+
+tasks_limit_interrupted.to keeps the place taken until the deadline or
+an alarm ends the wait. The test in observe.rs cancels the spawner once
+a dump shows it waiting; tasks_limit_spawner_cancelled.to cancels it
+once its spawn took a place, before its next statement, and
+tasks_limit_woken_cancelled.to once it was woken for one.
+tasks_limit_detached.to starts a detached task in a function under a
+limit, in a debug build as in a release one. tests/live.rs refuses such a
+statement written as a spawn, as a call of a function that starts a task
+and as a call of a function value; and it keeps safe an old frame inside
+a limit that a patch took out, cancelled while the new code it calls
+waits for a place, which faulted on a null join before. waits.rs checks the waits
+on other tasks in the runtime's sources, including the few whose result
+has no count and whose plain check can start the unwinding itself.
 
 ## The code the toolchain writes binds names of its own
 

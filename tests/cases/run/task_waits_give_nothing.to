@@ -16,10 +16,8 @@
 // is for comes only once the case lets it go, after the wait came back, so
 // no margin of time holds a result; what the other side then makes and
 // nobody takes, a task's text, a text left in a channel, is let go of,
-// which the leak check counts. A `spawn` within a full `tasks.limit` waits
-// too, for a place, and is left out: a deadline that ends that wait still
-// starts the task, which a check after the spawn must stop, in a series of
-// its own.
+// which the leak check counts. tasks_limit_interrupted.to holds a
+// `spawn` that waits for a place under a full `tasks.limit`.
 import std.console
 import std.sync
 import std.time

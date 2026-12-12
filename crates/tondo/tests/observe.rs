@@ -207,6 +207,84 @@ fn main() {
 }
 "#;
 
+/// Cancellation after the spawner parked on a full limit, and after
+/// admission instead. The parent sees the last sender go in either case.
+#[test]
+fn cancellation_while_waiting_for_a_place_starts_no_task() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cancel-place");
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = r#"import std.console
+import std.sync
+import std.tasks
+
+fn hold(gate: Receiver[Unit]) {
+    _ = gate.receive()
+}
+
+fn run(count: sync.Atomic[Int], moved: Sender[Int]) {
+    _ = count.add(1)
+    moved.send(1)
+}
+
+fn start(limit: tasks.Limit, count: sync.Atomic[Int], moved: Sender[Int]) {
+    within limit {
+        let job = spawn run(count, moved)
+        _ = count.add(10)
+        job.wait()
+    }
+}
+
+fn main() {
+    let count = sync.Atomic(0)
+    let limit = tasks.limit(1)
+    let (release, gate) = channel[Unit](1)
+    let holder = within limit { spawn hold(gate) }
+    let (send, received) = channel[Int](1)
+    let waiting = spawn start(limit, count, send)
+    console.println("ready")
+    _ = console.flush()
+    _ = console.readLine()
+    waiting.cancel()
+    console.println("cancelled {count.load()}, sent {received.receive() ?? 0}")
+    release.close()
+    holder.wait()
+
+    let (tell, told) = channel[Int](1)
+    let admitted = within limit { spawn run(count, tell) }
+    _ = told.receive()
+    admitted.cancel()
+    console.println("admitted {count.load()}")
+}
+"#;
+    std::fs::write(dir.join("place.to"), program).unwrap();
+    let executable = dir.join("place");
+    let status = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "place.to", "--output"])
+        .arg(&executable)
+        .current_dir(&dir)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let mut child = Started::new(
+        common::command(&executable)
+            .env("TONDO_DIAGNOSTICS", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+    assert_eq!(line, "ready\n");
+    // All three tasks wait: main for input, the holder on its channel
+    // and the spawner for the holder's place.
+    until_waiting(child.id(), 3, &dir.join("place.dump.json"));
+    drop(child.stdin.take());
+    let output = common::ended(child.take(), "the cancelled spawner");
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "cancelled 0, sent 0\nadmitted 1\n");
+}
+
 /// A profile of the tasks with no `--duration` shows those of a program
 /// that runs at once; for one the command starts, which has only `main`
 /// yet, it says to give one.

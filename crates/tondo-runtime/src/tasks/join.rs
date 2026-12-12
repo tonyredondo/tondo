@@ -265,9 +265,17 @@ pub unsafe extern "C" fn tondo_rt_spawn(
     start_workers();
     // A place of every limit around it, which may wait (11.17), in a
     // program that made one.
-    let places = match limits::USED.load(Ordering::Relaxed) {
-        true => take_places(),
-        false => std::ptr::null_mut(),
+    let places = if limits::USED.load(Ordering::Relaxed) {
+        let Some(places) = take_places() else {
+            // Nothing was published. Let go of the body here, where
+            // the task's trampoline would otherwise have done it.
+            crate::panics::start_noted();
+            unsafe { crate::tondo_rt_fn_release(body.cast()) };
+            return std::ptr::null_mut();
+        };
+        places
+    } else {
+        std::ptr::null_mut()
     };
     let align = align.max(8);
     LIVE_OBJECTS.made();

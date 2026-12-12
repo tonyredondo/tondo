@@ -205,6 +205,7 @@ impl Codegen<'_> {
                     "binds": point.binds,
                     "reads": point.reads,
                     "changes": point.changes,
+                    "waits": point.waits,
                     "loops": point.loops,
                     "entry_of": point.entry_of,
                     "runs": point.runs,

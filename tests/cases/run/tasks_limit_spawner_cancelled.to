@@ -1,0 +1,54 @@
+// A task cancelled after its spawn under a limit took a place, before its
+// next statement, owns the join all the same (11.15, 11.17): it skips that
+// statement, and as it ends it cancels the task it started, which runs its
+// cleanup and gives the place back for the next spawn. Seed 3 runs the task
+// that was started, then the main task, which cancels the spawner, before
+// the spawner goes on.
+import std.console
+import std.sync
+import std.tasks
+
+fn child(ready: Sender[Unit], gate: Receiver[Unit], cleanup: sync.Atomic[Int]) {
+    defer {
+        cleanup.store(1)
+    }
+    ready.send(())
+    _ = gate.receive()
+}
+
+fn parent(
+    limit: tasks.Limit,
+    ready: Sender[Unit],
+    gate: Receiver[Unit],
+    cleanup: sync.Atomic[Int],
+    continued: sync.Atomic[Int],
+) {
+    within limit {
+        let job = spawn child(ready, gate, cleanup)
+        continued.store(1)
+        job.wait()
+    }
+}
+
+fn noop() {}
+
+fn main() {
+    let limit = tasks.limit(1)
+    let (release, gate) = channel[Unit](1)
+    let (ready, started) = channel[Unit](1)
+    let cleanup = sync.Atomic(0)
+    let continued = sync.Atomic(0)
+    let spawner = spawn parent(limit, ready, gate, cleanup, continued)
+    _ = started.receive()
+    spawner.cancel()
+    console.println("cleanup {cleanup.load()}, continued {continued.load()}")
+    within limit { (spawn noop()).wait() }
+    release.close()
+    console.println("the place was given back")
+}
+
+// expect-env: TONDO_RT_SCHEDULE=3
+// expect-no-schedule: seed 3 is the order that cancels the spawner between its spawn and its next statement
+// expect-no-replay: a recording takes a seed of its own, and seed 3 is the order this case is about
+// expect-stdout: cleanup 1, continued 0
+// expect-stdout: the place was given back

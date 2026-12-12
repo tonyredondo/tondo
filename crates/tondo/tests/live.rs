@@ -841,6 +841,183 @@ fn a_loop_takes_the_bindings_it_passed() {
     let _ = server.child.wait();
 }
 
+const LIMITED: &str = r#"import std.console
+import std.tasks
+
+fn noop() {}
+
+fn main() {
+    let limit = tasks.limit(1)
+    within limit {
+        for {
+            match console.readLine() {
+                some(line) => console.println("{line} v1")
+                none => break
+            }
+        }
+    }
+}
+"#;
+
+/// A binding a frame passed that starts a task within a limit does not run
+/// again: the task's wait for a place may end with no task, and the entry
+/// that would run it asks nothing after it (11.17). The frame stays on the
+/// old code, and says why.
+#[test]
+fn a_frame_starts_no_task_again_within_a_limit() {
+    let dir = dir("live_limited");
+    let file = dir.join("loop.to");
+    std::fs::write(&file, LIMITED).unwrap();
+    let mut server = Running::start(&dir, &["run", "loop.to", "--live"]);
+    assert_eq!(server.answer("a"), "a v1");
+    edit(&file, "        for {\n", "        let job = spawn noop()\n        for {\n");
+    edit(&file, "{line} v1", "{line} v2");
+    let (done, said) = reload(&dir, &server.pid());
+    let stays = "running `job` at line 9 again may wait, and nothing there sees a wait cut short";
+    assert!(done && said.contains(stays), "{said}");
+    assert_eq!(server.answer("b"), "b v1");
+    drop(server.input);
+    let _ = server.child.wait();
+}
+
+const LIMITED_CALLS: &str = r#"import std.console
+import std.tasks
+
+fn noop() {}
+
+fn launch(): Join[Unit] {
+    spawn noop()
+}
+
+fn main() {
+    let limit = tasks.limit(1)
+    let start = launch
+    within limit {
+        for {
+            match console.readLine() {
+                some(line) => console.println("{line} v1")
+                none => break
+            }
+        }
+    }
+    start().wait()
+}
+"#;
+
+/// The same through a call: a binding that calls a function that starts
+/// the task, or a function value, which may, does not run again either.
+#[test]
+fn a_frame_starts_no_task_again_through_a_call() {
+    let dir = dir("live_limited_calls");
+    let file = dir.join("loop.to");
+    std::fs::write(&file, LIMITED_CALLS).unwrap();
+    let mut server = Running::start(&dir, &["run", "loop.to", "--live"]);
+    assert_eq!(server.answer("a"), "a v1");
+    edit(&file, "        for {\n", "        let job = launch()\n        let other = start()\n        for {\n");
+    edit(&file, "{line} v1", "{line} v2");
+    let (done, said) = reload(&dir, &server.pid());
+    for stays in [
+        "running `job` at line 14 again may wait, and nothing there sees a wait cut short",
+        "running `other` at line 15 again may wait, and nothing there sees a wait cut short",
+    ] {
+        assert!(done && said.contains(stays), "{stays}\n{said}");
+    }
+    assert_eq!(server.answer("b"), "b v1");
+    drop(server.input);
+    let status = server.child.wait().unwrap();
+    assert!(status.success(), "{status}");
+}
+
+const LIMIT_REMOVED: &str = r#"import std.console
+import std.tasks
+
+fn work(i: Int) {
+    console.println("work {i}")
+}
+
+fn launch(i: Int) {
+    (spawn work(i)).wait()
+}
+
+fn hold(gate: Receiver[Unit]) {
+    _ = gate.receive()
+}
+
+fn readGate(entered: Sender[Unit], input: Receiver[Int]): Int {
+    entered.send(())
+    input.receive() ?? 0
+}
+
+fn parent(limit: tasks.Limit, gate: Receiver[Unit], entered: Sender[Unit], input: Receiver[Int], done: Sender[Unit]) {
+    defer {
+        done.send(())
+    }
+    within limit {
+        let h = spawn hold(gate)
+        launch(readGate(entered, input))
+        h.wait()
+    }
+    console.println("parent went on")
+}
+
+fn main() {
+    let limit = tasks.limit(1)
+    let (release, gate) = channel[Unit](1)
+    let (entered, inside) = channel[Unit](1)
+    let (send, input) = channel[Int](1)
+    let (done, ended) = channel[Unit](1)
+    let p = spawn parent(limit, gate, entered, input, done)
+    _ = inside.receive()
+    console.println("entered")
+    _ = console.readLine()
+    send.send(0)
+    console.println("sent")
+    _ = console.readLine()
+    p.cancel()
+    release.close()
+    _ = ended.receive()
+    console.println("stopped")
+}
+"#;
+
+/// A patch that takes out the program's only `within limit` leaves an old
+/// frame inside it. The new code that frame calls starts a task, which
+/// waits for a place of that limit, and the frame is cancelled there: the
+/// spawn gives no task, and the new code, which a live build lowers as if
+/// any caller could have entered a limit, stops without touching a join.
+#[test]
+fn a_patch_that_takes_out_a_limit_keeps_its_old_frames_safe() {
+    let dir = dir("live_limit_removed");
+    let file = dir.join("loop.to");
+    std::fs::write(&file, LIMIT_REMOVED).unwrap();
+    let mut server = Running::start(&dir, &["run", "loop.to", "--live"]);
+    assert_eq!(server.lines.recv_timeout(BUILDING).unwrap(), "entered");
+    edit(
+        &file,
+        "    within limit {\n        let h = spawn hold(gate)\n        launch(readGate(entered, input))\n        h.wait()\n    }\n",
+        "    let h = spawn hold(gate)\n    launch(readGate(entered, input))\n    h.wait()\n",
+    );
+    edit(&file, "(spawn work(i)).wait()", "(spawn work(i + 1)).wait()");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done, "{said}");
+    assert_eq!(server.answer("go"), "sent");
+    // The old frame calls the new `launch`, whose task waits for the place
+    // that `hold` keeps.
+    common::until("a task waiting for a place of the limit", || {
+        let output = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["blocked", &server.pid()])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).contains("a place of a tasks.limit(1), all taken").then_some(())
+    });
+    assert_eq!(server.answer("cancel"), "stopped");
+    drop(server.input);
+    let status = server.child.wait().unwrap();
+    let errors: Vec<String> = server.errors.try_iter().collect();
+    assert!(status.success(), "{status}: {errors:?}");
+}
+
 const PANICS: &str = r#"import std.console
 
 fn share(total: Int, by: Int): Int {

@@ -46,7 +46,7 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
     // it (toolchain 7.8).
     let level = crate::driver::level();
     // Each function on its own, on every core.
-    let lower_all = |waits: Option<&[bool]>, recovering: bool, held: crate::verify::Holders| -> Vec<Body> {
+    let lower_all = |waits: Option<&Waits>, recovering: bool, held: crate::verify::Holders| -> Vec<Body> {
         let restart = |index: usize, f: &hir::Function| (live && !f.test).then_some(hir::FnId(index as u32));
         let indices: Vec<usize> = (0..program.functions.len()).collect();
         crate::parallel::map(&indices, 1, |&i| {
@@ -58,20 +58,20 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
         })
     };
     let plain = lower_all(None, false, crate::verify::Holders::default());
-    let waits = waiting(&plain);
+    let waits = waiting(&plain, live);
     // A program with a `recover` unwinds to it from any panic (15.9).
     let recovering = plain.iter().flat_map(|b| &b.blocks).flat_map(|b| &b.stmts).any(|s| {
         matches!(s, Statement::Assign(_, r, _)
             if matches!(**r, Rvalue::Call(hir::Callee::Std(hir::StdFn::RecoverEnter | hir::StdFn::WithinEnter), _)))
     });
     let recovering = recovering || live;
-    let mut bodies = match !waits.contains(&true) && !recovering {
+    let mut bodies = match !waits.functions.contains(&true) && !recovering {
         true => plain,
         false => {
             // What may hold a task beyond what its type shows, whose release
             // may then give a panic a task ended with (15.9).
             let held = crate::verify::holders(&plain, &program.types);
-            lower_all(waits.contains(&true).then_some(&waits[..]), recovering, held)
+            lower_all(waits.functions.contains(&true).then_some(&waits), recovering, held)
         }
     };
     for (base, clone) in &program.clones {
@@ -97,9 +97,12 @@ pub fn drop_dead_checks(bodies: &mut [Body], types: &Types) {
             // A `defer` run as code goes on may end with its own panic.
             let ends_defer = matches!(statement, Statement::Assign(_, rvalue, _)
                 if matches!(**rvalue, Rvalue::Call(hir::Callee::Std(hir::StdFn::DeferEnd), _)));
+            // Only a spawn that may have waited has a check.
+            let spawned = matches!(statement, Statement::Assign(_, r, _) if matches!(**r, Rvalue::Spawn(_, _, false)));
             if !matches!(**rvalue, Rvalue::Unwinding | Rvalue::UnwindingOwn)
                 || condition != asked
                 || may_panic(types, &place_ty, statement)
+                || spawned
                 || ends_defer
                 || crate::verify::rethrower(types, held, statement, &place_ty).is_some()
             {
@@ -116,7 +119,8 @@ pub fn drop_dead_checks(bodies: &mut [Body], types: &Types) {
 /// round of inlining, the outer cancellation check stays behind with no
 /// wait left before it.
 pub fn drop_dead_cancellations(bodies: &mut [Body]) {
-    let waits = waiting(bodies);
+    // A release build's pass: a live build is a debug one.
+    let waits = waiting(bodies, false);
     for body in bodies.iter_mut() {
         if body.osr.is_some() || body.blocks.is_empty() {
             continue;
@@ -212,10 +216,11 @@ fn cancellation_check(block: &BlockData) -> Option<(BlockId, BlockId)> {
 
 /// Whether `statement` may wait (or leave an inlined callee on cancellation),
 /// requiring a subsequent `cancellation_point` to check for cancellation.
-fn statement_waits(statement: &Statement, waits: &[bool]) -> bool {
+fn statement_waits(statement: &Statement, waits: &Waits) -> bool {
     match statement {
         Statement::Assign(_, rvalue, _) => match &**rvalue {
-            Rvalue::Call(hir::Callee::Fn(id), _) => waits[id.0 as usize],
+            Rvalue::Call(hir::Callee::Fn(id), _) => waits.functions[id.0 as usize],
+            Rvalue::Spawn(_, _, detached) => waits.limits && !detached,
             Rvalue::Call(hir::Callee::Std(f), _) => f.waits() || matches!(f, hir::StdFn::CancelReturn),
             Rvalue::CallIndirect(..) | Rvalue::CallOsr(..) | Rvalue::Select(..) => true,
             Rvalue::TaskOp(op, ..) => op.waits(),
@@ -517,10 +522,23 @@ fn assigned_in(value: &hir::Expr, local: LocalId, path: &[hir::PlaceStep]) -> hi
     hir::Expr { kind, ty: Ty::UNIT, span: value.span }
 }
 
+struct Waits {
+    functions: Vec<bool>,
+    /// A caller may have entered a limit around any call, including
+    /// through a function value. Admission can then wait (11.17).
+    limits: bool,
+}
+
 /// Which functions may wait and end early when their task is cancelled
 /// (11.15): those that use such an operation, call a function value, or
-/// call a function that may.
-fn waiting(bodies: &[Body]) -> Vec<bool> {
+/// call a function that may. In a live build, a frame of older code may be
+/// within a limit that the new code no longer enters, and calls the new
+/// code: its spawns may wait for a place as if the new code entered one.
+fn waiting(bodies: &[Body], live: bool) -> Waits {
+    let limits = live
+        || bodies.iter().flat_map(|b| &b.blocks).flat_map(|b| &b.stmts).any(|s| {
+            matches!(s, Statement::Assign(_, r, _) if matches!(**r, Rvalue::Call(hir::Callee::Std(hir::StdFn::LimitEnter), _)))
+        });
     let mut waits = vec![false; bodies.len()];
     let mut calls = vec![Vec::new(); bodies.len()];
     for (index, body) in bodies.iter().enumerate() {
@@ -532,6 +550,8 @@ fn waiting(bodies: &[Body]) -> Vec<bool> {
             match rvalue {
                 Rvalue::Call(hir::Callee::Fn(id), _) => calls[index].push(id.0 as usize),
                 Rvalue::Call(hir::Callee::Std(f), _) if f.waits() => waits[index] = true,
+                // A detached task takes no place: its spawn never waits.
+                Rvalue::Spawn(_, _, false) if limits => waits[index] = true,
                 Rvalue::CallIndirect(..) | Rvalue::Select(..) => waits[index] = true,
                 Rvalue::TaskOp(op, ..) if op.waits() => waits[index] = true,
                 _ => {}
@@ -547,7 +567,7 @@ fn waiting(bodies: &[Body]) -> Vec<bool> {
             }
         }
         if !changed {
-            return waits;
+            return Waits { functions: waits, limits };
         }
     }
 }
@@ -622,9 +642,12 @@ struct Builder<'a> {
     ret: Option<Local>,
     /// Which functions may wait, once known; `None` lowers without
     /// cancellation points.
-    waits: Option<&'a [bool]>,
+    waits: Option<&'a Waits>,
     /// Inside the lowering of a cleanup, which has no cancellation points.
     cleaning: usize,
+    /// How many waits it lowered, each followed by its check, which an
+    /// entry of a live build cannot run again (`Point::waits`).
+    waited: usize,
     /// In a live build, the function itself, which a restarted frame calls
     /// again; and its parameters.
     restart: Option<hir::FnId>,
@@ -680,7 +703,7 @@ fn lower_function(
     types: &Types,
     function: &hir::Function,
     functions: Option<&[hir::Function]>,
-    waits: Option<&[bool]>,
+    waits: Option<&Waits>,
     restart: Option<hir::FnId>,
     unwinding: Option<crate::verify::Holders>,
     computed: &[u64],
@@ -706,6 +729,7 @@ fn lower_function(
         ret: None,
         waits,
         cleaning: 0,
+        waited: 0,
         restart,
         params: Vec::new(),
         points: Vec::new(),
@@ -1125,7 +1149,25 @@ impl Builder<'_> {
         if detached {
             self.std_call(hir::StdFn::SpawnDetached, e.span);
         }
-        self.temp(e.ty, Rvalue::Spawn(value, retain), e.span)
+        let spawn = Rvalue::Spawn(value, retain, detached);
+        if detached || self.cleaning > 0 || !self.waits.is_some_and(|w| w.limits) {
+            return self.temp(e.ty, spawn, e.span);
+        }
+        // A wait for a place that ended early gives no join. A deadline or
+        // an alarm unwinds, so it is checked before the frame owns the
+        // join; a cancellation returns through the frame's cleanups, which
+        // let go of no join as of nothing. Only a `within` with a deadline,
+        // a `recover` or a live build makes a task unwind: without them,
+        // only the cancellation is checked. The body was moved, so this
+        // wait cannot start again.
+        let join = self.new_local(e.ty);
+        self.assign(Place::local(join), spawn, e.span);
+        if self.recovering {
+            self.unwind_check();
+        }
+        self.own(join);
+        self.cancellation_point(e.span, false);
+        Operand::local(join)
     }
 
     /// `recover { ... }` (15.9): `ok` with the block's value, or `err` with
@@ -1712,6 +1754,7 @@ impl Builder<'_> {
         if self.waits.is_none() || self.cleaning > 0 {
             return;
         }
+        self.waited += 1;
         // 1: cancelled; 2, in a live build: the statement starts again.
         let byte = Ty::int(crate::types::IntTy::U8);
         let asked = self.temp(byte, Rvalue::Cancelled, span);
@@ -1843,6 +1886,7 @@ impl Builder<'_> {
             binds,
             reads,
             changes: false,
+            waits: false,
             loops,
             entry_of,
             runs,
@@ -1934,7 +1978,7 @@ impl Builder<'_> {
     /// Whether a call may wait (see `waiting`).
     fn call_waits(&self, callee: hir::Callee) -> bool {
         match callee {
-            hir::Callee::Fn(id) => self.waits.is_some_and(|w| w[id.0 as usize]),
+            hir::Callee::Fn(id) => self.waits.is_some_and(|w| w.functions[id.0 as usize]),
             hir::Callee::Std(f) => f.waits(),
             _ => false,
         }
@@ -2294,10 +2338,12 @@ impl Builder<'_> {
             _ => {}
         }
         let locals = &self.function.locals;
+        let pointed = self.points.len() > point as usize;
         if let Some(made) = self.points.get_mut(point as usize) {
             made.binds = declared.iter().map(|id| locals[id.0 as usize].name.clone()).collect();
             made.changes = declared.iter().any(|id| locals[id.0 as usize].mutable);
         }
+        let waited = self.waited;
         if self.entries.is_some_and(|entries| entries.values().flatten().flatten().any(|&at| at == point)) {
             self.lets.insert(point, stmt.clone());
         }
@@ -2595,6 +2641,9 @@ impl Builder<'_> {
                 self.goto(head);
                 self.switch_to(exit);
             }
+        }
+        if pointed && self.waited > waited {
+            self.points[point as usize].waits = true;
         }
     }
 

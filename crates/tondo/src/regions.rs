@@ -1757,7 +1757,7 @@ fn lasting(bodies: &mut [Body], roots: &[usize], main: Option<usize>) {
         };
         for statement in body.blocks.iter().flat_map(|block| &block.stmts) {
             if let Statement::Assign(_, rvalue, _) = statement
-                && let Rvalue::Spawn(Operand::Copy(task), _) = &**rvalue
+                && let Rvalue::Spawn(Operand::Copy(task), ..) = &**rvalue
                 && task.path.is_empty()
                 && let Some(id) = made(task.local)
             {
@@ -2625,7 +2625,7 @@ impl Flow {
             .flat_map(|block| &block.stmts)
             .filter_map(|statement| match statement {
                 Statement::Assign(_, rvalue, _) => match &**rvalue {
-                    Rvalue::Spawn(Operand::Copy(closure), _) => Some(closure.local),
+                    Rvalue::Spawn(Operand::Copy(closure), ..) => Some(closure.local),
                     _ => None,
                 },
                 _ => None,
@@ -2647,7 +2647,7 @@ impl Flow {
             .filter_map(|(id, closure)| {
                 body.blocks.iter().flat_map(|block| &block.stmts).find_map(|statement| match statement {
                     Statement::Assign(_, rvalue, span) => match &**rvalue {
-                        Rvalue::Spawn(Operand::Copy(spawned), _) if spawned.local == closure => Some((id, *span)),
+                        Rvalue::Spawn(Operand::Copy(spawned), ..) if spawned.local == closure => Some((id, *span)),
                         _ => None,
                     },
                     _ => None,

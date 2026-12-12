@@ -295,6 +295,12 @@ pub struct Point {
     pub changes: bool,
     pub reads: Vec<String>,
     pub loops: u32,
+    /// Whether its code may wait, as a call of a function that may, or a
+    /// task started that may wait for a place of a limit: an entry asks
+    /// nothing after the code it runs again, so a wait there cut short, as
+    /// by a cancellation, would leave the frame a value made up, or a spawn
+    /// no task (11.17).
+    pub waits: bool,
     /// An entry a patch adds to the point it names, which runs the
     /// statements of the points in `runs`, that a frame from the old code
     /// passed, and goes on there.
@@ -424,8 +430,10 @@ pub enum Rvalue {
     /// flag retains captures copied rather than moved.
     Erase(Operand, hir::FnId, bool),
     /// Starts a task that calls a `fn()` value, which the task takes; the
-    /// flag retains one that was copied rather than moved.
-    Spawn(Operand, bool),
+    /// first flag retains one that was copied rather than moved, and the
+    /// second marks a detached task, which takes no place of a limit and so
+    /// never waits (11.17).
+    Spawn(Operand, bool, bool),
     /// Gives the runner the members of a suite: each node of the test tree
     /// with the `fn()` value that runs it, taken as `Spawn` takes its body.
     TestMembers(Vec<(u32, Operand, bool)>),
@@ -995,7 +1003,7 @@ pub(crate) fn rvalue_places(rvalue: &Rvalue, visit: &mut impl FnMut(&Place)) {
         | Rvalue::Length(o)
         | Rvalue::Fixed(o, _)
         | Rvalue::Erase(o, ..)
-        | Rvalue::Spawn(o, _) => operand(o, visit),
+        | Rvalue::Spawn(o, ..) => operand(o, visit),
         Rvalue::Binary(_, a, b) | Rvalue::Exact(_, a, b) => {
             operand(a, visit);
             operand(b, visit);

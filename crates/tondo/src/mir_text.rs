@@ -220,7 +220,8 @@ fn rvalue_text(rvalue: &Rvalue, types: &Types) -> String {
         Rvalue::Erase(env, id, retain) => {
             format!("closure fn{} of {}{}", id.0, operand_text(env), if *retain { " (retained)" } else { "" })
         }
-        Rvalue::Spawn(body, _) => format!("spawn {}", operand_text(body)),
+        Rvalue::Spawn(body, _, false) => format!("spawn {}", operand_text(body)),
+        Rvalue::Spawn(body, _, true) => format!("spawn detached {}", operand_text(body)),
         Rvalue::TaskOp(op, operands, ..) => format!("{op:?}({})", list(operands)),
         Rvalue::Concat(pieces) => {
             let pieces: Vec<String> = pieces

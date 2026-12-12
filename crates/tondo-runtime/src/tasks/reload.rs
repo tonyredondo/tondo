@@ -19,7 +19,13 @@ pub(crate) fn wait_again(id: u64) -> bool {
             // The task leaves its wait only after taking this lock, so it
             // sees the flag; a wait that ended first leaves no flag behind.
             lock_unseen(&t.waiting_lock);
-            let woken = if t.waiting.is_null() { None } else { (*t.waiting).claim(CANCELLED) };
+            // A spawn waiting for a place already took its body.
+            // Its statement cannot start again with those captures.
+            let woken = if t.waiting.is_null() || t.blocked_kind.load(Ordering::Acquire) == PLACE {
+                None
+            } else {
+                (*t.waiting).claim(CANCELLED)
+            };
             if woken.is_some() && !t.again.swap(true, Ordering::SeqCst) {
                 attend(true);
             }

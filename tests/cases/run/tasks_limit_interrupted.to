@@ -1,0 +1,93 @@
+// A task that cannot take a place does not start (11.17). Keep the
+// holder outside every deadline, until all the interrupted spawns have
+// returned. Dropping each unstarted body closes its captured sender.
+import std.console
+import std.sync
+import std.tasks
+import std.time
+
+fn hold(ready: Sender[Unit], gate: Receiver[Unit]) {
+    ready.send(())
+    _ = gate.receive()
+}
+
+fn run(count: sync.Atomic[Int], moved: Sender[Int]): Int {
+    _ = count.add(1)
+    moved.send(1)
+    1
+}
+
+/// No limit in this function. Its caller entered one.
+fn start(count: sync.Atomic[Int], moved: Sender[Int], after: sync.Atomic[Int]): Join[Int] {
+    let job = spawn run(count, moved)
+    after.store(1)
+    job
+}
+
+fn crash() {
+    panic("stop")
+}
+
+fn clean(ready: Sender[Unit], idle: Receiver[Unit], limit: tasks.Limit, count: sync.Atomic[Int]) {
+    defer {
+        let (send, _received) = channel[Int](1)
+        let late = within time.milliseconds(10), limit { (spawn run(count, send)).wait() }
+        tasks.checkpoint()
+        console.println("cleanup timeout {late.isErr()}")
+    }
+    ready.send(())
+    _ = idle.receive()
+}
+
+fn main() {
+    let limit = tasks.limit(1)
+    let other = tasks.limit(1)
+    let (release, gate) = channel[Unit](1)
+    let (ready, holding) = channel[Unit](1)
+    let holder = within limit { spawn hold(ready, gate) }
+    _ = holding.receive()
+
+    let count = sync.Atomic(0)
+    let after = sync.Atomic(0)
+    let (send, received) = channel[Int](1)
+    var group = Group[Int]()
+    let late =
+        within time.milliseconds(10), other {
+            within limit { group.add(start(count, send, after)) }
+        }
+    console.println("timeout {late.isErr()}, group {group.wait()}, sent {received.receive() ?? 0}")
+
+    let (tell, told) = channel[Int](1)
+    let alarm =
+        recover {
+            let failing = spawn crash()
+            within limit {
+                let job = spawn run(count, tell)
+                after.store(1)
+                _ = job.wait()
+            }
+            failing.wait()
+        }
+    console.println("alarm {alarm.isErr()}, sent {told.receive() ?? 0}")
+
+    let (go, started) = channel[Unit](1)
+    let (stay, idle) = channel[Unit](1)
+    let job = spawn clean(go, idle, limit, count)
+    _ = started.receive()
+    job.cancel()
+    stay.close()
+    console.println("ran {count.load()}, continued {after.load()}")
+
+    release.close()
+    holder.wait()
+    let (last, read) = channel[Int](1)
+    let admitted = within other { within limit { start(count, last, after) } }
+    _ = admitted.wait()
+    console.println("admitted {count.load()}, continued {after.load()}, sent {read.receive() ?? 0}")
+}
+
+// expect-stdout: timeout true, group [], sent 0
+// expect-stdout: alarm true, sent 0
+// expect-stdout: cleanup timeout true
+// expect-stdout: ran 0, continued 0
+// expect-stdout: admitted 1, continued 1, sent 1

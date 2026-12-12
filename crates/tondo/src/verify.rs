@@ -36,13 +36,15 @@ pub fn verify(stage: &str, bodies: &[Body], types: &Types, sources: &crate::sour
     }
     let unwinds = bodies.iter().any(asks_for_unwinding);
     let held = if unwinds { holders(bodies, types) } else { Holders::default() };
+    let limits = bodies.iter().any(enters_a_limit);
     for body in bodies {
         let problem = unassigned(body, types)
             .or_else(|| moved_read(body))
             .or_else(|| released_read(body))
             .or_else(|| taken_once(body))
             .or_else(|| delivered_in_hand(body, types))
-            .or_else(|| unwinds.then(|| rethrown_unchecked(body, types, held)).flatten());
+            .or_else(|| unwinds.then(|| rethrown_unchecked(body, types, held)).flatten())
+            .or_else(|| limits.then(|| spawn_unchecked(body, unwinds)).flatten());
         if let Some(problem) = problem {
             let text = crate::mir_text::text(body, types, sources);
             panic!("the MIR of `{}` after {stage} {problem}\n{text}", body.name);
@@ -913,6 +915,80 @@ fn parts_between(body: &Body, statement: &Statement, between: &[Statement]) -> b
         .any(|value| between.iter().all(|next| matches!(next, Statement::Release(part) if value.contains(&part.local))))
 }
 
+/// Whether a body enters a `within` of a limit: in a program where one
+/// does, a `spawn` may wait for a place (11.17).
+fn enters_a_limit(body: &Body) -> bool {
+    body.blocks.iter().flat_map(|b| &b.stmts).any(|s| {
+        matches!(s, Statement::Assign(_, rvalue, _)
+            if matches!(**rvalue, Rvalue::Call(hir::Callee::Std(hir::StdFn::LimitEnter), _)))
+    })
+}
+
+/// Where a `spawn` that may wait for a place goes on to its join without
+/// asking first. A cancellation, a deadline or an alarm that ends that wait
+/// leaves no join, so the code after it asks, as the lowering writes it,
+/// whether the task unwinds, in a program that does, then whether it is
+/// cancelled, before anything reads the join. A detached task takes no
+/// place, and a cleanup starts no task that waits.
+pub(crate) fn spawn_unchecked(body: &Body, unwinds: bool) -> Option<String> {
+    let ways = cleanups(body);
+    for (index, data) in body.blocks.iter().enumerate() {
+        let Some(mut way) = ways[index] else { continue };
+        for (at, statement) in data.stmts.iter().enumerate() {
+            if let (Way::Normal(_), Statement::Assign(place, rvalue, _)) = (way, statement)
+                && matches!(**rvalue, Rvalue::Spawn(_, _, false))
+                && let Some(problem) = unasked(body, index, at + 1, place.local, unwinds)
+            {
+                return Some(format!(
+                    "starts a task in b{index} at its statement {at}, whose wait for a place may leave no join, \
+                     and {problem}"
+                ));
+            }
+            way = way.after(statement);
+        }
+    }
+    None
+}
+
+/// What the code after a `spawn` does before it asked what it must, from
+/// statement `from` of `block` on: reads `join`, or goes another way than
+/// on to the next statement.
+fn unasked(body: &Body, mut block: usize, mut from: usize, join: Local, unwinds: bool) -> Option<String> {
+    let mut asked_unwinding = !unwinds;
+    let mut seen = vec![false; body.blocks.len()];
+    loop {
+        if std::mem::replace(&mut seen[block], true) {
+            return Some(format!("comes back to b{block} without asking whether the task was cancelled"));
+        }
+        let data = &body.blocks[block];
+        for (at, statement) in data.stmts.iter().enumerate().skip(from) {
+            if let Statement::Assign(_, rvalue, _) = statement
+                && matches!(**rvalue, Rvalue::Cancelled)
+            {
+                return (!asked_unwinding).then(|| {
+                    format!("asks in b{block} at its statement {at} whether the task was cancelled, not first whether it unwinds")
+                });
+            }
+            let (mut used, mut defined) = (Vec::new(), Vec::new());
+            statement_locals(statement, &mut used, &mut defined);
+            if used.contains(&join) || defined.contains(&join) {
+                return Some(format!(
+                    "uses its join in b{block} at its statement {at} before asking whether the task stops"
+                ));
+            }
+        }
+        match (&data.terminator, unwinding_check(data)) {
+            (Terminator::Goto(to), _) => block = to.0 as usize,
+            (_, Some((_, next))) => {
+                asked_unwinding = true;
+                block = next.0 as usize;
+            }
+            _ => return Some(format!("leaves b{block} without asking whether the task was cancelled")),
+        }
+        from = 0;
+    }
+}
+
 /// A statement of `RETHROWS`'s, in words.
 fn described(body: &Body, types: &Types, statement: &Statement) -> String {
     let of = |place: &Place| {
@@ -1254,6 +1330,7 @@ mod tests {
                 changes: false,
                 reads: Vec::new(),
                 loops: 0,
+                waits: false,
                 entry_of: None,
                 runs: Vec::new(),
             }];
@@ -1441,5 +1518,53 @@ mod tests {
             let found = rule(main);
             assert!(found.as_ref().is_some_and(|found| found.contains("tondo_rt_join_release")), "{found:?}");
         });
+    }
+
+    /// A spawn that may wait for a place asks, before its join is used,
+    /// whether the task unwinds, in a program that does, then whether it is
+    /// cancelled: the rule finds each of the two checks taken out.
+    #[test]
+    fn a_spawn_that_may_wait_asks_before_its_join_is_used() {
+        let dir = std::env::temp_dir().join(format!("tondo-verify-spawn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Without and with a deadline, which makes the program unwind.
+        let found = |within: &str, unwinds: bool| {
+            let path = dir.join(format!("main{}.to", u8::from(unwinds)));
+            let source = format!(
+                "import std.tasks\nimport std.time\n\nfn work() {{}}\n\nfn start(limit: tasks.Limit) {{\n    \
+                 _ = within {within} {{\n        let job = spawn work()\n        job.wait()\n    }}\n}}\n\n\
+                 fn main() {{\n    start(tasks.limit(1))\n}}\n"
+            );
+            std::fs::write(&path, source).unwrap();
+            let analysis = crate::driver::analyze(&path).unwrap();
+            let program = analysis.program.as_ref().unwrap();
+            let mut bodies = crate::lower::lower(program, false, false, None);
+            assert_eq!(bodies.iter().any(asks_for_unwinding), unwinds);
+            let start = bodies.iter_mut().find(|body| body.name.ends_with("start")).unwrap();
+            assert_eq!(spawn_unchecked(start, unwinds), None);
+            let (index, at) = start
+                .blocks
+                .iter()
+                .enumerate()
+                .find_map(|(index, block)| {
+                    let at = block.stmts.iter().position(
+                        |s| matches!(s, Statement::Assign(_, r, _) if matches!(**r, Rvalue::Spawn(_, _, false))),
+                    )?;
+                    Some((index, at))
+                })
+                .expect("the spawn");
+            // The first check after it, taken out: the way goes on where
+            // it found nothing.
+            let block = &mut start.blocks[index];
+            let Terminator::Branch(_, _, next) = block.terminator else { panic!("a check after the spawn") };
+            block.stmts.truncate(at + 1);
+            block.terminator = Terminator::Goto(next);
+            spawn_unchecked(start, unwinds)
+        };
+        let unchecked = found("limit", false);
+        assert!(unchecked.as_ref().is_some_and(|found| found.contains("uses its join")), "{unchecked:?}");
+        let unasked = found("time.seconds(1), limit", true);
+        assert!(unasked.as_ref().is_some_and(|found| found.contains("not first whether it unwinds")), "{unasked:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

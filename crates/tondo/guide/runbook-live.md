@@ -40,7 +40,10 @@ eval {"program": "<pid>", "expression": "price(4)"}
 ```
 
 Save a change, and `reload` puts it in. It says what changed, and what could not
-change at once: a frame on old code moves at its next statement.
+change at once: a frame on old code moves at its next statement, and one whose
+new `let` may wait, as it starts a task or calls a function that may wait, stays
+on its old code, and says which; a task waiting for a place of a limit stays
+there until it has it.
 
 ```edit app.to
 -    units * 2

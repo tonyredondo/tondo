@@ -175,6 +175,28 @@ pub(super) fn moves(
                 lets.dedup();
             };
             let target = entry.unwrap_or(&to[pair]);
+            // An entry asks nothing after the code it runs again: a wait
+            // there cut short, as by a cancellation, would leave the frame a
+            // value made up, as a function that returned early gives, or a
+            // spawn no task (11.17). Each such statement says so.
+            let waiting: Vec<usize> = lets.iter().copied().filter(|&at| to[at]["waits"] == true).collect();
+            for &at in &waiting {
+                let names = list(&to[at], "binds").iter().filter_map(Value::as_str).collect::<Vec<_>>().join("`, `");
+                let line = after["top"].as_u64().unwrap_or(0) + to[at]["line"].as_u64().unwrap_or(0);
+                let what = match names.is_empty() {
+                    true => format!("the statement at line {line}"),
+                    false => format!("`{names}` at line {line}"),
+                };
+                let reason = format!("running {what} again may wait, and nothing there sees a wait cut short");
+                let line = after["top"].as_u64().unwrap_or(0) + target["line"].as_u64().unwrap_or(0);
+                match reasons.iter_mut().find(|(r, _)| *r == reason) {
+                    Some((_, lines)) => lines.push(line),
+                    None => reasons.push((reason, vec![line])),
+                }
+            }
+            if !waiting.is_empty() {
+                continue;
+            }
             let running = Entering {
                 bindings: lets.iter().flat_map(|&at| list(&to[at], "binds")).filter_map(Value::as_str).collect(),
                 defers: lets.iter().filter(|&&at| to[at]["kind"] == "defer").count() as u64,

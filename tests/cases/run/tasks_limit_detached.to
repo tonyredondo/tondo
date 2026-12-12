@@ -1,0 +1,29 @@
+// A detached task takes no place of a limit, so its spawn never waits, in
+// a program with a limit too (11.17): a function that only starts one
+// waits for nothing, and a cancelled task goes on past its call to its next
+// wait, in a debug build as in a release one, which inlines it. With one
+// worker, the task starts once it is cancelled.
+import std.console
+import std.sync
+import std.tasks
+
+fn noop() {}
+
+fn launch() {
+    spawn detached noop()
+}
+
+fn parent(wrote: sync.Atomic[Int]) {
+    launch()
+    wrote.store(1)
+}
+
+fn main() {
+    let wrote = sync.Atomic(0)
+    let job = within tasks.limit(1) { spawn parent(wrote) }
+    job.cancel()
+    console.println("after the detached spawn {wrote.load()}")
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-stdout: after the detached spawn 1
