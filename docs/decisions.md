@@ -13701,5 +13701,5 @@ the outcomes, and checks that what lies beside the directory kept its
 names, bytes and modes. Against paths joined by name, as before, every
 row that should be refused reads, lists or writes outside it.
 
-cap-std adds eleven crates to the runtime on Linux, among them rustix,
-which makes the system calls itself there.
+cap-std, with cap-fs-ext, adds twelve crates to the runtime on Linux and
+ten on macOS, among them rustix.

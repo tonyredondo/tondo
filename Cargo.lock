@@ -2616,6 +2616,7 @@ dependencies = [
  "ring",
  "rmp",
  "rusqlite",
+ "rustix",
  "rustls",
  "rustls-native-certs",
  "rustls-pki-types",
