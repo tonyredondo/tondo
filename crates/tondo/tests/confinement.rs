@@ -1,9 +1,9 @@
 //! What reaches the disk below a directory held open (the runtime's
 //! `confined.rs`) is held here to the places of `common::confinement`: the
 //! archives `std.archive` extracts, the names of files a dump, a recording or
-//! a build gives the tools, the files a package's manifest names, and the
-//! sources that reach the disk by a path rather than through such a
-//! directory, each with why.
+//! a build gives the tools, the files a package's manifest names or its
+//! program embeds, and the sources that reach the disk by a path rather than
+//! through such a directory, each with why.
 
 mod common;
 
@@ -301,6 +301,128 @@ pub fn generate(request: meta.GenerateRequest): meta.GenerateResponse ! meta.Err
 }
 "#;
 
+/// Each row of `EMBEDDED`, a program that embeds files of its package or
+/// includes a template of it, through `tondo check` and `tondo run`: each
+/// builds and prints what the row says, or stops saying why; none shows,
+/// builds from or changes the file outside the package, which says
+/// `OUTSIDE_SECRET`, and none waits on a FIFO.
+#[test]
+fn embedded_files_stay_inside_their_package() {
+    use common::confinement::{EMBEDDED, Embeds};
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("embedded-files");
+    let _ = std::fs::remove_dir_all(&base);
+    let wrong = std::sync::Mutex::new(Vec::new());
+    let threads = 4;
+    std::thread::scope(|scope| {
+        for thread in 0..threads {
+            let (base, wrong) = (&base, &wrong);
+            scope.spawn(move || {
+                for (index, case) in EMBEDDED.iter().enumerate().filter(|(index, _)| index % threads == thread) {
+                    let app = lay_out_embedding(&base.join(index.to_string()), case);
+                    let outside = app.parent().unwrap().join("outside/secret.txt");
+                    let before = std::fs::read(&outside).unwrap();
+                    for command in ["check", "run"] {
+                        let child = common::command(env!("CARGO_BIN_EXE_tondo"))
+                            .args([command, "."])
+                            .current_dir(&app)
+                            .stdout(std::process::Stdio::piped())
+                            .stderr(std::process::Stdio::piped())
+                            .spawn()
+                            .unwrap();
+                        let output = common::ended(child, &format!("`tondo {command}` of {:?}", case.embedding));
+                        let printed = String::from_utf8_lossy(&output.stdout);
+                        let said = format!("{printed}{}", String::from_utf8_lossy(&output.stderr));
+                        let right = match case.embeds {
+                            Embeds::Prints(text) => {
+                                output.status.success() && (command != "run" || printed.trim() == text)
+                            }
+                            Embeds::Refused(words) => !output.status.success() && said.contains(words),
+                        };
+                        if !right || said.contains("OUTSIDE_SECRET") {
+                            let line = format!(
+                                "{:?} with {:?}, {}: `tondo {command}` should give {:?}, and said: {}",
+                                case.embedding,
+                                case.beside,
+                                case.why,
+                                case.embeds,
+                                said.trim()
+                            );
+                            eprintln!("{line}");
+                            wrong.lock().unwrap().push(line);
+                        }
+                    }
+                    assert_eq!(std::fs::read(&outside).unwrap(), before, "the file outside changed");
+                }
+            });
+        }
+    });
+    let wrong = wrong.into_inner().unwrap();
+    let cases = EMBEDDED.len() * 2;
+    assert!(wrong.is_empty(), "{} of {cases} answers are wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Lays out in `dir` the project `app` of `case`, whose `static` holds
+/// `page.txt`, which says `inside`, and what the row puts beside it, and
+/// `outside/secret.txt` beside the project. Gives the project's directory.
+fn lay_out_embedding(dir: &Path, case: &common::confinement::EmbedCase) -> PathBuf {
+    use common::confinement::{Beside, Embedding};
+    let write = |path: PathBuf, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let app = dir.join("app");
+    let outside = dir.join("outside");
+    write(outside.join("secret.txt"), "OUTSIDE_SECRET\n");
+    write(app.join("tondo.toml"), "[package]\nname = \"app\"\n");
+    write(app.join("static/page.txt"), "inside\n");
+    let program = match case.embedding {
+        Embedding::Files => r#"const Site: fs.FileSystem = embed.files("../static")
+
+fn main(): !fs.FsError {
+    for name in Site.list()? {
+        console.println("{name}: {Site.readText(name)?.trim()}")
+    }
+}
+"#
+        .to_string(),
+        Embedding::Text(path) => format!("fn main() {{\n    console.println(embed.text(\"{path}\").trim())\n}}\n"),
+        Embedding::Bytes(path) => format!("fn main() {{\n    console.println(embed.bytes(\"{path}\").length())\n}}\n"),
+        Embedding::Include(name) => {
+            write(app.join("static/card.txt"), &format!("{{{{ include \"{name}\" }}}}"));
+            r#"pub type Data = { name: String }
+
+fn main() {
+    let card = template.text[Data](embed.text("../static/card.txt"))
+    console.println(card.render(Data { name: "card" }).trim())
+}
+"#
+            .to_string()
+        }
+    };
+    let imports = match case.embedding {
+        Embedding::Files => "import std.console\nimport std.embed\nimport std.fs\n",
+        Embedding::Include(_) => "import std.console\nimport std.embed\nimport std.template\n",
+        _ => "import std.console\nimport std.embed\n",
+    };
+    write(app.join("src/main.to"), &format!("{imports}\n{program}"));
+    let beside = app.join("static");
+    match case.beside {
+        Beside::Nothing => {}
+        Beside::LinkInside => std::os::unix::fs::symlink("page.txt", beside.join("also.txt")).unwrap(),
+        Beside::Dangling => std::os::unix::fs::symlink("nothing.txt", beside.join("gone.txt")).unwrap(),
+        Beside::LinkOut => std::os::unix::fs::symlink("../../outside/secret.txt", beside.join("leak.txt")).unwrap(),
+        Beside::DirectoryOut => std::os::unix::fs::symlink("../../outside", beside.join("linked")).unwrap(),
+        Beside::AbsoluteInside => {
+            std::os::unix::fs::symlink(beside.join("page.txt"), beside.join("absolute.txt")).unwrap()
+        }
+        Beside::Fifo => {
+            let path = std::ffi::CString::new(beside.join("pipe.txt").to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o644) }, 0, "{}", std::io::Error::last_os_error());
+        }
+    }
+    app
+}
+
 /// What of `Archive.extract` reaches the disk by a path rather than through
 /// the directory it holds open (`confined.rs`), with why: the runtime's
 /// `files/extract.rs` and `std.archive`. An archive's paths reach the disk
@@ -382,26 +504,46 @@ fn names_from_a_dump_reach_the_disk_by_a_path_only_where_they_say_why() {
 }
 
 /// What of the build reaches the disk by a path where it takes a name a
-/// package's manifest gives one of its files, the provider of a trait or a
-/// generator's program or inputs, with why: the functions of `deps.rs`,
-/// `meta.rs` and `driver.rs` that take such a name, and those that read the
-/// files of a build for a cache key. Those names reach the disk only below
-/// the package, through `deps::PackageFile`, so a line that reaches it
-/// otherwise fails here until its reason is written.
+/// package gives one of its files, the provider of a trait or a generator's
+/// program or inputs in its manifest, or a file its program embeds or a
+/// template includes, with why: the functions of `deps.rs`, `embed.rs`,
+/// `templates.rs`, `meta.rs` and `driver.rs` that take such a name, and
+/// those that read the files of a build for a cache key. Those names reach
+/// the disk only below the package, through `deps::PackageFile`, so a line
+/// that reaches it otherwise fails here until its reason is written.
 #[test]
 fn package_files_reach_the_disk_by_a_path_only_where_they_say_why() {
     use common::confinement::rust_reaches;
     let reasons: &[(&str, &str, usize, &str)] = &[
         ("deps.rs", "manifest", 1, "the package's own `tondo.toml`, in the directory the build found it"),
+        (
+            "embed.rs",
+            "resolve",
+            1,
+            "where a name the program writes leads, once it is found below the package, to name it there",
+        ),
+        ("embed.rs", "missing", 1, "a directory just found below the package, to show it as the package names it"),
+        ("embed.rs", "package", 2, "the program's own source and its package's directory, which the build was given"),
         ("meta.rs", "run", 4, "the request and the response, in a directory of the process's own"),
         ("meta.rs", "build", 2, "the directory of the build in the cache, under a key of the program's text"),
         ("meta.rs", "build_in", 2, "the program's text and its executable, in that directory"),
-        ("driver.rs", "bytes", 1, "a source of the build, or a file one embeds, by the path the build found it"),
+        (
+            "driver.rs",
+            "bytes",
+            1,
+            "a source of the build, its manifest or a file of the repository `env.build()` reports, by the path the build found it",
+        ),
         ("main.rs", "cached_executable", 3, "the executable in the cache, under the key the build's files make"),
     ];
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let sources: [Source; 6] = [
+    let sources: [Source; 8] = [
         (manifest.join("src/deps.rs"), rust_reaches, &["inside", "read", "path", "generator", "manifest"]),
+        (
+            manifest.join("src/embed.rs"),
+            rust_reaches,
+            &["read", "resolve", "missing", "join", "directory", "package", "shown", "walk", "visit", "inputs"],
+        ),
+        (manifest.join("src/templates.rs"), rust_reaches, &["call", "load", "named", "inputs", "references"]),
         (manifest.join("src/meta.rs"), rust_reaches, &["generate", "provider", "run", "build", "build_in"]),
         (
             manifest.join("src/driver.rs"),

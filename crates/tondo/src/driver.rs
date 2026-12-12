@@ -1343,17 +1343,17 @@ fn embedded(inputs: &mut Vec<Input>) {
     for input in inputs.iter().filter(|input| input.path.extension().is_some_and(|e| e == "to")) {
         if let Some(text) = input.bytes().ok().and_then(|bytes| String::from_utf8(bytes).ok()) {
             let embedded = crate::embed::inputs(&input.path, &text);
-            found.extend(crate::templates::inputs(&input.path, &embedded));
-            found.extend(embedded);
+            found.extend(crate::templates::inputs(&input.path, &text, &embedded).into_iter().map(Input::of));
+            found.extend(embedded.into_iter().map(Input::of));
             if text.contains("build()") {
                 reports = input.path.parent().map(Path::to_path_buf);
             }
         }
     }
     if let Some(dir) = reports {
-        found.extend(crate::built::inputs(&dir));
+        found.extend(crate::built::inputs(&dir).into_iter().map(Input::at));
     }
-    inputs.extend(found.into_iter().map(Input::at));
+    inputs.extend(found);
 }
 
 /// The files of a build but those its sources embed.

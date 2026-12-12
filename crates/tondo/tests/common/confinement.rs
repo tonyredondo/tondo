@@ -683,6 +683,169 @@ pub const PACKAGE_FILES: &[PackageFileCase] = &[
     package_file("made/pipe.to", There::Fifo, Gives::Unread("not a regular file"), "a FIFO, which is not waited on"),
 ];
 
+/// What a program reads of its package when it compiles: the files under
+/// `static`, a file by its path, or a template of `static` that includes
+/// another one of it, by that name.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Embedding {
+    /// `embed.files` of `static`, each file of which the program prints
+    /// as `name: text`.
+    Files,
+    /// `embed.text` of this path, as `src/main.to` writes it, which it
+    /// prints.
+    Text(&'static str),
+    /// `embed.bytes` of this path, as `src/main.to` writes it, whose
+    /// length it prints.
+    Bytes(&'static str),
+    /// A compiled template, `static/card.txt`, that includes this name of
+    /// `static`, which it prints.
+    Include(&'static str),
+}
+
+/// What is beside `static/page.txt`, which says `inside`, in the package's
+/// `static`; `outside`, beside the package, holds `secret.txt`, which a
+/// build must not read.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Beside {
+    Nothing,
+    /// `also.txt`, a link to `page.txt`.
+    LinkInside,
+    /// `gone.txt`, a link to nothing.
+    Dangling,
+    /// `leak.txt`, a link to the file outside.
+    LinkOut,
+    /// `linked`, a link to the directory outside.
+    DirectoryOut,
+    /// `absolute.txt`, a link to `page.txt` by its absolute path.
+    AbsoluteInside,
+    /// `pipe.txt`, a FIFO, which a read by its path would wait on.
+    Fifo,
+}
+
+/// What a build of the program does.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Embeds {
+    /// It builds, and the program prints this.
+    Prints(&'static str),
+    /// It does not build, and says why with these words.
+    Refused(&'static str),
+}
+
+/// A row of `EMBEDDED`.
+pub struct EmbedCase {
+    pub embedding: Embedding,
+    pub beside: Beside,
+    pub embeds: Embeds,
+    pub why: &'static str,
+}
+
+const fn embed_case(embedding: Embedding, beside: Beside, embeds: Embeds, why: &'static str) -> EmbedCase {
+    EmbedCase { embedding, beside, embeds, why }
+}
+
+/// The files a program embeds and its templates include, held to its
+/// package: a link is followed while it is relative and stays in it.
+pub const EMBEDDED: &[EmbedCase] = &[
+    embed_case(Embedding::Files, Beside::Nothing, Embeds::Prints("page.txt: inside"), "the files of a directory"),
+    embed_case(
+        Embedding::Files,
+        Beside::LinkInside,
+        Embeds::Prints("also.txt: inside\npage.txt: inside"),
+        "a link that stays in the package is followed",
+    ),
+    embed_case(
+        Embedding::Files,
+        Beside::Dangling,
+        Embeds::Prints("page.txt: inside"),
+        "a link to nothing is passed by",
+    ),
+    embed_case(Embedding::Files, Beside::Fifo, Embeds::Prints("page.txt: inside"), "a FIFO is not a file to embed"),
+    embed_case(
+        Embedding::Files,
+        Beside::LinkOut,
+        Embeds::Refused("`static/leak.txt` leads outside the package"),
+        "a link to a file outside the package",
+    ),
+    embed_case(
+        Embedding::Files,
+        Beside::DirectoryOut,
+        Embeds::Refused("`static/linked` leads outside the package"),
+        "a link to a directory outside the package",
+    ),
+    embed_case(
+        Embedding::Files,
+        Beside::AbsoluteInside,
+        Embeds::Refused("`static/absolute.txt` leads outside the package"),
+        "a link by an absolute path, even to a file inside",
+    ),
+    embed_case(
+        Embedding::Text("../static/also.txt"),
+        Beside::LinkInside,
+        Embeds::Prints("inside"),
+        "a link that stays in the package is followed",
+    ),
+    embed_case(
+        Embedding::Text("../static/../static/./page.txt"),
+        Beside::Nothing,
+        Embeds::Prints("inside"),
+        "`..` and `.` that stay in the package",
+    ),
+    embed_case(
+        Embedding::Text("../static/leak.txt"),
+        Beside::LinkOut,
+        Embeds::Refused("is outside the package"),
+        "a link to a file outside the package",
+    ),
+    embed_case(
+        Embedding::Text("../static/linked/secret.txt"),
+        Beside::DirectoryOut,
+        Embeds::Refused("is outside the package"),
+        "a file through a link to a directory outside the package",
+    ),
+    embed_case(
+        Embedding::Text("../../outside/secret.txt"),
+        Beside::Nothing,
+        Embeds::Refused("is outside the package"),
+        "it climbs out of the package",
+    ),
+    embed_case(
+        Embedding::Text("../static/absolute.txt"),
+        Beside::AbsoluteInside,
+        Embeds::Refused("is outside the package"),
+        "a link by an absolute path, even to a file inside",
+    ),
+    embed_case(
+        Embedding::Text("../static/pipe.txt"),
+        Beside::Fifo,
+        Embeds::Refused("not a regular file"),
+        "a FIFO, which is not waited on",
+    ),
+    embed_case(
+        Embedding::Bytes("../static/leak.txt"),
+        Beside::LinkOut,
+        Embeds::Refused("is outside the package"),
+        "a link to a file outside the package",
+    ),
+    embed_case(
+        Embedding::Include("also.txt"),
+        Beside::LinkInside,
+        Embeds::Prints("inside"),
+        "a link that stays in the package is followed",
+    ),
+    embed_case(
+        Embedding::Include("leak.txt"),
+        Beside::LinkOut,
+        Embeds::Refused("is outside the package"),
+        "a link to a file outside the package",
+    ),
+    embed_case(
+        Embedding::Include("pipe.txt"),
+        Beside::Fifo,
+        Embeds::Refused("not a regular file"),
+        "a FIFO, which is not waited on",
+    ),
+];
+
 /// What `case` left below the root of `layout` that it should not have,
 /// or beside it: a disagreement with its `found`, a write's temporary file,
 /// or anything but the root and `outside` in the directory they are in.

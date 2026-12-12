@@ -11,6 +11,7 @@ use crate::ast::{
     ArmBody, BinOp, Block, Expr, ExprKind, ForHeader, Ident, MatchArm, Pattern, PatternKind, Stmt, StmtKind,
     StrSegment, UnaryOp,
 };
+use crate::deps::PackageFile;
 use crate::diag::Diagnostics;
 use crate::lexer::{StrPart, Tok};
 use crate::modules::ModuleSource;
@@ -196,22 +197,27 @@ impl Translator<'_> {
         self.template(loaded, span)
     }
 
-    /// The template at `path`, read once.
-    fn load(&mut self, path: &Path, span: Span) -> Option<Loaded> {
-        if let Some(&loaded) = self.files.get(path) {
+    /// The template `template`, read once, below its package.
+    fn load(&mut self, template: &PackageFile, span: Span) -> Option<Loaded> {
+        let path = template.path();
+        if let Some(&loaded) = self.files.get(&path) {
             return Some(loaded);
         }
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
+        let text = match template.read().map(String::from_utf8) {
+            Ok(Ok(text)) => text,
+            Ok(Err(_)) => {
+                self.diags.error("E1906", span, format!("the template `{}` is not UTF-8 text", path.display()));
+                return None;
+            }
             Err(e) => {
                 self.diags.error("E1906", span, format!("cannot read the template `{}`: {e}", path.display()));
                 return None;
             }
         };
-        let file = self.sources.add(path, text);
+        let file = self.sources.add(&path, text);
         self.sources.set_identity(file, format!("<template>/{}", path.display()), self.module.clone());
         let loaded = Loaded { file, start: 0 };
-        self.files.insert(path.to_path_buf(), loaded);
+        self.files.insert(path, loaded);
         Some(loaded)
     }
 
@@ -516,22 +522,26 @@ fn block_expr(block: Block) -> Expr {
     Expr { kind: ExprKind::Block(block), span }
 }
 
-/// The templates a source file's compiled templates and its embedded texts
-/// extend and include, which a build reads with it.
-pub fn inputs(path: &Path, texts: &[PathBuf]) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = Vec::new();
-    let mut pending: Vec<PathBuf> = texts.to_vec();
-    pending.push(path.to_path_buf());
-    while let Some(next) = pending.pop() {
-        let Ok(text) = std::fs::read_to_string(&next) else { continue };
-        for name in syntax::references(&text) {
-            if let Ok(target) = crate::embed::resolve(&next, &name)
+/// The templates the source file at `path`, whose text is `text`, and its
+/// embedded texts extend and include, which a build reads with it: each
+/// read below its package.
+pub fn inputs(path: &Path, text: &str, texts: &[PackageFile]) -> Vec<PackageFile> {
+    fn references(from: &Path, text: &str, found: &mut Vec<PackageFile>, pending: &mut Vec<PackageFile>) {
+        for name in syntax::references(text) {
+            if let Ok(target) = crate::embed::resolve(from, &name)
                 && !found.contains(&target)
             {
                 found.push(target.clone());
                 pending.push(target);
             }
         }
+    }
+    let mut found = Vec::new();
+    let mut pending = texts.to_vec();
+    references(path, text, &mut found, &mut pending);
+    while let Some(next) = pending.pop() {
+        let Some(text) = next.read().ok().and_then(|bytes| String::from_utf8(bytes).ok()) else { continue };
+        references(&next.path(), &text, &mut found, &mut pending);
     }
     found
 }
