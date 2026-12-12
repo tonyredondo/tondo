@@ -15260,8 +15260,11 @@ Among shared operands, only a region is reserved. A shared region,
 as an exclusive loan is, whether or not the call also lends its array
 exclusively (16.4): a later operand that replaces the array or changes it
 in place, as `peek(ref xs[0:1], replace(var xs))`, is `E1403`, and one
-that lends an element the region leaves out is not
-(`shared_region_reserved`, `shared_region_order`). Where the call lends
+that lends an element the region leaves out, at a constant index, is not
+(`shared_region_reserved`, `shared_region_order`). A run-time index
+beside a reserved region is refused, as beside an exclusive loan:
+`peek(ref xs[0:1], bump(mut xs[i]))` is `E1403` whatever `i` is, as
+`take(mut xs[0:1], bump(mut xs[i]))` is. Where the call lends
 the array exclusively too, the region, `SharedRegion`, becomes a view only
 after every operand ran and the regions were checked for overlap; where it
 does not, the region is the slice made at its turn, which the reservation
