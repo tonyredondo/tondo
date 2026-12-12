@@ -449,11 +449,22 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             return Val::Scalar(self.var_value(var));
         }
         match self.e.cg.class(self.place_ty(place)) {
-            Class::Zero => Val::Zero,
+            Class::Zero => {
+                self.check_index(place);
+                Val::Zero
+            }
             _ => {
                 let address = self.pointer_to(place, false);
                 self.e.value_at(address, self.place_ty(place))
             }
+        }
+    }
+
+    /// The bounds of an element of no size checked, where nothing else
+    /// would compute its address: its index is as wrong as any other's.
+    pub(super) fn check_index(&mut self, place: &Place) {
+        if place.path.iter().any(|projection| matches!(projection, Proj::Index(..))) {
+            self.pointer_to(place, false);
         }
     }
 

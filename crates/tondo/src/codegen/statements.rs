@@ -51,12 +51,13 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 self.zero(&Place::local(*local), false);
             }
             Statement::Moved(place) => self.zero(place, true),
-            Statement::Lend(local, place) => {
-                if let Storage::Pointer(var) = self.storage[local.0 as usize] {
+            Statement::Lend(local, place) => match self.storage[local.0 as usize] {
+                Storage::Pointer(var) => {
                     let address = self.pointer_to(place, true);
                     self.define(var, address);
                 }
-            }
+                _ => self.check_index(place),
+            },
             Statement::LendAt(local, guard) => {
                 if let Storage::Pointer(var) = self.storage[local.0 as usize] {
                     // The cell's value, read where the cell keeps it; none
@@ -137,7 +138,8 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         let class = self.e.cg.class(ty);
         if class == Class::Zero {
             // Zero-sized values carry no data; only calls and mutations have
-            // effects.
+            // effects, and an index to an element, which is checked.
+            self.check_index(place);
             match rvalue {
                 Rvalue::Call(Callee::Std(StdFn::Env(function)), args) => {
                     let mut values: Vec<ir::Value> = args.iter().map(|a| self.scalar(a)).collect();
@@ -179,6 +181,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 Rvalue::AssignSlice(target, bounds, value, span) => self.assign_slice(target, bounds, value, *span),
                 Rvalue::CheckRegion(array, region, other, span) => self.check_region(array, region, other, *span),
                 Rvalue::TestMembers(members) => self.test_members(members),
+                Rvalue::Use(Operand::Copy(source)) => self.check_index(source),
                 _ => {}
             }
             return;

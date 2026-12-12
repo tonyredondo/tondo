@@ -1,0 +1,53 @@
+import std.console
+
+// An element of no size, as one of an `Array[Unit]`, has its index checked
+// as any other's, though nothing is read or written there: a loan, one
+// checked before a later argument runs, a read and a write.
+
+fn ignore(_slot: mut Unit) {}
+
+fn take(_slot: mut Unit, n: Int): Int {
+    n
+}
+
+fn mark(): Int {
+    console.println("mark")
+    1
+}
+
+fn main() {
+    var lent: Array[Unit] = []
+    match recover { ignore(mut lent[99]) } {
+        ok(_) => console.println("missed loan")
+        err(problem) => console.println(problem.code)
+    }
+    var early: Array[Unit] = []
+    match recover { take(mut early[99], mark()) } {
+        ok(_) => console.println("missed early loan")
+        err(problem) => console.println(problem.code)
+    }
+    let read: Array[Unit] = []
+    match recover {
+        let value = read[99]
+        value
+    } {
+        ok(_) => console.println("missed read")
+        err(problem) => console.println(problem.code)
+    }
+    var written: Array[Unit] = []
+    match recover { written[99] = () } {
+        ok(_) => console.println("missed write")
+        err(problem) => console.println(problem.code)
+    }
+    _ = written
+    var units = [(), ()]
+    ignore(mut units[1])
+    units[0] = ()
+    console.println("{units.length()}")
+}
+
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: 2

@@ -431,6 +431,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
     /// spilled to the stack and recorded in `spilled` to reload after the call.
     pub(super) fn loan_address(&mut self, place: &Place, spilled: &mut Vec<(Variable, ir::Value)>) -> ir::Value {
         if self.e.cg.class(self.place_ty(place)) == Class::Zero {
+            self.check_index(place);
             return self.e.fb.ins().iconst(POINTER, 0);
         }
         if let Storage::Var(var) = self.storage[place.local.0 as usize]
