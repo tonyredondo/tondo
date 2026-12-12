@@ -61,6 +61,10 @@ fn main(): !sql.SqlError {
         1,
     )
     check(db.execute("DROP TABLE p")?, 0, none)
+    check(db.execute("CREATE VIRTUAL TABLE docs USING fts5(body)")?, 0, none)
+    for key in [31, 32] {
+        check(db.execute("INSERT INTO docs(rowid,body) VALUES({key},'hello')")?, 1, none)
+    }
     check(
         db.execute(
             "CREATE TRIGGER self AFTER UPDATE ON t BEGIN INSERT INTO t VALUES(88,'self'); END; INSERT INTO t VALUES(7,'same') ON CONFLICT(id) DO UPDATE SET label=excluded.label",
