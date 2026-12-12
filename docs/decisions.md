@@ -13469,3 +13469,57 @@ row that should be refused reads, lists or writes outside it.
 
 cap-std adds eleven crates to the runtime on Linux, among them rustix,
 which makes the system calls itself there.
+
+## An archive is extracted below its directory, its links last
+
+`Archive.extract` opens `into` once and writes every entry below it through
+`confined.rs`, after a plan of the runtime, `files/extract.rs`, has checked
+them all: a path that would leave by its spelling, an entry below a link of
+the archive, whatever the case of its letters, as a disk that ignores case
+writes through it, a link to an absolute target or one that leaves by its
+spelling, and a tar's hard link stop it before anything is written. The
+last entry of a path is the one written, as in a tar, and a zip's entry of
+the directory itself, `./`, which `create` writes, adds nothing. Each
+directory an entry goes in is reached from the root a step at a time,
+opened without following a link: a link already in `into` on the way is
+refused even when it stays inside, so that what is written lands where its
+path says. A file goes through a temporary file given its permissions and a
+rename, which replaces a link at its name rather than write through it.
+
+An entry below a link of the archive is found ignoring case on every
+system, as a disk of macOS resolves a path: on Linux this refuses an archive
+that would have been safe there, as one with a link `Up` and a file
+`up/new.txt`, so that the same archive extracts the same way everywhere.
+Which of two entries with one path is written compares the paths exactly,
+as a tar does.
+
+Links come last, in passes: each is published, as a link renamed over its
+name, once its target resolves inside through the links that do; one that
+would leave, even for a step, stops it, and one that no pass resolves, as a
+target that is not there or links that name each other, stops it too. A
+link that waits on others goes through each of them when it resolves, so the
+passes are as many as the longest chain, which the system's bound on links
+in one resolution caps. Then every link published is resolved again, as a
+later one can replace a link an earlier one goes through, and one that no
+longer stays inside is taken out, whatever stopped the extraction; last,
+each directory gets its permissions, the deepest first, so that a directory
+that forbids writing is still filled. Permissions keep `0o777` of what the
+archive says: the setuid, setgid and sticky bits are dropped. A tar's
+devices and FIFOs are not read, as before, and a zip entry whose mode says
+it is one of them gives a plain file of the bytes it holds.
+
+`extract` makes no hard links. Making them safely, below `into` and never
+through a link, needs a kind of `EntryKind` for them, which is the public
+API: a tar that holds one stops `extract` with its own message before
+anything is written, and making them is a line of `docs/pending.md`. Tony
+approved the sentences of 14.36 that say this on 2026-12-12, with the
+setuid, setgid and sticky bits dropped.
+
+The table `EXTRACTIONS` of `crates/tondo/tests/common/confinement.rs`
+drives the runtime's tests of the plan and a test that writes each row as a
+tar, a tar.gz, a tar.zst and a zip, as those that can hold it, and extracts
+it with a program; both check what lies below the root, beside it and
+outside it. A second test reads `files/extract.rs` and `std.archive` for
+every line that reaches the disk by a path and holds them to a list that
+says why: of the extraction, only the runtime's creation of `into`, before
+it is held open.

@@ -6787,9 +6787,16 @@ pub fn Writer.finish(self): Unit ! ArchiveError
   que no cabe en `Int`, un tamaño negativo o mayor que los bytes que quedan, o
   un desplazamiento fuera del archivo es un `ArchiveError`, nunca un pánico ni
   una lectura que no acaba.
-- `extract` escribe las entradas bajo `into` con sus permisos y sus enlaces,
-  y se detiene ante una entrada cuyo path, o un enlace cuyo destino, saldría
-  de `into`, como la de un archivo hecho para ello.
+- `extract` escribe las entradas bajo `into` con sus permisos, sin los bits
+  setuid, setgid y sticky; los de una carpeta, después de lo que guarda; y sus
+  enlaces al final. De dos entradas con el mismo path vale la última. Se
+  detiene ante una entrada cuyo path saldría de `into` o que se escribiría a
+  través de un enlace, del archivo o de los que ya hay en `into`, y ante un
+  enlace cuyo destino saldría de `into`, no existe o vuelve sobre sí mismo. Un
+  enlace que estaba donde va un archivo se reemplaza, sin escribir en lo que
+  nombra. `extract` no hace enlaces duros: un tar que tiene uno lo detiene
+  antes de escribir nada. Los dispositivos y los FIFO de un tar no se leen, y
+  una entrada de un zip marcada como uno de ellos da un archivo normal.
 - `files` da las entradas como un árbol en memoria de `std.fs` (10.5).
 - Un `Writer` escribe un archivo entrada a entrada en un stream, comprimido si
   el formato lo es; `finish` lo termina: el directorio central de un zip, o

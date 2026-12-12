@@ -678,8 +678,13 @@ A `fs.FileSystem` is a tree with the same operations on paths from its top:
 `tree.sub("content")`, or `fs.overlay(site, theme)`, which reads from the
 first layer that has a path. `app.files`, `set.addFiles` and
 `archive.create` take one. `archive.create("site.zip", fs.disk("public"))`
-and `archive.open(path)?.extract(into)` write and read zip and tar, which
-an archive whose paths would leave `into` cannot use.
+and `archive.open(path)?.extract(into)` write and read zip and tar.
+`extract` writes nothing through a link and drops the setuid, setgid and
+sticky bits, and an archive whose paths or links would leave `into`, or
+whose links lead nowhere, cannot use it. `extract` makes no hard links: a
+tar that has one stops it before anything is written. A tar's devices and
+FIFOs are not read, and a zip entry marked as one of them gives a plain
+file.
 
 `fs.walk(root, enter: entry => not entry.path.endsWith("/node_modules"))`
 does not go into the directories `enter` refuses, and `skipUnreadable: true`,
