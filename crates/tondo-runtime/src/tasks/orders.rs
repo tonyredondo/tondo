@@ -255,34 +255,52 @@ pub(crate) fn may_switch() {
 /// below all, so that an order that needs a task to stop at a few given
 /// steps comes with a probability that does not fall with the program's
 /// length.
-pub(super) fn prioritized(seed: &AtomicU64, runnable: &VecDeque<*mut Task>) -> usize {
+pub(super) fn prioritized(seed: &AtomicU64, queue: &mut Queue) -> usize {
+    let runnable = &queue.runnable;
     if script().is_some() {
         let tasks: Vec<u64> = runnable.iter().map(|&task| unsafe { (*task).name }).collect();
         return scripted(runnable.len(), &tasks).unwrap_or(0);
     }
-    fair(runnable, by_priority(seed, runnable))
+    let chosen = by_priority(seed, runnable);
+    queue.fairness.fair(runnable.len(), chosen, |at| unsafe { ((*runnable[at]).name, (*runnable[at]).priority) })
 }
 
-/// As a scheduler does, and as an order given its choices does (`FAIR`):
-/// the task chosen, taken `FAIR` times in a row while another can go, gives
-/// this step to the next by priority, and the count starts again. A task
-/// that asks with `tasks.checkpoint()` until another stops it does not hang
-/// its test in any seed, as the runtime does not let it (testing 8.10).
-fn fair(runnable: &VecDeque<*mut Task>, chosen: usize) -> usize {
-    static LAST: AtomicU64 = AtomicU64::new(0);
-    static STREAK: AtomicUsize = AtomicUsize::new(0);
-    if runnable.len() < 2 {
-        return chosen;
+/// The seeded worker counts its choices under the queue lock. A group
+/// that alternates can pass another task forever without any one of
+/// them running twice in a row, so count passes of the head too.
+pub(super) struct Fairness {
+    last: u64,
+    streak: usize,
+    passed: usize,
+}
+
+impl Fairness {
+    pub(super) const fn new() -> Self {
+        Self { last: 0, streak: 0, passed: 0 }
     }
-    let name = unsafe { (*runnable[chosen]).name };
-    let streak = if LAST.swap(name, Ordering::Relaxed) == name { STREAK.load(Ordering::Relaxed) + 1 } else { 1 };
-    if streak <= FAIR {
-        STREAK.store(streak, Ordering::Relaxed);
-        return chosen;
+
+    /// Keep the next task by priority after a streak (testing 8.10).
+    /// If that passes the head once more, the very next turn is its.
+    /// A task made runnable always joins at the back, so giving the
+    /// head its turn eventually reaches every task already in the queue.
+    fn fair(&mut self, count: usize, chosen: usize, task: impl Fn(usize) -> (u64, u64)) -> usize {
+        if count < 2 {
+            *self = Self::new();
+            return chosen;
+        }
+        let next = if self.streak == FAIR && task(chosen).0 == self.last {
+            (0..count).filter(|&at| at != chosen).max_by_key(|&at| task(at).1).unwrap()
+        } else if self.passed >= FAIR {
+            0
+        } else {
+            chosen
+        };
+        let name = task(next).0;
+        self.streak = if name == self.last { self.streak + 1 } else { 1 };
+        self.last = name;
+        self.passed = if next == 0 { 0 } else { self.passed + 1 };
+        next
     }
-    STREAK.store(0, Ordering::Relaxed);
-    let priority = |at: usize| unsafe { (*runnable[at]).priority };
-    (0..runnable.len()).filter(|&at| at != chosen).max_by_key(|&at| priority(at)).unwrap_or(chosen)
 }
 
 /// The task a seed's priorities choose among `runnable` (PCT), or, in one
@@ -355,7 +373,43 @@ pub(super) fn give_way() {
 
 #[cfg(test)]
 mod tests {
+    use super::{FAIR, Fairness};
+    use std::collections::VecDeque;
     use std::sync::atomic::AtomicU64;
+
+    /// Two tasks take turns in front of three others. Each pick moves
+    /// the task to the back as it gives way. No choice changes until
+    /// the head has been passed a thousand times, then each head runs.
+    #[test]
+    fn alternating_tasks_give_every_waiter_a_turn() {
+        let mut fairness = Fairness::new();
+        let mut ready = VecDeque::from([1, 2, 3, 4, 5]);
+        for head in 1..=3 {
+            for step in 0..=FAIR {
+                let name = 4 + (step % 2) as u64;
+                let chosen = ready.iter().position(|&task| task == name).unwrap();
+                let at = fairness.fair(ready.len(), chosen, |i| (ready[i], ready[i]));
+                let ran = ready.remove(at).unwrap();
+                assert_eq!(ran, if step == FAIR { head } else { name });
+                ready.push_back(ran);
+            }
+        }
+    }
+
+    /// A streak and a wait can reach their bounds on the same step.
+    /// The next priority goes first, then the task that waited.
+    #[test]
+    fn the_next_priority_still_follows_a_streak() {
+        let mut fairness = Fairness::new();
+        let mut ready = VecDeque::from([(1, 10), (2, 20), (3, 30)]);
+        for expected in std::iter::repeat_n(3, 1000).chain([2, 1]) {
+            let chosen = ready.iter().position(|&(name, _)| name == 3).unwrap();
+            let at = fairness.fair(ready.len(), chosen, |i| ready[i]);
+            let ran = ready.remove(at).unwrap();
+            assert_eq!(ran.0, expected);
+            ready.push_back(ran);
+        }
+    }
 
     /// Every task starts above the two changes, whose priorities are 1 and
     /// 2, and where the seed puts it, which differs from task to task.

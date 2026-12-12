@@ -350,6 +350,7 @@ impl Ord for Timer {
 
 struct Queue {
     runnable: VecDeque<*mut Task>,
+    fairness: Fairness,
     timers: BinaryHeap<Timer>,
     /// Timers whose wait ended another way; purged when they are most.
     stale: usize,
@@ -404,6 +405,7 @@ impl Queue {
     const fn new() -> Queue {
         Queue {
             runnable: VecDeque::new(),
+            fairness: Fairness::new(),
             timers: BinaryHeap::new(),
             stale: 0,
             sequence: 0,

@@ -1,0 +1,33 @@
+// The two tasks keep each other runnable without either ever taking a
+// thousand turns in a row. The main task must get a turn to stop them.
+// Seed 26 keeps choosing the pair ahead of the task that can stop it.
+import std.console
+
+fn pass(input: Receiver[Unit], output: Sender[Unit], began: Sender[Unit]) {
+    var first = true
+    for input.receive().isSome() {
+        if first {
+            began.send(())
+            first = false
+        }
+        output.send(())
+    }
+}
+
+fn main() {
+    let (toA, fromB) = channel[Unit](1)
+    let (toB, fromA) = channel[Unit](1)
+    let (tell, ready) = channel[Unit](2)
+    toA.send(())
+    let a = spawn pass(fromB, toB, tell.copy())
+    let b = spawn pass(fromA, toA, tell)
+    _ = ready.receive()
+    _ = ready.receive()
+    a.cancel()
+    b.cancel()
+    console.println("both stopped")
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-env: TONDO_RT_SCHEDULE=26
+// expect-stdout: both stopped
