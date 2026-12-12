@@ -1066,7 +1066,25 @@ pub unsafe extern "C" fn tondo_rt_array_arith(
         }
         let mut result: *mut ArrayHeader = std::ptr::null_mut();
         lifted(a, da, b, db, op, number, &mut result as *mut _ as *mut u8, location);
+        // An operation of an element that panicked gives nothing, as the
+        // way of the panic releases no result (15.9).
+        if panics::unwinds() {
+            discard(result, da.max(db), number);
+            return std::ptr::null_mut();
+        }
         result
+    }
+}
+
+/// Frees an array of `lifted`, `depth` deep, that nothing else holds.
+unsafe fn discard(a: *mut ArrayHeader, depth: u32, number: u32) {
+    unsafe {
+        if depth > 1 {
+            for k in 0..(*a).len {
+                discard(array_at(element(a, 8, k)), depth - 1, number);
+            }
+        }
+        tondo_rt_array_release(a, nested_size(depth - 1, number), None);
     }
 }
 

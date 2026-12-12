@@ -1,0 +1,75 @@
+import std.console
+
+// An operation on whole arrays that panics (10.6), for lengths that differ
+// (`P0006`) or for an element's division by zero or overflow, stops at a
+// `recover` wherever it is: in an `op=` of a binding, of an
+// element or of a slice, in a `let` whose value a later statement reads,
+// and in a function the block calls. Nothing it would have written
+// changes, and the result it left unfinished goes (the cases run with the
+// runtime's check of leaks).
+
+fn widen(xs: Array[Int]): Array[Int] {
+    xs + [1, 1]
+}
+
+fn main() {
+    var xs = [1, 2, 3]
+    var rows = [[1, 2]]
+    match recover { xs += [1, 1] } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    match recover { rows[0] += [1, 1, 1] } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    match recover { xs[0:2] += [1, 1, 1] } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    match recover {
+        let ys = xs * [2, 2]
+        console.println("{ys}")
+    } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    match recover { console.println("{widen(xs)}") } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    let floats = [1.5, 2.5]
+    match recover {
+        let sums = floats + [1.0]
+        console.println("{sums}")
+    } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    var halves = [6, 3]
+    match recover { halves /= [2, 0] } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.message)
+    }
+    match recover { [[6, 3], [4, 4]] / [[2, 1], [0, 2]] } {
+        ok(quotients) => console.println("{quotients}")
+        err(stopped) => console.println(stopped.message)
+    }
+    let small: Array[Int8] = [100, 1]
+    match recover { [small, small] * 2 } {
+        ok(products) => console.println("{products}")
+        err(stopped) => console.println(stopped.message)
+    }
+    console.println("{xs} {rows} {floats} {halves}")
+}
+
+// expect-stdout: P0006
+// expect-stdout: P0006
+// expect-stdout: P0006
+// expect-stdout: P0006
+// expect-stdout: P0006
+// expect-stdout: P0006
+// expect-stdout: 3 / 0 in arithmetic on arrays
+// expect-stdout: 4 / 0 in arithmetic on arrays
+// expect-stdout: 100 * 2 in arithmetic on arrays does not fit in Int8 (-128 to 127)
+// expect-stdout: [1, 2, 3] [[1, 2]] [1.5, 2.5] [6, 3]

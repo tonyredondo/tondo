@@ -369,6 +369,14 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
     /// Whether a statement's panics are all checks of its own, whose cold
     /// paths jump to the unwinding: no call that may panic and return.
     pub(super) fn inline_only(&mut self, statement: &Statement) -> bool {
+        // An array's element by element is a call of the runtime, though
+        // an array is one pointer.
+        if let Statement::Assign(_, rvalue, _) = statement
+            && let Rvalue::Binary(op, a, b) = &**rvalue
+            && crate::mir::element_wise(self.e.cg.types(), *op, self.operand_ty(a), self.operand_ty(b))
+        {
+            return false;
+        }
         let mut scalar = |operand: &Operand| match operand {
             Operand::Copy(place) => {
                 let ty = self.body.place_ty(self.e.cg.types(), place);
