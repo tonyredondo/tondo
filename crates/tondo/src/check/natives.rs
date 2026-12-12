@@ -699,7 +699,7 @@ impl<'a> Checker<'a> {
     pub(super) fn file_loan(&mut self, cx: &mut FnCx, receiver: hir::Expr, method: &ast::Ident) -> Option<hir::Expr> {
         let (ty, receiver_span) = (receiver.ty, receiver.span);
         let operation = format!("`{}`", method.name);
-        let place = self.loan_place(cx, receiver, &operation, true)?;
+        let place = self.loan_place(cx, receiver, &operation, true, true)?;
         Some(Self::mk(hir::ExprKind::Loan(place), ty, receiver_span))
     }
 
@@ -1814,7 +1814,7 @@ impl<'a> Checker<'a> {
             T::GroupAdd | T::GroupNext => {
                 let operation = format!("`{}`", method.name);
                 let receiver_span = receiver.span;
-                let Some(place) = self.loan_place(cx, receiver, &operation, true) else {
+                let Some(place) = self.loan_place(cx, receiver, &operation, true, true) else {
                     return Self::error_expr(span);
                 };
                 Self::mk(hir::ExprKind::Loan(place), ty, receiver_span)

@@ -15354,12 +15354,17 @@ a block could not capture one, a sentence from when every value was
 `Copy`.
 
 A handle is not such a copy. An operation of a value whose type is a handle
-of the runtime, and a `mut` or `var` loan of one, acts on the runtime's
-object, which the block shares, as with an `Atomic`, a `Mutex` or a `Ref`,
-or was given, as with a `Sender` or a `Group`. So `defer { counter.add(1) }`
-and `group.next()` in a cleanup stay valid (`defer_block_shared_handles`,
-`recover_group_next_in_cleanup`). Assigning the binding that holds a handle
-still changes the copy, and is refused.
+of the runtime acts on the runtime's object, which the block shares, as
+with an `Atomic`, a `Mutex` or a `Ref`, or was given, as with a `Sender` or
+a `Group`. So `defer { counter.add(1) }` and `group.next()` in a cleanup
+stay valid (`defer_block_shared_handles`, `recover_group_next_in_cleanup`).
+Only the handle's own operations count, the «sus operaciones» of 13.7:
+assigning the binding that holds a handle changes the copy, and so does
+lending it as `mut` or `var` to a function, which may assign it, as
+`fn renew(c: mut sync.Atomic[Int]) { c = sync.Atomic(0) }` does, so
+`defer { renew(mut counter) }` is refused too. The second fix of the
+error, for a handle, is to change the object it refers to through its
+own operations, as a `sync.Mutex` of a handle would add nothing.
 
 ## A function's trace takes its file from the declaration
 

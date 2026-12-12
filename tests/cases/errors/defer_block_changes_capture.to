@@ -2,8 +2,10 @@
 // changing one, by assignment, in place or through a `mut` loan, would change
 // only that copy, so it is refused, also under a `for` or a `within`. A
 // handle's own operations act on the runtime's object, but assigning the
-// binding that holds it changes the copy as well (13.7). The value of a
-// `Ref` never changes, in a block or in any closure (16.10).
+// binding that holds it, or lending it to a function, which may assign it,
+// changes the copy as well (13.7), and so does a trait's method with `mut
+// self`, also by its name alone inside an `impl` of the trait. The value of a `Ref` never changes, in a
+// block or in any closure (16.10).
 import std.sync
 import std.time
 
@@ -11,6 +13,28 @@ type Box = { n: Int }
 
 fn bump(x: mut Int) {
     x += 1
+}
+
+fn renew(c: mut sync.Atomic[Int]) {
+    c = sync.Atomic(0)
+}
+
+trait Renew {
+    fn renew(mut self)
+    fn twice(self)
+}
+
+impl Renew for sync.Atomic[Int] {
+    fn renew(mut self) {
+        self = sync.Atomic(0)
+    }
+
+    fn twice(self) {
+        var counter = sync.Atomic(5)
+        defer { counter.renew() }
+        defer { counter.store(6) }
+        counter.store(7)
+    }
 }
 
 fn main() {
@@ -28,6 +52,7 @@ fn main() {
     defer { bump(mut n) }
     defer { fixed = 2 }
     defer { counter = sync.Atomic(5) }
+    defer { renew(mut counter) }
     defer {
         for i in 0..2 {
             xs.push(i)
@@ -50,6 +75,7 @@ fn main() {
     _ = counter
 }
 
+// expect-error: E1410 `counter.renew()` changes `counter`, a copy the block took when the `defer` ran, so the change ends with the block; write `counter.renew()` where the scope of the `defer` ends instead, or change the object `counter` refers to through its own operations, which the block shares
 // expect-error: E1410 a `defer` block cannot change what it captures: `n = 5` changes `n`, a copy the block took when the `defer` ran, so the change ends with the block; write `n = 5` where the scope of the `defer` ends instead, or keep `n` in a `sync.Mutex[Int]`, which the block shares
 // expect-error: E1410 `n += 1` changes `n`
 // expect-error: E1410 `box.n = 7` changes `box`, a copy the block took when the `defer` ran, so the change ends with the block; write `box.n = 7` where the scope of the `defer` ends instead, or keep `box` in a `sync.Mutex[Box]`, which the block shares
@@ -57,6 +83,7 @@ fn main() {
 // expect-error: E1410 `bump(mut n)` changes `n`
 // expect-error: E1410 `fixed = 2` changes `fixed`
 // expect-error: E1410 `counter = sync.Atomic(5)` changes `counter`
+// expect-error: E1410 `renew(mut counter)` changes `counter`, a copy the block took when the `defer` ran, so the change ends with the block; write `renew(mut counter)` where the scope of the `defer` ends instead, or change the object `counter` refers to through its own operations, which the block shares
 // expect-error: E1410 `xs.push(i)` changes `xs`, a copy the block took when the `defer` ran, so the change ends with the block; write `xs.push(i)` where the scope of the `defer` ends instead, or keep `xs` in a `sync.Mutex[Array[Int]]`, which the block shares
 // expect-error: E1410 `xs.push(3)` changes `xs`
 // expect-error: E1411 the value of a `Ref` never changes

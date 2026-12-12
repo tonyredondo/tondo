@@ -1361,7 +1361,7 @@ impl<'a> Checker<'a> {
         body: &ast::Block,
     ) -> Option<hir::Stmt> {
         let (ty, span) = (source.ty, source.span);
-        let place = self.loan_place(cx, source, "a `for` over a group", true)?;
+        let place = self.loan_place(cx, source, "a `for` over a group", true, true)?;
         let option = self.types.intern(TyKind::Option(element));
         let group = Self::mk(hir::ExprKind::Loan(place), ty, span);
         let next = Self::mk(hir::ExprKind::TaskOp(hir::TaskOp::GroupNext, vec![group]), option, span);
@@ -1518,7 +1518,7 @@ impl<'a> Checker<'a> {
         use hir::Mutation as M;
         let (ty, receiver_span) = (receiver.ty, receiver.span);
         let operation = format!("`{}`", method.name);
-        let Some(hir::Place { local, path }) = self.loan_place(cx, receiver, &operation, true) else {
+        let Some(hir::Place { local, path }) = self.loan_place(cx, receiver, &operation, true, true) else {
             return Self::error_expr(span);
         };
         let option = |this: &mut Self, t: Ty| this.types.intern(TyKind::Option(t));
@@ -1605,7 +1605,10 @@ impl<'a> Checker<'a> {
             Some(mode @ (ast::Mode::Mut | ast::Mode::Var)) => {
                 let receiver_span = receiver.span;
                 let operation = format!("`{}`", method.name);
-                match self.loan_place(cx, receiver, &operation, mode == ast::Mode::Var) {
+                // A trait's method may give `self` another value, as a
+                // function a handle is lent to may.
+                let own = !matches!(callee, Callee::Trait(..));
+                match self.loan_place(cx, receiver, &operation, mode == ast::Mode::Var, own) {
                     Some(place) => Self::mk(hir::ExprKind::Loan(place), ty, receiver_span),
                     None => return Self::error_expr(span),
                 }
@@ -4136,7 +4139,7 @@ impl<'a> Checker<'a> {
         }
         let span = value.span;
         let operation = format!("passing it as `{}`", mode.keyword());
-        match self.loan_place(cx, value, &operation, mode == ast::Mode::Var) {
+        match self.loan_place(cx, value, &operation, mode == ast::Mode::Var, false) {
             Some(place) => Self::mk(hir::ExprKind::Loan(place), ty, span),
             None => Self::error_expr(span),
         }
@@ -4160,7 +4163,7 @@ impl<'a> Checker<'a> {
             self.diags.error("E1411", span, message);
             return Self::error_expr(span);
         }
-        match self.loan_place(cx, *base, "lending a region of it as `mut`", false) {
+        match self.loan_place(cx, *base, "lending a region of it as `mut`", false, false) {
             Some(place) => Self::mk(hir::ExprKind::Region(place, bounds), ty, span),
             None => Self::error_expr(span),
         }
@@ -4169,13 +4172,16 @@ impl<'a> Checker<'a> {
     /// The `var` place a value expression denotes, for an operation that
     /// changes it (11.6); reports values that are not such a place.
     /// `structural` operations may change the extent of the root (`var`);
-    /// the others keep it (`mut`, 16.3).
+    /// the others keep it (`mut`, 16.3). `receiver` when the value is the
+    /// receiver of an operation of its own type, which a handle's operations
+    /// act through.
     pub(super) fn loan_place(
         &mut self,
         cx: &mut FnCx,
         value: hir::Expr,
         operation: &str,
         structural: bool,
+        receiver: bool,
     ) -> Option<hir::Place> {
         let (span, ty) = (value.span, value.ty);
         let mut steps = Vec::new();
@@ -4224,9 +4230,10 @@ impl<'a> Checker<'a> {
             // Changing a capture changes the closure's own copy (11.8),
             // which a `defer` block cannot (13.7). An operation of a
             // handle, as `group.next()`, acts on the runtime's object it
-            // refers to, which the block shares or was given.
+            // refers to, which the block shares or was given; a function
+            // the handle is lent to may replace it instead.
             let capture = &cx.captures[*index as usize];
-            if cx.cleanup && !matches!(self.types.kind(ty), TyKind::Handle(..)) {
+            if cx.cleanup && !(receiver && matches!(self.types.kind(ty), TyKind::Handle(..))) {
                 cx.changed_capture.get_or_insert_with(|| (capture.name.clone(), capture.ty));
             } else if !capture.mutable {
                 let message = format!(

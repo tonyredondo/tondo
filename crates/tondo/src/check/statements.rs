@@ -502,9 +502,14 @@ impl<'a> Checker<'a> {
             true => ("this statement".to_string(), "write it".to_string()),
             false => (format!("`{written}`"), format!("write `{written}`")),
         };
-        let shared = format!("sync.Mutex[{}]", self.types.display(ty));
+        // A handle is shared already: what the block may change is the
+        // object it refers to, through its operations.
+        let shared = match self.types.kind(ty) {
+            TyKind::Handle(..) => format!("change the object `{name}` refers to through its own operations"),
+            _ => format!("keep `{name}` in a `sync.Mutex[{}]`", self.types.display(ty)),
+        };
         let message = format!(
-            "a `defer` block cannot change what it captures: {what} changes `{name}`, a copy the block took when the `defer` ran, so the change ends with the block; {fix} where the scope of the `defer` ends instead, or keep `{name}` in a `{shared}`, which the block shares"
+            "a `defer` block cannot change what it captures: {what} changes `{name}`, a copy the block took when the `defer` ran, so the change ends with the block; {fix} where the scope of the `defer` ends instead, or {shared}, which the block shares"
         );
         self.diags.error("E1410", span, message);
     }
@@ -1996,7 +2001,7 @@ impl<'a> Checker<'a> {
         }
         // The collection is evaluated once: a place with fixed indices.
         let place = if exclusive {
-            self.loan_place(cx, source, "lending its elements as `mut` or `var`", false)?
+            self.loan_place(cx, source, "lending its elements as `mut` or `var`", false, false)?
         } else {
             let Some(place) = hir::Place::of(source) else {
                 let message = "a `for` with `ref` bindings borrows its collection, which must be a binding or part of one; bind it first";
