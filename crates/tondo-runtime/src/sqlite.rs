@@ -1,6 +1,6 @@
 //! The SQLite of `std.sql` (standard library 14.37): the C library, built
 //! into the runtime, behind a connection whose statements run on the host's
-//! threads, with prepared reads kept. Parameters and rows cross as bytes, a
+//! threads, with prepared statements kept. Parameters and rows cross as bytes, a
 //! tag and a value each: 0 null, 1 an integer, 2 a float, 3 text, 4 bytes.
 
 use super::native::{self, NativeObject};
@@ -34,11 +34,36 @@ enum Write {
     Insert {
         database: String,
         table: String,
-        last: Option<i64>,
     },
 }
 
 impl Write {
+    fn targets(&self, db: &str, name: &str) -> bool {
+        matches!(self, Self::Insert {database, table} if database == db && table == name)
+    }
+}
+
+#[derive(Default)]
+struct Evidence {
+    write: Write,
+    last: Option<i64>,
+}
+
+impl Evidence {
+    fn inserted(&mut self, db: &str, table: &str, id: i64) {
+        if self.write.targets(db, table) {
+            self.last = Some(id);
+        }
+    }
+
+    fn done(&self, db: &rusqlite::Connection) -> (u64, Option<i64>) {
+        match self.write {
+            Write::None | Write::Schema => (0, None),
+            Write::Rows => (db.changes(), None),
+            Write::Insert { .. } => (db.changes(), self.last),
+        }
+    }
+
     fn authorize(&mut self, context: AuthContext<'_>) {
         use AuthAction::{Delete, Insert, Update};
         let database = context.database_name.unwrap_or_default();
@@ -46,79 +71,79 @@ impl Write {
             Insert { table_name } if context.accessor.is_some() => {
                 // A trigger can insert into the same table. Its update
                 // hook gives no depth, so the id would be ambiguous.
-                if self.target(database, table_name).is_some() {
-                    *self = Self::Rows;
+                if self.write.targets(database, table_name) {
+                    self.write = Write::Rows;
                 }
             }
             Insert { table_name } | Delete { table_name } | Update { table_name, .. }
-                if context.accessor.is_none() && matches!(self, Self::None) =>
+                if context.accessor.is_none() && matches!(self.write, Write::None) =>
             {
-                *self = if matches!(table_name, "sqlite_master" | "sqlite_temp_master") {
+                self.write = if matches!(table_name, "sqlite_master" | "sqlite_temp_master") {
                     // DROP TABLE can cascade to rows in other tables.
-                    Self::Schema
+                    Write::Schema
                 } else if matches!(context.action, Insert { .. }) {
-                    Self::Insert { database: database.into(), table: table_name.into(), last: None }
+                    Write::Insert { database: database.into(), table: table_name.into() }
                 } else {
-                    Self::Rows
+                    Write::Rows
                 };
             }
             _ => {}
         }
     }
-
-    fn target(&mut self, db: &str, name: &str) -> Option<&mut Option<i64>> {
-        match self {
-            Self::Insert { database, table, last } if database == db && table == name => Some(last),
-            _ => None,
-        }
-    }
 }
+
+// A schema change can make SQLite prepare the statement again during
+// the step. Virtual tables also prepare their own writes then. Keep
+// both observations until SQLite tells us if it re-prepared ours.
+#[derive(Default)]
+struct Observations {
+    original: Evidence,
+    latest: Evidence,
+}
+
+// Match rusqlite's statement cache. Retain the classifications of the
+// last CACHE writes, so every write still in that cache has one.
+const CACHE: usize = 16;
 
 struct Connection {
     db: rusqlite::Connection,
-    write: Arc<Mutex<Write>>,
+    evidence: Arc<Mutex<Observations>>,
+    writes: std::collections::VecDeque<(String, Write)>,
 }
 
 impl Connection {
     fn new(mut db: rusqlite::Connection) -> rusqlite::Result<Self> {
-        let write = Arc::new(Mutex::new(Write::None));
-        let prepared = Arc::clone(&write);
+        db.set_prepared_statement_cache_capacity(CACHE);
+        let evidence = Arc::new(Mutex::new(Observations::default()));
+        let prepared = Arc::clone(&evidence);
         db.authorizer(Some(move |context: AuthContext<'_>| {
-            prepared.lock().unwrap_or_else(|e| e.into_inner()).authorize(context);
+            prepared.lock().unwrap_or_else(|e| e.into_inner()).latest.authorize(context);
             Authorization::Allow
         }))?;
-        let executed = Arc::clone(&write);
+        let executed = Arc::clone(&evidence);
         db.update_hook(Some(move |action: Action, db: &str, table: &str, id: i64| {
-            if action == Action::SQLITE_INSERT
-                && let Some(last) = executed.lock().unwrap_or_else(|e| e.into_inner()).target(db, table)
-            {
-                *last = Some(id);
+            if action == Action::SQLITE_INSERT {
+                let mut current = executed.lock().unwrap_or_else(|e| e.into_inner());
+                current.original.inserted(db, table, id);
+                current.latest.inserted(db, table, id);
             }
         }))?;
-        Ok(Self { db, write })
+        Ok(Self { db, evidence, writes: Default::default() })
     }
 
-    fn start(&self) {
-        *self.write.lock().unwrap_or_else(|e| e.into_inner()) = Write::None;
-    }
-
-    fn done(&self) -> (u64, Option<i64>) {
-        match *self.write.lock().unwrap_or_else(|e| e.into_inner()) {
-            Write::None | Write::Schema => (0, None),
-            Write::Rows => (self.db.changes(), None),
-            Write::Insert { last, .. } => (self.db.changes(), last),
-        }
+    fn current(&self) -> std::sync::MutexGuard<'_, Observations> {
+        self.evidence.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn batch(&self, sql: &str) -> rusqlite::Result<(u64, Option<i64>)> {
         let mut batch = rusqlite::Batch::new(&self.db, sql);
         let mut last = (0, None);
         loop {
-            self.start();
+            *self.current() = Observations::default();
             let Some(mut statement) = batch.next()? else { return Ok(last) };
             // Step once as execute_batch does, ignoring any returned rows.
             statement.raw_query().next()?;
-            last = self.done();
+            last = self.current().latest.done(&self.db);
         }
     }
 }
@@ -172,33 +197,50 @@ pub unsafe extern "C" fn tondo_rt_sqlite_run(
     // The connection outlives the work, which the program waits for.
     let connection: &'static Mutex<Connection> = unsafe { &*(connection as *const _) };
     let out = crate::io::host(true, move || {
-        let connection = connection.lock().unwrap_or_else(|e| e.into_inner());
+        let mut connection = connection.lock().unwrap_or_else(|e| e.into_inner());
         let done = match batch != 0 {
             true => connection.batch(&sql).map(|done| outcome(done, &[], 0, Vec::new())),
-            false => run(&connection, &sql, &parameters),
+            false => run(&mut connection, &sql, &parameters),
         };
         done.unwrap_or_else(|error| refused(&error))
     });
     crate::arrays::byte_array_in(region, &out)
 }
 
-fn run(connection: &Connection, sql: &str, parameters: &[u8]) -> rusqlite::Result<Vec<u8>> {
-    connection.start();
+fn run(connection: &mut Connection, sql: &str, parameters: &[u8]) -> rusqlite::Result<Vec<u8>> {
+    use rusqlite::StatementStatus::RePrepare;
+    let sql = sql.trim();
+    *connection.current() = Observations::default();
     let mut statement = connection.db.prepare_cached(sql)?;
-    let result = execute(connection, &mut statement, parameters);
-    // The authorizer only runs at prepare time. Even a failed write
-    // must pass it again the next time we see the same SQL.
-    if !statement.readonly() {
-        statement.discard();
+    if statement.readonly() {
+        return execute(&mut statement, parameters)
+            .map(|(columns, count, rows)| outcome((0, None), &columns, count, rows));
     }
-    result
+    let entry = connection.writes.iter().position(|(key, _)| key == sql).and_then(|i| connection.writes.remove(i));
+    let (key, previous) = entry.unwrap_or_else(|| (sql.to_owned(), Write::None));
+    {
+        let mut current = connection.current();
+        current.original.write = match std::mem::take(&mut current.latest.write) {
+            Write::None => previous,
+            fresh => fresh,
+        };
+    }
+    let before = statement.get_status(RePrepare);
+    let result = execute(&mut statement, parameters);
+    let observations = std::mem::take(&mut *connection.current());
+    let evidence = if statement.get_status(RePrepare) != before { observations.latest } else { observations.original };
+    let done = evidence.done(&connection.db);
+    if connection.writes.len() == CACHE {
+        connection.writes.pop_back();
+    }
+    connection.writes.push_front((key, evidence.write));
+    result.map(|(columns, count, rows)| outcome(done, &columns, count, rows))
 }
 
 fn execute(
-    connection: &Connection,
     statement: &mut rusqlite::Statement<'_>,
     parameters: &[u8],
-) -> rusqlite::Result<Vec<u8>> {
+) -> rusqlite::Result<(Vec<String>, u32, Vec<u8>)> {
     let mut at = 0;
     let mut index = 1;
     while at < parameters.len() {
@@ -255,7 +297,7 @@ fn execute(
             }
         }
     }
-    Ok(outcome(connection.done(), &columns, count, rows))
+    Ok((columns, count, rows))
 }
 
 fn outcome((affected, last_id): (u64, Option<i64>), columns: &[String], count: u32, rows: Vec<u8>) -> Vec<u8> {
@@ -321,4 +363,37 @@ fn refused(error: &rusqlite::Error) -> Vec<u8> {
         _ => "",
     };
     failed(kind, &message, &code.extended_code.to_string(), constraint)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::StatementStatus::{RePrepare, Run};
+
+    #[test]
+    fn cached_writes_refresh_their_target_when_the_schema_changes() -> rusqlite::Result<()> {
+        let mut connection = Connection::new(rusqlite::Connection::open_in_memory()?)?;
+        connection.batch("CREATE TABLE t(id INTEGER PRIMARY KEY)")?;
+        let sql = "INSERT INTO t VALUES(?1)";
+        for (id, ddl, expected) in [
+            (1i64, "", Some(1)),
+            (2, "", Some(2)),
+            (3, "CREATE TRIGGER copy AFTER INSERT ON t WHEN NEW.id=3 BEGIN INSERT INTO t VALUES(30); END", None),
+            (4, "", None),
+            (5, "DROP TRIGGER copy", Some(5)),
+            (6, "CREATE TEMP TABLE t(id INTEGER PRIMARY KEY)", Some(6)),
+            (7, "DROP TABLE temp.t", Some(7)),
+        ] {
+            connection.batch(ddl)?;
+            let mut parameter = vec![1];
+            parameter.extend(id.to_le_bytes());
+            let reply = run(&mut connection, sql, &parameter)?;
+            assert_eq!(u64::from_le_bytes(word(&reply, 1)), 1);
+            assert_eq!((reply[17] != 0).then(|| i64::from_le_bytes(word(&reply, 9))), expected);
+            let statement = connection.db.prepare_cached(sql)?;
+            assert!(statement.get_status(Run) > 0, "discarded a cached write");
+            assert_eq!(statement.reset_status(RePrepare), i32::from(!ddl.is_empty()));
+        }
+        Ok(())
+    }
 }
