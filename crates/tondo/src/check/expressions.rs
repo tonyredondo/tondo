@@ -347,7 +347,9 @@ impl<'a> Checker<'a> {
             let outer = cx.parent.as_deref_mut().expect("an invocation closure");
             let source = self.expr(outer, e, expected);
             let name = format!("<argument{}>", cx.captures.len());
-            cx.captures.push(Capture { name: name.clone(), ty: source.ty, source, mutable: false });
+            // The operand is the closure's own: what changes it in place is
+            // said of the operation, as a task's `E1609`.
+            cx.captures.push(Capture { name: name.clone(), ty: source.ty, source, mutable: true });
             return self.capture(cx, &name, e.span).expect("a saved operand");
         }
         // A value that takes its type from the one expected, and is never an

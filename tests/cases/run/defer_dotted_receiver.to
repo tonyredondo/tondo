@@ -1,0 +1,36 @@
+// A deferred operation of a lock takes the lock it names, `state.lock` or
+// `self.lock`, and leaves the rest of its owner where it is (13.7).
+import std.console
+import std.sync
+
+type State = {
+    lock: sync.RwLock[Int]
+    out: Sender[Int]
+}
+
+type Wrapper = {
+    lock: sync.RwLock[Int]
+}
+
+fn run(state: State) {
+    defer state.lock.read(v => console.println("read {v}"))
+    console.println("closed {state.out.isClosed()}")
+}
+
+fn Wrapper.finish(self) {
+    defer self.lock.set(1)
+    console.println("before {self.lock.get()}")
+}
+
+fn main() {
+    let (out, _inbox) = channel[Int]()
+    run(State { lock: sync.RwLock(3), out })
+    let w = Wrapper { lock: sync.RwLock(0) }
+    w.finish()
+    console.println("after {w.lock.get()}")
+}
+
+// expect-stdout: closed false
+// expect-stdout: read 3
+// expect-stdout: before 0
+// expect-stdout: after 1

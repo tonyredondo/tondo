@@ -1,0 +1,10 @@
+// A task cannot change in place the receiver it is given, whatever the
+// receiver is: the error names the operation, not an operand of it.
+fn main() {
+    var grid = [[1]]
+    let job = spawn grid[0].push(1)
+    job.wait()
+    _ = grid
+}
+
+// expect-error: E1609 a task cannot borrow: this call changes its receiver in place

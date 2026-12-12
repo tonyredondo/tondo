@@ -1236,10 +1236,21 @@ impl<'a> Checker<'a> {
     fn invocation(&mut self, cx: &mut FnCx, call: &ast::Expr) -> hir::Expr {
         let ast::ExprKind::Call { callee, args } = &call.kind else { unreachable!() };
         let kind = ClosureKind { deferred: false, is_unsafe: false, test: false, infer_error: false };
-        self.closure_with(cx, (&[], None), None, kind, call.span, |this, inner, _| {
-            if let ast::ExprKind::Field(receiver, _) = &callee.kind {
-                inner.immediate.push(receiver.span);
+        // The receiver as `call` resolves it: `a.b.method()` is a path whose
+        // receiver is `a.b`, and so is a field of `self`.
+        let receiver = match &callee.kind {
+            ast::ExprKind::Field(receiver, _) => Some(receiver.span),
+            ast::ExprKind::Path(segments)
+                if segments.len() > 1
+                    && (self.lookup(cx, &segments[0].name).is_some()
+                        || self.visible_capture(cx, &segments[0].name)) =>
+            {
+                Some(segments[0].span.to(segments[segments.len() - 2].span))
             }
+            _ => None,
+        };
+        self.closure_with(cx, (&[], None), None, kind, call.span, |this, inner, _| {
+            inner.immediate.extend(receiver);
             inner.immediate.extend(args.iter().map(|arg| arg.value.span));
             let tail = this.expr(inner, call, None);
             hir::Block { stmts: Vec::new(), ty: tail.ty, tail: Some(Box::new(tail)) }
