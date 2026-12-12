@@ -3,6 +3,27 @@
 import std.url
 
 fn main(): !url.UrlError {
+    // Both forms of file URL and an empty path have always round-tripped.
+    // The last five used to print "", "custom:", "/x", "http:///x"
+    // and "http://a/b", respectively.
+    for text in [
+        "file:///x",
+        "file://host/x",
+        "http://example.com",
+        "//",
+        "custom://",
+        "///x",
+        "http:/x",
+        "http://a/b?#",
+    ] {
+        let value = url.parse(text)?
+        assert("{value}" == text, "{text} printed as {value}")
+    }
+    let bare = url.parse("custom:///a?#")?
+    let edited = bare with { host: "", query: "", fragment: "" }
+    assert("{edited}" == "custom:///a?#")
+    assert("{edited.resolve("/a")?}" == "custom:///a")
+    assert("{url.parse("custom:/a")?}" == "custom:/a")
     let base = url.parse("https://example.org/a%2Fb/c?old=1#before")?
     for (reference, expected) in [
         ("x", "https://example.org/a%2Fb/x"),

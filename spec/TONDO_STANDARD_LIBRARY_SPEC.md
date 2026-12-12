@@ -5806,7 +5806,12 @@ impl Display for Url
 - `parse` acepta una URL absoluta o una referencia relativa (`/docs`,
   `../a.png`, `?page=2`, `#top`). Decodifica `path` y `fragment`; `Display` los
   vuelve a codificar donde hace falta, así que un `Url` cambiado con `with`
-  escribe una URL válida. La ruta conserva cómo se escribió, si es una
+  escribe una URL válida. Al leer una referencia, `Url` distingue una
+  autoridad, una query o un fragmento vacíos de su ausencia. `Display`
+  conserva los delimitadores `//`, `?` y `#` de esas partes vacías incluso
+  tras un cambio con `with` que las deje vacías. Sin autoridad, un esquema
+  seguido de una ruta absoluta se escribe sin añadir `//`, como en `http:/x`.
+  La ruta conserva cómo se escribió, si es una
   codificación válida, mientras `path` sea lo que decodifica: `/a%2Fb` da
   `path` `/a/b` y se escribe otra vez `/a%2Fb`, que `escapedPath()` da; si
   `path` cambia, se codifica el nuevo. `Url` guarda esa forma en un campo
