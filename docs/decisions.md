@@ -13322,23 +13322,24 @@ function that never returns makes no caller one that may switch, as the
 runtime is built with `panic=abort` and no caller goes on after it.
 
 What it costs, every row of `bench/tondo` measured by instructions
-against main at 157ebdec: the median row the same, and two rows were
-past 2%. `ffi/callback 1000` runs 5.0% more, as a callback calls the
-program's code through `compiled::Run`, one call more of its 147
-instructions; its time is no more, its cycles fewer, and it runs at
-0.35× Go's time: a cost accepted. `net/echo 1x1000` ran 2.1% more, over
-the path of the network's waits, two fifths to half of it in setting and
-restoring `HELD` through a function never inlined, twice a poll.
-`holding` uses `HELD` directly, with an entry of `ALLOWED` for
-`io::polled`: a poll switches its task only in a recorded run or while
-exploring orders, which run every task on one worker, so it goes on on
-the thread whose `HELD` it set. The row runs 1.1 to 1.3% more
-instructions than main, in 500 rounds of it, and its time is the same
-over four orders of the code; the rest is the calls through `indirect`
-and the functions never inlined along the wait. Tony chose that route on
-2026-12-11, against the row at 2.1% more.
+against main at 157ebdec, and again at bb881b78, where it lands: the
+median row the same, and one row past 2%. `ffi/callback 1000` runs 5.0%
+more, as a callback calls the program's code through `compiled::Run`,
+one call more of its 147 instructions; its time is no more, its cycles
+fewer, and it runs at 0.35× Go's time: a cost accepted.
+`net/echo 1x1000` ran 2.1% more against 157ebdec, over the path of the
+network's waits, two fifths to half of it in setting and restoring
+`HELD` through a function never inlined, twice a poll. `holding` uses
+`HELD` directly, with an entry of `ALLOWED` for `io::polled`: a poll
+switches its task only in a recorded run or while exploring orders,
+which run every task on one worker, so it goes on on the thread whose
+`HELD` it set. The row runs 1.6% more instructions than main at
+bb881b78, in 500 rounds of it, and 1.1 to 1.3% more than 157ebdec, where
+Tony chose that route on 2026-12-11, against the row at 2.1% more; its
+time is the same over four orders of the code. The rest is the calls
+through `indirect` and the functions never inlined along the wait.
 
-Two rows the measures showed were mended. `texts/join 100` showed
+Three rows the measures showed were mended. `texts/join 100` showed
 each element through a call of `compiled`, 11.7% more instructions:
 `Show::each` shows them all in one, and it runs 5.4% fewer than main.
 `files/writeLines 4MiB`, behind Go's, took 2.4% more: a stream's write
@@ -13347,6 +13348,13 @@ cold and apart, as the code that waits, which this decision changed,
 took the registers of a write that only gathers. It runs as many
 instructions as main, and `files/readLines 4MiB`, whose reads keep the
 wait inlined as their path in place is the shorter so, 0.4% more.
+`ffi/waits from a C thread 100` took 1.9% more, 96 instructions a wait:
+`replay::Outside`, which a task that waits on its thread, as one called
+from C, enters on every wait, set and restored `INSIDE` through two
+calls never inlined, also in a program that records nothing. Only a
+recording or a replay reads `INSIDE`, so `Outside` leaves it alone
+without them, and the row runs 1.0% more, 54 instructions a wait, in
+cycles 4% fewer.
 
 An `adrp` gives a page only and takes no address; an entry of
 `ALLOWED_TAKEN` is stale only when it names no function of the runtime,
