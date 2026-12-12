@@ -3508,6 +3508,66 @@ fn a_replay_of_a_shorter_write_ends_there() {
     assert!(!said.contains("panicked"), "{said}");
 }
 
+/// A replay whose program reads into less room than the recording says the
+/// call filled ends there, saying so, before it copies the recorded bytes
+/// past the program's buffer: a recording may come from another program,
+/// or be altered. The recording's read of a file of six bytes is made to
+/// say it read 100,000.
+#[test]
+fn a_replay_of_a_longer_read_ends_there() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-longer-read");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("six.txt"), "hello\n").unwrap();
+    std::fs::write(
+        dir.join("read.to"),
+        "import std.console\nimport std.fs\n\nfn main(): !fs.FsError {\n    console.print(fs.readText(\"six.txt\")?)\n}\n",
+    )
+    .unwrap();
+    let recorded = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["run", "--record", "run", "read.to"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(recorded.status.success(), "{}", String::from_utf8_lossy(&recorded.stderr));
+    let (magic, calls) = common::recorded_calls(&dir.join("run/calls"));
+    let read = common::recorded_id("read");
+    let result = |at: usize| i64::from_le_bytes(calls[at + 12..at + 20].try_into().unwrap());
+    let found = common::each_call(&calls).into_iter().find(|&(at, id)| id == read && result(at) == 6);
+    let (at, _) = found.expect("no read of 6 bytes in the recording");
+    // The call's head with its new result, and its one output, of 100,000
+    // bytes, in place of the six it held.
+    let longer = 100_000usize;
+    let mut changed = calls[..at + 25].to_vec();
+    changed[at + 12..at + 20].copy_from_slice(&(longer as i64).to_le_bytes());
+    changed.extend_from_slice(&(longer as u32).to_le_bytes());
+    changed.extend(std::iter::repeat_n(b'x', longer));
+    changed.extend_from_slice(&calls[at + 25 + 4 + 6..]);
+    let mut doctored = magic;
+    doctored.extend_from_slice(&(changed.len() as u32).to_le_bytes());
+    doctored.extend_from_slice(&(changed.len() as u32).to_le_bytes());
+    doctored.extend_from_slice(&changed);
+    std::fs::write(dir.join("run/calls"), doctored).unwrap();
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--replay", "run"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"continue\n").unwrap();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(said.contains("the replay ends here: the program has room for"), "{said}");
+    assert!(said.contains("bytes where the recording gave 100000"), "{said}");
+    assert!(!said.contains("panicked"), "{said}");
+}
+
 /// Two threads of C that call the program in whichever order they get to
 /// it, with what each sees of the other in what it prints.
 const RACING: &str = r#"import std.console

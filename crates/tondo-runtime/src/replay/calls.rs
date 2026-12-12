@@ -381,9 +381,11 @@ pub(super) fn signal_at(turn: u64) -> Option<i32> {
     Some(byte as i32)
 }
 
-/// The bytes of a buffer the result says a call filled: none on an error.
-fn filled(at: *mut c_void, result: i64) -> (*mut u8, usize) {
-    (at.cast(), result.max(0) as usize)
+/// The bytes of a buffer of `room` that the result says a call filled:
+/// none on an error, and never past the buffer, whatever a recording says
+/// (`fits` ends such a replay).
+fn filled(at: *mut c_void, result: i64, room: usize) -> (*mut u8, usize) {
+    (at.cast(), (result.max(0) as usize).min(room))
 }
 
 /// The parts of `iov` that `result` bytes fill, in order.
@@ -519,6 +521,15 @@ fn wrote(written: i64, room: usize) {
     }
 }
 
+/// A replayed read into room for `room` that the recording says gave more:
+/// the recording is not the program's, and the count the call gives back
+/// would take the program past its buffer.
+fn fits(given: i64, room: usize, what: &str) {
+    if given > room as i64 {
+        ended(&format!("the program has room for {room} {what} where the recording gave {given}"));
+    }
+}
+
 /// How many bytes the parts of `iov` hold.
 fn room(iov: *const libc::iovec, count: c_int) -> usize {
     (0..count.max(0) as usize).map(|index| unsafe { (*iov.add(index)).iov_len }).sum()
@@ -531,13 +542,35 @@ fn shown(fd: c_int, write: impl FnOnce()) {
     }
 }
 
-wrap!(read(fd: c_int, buf: *mut c_void, count: size_t) -> ssize_t, |r| [filled(buf, r)]);
-wrap!(pread(fd: c_int, buf: *mut c_void, count: size_t, offset: libc::off_t) -> ssize_t, |r| [filled(buf, r)]);
+wrap!(read(fd: c_int, buf: *mut c_void, count: size_t) -> ssize_t, |r| [filled(buf, r, count)], |r| fits(
+    r, count, "bytes"
+));
+wrap!(
+    pread(fd: c_int, buf: *mut c_void, count: size_t, offset: libc::off_t) -> ssize_t,
+    |r| [filled(buf, r, count)],
+    |r| fits(r, count, "bytes")
+);
 #[cfg(target_os = "linux")]
-wrap!(pread64(fd: c_int, buf: *mut c_void, count: size_t, offset: libc::off_t) -> ssize_t, |r| [filled(buf, r)]);
-wrap!(readv(fd: c_int, iov: *const libc::iovec, count: c_int) -> ssize_t, |r| spread(iov, count, r));
-wrap!(preadv(fd: c_int, iov: *const libc::iovec, count: c_int, offset: libc::off_t) -> ssize_t, |r| spread(iov, count, r));
-wrap!(recv(fd: c_int, buf: *mut c_void, length: size_t, flags: c_int) -> ssize_t, |r| [filled(buf, r)]);
+wrap!(
+    pread64(fd: c_int, buf: *mut c_void, count: size_t, offset: libc::off_t) -> ssize_t,
+    |r| [filled(buf, r, count)],
+    |r| fits(r, count, "bytes")
+);
+wrap!(
+    readv(fd: c_int, iov: *const libc::iovec, count: c_int) -> ssize_t,
+    |r| spread(iov, count, r),
+    |r| fits(r, room(iov, count), "bytes")
+);
+wrap!(
+    preadv(fd: c_int, iov: *const libc::iovec, count: c_int, offset: libc::off_t) -> ssize_t,
+    |r| spread(iov, count, r),
+    |r| fits(r, room(iov, count), "bytes")
+);
+wrap!(
+    recv(fd: c_int, buf: *mut c_void, length: size_t, flags: c_int) -> ssize_t,
+    |r| [filled(buf, r, length)],
+    |r| fits(r, length, "bytes")
+);
 wrap!(
     recvfrom(
         fd: c_int,
@@ -547,7 +580,8 @@ wrap!(
         from: *mut libc::sockaddr,
         from_length: *mut libc::socklen_t
     ) -> ssize_t,
-    |r| std::iter::once(filled(buf, r)).chain(address(from, from_length))
+    |r| std::iter::once(filled(buf, r, length)).chain(address(from, from_length)),
+    |r| fits(r, length, "bytes")
 );
 wrap!(recvmsg(fd: c_int, message: *mut libc::msghdr, flags: c_int) -> ssize_t, |r| {
     let m = unsafe { &mut *message };
@@ -558,6 +592,9 @@ wrap!(recvmsg(fd: c_int, message: *mut libc::msghdr, flags: c_int) -> ssize_t, |
     outs.push(of(&mut m.msg_controllen));
     outs.push(of(&mut m.msg_flags));
     outs
+}, |r| {
+    let m = unsafe { &*message };
+    fits(r, room(m.msg_iov, m.msg_iovlen as c_int), "bytes")
 });
 wrap!(write(fd: c_int, buf: *const c_void, count: size_t) -> ssize_t, |r| none(r), |r| {
     wrote(r, count);
@@ -685,10 +722,15 @@ wrap!(
     linkat(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char, flags: c_int) -> c_int,
     |r| none(r)
 );
-wrap!(readlink(path: *const c_char, buf: *mut c_char, size: size_t) -> ssize_t, |r| [filled(buf.cast(), r)]);
+wrap!(
+    readlink(path: *const c_char, buf: *mut c_char, size: size_t) -> ssize_t,
+    |r| [filled(buf.cast(), r, size)],
+    |r| fits(r, size, "bytes")
+);
 wrap!(
     readlinkat(dir: c_int, path: *const c_char, buf: *mut c_char, size: size_t) -> ssize_t,
-    |r| [filled(buf.cast(), r)]
+    |r| [filled(buf.cast(), r, size)],
+    |r| fits(r, size, "bytes")
 );
 wrap!(ftruncate(fd: c_int, length: libc::off_t) -> c_int, |r| none(r));
 #[cfg(target_os = "linux")]
@@ -782,7 +824,11 @@ wrap!(
     |r| [of(left)]
 );
 #[cfg(target_os = "linux")]
-wrap!(getrandom(buf: *mut c_void, length: size_t, flags: c_uint) -> ssize_t, |r| [filled(buf, r)]);
+wrap!(
+    getrandom(buf: *mut c_void, length: size_t, flags: c_uint) -> ssize_t,
+    |r| [filled(buf, r, length)],
+    |r| fits(r, length, "bytes")
+);
 wrap!(uname(out: *mut libc::utsname) -> c_int, |r| [of(out)]);
 wrap!(gethostname(name: *mut c_char, length: size_t) -> c_int, |r| [(name.cast::<u8>(), length)]);
 wrap!(sysconf(name: c_int) -> c_long, |r| none(r));
@@ -917,9 +963,9 @@ pub unsafe extern "C" fn syscall_wrapper(
     let id = id("syscall") ^ number as u32;
     let outs = |result: i64| -> Vec<(*mut u8, usize)> {
         match number {
-            libc::SYS_getrandom => vec![filled(a as *mut c_void, result)],
+            libc::SYS_getrandom => vec![filled(a as *mut c_void, result, b)],
             // The entries of a directory, as the counters read them.
-            libc::SYS_getdents64 => vec![filled(b as *mut c_void, result)],
+            libc::SYS_getdents64 => vec![filled(b as *mut c_void, result, c)],
             // `struct statx`, 256 bytes.
             libc::SYS_statx => vec![(e as *mut u8, 256)],
             _ => Vec::new(),
@@ -933,7 +979,15 @@ pub unsafe extern "C" fn syscall_wrapper(
             record(id, result as i64, &outs(result as i64));
             result
         }
-        Here::Replay => replay(id, "syscall", outs) as c_long,
+        Here::Replay => {
+            let result = replay(id, "syscall", outs);
+            match number {
+                libc::SYS_getrandom => fits(result, b, "bytes"),
+                libc::SYS_getdents64 => fits(result, c, "bytes"),
+                _ => {}
+            }
+            result as c_long
+        }
     }
 }
 
@@ -1418,7 +1472,11 @@ pub unsafe extern "C" fn epoll_wait_wrapper(
             result
         }
         Here::Replay => {
-            let result = replay(ID, "epoll_wait", |r| vec![(events.cast::<u8>(), r.max(0) as usize * size)]) as c_int;
+            let room = most.max(0) as usize;
+            let result =
+                replay(ID, "epoll_wait", |r| vec![(events.cast::<u8>(), (r.max(0) as usize).min(room) * size)]);
+            fits(result, room, "events");
+            let result = result as c_int;
             translated(epoll, events, result, true);
             result
         }
@@ -1564,9 +1622,11 @@ wrap!(copyfile_state_get(state: *mut c_void, flag: u32, out: *mut c_void) -> c_i
     std::mem::size_of::<libc::off_t>()
 )]);
 #[cfg(target_os = "macos")]
-wrap!(proc_pidinfo(pid: c_int, flavor: c_int, argument: u64, buffer: *mut c_void, size: c_int) -> c_int, |r| [
-    filled(buffer, r)
-]);
+wrap!(
+    proc_pidinfo(pid: c_int, flavor: c_int, argument: u64, buffer: *mut c_void, size: c_int) -> c_int,
+    |r| [filled(buffer, r, size.max(0) as usize)],
+    |r| fits(r, size.max(0) as usize, "bytes")
+);
 #[cfg(target_os = "macos")]
 wrap!(gethostuuid(id: *mut [u8; 16], wait: *const libc::timespec) -> c_int, |r| [of(id)]);
 
@@ -1651,7 +1711,10 @@ pub unsafe extern "C" fn kevent_wrapper(
                 let _outside = Outside::enter();
                 noted(kq, changes, change_count);
             }
-            let result = replay(ID, "kevent", |r| vec![(events.cast::<u8>(), r.max(0) as usize * size)]) as c_int;
+            let room = event_count.max(0) as usize;
+            let result = replay(ID, "kevent", |r| vec![(events.cast::<u8>(), (r.max(0) as usize).min(room) * size)]);
+            fits(result, room, "events");
+            let result = result as c_int;
             let _outside = Outside::enter();
             given(kq, events, result);
             result
