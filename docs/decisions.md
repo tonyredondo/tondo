@@ -8764,6 +8764,14 @@ orders cannot wait for each other. Its block's type is the block's own,
 as a limit cannot fail; a wait for a place ends with a cancel or a
 deadline, as any wait does, and the debugger names it.
 
+Re-entering the same limit keeps its capacity. A server and a library
+it calls can both enter a shared limit of one. Taking a place twice
+would give it back and retry forever. The task keeps every entry for
+the matching exits, and a spawn takes one place per distinct limit
+object, in order of first entry. The copy it already makes for the
+child suffices for the short scan. Two limits of the same size still
+count separately.
+
 Two deadlines, two limits, or anything else in one `within` are E1622,
 which says to nest them. The formatter would have written two nested of
 the two kinds as one, but it has no types and the limits are often

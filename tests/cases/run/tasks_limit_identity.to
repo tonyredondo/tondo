@@ -1,0 +1,134 @@
+// One place per distinct limit around a spawn, even if different
+// callers entered the same limit (11.17). Keep the children at a gate
+// until all places are occupied and each limit has refused one more.
+import std.console
+import std.sync
+import std.tasks
+import std.time
+
+type Gate = {
+    active: sync.Mutex[Int]
+    wait: Receiver[Unit]
+}
+
+fn gate(): (Sender[Unit], Gate) {
+    let (release, wait) = channel[Unit](1)
+    (release, Gate { active: sync.Mutex(0), wait: wait })
+}
+
+fn hold(g: Gate): Int {
+    let now = g.active.update(
+        (n) {
+            n += 1
+            n
+        },
+    )
+    _ = g.wait.receive()
+    g.active.update(
+        (n) {
+            n -= 1
+        },
+    )
+    now
+}
+
+fn fill(g: Gate, places: Int): Array[Join[Int]] {
+    (0..places).collect().map(_ => spawn hold(g))
+}
+
+fn full(limit: tasks.Limit) {
+    let extra = within time.milliseconds(5), limit { spawn unexpected() }
+    match extra {
+        ok(job) => job.wait()
+        err(_) => {}
+    }
+}
+
+fn unexpected() {
+    panic("one task too many")
+}
+
+fn check(g: Gate, places: Int, first: tasks.Limit, second: tasks.Limit) {
+    g.active.updateWhen(n => n >= places, (_) {})
+    full(first)
+    full(second)
+}
+
+fn leave(limit: tasks.Limit) {
+    within limit {
+        return
+    }
+}
+
+fn nested(places: Int, a: tasks.Limit, b: tasks.Limit, order: String): Int {
+    let (release, g) = gate()
+    let jobs =
+        within a {
+            match order {
+                "AA" => within a { fill(g, places) }
+                "ABA" => within b { within a { fill(g, places) } }
+                "ABBA" => within b { within b { within a { fill(g, places) } } }
+                "early" => {
+                    leave(a)
+                    fill(g, places)
+                }
+                _ => within b { fill(g, places) }
+            }
+        }
+    check(g, places, a, b)
+    release.close()
+    jobs.wait().max() ?? 0
+}
+
+fn together(g: Gate, both: sync.Barrier, a: tasks.Limit, b: tasks.Limit): Int {
+    _ = both.wait()
+    within a { within b { (spawn hold(g)).wait() } }
+}
+
+fn opposite(places: Int, a: tasks.Limit, b: tasks.Limit): Int {
+    let (release, g) = gate()
+    let both = sync.Barrier(2)
+    let jobs = [spawn together(g, both, a, b), spawn together(g, both, b, a)]
+    check(g, places, a, b)
+    release.close()
+    jobs.wait().max() ?? 0
+}
+
+/// Only b is full. A deadline interrupts the wait after the first
+/// place was taken and returned. The next round needs every place.
+fn interrupted(places: Int, a: tasks.Limit, b: tasks.Limit) {
+    let (release, g) = gate()
+    let jobs = within b { fill(g, places) }
+    g.active.updateWhen(n => n == places, (_) {})
+    within a { within a { full(b) } }
+    release.close()
+    _ = jobs.wait()
+}
+
+fn main() {
+    for places in 1..=2 {
+        let a = tasks.limit(places)
+        let b = tasks.limit(places)
+        for order in ["AA", "early"] {
+            console.println("{order} {places}: {nested(places, a, a, order)}")
+        }
+        interrupted(places, a, b)
+        for order in ["AB", "ABA", "ABBA"] {
+            console.println("{order} {places}: {nested(places, a, b, order)}")
+        }
+        console.println("AB/BA {places}: {opposite(places, a, b)}")
+    }
+}
+
+// expect-stdout: AA 1: 1
+// expect-stdout: early 1: 1
+// expect-stdout: AB 1: 1
+// expect-stdout: ABA 1: 1
+// expect-stdout: ABBA 1: 1
+// expect-stdout: AB/BA 1: 1
+// expect-stdout: AA 2: 2
+// expect-stdout: early 2: 2
+// expect-stdout: AB 2: 2
+// expect-stdout: ABA 2: 2
+// expect-stdout: ABBA 2: 2
+// expect-stdout: AB/BA 2: 2

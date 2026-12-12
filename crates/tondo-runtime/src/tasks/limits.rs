@@ -142,13 +142,25 @@ pub(super) fn take_places() -> Option<*mut Limits> {
     Some(std::ptr::null_mut())
 }
 
-/// One place of every limit the running task runs within, all or none.
+/// One place of every distinct limit the task runs within, all or none.
 /// While one is full, it holds none of the others, so that two tasks
 /// whose blocks nest the same limits in other orders cannot wait for each
 /// other. It waits for that one and tries all again unless a deadline,
 /// cancellation or alarm ended the wait.
 #[inline(never)]
-fn taken(limits: Vec<*mut NativeObject>) -> Option<Box<Limits>> {
+fn taken(mut limits: Vec<*mut NativeObject>) -> Option<Box<Limits>> {
+    // Two callers may have entered the same limit. Keep both entries
+    // on the scope stack, but take and give back just one place. Compact
+    // the copy once, in order of entry, even if admission has to retry.
+    let mut distinct = 0;
+    for i in 0..limits.len() {
+        let object = limits[i];
+        if !limits[..distinct].contains(&object) {
+            limits[distinct] = object;
+            distinct += 1;
+        }
+    }
+    limits.truncate(distinct);
     'again: loop {
         for (index, &object) in limits.iter().enumerate() {
             if limit_of(object).take() {

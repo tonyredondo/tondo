@@ -207,8 +207,12 @@ fn main() {
 }
 "#;
 
-/// Cancellation after the spawner parked on a full limit, and after
-/// admission instead. The parent sees the last sender go in either case.
+/// Cancellation of a spawner parked on a full limit, which starts no task,
+/// then of a task admitted under both limits. The spawner entered the first
+/// limit twice, around the full one. Both limits must be free for the last
+/// spawn and the parent must see the last sender go in either case. A
+/// spawner cancelled once its spawn took a place is the case
+/// tasks_limit_spawner_cancelled.to.
 #[test]
 fn cancellation_while_waiting_for_a_place_starts_no_task() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cancel-place");
@@ -226,21 +230,26 @@ fn run(count: sync.Atomic[Int], moved: Sender[Int]) {
     moved.send(1)
 }
 
-fn start(limit: tasks.Limit, count: sync.Atomic[Int], moved: Sender[Int]) {
-    within limit {
-        let job = spawn run(count, moved)
-        _ = count.add(10)
-        job.wait()
+fn start(first: tasks.Limit, limit: tasks.Limit, count: sync.Atomic[Int], moved: Sender[Int]) {
+    within first {
+        within limit {
+            within first {
+                let job = spawn run(count, moved)
+                _ = count.add(10)
+                job.wait()
+            }
+        }
     }
 }
 
 fn main() {
     let count = sync.Atomic(0)
+    let first = tasks.limit(1)
     let limit = tasks.limit(1)
     let (release, gate) = channel[Unit](1)
     let holder = within limit { spawn hold(gate) }
     let (send, received) = channel[Int](1)
-    let waiting = spawn start(limit, count, send)
+    let waiting = spawn start(first, limit, count, send)
     console.println("ready")
     _ = console.flush()
     _ = console.readLine()
@@ -250,7 +259,7 @@ fn main() {
     holder.wait()
 
     let (tell, told) = channel[Int](1)
-    let admitted = within limit { spawn run(count, tell) }
+    let admitted = within first { within limit { spawn run(count, tell) } }
     _ = told.receive()
     admitted.cancel()
     console.println("admitted {count.load()}")
