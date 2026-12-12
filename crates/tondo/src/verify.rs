@@ -1363,7 +1363,11 @@ mod tests {
     /// on `main`, the block where that release is followed by the check, and
     /// the place released; the rule finds nothing until `run` changes it.
     fn released_join(run: impl FnOnce(&mut Body, usize, Place, &dyn Fn(&Body) -> Option<String>)) {
-        let dir = std::env::temp_dir().join(format!("tondo-verify-rethrow-{}", std::process::id()));
+        // A directory for each test that runs it, as they run at once: in
+        // one they wrote and took away the same file under each other.
+        static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("tondo-verify-rethrow-{}-{made}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("main.to");
         let source = "fn one(): Int {\n    1\n}\n\nfn main() {\n    let _ = recover {\n        let job = spawn one()\n        \
