@@ -4221,7 +4221,9 @@ pub type Database = {
     // private fields
 }
 pub type Done = {
+    /// Rows changed directly by the statement.
     affected: Int
+    /// The last row id the statement inserted, where the driver can tell.
     lastId: Int?
 }
 pub type Driver = {
