@@ -15189,6 +15189,24 @@ followed this rule, and it holds for arrays, maps and records alike. The
 repair is the one the message gives: compute the operand that changes the
 value into a binding first.
 
+A plain `=` into a field, an element or a map's entry reaches its place
+before its value runs too (13.8), so the value, and the key of an entry the
+`=` inserts, cannot move, replace or lend exclusively what holds that place:
+`p.x = reset(var p)`, `xs[0] = grow(var xs)`, `m[1] = wipe(var m)` and
+`m[1, default: p].x = wipe(var m)` are `E1403`. The checker used to leave
+`=` out, and an `=` through an entry reached with `default:` then stored
+into the wrong entry or faulted. Only what holds the place counts, the
+origin that 13.8 names, not the place itself nor what lies beside it: the
+`=` overwrites its place without reading it, so `xs[0] = bump(mut xs[0])`,
+`p.x = bump(mut p.y)` and `p = P { x: reset(var p), y: 0 }` stay valid. A
+map's entry that the `=` inserts is reached after its value, so
+`m[2] = bump(mut m[1, default: 0])` stays valid as well, even when the
+entry that it lends makes the map grow, while
+`m.insert(2, bump(mut m[1, default: 0]))` is `E1403`. The two differ by
+rule: a call reserves its receiver at its turn, before its arguments run,
+and an `=` reaches an entry it inserts only after its value. The cases
+`assign_origin_changed` and `assign_origin_kept` hold both sides.
+
 Among shared operands, only a view is reserved. A shared region of an
 array that the same call also lends exclusively, `SharedRegion`, keeps its
 origin and bounds, is reserved from its turn as an exclusive loan is, and

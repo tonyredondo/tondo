@@ -1,0 +1,32 @@
+// An assignment's value may change the place it writes, which is written
+// after it, a part beside it, a whole binding, whose location does not
+// depend on its value, or another entry of the map it inserts into: none
+// of them is an aggregate the place is in (13.8).
+import std.console
+
+type P = { x: Int, y: Int }
+
+fn reset(p: var P): Int {
+    p = P { x: 100, y: 200 }
+    3
+}
+
+fn bump(n: mut Int): Int {
+    n += 1
+    5
+}
+
+fn main() {
+    var p = P { x: 1, y: 2 }
+    var xs = [1, 2]
+    var m = [1: 1]
+    xs[0] = bump(mut xs[0])
+    p.x = bump(mut p.y)
+    console.println("{p.x} {p.y} {xs}")
+    p = P { x: reset(var p), y: 0 }
+    m[2] = bump(mut m[1, default: 0])
+    console.println("{p.x} {p.y} {m}")
+}
+
+// expect-stdout: 5 3 [5, 2]
+// expect-stdout: 3 0 [1: 2, 2: 5]

@@ -168,7 +168,10 @@ fn main() {
 
 A call or an `op=` reaches the place it changes before its other operands
 run, so an operand that replaces or lends that value with `mut` or `var` is
-`E1403`. Compute it into a binding first, `let size = grow(var items)`, then
+`E1403`. An `=` into a field, an element or a map's entry reaches that place
+before its value runs too, so the value cannot replace or lend what holds it:
+`xs[0] = grow(var xs)` is `E1403`, `xs[0] = bump(mut xs[0])` is not. Compute
+it into a binding first, `let size = grow(var items)`, then
 `items.push(size)`.
 
 ```tondo error E1403

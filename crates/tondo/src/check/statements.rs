@@ -806,6 +806,11 @@ impl<'a> Checker<'a> {
                 let result = self.types.intern(TyKind::Option(entry));
                 self.check_lent_write(cx, local, &path, span);
                 let place = hir::Place { local, path };
+                // The map is resolved before the key and the value (13.8).
+                if !self.changes_itself(&place, span) {
+                    let _ = self.check_assign_origin(cx, (&place, true), &key_value, "key")
+                        || self.check_assign_origin(cx, (&place, true), &new, "value");
+                }
                 let insert = hir::ExprKind::Mutate(hir::Mutation::Insert, place, vec![key_value, new]);
                 return Some(hir::Stmt::Expr(Self::mk(insert, result, span)));
             }
@@ -945,6 +950,13 @@ impl<'a> Checker<'a> {
                 return None;
             }
         };
+        // Each place is resolved before the value (13.8).
+        for ((local, path, _), _, _) in places.iter().flatten() {
+            let place = hir::Place { local: *local, path: path.clone() };
+            if !path.is_empty() && self.check_assign_origin(cx, (&place, false), &value, "value") {
+                break;
+            }
+        }
         // `let (t0, t1, ...) = value`, then each place from its temporary.
         let mut parts = Vec::new();
         let mut writes = Vec::new();
@@ -1048,10 +1060,12 @@ impl<'a> Checker<'a> {
                 self.coerce(value, ty)
             }
         };
-        if let Some(op) = op
-            && !changes_itself
-        {
-            self.check_compound_target(&target, op, &value);
+        match op {
+            Some(op) if !changes_itself => self.check_compound_target(&target, op, &value),
+            None if !changes_itself && !target.path.is_empty() => {
+                self.check_assign_origin(cx, (&target, false), &value, "value");
+            }
+            _ => {}
         }
         cx.diverged |= value.ty == Ty::NEVER;
         Some(hir::Stmt::Assign { local, path, op, value, span })
@@ -1425,6 +1439,43 @@ impl<'a> Checker<'a> {
             self.diags.error("E1403", span, message);
         }
         conflict
+    }
+
+    /// `E1403` when an operand of `place = value` changes an origin of the
+    /// place it writes (13.8): the place is resolved before the operand and
+    /// written after it, and its location depends on each aggregate its
+    /// steps go through, which `p.x = reset(var p)` and
+    /// `m[1, default: q].x = wipe(var m)` change. The place itself may
+    /// change, as it is overwritten without being read; the map that an
+    /// insertion goes into is an origin of the entry, which it reaches
+    /// after the operand.
+    fn check_assign_origin(
+        &mut self,
+        cx: &FnCx,
+        (place, inserted): (&hir::Place, bool),
+        operand: &hir::Expr,
+        what: &str,
+    ) -> bool {
+        let limit = place.path.len() + usize::from(inserted);
+        let mut origin = None;
+        hir::written(operand, &mut |root, path| {
+            if origin.is_none() && path.len() < limit && overlaps_reserved(&[(place.clone(), None)], root, path) {
+                origin = Some(hir::Place { local: root, path: path.to_vec() });
+            }
+        });
+        let Some(origin) = origin else { return false };
+        let name = self.place_name(cx, &origin);
+        let reached = match (inserted, origin.path.len() == place.path.len()) {
+            (true, true) => "the map this `=` inserts into".to_string(),
+            (true, false) => "which holds the map this `=` inserts into".to_string(),
+            (false, _) => "which holds the place this `=` writes".to_string(),
+        };
+        let message = format!(
+            "the {what} changes `{name}`, {reached}, reached before the {what}; write `let {what} = {}` before it, and use `{what}`",
+            self.sources.slice(operand.span)
+        );
+        self.diags.error("E1403", operand.span, message);
+        true
     }
 
     /// `E1403` when the value of `place op= value` changes the place, which
