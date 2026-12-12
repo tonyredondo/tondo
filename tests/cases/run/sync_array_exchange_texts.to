@@ -1,0 +1,24 @@
+import std.console
+import std.sync
+
+// A compareExchange of a shared array that does not match lets go of the
+// value it was given after the slot's lock, as every operation of a shared
+// value runs the program's code outside its locks: a debug build checks it.
+fn main() {
+    let names = sync.Array["ada", "grace"]
+    match names.compareExchange(0, "linus", "ken") {
+        ok(sync.CompareExchange.Exchanged(previous)) => console.println("0 was {previous}")
+        ok(sync.CompareExchange.Mismatch(observed)) => console.println("0 is {observed}")
+        err(_) => console.println("no slot 0")
+    }
+    match names.compareExchange(1, "grace", "barbara") {
+        ok(sync.CompareExchange.Exchanged(previous)) => console.println("1 was {previous}")
+        ok(sync.CompareExchange.Mismatch(observed)) => console.println("1 is {observed}")
+        err(_) => console.println("no slot 1")
+    }
+    console.println("{names.snapshot()}")
+}
+
+// expect-stdout: 0 is ada
+// expect-stdout: 1 was grace
+// expect-stdout: [ada, barbara]

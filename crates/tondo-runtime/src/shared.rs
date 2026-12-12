@@ -1529,10 +1529,14 @@ pub unsafe extern "C" fn tondo_rt_shared_array_exchange(
             1
         } else {
             copy_retained(a.slot(index), out, a.size, a.retain);
-            drop_desired();
             2
         };
         release(a.lock(index));
+        // Letting go of a value runs its code, which may wait: never while
+        // holding the slot's lock, as the map's `compareExchange`.
+        if code == 2 {
+            drop_desired();
+        }
         code
     }
 }
