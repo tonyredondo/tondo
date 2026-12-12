@@ -728,16 +728,18 @@ fn reported(kind: String, result: Checked ! Violation): Checked ! Violation {
         let listed = (list: Array[Visit]) {
             let entries = list.map(
                 visit =>
-                    "{{\"step\":{json.encode(visit.step)},\"state\":{json.encode(visit.state)}}}",
+                    "{{\"step\":{json.encode(visit.step).expect("noncanonical JSON text")},\"state\":{json.encode(visit.state).expect("noncanonical JSON text")}}}",
             )
             "[{entries.join(",")}]"
         }
-        let quoted = (list: Array[String]) { "[{list.map(name => json.encode(name)).join(",")}]" }
+        let quoted = (list: Array[String]) {
+            "[{list.map(name => json.encode(name).expect("noncanonical JSON text")).join(",")}]"
+        }
         let text = match result {
             ok(checked) =>
-                "{{\"kind\":{json.encode(kind)},\"states\":{checked.states},\"steps\":{checked.steps},\"depth\":{checked.depth},\"never\":{quoted(checked.never)},\"vacuous\":{quoted(checked.vacuous)},\"broken\":null}}"
+                "{{\"kind\":{json.encode(kind).expect("noncanonical JSON text")},\"states\":{checked.states},\"steps\":{checked.steps},\"depth\":{checked.depth},\"never\":{quoted(checked.never)},\"vacuous\":{quoted(checked.vacuous)},\"broken\":null}}"
             err(broken) =>
-                "{{\"kind\":{json.encode(kind)},\"broken\":{{\"what\":{json.encode(broken.what)},\"property\":{json.encode(broken.property)},\"path\":{listed(broken.path)},\"loop\":{listed(broken.loop)}}}}}"
+                "{{\"kind\":{json.encode(kind).expect("noncanonical JSON text")},\"broken\":{{\"what\":{json.encode(broken.what).expect("noncanonical JSON text")},\"property\":{json.encode(broken.property).expect("noncanonical JSON text")},\"path\":{listed(broken.path)},\"loop\":{listed(broken.loop)}}}}}"
         }
         modelNative.report(text)
     }
@@ -934,7 +936,7 @@ fn written(info: reflect.TypeInfo, depth: Int): Array[String] ! String {
         reflect.TypeKind.Enum => {
             var all: Array[String] = []
             for variant in info.variants() {
-                let label = json.encode(variant.externalName())
+                let label = json.encode(variant.externalName()).expect("noncanonical JSON text")
                 match variant.payloadKind() {
                     reflect.VariantPayloadKind.Unit => all.push(label)
                     reflect.VariantPayloadKind.Tuple => {
@@ -978,7 +980,9 @@ fn written(info: reflect.TypeInfo, depth: Int): Array[String] ! String {
 
 fn record(fields: Array[reflect.FieldInfo], depth: Int): Array[String] ! String {
     let parts = valuesOfEach(fields.map(field => field.typeInfo()), depth)?
-    let names = fields.map(field => json.encode(field.externalName()))
+    let names = fields.map(
+        field => json.encode(field.externalName()).expect("noncanonical JSON text"),
+    )
     combinations(parts).map(
         (values) {
             let pairs = names.zip(values).map(pair => "{pair.0}:{pair.1}")
@@ -1123,7 +1127,10 @@ fn exploreOnDisk[S: reflect.Reflect + serialization.Encode + serialization.Decod
     let print = (value: S) { hash.xxhash64(known(value).bytes()) }
     var prints: Map[UInt, Int] = [:]
     _ = prints.insert(print(first), 0)
-    match fs.writeText(levelFile(directory, 0), "{json.encode(first)}\n") {
+    match fs.writeText(
+        levelFile(directory, 0),
+        "{json.encode(first).expect("noncanonical JSON text")}\n",
+    ) {
         ok(_) => {}
         err(error) => fail failed("{error}")
     }
@@ -1182,7 +1189,7 @@ fn exploreOnDisk[S: reflect.Reflect + serialization.Encode + serialization.Decod
                         _ = prints.insert(fingerprint, to)
                         graph.count += 1
                         graph.reached.push(Reached { from: at, name: successor.name })
-                        lines.push(json.encode(successor.state))
+                        lines.push(json.encode(successor.state).expect("noncanonical JSON text"))
                         to
                     }
                 }
@@ -1212,13 +1219,13 @@ fn identity[S: reflect.Reflect + serialization.Encode](): fn(S): String {
     var seen = Set[String]()
     match holdsMaps(reflect.typeInfo[S](), var seen) {
         true => (value: S) {
-            let text = json.encode(value)
+            let text = json.encode(value).expect("noncanonical JSON text")
             match json.parse(text) {
                 ok(parsed) => sortedJson(parsed)
                 err(_) => text
             }
         }
-        false => (value: S) { json.encode(value) }
+        false => (value: S) { json.encode(value).expect("noncanonical JSON text") }
     }
 }
 
@@ -1258,13 +1265,14 @@ fn sortedJson(value: json.Value): String {
         json.Value.Null => "null"
         json.Value.Bool(flag) => "{flag}"
         json.Value.Number(exact) => exact.text()
-        json.Value.Text(text) => json.encode(text)
+        json.Value.Text(text) => json.encode(text).expect("noncanonical JSON text")
         json.Value.Array(items) => "[{items.map(sortedJson).join(",")}]"
         json.Value.Object(entries) => {
             var keys: Array[String] = entries.keys().collect()
             keys.sort()
             let pairs = keys.map(
-                key => "{json.encode(key)}:{sortedJson(entries.get(key) ?? json.Value.Null)}",
+                key =>
+                    "{json.encode(key).expect("noncanonical JSON text")}:{sortedJson(entries.get(key) ?? json.Value.Null)}",
             )
             "{{{pairs.join(",")}}}"
         }

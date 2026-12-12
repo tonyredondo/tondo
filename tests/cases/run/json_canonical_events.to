@@ -1,0 +1,87 @@
+// No part of a malformed canonical document reaches the stream.
+import std.io
+import std.json
+import std.serialization
+
+fn raw[S: serialization.Sink](out: S, text: String) {
+    assert(out.rawJson(text))
+}
+
+fn events(out: json.Writer, i: Int) {
+    match i {
+        0 => {
+            out.beginObject()
+            out.key("x")
+            out.endObject()
+        }
+        1 => {
+            out.int(1)
+            out.int(2)
+        }
+        2 => {
+            out.int(1)
+            out.beginArray()
+            out.int(2)
+        }
+        3 => {
+            out.beginArray()
+            out.endObject()
+        }
+        4 => {
+            out.beginObject()
+            out.int(1)
+            out.endObject()
+        }
+        5 => {
+            out.beginObject()
+            out.key("a")
+            out.key("b")
+            out.int(1)
+            out.endObject()
+        }
+        6 => {
+            out.beginArray()
+            out.key("a")
+            out.endArray()
+        }
+        7 => out.endArray()
+        8 => out.beginArray()
+        9 => raw(out, "1 garbage")
+        10 => {
+            out.beginArray()
+            raw(out, "[1,]")
+            out.endArray()
+        }
+        11 => {
+            out.int(Int.Max)
+            out.endObject()
+        }
+        12 => {
+            out.key("x")
+            out.int(Int.Max)
+        }
+        _ => {}
+    }
+}
+
+fn main() {
+    for i in 0..14 {
+        let buffer = io.Buffer()
+        let writer = json.writerTo(buffer.writer(), canonical: true)
+        events(writer, i)
+        let expected = if i == 11 { json.ErrorKind.Range } else { json.ErrorKind.Syntax }
+        match writer.flush() {
+            ok(_) => panic("accepted malformed event sequence {i}")
+            err(error) => assert(error.kind == expected, "{i} {error}")
+        }
+        assert(buffer.length() == 0)
+        let text = json.writer(canonical: true)
+        events(text, i)
+        match text.finish() {
+            ok(_) => panic("finished malformed event sequence {i}")
+            err(error) => assert(error.kind == expected, "{i} {error}")
+        }
+    }
+}
+
+// expect-exit: 0

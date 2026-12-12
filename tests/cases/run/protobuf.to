@@ -63,7 +63,7 @@ fn hex(bytes: Array[Byte]): String {
     bytes.map(b => Int(b).toString(16).padStart(2, "0")).join("")
 }
 
-fn main(): !protobuf.ProtobufError {
+fn main(): !(protobuf.ProtobufError | json.JsonError) {
     let boss = User { name: "Grace", id: 1 }
     let user = User {
         name: "Ada"
@@ -99,8 +99,8 @@ fn main(): !protobuf.ProtobufError {
         _ => console.println("known")
     }
     console.println(hex(protobuf.encode(future)))
-    console.println(json.encode(Phone { number: "1", extension: 2 }))
-    console.println(json.encode(User { name: "Lin", status: Status.Gone }))
+    console.println(json.encode(Phone { number: "1", extension: 2 })?)
+    console.println(json.encode(User { name: "Lin", status: Status.Gone })?)
     // A message in an `Any`, by its full name.
     let packed = protobuf.pack(user)
     console.println(

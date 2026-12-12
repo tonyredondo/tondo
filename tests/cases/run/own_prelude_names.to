@@ -22,7 +22,7 @@ fn describe(key: Key, command: Command): String {
 fn main() {
     let key = Key { id: 7 }
     console.println(describe(key, Command.Start))
-    console.println(json.encode(key))
+    console.println(json.encode(key).expect("JSON text"))
     console.println("{reflect.typeOf(key)}")
     var sum = 0
     for number in 0..3 {

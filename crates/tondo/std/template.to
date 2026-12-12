@@ -195,7 +195,7 @@ fn escape(value: String, place: Int): String {
 
 /// A value in the code of a script: its JSON, which cannot end the script.
 fn scriptValue[T: __serialization.Encode](value: T, place: Int): String {
-    let written = scriptSafe(__json.encode(value))
+    let written = scriptSafe(__json.encode(value).expect("noncanonical JSON text"))
     if place == 7 {
         return codecNative.htmlEscape(written)
     }
@@ -215,7 +215,9 @@ fn scriptSafe(json: String): String {
 
 /// A text inside a string of a script, of any quotes.
 fn scriptString(value: String): String {
-    let escaped = scriptSafe(__json.encode(value)).replace("'", "\\u0027").replace("`", "\\u0060")
+    let escaped = scriptSafe(__json.encode(value).expect("noncanonical JSON text"))
+        .replace("'", "\\u0027")
+        .replace("`", "\\u0060")
     escaped.slice(1, escaped.length() - 1) ?? ""
 }
 

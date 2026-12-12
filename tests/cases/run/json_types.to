@@ -28,17 +28,17 @@ type Page[T] = {
 
 fn main(): !json.JsonError {
     let user = User { name: "ana", age: 31, tags: ["x"], address: Address { city: "Madrid", zip: none }, nickname: none }
-    let text = json.encode(user)
+    let text = json.encode(user)?
     console.println(text)
     let back: User = json.decode(text)?
     console.println("{back.name} {back.age} {back.address.city} {back.nickname == none}")
     let shapes = [Shape.Empty, Shape.Circle(1.5), Shape.Rect(2.0, 3.0), Shape.Named { label: "tri", sides: 3 }]
-    let encoded = json.encode(shapes)
+    let encoded = json.encode(shapes)?
     console.println(encoded)
     let decoded: Array[Shape] = json.decode(encoded)?
-    console.println("{decoded.length()} {json.encode(decoded) == encoded}")
+    console.println("{decoded.length()} {json.encode(decoded)? == encoded}")
     let page = Page { items: [user], total: 1 }
-    console.println(json.encode(page, pretty: true))
+    console.println(json.encode(page, pretty: true)?)
     let loose: User = json.decode(r"""{"name": "bo", "age": 2, "tags": [], "address": {"city": "X"}, "extra": [1, {"a": 2}]}""")?
     console.println("loose {loose.name} {loose.address.zip}")
     match json.decode[User](r"""{"name": "bo", "tags": [], "address": {"city": "X"}}""") {

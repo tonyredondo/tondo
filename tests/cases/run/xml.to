@@ -47,7 +47,7 @@ pub type Page = {
     score: Float
 }
 
-fn main() {
+fn main(): !json.JsonError {
     let feed = Feed {
         version: "2.0"
         channel: Channel {
@@ -62,7 +62,7 @@ fn main() {
     console.println(written)
     console.println(xml.encode(feed.channel.items[0], pretty: true))
     // Notes of std.xml are for it alone.
-    console.println(json.encode(feed.channel.items[1]))
+    console.println(json.encode(feed.channel.items[1])?)
 
     let back = xml.decode[Feed](written).expect("a feed")
     let second = back.channel.items[1]

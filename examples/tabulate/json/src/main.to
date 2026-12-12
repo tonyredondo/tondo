@@ -18,7 +18,7 @@ impl api.Renderer for Objects {
             }
             row
         }
-        json.encode(rows, pretty: true)
+        json.encode(rows, pretty: true).expect("JSON text")
     }
 }
 

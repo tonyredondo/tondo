@@ -14,8 +14,8 @@ trait Sink {
 
 type Point = { x: Int }
 
-fn main() {
-    console.println(json.encode(Point { x: 3 }))
+fn main(): !json.JsonError {
+    console.println(json.encode(Point { x: 3 })?)
 }
 
 // expect-stdout: {"x":3}

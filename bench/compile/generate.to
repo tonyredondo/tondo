@@ -53,7 +53,7 @@ pub fn run@(seed: Int): Int ! json.JsonError {
         )
         .collect()
     let kept = pick@(items, (item: Item@) { item.id % 2 == 0 })
-    let text = json.encode(kept)
+    let text = json.encode(kept)?
     let back: Array[Item@] = json.decode(text)?
     var total = 0.0
     for shape in [Shape@.Circle(1.0), Shape@.Square(Float(seed)), Shape@.Named("s{seed}")] {

@@ -249,7 +249,13 @@ fn text(time: String?, level: Level, message: String, fields: Map[String, String
                 not value.contains("=") and
                 not value.contains("\"") and
                 not value.contains("\n")
-        parts.push(if plain { "{key}={value}" } else { "{key}={__json.encode(value)}" })
+        parts.push(
+            if plain {
+                "{key}={value}"
+            } else {
+                "{key}={__json.encode(value).expect("noncanonical JSON text")}"
+            },
+        )
     }
     parts.join(" ")
 }
@@ -261,9 +267,11 @@ fn object(time: String?, level: Level, message: String, fields: Map[String, Stri
         none => {}
     }
     parts.push("\"level\":\"{level}\"")
-    parts.push("\"message\":{__json.encode(message)}")
+    parts.push("\"message\":{__json.encode(message).expect("noncanonical JSON text")}")
     for (key, value) in fields {
-        parts.push("{__json.encode(key)}:{__json.encode(value)}")
+        parts.push(
+            "{__json.encode(key).expect("noncanonical JSON text")}:{__json.encode(value).expect("noncanonical JSON text")}",
+        )
     }
     "{{{parts.join(",")}}}"
 }

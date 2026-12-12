@@ -87,7 +87,7 @@ pub type Config = { name: String, port: Int, tags: Array[String] }
 
 fn main(): !(fs.FsError | json.JsonError | process.ProcessError) {
     let config = Config { name: "api", port: 8080, tags: ["web"] }
-    fs.writeText("config.json", json.encode(config, pretty: true))?
+    fs.writeText("config.json", json.encode(config, pretty: true)?)?
     let loaded: Config = json.decode(fs.readText("config.json")?)?
     console.println("{loaded.name}:{loaded.port}")
 
@@ -179,7 +179,18 @@ values. Reading a union takes the first member that reads the value: the
 other members by their names, then floats, then `String`, then a format's
 `Value`. `Int | Float` reads `3` as an `Int`, and `Status | String` reads as
 a `String` a text that is no variant.
-`json.encode(value, htmlSafe: true)` escapes `<`, `>` and `&`, for JSON put
+
+Use `json.encode(value)?` or `out.finish()?` to get JSON text and pass on
+a `json.JsonError`. For RFC 8785 use `json.encode(value, canonical: true)?`.
+It sorts names by UTF-16 code unit and rejects duplicate names.
+Canonical JSON writes a `Float` in ECMAScript notation. It rejects
+non-finite numbers and any `Int`, `Number`, `Decimal` or number in `Raw`
+whose value would change when written, such as `2^60` or
+`0.10000000000000000001`. Write such a number as text. In canonical mode
+`encodeTo` and `flush` check the whole document before writing to the
+stream. Stream failures have kind `Io`.
+
+`json.encode(value, htmlSafe: true)?` escapes `<`, `>` and `&`, for JSON put
 inside a `<script>`. Text with several values one after another, as `go list
 -json` writes, is `json.parseAll(text)` or `json.decodeAll[T](text)`, and
 `for each in json.values[T](stream) { let value = each? }` reads them as they

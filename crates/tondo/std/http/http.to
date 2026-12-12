@@ -116,7 +116,12 @@ pub fn Body.bytes(bytes: Array[Byte], contentType: String = "application/octet-s
 
 /// The value as JSON (`std.json`).
 pub fn Body.json[T: __serialization.Encode](value: T): Body {
-    Body { content: Content.Data(__json.encode(value).bytes(), "application/json") }
+    Body {
+        content: Content.Data(
+            __json.encode(value).expect("noncanonical JSON text").bytes(),
+            "application/json",
+        )
+    }
 }
 
 /// The fields as a URL-encoded form, as an HTML form posts them.

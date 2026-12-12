@@ -12,11 +12,11 @@ type Packet = {
 
 fn main(): !json.JsonError {
     let packet = Packet { kind: Byte(7u8), data: "hi".bytes() }
-    let text = json.encode(packet)
+    let text = json.encode(packet)?
     console.println(text)
     let back: Packet = json.decode(text)?
     console.println("{Int(back.kind)} {String.fromBytes(back.data) ?? ""}")
-    console.println(json.encode(serialization.Bytes("hi".bytes())))
+    console.println(json.encode(serialization.Bytes("hi".bytes()))?)
     match json.decode[Array[Byte]]("[0, 255, 256]") {
         ok(_) => console.println("unexpected")
         err(error) => console.println("{error}")

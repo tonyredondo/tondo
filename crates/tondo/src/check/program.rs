@@ -1145,7 +1145,7 @@ impl<'a> Checker<'a> {
     /// 9.7): a `String` is compared as it is, any other value as the JSON
     /// `json.encode` writes for it.
     pub(super) fn snapshot(&mut self, cx: &mut FnCx, args: &[ast::Arg], span: Span) -> hir::Expr {
-        let Some(&ModuleName::Fn(encode)) = self.names.get("json.encode") else {
+        let Some(&ModuleName::Fn(encode)) = self.names.get("json.encodeText") else {
             unreachable!("std.json comes with std.testing")
         };
         let value = self.signatures[encode.0 as usize].generics[0];
@@ -1175,12 +1175,11 @@ impl<'a> Checker<'a> {
         let Some((ty, values)) = inner(&mut call) else { return call };
         let json = ty != Ty::STRING;
         if json {
-            // The value, then each option of `json.encode` as it is when
-            // not given.
+            // Snapshots always use noncanonical JSON text.
             let raw = values.remove(1);
             let encoding = &self.signatures[encode.0 as usize];
             let options = (1..encoding.params.len()).map(|at| {
-                encoding.defaults.get(at).cloned().flatten().expect("every option of `json.encode` has a default")
+                encoding.defaults.get(at).cloned().flatten().expect("every option of `json.encodeText` has a default")
             });
             let arguments = std::iter::once(raw).chain(options).collect();
             let text = hir::ExprKind::Call(Callee::Fn(encode), vec![ty], arguments);

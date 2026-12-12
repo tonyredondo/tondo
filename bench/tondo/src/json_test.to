@@ -79,18 +79,18 @@ test json {
         )
     }
     // bench/go gives the same.
-    let text = testing.bench("encode 100 structs", () => json.encode(items))
+    let text = testing.bench("encode 100 structs", () => json.encode(items))?
     assert(hash.fnv64a(text.bytes()) == 4178917000893075233)
     assert(text.byteLength() == 7357)
     assert(text.startsWith("[{{\"id\":0,\"name\":\"item 0\","))
     assert(text.endsWith("\"tags\":[\"a\",\"b\"],\"available\":false}}]"))
     // A mebibyte of 12,548 sales, decoded into records and written again,
     // the same bytes as Go's.
-    let written = json.encode(sales(12_548))
+    let written = json.encode(sales(12_548))?
     assert(written.byteLength() == 1_048_559)
     assert(hash.fnv64a(written.bytes()) == 17440677758073632460)
     let decoded = testing.bench("decode 1MiB", () => json.decode[Array[Sale]](written))?
     assert(decoded.length() == 12_548 and decoded.map(sale => sale.cents).sum() == 623_750_426)
     assert(decoded[12_547].region == "east" and decoded[12_547].items == ["a2", "b2", "c2"])
-    assert(testing.bench("encode 1MiB", () => json.encode(decoded)) == written)
+    assert(testing.bench("encode 1MiB", () => json.encode(decoded))? == written)
 }

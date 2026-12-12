@@ -117,7 +117,7 @@ impl Message for Any {
             let write = known.toJson
             write(self.value, inner)?
         }
-        let held = match __json.parse(inner.json.finish()) {
+        let held = match __json.parse(inner.json.finish().expect("noncanonical JSON text")) {
             ok(held) => held
             err(error) => fail jsonError(serialization.ErrorKind.Syntax, "$", "{error}")
         }

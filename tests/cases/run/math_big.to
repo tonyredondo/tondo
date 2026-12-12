@@ -11,7 +11,7 @@ pub type Order = {
     id: math.BigInt
 }
 
-fn main(): !math.MathError {
+fn main(): !(math.MathError | json.JsonError) {
     let a = math.BigInt.parse("123456789012345678901234567890")?
     let b: math.BigInt = -987654321098765432109876543210
     console.println("{a + b} {a - b}")
@@ -46,7 +46,7 @@ fn main(): !math.MathError {
     console.println("[{price:.1}] [{price:>8.3}] [{tie:+.2}] [{huge:>45}]")
 
     let order = Order { total: price * 3, id: huge }
-    let written = json.encode(order)
+    let written = json.encode(order)?
     console.println(written)
     let read = json.decode[Order](written).expect("an order")
     console.println("{read.total} {read.id == huge}")

@@ -150,7 +150,7 @@ fn tidy(text: String, limit: Int): String {
 }
 
 fn line(event: Event): String {
-    json.encode(event)
+    json.encode(event).expect("JSON text")
 }
 
 /// The names of who is in a room, in the order they came.

@@ -15,7 +15,7 @@ fn run[T: serialization.Encode + serialization.Decode, E, F: CallMut[fn(T): !E]]
 ): !E {
     fuzzNative.begin(name, shape)
     for seed in seeds {
-        fuzzNative.seed(json.encode(seed))
+        fuzzNative.seed(json.encode(seed).expect("noncanonical JSON text"))
     }
     var each = body
     for fuzzNative.next() {
@@ -24,7 +24,7 @@ fn run[T: serialization.Encode + serialization.Decode, E, F: CallMut[fn(T): !E]]
                 // What the input is, as `json.encode` writes it, when
                 // `tondo test` reduces one that failed.
                 if fuzzNative.replaying() {
-                    fuzzNative.encoded(json.encode(value))
+                    fuzzNative.encoded(json.encode(value).expect("noncanonical JSON text"))
                 }
                 match each(value) {
                     ok(_) => {}

@@ -201,7 +201,7 @@ fn manages_projects() {
     assert!(std::fs::read_to_string(dir.join("fixable.to")).unwrap().contains("some(1)"));
     // Imports too: those the file lacks, in order, and not those it does
     // not use.
-    let program = "import std.console\nimport std.process\n\nfn main() {\n    console.println(json.encode(time.seconds(1).seconds()))\n}\n";
+    let program = "import std.console\nimport std.process\n\nfn main() {\n    console.println(json.encode(time.seconds(1).seconds()).expect(\"JSON text\"))\n}\n";
     std::fs::write(dir.join("imports.to"), program).unwrap();
     let (_, status) = json(&dir, &["fix", "imports.to", "--json"]);
     assert_eq!(status, 0);

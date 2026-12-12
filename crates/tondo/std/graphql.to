@@ -340,7 +340,11 @@ pub fn Schema.sdl(self): String {
 }
 
 fn quoted(text: String): String {
-    if text.contains("\n") { "\"\"\"\n{text}\n\"\"\"" } else { __json.encode(text) }
+    if text.contains("\n") {
+        "\"\"\"\n{text}\n\"\"\""
+    } else {
+        __json.encode(text).expect("noncanonical JSON text")
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1058,12 +1062,12 @@ fn cycle(fragments: Map[String, Fragment]): String? {
 }
 
 fn failedWith(message: String, line: Int, column: Int): String {
-    "{{\"errors\":[{{\"message\":{__json.encode(message)},\"locations\":[{{\"line\":{line},\"column\":{column}}}]}}]}}"
+    "{{\"errors\":[{{\"message\":{__json.encode(message).expect("noncanonical JSON text")},\"locations\":[{{\"line\":{line},\"column\":{column}}}]}}]}}"
 }
 
 fn Run.failed(self, message: String, field: Field, path: String) {
     let error =
-        "{{\"message\":{__json.encode(message)},\"locations\":[{{\"line\":{field.line},\"column\":{field.column}}}],\"path\":[{path}]}}"
+        "{{\"message\":{__json.encode(message).expect("noncanonical JSON text")},\"locations\":[{{\"line\":{field.line},\"column\":{field.column}}}],\"path\":[{path}]}}"
     self.errors.update(all => all.push(error))
 }
 
@@ -1143,9 +1147,13 @@ fn Run.selected(
             continue
         }
         keys.push(key)
-        let at = if path.isEmpty() { __json.encode(key) } else { "{path},{__json.encode(key)}" }
+        let at = if path.isEmpty() {
+            __json.encode(key).expect("noncanonical JSON text")
+        } else {
+            "{path},{__json.encode(key).expect("noncanonical JSON text")}"
+        }
         let value = self.resolved(node, typeName, field, at)?
-        written.push("{__json.encode(key)}:{value}")
+        written.push("{__json.encode(key).expect("noncanonical JSON text")}:{value}")
     }
     "{{{written.join(",")}}}"
 }
@@ -1153,7 +1161,7 @@ fn Run.selected(
 /// A field's value as JSON; none when it is null and cannot be.
 fn Run.resolved(self, node: Node, typeName: String, field: Field, path: String): String? {
     if field.name == "__typename" {
-        return some(__json.encode(typeName))
+        return some(__json.encode(typeName).expect("noncanonical JSON text"))
     }
     if typeName == "Query" and (field.name == "__schema" or field.name == "__type") {
         let meta = introspection(self.schema)
@@ -1305,8 +1313,8 @@ fn Run.value(self, value: __reflect.Value, reference: String, field: Field, path
             }
             some(named) if named.kind == Kind.Enum => __shapes.jsonOf(value)
             some(_) if inner == "JSON" => __shapes.jsonOf(value)
-            some(_) => some(__json.encode("{value}"))
-            none if inner == "ID" => some(__json.encode("{value}"))
+            some(_) => some(__json.encode("{value}").expect("noncanonical JSON text"))
+            none if inner == "ID" => some(__json.encode("{value}").expect("noncanonical JSON text"))
             none => __shapes.jsonOf(value)
         }
     }
@@ -1341,7 +1349,7 @@ fn Run.completed(self, node: Node, typeName: String, field: Field, path: String)
                         field.selections,
                         path,
                     )
-                    _ => some(__json.encode(value))
+                    _ => some(__json.encode(value).expect("noncanonical JSON text"))
                 }
             }
         }
@@ -1556,7 +1564,7 @@ pub fn Schema.handler(self): fn(__http.Request): __http.Reply ! __http.Problem {
 
 /// GraphiQL, from its CDN, on `path`.
 fn graphiql(path: String): String {
-    let endpoint = __json.encode(path)
+    let endpoint = __json.encode(path).expect("noncanonical JSON text")
     r"""<!doctype html>
 <html><head><title>GraphiQL</title>
 <link rel="stylesheet" href="https://unpkg.com/graphiql@3/graphiql.min.css">

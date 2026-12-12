@@ -2140,7 +2140,7 @@ pub fn Writer.beginObject(self)
 pub fn Writer.bool(self, value: Bool)
 pub fn Writer.endArray(self)
 pub fn Writer.endObject(self)
-pub fn Writer.finish(self): String
+pub fn Writer.finish(self): String ! JsonError
 pub fn Writer.float(self, value: Float)
 pub fn Writer.flush(self): !JsonError
 pub fn Writer.int(self, value: Int)
@@ -2178,7 +2178,7 @@ pub fn encode[T: serialization.Encode](
     pretty: Bool = false,
     canonical: Bool = false,
     htmlSafe: Bool = false,
-): String
+): String ! JsonError
 pub fn fromValue[T: serialization.Decode](value: Value): T ! JsonError
 pub fn number(text: String): Number ! JsonError
 pub fn parse(text: String, limits: JsonLimits = JsonLimits.Default): Value ! JsonError

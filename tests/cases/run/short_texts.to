@@ -27,7 +27,7 @@ fn keyedByBlocks(): Int {
     (byBlock["1.5"] ?? 0) * 10 + (byBlock["2.25"] ?? 0)
 }
 
-fn main() {
+fn main(): !json.JsonError {
     let long = "abcdefghij"
     let sizes = ["", "a", "abcdefg", "abcdefgh"]
     var seen: Map[String, Int] = [:]
@@ -112,7 +112,7 @@ fn main() {
     }
     console.println(copied.join(" "))
     // JSON both ways.
-    let written = json.encode(Named { name: "abcdefg", tag: "abcdefgh" })
+    let written = json.encode(Named { name: "abcdefg", tag: "abcdefgh" })?
     let read = json.decode[Named](written) ?? Named { name: "?", tag: "?" }
     console.println("{written} {read.name == "abcdefg" and read.tag == "abcdefgh"}")
 }

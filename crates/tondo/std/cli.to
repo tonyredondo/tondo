@@ -2527,9 +2527,11 @@ fn capitalized(text: String): String {
 /// // }
 /// ```
 pub fn json[T: __reflect.Reflect + __serialization.Encode](value: T, indent: Int = 2): String {
-    let parsed = __json.parse(__json.encode(value)) ?? __json.Value.Null
+    let parsed =
+        __json.parse(__json.encode(value).expect("noncanonical JSON text")) ?? __json.Value.Null
     let chars: Array[Char] = __json
         .encode(masked(parsed, __reflect.valueOf(value)))
+        .expect("noncanonical JSON text")
         .chars()
         .collect()
     let paint = painting()

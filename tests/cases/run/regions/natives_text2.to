@@ -47,14 +47,14 @@ fn written(): String {
         let name = "entry {i}"
         let raw = json.parse("[{i}, \"r{i}\"]") ?? json.Value.Null
         let entry = Entry { name, count: i, ratio: Float(i) / 2.0, raw }
-        lines.push(json.encode(entry).length().toString())
+        lines.push(json.encode(entry).expect("JSON text").length().toString())
         lines.push((toml.encode(entry) ?? "").length().toString())
         lines.push(yaml.encode(entry).length().toString())
         let document = yaml.load("a: {i}\nb: [1, 2]\n") ?? panic("no yaml")
         lines.push("{document}".length().toString())
         lines.push("{document.find("b[1]").isSome()}")
         let payload = json.raw("[{i}, \"p{i}\"]") ?? panic("no raw")
-        lines.push(json.encode(Envelope { kind: "k{i}", payload }))
+        lines.push(json.encode(Envelope { kind: "k{i}", payload }).expect("JSON text"))
         let stamped = Stamped { label: "s{i}", at: time.parseDateTime("2026-01-0{i + 1}T10:00:00Z") ?? panic("no time") }
         lines.push((toml.encode(stamped) ?? "").length().toString())
         let value = cbor.parse(cbor.encode(entry)) ?? panic("no cbor")

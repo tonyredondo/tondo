@@ -11,13 +11,13 @@ type Point = {
     y: Int
 }
 
-fn main() {
+fn main(): !json.JsonError {
     let point = Point { x: 2, y: 1 }
-    console.println(json.encode(point, pretty: true))
-    console.println(json.encode(point))
-    console.println(json.encode(["b": 1, "a": 2], canonical: true))
-    console.println(json.encode("<tag>", htmlSafe: true))
-    console.println(json.encode("<tag>"))
+    console.println(json.encode(point, pretty: true)?)
+    console.println(json.encode(point)?)
+    console.println(json.encode(["b": 1, "a": 2], canonical: true)?)
+    console.println(json.encode("<tag>", htmlSafe: true)?)
+    console.println(json.encode("<tag>")?)
     match json.decode[Point]("{{\"x\": 1, \"x\": 3, \"y\": 4") {
         ok(_) => console.println("unexpected")
         err(error) => console.println("{error}")
@@ -28,9 +28,9 @@ fn main() {
     }
     // Larger than what a thread keeps: let go, not kept.
     let many: Array[Int] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].repeat(10_000)
-    let text = json.encode(many)
+    let text = json.encode(many)?
     console.println("{text.length()} {(json.decode[Array[Int]](text) ?? []).length()}")
-    console.println(json.encode(Point { x: 7, y: 8 }))
+    console.println(json.encode(Point { x: 7, y: 8 })?)
 }
 
 // expect-stdout: {

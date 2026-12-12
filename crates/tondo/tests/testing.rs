@@ -1773,6 +1773,7 @@ fn order(id: String): Order {
 }
 
 test createsOrder {
+    testing.snapshot("large", 9007199254740993)
     testing.snapshot("order", order("3fa85f64"), ignore: ["createdAt"], matches: ["id": r"[0-9a-f]{8}"])
     testing.snapshot("log", "took 12ms, then 3ms", replace: [r"\d+ms": "[time]"])
 }
@@ -1790,6 +1791,7 @@ test badId {
         "{\n  \"createdAt\": \"[ignored]\",\n  \"id\": \"[matches [0-9a-f]{8}]\",\n  \"items\": [\n    {\n      \"name\": \"book\",\n      \"price\": 12\n    }\n  ],\n  \"total\": 12\n}"
     );
     assert_eq!(read("log.snap"), "took [time], then [time]");
+    assert_eq!(read("large.snap"), "9007199254740993");
     let (_, _, status) = tondo(&dir, &["test", "--filter", "createsOrder"]);
     assert_eq!(status, 0);
     let (stdout, _, status) = tondo(&dir, &["test", "--filter", "badId"]);

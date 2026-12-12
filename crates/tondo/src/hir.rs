@@ -1811,6 +1811,7 @@ pub const NATIVES: &[Native] = {
         m(JsonWriter, "raw", &[String], Unit, "tondo_rt_json_write_raw"),
         m(JsonWriter, "finish", &[], String, "tondo_rt_json_finish"),
         m(JsonWriter, "error", &[], String, "tondo_rt_json_writer_error"),
+        m(JsonWriter, "errorKind", &[], Int, "tondo_rt_json_writer_error_kind"),
         memory("allocate", &[Int], BytePointer, "tondo_rt_memory_allocate"),
         memory("release", &[BytePointer, Int], Unit, "tondo_rt_memory_release"),
         memory("cString", &[String], BytePointer, "tondo_rt_memory_c_string"),

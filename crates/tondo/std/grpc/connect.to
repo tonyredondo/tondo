@@ -47,7 +47,7 @@ fn connectReply(
     }
     var reply = match failure {
         some(failed) => __http.Reply.bytes(
-            __json.encode(connectError(failed)).bytes(),
+            __json.encode(connectError(failed)).expect("noncanonical JSON text").bytes(),
             contentType: "application/json",
             status: failed.code.httpStatus(),
         )

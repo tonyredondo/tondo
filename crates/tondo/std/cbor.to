@@ -157,7 +157,7 @@ pub fn Value.asMap(self): Map[String, Value]? {
 /// The value as JSON text: bytes in base64, dates as text.
 impl Display for Value {
     fn display(self): String {
-        cborjson.encode(self)
+        cborjson.encode(self).expect("noncanonical JSON text")
     }
 }
 

@@ -23,7 +23,7 @@ type Packet = {
     note: String?
 }
 
-fn main(): !(cbor.CborError | time.TimeError) {
+fn main(): !(cbor.CborError | time.TimeError | json.JsonError) {
     let vectors = [
         "00", "17", "1818", "1903e8", "1b000000e8d4a51000", "1bffffffffffffffff", "20", "3863", "3903e7",
         "f90000", "f98000", "f93c00", "fb3ff199999999999a", "f93e00", "f97bff", "fa47c35000", "f90001",
@@ -50,7 +50,7 @@ fn main(): !(cbor.CborError | time.TimeError) {
     }
     let bytes = cbor.encode(packet)
     console.println(encoding.hexEncode(bytes))
-    console.println(json.encode(cbor.decode[Packet](bytes)?))
+    console.println(json.encode(cbor.decode[Packet](bytes)?)?)
     let keys = ["b": 1, "a": 2, "aa": 3]
     console.println("{encoding.hexEncode(cbor.encode(keys))} {encoding.hexEncode(cbor.encode(keys, deterministic: true))}")
 }

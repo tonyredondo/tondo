@@ -127,7 +127,7 @@ test parsing {
     for size in [10, 1_000] {
         let text = document(size)
         let parsed = testing.bench("parse {size}", () => json.parse(text))?
-        assert(json.encode(parsed) == text)
+        assert(json.encode(parsed)? == text)
     }
 }
 ```
@@ -196,7 +196,7 @@ import std.testing
 test parsesAnyDocument {
     testing.fuzz("parse", ["{{}}", "[1, 2]", "\"x\""], (text: String) {
         match json.parse(text) {
-            ok(value) => assert(json.parse(json.encode(value)) == ok(value)),
+            ok(value) => assert(json.parse(json.encode(value).expect("valid JSON value")) == ok(value)),
             err(_) => {}
         }
     })

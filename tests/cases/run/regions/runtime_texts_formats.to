@@ -60,7 +60,7 @@ fn encoded(): String {
     var last = ""
     for i in 0..3 {
         let setting = Setting { name: "e{i}", level: i }
-        counted += json.encode(setting).length()
+        counted += json.encode(setting).expect("JSON text").length()
         counted += yaml.encode(setting).length()
         last = toml.encode(setting) ?? ""
         counted += messagepack.encode(setting).length() + cbor.encode(setting).length()

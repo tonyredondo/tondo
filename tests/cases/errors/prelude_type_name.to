@@ -10,7 +10,7 @@ pub type Copy = {
 
 fn main() {
     let ad = Copy { text: "Buy now" }
-    _ = json.encode(ad)
+    _ = json.encode(ad).expect("JSON text")
 }
 
 // expect-error: E1005 `Copy` is a type of the prelude, which every module sees, and cannot be redeclared: give this type another name

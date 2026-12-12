@@ -52,13 +52,13 @@ fn report[T](result: T ! toml.TomlError) {
     }
 }
 
-fn main(): !(toml.TomlError | time.TimeError) {
+fn main(): !(toml.TomlError | time.TimeError | json.JsonError) {
     let config = toml.decode[Config](Text)?
     console.println("{config.name} {config.server.port} {config.databases[1].pool} {config.started}")
     // A `none` is left out, since TOML has no null.
     let written = toml.encode(config with { mode: Mode.Limited(3) })?
     console.print(written)
-    console.println(json.encode(toml.decode[Config](written)?))
+    console.println(json.encode(toml.decode[Config](written)?)?)
 
     let document = toml.parse(Text)?
     let pools = document.find("databases").map((d) { d.asArray().map((a) { a.length() }) })

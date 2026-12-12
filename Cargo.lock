@@ -2528,6 +2528,7 @@ dependencies = [
  "unicode-normalization",
  "url",
  "webpki-roots",
+ "zmij",
 ]
 
 [[package]]

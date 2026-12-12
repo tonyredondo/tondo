@@ -25,7 +25,7 @@ type Packet = {
     note: String?
 }
 
-fn main(): !(messagepack.MessagePackError | time.TimeError) {
+fn main(): !(messagepack.MessagePackError | time.TimeError | json.JsonError) {
     vectors()
     let packet = Packet {
         id: 7
@@ -40,7 +40,7 @@ fn main(): !(messagepack.MessagePackError | time.TimeError) {
     let bytes = messagepack.encode(packet)
     console.println("{bytes.length()} {encoding.hexEncode(bytes)}")
     let back = messagepack.decode[Packet](bytes)?
-    console.println("{json.encode(back)}")
+    console.println("{json.encode(back)?}")
     console.println("{messagepack.parse(bytes)?}")
     console.println("{messagepack.encode(1)} {messagepack.encode(-1)} {messagepack.encode(300)} {messagepack.encode("")}")
     match messagepack.decode[Packet](encoding.hexDecode("81a26964a178") ?? []) {
