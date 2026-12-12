@@ -1,7 +1,8 @@
 //! What reaches the disk below a directory held open (the runtime's
 //! `confined.rs`) is held here to the places of `common::confinement`: the
-//! archives `std.archive` extracts, and the sources that reach the disk by a
-//! path rather than through such a directory, each with why.
+//! archives `std.archive` extracts, the names of files a dump, a recording or
+//! a build gives the tools, and the sources that reach the disk by a path
+//! rather than through such a directory, each with why.
 
 mod common;
 
@@ -131,16 +132,73 @@ fn extraction_reaches_the_disk_by_a_path_only_where_it_says_why() {
     ];
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let sources: [Source; 2] = [
-        (manifest.join("../tondo-runtime/src/files/extract.rs"), rust_reaches),
-        (manifest.join("std/archive.to"), tondo_reaches),
+        (manifest.join("../tondo-runtime/src/files/extract.rs"), rust_reaches, &[]),
+        (manifest.join("std/archive.to"), tondo_reaches, &[]),
     ];
     let wrong = unexplained(&sources, reasons);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// A source and what says of a line of it whether it reaches the disk by a
-/// path.
-type Source = (PathBuf, fn(&str) -> bool);
+/// What of the tools reaches the disk by a path where they use a name a
+/// dump, a recording or a build's table gives, with why: `roots.rs`, and
+/// the functions of `debug.rs`, `dap.rs` and `observe.rs` that take such a
+/// name. Those names reach the disk only below a directory held open
+/// (`confined.rs`), once `roots::clean` says a build gives them, but for
+/// those of a program that runs here, which are the user's own; a line that
+/// reaches it otherwise fails here until its reason is written.
+#[test]
+fn names_from_a_dump_reach_the_disk_by_a_path_only_where_they_say_why() {
+    use common::confinement::rust_reaches;
+    let reasons: &[(&str, &str, usize, &str)] = &[
+        ("roots.rs", "table", 1, "the project's directory, which the build was given"),
+        ("roots.rs", "of_executable", 1, "the executable the command was given"),
+        ("roots.rs", "find", 1, "a file of a program that runs here, by the name it gives, as the user's own"),
+        ("roots.rs", "private", 1, "the cache's `sources`, made readable by its user alone"),
+        ("roots.rs", "from_repository", 2, "the cache's `git` and its clone of a repository, by the hash of its URL"),
+        (
+            "debug.rs",
+            "keep_sources",
+            3,
+            "the program a run here records, the recording's `sources`, and the files its build read here",
+        ),
+        (
+            "debug.rs",
+            "line_text",
+            1,
+            "what `source_for_editor` gives: a file of a program that runs here, or one it found below its directory",
+        ),
+        ("debug.rs", "source_line", 1, "what `source_for_editor` gives, as `line_text`"),
+        ("dap.rs", "source_text", 1, "the cache's copy that `Roots::fetch` gives"),
+        (
+            "observe.rs",
+            "dump_test",
+            1,
+            "the manifest of the project of a file `here` read, below the directory here or above it",
+        ),
+    ];
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sources: [Source; 4] = [
+        (manifest.join("src/roots.rs"), rust_reaches, &[]),
+        (
+            manifest.join("src/debug.rs"),
+            rust_reaches,
+            &["kept_source", "below", "source_for_editor", "keep_sources", "line_text", "source_line"],
+        ),
+        (manifest.join("src/dap.rs"), rust_reaches, &["source_of", "editor_source", "source_text"]),
+        (
+            manifest.join("src/observe.rs"),
+            rust_reaches,
+            &["roots_of", "sources", "source", "reproduction", "here", "dump_test"],
+        ),
+    ];
+    let wrong = unexplained(&sources, reasons);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A source, what says of a line of it whether it reaches the disk by a
+/// path, and the functions of it that are held to their reasons: all of
+/// them when it names none.
+type Source = (PathBuf, fn(&str) -> bool, &'static [&'static str]);
 
 /// The functions of `sources` that reach the disk by a path, as each one's
 /// scanner says of a line, held to `reasons`: each source's name, a
@@ -149,10 +207,13 @@ type Source = (PathBuf, fn(&str) -> bool);
 fn unexplained(sources: &[Source], reasons: &[(&str, &str, usize, &str)]) -> Vec<String> {
     use common::confinement::reaching;
     let mut found: Vec<(String, String, usize)> = Vec::new();
-    for (source, reaches) in sources {
+    for (source, reaches, watched) in sources {
         let name = source.file_name().unwrap().to_str().unwrap().to_string();
         let code = std::fs::read_to_string(source).unwrap();
         for (function, _) in reaching(&code, reaches) {
+            if !watched.is_empty() && !watched.contains(&function.as_str()) {
+                continue;
+            }
             match found.iter_mut().find(|(file, named, _)| *file == name && *named == function) {
                 Some((_, _, count)) => *count += 1,
                 None => found.push((name.clone(), function, 1)),

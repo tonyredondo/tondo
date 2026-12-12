@@ -13,6 +13,10 @@ pub mod check;
 pub mod cli;
 pub mod codegen;
 pub mod compact;
+// The runtime's: what a tool opens by a name from outside stays below a
+// directory held open.
+#[path = "../../tondo-runtime/src/confined.rs"]
+pub mod confined;
 pub mod cores;
 pub mod dap;
 pub mod debug;

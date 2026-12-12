@@ -563,6 +563,50 @@ pub const EXTRACTIONS: &[ExtractCase] = &[
     ),
 ];
 
+/// A name of a file that a dump, a recording or the table of a build gives
+/// a tool, and whether a build gives such names: a tool reads, fetches or
+/// shows a file by it only then (`roots::clean`).
+pub struct NameCase {
+    pub name: &'static str,
+    pub clean: bool,
+    pub why: &'static str,
+}
+
+const fn name(name: &'static str, clean: bool, why: &'static str) -> NameCase {
+    NameCase { name, clean, why }
+}
+
+/// The names of files a tool is given, which `roots.rs`'s tests and those of
+/// `tondo source`, `tondo dump` and the debugger hold to.
+pub const NAMES: &[NameCase] = &[
+    name("main.to", true, "a file of the program, at the top of its project"),
+    name("src/main.to", true, "a file of the program, in a directory"),
+    name("greet/src/greet.to", true, "a file of a dependency, under its name"),
+    name("<std>/prelude.to", true, "a file of the standard library"),
+    name("../outside.to", false, "it climbs out of the directory"),
+    name("../next-door/src/main.to", false, "it names a file of another project beside this one"),
+    name("src/../../outside.to", false, "it climbs out after a step in"),
+    name("/tmp/outside.to", false, "it is absolute"),
+    name("src/./main.to", false, "a build writes no `.`"),
+    name("src//main.to", false, "a part is empty"),
+    name("src/main.to/", false, "its last part is empty"),
+    name("src\\..\\outside.to", false, "`\\` separates elsewhere"),
+    name("<std>/../outside.to", false, "it climbs out of the standard library's"),
+    name("src/ma\0in.to", false, "a NUL ends a path for the system"),
+    name("", false, "it names nothing"),
+];
+
+/// The commit of a repository in a table, and whether it is one a build
+/// writes, the whole name of a commit, which alone a tool uses.
+pub const COMMITS: &[(&str, bool, &str)] = &[
+    ("0123456789abcdef0123456789abcdef01234567", true, "a commit of SHA-1"),
+    ("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", true, "a commit of SHA-256"),
+    ("0123456", false, "a short name, which a build never writes"),
+    ("0123456789abcdef0123456789abcdef0123/../", false, "it climbs out of the cache's directories"),
+    ("-0123456789abcdef0123456789abcdef0123456", false, "`git` would read it as an option"),
+    ("", false, "it names nothing"),
+];
+
 /// What `case` left below the root of `layout` that it should not have,
 /// or beside it: a disagreement with its `found`, a write's temporary file,
 /// or anything but the root and `outside` in the directory they are in.

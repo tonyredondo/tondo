@@ -243,19 +243,43 @@ pub(crate) fn read_sources_of(recording: &Path) {
     *SOURCES.lock().unwrap() = Some(recording.join("sources"));
 }
 
-/// The recording's copy of `file`, a path as the program's stops name it.
+/// The recording's copy of `file`, a path as the program's stops name it,
+/// read below the recording's `sources`: one whose name, without its first
+/// `/`, a build would not give, or that a link takes out, is none.
 pub(crate) fn kept_source(file: &str) -> Option<PathBuf> {
-    let sources = SOURCES.lock().unwrap();
-    Some(sources.as_ref()?.join(file.trim_start_matches('/'))).filter(|kept| kept.is_file())
+    let sources = SOURCES.lock().unwrap().clone()?;
+    let name = file.trim_start_matches('/');
+    below(&sources, name).then(|| sources.join(name))
 }
 
-/// Where the editor finds `file`: in `root`, or the recording's copy when
-/// it is not there, as on another machine.
-pub(crate) fn source_for_editor(root: &Path, file: &str) -> PathBuf {
-    let here = root.join(file);
-    match here.is_file() {
-        true => here,
-        false => kept_source(file).unwrap_or(here),
+/// Whether `name`, one a build gives its files, is a regular file below
+/// `dir`, reached without leaving it; an empty `dir` is the directory here,
+/// as `dir.join(name)` takes it.
+fn below(dir: &Path, name: &str) -> bool {
+    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+    crate::roots::clean(name) && crate::confined::Root::open(dir).and_then(|root| root.open_regular(name)).is_ok()
+}
+
+/// Whether the debugger replays a recording, whose copies of the sources it
+/// reads.
+pub(crate) fn replaying() -> bool {
+    SOURCES.lock().unwrap().is_some()
+}
+
+/// Where a tool here finds `file`, as a program's lines name it. A program
+/// that runs here gives its names as they are, as the path a file outside a
+/// project was run by, `/tmp/a.to` or `../x/a.to`, or one through a link:
+/// they are the user's own. A recording, or a dump, `dumped`, may come from
+/// anywhere: a name a build gives (`roots::clean`) is read below `root`, so
+/// that a link that leaves is nothing there, and otherwise a replay has the
+/// recording's copy, read below it, and a dump nothing.
+pub(crate) fn source_for_editor(root: &Path, file: &str, dumped: bool) -> Option<PathBuf> {
+    if !dumped && !replaying() {
+        return Some(root.join(file));
+    }
+    match below(root, file) {
+        true => Some(root.join(file)),
+        false => kept_source(file),
     }
 }
 
@@ -270,6 +294,8 @@ pub fn keep_sources(executable: &Path, recording: &Path) {
         Ok(gimli::EndianSlice::new(data, gimli::LittleEndian))
     };
     let Ok(dwarf) = gimli::Dwarf::load(section) else { return };
+    let _ = std::fs::create_dir_all(recording.join("sources"));
+    let Ok(sources) = crate::confined::Root::open(recording.join("sources")) else { return };
     let mut units = dwarf.units();
     while let Ok(Some(header)) = units.next() {
         let Ok(unit) = dwarf.unit(header) else { continue };
@@ -278,11 +304,15 @@ pub fn keep_sources(executable: &Path, recording: &Path) {
         for entry in lines.header().file_names() {
             let Ok(name) = dwarf.attr_string(&unit, entry.path_name()) else { continue };
             let name = name.to_string_lossy().into_owned();
-            let kept = recording.join("sources").join(name.trim_start_matches('/'));
-            if let Some(parent) = kept.parent() {
-                let _ = std::fs::create_dir_all(parent);
+            // Below the recording, as a replay reads it (`kept_source`).
+            let kept = name.trim_start_matches('/');
+            let parent = kept.rsplit_once('/').map_or("", |(parent, _)| parent);
+            if !crate::roots::clean(kept) || sources.create_directories(parent).is_err() {
+                continue;
             }
-            let _ = std::fs::copy(directory.join(&name), kept);
+            if let Ok(text) = std::fs::read(directory.join(&name)) {
+                let _ = sources.write_atomically(kept, &text);
+            }
         }
     }
 }
@@ -2128,7 +2158,7 @@ pub(crate) type Asking<'a> = &'a mut dyn FnMut(&str) -> Result<Value, String>;
 fn line_text(root: &Path, at: &str) -> Option<String> {
     let (place, _) = at.split_once(" in ")?;
     let (file, line) = place.rsplit_once(':')?;
-    let text = std::fs::read_to_string(kept_source(file).unwrap_or_else(|| root.join(file))).ok()?;
+    let text = std::fs::read_to_string(source_for_editor(root, file, false)?).ok()?;
     text.lines().nth(line.parse::<usize>().ok()?.checked_sub(1)?).map(String::from)
 }
 
@@ -2576,7 +2606,7 @@ fn source_line(at: &str) -> Option<String> {
     let (place, _) = at.split_once(" in ")?;
     let (file, line) = place.rsplit_once(':')?;
     let line: usize = line.parse().ok()?;
-    let text = std::fs::read_to_string(kept_source(file).unwrap_or_else(|| PathBuf::from(file))).ok()?;
+    let text = std::fs::read_to_string(source_for_editor(Path::new("."), file, false)?).ok()?;
     let source = text.lines().nth(line.checked_sub(1)?)?;
     Some(format!("{line:>5} | {source}"))
 }

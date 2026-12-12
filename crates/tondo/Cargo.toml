@@ -12,6 +12,10 @@ name = "tondo"
 path = "src/main.rs"
 
 [dependencies]
+# The runtime's paths below a directory held open (`confined.rs`), which the
+# tools use for the names a dump, a recording or a build gives them.
+cap-fs-ext = "4.0.3"
+cap-std = "4.0.3"
 cranelift-codegen = { version = "0.137", features = ["x86", "arm64"] }
 cranelift-frontend = "0.137"
 cranelift-module = "0.137"
