@@ -1006,18 +1006,20 @@ impl Number for Decimal {
     /// With 34 significant digits, rounded half to even, or fewer when the
     /// quotient ends sooner.
     fn dividedBy(self, other: Decimal): Decimal {
-        let digits = (value: Decimal): Int {
-            value.coefficient.abs().toString().length() - value.places
+        if self.coefficient.limbs.isEmpty() and not other.coefficient.limbs.isEmpty() {
+            return self
         }
-        // The quotient has `whole` digits before the point, or one fewer.
-        let whole = digits(self) - digits(other) + 1
-        let quotient = self.divide(other, if whole > 35 { 0 } else { 35 - whole })
-        let significant = quotient.coefficient.abs().toString().length()
-        if significant > 34 and quotient.places > 0 {
-            let fewer = quotient.places - (significant - 34)
-            return quotient.round(if fewer < 0 { 0 } else { fewer })
-        }
-        quotient
+        // Compare the significands at equal width to locate the first
+        // digit before rounding. A second rounding can turn a tail into
+        // a tie. Negative places round to the left of the decimal point.
+        let a = self.coefficient.abs().toString()
+        let b = other.coefficient.abs().toString()
+        let below = a.padEnd(b.length(), "0") < b.padEnd(a.length(), "0")
+        let places =
+            Int128(if below { 34 } else { 33 }) -
+                Int128(a.length() - b.length()) +
+                Int128(self.places - other.places)
+        self.divide(other, Int(places).expect("the scale of the quotient does not fit in Int"))
     }
 }
 

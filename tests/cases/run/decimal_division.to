@@ -1,0 +1,63 @@
+// An independent rational reference for every pair from 1 to 100.
+// Scale until the integer quotient has 34 digits. Even the largest
+// scaled numerator here fits in Int128.
+import std.console
+import std.math
+
+fn reference(a: Int, b: Int): math.Decimal ! math.MathError {
+    var numerator = Int128(a)
+    let divisor = Int128(b)
+    var places = 0
+    for numerator / divisor < 10i128.pow(33) {
+        numerator *= 10
+        places += 1
+    }
+    var digits = numerator / divisor
+    let twice = 2 * (numerator % divisor)
+    if twice > divisor or (twice == divisor and digits % 2 == 1) {
+        digits += 1
+    }
+    math.Decimal.parse("{digits}e-{places}")?
+}
+
+fn main(): !math.MathError {
+    var differences = 0
+    for a in 1..101 {
+        let x = math.Decimal.parse("{a}")?
+        for b in 1..101 {
+            let y = math.Decimal.parse("{b}")?
+            if x / y != reference(a, b)? {
+                differences += 1
+            }
+        }
+    }
+    console.println("{differences} differences")
+    let zero: math.Decimal = 0
+    assert(zero / 3 == zero)
+    assert(recover { zero / zero }.isErr())
+    let n: math.Decimal = 16
+    let negative: math.Decimal = -16
+    console.println("{n / 11} {negative / 11}")
+    let large: math.Decimal = 1e40
+    console.println("{large / 3}")
+    let small: math.Decimal = 0.016
+    let by: math.Decimal = 1.1
+    console.println("{small / by} {n / by} {n / 4} {n / large}")
+    // Exact ties at either parity and a carry across a power of ten.
+    for text in [
+        "12345678901234567890123456789012345",
+        "12345678901234567890123456789012355",
+        "99999999999999999999999999999999995",
+    ] {
+        let value = math.Decimal.parse(text)?
+        console.println("{value / 1}")
+    }
+}
+
+// expect-stdout: 0 differences
+// expect-stdout: 1.454545454545454545454545454545455 -1.454545454545454545454545454545455
+// expect-stdout: 3333333333333333333333333333333333000000
+// expect-stdout: 0.01454545454545454545454545454545455 14.54545454545454545454545454545455 4 0.0000000000000000000000000000000000000016
+// expect-stdout: 12345678901234567890123456789012340
+// expect-stdout: 12345678901234567890123456789012360
+// expect-stdout: 100000000000000000000000000000000000
