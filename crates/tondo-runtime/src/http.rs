@@ -1293,22 +1293,10 @@ mod tests {
     #[test]
     fn a_stop_the_system_gives_no_thread_frees_the_runtime_itself() {
         use std::sync::atomic::Ordering::SeqCst;
-        if std::env::var_os("TONDO_HTTP_STOP_ALONE").is_none() {
-            let run = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "http::tests::a_stop_the_system_gives_no_thread_frees_the_runtime_itself"])
-                .args(["--test-threads", "1", "--nocapture"])
-                .env("TONDO_HTTP_STOP_ALONE", "1")
-                .output()
-                .unwrap();
-            let (out, err) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
-            assert!(
-                run.status.success() && out.contains("1 passed"),
-                "the test in its own process failed:\n{out}\n{err}"
-            );
-            assert!(
-                err.contains("its runtime of HTTP ends on the thread that ends it"),
-                "the stop did not say so:\n{err}"
-            );
+        if !crate::passes_alone(
+            "http::tests::a_stop_the_system_gives_no_thread_frees_the_runtime_itself",
+            Some("its runtime of HTTP ends on the thread that ends it"),
+        ) {
             return;
         }
         let refusals = &crate::tasks::THREADS_REFUSALS;

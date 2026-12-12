@@ -1084,14 +1084,10 @@ mod tests {
     /// turns of the whole runtime, so it runs alone in a process of its own.
     #[test]
     fn a_librarys_end_waits_for_the_turn_inside_and_lets_none_after() {
-        if std::env::var_os("TONDO_HOST_TURNS_ALONE").is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "tasks::work::tests::a_librarys_end_waits_for_the_turn_inside_and_lets_none_after"])
-                .args(["--test-threads", "1", "--nocapture"])
-                .env("TONDO_HOST_TURNS_ALONE", "1")
-                .status()
-                .unwrap();
-            assert!(status.success(), "the test in its own process failed");
+        if !crate::passes_alone(
+            "tasks::work::tests::a_librarys_end_waits_for_the_turn_inside_and_lets_none_after",
+            None,
+        ) {
             return;
         }
         use std::sync::mpsc::{Receiver, Sender, channel};
@@ -1161,14 +1157,10 @@ mod tests {
     /// alone in a process of its own.
     #[test]
     fn the_count_of_the_hosts_ready_futures_never_goes_below_nothing() {
-        if std::env::var_os("TONDO_HOST_READY_ALONE").is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "tasks::work::tests::the_count_of_the_hosts_ready_futures_never_goes_below_nothing"])
-                .args(["--test-threads", "1", "--nocapture"])
-                .env("TONDO_HOST_READY_ALONE", "1")
-                .status()
-                .unwrap();
-            assert!(status.success(), "the test in its own process failed");
+        if !crate::passes_alone(
+            "tasks::work::tests::the_count_of_the_hosts_ready_futures_never_goes_below_nothing",
+            None,
+        ) {
             return;
         }
         struct Ready;
@@ -1203,17 +1195,10 @@ mod tests {
     /// in a process of its own.
     #[test]
     fn a_future_of_the_host_is_counted_before_its_wake_takes_the_queue() {
-        if std::env::var_os("TONDO_HOST_COUNTED_ALONE").is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "tasks::work::tests::a_future_of_the_host_is_counted_before_its_wake_takes_the_queue",
-                ])
-                .args(["--test-threads", "1", "--nocapture"])
-                .env("TONDO_HOST_COUNTED_ALONE", "1")
-                .status()
-                .unwrap();
-            assert!(status.success(), "the test in its own process failed");
+        if !crate::passes_alone(
+            "tasks::work::tests::a_future_of_the_host_is_counted_before_its_wake_takes_the_queue",
+            None,
+        ) {
             return;
         }
         struct Ready;
@@ -1239,18 +1224,7 @@ mod tests {
     /// monitor, so it runs alone in a process of its own.
     #[test]
     fn a_librarys_end_lets_go_of_the_hosts_ready_futures() {
-        if std::env::var_os("TONDO_HOST_READY_ALONE").is_none() {
-            let run = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "tasks::work::tests::a_librarys_end_lets_go_of_the_hosts_ready_futures"])
-                .args(["--test-threads", "1", "--nocapture"])
-                .env("TONDO_HOST_READY_ALONE", "1")
-                .output()
-                .unwrap();
-            let (out, err) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
-            assert!(
-                run.status.success() && out.contains("1 passed"),
-                "the test in its own process failed:\n{out}\n{err}"
-            );
+        if !crate::passes_alone("tasks::work::tests::a_librarys_end_lets_go_of_the_hosts_ready_futures", None) {
             return;
         }
         struct Ready;

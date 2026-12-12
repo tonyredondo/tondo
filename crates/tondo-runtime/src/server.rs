@@ -2593,22 +2593,10 @@ mod tests {
     fn a_librarys_end_starts_a_thread_only_for_a_future_still_turning() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-        if std::env::var_os("TONDO_SWEEP_ALONE").is_none() {
-            let run = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "server::tests::a_librarys_end_starts_a_thread_only_for_a_future_still_turning"])
-                .args(["--test-threads", "1", "--nocapture"])
-                .env("TONDO_SWEEP_ALONE", "1")
-                .output()
-                .unwrap();
-            let (out, err) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
-            assert!(
-                run.status.success() && out.contains("1 passed"),
-                "the test in its own process failed:\n{out}\n{err}"
-            );
-            assert!(
-                err.contains("its host's futures end on the thread that ends it"),
-                "the end did not say so:\n{err}"
-            );
+        if !crate::passes_alone(
+            "server::tests::a_librarys_end_starts_a_thread_only_for_a_future_still_turning",
+            Some("its host's futures end on the thread that ends it"),
+        ) {
             return;
         }
         let (refused, refusals) = (&crate::tasks::THREADS_REFUSED, &crate::tasks::THREADS_REFUSALS);

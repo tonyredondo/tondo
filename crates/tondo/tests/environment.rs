@@ -33,6 +33,11 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "\"TONDO_HTTP_ENDED_ALONE\"",
         "a unit test's mark that it runs in a process of its own, a library's, as it ends the HTTP runtime",
     ),
+    (
+        "lib.rs",
+        "\"TONDO_TEST_ALONE\"",
+        "a unit test's mark that it runs alone in a process of its own, as what it tests is the process's",
+    ),
 ];
 
 fn runtime() -> std::path::PathBuf {

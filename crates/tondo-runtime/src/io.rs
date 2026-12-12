@@ -2275,20 +2275,7 @@ mod tests {
     /// on. Out of it, checks that the test passed there and, with `said`,
     /// that its standard error says that.
     fn in_own_process(name: &str, said: Option<&str>) -> bool {
-        if std::env::var_os("TONDO_POOL_ALONE").is_some() {
-            return true;
-        }
-        let run = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &format!("io::tests::{name}"), "--test-threads", "1", "--nocapture"])
-            .env("TONDO_POOL_ALONE", "1")
-            .output()
-            .unwrap();
-        let (out, err) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
-        assert!(run.status.success() && out.contains("1 passed"), "the test in its own process failed:\n{out}\n{err}");
-        if let Some(said) = said {
-            assert!(err.contains(said), "the test did not say {said:?}:\n{err}");
-        }
-        false
+        crate::passes_alone(&format!("io::tests::{name}"), said)
     }
 
     type Latch = std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;

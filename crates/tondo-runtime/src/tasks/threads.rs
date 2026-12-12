@@ -649,14 +649,10 @@ mod tests {
     /// alone in a process of its own.
     #[test]
     fn the_end_settles_a_start_in_progress_and_starts_none_after() {
-        if std::env::var_os("TONDO_THREAD_SLOT_ALONE").is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "tasks::threads::tests::the_end_settles_a_start_in_progress_and_starts_none_after"])
-                .args(["--test-threads", "1", "--nocapture"])
-                .env("TONDO_THREAD_SLOT_ALONE", "1")
-                .status()
-                .unwrap();
-            assert!(status.success(), "the test in its own process failed");
+        if !crate::passes_alone(
+            "tasks::threads::tests::the_end_settles_a_start_in_progress_and_starts_none_after",
+            None,
+        ) {
             return;
         }
         use std::sync::mpsc::channel;

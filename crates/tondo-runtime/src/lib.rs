@@ -294,6 +294,69 @@ pub unsafe extern "C" fn tondo_rt_main(
     status
 }
 
+/// For a unit test of what is the process's, as the I/O pool, the threads
+/// the system gives or a library's end: runs the test `path` alone in a
+/// process of its own, killed if it has not ended within two minutes, so
+/// that a test that would wait for good fails instead. True in that
+/// process, where the test goes on; out of it, false, after `check` read
+/// how the process ended and what it wrote on its standard output and
+/// error.
+#[cfg(test)]
+pub(crate) fn alone_in_process(path: &str, check: impl FnOnce(std::process::ExitStatus, &str, &str)) -> bool {
+    use std::io::Read;
+    if std::env::var_os("TONDO_TEST_ALONE").is_some() {
+        return true;
+    }
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", path, "--test-threads", "1", "--nocapture"])
+        .env("TONDO_TEST_ALONE", "1")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    fn reading(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = pipe.read_to_end(&mut text);
+            String::from_utf8_lossy(&text).into_owned()
+        })
+    }
+    let (out, err) = (reading(child.stdout.take().unwrap()), reading(child.stderr.take().unwrap()));
+    // A thread of its own waits for the process, as `common::ended` does;
+    // the bound only ends a hang.
+    let pid = child.id();
+    let (ended, status) = std::sync::mpsc::channel();
+    std::thread::spawn(move || ended.send(child.wait()));
+    let status = match status.recv_timeout(std::time::Duration::from_secs(120)) {
+        Ok(status) => Some(status.unwrap()),
+        Err(_) => {
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            None
+        }
+    };
+    let (out, err) = (out.join().unwrap(), err.join().unwrap());
+    let Some(status) = status else {
+        panic!("the test {path} in its own process did not end within 120 s:\n{out}\n{err}");
+    };
+    check(status, &out, &err);
+    false
+}
+
+/// `alone_in_process` of a test that passes there and, with `said`, says
+/// that on its standard error.
+#[cfg(test)]
+pub(crate) fn passes_alone(path: &str, said: Option<&str>) -> bool {
+    alone_in_process(path, |status, out, err| {
+        assert!(
+            status.success() && out.contains("1 passed"),
+            "the test {path} in its own process failed:\n{out}\n{err}"
+        );
+        if let Some(said) = said {
+            assert!(err.contains(said), "the test {path} did not say {said:?}:\n{err}");
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
