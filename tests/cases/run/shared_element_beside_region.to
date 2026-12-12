@@ -1,0 +1,19 @@
+// A shared element beside an exclusive region of the same array is read at
+// its turn, inside the region or outside it: only a shared region is
+// reserved and checked against the call's exclusive loans (16.3, 16.4).
+import std.console
+
+fn mix(left: mut Array[Int], right: ref Int) {
+    left[0] = right
+}
+
+fn main() {
+    for at in [1, 2] {
+        var xs = [1, 2, 3]
+        mix(mut xs[0:2], ref xs[at])
+        console.println("{xs}")
+    }
+}
+
+// expect-stdout: [2, 2, 3]
+// expect-stdout: [3, 2, 3]

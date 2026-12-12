@@ -15161,14 +15161,74 @@ rejected the resulting block, even though its last expression was a call.
 When the orders differ, the checker now binds the receiver and the supplied
 arguments in written order. A loan keeps its place. The indices, map
 lookups and region bounds are fixed at that point, so the call can still
-check for overlap and write through to the original collection. A shared
-read of an affine value leaves its owner in place.
+check for overlap and write through to the original collection. In an
+ordinary call, a shared read of an affine value leaves its owner in place;
+a `defer` or a `spawn` takes it into its captures, as the next entry says.
 
 Only the final call uses parameter order. For `defer` and `spawn` the
 checker replaces that call with the construction of its captures. The
 operands still run in the enclosing scope. If one fails, no cleanup or
 task has been registered. The cases `named_order`, `named_borrow`,
 `named_defer` and `named_defer_errors` exercise these rules.
+
+## What a call reserves while its other operands run
+
+A call runs its operands in the order they are written, and the default of
+an omitted argument after all of them, in the order of the parameters
+(5.12, 11.3): a default can panic, and a panic must not come before an
+argument that was written. A loan argument is reserved from its turn until
+the call returns (16.3). `check_loan_overlap` holds those reservations: a
+loan, the receiver a built-in operation lends as a method's `var self`,
+and the target of `op=`, which is read before its value and written after,
+are reserved at their turn, and a later operand that moves, replaces or
+lends exclusively what one of them reached is `E1403`. The steps of one
+place count as operands too, so an index or a key that changes what the
+steps before it reached is `E1403`, as in `bump(mut a[1][shrink(var a)])`
+and `m[1, default: []].push(replace(var m))`. User methods already
+followed this rule, and it holds for arrays, maps and records alike. The
+repair is the one the message gives: compute the operand that changes the
+value into a binding first.
+
+Among shared operands, only a view is reserved. A shared region of an
+array that the same call also lends exclusively, `SharedRegion`, keeps its
+origin and bounds, is reserved from its turn as an exclusive loan is, and
+becomes a view only after every operand ran and the regions were checked
+for overlap (16.4). A shared read of a whole value or of an element, as
+`ref x`, `ref xs[i]` or a plain `self`, is a read at its turn instead,
+neither reserved nor checked against the exclusive loans. So
+`overwrite(mut xs[i], ref xs[j])` with `i = j` reads the element before it
+is overwritten, in either written order (`named_affine_alias`), and
+`mix(mut xs[0:2], ref xs[i])` reads `xs[i]` before the region is lent,
+inside the region or outside it (`shared_element_beside_region`). The
+maintainer chose this boundary; reserving shared elements as well would
+refuse what `named_affine_alias` accepts.
+
+An ordinary call and a deferred or spawned one differ in what such a read
+does to an affine value. An ordinary call reads its receiver or a `ref`
+argument without taking it. A `defer` or a `spawn` keeps its operands in
+its captures past the statement, so the captures take them as moves, as
+they do when the call is written in order: a later use of the owner is
+`E1401`, and a loan given that way is `E1406` (11.11, 13.7).
+
+The saved operands of a call make an `Arguments` block, which is not a
+`Block`: `defer` and `spawn` keep its statements in the enclosing function
+and replace only the call that ends it with the construction of their
+captures. An operation the compiler does in place, as `lock.read(...)` or
+`sender.close()`, has no call to replace, so `defer` and `spawn` wrap it in
+a closure, `invocation`, which takes the receiver, as the call resolves
+it, and the arguments at once and runs the operation later; a deferred one
+is checked as a cleanup. One that changes its receiver in place, as
+`xs.push(x)`, would need a loan that outlives the statement, so it is
+`E1410` under `defer` and `E1609` under `spawn`.
+
+Inlining keeps a loan's checks where the source puts them. The bounds of
+an element lent by index are checked at its turn when a later operand may
+fail or has effects, and before a guard's test when the inliner opens the
+first lines of the callee as a guard; the copied body receives the address.
+A body is inlined only where the loans it takes can stand for the places
+lent, so not where it indexes by one or binds one whole (`loans_misplaced`);
+lowering reads a loan used as an index into a local of its own, which keeps
+such bodies open to inlining.
 
 ## A function's trace takes its file from the declaration
 

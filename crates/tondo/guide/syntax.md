@@ -39,6 +39,10 @@ fn main() {
 - Types are inferred inside functions; signatures always state them.
 - A function's last expression is its value; `return value` leaves early.
 - A public constant states its type: `pub const Max: Int = 10`.
+- Arguments run in the order they are written, named ones too, and the
+  default of one left out runs after all of them. A place lent with `mut` or
+  `var`, as `mut xs[i]`, is reached at its turn, so a later argument cannot
+  replace or lend that value (`E1403`): compute it into a binding first.
 
 ## Control flow
 
