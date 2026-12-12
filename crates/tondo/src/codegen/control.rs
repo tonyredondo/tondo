@@ -282,7 +282,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
 
     pub(super) fn emit_panic(&mut self, code: u32, message: ir::Value, span: Span) {
         let outer = self.e.fb.srcloc();
-        let site = self.site(span.start, None);
+        let site = self.site(span, None);
         self.e.fb.set_srcloc(site);
         self.keep_registers();
         let code = self.e.fb.ins().iconst(types::I32, code as i64);
@@ -332,7 +332,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         };
         self.e.fb.switch_to_block(failed);
         let outer = self.e.fb.srcloc();
-        let site = self.site(span.start, None);
+        let site = self.site(span, None);
         self.e.fb.set_srcloc(site);
         // Save registers at the very start of the cold panic block, before
         // widening or staging panic arguments can overwrite a register that

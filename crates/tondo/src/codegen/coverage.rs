@@ -133,7 +133,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             // The line's code starts here, which the DWARF says; the
             // statement's after the probe, with the type it makes.
             let statement = self.e.fb.srcloc();
-            let start = self.site(span.start, None);
+            let start = self.site(span, None);
             self.e.fb.set_srcloc(start);
             // Each binding is already where the table of addresses says,
             // with its value (`FnCodegen::copies`): the probe says the line.

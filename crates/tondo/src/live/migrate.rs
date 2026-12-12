@@ -695,7 +695,12 @@ impl Generate<'_> {
             .zip(found)
             .enumerate()
             .map(|(index, (field, source))| {
-                let default = defaults.as_ref().and_then(|defaults| defaults.get(index).cloned().flatten());
+                let mut default = defaults.as_ref().and_then(|defaults| defaults.get(index).cloned().flatten());
+                // A migration is synthetic. A copied default has no
+                // source site in this function either.
+                if let Some(value) = &mut default {
+                    crate::hir::locate_constant(value, Span::default());
+                }
                 let value = match (source, default) {
                     (Some(old), Some(default)) if !self.fits(from[old].ty, field.ty) => default,
                     (Some(old), _) => self.value(read(old), from[old].ty, field.ty),

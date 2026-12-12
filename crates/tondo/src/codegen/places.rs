@@ -537,14 +537,19 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         self.span = span;
         // A statement the compiler made up stays at the last one's.
         if span != Span::default() {
-            let site = self.site(span.start, ty);
+            let site = self.site(span, ty);
             self.e.fb.set_srcloc(site);
         }
     }
 
-    /// The source location of code at `start` that assigns `ty`.
-    pub(super) fn site(&mut self, start: u32, ty: Option<Ty>) -> ir::SourceLoc {
-        self.sites.push((start, ty, self.scope));
+    /// The source location of code at `span` that assigns `ty`.
+    pub(super) fn site(&mut self, span: Span, ty: Option<Ty>) -> ir::SourceLoc {
+        // A generated check, for example in a migration, may have
+        // no source. Offset zero would name the first file.
+        if span == Span::default() {
+            return ir::SourceLoc::default();
+        }
+        self.sites.push((span.start, ty, self.scope));
         ir::SourceLoc::new(self.sites.len() as u32)
     }
 
@@ -587,7 +592,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         // finds it by: the runs of the bindings the block's lines gave
         // values since its first site take it in (`Stale`).
         let statement = self.e.fb.srcloc();
-        let own = self.site(span.start, None);
+        let own = self.site(span, None);
         self.e.fb.set_srcloc(own);
         self.e.fb.ins().call(callee, &[]);
         self.e.fb.set_srcloc(statement);

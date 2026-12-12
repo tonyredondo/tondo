@@ -304,7 +304,7 @@ impl Translator<'_> {
         self.stack.push(loaded);
         let stmts = self.nodes(base, &template.nodes, &blocks);
         self.stack.pop();
-        Some(Block { stmts: stmts?, tail: None, span })
+        Some(Block { stmts: stmts?, tail: None, span: self.span(base, &(0..0)) })
     }
 
     fn nodes(
@@ -464,8 +464,12 @@ impl Translator<'_> {
                     Some((from, body)) => (*from, body.clone()),
                     None => (loaded, body.clone()),
                 };
-                let block = self.block(from, &body, blocks, span)?;
-                Some(vec![Stmt { kind: StmtKind::Expr(block_expr(block)), span }])
+                // An override runs at this tag in the layout, but its
+                // statements are written in the extending template.
+                let origin = if from.file == loaded.file { span } else { self.span(from, &(0..0)) };
+                let block = self.block(from, &body, blocks, origin)?;
+                let expression = Expr { kind: ExprKind::Block(block), span };
+                Some(vec![Stmt { kind: StmtKind::Expr(expression), span }])
             }
             Node::Include { at, name, data, named } => {
                 let span = place(*at);
@@ -491,7 +495,7 @@ impl Translator<'_> {
                             return None;
                         }
                         self.defining.push((from.file, name.clone()));
-                        let body = self.block(from, &nodes, &HashMap::new(), span);
+                        let body = self.block(from, &nodes, &HashMap::new(), self.span(from, &(0..0)));
                         self.defining.pop();
                         body?
                     }

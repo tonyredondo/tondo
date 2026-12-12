@@ -2570,3 +2570,37 @@ fn a_script_takes_its_dependencies_by_command() {
     let expected = "error[E0009]: a project declares its dependencies in tondo.toml: `tondo add http --git https://github.com/acme/http --tag v1.2.0` writes this one there";
     assert!(err.starts_with(expected), "{err}");
 }
+
+#[test]
+fn an_override_keeps_its_file_and_the_layout_that_called_it() {
+    let dir = scratch("template-frames");
+    std::fs::write(dir.join("layout.html"), "Heading\n{{ block \"body\" }}{{ end }}\n").unwrap();
+    std::fs::write(
+        dir.join("page.html"),
+        "{{ extends \"layout.html\" }}\n{{ block \"body\" }}\n{{ 1 / n }}\n{{ end }}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.to"),
+        r#"import std.console
+import std.embed
+import std.template
+
+type Data = { n: Int }
+
+fn main() {
+    let page = template.html[Data](embed.text("page.html"))
+    console.println(page.render(Data { n: 0 }))
+}
+"#,
+    )
+    .unwrap();
+    for args in [&["run", "main.to"][..], &["run", "--debug", "main.to"]] {
+        let (_, stderr, status) = tondo(&dir, args);
+        assert_eq!(status, 101, "{stderr}");
+        let mut frames = stderr.split_once("stack:").unwrap().1.lines().filter(|line| !line.is_empty());
+        for at in ["page.html:3:", "layout.html:2:", "main.to:8:"] {
+            assert!(frames.next().is_some_and(|frame| frame.contains(at)), "{stderr}");
+        }
+    }
+}

@@ -650,6 +650,11 @@ struct Builder<'a> {
     names: Vec<Option<String>>,
     blocks: Vec<(Vec<Statement>, Option<Terminator>)>,
     current: BlockId,
+    /// A template or an override expanded into this function has a
+    /// source scope of its own, just like an inlined call.
+    templates: Vec<Inlined>,
+    template: Option<u32>,
+    sources: Vec<Option<u32>>,
     hir_locals: Vec<Option<Local>>,
     argument_places: HashMap<LocalId, Place>,
     /// What leaving each lexical scope does, in reverse order: release
@@ -749,6 +754,9 @@ fn lower_function(
         names: Vec::new(),
         blocks: Vec::new(),
         current: BlockId(0),
+        templates: Vec::new(),
+        template: None,
+        sources: Vec::new(),
         hir_locals: vec![None; function.locals.len()],
         argument_places: HashMap::new(),
         scopes: Vec::new(),
@@ -867,8 +875,8 @@ fn lower_function(
         starts: b.starts,
         loop_spans: b.loop_spans,
         ways: b.ways,
-        inlined: Vec::new(),
-        scopes: Vec::new(),
+        inlined: b.templates,
+        scopes: b.sources,
         needs: function.needs,
         widest: false,
         lasting: None,
@@ -956,6 +964,10 @@ impl Builder<'_> {
     }
 
     fn new_block(&mut self) -> BlockId {
+        if self.template.is_some() {
+            self.sources.resize(self.blocks.len(), None);
+            self.sources.push(self.template);
+        }
         self.blocks.push((Vec::new(), None));
         BlockId(self.blocks.len() as u32 - 1)
     }
@@ -3321,6 +3333,20 @@ impl Builder<'_> {
             }
             hir::ExprKind::If(condition, then, otherwise) => self.if_expr(e, condition, then, otherwise.as_deref()),
             hir::ExprKind::Block(block) => self.block(block),
+            hir::ExprKind::Template(block, origin) => {
+                let parent = self.template;
+                self.template = Some(self.templates.len() as u32);
+                self.templates.push(Inlined { name: "template".into(), span: *origin, call: e.span, parent });
+                let entry = self.new_block();
+                self.goto(entry);
+                self.switch_to(entry);
+                let value = self.block(block);
+                self.template = parent;
+                let after = self.new_block();
+                self.goto(after);
+                self.switch_to(after);
+                value
+            }
             hir::ExprKind::Interpolate(segments) => {
                 let pieces = self.pieces(segments);
                 self.temp(Ty::STRING, Rvalue::Concat(pieces), e.span)

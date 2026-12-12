@@ -318,8 +318,8 @@ pub enum Origin {
 }
 
 impl Body {
-    /// The inlined call that owns the statements of this block. Before
-    /// inlining, every block belongs to the function itself.
+    /// The inlined call or compiled template that owns the statements
+    /// of this block. None for the function's own statements.
     pub fn scope(&self, block: usize) -> Option<u32> {
         self.scopes.get(block).copied().flatten()
     }

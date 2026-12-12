@@ -630,7 +630,9 @@ impl Checker<'_> {
                 };
                 merge(then, otherwise)
             }
-            ExprKind::Block(block) | ExprKind::Recover(block, _) => self.block(block, flow),
+            ExprKind::Block(block) | ExprKind::Template(block, _) | ExprKind::Recover(block, _) => {
+                self.block(block, flow)
+            }
             ExprKind::Within(limit, block, _) => {
                 let flow = self.consume(limit, flow)?;
                 self.block(block, flow)

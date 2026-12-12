@@ -15193,3 +15193,10 @@ before the loop runs.
 The release loop in `tests/observe.rs` checks the program and the inlined
 library through logpoints, a breakpoint, a dump, both CPU and memory
 profiles, a trace and a panic report.
+
+Compiled templates keep a source scope for each file they expand. If
+a page overrides a block in a layout, the panic report shows the line
+of the page, the tag in the layout and the call that compiled the
+template. Both builds check that order in `tests/cli.rs`. A migration
+generated for live reload has no source. Its checks and copied defaults
+leave the source site empty, since offset zero belongs to the first file.

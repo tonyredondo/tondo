@@ -660,7 +660,7 @@ impl<'a> Checker<'a> {
             let out = this.declare(inner, &name, Ty::STRING, true);
             let empty = Self::mk(hir::ExprKind::Str(String::new()), Ty::STRING, span);
             let written = this.block(inner, body, Some(Ty::UNIT));
-            let written = Self::mk(hir::ExprKind::Block(written), Ty::UNIT, span);
+            let written = Self::mk(hir::ExprKind::Template(written, body.span), Ty::UNIT, span);
             let tail = Self::mk(hir::ExprKind::Local(out), Ty::STRING, span);
             hir::Block {
                 stmts: vec![hir::Stmt::Let(out, empty), hir::Stmt::Expr(written)],

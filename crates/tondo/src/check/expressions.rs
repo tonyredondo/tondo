@@ -570,9 +570,17 @@ impl<'a> Checker<'a> {
                 self.if_expr(cx, condition, then, otherwise.as_deref(), expected, span)
             }
             ast::ExprKind::Block(block) => {
+                let origin = block.span;
                 let block = self.block(cx, block, expected);
                 let ty = block.ty;
-                Self::mk(hir::ExprKind::Block(block), ty, span)
+                let kind = if cx.template
+                    && self.sources.file_of(origin.start).base != self.sources.file_of(span.start).base
+                {
+                    hir::ExprKind::Template(block, origin)
+                } else {
+                    hir::ExprKind::Block(block)
+                };
+                Self::mk(kind, ty, span)
             }
             ast::ExprKind::Float { text, suffix } => self.float_literal(text, *suffix, false, expected, span),
             ast::ExprKind::BigInt(digits) => self.big_literal(digits, expected, span),

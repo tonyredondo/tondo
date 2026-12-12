@@ -330,7 +330,7 @@ fn expr(e: &hir::Expr, f: &mut impl FnMut(&hir::Expr)) {
             each_expr(then, f);
             otherwise.iter().for_each(|otherwise| expr(otherwise, f));
         }
-        E::Block(block) => each_expr(block, f),
+        E::Block(block) | E::Template(block, _) => each_expr(block, f),
         E::Recover(block, caught) => {
             each_expr(block, f);
             expr(caught, f);
