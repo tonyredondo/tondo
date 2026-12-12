@@ -1,8 +1,9 @@
 //! What reaches the disk below a directory held open (the runtime's
 //! `confined.rs`) is held here to the places of `common::confinement`: the
 //! archives `std.archive` extracts, the names of files a dump, a recording or
-//! a build gives the tools, and the sources that reach the disk by a path
-//! rather than through such a directory, each with why.
+//! a build gives the tools, the files a package's manifest names, and the
+//! sources that reach the disk by a path rather than through such a
+//! directory, each with why.
 
 mod common;
 
@@ -115,6 +116,191 @@ fn mode_of(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode()
 }
 
+/// What a build does with the files a package's manifest names, for each
+/// row of `common::confinement::PACKAGE_FILES`: the provider of a trait, a
+/// generator's program and its input, each in the project and in a package
+/// it depends on, through `tondo check`, `tondo expand` and `tondo run`,
+/// whose cache key reads them too. Each builds from the package's own file,
+/// or stops saying why; none shows, builds from or changes the file outside
+/// the package, which says `OUTSIDE_SECRET`.
+#[test]
+fn package_files_stay_inside_their_package() {
+    use common::confinement::{Gives, PACKAGE_FILES};
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("package-files");
+    let _ = std::fs::remove_dir_all(&base);
+    let kinds = ["provider", "program", "input"];
+    let wrong = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for kind in kinds {
+            for dependency in [false, true] {
+                let (base, wrong) = (&base, &wrong);
+                scope.spawn(move || {
+                    for (index, case) in PACKAGE_FILES.iter().enumerate() {
+                        let place = if dependency { "a dependency" } else { "the project" };
+                        let dir =
+                            base.join(format!("{kind}-{}-{index}", if dependency { "dependency" } else { "project" }));
+                        let package = lay_out_package(&dir, kind, dependency, case.name, case.there);
+                        let outside = package.parent().unwrap().join("outside/file.to");
+                        let before = std::fs::read(&outside).unwrap();
+                        let app = dir.join("app");
+                        for command in ["check", "expand", "run"] {
+                            let child = common::command(env!("CARGO_BIN_EXE_tondo"))
+                                .args([command, "."])
+                                .current_dir(&app)
+                                .stdout(std::process::Stdio::piped())
+                                .stderr(std::process::Stdio::piped())
+                                .spawn()
+                                .unwrap();
+                            let output = common::ended(child, &format!("`tondo {command}` of {kind} {}", case.name));
+                            let said = format!(
+                                "{}{}",
+                                String::from_utf8_lossy(&output.stdout),
+                                String::from_utf8_lossy(&output.stderr)
+                            );
+                            let right = match case.gives {
+                                Gives::Builds => {
+                                    output.status.success() && (command != "run" || said.trim() == "inside")
+                                }
+                                Gives::Refused => {
+                                    !output.status.success() && said.contains("is not a file inside the package")
+                                }
+                                Gives::Unread(words) => !output.status.success() && said.contains(words),
+                            };
+                            if !right || said.contains("OUTSIDE_SECRET") {
+                                let line = format!(
+                                    "the {kind} `{}` of {place}, {}: `tondo {command}` should give {:?}, and said: {}",
+                                    case.name,
+                                    case.why,
+                                    case.gives,
+                                    said.trim()
+                                );
+                                eprintln!("{line}");
+                                wrong.lock().unwrap().push(line);
+                            }
+                        }
+                        assert_eq!(std::fs::read(&outside).unwrap(), before, "the file outside changed");
+                    }
+                });
+            }
+        }
+    });
+    let wrong = wrong.into_inner().unwrap();
+    let cases = PACKAGE_FILES.len() * kinds.len() * 2 * 3;
+    assert!(wrong.is_empty(), "{} of {cases} answers are wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Lays out in `dir` the project `app`, whose `main` prints what the file
+/// of `kind` gives: the project's own, or with `dependency` that of the
+/// package `dep` it depends on, in `app/libs/dep`. The package's manifest
+/// names the file `name`, with `there` made at it; its own file is
+/// `made/deep/file.to`, and the one it must not read `outside/file.to`,
+/// beside it. Gives the package's directory.
+fn lay_out_package(dir: &Path, kind: &str, dependency: bool, name: &str, there: common::confinement::There) -> PathBuf {
+    use common::confinement::There;
+    let write = |path: PathBuf, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let app = dir.join("app");
+    let package = if dependency { app.join("libs/dep") } else { app.clone() };
+    let outside = package.parent().unwrap().join("outside");
+    // What the file says, inside the package and outside it.
+    let file = |said: &str| match kind {
+        "provider" => PROVIDER.replace("SAID", said),
+        "program" => GENERATOR.replace("SAID", said),
+        _ => format!("{said}\n"),
+    };
+    write(package.join("made/deep/file.to"), &file("inside"));
+    write(outside.join("file.to"), &file("OUTSIDE_SECRET"));
+    let named = name.replace("OUTSIDE", outside.to_str().unwrap());
+    let quoted = format!("\"{}\"", named.replace('\\', "\\\\").replace('"', "\\\""));
+    let declared = match kind {
+        "provider" => format!("[derive]\nSaid = {quoted}\n"),
+        "program" => format!("[generators.made]\nprogram = {quoted}\noutputs = [\"made\"]\n"),
+        _ => {
+            write(package.join("gen/made.to"), &GENERATOR.replace("SAID", "no input"));
+            format!("[generators.made]\nprogram = \"gen/made.to\"\ninputs = [{quoted}]\noutputs = [\"made\"]\n")
+        }
+    };
+    let trait_text = "pub trait Said {\n    fn said(self): String\n}\n";
+    let (qualifier, imported) = match (kind, dependency) {
+        ("provider", false) => ("", ""),
+        ("provider", true) => ("dep.", "import dep\n"),
+        (_, false) => ("", "import app.made\n"),
+        (_, true) => ("", "import dep.made\n"),
+    };
+    let shown = match kind {
+        "provider" => "Point { x: 1 }.said()",
+        _ => "made.Said",
+    };
+    let mut main = format!("import std.console\n{imported}\n");
+    if kind == "provider" {
+        if !dependency {
+            main.push_str(&format!("{trait_text}\n"));
+        }
+        main.push_str(&format!("pub type Point = {{ x: Int }}\n\nderive {qualifier}Said for Point\n\n"));
+    }
+    main.push_str(&format!("fn main() {{\n    console.println({shown})\n}}\n"));
+    write(app.join("src/main.to"), &main);
+    match dependency {
+        true => {
+            write(
+                app.join("tondo.toml"),
+                "[package]\nname = \"app\"\n\n[dependencies]\ndep = { path = \"libs/dep\" }\n",
+            );
+            write(package.join("tondo.toml"), &format!("[package]\nname = \"dep\"\n\n{declared}"));
+            let source = if kind == "provider" { trait_text } else { "pub const Name: String = \"dep\"\n" };
+            write(package.join("src/dep.to"), source);
+        }
+        false => write(app.join("tondo.toml"), &format!("[package]\nname = \"app\"\n\n{declared}")),
+    }
+    let at = package.join(&named);
+    match there {
+        There::Nothing => {}
+        There::LinkInside => std::os::unix::fs::symlink("deep/file.to", &at).unwrap(),
+        There::LinkOut => std::os::unix::fs::symlink("../../outside/file.to", &at).unwrap(),
+        There::DirectoryOut => std::os::unix::fs::symlink("../outside", package.join("linked")).unwrap(),
+        There::Directory => std::fs::create_dir_all(&at).unwrap(),
+        There::Fifo => {
+            let path = std::ffi::CString::new(at.to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o644) }, 0, "{}", std::io::Error::last_os_error());
+        }
+    }
+    package
+}
+
+/// A provider of `Said`, whose `said` gives `SAID`.
+const PROVIDER: &str = r#"import std.meta
+
+pub fn provide(request: meta.DeriveRequest): meta.DeriveResponse ! meta.Error {
+    var out = request.sourceBuilder()
+    let values = ["trait": request.traitName(), "type": request.target().typeName()]
+    out.add(meta.code(r"""
+        impl $trait for $type {
+            fn said(self): String {
+                "SAID"
+            }
+        }
+        """, values))?
+    out.finishDerive()
+}
+"#;
+
+/// A generator of the module `made`, whose `Said` is what its input says,
+/// or `SAID` when it has none.
+const GENERATOR: &str = r#"import std.meta
+
+pub fn generate(request: meta.GenerateRequest): meta.GenerateResponse ! meta.Error {
+    var said = "SAID"
+    for input in request.inputs() {
+        said = input.text()?.trim()
+    }
+    var out = request.sourceBuilder()
+    out.write("made", "pub const Said: String = \"{said}\"")?
+    out.finish()
+}
+"#;
+
 /// What of `Archive.extract` reaches the disk by a path rather than through
 /// the directory it holds open (`confined.rs`), with why: the runtime's
 /// `files/extract.rs` and `std.archive`. An archive's paths reach the disk
@@ -190,6 +376,41 @@ fn names_from_a_dump_reach_the_disk_by_a_path_only_where_they_say_why() {
             rust_reaches,
             &["roots_of", "sources", "source", "reproduction", "outside", "here", "dump_test"],
         ),
+    ];
+    let wrong = unexplained(&sources, reasons);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What of the build reaches the disk by a path where it takes a name a
+/// package's manifest gives one of its files, the provider of a trait or a
+/// generator's program or inputs, with why: the functions of `deps.rs`,
+/// `meta.rs` and `driver.rs` that take such a name, and those that read the
+/// files of a build for a cache key. Those names reach the disk only below
+/// the package, through `deps::PackageFile`, so a line that reaches it
+/// otherwise fails here until its reason is written.
+#[test]
+fn package_files_reach_the_disk_by_a_path_only_where_they_say_why() {
+    use common::confinement::rust_reaches;
+    let reasons: &[(&str, &str, usize, &str)] = &[
+        ("deps.rs", "manifest", 1, "the package's own `tondo.toml`, in the directory the build found it"),
+        ("meta.rs", "run", 4, "the request and the response, in a directory of the process's own"),
+        ("meta.rs", "build", 2, "the directory of the build in the cache, under a key of the program's text"),
+        ("meta.rs", "build_in", 2, "the program's text and its executable, in that directory"),
+        ("driver.rs", "bytes", 1, "a source of the build, or a file one embeds, by the path the build found it"),
+        ("main.rs", "cached_executable", 3, "the executable in the cache, under the key the build's files make"),
+    ];
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sources: [Source; 6] = [
+        (manifest.join("src/deps.rs"), rust_reaches, &["inside", "read", "path", "generator", "manifest"]),
+        (manifest.join("src/meta.rs"), rust_reaches, &["generate", "provider", "run", "build", "build_in"]),
+        (
+            manifest.join("src/driver.rs"),
+            rust_reaches,
+            &["at", "of", "bytes", "inputs", "embedded", "sources", "test_inputs"],
+        ),
+        (manifest.join("src/main.rs"), rust_reaches, &["cached_executable"]),
+        (manifest.join("src/runner/mod.rs"), rust_reaches, &["build_dir"]),
+        (manifest.join("src/runner/series.rs"), rust_reaches, &["sources_hash"]),
     ];
     let wrong = unexplained(&sources, reasons);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

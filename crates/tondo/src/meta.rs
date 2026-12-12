@@ -9,6 +9,7 @@
 //! package.
 
 use crate::ast;
+use crate::deps::PackageFile;
 use crate::diag::Diagnostics;
 use crate::modules::{ModuleSource, PackageInfo};
 use crate::source::{SourceMap, Span};
@@ -47,7 +48,7 @@ pub struct Expansion {
 pub fn expand(
     modules: &mut [ModuleSource],
     packages: &[PackageInfo],
-    providers: &[Vec<(String, PathBuf)>],
+    providers: &[Vec<(String, PackageFile)>],
     sources: &mut SourceMap,
     diags: &mut Diagnostics,
 ) -> Vec<Expansion> {
@@ -169,19 +170,20 @@ pub fn generate(
             let declarations =
                 declarations(modules, packages, package, &generator.roots, &generated, sources, &mut problems);
             let mut inputs = Vec::new();
-            for (name, file) in &generator.inputs {
-                match std::fs::read(file) {
+            // Each read below the package, as its manifest names it.
+            for input in &generator.inputs {
+                match input.read() {
                     Ok(bytes) => {
                         let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
                         let hash = crate::hash::sha256_hex(&bytes);
                         inputs.push(format!(
                             "{{\"name\":{},\"hex\":{},\"sha256\":{}}}",
-                            json(name),
+                            json(&input.name),
                             json(&hex),
                             json(&hash)
                         ));
                     }
-                    Err(e) => problems.push(("E2106", format!("cannot read its input `{name}`: {e}"))),
+                    Err(e) => problems.push(("E2106", format!("cannot read its input `{}`: {e}", input.name))),
                 }
             }
             let budgets = Budgets {
@@ -754,9 +756,9 @@ fn provider(
     file: usize,
     trait_ref: &ast::TypeExpr,
     written: &str,
-    providers: &[Vec<(String, PathBuf)>],
+    providers: &[Vec<(String, PackageFile)>],
     diags: &mut Diagnostics,
-) -> Option<PathBuf> {
+) -> Option<PackageFile> {
     let ast::TypeKind::Path { segments, args } = &trait_ref.kind else {
         diags.error("E2103", trait_ref.span, format!("`{written}` is not a trait"));
         return None;
@@ -924,7 +926,7 @@ enum Failure {
 }
 
 /// Builds the program, or takes it from the cache, and runs it.
-fn run(program: &Path, entry: Entry, request: &str, budgets: Budgets) -> Result<Response, Failure> {
+fn run(program: &PackageFile, entry: Entry, request: &str, budgets: Budgets) -> Result<Response, Failure> {
     let executable = build(program, entry).map_err(|why| match why.contains("error[E2108]") {
         true => Failure::Denied(why),
         false => Failure::Provider(why),
@@ -1010,14 +1012,17 @@ fn parse_response(bytes: &[u8]) -> Option<Response> {
     Some(response)
 }
 
-/// The program's executable: built from its file with a `main` that serves
-/// the request, for the `meta` profile, once per compiler and source.
-fn build(provider: &Path, entry: Entry) -> Result<PathBuf, String> {
+/// The program's executable: built from its file, read below its package,
+/// with a `main` that serves the request, for the `meta` profile, once per
+/// compiler and source.
+fn build(program: &PackageFile, entry: Entry) -> Result<PathBuf, String> {
     let (function, serve) = match entry {
         Entry::Provide => ("provide", "serveDerive"),
         Entry::Generate => ("generate", "serveGenerate"),
     };
-    let text = std::fs::read_to_string(provider).map_err(|e| format!("cannot read {}: {e}", provider.display()))?;
+    let provider = program.path();
+    let bytes = program.read().map_err(|e| format!("cannot read {}: {e}", provider.display()))?;
+    let text = String::from_utf8(bytes).map_err(|_| format!("{} is not UTF-8 text", provider.display()))?;
     let alias = meta_alias(&text).ok_or_else(|| {
         format!("{} does not import std.meta, which its `{function}` function takes and gives", provider.display())
     })?;
@@ -1034,7 +1039,7 @@ fn build(provider: &Path, entry: Entry) -> Result<PathBuf, String> {
     // into place by a rename.
     let own = dir.join(format!("build-{}", crate::driver::aside()));
     std::fs::create_dir_all(&own).map_err(|e| e.to_string())?;
-    let built = build_in(provider, &source, &own, &executable);
+    let built = build_in(&provider, &source, &own, &executable);
     let _ = std::fs::remove_dir_all(&own);
     built.map(|()| executable)
 }

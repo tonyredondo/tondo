@@ -377,12 +377,12 @@ fn key(
 /// path in the project and its bytes.
 fn sources_hash(project: &Path) -> Result<String, String> {
     let mut inputs = crate::driver::test_inputs(project)?;
-    inputs.sort();
-    inputs.dedup();
+    inputs.sort_by(|a, b| a.path.cmp(&b.path));
+    inputs.dedup_by(|a, b| a.path == b.path);
     let mut text = Vec::new();
     for input in inputs {
-        let name = input.strip_prefix(project).unwrap_or(&input);
-        let bytes = std::fs::read(&input).map_err(|e| format!("cannot read {}: {e}", input.display()))?;
+        let name = input.path.strip_prefix(project).unwrap_or(&input.path);
+        let bytes = input.bytes().map_err(|e| format!("cannot read {}: {e}", input.path.display()))?;
         text.extend(format!("{} {}\n", name.display(), sha256_hex(&bytes)).into_bytes());
     }
     Ok(sha256_hex(&text))

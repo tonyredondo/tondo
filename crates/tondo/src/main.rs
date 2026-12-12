@@ -1162,7 +1162,10 @@ fn watch_tests(path: &Path, build: &TestBuild, options: &mut tondo::runner::Opti
     runner::listen();
     let stamps = || -> Vec<(PathBuf, Option<std::time::SystemTime>)> {
         let inputs = driver::test_inputs(path).unwrap_or_default();
-        inputs.into_iter().map(|p| (p.clone(), std::fs::metadata(&p).and_then(|m| m.modified()).ok())).collect()
+        inputs
+            .into_iter()
+            .map(|i| (i.path.clone(), std::fs::metadata(&i.path).and_then(|m| m.modified()).ok()))
+            .collect()
     };
     let chosen = std::mem::replace(&mut options.selector, Selector::All);
     let mut seen = stamps();
@@ -3489,7 +3492,10 @@ fn watch(path: &Path, program_args: &[OsString], options: &BuildOptions) -> Resu
     tondo::serving();
     let stamps = || -> Vec<(PathBuf, Option<std::time::SystemTime>)> {
         let inputs = driver::inputs(path).unwrap_or_default();
-        inputs.into_iter().map(|p| (p.clone(), std::fs::metadata(&p).and_then(|m| m.modified()).ok())).collect()
+        inputs
+            .into_iter()
+            .map(|i| (i.path.clone(), std::fs::metadata(&i.path).and_then(|m| m.modified()).ok()))
+            .collect()
     };
     let start = || -> Result<Option<std::process::Child>, String> {
         let Some(executable) = cached_executable(path, options)? else { return Ok(None) };
@@ -3619,8 +3625,8 @@ fn cached_executable(path: &Path, options: &BuildOptions) -> Result<Option<PathB
         parts.push(std::env::current_dir().map_err(|e| e.to_string())?.into_os_string().into_encoded_bytes());
     }
     for input in driver::inputs(path)? {
-        parts.push(input.as_os_str().as_encoded_bytes().to_vec());
-        parts.push(std::fs::read(&input).map_err(|e| format!("cannot read {}: {e}", input.display()))?);
+        parts.push(input.path.as_os_str().as_encoded_bytes().to_vec());
+        parts.push(input.bytes().map_err(|e| format!("cannot read {}: {e}", input.path.display()))?);
     }
     let key = driver::fingerprint(&parts.iter().map(Vec::as_slice).collect::<Vec<_>>());
     let program = std::path::absolute(path).map_err(|e| e.to_string())?;

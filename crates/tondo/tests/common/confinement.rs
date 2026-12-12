@@ -607,6 +607,82 @@ pub const COMMITS: &[(&str, bool, &str)] = &[
     ("", false, "it names nothing"),
 ];
 
+/// What is at the name a package's manifest gives one of its files, the
+/// provider of a trait, a generator's program or one of its inputs, beside
+/// the package's own file at `made/deep/file.to`; `outside`, beside the
+/// package, holds the file it must not read, `outside/file.to`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum There {
+    /// Nothing is made: the name is the package's own file or is refused
+    /// as it is written.
+    Nothing,
+    /// A link to the package's own file, which stays in the package.
+    LinkInside,
+    /// A link to the file outside.
+    LinkOut,
+    /// A link, `linked`, to the directory outside, which the name goes
+    /// through.
+    DirectoryOut,
+    /// A directory.
+    Directory,
+    /// A FIFO, which a read by its path would wait on.
+    Fifo,
+}
+
+/// What a build does with a file a package's manifest names.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Gives {
+    /// It reads the package's own file and builds.
+    Builds,
+    /// The manifest refuses the name and says what to write.
+    Refused,
+    /// The build cannot read the file, and says why with these words.
+    Unread(&'static str),
+}
+
+/// A name a package's manifest gives one of its files, what is there, and
+/// what a build does with it.
+pub struct PackageFileCase {
+    /// The name, where `OUTSIDE` stands for the absolute path of `outside`.
+    pub name: &'static str,
+    pub there: There,
+    pub gives: Gives,
+    pub why: &'static str,
+}
+
+const fn package_file(name: &'static str, there: There, gives: Gives, why: &'static str) -> PackageFileCase {
+    PackageFileCase { name, there, gives, why }
+}
+
+/// The names a package's manifest gives its files, which a build of the
+/// project, or of a project that depends on the package, holds to for each
+/// kind of file: a provider, a generator's program and its inputs.
+pub const PACKAGE_FILES: &[PackageFileCase] = &[
+    package_file("made/deep/file.to", There::Nothing, Gives::Builds, "a file of the package, a few directories down"),
+    package_file("made/inside.to", There::LinkInside, Gives::Builds, "a link that stays in the package is followed"),
+    package_file("OUTSIDE/file.to", There::Nothing, Gives::Refused, "it is absolute"),
+    package_file("../outside/file.to", There::Nothing, Gives::Refused, "it climbs out of the package"),
+    package_file("made/../../outside/file.to", There::Nothing, Gives::Refused, "it climbs out after a step in"),
+    package_file("made/./deep/file.to", There::Nothing, Gives::Refused, "a part is `.`"),
+    package_file("made//deep/file.to", There::Nothing, Gives::Refused, "a part is empty"),
+    package_file("made\\deep\\file.to", There::Nothing, Gives::Refused, "`\\` separates elsewhere"),
+    package_file(
+        "made/leak.to",
+        There::LinkOut,
+        Gives::Unread("it leads outside the package"),
+        "a link to a file outside the package",
+    ),
+    package_file(
+        "linked/file.to",
+        There::DirectoryOut,
+        Gives::Unread("it leads outside the package"),
+        "a file through a link to a directory outside the package",
+    ),
+    package_file("made/missing.to", There::Nothing, Gives::Unread("No such file"), "nothing is there"),
+    package_file("made/directory.to", There::Directory, Gives::Unread("is a directory"), "a directory"),
+    package_file("made/pipe.to", There::Fifo, Gives::Unread("not a regular file"), "a FIFO, which is not waited on"),
+];
+
 /// What `case` left below the root of `layout` that it should not have,
 /// or beside it: a disagreement with its `found`, a write's temporary file,
 /// or anything but the root and `outside` in the directory they are in.

@@ -1756,8 +1756,8 @@ pub fn build_dir(
     );
     let mut parts = vec![identity.into_bytes(), linking.as_bytes().to_vec()];
     for input in crate::driver::test_inputs(path)? {
-        parts.push(input.as_os_str().as_encoded_bytes().to_vec());
-        parts.push(std::fs::read(&input).map_err(|e| format!("cannot read {}: {e}", input.display()))?);
+        parts.push(input.path.as_os_str().as_encoded_bytes().to_vec());
+        parts.push(input.bytes().map_err(|e| format!("cannot read {}: {e}", input.path.display()))?);
     }
     let key = crate::driver::fingerprint(&parts.iter().map(Vec::as_slice).collect::<Vec<_>>());
     let project = std::path::absolute(path).map_err(|e| e.to_string())?;

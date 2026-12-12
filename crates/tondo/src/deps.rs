@@ -34,7 +34,7 @@ pub struct Package {
     pub libraries: Vec<String>,
     /// The provider of each trait it declares that `derive` can ask for
     /// (`[derive]`): the trait's name and the provider's file.
-    pub providers: Vec<(String, PathBuf)>,
+    pub providers: Vec<(String, PackageFile)>,
     /// The generators it declares (`[generators.<name>]`).
     pub generators: Vec<Generator>,
     /// The systems it runs on (`[package] systems`), all of them when it
@@ -65,14 +65,58 @@ impl Package {
     }
 }
 
+/// A file a package's manifest names, as the provider of a trait or a
+/// generator's program or input: the package's directory and the file's
+/// name in it, which `roots::plain` holds to, read below the directory
+/// through `confined.rs`, so that a link out of the package is not followed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PackageFile {
+    pub dir: PathBuf,
+    pub name: String,
+}
+
+impl PackageFile {
+    /// Its bytes, read below the package: a link out of it, which says so,
+    /// a directory or another kind of entry is an error, found without
+    /// waiting on a pipe.
+    pub fn read(&self) -> std::io::Result<Vec<u8>> {
+        let read = || {
+            let mut bytes = Vec::new();
+            let mut file = crate::confined::Root::open(&self.dir)?.open_regular(&self.name)?;
+            std::io::Read::read_to_end(&mut file, &mut bytes).map(|_| bytes)
+        };
+        read().map_err(|error| match crate::confined::left(&error) {
+            true => std::io::Error::new(error.kind(), "it leads outside the package"),
+            false => error,
+        })
+    }
+
+    /// Where it is, for a message or to watch it, never to read it.
+    pub fn path(&self) -> PathBuf {
+        self.dir.join(&self.name)
+    }
+}
+
+/// The file `name` of the package in `dir`, as its manifest names `what`:
+/// one that is not inside it, as an absolute path or one with `..`, says
+/// what to write instead.
+fn inside(dir: &Path, name: &str, what: &str) -> Result<PackageFile, String> {
+    match crate::roots::plain(name) {
+        true => Ok(PackageFile { dir: dir.to_path_buf(), name: name.to_string() }),
+        false => Err(format!(
+            "{what} `{name}` is not a file inside the package, named from the directory of tondo.toml with `/` and no `.` or `..`: move the file into the package, or make the directory it is in a package that declares it, and depend on it as `shared = {{ path = \"../shared\" }}` under `[dependencies]`"
+        )),
+    }
+}
+
 /// A generator (27.5 of the language): a program that writes modules of
 /// the package from files it is given and declarations it may look at.
 #[derive(Clone, Debug)]
 pub struct Generator {
     pub name: String,
-    pub program: PathBuf,
-    /// Each input by the name the manifest gives it, and its file.
-    pub inputs: Vec<(String, PathBuf)>,
+    pub program: PackageFile,
+    /// Each input, by the name the manifest gives it.
+    pub inputs: Vec<PackageFile>,
     /// The modules it writes, as paths inside the package: `proto.user`.
     pub outputs: Vec<String>,
     /// The public declarations it may look at, as `module.path.Type`.
@@ -121,7 +165,7 @@ struct Manifest {
     dependencies: Vec<(String, Source)>,
     dev_dependencies: Vec<(String, Source)>,
     libraries: Vec<String>,
-    providers: Vec<(String, PathBuf)>,
+    providers: Vec<(String, PackageFile)>,
     generators: Vec<Generator>,
     systems: Vec<System>,
     architectures: Vec<Arch>,
@@ -398,7 +442,8 @@ fn manifest(dir: &Path) -> Result<Manifest, String> {
                     if !is_identifier(&key) {
                         return Err(at(line, format!("`{key}` is not the name of a trait")));
                     }
-                    manifest.providers.push((key, dir.join(file)));
+                    let provider = inside(dir, file, "the provider").map_err(|e| at(line, e))?;
+                    manifest.providers.push((key, provider));
                 }
             }
             (name, false) if name.starts_with("generators.") => {
@@ -426,7 +471,7 @@ fn generator(name: &str, entries: Vec<(String, Value, usize)>, dir: &Path) -> Re
     }
     let mut generator = Generator {
         name: name.to_string(),
-        program: PathBuf::new(),
+        program: PackageFile { dir: dir.to_path_buf(), name: String::new() },
         inputs: Vec::new(),
         outputs: Vec::new(),
         roots: Vec::new(),
@@ -446,10 +491,11 @@ fn generator(name: &str, entries: Vec<(String, Value, usize)>, dir: &Path) -> Re
         match key.as_str() {
             "program" => {
                 let file = value.as_str().filter(|f| f.ends_with(".to")).ok_or((line, usage.to_string()))?;
-                generator.program = dir.join(file);
+                generator.program = inside(dir, file, "the program").map_err(|e| (line, e))?;
             }
             "inputs" => {
-                generator.inputs = strings(&value, line)?.into_iter().map(|i| (i.clone(), dir.join(i))).collect()
+                let inputs = strings(&value, line)?.into_iter().map(|input| inside(dir, &input, "the input"));
+                generator.inputs = inputs.collect::<Result<_, _>>().map_err(|e| (line, e))?;
             }
             "outputs" => generator.outputs = strings(&value, line)?,
             "roots" => generator.roots = strings(&value, line)?,
@@ -469,7 +515,7 @@ fn generator(name: &str, entries: Vec<(String, Value, usize)>, dir: &Path) -> Re
             _ => return Err((line, format!("unknown key `{key}`: {usage}"))),
         }
     }
-    if generator.program.as_os_str().is_empty() || generator.outputs.is_empty() {
+    if generator.program.name.is_empty() || generator.outputs.is_empty() {
         return Err((0, format!("the generator `{name}` needs `program` and `outputs`: {usage}")));
     }
     Ok(generator)
