@@ -13404,3 +13404,31 @@ A `tondo` checks only a runtime of its own architecture, as its
 disassembler decodes that one alone. A change to the check or to the
 runtime's thread-locals therefore runs `local.sh`'s emulated stage
 before its push, as AGENTS.md says.
+
+## A library's late turn starts no HTTP runtime after its stop
+
+A library's stop ends the HTTP runtime before the workers leave, and a
+worker that has not left yet may still take a turn that a wake queued:
+a detached client connection's `Turning::turn`. That turn entered the
+runtime through `http::runtime()`, which started a second one, which
+nothing ended. Its worker, started with std's `spawn`, registered the
+destructors of its thread-locals under the library's handle, and glibc
+kept the library loaded, for that life and the ones after it.
+`a_body_read_from_a_thread_of_the_host_lets_the_library_unload` failed
+so about 3 times in 1,000, as often before the thread-local check
+landed as after. A
+shim over the test's own host listed, at each dlclose that left the
+library loaded, that worker's two destructors, tokio's context and
+std's spawn hooks, and its start under `Turning::turn`. When the worker
+had not yet registered them, glibc unloaded the library under the
+thread, and the host crashed.
+
+In a library, a turn now enters only a runtime that runs
+(`http::running()`). With none, it ends its future, which waited in the
+runtime that ended, and lets go of the connection. A program never ends
+its runtime and still starts it at its first use: its turn adds only
+the check of `LIBRARY`. Under the shim, 3,000 runs a side, the test's
+own host left the library loaded or crashed 5 times before the change,
+and never after it. Which ends first at a library's stop, the
+workers or the HTTP runtime, and what of the host's futures is still
+queued then, are left to the change that rewrites the end of the stop.

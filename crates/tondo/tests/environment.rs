@@ -28,6 +28,11 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "\"TONDO_SHARED_WAITS_HOLDING\"",
         "a unit test's mark of what its process holds as it waits, each in a process of its own, as each faults",
     ),
+    (
+        "server.rs",
+        "\"TONDO_HTTP_ENDED_ALONE\"",
+        "a unit test's mark that it runs in a process of its own, a library's, as it ends the HTTP runtime",
+    ),
 ];
 
 fn runtime() -> std::path::PathBuf {

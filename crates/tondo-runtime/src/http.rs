@@ -88,10 +88,15 @@ pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     unsafe { &*runtime }
 }
 
+/// The runtime, while one runs: never started here.
+pub(crate) fn running() -> Option<&'static tokio::runtime::Runtime> {
+    unsafe { RUNTIME.load(Ordering::Acquire).as_ref() }
+}
+
 /// The runtime the worker of a recorded run or of its replay drives, once
 /// the program has one.
 pub(crate) fn driven() -> Option<&'static tokio::runtime::Runtime> {
-    unsafe { RUNTIME.load(Ordering::Acquire).as_ref() }.filter(|_| super::replay::on())
+    running().filter(|_| super::replay::on())
 }
 
 /// At a library's end, once nothing of the program uses the runtime: it

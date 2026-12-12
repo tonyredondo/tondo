@@ -918,6 +918,15 @@ impl Turning {
         });
     }
 
+    /// Ends it without polling it again: its future dropped, and itself no
+    /// longer kept.
+    fn abandon(&self) {
+        let future = lock(&self.future).take();
+        drop(future);
+        self.done.store(true, std::sync::atomic::Ordering::SeqCst);
+        lock(&self.held).take();
+    }
+
     /// Polls it at a worker's next turn.
     fn soon(self: &Arc<Self>) {
         if !self.queued.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -966,14 +975,7 @@ pub(crate) fn end() {
         return;
     }
     let _context = runtime().enter();
-    super::io::held(|| {
-        for turning in pending {
-            let future = lock(&turning.future).take();
-            drop(future);
-            turning.done.store(true, std::sync::atomic::Ordering::SeqCst);
-            lock(&turning.held).take();
-        }
-    });
+    super::io::held(|| pending.into_iter().for_each(|turning| turning.abandon()));
 }
 
 /// What wakes a future the workers poll at their turns.
@@ -994,7 +996,19 @@ impl std::task::Wake for Woken {
 impl super::tasks::Turned for Turning {
     fn turn(self: Arc<Self>) {
         self.queued.store(false, std::sync::atomic::Ordering::SeqCst);
-        let _context = super::http::runtime().enter();
+        // A library's stop ends the HTTP runtime while a worker that has not
+        // left yet may still take a turn: that turn builds no other runtime,
+        // which nothing would end and whose threads would keep the library
+        // loaded, and the future, which waited in the one that ended, ends
+        // too. A program never ends its runtime.
+        let runtime = match crate::library() {
+            true => match super::http::running() {
+                Some(runtime) => runtime,
+                None => return self.abandon(),
+            },
+            false => super::http::runtime(),
+        };
+        let _context = runtime.enter();
         self.run();
     }
 }
@@ -2345,6 +2359,37 @@ pub extern "C" fn tondo_rt_http_accept_websocket(object: *mut NativeObject) -> *
 
 #[cfg(test)]
 mod tests {
+    /// In a library, a connection's turn that a worker takes after the
+    /// library's stop ended the HTTP runtime starts no other, which nothing
+    /// would end and whose threads would keep the library loaded: the
+    /// connection ends. It runs in a process of its own, a library's, as it
+    /// ends the runtime the other tests use.
+    #[test]
+    fn a_turn_after_the_http_runtime_ended_builds_none() {
+        use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+        if std::env::var_os("TONDO_HTTP_ENDED_ALONE").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "server::tests::a_turn_after_the_http_runtime_ended_builds_none"])
+                .args(["--test-threads", "1", "--nocapture"])
+                .env("TONDO_HTTP_ENDED_ALONE", "1")
+                .output()
+                .unwrap();
+            let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}{stderr}");
+            return;
+        }
+        crate::LIBRARY.store(true, Relaxed);
+        crate::http::runtime();
+        crate::http::stop();
+        let connection = super::Turning::new();
+        connection.start(std::future::pending::<()>());
+        *super::lock(&connection.held) = Some(connection.clone());
+        crate::tasks::Turned::turn(connection.clone());
+        assert!(crate::http::running().is_none(), "the turn started another runtime");
+        assert!(connection.done.load(SeqCst), "the connection did not end");
+        assert!(super::lock(&connection.future).is_none() && super::lock(&connection.held).is_none());
+    }
+
     /// A stream that a connection lets go as it is polled, as the file a
     /// request's body came from once it is sent, closes after the poll, not
     /// in it, wherever the poll runs: closing may wait, and a task that
