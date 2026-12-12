@@ -1154,7 +1154,23 @@ impl<'a> Checker<'a> {
                 {
                     // Assigning a capture changes the closure's own copy (11.8),
                     // which a `defer` block cannot (13.7).
-                    let hir::ExprKind::Field(_, index) = captured.kind else { unreachable!() };
+                    let index = match captured.kind {
+                        hir::ExprKind::Field(_, index) => index,
+                        // A `defer` block reads a `ref` parameter of its
+                        // function as the loan it is (13.7).
+                        hir::ExprKind::Local(_) => {
+                            let message = format!(
+                                "cannot assign to `{0}`: it is a `ref` loan, which a `defer` block reads as it is; take it as `{0}: mut {1}` and change it where the scope of the `defer` ends",
+                                root.name,
+                                self.types.display(captured.ty)
+                            );
+                            self.diags.error("E1411", root.span, message);
+                            return None;
+                        }
+                        // A capture already refused, as a loan in a closure
+                        // (16.5), which said why.
+                        _ => return None,
+                    };
                     if !cx.cleanup && !cx.captures[index as usize].mutable {
                         let message = format!(
                             "cannot assign to `{0}`: it is not declared with `var`; declare it as `var {0}`",

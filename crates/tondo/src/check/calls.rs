@@ -4233,10 +4233,24 @@ impl<'a> Checker<'a> {
             cx.mutates = true;
             return Some(hir::Place { local, path: steps });
         }
-        let name = cx.locals[local.0 as usize].name.clone();
+        // A `defer` block holds a `ref` parameter of its function in a local
+        // of its own, named for the parameter here (13.7).
+        let kept = cx.loans_kept.iter().find(|(_, lent)| *lent == local).map(|&(index, _)| index as usize);
+        let name = match kept {
+            Some(index) => cx.captures[index].name.clone(),
+            None => cx.locals[local.0 as usize].name.clone(),
+        };
         let ty = self.display(cx.locals[local.0 as usize].ty);
         let binding = cx.loan_bindings.contains(&local);
         match cx.params[local.0 as usize] {
+            Some(ast::Mode::Ref) if kept.is_some() => {
+                let message = format!(
+                    "{operation} changes `{name}`, a `ref` loan, which a `defer` block reads as it is; take it as `{name}: {} {}` and change it where the scope of the `defer` ends",
+                    if structural { "var" } else { "mut" },
+                    ty.trim_matches('`')
+                );
+                self.diags.error("E1411", span, message);
+            }
             Some(ast::Mode::Mut) if structural && steps.is_empty() && binding => {
                 let message = format!(
                     "{operation} can change the length of `{name}`, a `mut` binding that keeps its extent; bind it as `var {name}`"

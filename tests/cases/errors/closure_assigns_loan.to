@@ -1,0 +1,35 @@
+// A closure cannot capture a loan (16.5): assigning a loan parameter from
+// one, or changing it in place, is that error, not a crash of the checker.
+// A `defer` block reads a `ref` parameter of its function as the loan it is
+// (13.7), which it can neither assign nor change in place.
+fn change(x: mut Int, xs: var Array[Int]) {
+    let set = () {
+        x = 5
+    }
+    set()
+    let grow = () {
+        xs.push(1)
+    }
+    grow()
+}
+
+fn show(x: ref Int, xs: ref Array[Int]) {
+    defer { x = 5 }
+    defer { x += 1 }
+    defer { xs.push(1) }
+}
+
+fn main() {
+    var n = 1
+    var xs = [1]
+    change(mut n, var xs)
+    show(ref n, ref xs)
+    _ = n
+    _ = xs
+}
+
+// expect-error: E1402 a closure cannot capture `x`, a loan
+// expect-error: E1402 a closure cannot capture `xs`, a loan
+// expect-error: E1411 cannot assign to `x`: it is a `ref` loan, which a `defer` block reads as it is; take it as `x: mut Int` and change it where the scope of the `defer` ends
+// expect-error: E1411 cannot assign to `x`: it is a `ref` loan
+// expect-error: E1411 `push` changes `xs`, a `ref` loan, which a `defer` block reads as it is; take it as `xs: var Array[Int]` and change it where the scope of the `defer` ends
