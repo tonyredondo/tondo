@@ -1,0 +1,58 @@
+import std.console
+
+// `op=` on a whole binding reads it before its value (5.12): a value that
+// changes the binding through a `var` loan finds the old value kept, and
+// the operator works on that. A whole binding's location does not depend on
+// its value (13.8), so nothing refuses it; a place with steps that its value
+// changes is E1403, as errors/reserved_place_change holds. An `Int`, an
+// array that holds a count, a type that takes `+` by `Additive`, and the
+// same in a loop.
+
+type Money = { cents: Int }
+
+impl Additive for Money {
+    fn zero(): Money {
+        Money { cents: 0 }
+    }
+
+    fn plus(self, other: Money): Money {
+        Money { cents: self.cents + other.cents }
+    }
+
+    fn minus(self, other: Money): Money {
+        Money { cents: self.cents - other.cents }
+    }
+}
+
+fn bump(n: var Int): Int {
+    n = 10
+    2
+}
+
+fn swap(xs: var Array[Int]): Array[Int] {
+    xs = [100, 200]
+    [1, 1]
+}
+
+fn pay(m: var Money): Money {
+    m = Money { cents: 1000 }
+    Money { cents: 5 }
+}
+
+fn main() {
+    var n = 1
+    n += bump(var n)
+    var xs = [5, 6]
+    xs += swap(var xs)
+    var wallet = Money { cents: 50 }
+    wallet += pay(var wallet)
+    var total = 0
+    var rows = [0, 0]
+    for _ in 0..3 {
+        total += bump(var total)
+        rows += swap(var rows)
+    }
+    console.println("{n} {xs} {wallet.cents} {total} {rows}")
+}
+
+// expect-stdout: 3 [6, 7] 55 6 [3, 3]

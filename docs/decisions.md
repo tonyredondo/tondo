@@ -15179,8 +15179,8 @@ an omitted argument after all of them, in the order of the parameters
 argument that was written. A loan argument is reserved from its turn until
 the call returns (16.3). `check_loan_overlap` holds those reservations: a
 loan, the receiver a built-in operation lends as a method's `var self`,
-and the target of `op=`, which is read before its value and written after,
-are reserved at their turn, and a later operand that moves, replaces or
+and the target of `op=` through a field, an element or an entry, which is
+reached before its value and written after, are reserved at their turn, and a later operand that moves, replaces or
 lends exclusively what one of them reached is `E1403`. The steps of one
 place count as operands too, so an index or a key that changes what the
 steps before it reached is `E1403`, as in `bump(mut a[1][shrink(var a)])`
@@ -15188,6 +15188,13 @@ and `m[1, default: []].push(replace(var m))`. User methods already
 followed this rule, and it holds for arrays, maps and records alike. The
 repair is the one the message gives: compute the operand that changes the
 value into a binding first.
+
+A whole binding's `op=` is not reserved: its location does not depend on
+its value (13.8), and the operator reads it before the value (5.12), so
+with `n` at 1 and a `bump` that sets it to 10 and gives 2,
+`n += bump(var n)` leaves 3. Lowering copies the old value first only
+where the value writes the binding, so every other `op=` compiles as
+before (`compound_whole_binding`).
 
 A plain `=` into a field, an element or a map's entry reaches its place
 before its value runs too (13.8), so the value, and the key of an entry the

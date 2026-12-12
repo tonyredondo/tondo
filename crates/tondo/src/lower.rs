@@ -2578,11 +2578,23 @@ impl Builder<'_> {
                     self.assign(place, Rvalue::Concat(pieces), *span);
                     return;
                 }
-                let value = self.expr(value);
                 let ty = self.place_ty(&place);
-                let rvalue = match op {
-                    Some(op) => Rvalue::Binary(*op, Operand::Copy(place.clone()), value),
-                    None => Rvalue::Use(value),
+                // `op=` reads the place before its value (5.12): a value
+                // that changes the binding, as `n += bump(var n)`, finds the
+                // old one kept. The checker refuses one that changes a place
+                // with steps (13.8).
+                let old = op.map(|_| {
+                    let mut changed = false;
+                    hir::written(value, &mut |root, _| changed |= self.root_local(root) == Some(place.local));
+                    match changed {
+                        true => self.copy_operand(Operand::Copy(place.clone()), ty, *span),
+                        false => Operand::Copy(place.clone()),
+                    }
+                });
+                let value = self.expr(value);
+                let rvalue = match (op, old) {
+                    (Some(op), Some(old)) => Rvalue::Binary(*op, old, value),
+                    _ => Rvalue::Use(value),
                 };
                 if self.needs_drop(ty) {
                     // Keep the old value until the new one is stored, so

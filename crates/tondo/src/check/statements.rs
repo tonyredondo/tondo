@@ -1026,7 +1026,7 @@ impl<'a> Checker<'a> {
                 let value = self.expr(cx, value, Some(ty));
                 let value = self.coerce(value, ty);
                 if !changes_itself {
-                    self.check_compound_target(&target, op, &value);
+                    self.check_compound_target(cx, &target, op, &value);
                 }
                 // The key of a map's entry, read and then written, once.
                 let (mut stmts, path) = self.hoisted_keys(cx, path);
@@ -1061,7 +1061,7 @@ impl<'a> Checker<'a> {
             }
         };
         match op {
-            Some(op) if !changes_itself => self.check_compound_target(&target, op, &value),
+            Some(op) if !changes_itself => self.check_compound_target(cx, &target, op, &value),
             None if !changes_itself && !target.path.is_empty() => {
                 self.check_assign_origin(cx, (&target, false), &value, "value");
             }
@@ -1479,18 +1479,33 @@ impl<'a> Checker<'a> {
     }
 
     /// `E1403` when the value of `place op= value` changes the place, which
-    /// the operator reads before the value and writes after it (13.8), as
-    /// `m[1, default: 0] += wipe(var m)` does to the entry it resolved.
-    fn check_compound_target(&mut self, place: &hir::Place, op: BinOp, value: &hir::Expr) {
-        let mut conflict = false;
-        hir::written(value, &mut |root, path| conflict |= overlaps_reserved(&[(place.clone(), None)], root, path));
-        if conflict {
-            let message = format!(
-                "the value changes the place `{}=` reads before it and writes after it; evaluate it into a binding first",
-                op.as_str()
-            );
-            self.diags.error("E1403", value.span, message);
+    /// the operator reaches before the value and writes after it (13.8), as
+    /// `m[1, default: 0] += wipe(var m)` does to the entry it resolved. A
+    /// whole binding's location does not depend on its value: the operator
+    /// reads it before the value (5.12), so `n += bump(var n)` adds to the
+    /// `n` it read.
+    fn check_compound_target(&mut self, cx: &FnCx, place: &hir::Place, op: BinOp, value: &hir::Expr) {
+        if place.path.is_empty() {
+            return;
         }
+        let mut changed = None;
+        hir::written(value, &mut |root, path| {
+            if changed.is_none() && overlaps_reserved(&[(place.clone(), None)], root, path) {
+                changed = Some(hir::Place { local: root, path: path.to_vec() });
+            }
+        });
+        let Some(changed) = changed else { return };
+        let changes = match changed.path.len().cmp(&place.path.len()) {
+            std::cmp::Ordering::Less => format!("`{}`, which holds the place", self.place_name(cx, &changed)),
+            std::cmp::Ordering::Equal => "the place".to_string(),
+            std::cmp::Ordering::Greater => "part of the place".to_string(),
+        };
+        let message = format!(
+            "the value changes {changes} this `{}=` reaches before the value and writes after it; write `let value = {}` before it, and use `value`",
+            op.as_str(),
+            self.sources.slice(value.span)
+        );
+        self.diags.error("E1403", value.span, message);
     }
 
     /// The element `base[index]` of the array or deque place `base`.

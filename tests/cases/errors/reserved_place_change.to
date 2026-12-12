@@ -3,8 +3,10 @@
 // first. What changes the map meanwhile is `E1403`, so that the change
 // never lands in another entry, or in a map that is gone: a built-in
 // operation's value, an index or key of the same place, and the value of
-// `op=`. An array's element and a record's field are held to the same
-// rule, as a method's `var self` already is.
+// `op=`, whether it changes what holds the place, the place itself or a
+// part of it. An array's element and a record's field are held to the same
+// rule, as a method's `var self` already is. A whole binding's `op=` is not:
+// run/compound_whole_binding.
 type Point = {
     x: Int
     y: Int
@@ -44,6 +46,16 @@ fn bump(x: mut Int) {
     x += 1
 }
 
+fn take(x: mut Int): Int {
+    x = 0
+    1
+}
+
+fn lift(x: mut Int): Array[Int] {
+    x = 0
+    [1, 1]
+}
+
 fn main() {
     var m = [1: [0]]
     m[1, default: []].push(replace(var m))
@@ -57,6 +69,8 @@ fn main() {
     bump(mut a[1][shrink(var a)])
     var p = Point { x: 1, y: 2 }
     p.x += reset(var p)
+    a[0][0] += take(mut a[0][0])
+    a[0] += lift(mut a[0][1])
     _ = m
     _ = b
     _ = counts
@@ -67,7 +81,9 @@ fn main() {
 
 // expect-error: E1403 a later argument changes a reserved place
 // expect-error: E1403 an index or key of this place changes what the steps before it reached
-// expect-error: E1403 the value changes the place `+=` reads before it and writes after it
+// expect-error: E1403 the value changes `counts`, which holds the place this `+=` reaches before the value and writes after it; write `let value = wipe(var counts)` before it, and use `value`
 // expect-error: E1403 a later argument changes a reserved place
 // expect-error: E1403 an index or key of this place changes what the steps before it reached
-// expect-error: E1403 the value changes the place `+=` reads before it and writes after it
+// expect-error: E1403 the value changes `p`, which holds the place this `+=` reaches before the value and writes after it
+// expect-error: E1403 the value changes the place this `+=` reaches before the value and writes after it
+// expect-error: E1403 the value changes part of the place this `+=` reaches before the value and writes after it
