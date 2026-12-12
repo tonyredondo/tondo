@@ -5477,7 +5477,9 @@ pub alias TlsVersion = net.TlsVersion
   archivo, desde el byte que diga `Content-Range: bytes inicio-fin/total`, así
   que una subida se reanuda tras un `HEAD` que dice cuánto llegó; `POST` con un
   formulario multipart guarda cada parte con archivo bajo esa carpeta con su
-  nombre. Ambos responden con el JSON de lo escrito, una lista de `Saved`
+  nombre. Lo que escribe queda dentro de la carpeta, como lo que `App.files`
+  sirve: un path con `..` es `403`, y uno que un enlace sacaría de ella, `404`
+  (10.5). Ambos responden con el JSON de lo escrito, una lista de `Saved`
   (`path` y `size`) que un cliente lee con `json[Array[http.Saved]]()`, `201`
   para un archivo nuevo.
 - `Reply.events` envía cada `Event` del canal como Server-Sent Events hasta que

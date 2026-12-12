@@ -2326,8 +2326,10 @@ Takes uploads into a directory at `{prefix}/...`: `PUT` writes its body
 to that file, from the byte a `Content-Range: bytes start-end/total`
 says, so an upload resumes after a `HEAD` of the files' route tells how
 much arrived; `POST` with a multipart form saves each file part under
-that folder by its file name. Both answer with the JSON of what they
-wrote, `201` for a new file.
+that folder by its file name. What they write stays inside the
+directory: a path with `..` is `403`, and one that a link would take out
+of it `404`. Both answer with the JSON of what they wrote, `201` for a
+new file.
 
 #### App.compress
 
