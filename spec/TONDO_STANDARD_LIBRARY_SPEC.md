@@ -5742,7 +5742,10 @@ pub fn files(path: String): fs.FileSystem
   disco.
 - La ruta es relativa al directorio del archivo que la escribe, con `/` en
   todos los sistemas, y no sale del paquete: del directorio de su
-  `tondo.toml`, o del de un programa de un solo archivo.
+  `tondo.toml`, o del de un programa de un solo archivo. Un enlace en la
+  ruta, o bajo el directorio que lee `files`, se sigue si es relativo y queda
+  dentro del paquete; uno absoluto, aunque nombre un sitio de dentro, o uno
+  que sale del paquete es `E1904`.
 - `text` lee un archivo UTF-8 y `bytes` cualquiera. `files` lee un directorio
   y todo lo que hay debajo, salvo los archivos y directorios cuyo nombre
   empieza por `.`.

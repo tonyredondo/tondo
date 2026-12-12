@@ -12402,9 +12402,10 @@ resolver y el typechecker ordinarios. `tondo expand` las muestra.
 Un pánico, un error devuelto, un `out.error(...)`, una salida ausente, ajena a
 `outputs` o que reemplazaría un módulo escrito a mano, un root que no es un
 record, enum, newtype o función pública y un input que no se puede leer producen
-`E2106`. Una salida que no es fuente Tondo válida o que contiene `derive`
-produce `E2105`. Cualquiera de ellos descarta la generación completa: no se
-añade ninguna de sus salidas.
+`E2106`. Un input que falta, que no es un archivo o al que se llega por un
+enlace que sale del paquete produce `E2106`. Una salida que no es fuente Tondo
+válida o que contiene `derive` produce `E2105`. Cualquiera de ellos descarta la
+generación completa: no se añade ninguna de sus salidas.
 
 Ningún root, ni una declaración que alcance, puede estar en una salida de la
 misma ronda: eso produce `E2109`. Las declaraciones fuera de esa clausura

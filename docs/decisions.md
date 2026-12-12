@@ -13579,3 +13579,43 @@ whose next one is here. A last test reads `roots.rs` and the functions of
 that reaches the disk by a path, and holds them to a list that says why: the
 read of `Roots::find` in a live session among them, a file of a program that
 runs here.
+
+## The files a package names are read below the package
+
+A package names files the build reads, in its `tondo.toml`: the provider of
+a trait and a generator's program and inputs. It also names them in its
+code: the files its program embeds and the templates they include. The
+build joined the manifest's names to the package's directory and read them
+by path, for the analysis and for the cache keys of `tondo run` and
+`tondo test`. `std.embed` checked that a path led inside the package by its
+real name, then read it again by path. `embed.files` walked its directory
+following every link in it.
+
+Now a manifest's name is held to `roots::plain` when the manifest is read:
+relative, with `/`, and no empty, `.` or `..` part and no `\` or NUL. This
+applies to the project and to its dependencies alike. Any other name is an
+error at its line, which says to move the file into the package, or to make
+its directory a package and depend on it. Tony chose this on 2026-12-12. A
+`deps::PackageFile` keeps the package's directory and the name together,
+and every read of the file goes through `confined.rs` below the package. A
+link there is followed while it is relative and stays inside. A file that
+is not regular, as a FIFO, is an error found without waiting on it. A
+missing input, or one that is not a file or that a link takes out of the
+package, is `E2106`. The cache keys read the same files the same way,
+through `driver::Input`.
+
+`embed::resolve` reaches its name below the package first, and gives a
+`PackageFile` named by its path with no link on the way, which the
+templates and the cache keys also use. `embed.files` walks below the
+package. A link to nothing, or an entry that is not a file, is passed over
+as before, and a link out is an error that names it. Tony approved the
+sentences of the toolchain's, the language's and the standard library's
+specifications on 2026-12-12.
+
+The tables `PACKAGE_FILES` and `EMBEDDED` of
+`crates/tondo/tests/common/confinement.rs` drive a test each: the files a
+manifest names through `tondo check`, `tondo expand` and `tondo run`, and
+those a program embeds through `tondo check` and `tondo run`. A guard reads
+`deps.rs`, `embed.rs`, `templates.rs`, `meta.rs`, `driver.rs` and the cache
+keys' readers for every line that reaches the disk by a path, and holds
+each to a reason.

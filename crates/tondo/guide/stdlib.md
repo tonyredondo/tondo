@@ -470,9 +470,12 @@ fn main(): !http.HttpError {
 ```
 
 The path is a literal, relative to the file that writes it, inside the
-package. `Site` is a tree of `std.fs` that only reads:
-`Site.readText("css/site.css")`, `Site.list()`, `Site.walk()`. A changed file rebuilds `tondo run` and
-reloads `--watch`; `tondo graph` shows what each module embeds.
+package. A link on the way, or under the directory `files` reads, is
+followed when it is relative and stays inside the package; an absolute one,
+or one that leaves, is an error. `Site` is a tree of `std.fs` that only
+reads: `Site.readText("css/site.css")`, `Site.list()`, `Site.walk()`. A
+changed file rebuilds `tondo run` and reloads `--watch`; `tondo graph` shows
+what each module embeds.
 
 ## A design, before the code
 
