@@ -3160,6 +3160,11 @@ pub fn Decimal.toFloat(self): Float
 - `+`, `-`, `*` y `/` son los de `Number`. `/` de un `BigInt` trunca hacia
   cero, como el de un `Int`, y `remainder` es el resto con el signo del
   dividendo. Dividir por cero es un pánico.
+- `Decimal.parse` admite un solo signo opcional en la mantisa y otro en el
+  exponente, y guiones bajos sueltos entre dígitos. El exponente está entre
+  −10 000 y 10 000, ambos incluidos. El límite no se aplica al número de
+  dígitos del coeficiente. Un texto inválido o fuera de rango falla con
+  `MathError.NotANumber(text)`.
 - `+`, `-` y `*` de un `Decimal` son exactos; `/` da 34 cifras
   significativas, redondeadas la mitad al par, o menos si el cociente acaba
   antes (`1 / 4` es `0.25`), y `divide` los decimales que se pidan con el

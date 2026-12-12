@@ -1,0 +1,32 @@
+import std.math
+import std.testing
+
+test decimalText {
+    testing.fuzz(
+        "decimal syntax and range",
+        [
+            "1e+-1",
+            "1E++1",
+            "1E",
+            "-1.0",
+            "1e1_0",
+            "1e-9223372036854775808",
+            "1.1e-9223372036854775807",
+            "1e10000",
+            "1E-10000",
+            "1e10001",
+            "0E-10001",
+        ],
+        (text: String) {
+            match math.Decimal.parse(text) {
+                ok(value) => {
+                    let written = "{value}"
+                    assert(written.length() <= text.length() + 10002)
+                    assert(math.Decimal.parse(written) == ok(value))
+                }
+                err(math.MathError.NotANumber(input)) => assert(input == text)
+                err(_) => panic("wrong error for {text}")
+            }
+        },
+    )?
+}

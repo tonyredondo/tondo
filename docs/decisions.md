@@ -13450,3 +13450,12 @@ after a schema change, and a virtual table can prepare writes of its own.
 Only a change in the statement's reprepare counter replaces its target.
 In a batch each statement starts afresh and the last one supplies the
 result, even when it only changes the schema (standard library 14.37).
+
+## Bound the shift a decimal exponent can request
+
+A short exponent can ask the parser to multiply by a huge power of ten
+or the formatter to produce as many zeros. Both a literal and
+`Decimal.parse` therefore accept exponents from −10,000 through 10,000.
+The coefficient can still have as many digits as the author writes.
+The literal checker reads the same bound as the parser so a number the
+compiler accepts cannot fail at run time for exceeding that bound.

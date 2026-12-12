@@ -1,0 +1,20 @@
+import std.math
+
+fn main(): !math.MathError {
+    let large: math.Decimal = 1e10_000
+    let little: math.Decimal = -1.0E-10000
+    assert(large == math.Decimal.parse("+1e+1_0_0_0_0")?)
+    assert(little == math.Decimal.parse("-1e-10000")?)
+    assert("{large}" == "1{"0".repeat(10000)}")
+    assert("{little}" == "-0.{"0".repeat(9999)}1")
+    let long = "1{"0".repeat(10001)}"
+    assert("{math.Decimal.parse(long)?}" == long)
+    for text in ["1e10001", "0e+10_001", "-1.0E-10_001", "1e-10001"] {
+        match math.Decimal.parse(text) {
+            err(math.MathError.NotANumber(input)) => assert(input == text)
+            _ => panic("expected NotANumber for {text}")
+        }
+    }
+}
+
+// expect-exit: 0

@@ -395,6 +395,19 @@ impl<'a> Checker<'a> {
         let maker = if named(self, "math.BigInt") && !text.contains(['.', 'e', 'E']) {
             "math.bigIntOf"
         } else if named(self, "math.Decimal") {
+            // decimalOf assumes its argument parses. Use the same bound as
+            // Decimal.parse without converting the coefficient to a float.
+            if let Some((_, exponent)) = text.split_once(['e', 'E'])
+                && let Some(&ModuleName::Const(id)) = self.names.get("math.MaxDecimalExponent")
+                && let ast::ExprKind::Int { value: limit, .. } = self.consts[id].decl.value.kind
+                && exponent.parse::<i128>().ok().is_none_or(|n| n.unsigned_abs() > limit)
+            {
+                let message = format!(
+                    "the exponent of a math.Decimal literal must be between -{limit} and {limit}. Write the number in full without an exponent"
+                );
+                self.diags.error("E1102", span, message);
+                return Some(Self::error_expr(span));
+            }
             "math.decimalOf"
         } else {
             return None;

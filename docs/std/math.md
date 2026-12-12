@@ -461,6 +461,10 @@ pub fn Decimal.parse(text: String): Decimal ! MathError
 ```
 
 The decimal a text writes: `-12.50`, `1e-3`, `+7`.
+The mantissa and exponent each take one optional sign. Single
+underscores may separate digits. The exponent can range from -10000
+to 10000, inclusive, with no limit on the digits of the coefficient.
+Invalid or out-of-range text gives `MathError.NotANumber(text)`.
 
 #### Decimal.round
 
