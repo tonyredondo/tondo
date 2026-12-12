@@ -2595,12 +2595,13 @@ impl Builder<'_> {
                 let ty = self.place_ty(&place);
                 // `op=` reads the place before its value (5.12): a value
                 // that changes the binding, as `n += bump(var n)`, finds the
-                // old one kept. The checker refuses one that changes a place
-                // with steps (13.8).
+                // old one kept, and an element is read, its bounds checked,
+                // before a value that may act or fail. The checker refuses a
+                // value that changes a place with steps (13.8).
                 let old = op.map(|_| {
                     let mut changed = false;
                     hir::written(value, &mut |root, _| changed |= self.root_local(root) == Some(place.local));
-                    match changed {
+                    match changed || indexed(&place) && !read_late(value, true) {
                         true => self.copy_operand(Operand::Copy(place.clone()), ty, *span),
                         false => Operand::Copy(place.clone()),
                     }
