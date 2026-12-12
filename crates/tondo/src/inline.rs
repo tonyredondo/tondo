@@ -1573,6 +1573,7 @@ fn evaluate_trial(callee: &Body, arg_clues: &[ArgClue], types: &crate::types::Ty
         scoped: Vec::new(),
         arguments: Vec::new(),
         split: Vec::new(),
+        parts: Vec::new(),
         params,
         loans,
         takes: Vec::new(),

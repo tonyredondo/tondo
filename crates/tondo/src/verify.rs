@@ -850,21 +850,32 @@ fn releases(types: &Types, ty: Ty, handle: Handle, held: Holders) -> bool {
 /// Where the code goes on after a statement that may call a function of
 /// `RETHROWS` without asking for the unwinding: the check must follow it at
 /// once, as the lowering writes it after a statement that may panic, and
-/// no pass may take it out. `recover`'s end asks with its own result. A
-/// cleanup makes no check: a panic a task ended with is reported there as
-/// suppressed, the running task already unwinding from another.
+/// no pass may take it out. Only the releases of the other parts of the
+/// same value may come between, as `split` writes the release of a value
+/// it split as one of each of its parts before the value's check
+/// (`Body::parts`): a part let go after another's panic is let go as the
+/// whole value's release lets it go, the task unwinding, its tasks
+/// cancelled and waited for and a second panic reported as suppressed.
+/// Another value let go there would be let go as outside the cleanups, as
+/// a `Process` that is waited for rather than ended.
+/// `recover`'s end asks with its own result. A cleanup makes no check: a
+/// panic a task ended with is reported there as suppressed, the running
+/// task already unwinding from another.
 pub(crate) fn rethrown_unchecked(body: &Body, types: &Types, held: Holders) -> Option<String> {
     let ways = cleanups(body);
     for (index, data) in body.blocks.iter().enumerate() {
         let Some(mut way) = ways[index] else { continue };
         let count = data.stmts.len();
+        let asks = unwinding_check(data).is_some();
         for (at, statement) in data.stmts.iter().enumerate() {
-            let checked = at + 2 == count && unwinding_check(data).is_some();
+            let at_once = asks && at + 2 == count;
+            let checked =
+                at_once || asks && at + 2 < count && parts_between(body, statement, &data.stmts[at + 1..count - 1]);
             // A `defer` run as code goes on may end with a panic of its own,
             // which prevails over the way out that ran it (13.7).
             let ends_defer = matches!(statement, Statement::Assign(_, rvalue, _)
                 if matches!(&**rvalue, Rvalue::Call(hir::Callee::Std(hir::StdFn::DeferEnd), _)));
-            if way == Way::Normal(1) && ends_defer && !checked {
+            if way == Way::Normal(1) && ends_defer && !at_once {
                 return Some(format!(
                     "goes on in b{index} after its statement {at}, the end of a `defer` that ran as code goes on, \
                      without asking for the unwinding"
@@ -890,6 +901,16 @@ pub(crate) fn rethrown_unchecked(body: &Body, types: &Types, held: Holders) -> O
         }
     }
     None
+}
+
+/// Whether `between` lets go only of other parts of the value whose part
+/// `statement` lets go of.
+fn parts_between(body: &Body, statement: &Statement, between: &[Statement]) -> bool {
+    let Statement::Release(released) = statement else { return false };
+    body.parts
+        .iter()
+        .filter(|value| value.contains(&released.local))
+        .any(|value| between.iter().all(|next| matches!(next, Statement::Release(part) if value.contains(&part.local))))
 }
 
 /// A statement of `RETHROWS`'s, in words.
@@ -1338,11 +1359,10 @@ mod tests {
         assert!(read.as_ref().is_some_and(|found| found.contains("where one way moved it")), "{read:?}");
     }
 
-    /// In a program with a `recover`, the release of a task's handle is
-    /// followed by the check for the unwinding, which the rule asks for once
-    /// it is taken out.
-    #[test]
-    fn a_release_that_may_rethrow_is_checked() {
+    /// The MIR of a program whose `recover` lets go of a task's join, run
+    /// on `main`, the block where that release is followed by the check, and
+    /// the place released; the rule finds nothing until `run` changes it.
+    fn released_join(run: impl FnOnce(&mut Body, usize, Place, &dyn Fn(&Body) -> Option<String>)) {
         let dir = std::env::temp_dir().join(format!("tondo-verify-rethrow-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("main.to");
@@ -1354,17 +1374,68 @@ mod tests {
         let mut bodies = crate::lower::lower(program, false, false, None);
         let held = holders(&bodies, &program.types);
         let main = bodies.iter_mut().find(|body| body.name == "main").unwrap();
-        assert_eq!(rethrown_unchecked(main, &program.types, held), None);
-        let block = main.blocks.iter_mut().find(|block| {
+        let rule = |main: &Body| rethrown_unchecked(main, &program.types, held);
+        assert_eq!(rule(main), None);
+        let index = main.blocks.iter().position(|block| {
             let count = block.stmts.len();
             count >= 2 && unwinding_check(block).is_some() && matches!(block.stmts[count - 2], Statement::Release(_))
         });
-        let block = block.expect("a release followed by the check");
-        let (_, next) = unwinding_check(block).unwrap();
-        block.stmts.pop();
-        block.terminator = Terminator::Goto(next);
-        let found = rethrown_unchecked(main, &program.types, held);
-        assert!(found.as_ref().is_some_and(|found| found.contains("tondo_rt_join_release")), "{found:?}");
+        let index = index.expect("a release followed by the check");
+        let count = main.blocks[index].stmts.len();
+        let Statement::Release(released) = main.blocks[index].stmts[count - 2].clone() else { unreachable!() };
+        run(main, index, released, &rule);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A local of the type of `place`'s, as another value or another part.
+    fn another(body: &mut Body, place: &Place) -> Place {
+        body.locals.push(body.locals[place.local.0 as usize]);
+        Place::local(Local(body.locals.len() as u32 - 1))
+    }
+
+    /// In a program with a `recover`, the release of a task's handle is
+    /// followed by the check for the unwinding, which the rule asks for once
+    /// it is taken out. The releases of the other parts of the same value
+    /// may come between, as `split` writes them; another statement may not.
+    #[test]
+    fn a_release_that_may_rethrow_is_checked() {
+        released_join(|main, index, released, rule| {
+            let refused = |main: &Body| {
+                let found = rule(main);
+                assert!(found.as_ref().is_some_and(|found| found.contains("tondo_rt_join_release")), "{found:?}");
+            };
+            let check = main.blocks[index].stmts.len() - 1;
+            let part = another(main, &released);
+            main.parts.push(vec![released.local, part.local]);
+            main.blocks[index].stmts.insert(check, Statement::Release(part.clone()));
+            assert_eq!(rule(main), None);
+            main.blocks[index].stmts[check] = Statement::Retain(part);
+            refused(main);
+            main.blocks[index].stmts.remove(check);
+            let block = &mut main.blocks[index];
+            let (_, next) = unwinding_check(block).unwrap();
+            block.stmts.pop();
+            block.terminator = Terminator::Goto(next);
+            refused(main);
+        });
+    }
+
+    /// Two values let go one after the other before one check: the second
+    /// is let go while the first one's panic waits, outside the cleanups,
+    /// which the rule refuses, as it does a value let go between two parts.
+    #[test]
+    fn two_values_let_go_before_one_check_are_refused() {
+        released_join(|main, index, released, rule| {
+            let check = main.blocks[index].stmts.len() - 1;
+            let other = another(main, &released);
+            main.blocks[index].stmts.insert(check, Statement::Release(other.clone()));
+            let found = rule(main);
+            assert!(found.as_ref().is_some_and(|found| found.contains("tondo_rt_join_release")), "{found:?}");
+            let part = another(main, &released);
+            main.parts.push(vec![released.local, part.local]);
+            main.blocks[index].stmts.insert(check + 1, Statement::Release(part));
+            let found = rule(main);
+            assert!(found.as_ref().is_some_and(|found| found.contains("tondo_rt_join_release")), "{found:?}");
+        });
     }
 }

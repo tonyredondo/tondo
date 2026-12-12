@@ -164,6 +164,10 @@ pub struct Body {
     /// The bindings `split` keeps as a local for each field, which a dump
     /// shows whole from the bindings named after their fields.
     pub split: Vec<Split>,
+    /// The counted parts of each value `split` keeps as locals, which the
+    /// value's release lets go of one after another before its check: the
+    /// verifier reads it (`verify::rethrown_unchecked`), and no code does.
+    pub parts: Vec<Vec<Local>>,
     pub params: Vec<Local>,
     /// Parameters passed as the address of the caller's place (a `mut self`
     /// or `var self` loan); reads and writes go through it.
