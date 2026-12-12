@@ -126,8 +126,9 @@ before it is pushed, with a C compiler for the target in
 mode the other variables of `crates/tondo/tests/cases.rs` choose: one
 case in every mode is a loop over them.
 
-Run `TONDO_CASES_CHECKS=1 cargo test --workspace --test cases cases` in a
-separate pass. It runs each program with `TONDO_CHECKS=1`, as `tondo test
+Before every commit that changes the runtime, the compiler or a case,
+also run `TONDO_CASES_CHECKS=1 cargo test --workspace --test cases cases`,
+in a pass of its own. It runs each program with `TONDO_CHECKS=1`, as `tondo test
 --checks` does for tests. This checks heap blocks, region lifetimes,
 scheduler rules and the order of locks, and keeps each task's recent waits
 and wakes. A lock cycle raises `P0019`. A warning that heap blocks or

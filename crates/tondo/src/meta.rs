@@ -12,6 +12,7 @@ use crate::ast;
 use crate::diag::Diagnostics;
 use crate::modules::{ModuleSource, PackageInfo};
 use crate::source::{SourceMap, Span};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -923,6 +924,33 @@ enum Failure {
     Denied(String),
 }
 
+/// Only the memory checks leave what a provider gives unchanged. Pass
+/// those two, even when requested together, and keep the user's block limit.
+fn provider_checks(read: impl Fn(&str) -> Option<OsString>) -> impl Iterator<Item = (&'static str, OsString)> {
+    let checks = read("TONDO_CHECKS").is_some_and(|value| value == "1");
+    ["TONDO_CHECK_LIFETIMES", "TONDO_HEAP_CHECK", "TONDO_HEAP_CHECK_BLOCKS"].into_iter().filter_map(move |name| {
+        let value = if checks && name != "TONDO_HEAP_CHECK_BLOCKS" { "1".into() } else { read(name)? };
+        Some((name, value))
+    })
+}
+
+#[test]
+fn providers_get_only_the_memory_checks() {
+    let settings = provider_checks(|name| match name {
+        "TONDO_CHECKS" => Some("1".into()),
+        "TONDO_HEAP_CHECK_BLOCKS" => Some("1234".into()),
+        _ => Some("0".into()),
+    });
+    assert_eq!(
+        settings.collect::<Vec<_>>(),
+        [
+            ("TONDO_CHECK_LIFETIMES", OsString::from("1")),
+            ("TONDO_HEAP_CHECK", OsString::from("1")),
+            ("TONDO_HEAP_CHECK_BLOCKS", OsString::from("1234")),
+        ]
+    );
+}
+
 /// Builds the program, or takes it from the cache, and runs it.
 fn run(program: &Path, entry: Entry, request: &str, budgets: Budgets) -> Result<Response, Failure> {
     let executable = build(program, entry).map_err(|why| match why.contains("error[E2108]") {
@@ -939,14 +967,7 @@ fn run(program: &Path, entry: Entry, request: &str, budgets: Budgets) -> Result<
         .env("TONDO_META_RESPONSE", &response_file)
         .env("TONDO_META_STEPS", budgets.steps.to_string())
         .env("TONDO_META_MEMORY", budgets.memory.to_string())
-        // The checks of regions and of the heap, which change nothing a
-        // provider gives, reach it as they reach every program the build's
-        // user runs.
-        .envs(
-            ["TONDO_CHECK_LIFETIMES", "TONDO_HEAP_CHECK", "TONDO_HEAP_CHECK_BLOCKS"]
-                .into_iter()
-                .filter_map(|name| std::env::var_os(name).map(|value| (name, value))),
-        )
+        .envs(provider_checks(|name| std::env::var_os(name)))
         .current_dir(&dir)
         .output();
     let response = std::fs::read(&response_file);
