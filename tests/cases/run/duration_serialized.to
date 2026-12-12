@@ -24,7 +24,7 @@ fn main(): !json.JsonError {
         time.seconds(0),
     ]
     for value in values {
-        let text = json.encode(Run { name: "a", took: value, limit: none })
+        let text = json.encode(Run { name: "a", took: value, limit: none })?
         let back = json.decode[Run](text)?
         console.println("{text} {back.took == value}")
     }

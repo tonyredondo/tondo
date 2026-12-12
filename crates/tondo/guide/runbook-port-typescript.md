@@ -35,7 +35,7 @@ follows; this is what each thing becomes.
 | `cond ? a : b` | `if cond { a } else { b }` |
 | `if (xs.length)`, `if (name)` | `if not xs.isEmpty()`: a condition is a `Bool` |
 | `Number(s)`, `parseInt(s)`, `String(n)` | `Int.parse(s)`, which can fail; `"{n}"` |
-| `JSON.parse(text) as Line`, `JSON.stringify(x)` | `json.decode[Line](text)`, which checks it; `json.encode(x)` |
+| `JSON.parse(text) as Line`, `JSON.stringify(x)` | `json.decode[Line](text)`, which checks it; `json.encode(x)?` |
 | `import { f } from "./orders"`, `export` | `import app.orders`, then `orders.f`; `pub` |
 | `describe`, `it`, `expect(x).toBe(y)` | `test name { assert(x == y) }`, in `orders_test.to` |
 | `console.log(x)` | `console.println("{x}")` |

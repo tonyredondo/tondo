@@ -911,12 +911,12 @@ type Person = {
     email: String?
 }
 
-fn main() {
+fn main(): !json.JsonError {
     let text = r"""{"name": "Ada", "age": 36, "languages": ["en", "fr"]}"""
     match json.decode[Person](text) {
         ok(person) => {
             console.println("{person.name}, {person.age}, {person.languages}, {person.email}")
-            console.println(json.encode(person with { age: 37 }))
+            console.println(json.encode(person with { age: 37 })?)
         }
         err(error) => console.println("{error}")
     }

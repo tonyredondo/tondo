@@ -1,0 +1,156 @@
+// RFC 8785, Appendix B. Keep every bit pattern through the public
+// writer as well as the runtime formatter. The two non-finite rows
+// and negative infinity must report a range error.
+import std.io
+import std.json
+import std.math
+import std.serialization
+
+fn rejected[T](result: T ! json.JsonError, kind: json.ErrorKind) {
+    match result {
+        ok(_) => panic("invalid canonical JSON accepted")
+        err(error) => {
+            assert(error.kind == kind, "{error}")
+            if kind == json.ErrorKind.Range {
+                assert(error.message.contains("text"), "{error}")
+            }
+        }
+    }
+}
+
+fn inexact[T: serialization.Encode](value: T) {
+    rejected(json.encode(value, canonical: true), json.ErrorKind.Range)
+    let buffer = io.Buffer()
+    rejected(json.encodeTo(value, buffer.writer(), canonical: true), json.ErrorKind.Range)
+    assert(buffer.length() == 0)
+}
+
+fn main(): !json.JsonError {
+    let samples: Array[(UInt, String)] = [
+        (0x0000000000000000, "0"),
+        (0x8000000000000000, "0"),
+        (0x0000000000000001, "5e-324"),
+        (0x8000000000000001, "-5e-324"),
+        (0x7fefffffffffffff, "1.7976931348623157e+308"),
+        (0xffefffffffffffff, "-1.7976931348623157e+308"),
+        (0x4340000000000000, "9007199254740992"),
+        (0xc340000000000000, "-9007199254740992"),
+        (0x4430000000000000, "295147905179352830000"),
+        (0x44b52d02c7e14af5, "9.999999999999997e+22"),
+        (0x44b52d02c7e14af6, "1e+23"),
+        (0x44b52d02c7e14af7, "1.0000000000000001e+23"),
+        (0x444b1ae4d6e2ef4e, "999999999999999700000"),
+        (0x444b1ae4d6e2ef4f, "999999999999999900000"),
+        (0x444b1ae4d6e2ef50, "1e+21"),
+        (0x3eb0c6f7a0b5ed8c, "9.999999999999997e-7"),
+        (0x3eb0c6f7a0b5ed8d, "0.000001"),
+        (0x41b3de4355555553, "333333333.3333332"),
+        (0x41b3de4355555554, "333333333.33333325"),
+        (0x41b3de4355555555, "333333333.3333333"),
+        (0x41b3de4355555556, "333333333.3333334"),
+        (0x41b3de4355555557, "333333333.33333343"),
+        (0xbecbf647612f3696, "-0.0000033333333333333333"),
+        (0x43143ff3c1cb0959, "1424953923781206.2"),
+    ]
+    for (bits, expected) in samples {
+        let value = Float.fromBits(bits)
+        let actual = json.encode(value, canonical: true)?
+        assert(actual == expected, "{bits} gave {actual}, expected {expected}")
+    }
+
+    for value in [
+        Float.fromBits(0x7fffffffffffffff),
+        Float.fromBits(0x7ff0000000000000),
+        Float.fromBits(0xfff0000000000000),
+    ] {
+        assert(json.encode(value)? == "null")
+        rejected(json.encode(value, canonical: true), json.ErrorKind.Range)
+        let out = json.writer(canonical: true)
+        out.float(value)
+        rejected(out.finish(), json.ErrorKind.Range)
+    }
+
+    let big: Int = 9007199254740993
+    assert(json.encode(big)? == "9007199254740993")
+    inexact(big)
+    inexact(0 - big)
+    inexact(Int.Max)
+    inexact(Int.Min)
+    let power: Int = 1152921504606846976
+    inexact(power)
+    inexact(0 - power)
+    assert(json.encode(big - 1, canonical: true)? == "9007199254740992")
+    assert(json.encode(1 - big, canonical: true)? == "-9007199254740992")
+    let cents: math.Decimal = 0.1
+    let fraction: math.Decimal = 0.10000000000000000001
+    let zero: math.Decimal = 0
+    assert(json.encode(cents, canonical: true)? == "0.1")
+    assert(json.encode(zero - cents, canonical: true)? == "-0.1")
+    inexact(fraction)
+    inexact(zero - fraction)
+    for sign in ["", "-"] {
+        for digits in [
+            "9007199254740993",
+            "9007199254740993.0",
+            "9007199254740993e0",
+            "90071992547409930e-1",
+            "9223372036854775807",
+            "295147905179352825857",
+            "295147905179352825856",
+            "1424953923781206.25",
+            "0.10000000000000000001",
+            "1e400",
+            "1e99999999999999999999999",
+            "1e-99999999999999999999999",
+        ] {
+            let text = "{sign}{digits}"
+            inexact(json.number(text)?)
+            inexact(json.raw(text)?)
+        }
+        for (number, expected) in [
+            ("295147905179352830000", "295147905179352830000"),
+            ("1e-7", "1e-7"),
+            ("1e-6", "0.000001"),
+            ("1e20", "100000000000000000000"),
+            ("1000000000000000000000", "1e+21"),
+            ("1e21", "1e+21"),
+            ("0.0100e+1", "0.1"),
+            ("1424953923781206.20", "1424953923781206.2"),
+        ] {
+            let text = "{sign}{number}"
+            assert(json.encode(json.number(text)?, canonical: true)? == "{sign}{expected}")
+            assert(json.encode(json.raw(text)?, canonical: true)? == "{sign}{expected}")
+        }
+    }
+    for text in ["-0", "0.00e99999999999999999999999"] {
+        assert(json.encode(json.number(text)?, canonical: true)? == "0")
+        assert(json.encode(json.raw(text)?, canonical: true)? == "0")
+    }
+
+    let held = json.raw(r"""{"z":[1e-7,1.50],"a":{"\ue000":1,"\ud83d\ude00":2},"b":"<>&"}""")?
+    let expected = r"""{"a":{"😀":2,"":1},"b":"<>&","z":[1e-7,1.5]}"""
+    assert(json.encode(held, pretty: true, canonical: true, htmlSafe: true)? == expected)
+    let duplicate = json.decode[json.Raw](r"""{"a":1,"\u0061":2}""", allowDuplicateKeys: true)?
+    rejected(json.encode(duplicate, canonical: true), json.ErrorKind.Syntax)
+    let buffer = io.Buffer()
+    let stream = json.writerTo(buffer.writer(), canonical: true)
+    stream.beginObject()
+    stream.key("x")
+    stream.int(1)
+    stream.key("x")
+    stream.int(big)
+    stream.endObject()
+    rejected(stream.flush(), json.ErrorKind.Syntax)
+    assert(buffer.length() == 0)
+    rejected(json.encodeTo(big, buffer.writer(), canonical: true), json.ErrorKind.Range)
+    assert(buffer.length() == 0)
+    json.encodeTo(held, buffer.writer(), canonical: true)?
+    assert(buffer.text().expect("UTF-8") == expected)
+
+    let (sink, source) = io.pipe()
+    source.close().expect("close")
+    rejected(json.encodeTo(held, sink, canonical: true), json.ErrorKind.Io)
+    rejected(json.encodeTo(held, sink), json.ErrorKind.Io)
+}
+
+// expect-exit: 0

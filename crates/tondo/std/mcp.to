@@ -202,7 +202,7 @@ type RpcFailure = {
 }
 
 fn quote(text: String): String {
-    __json.encode(text)
+    __json.encode(text).expect("noncanonical JSON text")
 }
 
 fn failure(id: String, code: Int, message: String): String {
@@ -216,7 +216,7 @@ fn reply(state: Served, line: String): String? {
         err(problem) => return failure("null", -32700, "not JSON: {problem}")
     }
     let id = match message.get("id") {
-        some(id) => __json.encode(id)
+        some(id) => __json.encode(id).expect("noncanonical JSON text")
         none => return none
     }
     let method = match message.field("method").asText() {

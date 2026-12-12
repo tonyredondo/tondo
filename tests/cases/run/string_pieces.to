@@ -25,7 +25,7 @@ fn sendWords(out: Sender[String]) {
     out.close()
 }
 
-fn main() {
+fn main(): !json.JsonError {
     // Kept after the array goes.
     let kept = longest("ab,cdef,g".split(","))
     console.println("{kept} {kept.length()}")
@@ -55,7 +55,7 @@ fn main() {
     // To C and back, and to JSON.
     let line = "x=1\ny=22\n".lines()[1]
     let c = ffi.toCString(line)
-    console.println("{unsafe { ffi.fromCString(c) }} {json.encode(line.split("="))}")
+    console.println("{unsafe { ffi.fromCString(c) }} {json.encode(line.split("="))?}")
     unsafe { ffi.free(c) }
     // A long piece, indexed after its array went.
     let long = "{"x".repeat(70)}é{"y".repeat(10)},short".split(",")[0]

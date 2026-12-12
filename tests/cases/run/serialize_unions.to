@@ -28,10 +28,10 @@ fn main(): !json.JsonError {
         span: (7, "seven")
         at: Point { x: 1, y: 2 }
     }
-    let text = json.encode(reply)
+    let text = json.encode(reply)?
     console.println(text)
     let back = json.decode[Reply](text)?
-    console.println("{back.data} {back.span} {json.encode(back.at)}")
+    console.println("{back.data} {back.span} {json.encode(back.at)?}")
     console.println("{yaml.decode[Reply](yaml.encode(reply)).expect("yaml") == reply}")
     for number in ["3", "3.5"] {
         match json.decode[Int | Float](number)? {
@@ -46,7 +46,7 @@ fn main(): !json.JsonError {
         }
     }
     let mixed = json.decode[Map[String, Int | json.Value]](r"""{"a": 1, "b": [true]}""")?
-    console.println(json.encode(mixed))
+    console.println(json.encode(mixed)?)
     // The nearest member's failure, or the members it expected.
     for wrong in ["true", r"""{"x": 1}""", "[1, \"x\", 3]"] {
         match json.decode[Point | String](wrong) {

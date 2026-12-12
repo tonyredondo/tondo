@@ -524,7 +524,7 @@ impl serialization.Encode for Point {
     }
 }
 
-console.println(json.encode([Point { x: 1, y: 2 }, Point { x: 3, y: 4 }]))
+console.println(json.encode([Point { x: 1, y: 2 }, Point { x: 3, y: 4 }])?)
 ```
 
 ### Encode
@@ -562,7 +562,7 @@ impl serialization.Encode for Level {
 pub type Alarm = { name: String, level: Level }
 
 let alarm = Alarm { name: "disk", level: Level.High }
-console.println(json.encode(alarm))
+console.println(json.encode(alarm)?)
 console.print(yaml.encode(alarm))
 ```
 
@@ -620,7 +620,7 @@ import std.serialization
 pub type Blob = { name: String, data: serialization.Bytes }
 
 let blob = Blob { name: "key", data: serialization.Bytes([1, 2, 255]) }
-console.println(json.encode(blob))
+console.println(json.encode(blob)?)
 console.println("{messagepack.encode(blob).length()} bytes in MessagePack")
 ```
 

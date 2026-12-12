@@ -45,7 +45,7 @@ fn main(): !(json.JsonError | time.TimeError) {
     let second = spawn once.getOrInit(later)
     console.println("{first.wait()} {second.wait()}")
     let stamp = Stamp { at: time.zone("Europe/Madrid")?.at(2026, 10, 31, hour: 9)? }
-    let text = json.encode(stamp)
+    let text = json.encode(stamp)?
     console.println("{text} {json.decode[Stamp](text)?.at}")
 }
 

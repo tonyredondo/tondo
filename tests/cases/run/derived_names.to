@@ -196,11 +196,11 @@ fn id(): Int {
     1
 }
 
-fn main() {
+fn main(): !json.JsonError {
     let point: Point = json.decode("{{\"x\": 1}}") ?? Point { x: 0 }
     let shape: Shape = json.decode("{{\"Rect\": {{\"w\": 2, \"h\": 3}}}}") ?? Shape.Dot
     console.println(
-        "{json.encode(point)} {json.encode(shape)} {point.reflectShow(false)} {shape.reflectVariant()}",
+        "{json.encode(point)?} {json.encode(shape)?} {point.reflectShow(false)} {shape.reflectVariant()}",
     )
     let user = User {
         name: "Ada"

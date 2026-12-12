@@ -68,7 +68,7 @@ pub fn Reply.json[T: __serialization.Encode](value: T, status: Int = 200): Reply
     Reply {
         code: status
         headerList: ["content-type", "application/json"]
-        payload: Payload.Text(__json.encode(value))
+        payload: Payload.Text(__json.encode(value).expect("noncanonical JSON text"))
     }
 }
 
@@ -259,11 +259,12 @@ fn problemReply(problem: Problem): Reply {
     if not problem.violations.isEmpty() {
         let each = problem.violations.map(
             violation =>
-                "{{\"path\":{__json.encode(violation.path)},\"message\":{__json.encode(violation.message)}}}",
+                "{{\"path\":{__json.encode(violation.path).expect("noncanonical JSON text")},\"message\":{__json.encode(violation.message).expect("noncanonical JSON text")}}}",
         )
         errors = ",\"errors\":[{each.join(",")}]"
     }
-    let body = "{{\"status\":{problem.status},\"detail\":{__json.encode(detail)}{errors}}}"
+    let body =
+        "{{\"status\":{problem.status},\"detail\":{__json.encode(detail).expect("noncanonical JSON text")}{errors}}}"
     Reply {
         code: problem.status
         headerList: ["content-type", "application/problem+json"]

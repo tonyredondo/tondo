@@ -3626,6 +3626,7 @@ const READING_OBJECTS: &[&str] = &[
     "tondo_rt_json_write_string",
     "tondo_rt_json_write_word",
     "tondo_rt_json_writer_error",
+    "tondo_rt_json_writer_error_kind",
     "tondo_rt_msgpack_bytes",
     "tondo_rt_msgpack_fail",
     "tondo_rt_msgpack_failure",

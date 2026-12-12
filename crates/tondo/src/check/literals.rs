@@ -1496,7 +1496,7 @@ impl<'a> Checker<'a> {
                 "a set is `Set[1, 2]`, and an empty one `Set[T]()`".into()
             }
             "JSON" => {
-                "`json.encode(value)` writes JSON and `json.decode[T](text)` reads it, after `import std.json`".into()
+                "`json.encode(value)?` writes JSON and `json.decode[T](text)` reads it, after `import std.json`".into()
             }
             "Math" => {
                 "a number has its functions as methods, as `x.floor()` and `x.abs()`, and `std.math` the rest".into()

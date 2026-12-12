@@ -4,7 +4,7 @@
 
 use super::io::{StreamObject, retain, run, tondo_rt_stream_release};
 use super::{LIVE_OBJECTS, OpenPieces, POSITIONED_FROM, Str, str_bytes, str_new, str_text};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -956,11 +956,36 @@ pub unsafe extern "C" fn tondo_rt_json_reader_release(object: *mut ReaderObject)
 // Writer
 // ---------------------------------------------------------------------------
 
-/// A value kept for canonical output, which sorts keys at the end.
+mod canonical;
+
+/// RFC 8785 sorts names by UTF-16 code unit. The same index catches
+/// repeated names as soon as the writer receives the second key.
+#[derive(Default, Eq, PartialEq)]
+struct Key(String);
+
+impl Ord for Key {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.encode_utf16().cmp(other.0.encode_utf16())
+    }
+}
+
+impl PartialOrd for Key {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// A value kept until the entire canonical document is valid.
 enum Tree {
     Leaf(String),
     Array(Vec<Tree>),
-    Object(Vec<(String, Tree)>),
+    Object(BTreeMap<Key, Tree>),
+}
+
+enum WriteError {
+    Io(String),
+    Range(&'static str),
+    Syntax(String),
 }
 
 struct Writer {
@@ -974,12 +999,12 @@ struct Writer {
     /// just written.
     open: Vec<(bool, bool)>,
     /// Canonical output: the containers being built, and finished roots.
-    stack: Vec<(Tree, Option<String>)>,
+    stack: Vec<(Tree, Option<Key>)>,
     root: Option<Tree>,
-    pending_key: Option<String>,
+    pending_key: Option<Key>,
     /// The stream output goes to as it grows, and its first failure.
     sink: Option<Source>,
-    failed: Option<String>,
+    failed: Option<WriteError>,
 }
 
 #[repr(C)]
@@ -1059,12 +1084,11 @@ fn quote(out: &mut String, text: &str, html: bool) {
     out.push('"');
 }
 
-/// A float as JSON: shortest round trip, `null` when it is not finite.
+/// Ordinary JSON uses the shortest round trip and `null` for a non-finite float.
 fn float_text(value: f64) -> String {
     if !value.is_finite() {
         return "null".into();
     }
-    // ECMAScript's number to string, which RFC 8785 uses.
     if value == 0.0 {
         return "0".into();
     }
@@ -1117,19 +1141,52 @@ impl Writer {
         self.out.push_str(text);
     }
 
+    fn syntax(&mut self, message: &'static str) {
+        self.failed.get_or_insert_with(|| WriteError::Syntax(message.into()));
+    }
+
+    fn accepts_value(&mut self) -> bool {
+        if self.failed.is_some() {
+            return false;
+        }
+        match self.stack.last() {
+            None if self.root.is_some() => self.syntax("write only one top-level JSON value"),
+            Some((Tree::Object(_), _)) if self.pending_key.is_none() => {
+                self.syntax("write a JSON object key before its value");
+            }
+            _ => return true,
+        }
+        false
+    }
+
+    fn canonical_number(&mut self, text: Result<String, &'static str>) {
+        match text {
+            Ok(number) => self.leaf(number),
+            Err(message) if self.accepts_value() => self.failed = Some(WriteError::Range(message)),
+            Err(_) => {}
+        }
+    }
+
     fn add(&mut self, tree: Tree) {
-        let key = self.pending_key.take();
+        if !self.accepts_value() {
+            return;
+        }
         match self.stack.last_mut() {
             Some((Tree::Array(items), _)) => items.push(tree),
-            Some((Tree::Object(members), _)) => members.push((key.unwrap_or_default(), tree)),
+            Some((Tree::Object(members), _)) => {
+                members.insert(self.pending_key.take().expect("checked the key"), tree);
+            }
             _ => self.root = Some(tree),
         }
     }
 
     fn begin(&mut self, object: bool) {
         if self.canonical {
+            if !self.accepts_value() {
+                return;
+            }
             let key = self.pending_key.take();
-            let tree = if object { Tree::Object(Vec::new()) } else { Tree::Array(Vec::new()) };
+            let tree = if object { Tree::Object(BTreeMap::new()) } else { Tree::Array(Vec::new()) };
             self.stack.push((tree, key));
             return;
         }
@@ -1140,10 +1197,17 @@ impl Writer {
 
     fn end(&mut self, object: bool) {
         if self.canonical {
-            if let Some((tree, key)) = self.stack.pop() {
-                self.pending_key = key;
-                self.add(tree);
+            let Some((tree, key)) = self.stack.pop() else {
+                return self.syntax("start a JSON object or array before closing it");
+            };
+            if matches!(tree, Tree::Object(_)) != object {
+                return self.syntax("close the JSON container with its matching end");
             }
+            if self.pending_key.is_some() {
+                return self.syntax("write a value after the JSON object key");
+            }
+            self.pending_key = key;
+            self.add(tree);
             return;
         }
         if let Some((members, _)) = self.open.pop()
@@ -1158,7 +1222,19 @@ impl Writer {
 
     fn key(&mut self, name: &str) {
         if self.canonical {
-            self.pending_key = Some(name.into());
+            let Some((Tree::Object(members), _)) = self.stack.last() else {
+                return self.syntax("write a JSON key only inside an object");
+            };
+            if self.pending_key.is_some() {
+                return self.syntax("write a value before the next JSON object key");
+            }
+            let key = Key(name.into());
+            if members.contains_key(&key) {
+                self.failed.get_or_insert_with(|| {
+                    WriteError::Syntax(format!("duplicate JSON key `{name}`. Write each name only once"))
+                });
+            }
+            self.pending_key = Some(key);
             return;
         }
         self.separator();
@@ -1186,12 +1262,17 @@ impl Writer {
         if self.failed.is_none()
             && let Err(error) = run(sink.0, move |s| s.write(&data))
         {
-            self.failed = Some(format!("cannot write the stream: {error}"));
+            self.failed = Some(WriteError::Io(format!("cannot write the stream: {error}")));
         }
     }
 
     fn finish(&mut self) -> String {
-        if let Some(root) = self.root.take() {
+        if self.canonical && (self.root.is_none() || !self.stack.is_empty()) {
+            self.syntax("write one complete JSON value before finishing");
+        }
+        if let Some(root) = self.root.take()
+            && self.failed.is_none()
+        {
             fn emit(tree: &Tree, out: &mut String) {
                 match tree {
                     Tree::Leaf(text) => out.push_str(text),
@@ -1206,15 +1287,12 @@ impl Writer {
                         out.push(']');
                     }
                     Tree::Object(members) => {
-                        // RFC 8785 orders keys by their UTF-16 code units.
-                        let mut members: Vec<&(String, Tree)> = members.iter().collect();
-                        members.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
                         out.push('{');
                         for (index, (key, value)) in members.iter().enumerate() {
                             if index > 0 {
                                 out.push(',');
                             }
-                            quote(out, key, false);
+                            quote(out, &key.0, false);
                             out.push(':');
                             emit(value, out);
                         }
@@ -1230,7 +1308,7 @@ impl Writer {
                 && self.failed.is_none()
                 && let Err(error) = run(sink.0, |s| s.flush())
             {
-                self.failed = Some(format!("cannot write the stream: {error}"));
+                self.failed = Some(WriteError::Io(format!("cannot write the stream: {error}")));
             }
         }
         std::mem::take(&mut self.out)
@@ -1316,7 +1394,23 @@ pub unsafe extern "C" fn tondo_rt_json_writer_error(
     object: *mut WriterObject,
     region: *mut crate::regions::Region,
 ) -> *mut Str {
-    crate::strings::str_in(region, writer(object).failed.clone().unwrap_or_default().as_bytes())
+    let writer = writer(object);
+    let message = match &writer.failed {
+        None => "",
+        Some(WriteError::Io(message) | WriteError::Syntax(message)) => message.as_str(),
+        Some(WriteError::Range(message)) => message,
+    };
+    crate::strings::str_in(region, message.as_bytes())
+}
+
+/// The kind used by Writer.finish and Writer.flush in std.json.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_json_writer_error_kind(object: *mut WriterObject) -> i64 {
+    match writer(object).failed {
+        Some(WriteError::Range(_)) => 1,
+        Some(WriteError::Syntax(_)) => 2,
+        _ => 0,
+    }
 }
 
 /// Writes a scalar: 0 null, 1 true, 2 false.
@@ -1329,7 +1423,11 @@ pub unsafe extern "C" fn tondo_rt_json_write_word(object: *mut WriterObject, wor
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_json_write_int(object: *mut WriterObject, value: i64) {
     let mut digits = [0u8; 20];
-    writer(object).leaf_text(decimal(value, &mut digits));
+    let mut w = writer(object);
+    if w.canonical {
+        return w.canonical_number(canonical::integer(value));
+    }
+    w.leaf_text(decimal(value, &mut digits));
 }
 
 /// The decimal digits of an integer, written from the end of `buffer`.
@@ -1357,7 +1455,10 @@ pub unsafe extern "C" fn tondo_rt_json_write_float(object: *mut WriterObject, va
     let mut w = writer(object);
     // A float of the usual size is written from the stack, without a
     // string of its own for each.
-    if !w.canonical && (1e-7..1e21).contains(&value.abs()) {
+    if w.canonical {
+        return w.canonical_number(canonical::float(value));
+    }
+    if (1e-7..1e21).contains(&value.abs()) {
         let mut text = Short { bytes: [0; 32], length: 0 };
         if write!(text, "{value}").is_ok() {
             return w.leaf_text(text.as_str());
@@ -1393,7 +1494,7 @@ impl std::fmt::Write for Short {
 pub unsafe extern "C" fn tondo_rt_json_write_number(object: *mut WriterObject, text: *const Str) {
     let text = unsafe { str_text(&text) };
     let mut w = writer(object);
-    if w.canonical { w.leaf(float_text(text.parse().unwrap_or(f64::NAN))) } else { w.leaf_text(text) }
+    if w.canonical { w.canonical_number(canonical::number(text)) } else { w.leaf_text(text) }
 }
 
 #[unsafe(no_mangle)]
@@ -1480,10 +1581,7 @@ pub unsafe extern "C" fn tondo_rt_json_write_raw(object: *mut WriterObject, text
             NULL => w.leaf("null".into()),
             TRUE => w.leaf("true".into()),
             FALSE => w.leaf("false".into()),
-            NUMBER => {
-                let text = float_text(r.text.parse().unwrap_or(f64::NAN));
-                w.leaf(text)
-            }
+            NUMBER => w.canonical_number(canonical::number(&r.text)),
             STRING => {
                 let mut quoted = String::new();
                 quote(&mut quoted, &r.text, w.html);
@@ -1493,11 +1591,12 @@ pub unsafe extern "C" fn tondo_rt_json_write_raw(object: *mut WriterObject, text
             END_ARRAY => w.end(false),
             BEGIN_OBJECT => w.begin(true),
             END_OBJECT => w.end(true),
-            KEY => {
-                let key = r.text.clone();
-                w.key(&key)
+            KEY => w.key(&r.text),
+            END => break,
+            _ => {
+                w.syntax("write one complete JSON value as raw JSON");
+                break;
             }
-            _ => break,
         }
     }
 }

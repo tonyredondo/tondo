@@ -404,9 +404,9 @@ type Account = {
     token: String
 }
 
-fn main() {
+fn main(): !json.JsonError {
     let account = Account { userId: 7, nickname: none, cached: 99, token: "s3cret" }
-    console.println(json.encode(account))
+    console.println(json.encode(account)?)
 }
 ```
 

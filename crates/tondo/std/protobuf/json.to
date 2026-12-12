@@ -14,7 +14,7 @@ import std.time as __time
 pub fn toJson[T: Message](message: T, protoNames: Bool = false): String ! ProtobufError {
     let out = JsonWriter { json: __json.writer(), protoNames }
     message.writeJson(out)?
-    out.json.finish()
+    out.json.finish().expect("noncanonical JSON text")
 }
 
 /// The message a JSON text gives, as proto3's mapping reads it: fields by

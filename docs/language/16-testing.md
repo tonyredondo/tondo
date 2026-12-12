@@ -350,7 +350,7 @@ type Point = { x: Int, y: Int }
 test encoding {
     for size in [10, 1_000] {
         let points = (0..size).map(n => Point { x: n, y: n * 2 }).collect()
-        let text = testing.bench("encode {size} points", () => json.encode(points))
+        let text = testing.bench("encode {size} points", () => json.encode(points))?
         assert(json.decode[Array[Point]](text) == ok(points))
     }
 }
@@ -394,9 +394,9 @@ type Order = { id: Int, items: Array[String], note: String? }
 test ordersSurviveARoundTrip {
     let seeds = [Order { id: 1, items: ["tea"], note: none }]
     testing.fuzz("round trip", seeds, (order: Order) {
-        let text = json.encode(order)
+        let text = json.encode(order)?
         assert(json.decode[Order](text) == ok(order))
-    })
+    })?
 }
 ```
 

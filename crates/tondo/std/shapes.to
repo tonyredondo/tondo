@@ -150,7 +150,7 @@ pub fn numeric(value: __reflect.Value): Bool {
 pub fn jsonOf(value: __reflect.Value): String {
     let kind = value.typeName()
     if kind == "String" {
-        return __json.encode(value.to[String]() ?? "")
+        return __json.encode(value.to[String]() ?? "").expect("noncanonical JSON text")
     }
     if kind == "Bool" or numeric(value) {
         return "{value}"
@@ -162,7 +162,12 @@ pub fn jsonOf(value: __reflect.Value): String {
         }
     }
     if kind.startsWith("Map[") {
-        let members = value.entries().map(entry => "{__json.encode("{entry.0}")}:{jsonOf(entry.1)}")
+        let members = value
+            .entries()
+            .map(
+                entry =>
+                    "{__json.encode("{entry.0}").expect("noncanonical JSON text")}:{jsonOf(entry.1)}",
+            )
         return "{{{members.join(",")}}}"
     }
     if kind.startsWith("Array[") or kind.startsWith("Set[") or kind.startsWith("Deque[") {
@@ -170,7 +175,9 @@ pub fn jsonOf(value: __reflect.Value): String {
     }
     let fields = value.fields()
     match value.variant().map(name => externalVariant(value.typeInfo(), name)) {
-        some(name) if fields.isEmpty() and value.elements().isEmpty() => return __json.encode(name)
+        some(name) if fields.isEmpty() and value.elements().isEmpty() => return __json
+            .encode(name)
+            .expect("noncanonical JSON text")
         some(name) if fields.isEmpty() => {
             let items = value.elements()
             let payload = if items.length() == 1 {
@@ -178,7 +185,7 @@ pub fn jsonOf(value: __reflect.Value): String {
             } else {
                 "[{items.map(jsonOf).join(",")}]"
             }
-            return "{{{__json.encode(name)}:{payload}}}"
+            return "{{{__json.encode(name).expect("noncanonical JSON text")}:{payload}}}"
         }
         _ => {}
     }
@@ -193,18 +200,19 @@ pub fn jsonOf(value: __reflect.Value): String {
                 let external =
                     declared.find(f => f.name() == field.name).map(f => f.externalName()) ??
                         field.name
-                "{__json.encode(external)}:{jsonOf(field.value)}"
+                "{__json.encode(external).expect("noncanonical JSON text")}:{jsonOf(field.value)}"
             },
         )
         let object = "{{{members.join(",")}}}"
         // A variant with fields is an object of one key, its name, as
         // `std.json` writes it.
         return match value.variant() {
-            some(name) => "{{{__json.encode(externalVariant(value.typeInfo(), name))}:{object}}}"
+            some(name) =>
+                "{{{__json.encode(externalVariant(value.typeInfo(), name)).expect("noncanonical JSON text")}:{object}}}"
             none => object
         }
     }
-    __json.encode("{value}")
+    __json.encode("{value}").expect("noncanonical JSON text")
 }
 
 /// The name outside the program of the variant `name` of an enum: its
@@ -220,7 +228,7 @@ pub fn fromJson(
     place: String,
 ): __reflect.Value ! String {
     let wrong = (expected: String) {
-        "`{place}` is {__json.encode(json)}, and should be {expected}"
+        "`{place}` is {__json.encode(json).expect("noncanonical JSON text")}, and should be {expected}"
     }
     match info.kind() {
         __reflect.TypeKind.Primitive(kind) => {

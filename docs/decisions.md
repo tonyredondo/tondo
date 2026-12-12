@@ -13547,3 +13547,23 @@ later error or leave unread replies for the next caller. Adding `LIMIT`
 would change the SQL and could change what it does. An incomplete read
 costs the connection. A caller that needs to inspect the other rows in
 middleware uses `query`.
+
+## Canonical JSON can fail
+
+Signing a document requires the same bytes from every writer. In
+canonical mode the JSON writer orders names by UTF-16 code unit and
+rejects a repeated name before it can replace an earlier value. It uses
+the shortest round-tripping digits from `zmij` with the decimal point and
+exponent that ECMAScript specifies. The same rules apply to a number
+written directly and to one inside `Raw`.
+
+Even an exact conversion to a double can change the integer the shortest
+text names. For example, ECMAScript writes 2^60 as `1152921504606847000`.
+Except for a `Float`, compare the exact input with the number in the
+output. Comparing digits and powers of ten handles fractions and exponents
+without expanding them. A change of value fails with `Range`, as does a
+non-finite float. Ordinary JSON keeps writing non-finite floats as `null`.
+`encode` and `finish` therefore return `String ! JsonError`. A canonical
+stream writer validates the entire document before sending bytes. Its
+`flush` and `encodeTo` report the first encoding or I/O error. Snapshots
+use ordinary JSON text and retain their existing format.

@@ -15,7 +15,7 @@ type Ids = { trace: UInt128, span: UInt, small: Int8, ratio: Float32, delta: Int
 
 fn main(): Unit ! json.JsonError {
     let ids = Ids { trace: UInt128.Max, span: UInt.Max, small: -5, ratio: 0.1, delta: Int128.Min }
-    let text = json.encode(ids)
+    let text = json.encode(ids)?
     console.println(text)
     let back = json.decode[Ids](text)?
     console.println("{back.trace == ids.trace} {back.span} {back.small} {back.ratio} {back.delta == ids.delta}")

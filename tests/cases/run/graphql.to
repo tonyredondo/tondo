@@ -79,14 +79,14 @@ pub fn Mutation.addUser(self, user: NewUser): User {
     )
 }
 
-fn main() {
+fn main(): !json.JsonError {
     let users = sync.Mutex(
         [User { id: 1, name: "Ada", email: some("ada@example.com"), role: Role.Admin }],
     )
     let schema = graphql.schema(Query { users }).mutation(Mutation { users })
     console.print(schema.sdl())
     let run = (document: String) {
-        console.println(json.encode[json.Value](schema.execute(document)))
+        console.println(json.encode[json.Value](schema.execute(document)).expect("response JSON"))
     }
     run(r"""{ user(id: 1) { name email role posts(first: 1) { title } } }""")
     run(
@@ -104,7 +104,7 @@ fn main() {
                 r"query Q($id: Int!) { user(id: $id) { name } }",
                 variables: ["id": json.parse("1") ?? json.Value.Null],
             ),
-        ),
+        )?,
     )
     run(r"""{ user(id: 1) { posts(first: 1) { score } } }""")
 }

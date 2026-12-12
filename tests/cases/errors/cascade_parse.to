@@ -4,9 +4,9 @@
 import std.console
 import std.json
 
-fn main() {
+fn main(): !json.JsonError {
     let x = json.encode([1, 2]
-    console.println(x)
+    console.println(x?)
 }
 
 // expect-error: E0004 expected `)`, found identifier `console`

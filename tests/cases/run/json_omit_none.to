@@ -24,18 +24,18 @@ pub type Query = {
 
 fn main(): !json.JsonError {
     let profile = Profile { name: "Ana", nickname: none, email: none }
-    console.println(json.encode(profile))
-    console.println(json.encode(Profile { name: "Ana", nickname: some("an"), email: some("a@b") }))
-    console.println(json.encode(Query { text: some("x"), page: none, tags: none }))
-    console.println(json.encode(Query { text: none, page: none, tags: none }))
+    console.println(json.encode(profile)?)
+    console.println(json.encode(Profile { name: "Ana", nickname: some("an"), email: some("a@b") })?)
+    console.println(json.encode(Query { text: some("x"), page: none, tags: none })?)
+    console.println(json.encode(Query { text: none, page: none, tags: none })?)
     console.print(yaml.encode(Query { text: none, page: some(2), tags: none }))
     let back: Profile = json.decode("{{\"name\": \"Bo\", \"email\": null}}")?
     console.println("{back.name} {back.nickname} {back.email}")
     let script = ["html": "</script><b>&</b>"]
-    console.println(json.encode(script))
-    console.println(json.encode(script, htmlSafe: true))
-    console.println(json.encode("\u{2028}\u{2029}", htmlSafe: true))
-    let decoded: Map[String, String] = json.decode(json.encode(script, htmlSafe: true))?
+    console.println(json.encode(script)?)
+    console.println(json.encode(script, htmlSafe: true)?)
+    console.println(json.encode("\u{2028}\u{2029}", htmlSafe: true)?)
+    let decoded: Map[String, String] = json.decode(json.encode(script, htmlSafe: true)?)?
     console.println("{decoded == script}")
 }
 

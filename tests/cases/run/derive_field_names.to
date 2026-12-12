@@ -7,9 +7,9 @@ import std.time
 
 type Note = { text: String, math: Int }
 
-fn main() {
+fn main(): !json.JsonError {
     let note = Note { text: "a", math: 2 }
-    let encoded = json.encode(note)
+    let encoded = json.encode(note)?
     let decoded = json.decode[Note](encoded)
     console.println("{encoded} {decoded.map((n) { n.text })} {time.seconds(1)}")
 }

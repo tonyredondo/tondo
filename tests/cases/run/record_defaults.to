@@ -57,7 +57,7 @@ console.println("{frame.origin.x} {frame.size.x} {frame.size.y}")
 let wire = json.decode[Wire]("{{\"host\": \"h\"}}").expect("decoded")
 console.println("{wire.port} {wire.cache}")
 let sent = json.decode[Wire]("{{\"host\": \"h\", \"port\": 1}}").expect("decoded")
-console.println(json.encode(sent))
+console.println(json.encode(sent).expect("JSON text"))
 
 // expect-stdout: 3 [] none true 7 1.5
 // expect-stdout: 5 some(2)

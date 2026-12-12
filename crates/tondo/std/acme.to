@@ -246,7 +246,7 @@ fn Keeper.session(self): Session ! AcmeError {
         account: __sync.Mutex("")
         nonce: __sync.Mutex("")
     }
-    let contact = __json.encode("mailto:{self.email}")
+    let contact = __json.encode("mailto:{self.email}").expect("noncanonical JSON text")
     let created =
         session.post(
             member(urls, "newAccount"),
@@ -270,10 +270,10 @@ fn Session.post(self, url: String, payload: String?): __http.Response ! AcmeErro
         let signer = if account.isEmpty() {
             "\"jwk\":{self.jwk}"
         } else {
-            "\"kid\":{__json.encode(account)}"
+            "\"kid\":{__json.encode(account).expect("noncanonical JSON text")}"
         }
         let header =
-            "{{\"alg\":\"ES256\",{signer},\"nonce\":{__json.encode(nonce)},\"url\":{__json.encode(url)}}}"
+            "{{\"alg\":\"ES256\",{signer},\"nonce\":{__json.encode(nonce).expect("noncanonical JSON text")},\"url\":{__json.encode(url).expect("noncanonical JSON text")}}}"
         let protected = base64url(header.bytes())
         let content = match payload {
             some(text) => base64url(text.bytes())
@@ -322,7 +322,8 @@ fn Session.nonceNow(self): String ! AcmeError {
 fn Keeper.obtained(self): (String, String) ! AcmeError {
     let session = self.session()?
     let identifiers = self.domains.map(
-        name => "{{\"type\":\"dns\",\"value\":{__json.encode(name)}}}",
+        name =>
+            "{{\"type\":\"dns\",\"value\":{__json.encode(name).expect("noncanonical JSON text")}}}",
     )
     let created =
         session.post(

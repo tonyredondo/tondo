@@ -68,6 +68,7 @@ toml_edit = { version = "0.25", default-features = false, features = ["parse", "
 unicode-normalization = "0.1"
 url = "2.5.8"
 webpki-roots = "1.0.10"
+zmij = "1.0.23"
 
 [features]
 # mimalloc's own checks, for the toolchain's tests and never for a release:

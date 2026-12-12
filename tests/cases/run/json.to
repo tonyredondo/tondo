@@ -7,13 +7,13 @@ fn main(): !json.JsonError {
     console.println("{doc.get("name")} {doc.field("age").asInt()} {doc.field("address").field("city").asText()}")
     console.println("{doc.field("tags").item(1).asText()} {doc.field("missing").isNull()} {doc.field("score").asFloat()}")
     let numbers: Array[Int] = json.decode("[1, 2, 3]")?
-    console.println("{numbers} {json.encode(numbers)}")
+    console.println("{numbers} {json.encode(numbers)?}")
     let map: Map[String, Float] = json.decode(r"""{"a": 1.5, "b": 2}""")?
-    console.println(json.encode(map, pretty: true))
-    console.println(json.encode(doc, canonical: true))
+    console.println(json.encode(map, pretty: true)?)
+    console.println(json.encode(doc, canonical: true)?)
     let escaped = "say \"hi\"\\ \n\t\u{1}ñ"
-    console.println(json.encode([escaped: escaped]))
-    console.println(json.encode([escaped: escaped], canonical: true))
+    console.println(json.encode([escaped: escaped])?)
+    console.println(json.encode([escaped: escaped], canonical: true)?)
     match json.parse(r"""{"a": [1, 2,]}""") {
         ok(_) => console.println("unexpected"),
         err(error) => console.println("error: {error}"),

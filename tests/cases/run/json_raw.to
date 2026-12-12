@@ -11,8 +11,8 @@ fn main(): !json.JsonError {
     let text = r"""{"kind": "user", "payload": {"z": 1, "a": [true, null, 1.50]}}"""
     let envelope: Envelope = json.decode(text)?
     console.println("{envelope.kind} raw={envelope.payload}")
-    console.println(json.encode(envelope))
-    console.println(json.encode(envelope, canonical: true))
+    console.println(json.encode(envelope)?)
+    console.println(json.encode(envelope, canonical: true)?)
     let buffer = io.Buffer()
     json.encodeTo([1, 2, 3], buffer.writer())?
     let back: Array[Int] = json.decodeFrom(buffer.reader())?

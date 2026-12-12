@@ -31,17 +31,18 @@ fn openApiDocument(
         )
         let path = "/{parts.join("/")}"
         var entries = paths[path] ?? []
-        entries.push("{__json.encode(method)}:{operation}")
+        entries.push("{__json.encode(method).expect("noncanonical JSON text")}:{operation}")
         paths[path] = entries
     }
     var items: Array[String] = []
     for (path, entries) in paths {
-        items.push("{__json.encode(path)}:{{{entries.join(",")}}}")
+        items.push("{__json.encode(path).expect("noncanonical JSON text")}:{{{entries.join(",")}}}")
     }
-    let info = "{{\"title\":{__json.encode(title)},\"version\":{__json.encode(version)}}}"
+    let info =
+        "{{\"title\":{__json.encode(title).expect("noncanonical JSON text")},\"version\":{__json.encode(version).expect("noncanonical JSON text")}}}"
     var components: Array[String] = []
     for (name, schema) in schemas {
-        components.push("{__json.encode(name)}:{schema}")
+        components.push("{__json.encode(name).expect("noncanonical JSON text")}:{schema}")
     }
     let documented =
         "\"paths\":{{{items.join(",")}}},\"components\":{{\"schemas\":{{{components.join(",")}}}}}"

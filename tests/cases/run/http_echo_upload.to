@@ -8,13 +8,13 @@ import std.http
 import std.json
 import std.time
 
-fn main(): !(http.HttpError | fs.FsError) {
+fn main(): !(http.HttpError | fs.FsError | json.JsonError) {
     let path = fs.createTemporaryFile(pattern: "upload-*.json")?
     var numbers: Array[Int] = []
     for number in 0..200_000 {
         numbers.push(number)
     }
-    fs.writeText(path, json.encode(numbers))?
+    fs.writeText(path, json.encode(numbers)?)?
     var app = http.App()
     app.post("/echo", request => http.Reply.stream(request.body(), contentType: "application/json"))
     let server = app.start()?

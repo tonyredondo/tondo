@@ -45,7 +45,7 @@ fn main() {
     console.println("{best.value}")
     let team = Team { members: [Person { first: "Ada" }, Person { first: "Grace" }] }
     console.println(team.roll())
-    let back: Best[Float] = json.decode(json.encode(Best { value: 2.5 }))?
+    let back: Best[Float] = json.decode(json.encode(Best { value: 2.5 }).expect("JSON text"))?
     console.println("{back.value}")
 }
 

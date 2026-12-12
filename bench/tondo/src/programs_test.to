@@ -58,7 +58,7 @@ fn repriced(document: String): String {
             Purchase { id: 0, customer: "", items: [], total: 0.0, paid: false }
     order.total = order.total * 1.1
     order.paid = true
-    json.encode(order)
+    json.encode(order).expect("JSON text")
 }
 
 type Node = {

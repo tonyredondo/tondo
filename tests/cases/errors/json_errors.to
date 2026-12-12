@@ -14,8 +14,8 @@ type Settings = {
     count: Int
 }
 
-fn main() {
-    let text = json.encode(Handler { name: "a", run: (): Int { 1 } })
+fn main(): !json.JsonError {
+    let text = json.encode(Handler { name: "a", run: (): Int { 1 } })?
     let items: Array[Int] = json.decode("[1]")
 }
 

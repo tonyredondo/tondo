@@ -26,7 +26,9 @@ test jsonReadsBackWhatItWrites {
     testing.fuzz(
         "roundTrip",
         [sample()],
-        (value: Sample) { assert(json.decode[Sample](json.encode(value)) == ok(value)) },
+        (value: Sample) {
+            assert(json.decode[Sample](json.encode(value).expect("JSON text")) == ok(value))
+        },
     )?
 }
 

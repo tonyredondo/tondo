@@ -28,14 +28,14 @@ fn main(): !json.JsonError {
         cache: "local"
         status: Status.InProgress
     }
-    let text = json.encode(account)
+    let text = json.encode(account)?
     console.println(text)
     let back: Account =
         json.decode(
             r"""{"user_id": 8, "display-name": "Bo", "cache": "ignored", "status": {"moved_to": {"place": "x"}}}""",
         )?
-    console.println("{back.userId} {back.displayName} {back.cache} {json.encode(back.status)}")
-    console.println(json.encode([Status.Failed("no"), Status.InProgress]))
+    console.println("{back.userId} {back.displayName} {back.cache} {json.encode(back.status)?}")
+    console.println(json.encode([Status.Failed("no"), Status.InProgress])?)
     match json.decode[Status]("\"InProgress\"") {
         ok(_) => console.println("read")
         err(error) => console.println("{error}")

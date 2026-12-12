@@ -2319,7 +2319,7 @@ fn main() {
     spawn waiter(ready, inbox)
     _ = started.receive()
     let sent = 1
-    let text = json.encode(Point { x: 1, y: 2 })
+    let text = json.encode(Point { x: 1, y: 2 }).expect("JSON text")
     let doubled = twice(21)
     outbox.send(sent + doubled)
 }

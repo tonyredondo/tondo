@@ -2533,7 +2533,7 @@ mod tests {
     fn finds_the_calls_of_a_line() {
         let line = r#"    let total = plus(twice(1), twice[Int](2)) + [1, 2].map((x) { x * 3 }).length() // keep(1)"#;
         assert_eq!(super::calls(line), ["plus", "twice", "map", "length"]);
-        let line = r#"    console.println("{sum(items)} \"f(x)\" {json.encode(p)}")"#;
+        let line = r#"    console.println("{sum(items)} \"f(x)\" {json.encode(p)?}")"#;
         assert_eq!(super::calls(line), ["console.println", "sum", "json.encode"]);
         assert_eq!(super::calls("    if ready(x) and not done() {"), ["ready", "done"]);
     }

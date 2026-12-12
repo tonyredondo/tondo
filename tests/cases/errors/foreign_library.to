@@ -41,7 +41,7 @@ fn main() {
 // expect-error: E1001 unknown name `enumerate`; `values.enumerate()` gives each with its index
 // expect-error: E1001 unknown name `zip`; `a.zip(b)` pairs their elements
 // expect-error: E1001 unknown name `pass`; a block can be empty, `{}`
-// expect-error: E1001 unknown name `JSON`; `json.encode(value)` writes JSON
+// expect-error: E1001 unknown name `JSON`; `json.encode(value)?` writes JSON
 // expect-error: E1001 unknown name `Math`; a number has its functions as methods
 // expect-error: E1001 unknown name `parseInt`; `Int.parse(text)`
 // expect-error: E1001 unknown name `int`; a conversion is a call of the type: `Int(value)`, and `Int.parse(text)` reads one from a text

@@ -72,7 +72,7 @@ fn broadcast(left: math.Tensor[Int], right: math.Tensor[Int], op: Int): math.Ten
     math.Tensor(values, shape)
 }
 
-fn main() {
+fn main(): !json.JsonError {
     var draws = random.Random.seeded(14)
     var checked = 0
     // Reading and writing by index.
@@ -184,7 +184,7 @@ fn main() {
     let floats = math.Tensor((0..100).map(n => Float(n) / 7.0).collect(), [10, 10])
     assert(floats.sum() == floats.values().sum())
     // Written and read back.
-    let fromJson: math.Tensor[Int] = json.decode(json.encode(cube))?
+    let fromJson: math.Tensor[Int] = json.decode(json.encode(cube)?)?
     let fromCbor: math.Tensor[Float] = cbor.decode(cbor.encode(floats))?
     assert(fromJson == cube and fromCbor == floats)
     console.println("{checked} values checked")

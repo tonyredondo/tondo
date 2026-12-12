@@ -48,7 +48,7 @@ pub type User = {
 
 fn main(): !(json.JsonError | toml.TomlError) {
     let ada = User { name: "Ada", role: Role.Admin, tags: ["core"] }
-    let text = json.encode(ada)
+    let text = json.encode(ada)?
     console.println(text)
     console.println("{json.decode[User](text)? == ada}")
     console.print(toml.encode(ada)?)

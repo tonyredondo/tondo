@@ -31,12 +31,12 @@ type Task = {
     tags: Array[String] = []
 }
 
-fn main() {
+fn main(): !json.JsonError {
     let text = r"""{"title": "Write the manual", "due_on": "2026-12-01", "tags": ["docs"]}"""
     match json.decode[Task](text) {
         ok(task) => {
             console.println("{task.title}, {task.status == Status.InProgress}, {task.due}, {task.tags}")
-            console.println(json.encode(task with { status: Status.Done }))
+            console.println(json.encode(task with { status: Status.Done })?)
         }
         err(error) => console.println("{error}")
     }
@@ -80,7 +80,7 @@ fn main(): !json.JsonError {
     let id = document.find("items[0].id")?.asInt()
     let tags = document.find("items[0].tags")?.asArray() ?? []
     console.println("{id} {tags.length()} {document.find("missing.path").isNone()}")
-    console.println(json.encode(document.field("items").item(0), pretty: true))
+    console.println(json.encode(document.field("items").item(0), pretty: true)?)
 }
 ```
 
@@ -94,6 +94,20 @@ some(7) 2 true
   ]
 }
 ```
+
+## Canonical output
+
+Use `json.encode(value, canonical: true)?` for RFC 8785. The writer sorts
+names by UTF-16 code unit and writes numbers in ECMAScript notation. A
+repeated name gives `ErrorKind.Syntax`. A non-finite float gives
+`ErrorKind.Range`. The same error protects an `Int`, `Number`, `Decimal` or
+number in `Raw` whose value would change when written. For example, write
+`2^60` or `0.10000000000000000001` as text to keep every digit. Ordinary
+JSON writes the integer as given and a non-finite float as `null`.
+
+Calling `finish()?` on a writer checks for encoding errors. With
+`canonical: true`, `encodeTo` and `flush` check the whole document before
+sending it to the stream. An error from the stream has kind `Io`.
 
 ## What to reach for
 
@@ -180,11 +194,13 @@ the part being read is in memory.
 pub fn writer(pretty: Bool = false, canonical: Bool = false, htmlSafe: Bool = false): Writer
 ```
 
-`pretty` indents the output; `canonical` writes RFC 8785 (JCS): sorted
-keys, no whitespace and numbers as doubles. `htmlSafe` escapes `<`, `>`,
-`&`, U+2028 and U+2029 in texts, so the output can go inside a page's
-`<script>`; canonical output has one way to write each text, and leaves
-it out.
+`pretty` indents the output. `htmlSafe` escapes `<`, `>`, `&`, U+2028 and
+U+2029 for a page's `<script>`. `canonical` ignores both options and
+writes RFC 8785 (JCS) with names in UTF-16 order. Repeated names fail.
+Canonical JSON writes a `Float` in ECMAScript notation. It rejects
+non-finite numbers and any `Int`, `Number`, `Decimal` or number in `Raw`
+whose value would change when written, such as `2^60` or
+`0.10000000000000000001`. Write such a number as text.
 
 #### writerTo
 
@@ -208,10 +224,11 @@ pub fn encode[T: serialization.Encode](
     pretty: Bool = false,
     canonical: Bool = false,
     htmlSafe: Bool = false,
-): String
+): String ! JsonError
 ```
 
-The JSON text of a value, as `writer` writes it.
+The JSON text of a value, as `writer` writes it. Canonical encoding
+reports a repeated name as `Syntax` and an unsupported number as `Range`.
 
 #### decode
 
@@ -311,7 +328,8 @@ pub fn encodeTo[T: serialization.Encode](
 ): !JsonError
 ```
 
-Writes the JSON text of a value to a stream as it is produced.
+Writes the JSON text of a value to a stream. Canonical output is
+validated before writing. A stream failure gives `ErrorKind.Io`.
 
 #### raw
 
@@ -757,7 +775,7 @@ out.beginArray()
 out.string("a")
 out.endArray()
 out.endObject()
-console.println(out.finish())
+console.println(out.finish()?)
 ```
 
 Implements `serialization.Sink`.
@@ -792,7 +810,8 @@ Writes the integer.
 pub fn Writer.float(self, value: Float)
 ```
 
-A float; `null` when it is not finite.
+Writes a float. A non-finite value gives `ErrorKind.Range` in
+canonical mode and writes `null` otherwise.
 
 #### Writer.number
 
@@ -854,11 +873,11 @@ Ends the object being written.
 #### Writer.finish
 
 ```tondo
-pub fn Writer.finish(self): String
+pub fn Writer.finish(self): String ! JsonError
 ```
 
-The document written so far; empty for a writer to a stream, which
-`flush` ends instead.
+The document or the first encoding error. A stream writer gives an
+empty string on success. Use `flush` to end it.
 
 #### Writer.flush
 
@@ -866,8 +885,8 @@ The document written so far; empty for a writer to a stream, which
 pub fn Writer.flush(self): !JsonError
 ```
 
-Ends the document of a writer to a stream: delivers what is pending and
-reports a failure to write.
+Delivers what is pending and reports the first encoding or stream error.
+In canonical mode the whole document is checked before any bytes are sent.
 
 ### Values
 

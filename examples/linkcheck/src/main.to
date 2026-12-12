@@ -32,7 +32,7 @@ type Row = {
     linkedFrom: String
 }
 
-fn main() {
+fn main(): !json.JsonError {
     let options = cli.parse[Linkcheck]()
     let settings = crawl.Options {
         workers: options.workers
@@ -54,7 +54,7 @@ fn main() {
 
     let broken = report.broken()
     if options.json {
-        console.println(json.encode(report, pretty: true))
+        console.println(json.encode(report, pretty: true)?)
     } else {
         let took = started.elapsed()
         console.println(

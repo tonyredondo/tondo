@@ -462,7 +462,10 @@ fn run(
         Wire.ConnectStream => {
             // Connect's stream ends with a message of JSON flagged 0x02,
             // with the failure and the trailers.
-            let end = __json.encode(connectEnd(outcome, trailers)).bytes()
+            let end = __json
+                .encode(connectEnd(outcome, trailers))
+                .expect("noncanonical JSON text")
+                .bytes()
             _ = server.output.writeBytes(enveloped(2, end))
         }
         _ => {

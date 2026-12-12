@@ -3858,7 +3858,7 @@ type User = {
 }
 
 let user: User = json.decode(text)?
-let back = json.encode(user, pretty: true)
+let back = json.encode(user, pretty: true)?
 
 let document = json.parse(text)?
 let city = document["users"][0]["address"]["city"].asText()
@@ -3881,7 +3881,7 @@ pub alias ErrorKind = serialization.ErrorKind
 pub alias JsonError = serialization.Error
 pub enum UnknownFields { Ignore, Reject }
 
-pub fn encode[T: Encode](value: T, pretty: Bool = false, canonical: Bool = false, htmlSafe: Bool = false): String
+pub fn encode[T: Encode](value: T, pretty: Bool = false, canonical: Bool = false, htmlSafe: Bool = false): String ! JsonError
 pub type JsonLimits = { maxNestingDepth: Int }
 pub const JsonLimits.Default: JsonLimits                    // 128
 pub fn decode[T: Decode](text: String, unknownFields: UnknownFields = UnknownFields.Ignore, allowDuplicateKeys: Bool = false, limits: JsonLimits = JsonLimits.Default): T ! JsonError
@@ -3933,7 +3933,7 @@ pub fn Writer.beginArray(self)
 pub fn Writer.endArray(self)
 pub fn Writer.beginObject(self)
 pub fn Writer.endObject(self)
-pub fn Writer.finish(self): String
+pub fn Writer.finish(self): String ! JsonError
 pub fn Writer.flush(self): Unit ! JsonError
 ~~~
 
@@ -3946,10 +3946,14 @@ Codificación tipada:
   escriben como un string base64.
 - Los campos desconocidos se ignoran, salvo con
   `unknownFields: UnknownFields.Reject`, que da `Unknown`.
-- `pretty` indenta con dos espacios; `canonical` escribe
-  [RFC 8785 (JCS)](https://www.rfc-editor.org/rfc/rfc8785.html): claves
-  ordenadas por unidades UTF-16, sin espacios y números como doubles. Un float
-  no finito se escribe `null`.
+- `pretty` indenta con dos espacios. `canonical` escribe
+  [RFC 8785 (JCS)](https://www.rfc-editor.org/rfc/rfc8785.html), sin espacios,
+  con las claves ordenadas por unidades UTF-16 y los números en la forma de
+  ECMAScript para un `Float`, también en `Number` y `Raw`. Rechaza los nombres
+  repetidos en un mismo objeto, los números no finitos y los que, escritos
+  así, cambiarían de valor, como el entero 2^60 o un decimal con más cifras
+  de las que guarda un `Float`. Fuera de ese modo, un float no finito se
+  escribe `null`. Para conservar un número así, escríbase como texto.
 - `htmlSafe` escribe `<`, `>`, `&`, U+2028 y U+2029 en los strings como
   `\u003c`, `\u003e`, `\u0026`, `\u2028` y `\u2029`, para poner el JSON
   dentro de un `<script>` de HTML sin que lo cierre. `canonical` lo ignora,
@@ -3972,6 +3976,9 @@ Lectura y escritura por eventos:
 - Un `Reader` entrega `Event`s en orden y `none` tras el documento; un `Writer`
   recibe valores, claves y corchetes y `finish()` da el texto. Como `Source` y
   `Sink` son la base de `encode` y `decode`.
+- `finish` y `flush` dan el primer error de codificación o escritura como
+  `JsonError`. Un fallo del stream tiene clase `Io`. Con `canonical` se valida
+  el documento antes de entregarlo al stream.
 - `readerFrom` lee un stream de `std.io` a medida que el documento lo necesita, y
   `writerTo` le entrega la salida a medida que crece; `flush` termina el
   documento y devuelve los fallos de escritura. Solo la parte en curso del
