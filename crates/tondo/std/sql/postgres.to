@@ -227,7 +227,7 @@ fn Scram.verifies(self, proof: String): Bool {
 fn Postgres.run(self, statement: Statement): Outcome ! SqlError {
     // Without parameters, a statement that writes may be several, as a
     // migration is: the simple protocol runs them.
-    if statement.parameters.isEmpty() and statement.operation != Operation.Query {
+    if statement.parameters.isEmpty() and not statement.operation.reads() {
         return self.simple(statement.text)?
     }
     let kept = self.prepared.get(statement.text)
@@ -391,6 +391,9 @@ fn Postgres.bound(self, prepared: Prepared, statement: Statement): Outcome ! Sql
         let (kind, row) = self.next()?
         match kind {
             'D' => {
+                if statement.operation == Operation.QueryOne and not rows.isEmpty() {
+                    continue
+                }
                 var cells: Array[Value] = []
                 var at = 2
                 for column in prepared.columns {
@@ -415,7 +418,7 @@ fn Postgres.bound(self, prepared: Prepared, statement: Statement): Outcome ! Sql
                     some(error) => fail error
                     none => {}
                 }
-                let query = statement.operation == Operation.Query
+                let query = statement.operation.reads()
                 return Outcome {
                     columns: prepared.columns.map(column => column.name)
                     rows

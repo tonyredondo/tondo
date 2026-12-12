@@ -188,6 +188,7 @@ pub unsafe extern "C" fn tondo_rt_sqlite_run(
     sql: *const Str,
     parameters: *mut ArrayHeader,
     batch: u8,
+    first_only: u8,
     region: *mut crate::regions::Region,
 ) -> *mut ArrayHeader {
     let Some(Database::Open(connection)) = native::get::<Database>(object) else {
@@ -200,20 +201,20 @@ pub unsafe extern "C" fn tondo_rt_sqlite_run(
         let mut connection = connection.lock().unwrap_or_else(|e| e.into_inner());
         let done = match batch != 0 {
             true => connection.batch(&sql).map(|done| outcome(done, &[], 0, Vec::new())),
-            false => run(&mut connection, &sql, &parameters),
+            false => run(&mut connection, &sql, &parameters, first_only != 0),
         };
         done.unwrap_or_else(|error| refused(&error))
     });
     crate::arrays::byte_array_in(region, &out)
 }
 
-fn run(connection: &mut Connection, sql: &str, parameters: &[u8]) -> rusqlite::Result<Vec<u8>> {
+fn run(connection: &mut Connection, sql: &str, parameters: &[u8], first_only: bool) -> rusqlite::Result<Vec<u8>> {
     use rusqlite::StatementStatus::RePrepare;
     let sql = sql.trim();
     *connection.current() = Observations::default();
     let mut statement = connection.db.prepare_cached(sql)?;
     if statement.readonly() {
-        return execute(&mut statement, parameters)
+        return execute(&mut statement, parameters, first_only)
             .map(|(columns, count, rows)| outcome((0, None), &columns, count, rows));
     }
     let entry = connection.writes.iter().position(|(key, _)| key == sql).and_then(|i| connection.writes.remove(i));
@@ -226,7 +227,7 @@ fn run(connection: &mut Connection, sql: &str, parameters: &[u8]) -> rusqlite::R
         };
     }
     let before = statement.get_status(RePrepare);
-    let result = execute(&mut statement, parameters);
+    let result = execute(&mut statement, parameters, first_only);
     let observations = std::mem::take(&mut *connection.current());
     let evidence = if statement.get_status(RePrepare) != before { observations.latest } else { observations.original };
     let done = evidence.done(&connection.db);
@@ -240,6 +241,7 @@ fn run(connection: &mut Connection, sql: &str, parameters: &[u8]) -> rusqlite::R
 fn execute(
     statement: &mut rusqlite::Statement<'_>,
     parameters: &[u8],
+    first_only: bool,
 ) -> rusqlite::Result<(Vec<String>, u32, Vec<u8>)> {
     let mut at = 0;
     let mut index = 1;
@@ -279,6 +281,11 @@ fn execute(
     } else {
         let mut cursor = statement.raw_query();
         while let Some(row) = cursor.next()? {
+            // Finish stepping even when the caller only wants the first
+            // row. A later step can fail or complete a write with RETURNING.
+            if first_only && count != 0 {
+                continue;
+            }
             count += 1;
             for column in 0..columns.len() {
                 match row.get_ref(column)? {
@@ -387,7 +394,7 @@ mod tests {
             connection.batch(ddl)?;
             let mut parameter = vec![1];
             parameter.extend(id.to_le_bytes());
-            let reply = run(&mut connection, sql, &parameter)?;
+            let reply = run(&mut connection, sql, &parameter, false)?;
             assert_eq!(u64::from_le_bytes(word(&reply, 1)), 1);
             assert_eq!((reply[17] != 0).then(|| i64::from_le_bytes(word(&reply, 9))), expected);
             let statement = connection.db.prepare_cached(sql)?;

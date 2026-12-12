@@ -45,9 +45,21 @@ fn main(): !sql.SqlError {
     let seen = sync.Mutex(nothing)
     db.use((statement, next) {
         seen.update((all) { all.push("{statement.operation}") })
-        let outcome = next(statement)
-        outcome?
+        let outcome = next(statement)?
+        if statement.operation == sql.Operation.QueryOne {
+            assert(outcome.rows.length() <= 1)
+        }
+        outcome
     })
+    assert(db.queryOne[Int]("SELECT 1 AS n UNION ALL SELECT 2")? == 1)
+    assert(db.queryOne[Int]("SELECT {3} AS n UNION ALL SELECT {4}")? == 3)
+    let late = if postgres {
+        db.queryOne[Int]("SELECT 10 / (2-i) AS n FROM generate_series(1,2) AS t(i)")
+    } else {
+        db.queryOne[Int]("SELECT 1 AS n UNION ALL SELECT (SELECT 1 UNION ALL SELECT 2)")
+    }
+    assert(late.isErr())
+    assert(db.query[Int]("SELECT 1 AS n UNION ALL SELECT 2")?.length() == 2)
     _ = db.execute("DROP TABLE IF EXISTS users, tondo_migrations")?
     let table = if postgres {
         "CREATE TABLE users (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE, prefs JSONB, balance NUMERIC(12, 2), avatar BYTEA, active BOOLEAN NOT NULL DEFAULT TRUE, CONSTRAINT positive CHECK (balance >= 0));"
@@ -138,7 +150,7 @@ false false true false true
 false false false true true
 true
 true
-2 [begin, execute, begin, execute, rollback, query, commit]
+2 [begin, execute, begin, execute, rollback, queryOne, commit]
 true 2 ada
 210
 ";
