@@ -477,8 +477,10 @@ pub fn BigInt.pow(self, exponent: Int): BigInt {
         if rest % 2 == 1 {
             result = result * square
         }
-        square = square * square
         rest = rest / 2
+        if rest > 0 {
+            square = square * square
+        }
     }
     result
 }
@@ -860,8 +862,8 @@ fn shiftRight(a: Array[UInt], shift: Int): Array[UInt] {
 /// console.println("{share} {share.scale()}")
 /// ```
 pub type Decimal = {
-    /// The value is `coefficient` divided by 10 to `scale`, without zeros
-    /// to spare at the end.
+    /// The value is `coefficient` divided by 10 to `places`. A negative
+    /// count keeps the zeros of an integer out of its coefficient.
     priv coefficient: BigInt
     priv places: Int
 }
@@ -923,13 +925,21 @@ pub fn Decimal.parse(text: String): Decimal ! MathError {
     if whole.isEmpty() and fraction.isEmpty() {
         fail MathError.NotANumber(text)
     }
-    let scale = Int(Int128(fraction.length()) - Int128(exponent)) ?? fail MathError.NotANumber(text)
-    let sign = if negative { "-" } else { "" }
-    let coefficient = match BigInt.parse("{sign}{whole}{fraction}") {
+    // Drop trailing zeros while they are still text. The exponent
+    // moves the point without changing the size of the coefficient.
+    let digits = "{whole}{fraction}"
+    let kept = digits.trimEnd("0")
+    if kept.isEmpty() {
+        return Additive.zero[Decimal]()
+    }
+    let places =
+        Int(Int128(kept.byteLength()) - Int128(whole.byteLength()) - Int128(exponent)) ??
+            fail MathError.NotANumber(text)
+    let coefficient = match BigInt.parse(if negative { "-{kept}" } else { kept }) {
         ok(value) => value
         err(_) => fail MathError.NotANumber(text)
     }
-    normalized(coefficient, scale)
+    Decimal { coefficient, places }
 }
 
 /// The decimal of a literal, which the compiler calls with its text.
@@ -942,38 +952,64 @@ fn decimalOf(text: String): Decimal {
 
 /// The value rounded to `decimals` after the point.
 pub fn Decimal.round(self, decimals: Int, mode: Rounding = Rounding.HalfEven): Decimal {
-    if self.places <= decimals {
+    if self.places <= decimals or self.coefficient.limbs.isEmpty() {
         return self
     }
-    let divisor = smallBig(10).pow(self.places - decimals)
-    normalized(roundedQuotient(self.coefficient, divisor, mode), decimals)
+    let shift = Int128(self.places) - Int128(decimals)
+    if shift > digitBound(self.coefficient) {
+        return belowHalf(self.coefficient.negative, Int128(decimals), mode)
+    }
+    normalized(roundedQuotient(self.coefficient, tenTo(shift), mode), Int128(decimals))
 }
 
 /// `self / by` rounded to `decimals` after the point.
 pub fn Decimal.divide(self, by: Decimal, decimals: Int, mode: Rounding = Rounding.HalfEven): Decimal {
+    self.divideAt(by, Int128(decimals), mode)
+}
+
+fn Decimal.divideAt(self, by: Decimal, decimals: Int128, mode: Rounding): Decimal {
     if by.coefficient.limbs.isEmpty() {
         panic("division by zero")
     }
+    if self.coefficient.limbs.isEmpty() {
+        return self
+    }
     // self / by = (c1 / 10^s1) / (c2 / 10^s2) = c1 * 10^(s2 - s1 + d) / c2 / 10^d
-    let power = by.places - self.places + decimals
+    let power = Int128(by.places) - Int128(self.places) + decimals
     var numerator = self.coefficient
     var denominator = by.coefficient
-    if power >= 0 {
-        numerator = numerator * smallBig(10).pow(power)
-    } else {
-        denominator = denominator * smallBig(10).pow(0 - power)
+    if power > 0 {
+        // A terminating quotient needs at most one decimal digit per
+        // bit of the denominator. Look for an exact answer before
+        // padding it with a possibly enormous number of zeros.
+        let bits = Int128(denominator.limbs.length()) * 32
+        if power > 34 and power > bits {
+            let scaled = numerator * tenTo(bits)
+            let (quotient, remainder) = divideMagnitude(scaled.limbs, denominator.limbs)
+            if remainder.isEmpty() {
+                let exact = made(numerator.negative != denominator.negative, quotient)
+                return normalized(exact, decimals - power + bits)
+            }
+        }
+        numerator = numerator * tenTo(power)
+    } else if power < 0 {
+        if 0 - power > digitBound(numerator) {
+            return belowHalf(numerator.negative != denominator.negative, decimals, mode)
+        }
+        denominator = denominator * tenTo(0 - power)
     }
     normalized(roundedQuotient(numerator, denominator, mode), decimals)
 }
 
-/// How many decimals the value has after the point.
+/// How many digits the value has after the point, ignoring trailing zeros.
+/// An integer such as `1e3` has scale zero.
 pub fn Decimal.scale(self): Int {
-    self.places
+    self.places.max(0)
 }
 
 /// The nearest `Float`.
 pub fn Decimal.toFloat(self): Float {
-    Float.parse("{self}") ?? 0.0
+    Float.parse("{self.coefficient}e{0 - Int128(self.places)}") ?? 0.0
 }
 
 /// The digits, with a point before the last `scale()`: `12.5`, `-0.03`.
@@ -984,7 +1020,10 @@ impl Display for Decimal {
         if self.places == 0 {
             return "{sign}{digits}"
         }
-        let padded = digits.padStart(self.places + 1, "0")
+        if self.places < 0 {
+            return "{sign}{digits}{"0".repeat(decimalScale(0 - Int128(self.places)))}"
+        }
+        let padded = digits.padStart(decimalScale(Int128(self.places) + 1), "0")
         let point = padded.length() - self.places
         "{sign}{padded.slice(0, point) ?? "0"}.{padded.slice(point, padded.length()) ?? ""}"
     }
@@ -992,6 +1031,22 @@ impl Display for Decimal {
 
 impl Ordered for Decimal {
     fn compare(self, other: Decimal): Int {
+        let left = self.coefficient
+        let right = other.coefficient
+        if self.places == other.places or
+            left.negative != right.negative or
+            left.limbs.isEmpty() or
+            right.limbs.isEmpty() {
+            return left.compare(right)
+        }
+        // A wide gap decides the order without materializing either power.
+        let gap = Int128(self.places) - Int128(other.places)
+        if gap >= digitBound(left) {
+            return if left.negative { 1 } else { -1 }
+        }
+        if 0 - gap >= digitBound(right) {
+            return if left.negative { -1 } else { 1 }
+        }
         let (a, b) = aligned(self, other)
         a.compare(b)
     }
@@ -1003,13 +1058,25 @@ impl Additive for Decimal {
     }
 
     fn plus(self, other: Decimal): Decimal {
+        if self.coefficient.limbs.isEmpty() {
+            return other
+        }
+        if other.coefficient.limbs.isEmpty() {
+            return self
+        }
         let (a, b) = aligned(self, other)
-        normalized(a + b, if self.places > other.places { self.places } else { other.places })
+        normalized(a + b, Int128(self.places.max(other.places)))
     }
 
     fn minus(self, other: Decimal): Decimal {
+        if other.coefficient.limbs.isEmpty() {
+            return self
+        }
+        if self.coefficient.limbs.isEmpty() {
+            return other with { coefficient: self.coefficient - other.coefficient }
+        }
         let (a, b) = aligned(self, other)
-        normalized(a - b, if self.places > other.places { self.places } else { other.places })
+        normalized(a - b, Int128(self.places.max(other.places)))
     }
 }
 
@@ -1019,11 +1086,11 @@ impl Number for Decimal {
     }
 
     fn fromInt(value: Int): Decimal {
-        Decimal { coefficient: smallBig(value), places: 0 }
+        normalized(smallBig(value), 0)
     }
 
     fn times(self, other: Decimal): Decimal {
-        normalized(self.coefficient * other.coefficient, self.places + other.places)
+        normalized(self.coefficient * other.coefficient, Int128(self.places) + Int128(other.places))
     }
 
     /// With 34 significant digits, rounded half to even, or fewer when the
@@ -1040,9 +1107,9 @@ impl Number for Decimal {
         let below = a.padEnd(b.length(), "0") < b.padEnd(a.length(), "0")
         let places =
             Int128(if below { 34 } else { 33 }) -
-                Int128(a.length() - b.length()) +
-                Int128(self.places - other.places)
-        self.divide(other, Int(places).expect("the scale of the quotient does not fit in Int"))
+                (Int128(a.length()) - Int128(b.length())) +
+                (Int128(self.places) - Int128(other.places))
+        self.divideAt(other, places, Rounding.HalfEven)
     }
 }
 
@@ -1061,10 +1128,7 @@ impl __serialization.Decode for Decimal {
         first: __serialization.Event,
     ): Decimal ! __serialization.Error {
         let text = match first {
-            __serialization.Event.Int(value) => return Decimal {
-                coefficient: smallBig(value)
-                places: 0
-            }
+            __serialization.Event.Int(value) => return Number.fromInt[Decimal](value)
             __serialization.Event.Float(value) => "{value}"
             __serialization.Event.Number(text) => text
             __serialization.Event.Text(text) => text
@@ -1087,15 +1151,42 @@ impl __reflect.Reflect for Decimal {
     }
 }
 
-/// A decimal without zeros to spare: `12.50` is `12.5`, and a negative
-/// scale is folded into the coefficient.
-fn normalized(coefficient: BigInt, scale: Int): Decimal {
-    var (value, places) = (coefficient, scale)
-    if places < 0 {
-        value = value * smallBig(10).pow(0 - places)
-        places = 0
+// A 32-bit limb contributes at most ten decimal digits.
+fn digitBound(value: BigInt): Int128 {
+    Int128(value.limbs.length()) * 10
+}
+
+fn decimalScale(places: Int128): Int {
+    Int(places).expect("the decimal scale does not fit in Int")
+}
+
+fn tenTo(power: Int128): BigInt {
+    let exponent = decimalScale(power)
+    if exponent <= 18 {
+        let ten: Int = 10
+        return smallBig(ten.pow(exponent))
     }
-    for places > 0 and not value.limbs.isEmpty() {
+    smallBig(10).pow(exponent)
+}
+
+// For a nonzero magnitude below half a unit, only the direction
+// matters. Use the same rounding rule with a small representative.
+fn belowHalf(negative: Bool, places: Int128, mode: Rounding): Decimal {
+    let sign = smallBig(if negative { -1 } else { 1 })
+    normalized(roundedQuotient(sign, smallBig(10), mode), places)
+}
+
+// Equality is structural. All constructors keep a unique zero and no
+// factor of ten in a nonzero coefficient, even left of the point.
+fn normalized(coefficient: BigInt, scale: Int128): Decimal {
+    if coefficient.limbs.isEmpty() {
+        return Additive.zero[Decimal]()
+    }
+    var (value, places) = (coefficient, scale)
+    for (value.limbs[0] & 1) == 0 {
+        if value.limbs.length() == 1 and value.limbs[0] % 10 != 0 {
+            break
+        }
         let (quotient, remainder) = divideSmall(value.limbs, 10)
         if remainder != 0 {
             break
@@ -1103,10 +1194,7 @@ fn normalized(coefficient: BigInt, scale: Int): Decimal {
         value = made(value.negative, quotient)
         places -= 1
     }
-    if value.limbs.isEmpty() {
-        places = 0
-    }
-    Decimal { coefficient: value, places: places }
+    Decimal { coefficient: value, places: decimalScale(places) }
 }
 
 /// The coefficients of two decimals at the same scale.
@@ -1115,9 +1203,9 @@ fn aligned(a: Decimal, b: Decimal): (BigInt, BigInt) {
         return (a.coefficient, b.coefficient)
     }
     if a.places < b.places {
-        return (a.coefficient * smallBig(10).pow(b.places - a.places), b.coefficient)
+        return (a.coefficient * tenTo(Int128(b.places) - Int128(a.places)), b.coefficient)
     }
-    (a.coefficient, b.coefficient * smallBig(10).pow(a.places - b.places))
+    (a.coefficient, b.coefficient * tenTo(Int128(a.places) - Int128(b.places)))
 }
 
 /// `numerator / denominator` rounded to an integer by `mode`.

@@ -13526,12 +13526,26 @@ result, even when it only changes the schema (standard library 14.37).
 
 ## Bound the shift a decimal exponent can request
 
-A short exponent can ask the parser to multiply by a huge power of ten
-or the formatter to produce as many zeros. Both a literal and
+A short exponent can ask an addition to align numbers far apart or
+the formatter to produce thousands of zeros. Both a literal and
 `Decimal.parse` therefore accept exponents from −10,000 through 10,000.
 The coefficient can still have as many digits as the author writes.
 The literal checker reads the same bound as the parser so a number the
 compiler accepts cannot fail at run time for exceeding that bound.
+
+## Keep the zeros of a decimal power in its scale
+
+Parsing `1e10000` used to compute a large integer. Printing it divided
+that integer back into digits. A signed count of places now keeps the
+coefficient at one. Display appends the zeros and `scale()` still gives
+the number of fractional digits.
+
+Equality compares the fields, so every path into a decimal removes
+factors of ten, including decoding an integer. Zero always has scale zero.
+Scale arithmetic uses `Int128` before narrowing. A comparison can often
+decide the order from the gap alone. For division, a terminating quotient
+needs at most as many places as the denominator has bits, even when the
+caller requests many more.
 
 ## A driver keeps one row for queryOne
 

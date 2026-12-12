@@ -74,6 +74,8 @@ Use `let price: math.Decimal = 19.99` for an exact decimal. For text,
 A single underscore may separate digits. The exponent must be between
 -10000 and 10000, inclusive. For a larger shift, write the number in full.
 An invalid literal gives `E1102` and invalid text gives `MathError.NotANumber`.
+The value keeps no trailing zeros in its coefficient. `1e3` and `1000.00`
+are equal, both print as `1000`, and `scale()` gives zero for both.
 
 ## Files, JSON and processes
 
