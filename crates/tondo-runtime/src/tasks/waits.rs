@@ -222,8 +222,10 @@ impl Wait {
                 fired
             }
         };
-        // In a `defer`, the code that waited unwinds to it.
-        if fired == CANCELLED && task.deferring > 0 {
+        // In a `defer`, the code that waited unwinds to it; but under the
+        // grace of a `within` the wait ended at its deadline, and the code
+        // unwinds to that `within`, after which the `defer` goes on (11.15).
+        if fired == CANCELLED && task.deferring > 0 && task.grace.is_none() {
             task.cut = true;
         }
         fired
