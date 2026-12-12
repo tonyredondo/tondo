@@ -284,19 +284,37 @@ pub(crate) struct ThreadSlot {
     wake: Condvar,
 }
 
+/// Held while a thread of a `ThreadSlot` starts, from its check to its
+/// place among the runtime's threads.
+static STARTING: Mutex<()> = Mutex::new(());
+
+/// Once a library's end said it stops (`stopping`): waits for a thread of
+/// a `ThreadSlot` that started before it did, so that `join_threads` finds
+/// it among those it joins. One that checks after it starts none.
+pub(crate) fn starts_settled() {
+    drop(STARTING.lock().unwrap_or_else(|e| e.into_inner()));
+}
+
 impl ThreadSlot {
     pub(crate) const fn new() -> ThreadSlot {
         ThreadSlot { started: AtomicBool::new(false), woken: Mutex::new(false), wake: Condvar::new() }
     }
 
-    /// Starts the thread with `start`, unless it was.
+    /// Starts the thread with `start`, unless it was, or a library's
+    /// runtime ends (`stopping`): it would watch what is gone, and, woken
+    /// once the end joined the runtime's threads, as by a wake of the
+    /// host's futures that the end of a runtime of HTTP makes, it would
+    /// outlive the library, in code the system unmaps.
     pub(crate) fn start_once(&self, start: impl FnOnce() -> RuntimeThread) {
+        self.start_unless(stopping, start);
+    }
+
+    fn start_unless(&self, ending: fn() -> bool, start: impl FnOnce() -> RuntimeThread) {
         if self.started.load(Ordering::Acquire) {
             return;
         }
-        static STARTING: Mutex<()> = Mutex::new(());
         let _starting = STARTING.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.started.load(Ordering::Acquire) {
+        if !self.started.load(Ordering::Acquire) && !ending() {
             start();
             self.started.store(true, Ordering::Release);
         }
@@ -547,5 +565,30 @@ unsafe fn own_stack_bounds() -> Option<(usize, usize)> {
         let this = libc::pthread_self();
         let top = libc::pthread_get_stackaddr_np(this) as usize;
         Some((top - libc::pthread_get_stacksize_np(this), top))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A thread started once is not started while a library's runtime
+    /// ends, and is started once it no longer does, as at its next start.
+    #[test]
+    fn a_thread_started_once_is_not_started_while_the_runtime_ends() {
+        let slot = ThreadSlot::new();
+        let ended = || RuntimeThread { done: Arc::new(AtomicBool::new(true)) };
+        slot.start_unless(|| true, || panic!("a thread started while the runtime ends"));
+        assert!(!slot.started.load(Ordering::Acquire), "a refused start counts as a start");
+        let mut starts = 0;
+        slot.start_unless(
+            || false,
+            || {
+                starts += 1;
+                ended()
+            },
+        );
+        slot.start_unless(|| false, || unreachable!("started twice"));
+        assert_eq!(starts, 1);
     }
 }

@@ -29,6 +29,8 @@ pub(crate) fn stop_runtime() {
         std::thread::sleep(Duration::from_millis(1));
     }
     STOPPING.store(true, Ordering::Release);
+    // A thread that started as that was said is among those joined below.
+    starts_settled();
     // Every worker leaves as a surplus one does.
     queue().surplus = usize::MAX / 2;
     wake_every_sleeper();
