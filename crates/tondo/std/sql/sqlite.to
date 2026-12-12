@@ -1,6 +1,18 @@
 // The SQLite driver, on the C library the runtime carries.
 
 import std.internal.sql as sqlNative
+import std.url as __url
+
+fn sqliteInMemory(name: String): Bool {
+    let path = name.removePrefix("//")
+    if not path.startsWith("file:") {
+        return path == ":memory:"
+    }
+    match __url.parse(path) {
+        ok(uri) => uri.path == ":memory:" or uri.param("mode") == "memory"
+        err(_) => false
+    }
+}
 
 /// SQLite, which the runtime holds: `sqlite:app.db`, `sqlite::memory:`.
 fn sqlite(): Driver {

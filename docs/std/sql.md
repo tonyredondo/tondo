@@ -180,6 +180,8 @@ The database of a URL, with up to `connections` at once:
 `sqlite:app.db`, `sqlite::memory:`, `postgres://user:secret@host/name`
 or `mysql://user:secret@host/name`, or another for `driver`. One
 connection opens now, so a wrong URL fails here.
+If SQLite loses the only connection to a database in memory, later
+operations fail with `ErrorKind.Connection`. Open a new database.
 
 ### ErrorKind
 
