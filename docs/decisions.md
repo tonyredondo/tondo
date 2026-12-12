@@ -13505,3 +13505,21 @@ output and exit status match. Taking locks in both orders fails with
 `P0019` before the two tasks in `panic_deadlock_locks.to` can deadlock.
 Its ordinary run still checks `P0013` and the exact graph of who waits
 for whom.
+
+## SQLite reports the write that just ran
+
+SQLite keeps the last insert id across updates and its row count across
+schema changes. Both can belong to a previous user of the connection.
+Even an id equal to the previous one can be new, and zero is a valid id.
+
+The authorizer identifies the target as SQLite prepares a statement.
+The update hook confirms an insert into that target as it runs. A trigger
+that can insert into the same table makes the two indistinguishable, so
+the driver gives no id in that case. A caller that needs a particular
+key can query with `RETURNING`.
+
+The classification stays with a cached write. SQLite can prepare again
+after a schema change, and a virtual table can prepare writes of its own.
+Only a change in the statement's reprepare counter replaces its target.
+In a batch each statement starts afresh and the last one supplies the
+result, even when it only changes the schema (standard library 14.37).

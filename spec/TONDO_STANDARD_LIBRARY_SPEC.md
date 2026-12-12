@@ -6924,8 +6924,16 @@ Transacciones y migraciones:
   sentencia de definición confirma la transacción, así que un archivo que
   falla a medias deja hechas las anteriores.
 - Una sentencia sin parámetros que no es una consulta puede tener varias,
-  que se ejecutan en orden: el protocolo simple de PostgreSQL, `COM_QUERY`
-  con varias sentencias en MySQL y `execute_batch` en SQLite.
+  que se ejecutan en orden. PostgreSQL usa el protocolo simple y MySQL,
+  `COM_QUERY` con varias sentencias. En SQLite, `affected` y `lastId`
+  corresponden a la última sentencia ejecutada, aunque sea de definición.
+  `affected` cuenta las filas que cambió directamente, sin las que cambian
+  sus triggers ni las cascadas de claves foráneas. `lastId` da el último
+  identificador de fila que insertó directamente, incluido el cero. Da
+  `none` si no insertó filas, si el destino es una vista, una tabla virtual
+  o una tabla `WITHOUT ROWID`, o si un trigger de la sentencia puede
+  insertar en la misma tabla. Para pedir una clave concreta, se usa
+  `RETURNING` con una consulta.
 
 Drivers:
 

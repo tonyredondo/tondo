@@ -451,13 +451,20 @@ _ = db.query[Int]("SELECT 1 AS one UNION SELECT 2")?
 
 ```tondo
 pub type Done = {
+    /// Rows changed directly by the statement.
     affected: Int
+    /// The last row id the statement inserted, where the driver can tell.
     lastId: Int?
 }
 ```
 
-What `execute` did: how many rows it changed, and the id of the last one
-it added, where the database tells it.
+What `execute` did. In SQLite, `affected` and `lastId` describe the last
+statement executed, even if it changed the schema. `affected` counts
+only rows changed directly, excluding triggers and foreign key cascades.
+`lastId` is the last row id inserted directly, including zero. It is
+`none` if no rows were inserted, the target is a view, a virtual table
+or a `WITHOUT ROWID` table, or a trigger of the statement can insert
+into the same table. To get a particular key, query with `RETURNING`.
 
 ```tondo
 import std.console
