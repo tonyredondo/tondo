@@ -17,6 +17,12 @@ pub(super) fn say_stopping(on: bool) {
     STOPPING.store(on, Ordering::Release);
 }
 
+/// For the tests: what the end runs once, after its first drain of the
+/// pool and before the runtime of HTTP closes, as a thread that is neither
+/// a task nor a turn gives the pool work there.
+#[cfg(test)]
+pub(crate) static BETWEEN_DRAINS: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> = std::sync::Mutex::new(None);
+
 /// Ends the tasks and the threads of the runtime, once the calls of the
 /// library in progress on other threads have returned.
 pub(crate) fn stop_runtime() {
@@ -44,6 +50,10 @@ pub(crate) fn stop_runtime() {
     // of HTTP that closing may wait in ends.
     crate::server::end_host_futures();
     crate::io::drain();
+    #[cfg(test)]
+    if let Some(between) = BETWEEN_DRAINS.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        between();
+    }
     // Nothing of the program writes now: the connections let go with bytes
     // to send end without them, as at a program's exit.
     crate::net::let_go_kept();
@@ -52,6 +62,10 @@ pub(crate) fn stop_runtime() {
     // end waits for them while the workers' poll runs; none asks for it
     // after, and `http::stop` below frees it once.
     crate::http::close();
+    // What those threads gave the pool after the drain, as the closes of
+    // what a feeder's poll let go: when the system gave no thread for them,
+    // they wait in its queue, which this drain owns as the first did.
+    crate::io::drain();
     STOPPING.store(true, Ordering::Release);
     // A thread that started as that was said is among those joined below.
     starts_settled();

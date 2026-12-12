@@ -147,6 +147,35 @@ pub(crate) static THREADS_REFUSALS: AtomicUsize = AtomicUsize::new(0);
 /// For the tests: how many threads the runtime started.
 #[cfg(test)]
 pub(crate) static THREADS_STARTED: AtomicUsize = AtomicUsize::new(0);
+/// For the tests: how many of the next starts the system refuses, one each.
+#[cfg(test)]
+pub(crate) static THREADS_REFUSE_NEXT: AtomicUsize = AtomicUsize::new(0);
+/// For the tests: the error of a refusal, `EAGAIN` unless a test says.
+#[cfg(test)]
+pub(crate) static THREADS_REFUSED_WITH: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(libc::EAGAIN);
+/// For the tests: while set, a start waits before the system answers it,
+/// counted in `THREADS_HOLDING` as it begins to wait.
+#[cfg(test)]
+pub(crate) static THREADS_HELD: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(crate) static THREADS_HOLDING: AtomicUsize = AtomicUsize::new(0);
+
+/// For the tests: the refusal of the system, if a test asks for one.
+#[cfg(test)]
+fn refused_in_test() -> Option<std::io::Error> {
+    if THREADS_HELD.load(Ordering::SeqCst) {
+        THREADS_HOLDING.fetch_add(1, Ordering::SeqCst);
+        while THREADS_HELD.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+    }
+    let once = THREADS_REFUSE_NEXT.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok();
+    if !once && !THREADS_REFUSED.load(Ordering::SeqCst) {
+        return None;
+    }
+    THREADS_REFUSALS.fetch_add(1, Ordering::SeqCst);
+    Some(std::io::Error::from_raw_os_error(THREADS_REFUSED_WITH.load(Ordering::SeqCst)))
+}
 
 /// Starts a runtime thread, or says why the system would not. A thread of
 /// POSIX's: std's `spawn` registers, on the thread that calls it, a
@@ -159,40 +188,48 @@ pub(crate) fn try_spawn_thread(
     start_boxed(stack, Box::new(body)).map_err(|(error, _)| error)
 }
 
-/// How many times a library's end asks the system again, a millisecond
-/// apart, for a thread it refused: for a second. A refusal (`EAGAIN`) that
-/// is not a limit held for good passes as soon as a thread under that limit
-/// ends, which takes milliseconds; refused for a second, the limit is held
-/// by threads that do not end, as the library's own that wait, and asking
-/// longer would not free one.
-pub(crate) const END_STARTS: u32 = 1000;
+/// How long a library's end asks the system again, a millisecond apart, for
+/// a thread it refused as at its limit, on the monotonic clock: a second. A
+/// limit that is not held for good passes as soon as a thread under it
+/// ends, which takes milliseconds; held for a second, it is held by threads
+/// that do not end, as the library's own that wait, and asking longer would
+/// not free one. Counted in time, not in tries, which a machine under load
+/// or an emulator stretches.
+pub(crate) const END_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Whether the system may give later a thread it refused so: only at its
+/// limit of threads (`EAGAIN`), which passes as threads under it end; a
+/// lack of memory, a permission or an attribute it does not take would be
+/// refused again.
+pub(crate) fn refused_for_now(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(libc::EAGAIN)
+}
 
 /// Starts a runtime thread at a library's end, where a refusal does not end
-/// the host: asks again while the system refuses, `END_STARTS` times, and
-/// past them gives the body back with why, for the caller to run it on its
-/// own thread after saying so (`said_at_end`).
+/// the host: asks again while the system refuses for now, for `END_WAIT`,
+/// and past it, or at once for another refusal, gives the body back with
+/// why, for the caller to run it on its own thread after saying so
+/// (`said_at_end`).
 pub(crate) fn start_at_end(stack: Option<usize>, mut body: Box<dyn FnOnce() + Send>) -> Result<RuntimeThread, Refused> {
-    let mut refused = 0;
+    let asked = std::time::Instant::now();
     loop {
         match start_boxed(stack, body) {
             Ok(thread) => return Ok(thread),
-            Err((error, back)) => {
-                refused += 1;
-                if refused == END_STARTS {
-                    return Err((error, back));
-                }
+            Err((error, back)) if refused_for_now(&error) && asked.elapsed() < END_WAIT => {
                 body = back;
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
+            Err(refused) => return Err(refused),
         }
     }
 }
 
 /// Says on the standard error, in one write and with no thread-local of
 /// std's, what a library's end did otherwise as the system gave it no
-/// thread.
-pub(crate) fn said_at_end(what: &str) {
-    let line = format!("tondo: the end of the library had no thread from the system for a second: {what}\n");
+/// thread, and why.
+pub(crate) fn said_at_end(error: &std::io::Error, what: &str) {
+    let asked = if refused_for_now(error) { " for a second" } else { "" };
+    let line = format!("tondo: the end of the library had no thread from the system{asked} ({error}): {what}\n");
     unsafe { libc::write(2, line.as_ptr().cast(), line.len()) };
 }
 
@@ -204,9 +241,8 @@ pub(crate) type Refused = (std::io::Error, Body);
 /// `try_spawn_thread` of a boxed body, which a refusal gives back.
 fn start_boxed(stack: Option<usize>, body: Box<dyn FnOnce() + Send>) -> Result<RuntimeThread, Refused> {
     #[cfg(test)]
-    if THREADS_REFUSED.load(Ordering::SeqCst) {
-        THREADS_REFUSALS.fetch_add(1, Ordering::SeqCst);
-        return Err((std::io::Error::from_raw_os_error(libc::EAGAIN), body));
+    if let Some(error) = refused_in_test() {
+        return Err((error, body));
     }
     struct Running(Arc<AtomicBool>);
     impl Drop for Running {
@@ -695,5 +731,37 @@ mod tests {
         assert_eq!(starts, 1, "a thread did not start once the end was over");
         starter.join().unwrap();
         settler.join().unwrap();
+    }
+
+    /// A library's end asks the system again for a thread it refused as at
+    /// its limit, for a second on the monotonic clock, and not at all for
+    /// another refusal, which would come again; a start refused once then
+    /// given runs its body. The system's threads are the process's, so it
+    /// runs alone in a process of its own.
+    #[test]
+    fn the_end_asks_again_only_for_a_refusal_that_may_pass() {
+        if !crate::passes_alone("tasks::threads::tests::the_end_asks_again_only_for_a_refusal_that_may_pass", None) {
+            return;
+        }
+        let refusals = || THREADS_REFUSALS.load(Ordering::SeqCst);
+        THREADS_REFUSED.store(true, Ordering::SeqCst);
+        THREADS_REFUSED_WITH.store(libc::EPERM, Ordering::SeqCst);
+        let refused = start_at_end(None, Box::new(|| {}));
+        assert!(refused.is_err(), "a refused thread was started");
+        assert_eq!(refusals(), 1, "the end asked again after a refusal that would come again");
+        THREADS_REFUSED_WITH.store(libc::EAGAIN, Ordering::SeqCst);
+        let asked = std::time::Instant::now();
+        assert!(start_at_end(None, Box::new(|| {})).is_err(), "a refused thread was started");
+        assert!(asked.elapsed() >= END_WAIT, "the end gave up before it asked for a second");
+        assert!(refusals() > 2, "the end did not ask again");
+        THREADS_REFUSED.store(false, Ordering::SeqCst);
+        let before = refusals();
+        THREADS_REFUSE_NEXT.store(1, Ordering::SeqCst);
+        let ran = Arc::new(AtomicBool::new(false));
+        let running = ran.clone();
+        let started = start_at_end(None, Box::new(move || running.store(true, Ordering::SeqCst)));
+        started.unwrap_or_else(|_| panic!("the end did not ask again")).join();
+        assert_eq!(refusals() - before, 1, "the end asked past the start it was given");
+        assert!(ran.load(Ordering::SeqCst), "the thread given did not run its body");
     }
 }

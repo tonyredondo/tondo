@@ -14240,9 +14240,23 @@ go first, in one job. A reader's close takes no thread, as it never waits
 itself; what a close lets go of, as the stream a reader of gzip read,
 closes after the poll's others, and on a thread of its own when it may
 wait, so the reader's close never waits on it. A burst of closes that may
-wait starts a thread for each, for as long as each waits. A close the
-system gives no thread waits in the pool's queue, for a thread that frees
-or the drain's, and never ends the program, as nothing waits for it.
+wait starts a thread for each, for as long as each waits.
+
+A thread the system refuses for a close ends the program, as for any job
+of the pool, as on main. The fourth round had a refused start leave the
+close in the queue, for a thread that frees or the drain's, and the fifth
+found what that does outside a library's end: nothing else starts a thread
+for that queue, so the close waited for good, and with it what waits on
+it, as a writer over the pipe whose reader it holds; and a later job,
+which counts on a thread that starts as on one that is idle, was left
+queued behind the refused start. Ending the program keeps the rule of
+the pool: a job queued has a thread idle, or one that starts, for it. At
+a library's end, which must not end its host, the drain owns the queue
+instead: once the end of the host's futures begins, a job refused a
+thread waits there, and the drain starts threads for the jobs queued, or
+runs them itself. It drains again after the runtime of HTTP closes, for
+what the threads that are neither tasks nor turns gave the pool after the
+first drain, as the closes of what a process's feeder let go of.
 
 ## A library's end asks the system for a thread for a second
 
@@ -14250,16 +14264,20 @@ A library's end needs threads: to end the host's futures off the host's
 thread, to free the runtime of HTTP on one of its own, and for the jobs
 its drain waits for. The system may refuse one at its limit of threads,
 and the end asked again each millisecond, without end, or ended the host.
-It now asks for a second, a thousand times: a refusal that is no limit
-held for good passes as soon as a thread under that limit ends, in
-milliseconds, and refused for a second, the limit is held by threads that
-do not end, as the library's own that wait, which asking longer would not
-free. Past it, the end says on the standard error what it does instead,
-and does it on the thread that ends the library: it ends the host's
-futures there and frees the runtime there, which may keep the library
-loaded while that thread lives, and the drain runs the jobs queued there,
-one after the other, where one that waits on a job behind it waits for
-good. Ending the host would end a process that had too many threads for a
-second; the end goes on and says what it gave up. The end of the host's
-futures asks for no thread when none of them still turns, which their
-list, which keeps those that ended until it fills, did not tell before.
+It now asks for a second, on the monotonic clock, as a thousand tries a
+millisecond apart are longer on a machine under load or an emulator, and
+only for a refusal at the limit of threads (`EAGAIN`): another, as a lack
+of memory or a permission, would come again, and it does without at once.
+A refusal that is no limit held for good passes as soon as a thread under
+that limit ends, in milliseconds, and refused for a second, the limit is
+held by threads that do not end, as the library's own that wait, which
+asking longer would not free. Past it, the end says on the standard error
+what it does instead, and does it on the thread that ends the library: it
+ends the host's futures there and frees the runtime there, which may keep
+the library loaded while that thread lives, and the drain runs the jobs
+queued there, one after the other, where one that waits on a job behind it
+waits for good. Ending the host would end a process that had too many
+threads for a second; the end goes on and says what it gave up. The end of
+the host's futures asks for no thread when none of them still turns, which
+their list, which keeps those that ended until it fills, did not tell
+before.

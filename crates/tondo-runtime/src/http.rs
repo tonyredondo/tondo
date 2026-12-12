@@ -218,8 +218,9 @@ pub(crate) fn stop() {
     let runtime = unsafe { Box::from_raw(runtime) };
     match super::tasks::start_at_end(None, Box::new(move || drop(runtime))) {
         Ok(thread) => thread.join(),
-        Err((_, drop_it)) => {
+        Err((error, drop_it)) => {
             super::tasks::said_at_end(
+                &error,
                 "its runtime of HTTP ends on the thread that ends it, which may keep it loaded while that thread lives",
             );
             drop_it();
@@ -1302,15 +1303,14 @@ mod tests {
         let refusals = &crate::tasks::THREADS_REFUSALS;
         let _ = super::runtime();
         crate::tasks::THREADS_REFUSED.store(true, SeqCst);
+        let asked = std::time::Instant::now();
         super::stop();
         assert!(super::RUNTIME.load(SeqCst).is_null(), "the runtime was not freed");
-        assert_eq!(
-            refusals.load(SeqCst),
-            crate::tasks::END_STARTS as usize,
-            "the stop asked for threads past its bound"
-        );
+        assert!(asked.elapsed() >= crate::tasks::END_WAIT, "the stop gave up before it asked for a second");
+        let after = refusals.load(SeqCst);
+        assert!(after > 1, "the stop did not ask again");
         super::stop();
-        assert_eq!(refusals.load(SeqCst), crate::tasks::END_STARTS as usize, "a second stop asked for a thread");
+        assert_eq!(refusals.load(SeqCst), after, "a second stop asked for a thread");
         crate::tasks::THREADS_REFUSED.store(false, SeqCst);
     }
 

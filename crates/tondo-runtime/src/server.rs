@@ -1077,8 +1077,9 @@ pub(crate) fn end_host_futures() {
     };
     match super::tasks::start_at_end(None, Box::new(end)) {
         Ok(thread) => thread.join(),
-        Err((_, end)) => {
+        Err((error, end)) => {
             super::tasks::said_at_end(
+                &error,
                 "its host's futures end on the thread that ends it, which may keep it loaded while that thread lives",
             );
             end();
@@ -2624,10 +2625,11 @@ mod tests {
             let _held = held;
             std::future::pending::<()>().await
         }));
+        let asked = std::time::Instant::now();
         super::end_host_futures();
         assert!(dropped.load(SeqCst), "the future still turning did not end");
-        let asked = refusals.load(SeqCst);
-        assert_eq!(asked, crate::tasks::END_STARTS as usize, "the end asked for threads past its bound");
+        assert!(asked.elapsed() >= crate::tasks::END_WAIT, "the end gave up before it asked for a second");
+        assert!(refusals.load(SeqCst) > 1, "the end did not ask again");
         refused.store(false, SeqCst);
         super::allow_host_futures();
     }

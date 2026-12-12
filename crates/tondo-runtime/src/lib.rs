@@ -300,7 +300,8 @@ pub unsafe extern "C" fn tondo_rt_main(
 /// that a test that would wait for good fails instead. True in that
 /// process, where the test goes on; out of it, false, after `check` read
 /// how the process ended and what it wrote on its standard output and
-/// error.
+/// error. A test that ends its process with a fault writes no dump into the
+/// user's cache.
 #[cfg(test)]
 pub(crate) fn alone_in_process(path: &str, check: impl FnOnce(std::process::ExitStatus, &str, &str)) -> bool {
     use std::io::Read;
@@ -310,6 +311,7 @@ pub(crate) fn alone_in_process(path: &str, check: impl FnOnce(std::process::Exit
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", path, "--test-threads", "1", "--nocapture"])
         .env("TONDO_TEST_ALONE", "1")
+        .env("TONDO_DUMP", "off")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
