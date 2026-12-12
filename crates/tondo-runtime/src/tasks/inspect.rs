@@ -559,6 +559,31 @@ pub(crate) fn copy_locks(within: Duration, lists: bool) -> Result<impl Sized, us
 mod tests {
     use super::*;
 
+    /// What `copy` names while another thread keeps a lock it takes late:
+    /// another test may keep one of `earlier`, those the copy takes before
+    /// it, a moment longer than so short a wait, as a thread that keeps
+    /// IN_TONDO and is put off its processor on a busy machine, and a copy
+    /// that names one of them is made again, for up to ten seconds. Any
+    /// other it names is wrong at once: the copy never reaches a lock after
+    /// the one it waited for in vain.
+    fn named_while_kept(
+        copy: impl Fn() -> Result<(), Option<String>>,
+        earlier: &[String],
+    ) -> Result<(), Option<String>> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let named = copy();
+            if !matches!(&named, Err(Some(other)) if earlier.contains(other)) || Instant::now() >= deadline {
+                return named;
+            }
+        }
+    }
+
+    /// The names a copy gives `locks`.
+    fn names<T: 'static>(locks: impl IntoIterator<Item = &'static T>) -> Vec<String> {
+        locks.into_iter().filter_map(|lock| lock_named(lock as *const T as usize)).collect()
+    }
+
     /// The locks a dump's copy takes wait for one another thread keeps, and
     /// come once it lets go; one kept past their wait makes no copy, and is
     /// named; and what was taken before it is let go. The one kept to be
@@ -624,13 +649,12 @@ mod tests {
             let _ = go.1.recv();
         });
         taken.1.recv().unwrap();
-        assert_eq!(
-            copy_locks(Duration::from_millis(50), true).map(drop).map_err(lock_named),
-            Err(Some(format!(
-                "slot {} of the positions of long texts (POSITIONS)",
-                crate::strings::POSITION_SLOTS - 1
-            )))
-        );
+        let last = crate::strings::POSITION_SLOTS - 1;
+        let named = format!("slot {last} of the positions of long texts (POSITIONS)");
+        let copy = || copy_locks(Duration::from_millis(50), true).map(drop).map_err(lock_named);
+        let positions = &crate::strings::POSITIONS[..last];
+        let earlier = [names(&TASKS), names([&IN_TONDO]), names([&CALLERS]), names(positions)].concat();
+        assert_eq!(named_while_kept(copy, &earlier), Err(Some(named.clone())));
         let waiting = Waiting::Until(Instant::now() + Duration::from_secs(10));
         for shard in &TASKS {
             assert!(held_within(&shard.0, waiting).is_some(), "a shard of the tasks stayed held");
@@ -657,8 +681,13 @@ mod tests {
         let _one = super::super::stop::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         // What the locks of a logpoint's copy give within `within` while
         // another thread keeps what `hold` takes throughout: the name of the
-        // one that did not come.
-        fn while_kept<G>(hold: impl FnOnce() -> G + Send + 'static, within: Duration) -> Result<(), Option<String>> {
+        // one that did not come, with `earlier`, those the copy takes before
+        // it, when the wait is short.
+        fn while_kept<G>(
+            hold: impl FnOnce() -> G + Send + 'static,
+            within: Duration,
+            earlier: Option<&[String]>,
+        ) -> Result<(), Option<String>> {
             let (taken, go) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
             let holder = std::thread::spawn(move || {
                 let _held = hold();
@@ -666,28 +695,31 @@ mod tests {
                 let _ = go.1.recv();
             });
             taken.1.recv().unwrap();
-            let got = copy_locks(within, false).map(drop);
+            let copy = || copy_locks(within, false).map(drop).map_err(lock_named);
+            let got = earlier.map_or_else(copy, |earlier| named_while_kept(copy, earlier));
             go.0.send(()).unwrap();
             holder.join().unwrap();
-            got.map_err(lock_named)
+            got
         }
         let long = Duration::from_secs(10);
         let in_tondo = || IN_TONDO.lock().unwrap_or_else(|e| e.into_inner());
-        assert_eq!(while_kept(in_tondo, long), Ok(()), "a logpoint's copy waited for IN_TONDO");
+        assert_eq!(while_kept(in_tondo, long, None), Ok(()), "a logpoint's copy waited for IN_TONDO");
         let callers = || CALLERS.lock().unwrap_or_else(|e| e.into_inner());
-        assert_eq!(while_kept(callers, long), Ok(()), "a logpoint's copy waited for CALLERS");
+        assert_eq!(while_kept(callers, long, None), Ok(()), "a logpoint's copy waited for CALLERS");
         let shard = || TASKS[1].0.lock().unwrap_or_else(|e| e.into_inner());
-        assert_eq!(while_kept(shard, long), Ok(()), "a logpoint's copy waited for a shard of the tasks");
+        assert_eq!(while_kept(shard, long, None), Ok(()), "a logpoint's copy waited for a shard of the tasks");
         let short = Duration::from_millis(50);
         let slot = crate::strings::POSITION_SLOTS - 2;
-        assert_eq!(
-            while_kept(move || crate::strings::POSITIONS[slot].lock().unwrap_or_else(|e| e.into_inner()), short),
-            Err(Some(format!("slot {slot} of the positions of long texts (POSITIONS)")))
-        );
-        assert_eq!(
-            while_kept(|| crate::regions::shared_held(Waiting::Each).expect("the chunks' lock"), short),
-            Err(Some("the list of the chunks the threads share for regions (FREE)".to_string()))
-        );
+        let named = format!("slot {slot} of the positions of long texts (POSITIONS)");
+        let position = move || crate::strings::POSITIONS[slot].lock().unwrap_or_else(|e| e.into_inner());
+        let earlier = names(&crate::strings::POSITIONS[..slot]);
+        assert_eq!(while_kept(position, short, Some(&earlier)), Err(Some(named.clone())));
+        // Before the chunks, every slot of the positions; and the objects'
+        // shards, which no copy of this binary takes.
+        let named = "the list of the chunks the threads share for regions (FREE)";
+        let chunks = || crate::regions::shared_held(Waiting::Each).expect("the chunks' lock");
+        let earlier = names(&crate::strings::POSITIONS);
+        assert_eq!(while_kept(chunks, short, Some(&earlier)), Err(Some(named.to_string())));
     }
 
     /// The system's word for a wait on one of the runtime's locks names it,
