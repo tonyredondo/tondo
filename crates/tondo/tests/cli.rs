@@ -846,6 +846,8 @@ fn builds_for_a_level_of_processor() {
 /// A spawned call keeps an operand that must be a constant, as `halves` of
 /// `x64.carrylessMultiply`, where the build's level has the instruction:
 /// the task's call is the closure's, which gets the literal, not a field.
+/// The task gives the product of the high halves, as the call in place
+/// does: `<9, 0>`, which no other choice of halves gives.
 #[test]
 fn a_task_keeps_the_constant_of_an_instruction() {
     #[cfg(target_arch = "x86_64")]
@@ -853,12 +855,12 @@ fn a_task_keeps_the_constant_of_an_instruction() {
         let dir = scratch("task-constant");
         let source = "import std.console\nimport std.cpu.x64\nimport std.simd\n\nfn main() {\n    \
             let a = simd.Vector128[UInt].of(2, 3)\n    let b = simd.Vector128[UInt].of(5, 7)\n    \
-            let job = spawn x64.carrylessMultiply(halves: 17, b: b, a: a)\n    _ = job.wait()\n    \
-            console.println(\"done\")\n}\n";
+            let job = spawn x64.carrylessMultiply(halves: 17, b: b, a: a)\n    \
+            console.println(\"{job.wait()} {x64.carrylessMultiply(halves: 17, b: b, a: a)}\")\n}\n";
         std::fs::write(dir.join("main.to"), source).unwrap();
         for build in [&[][..], &["--debug"]] {
             let (out, err, code) = tondo(&dir, &[&["run", "--cpu", "native"][..], build, &["main.to"]].concat());
-            assert_eq!((out.as_str(), code), ("done\n", 0), "{err}");
+            assert_eq!((out.as_str(), code), ("<9, 0> <9, 0>\n", 0), "{err}");
         }
     }
 }
