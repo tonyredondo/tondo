@@ -1510,7 +1510,9 @@ impl<'a> Checker<'a> {
     /// `m[1, default: 0] += wipe(var m)` does to the entry it resolved. A
     /// whole binding's location does not depend on its value: the operator
     /// reads it before the value (5.12), so `n += bump(var n)` adds to the
-    /// `n` it read. A slice, with its bounds, is part of its array.
+    /// `n` it read, and so is a binding a closure captures, a field of the
+    /// closure's environment. A slice, with its bounds, is part of its
+    /// array.
     fn check_compound_target(
         &mut self,
         cx: &FnCx,
@@ -1518,7 +1520,8 @@ impl<'a> Checker<'a> {
         op: BinOp,
         value: &hir::Expr,
     ) {
-        if place.path.is_empty() && bounds.is_none() {
+        let whole = place.path.is_empty() || Some(place.local) == cx.env && place.path.len() == 1;
+        if whole && bounds.is_none() {
             return;
         }
         let mut changed = None;

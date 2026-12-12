@@ -15200,9 +15200,11 @@ value into a binding first.
 A whole binding's `op=` is not reserved: its location does not depend on
 its value (13.8), and the operator reads it before the value (5.12), so
 with `n` at 1 and a `bump` that sets it to 10 and gives 2,
-`n += bump(var n)` leaves 3. Lowering copies the old value first only
-where the value writes the binding, so every other `op=` compiles as
-before (`compound_whole_binding`).
+`n += bump(var n)` leaves 3. A binding a closure captures is such a
+whole binding too, though the closure reaches it as a field of its
+environment. Lowering copies the old value first only where the value
+writes the binding, so every other `op=` compiles as before
+(`compound_whole_binding`).
 
 A plain `=` into a field, an element or a map's entry reaches its place
 before its value runs too (13.8), so the value, and the key of an entry the

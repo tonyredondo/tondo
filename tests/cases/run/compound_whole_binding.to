@@ -5,8 +5,8 @@ import std.console
 // the operator works on that. A whole binding's location does not depend on
 // its value (13.8), so nothing refuses it; a place with steps that its value
 // changes is E1403, as errors/reserved_place_change holds. An `Int`, an
-// array that holds a count, a type that takes `+` by `Additive`, and the
-// same in a loop.
+// array that holds a count, a type that takes `+` by `Additive`, the same
+// in a loop, and a binding a closure captures.
 
 type Money = { cents: Int }
 
@@ -52,7 +52,12 @@ fn main() {
         total += bump(var total)
         rows += swap(var rows)
     }
-    console.println("{n} {xs} {wallet.cents} {total} {rows}")
+    var count = 1
+    let add = () {
+        count += bump(var count)
+        count
+    }
+    console.println("{n} {xs} {wallet.cents} {total} {rows} {add()}")
 }
 
-// expect-stdout: 3 [6, 7] 55 6 [3, 3]
+// expect-stdout: 3 [6, 7] 55 6 [3, 3] 3
