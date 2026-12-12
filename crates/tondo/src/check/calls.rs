@@ -1567,7 +1567,12 @@ impl<'a> Checker<'a> {
             );
             self.costly("W1024", span, message);
         }
-        Self::mk(hir::ExprKind::Mutate(mutation, hir::Place { local, path }, values), result, span)
+        // The receiver is lent before the values, as a method's `var self`
+        // is (16.3): a value that changes it is `E1403`.
+        let place = hir::Place { local, path };
+        let receiver = Self::mk(hir::ExprKind::Loan(place.clone()), ty, receiver_span);
+        self.check_loan_overlap(std::iter::once((&receiver, false)).chain(values.iter().map(|v| (v, false))), span);
+        Self::mk(hir::ExprKind::Mutate(mutation, place, values), result, span)
     }
 
     /// `value.method(args)` for an inherent method (11.5): the receiver is

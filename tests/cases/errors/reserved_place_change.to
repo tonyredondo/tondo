@@ -1,0 +1,73 @@
+// A place is resolved before what changes it runs, and stays reserved until
+// the change is made (10.11, 13.8, 16.3): a map's entry is found, or put,
+// first. What changes the map meanwhile is `E1403`, so that the change
+// never lands in another entry, or in a map that is gone: a built-in
+// operation's value, an index or key of the same place, and the value of
+// `op=`. An array's element and a record's field are held to the same
+// rule, as a method's `var self` already is.
+type Point = {
+    x: Int
+    y: Int
+}
+
+fn replace(m: var Map[Int, Array[Int]]): Int {
+    m = [2: [9]]
+    7
+}
+
+fn swap(m: var Map[Int, Map[Int, Int]]): Int {
+    m = [2: [3: 7]]
+    3
+}
+
+fn wipe(m: var Map[Int, Int]): Int {
+    m = [2: 90]
+    7
+}
+
+fn grow(xs: var Array[Int]): Int {
+    xs = [5, 6, 7]
+    9
+}
+
+fn shrink(xs: var Array[Array[Int]]): Int {
+    xs = [[5, 6]]
+    1
+}
+
+fn reset(p: var Point): Int {
+    p = Point { x: 100, y: 200 }
+    3
+}
+
+fn bump(x: mut Int) {
+    x += 1
+}
+
+fn main() {
+    var m = [1: [0]]
+    m[1, default: []].push(replace(var m))
+    var b = [1: [3: 5]]
+    bump(mut b[1, default: [:]][swap(var b), default: 0])
+    var counts = [1: 10]
+    counts[1, default: 0] += wipe(var counts)
+    var xs = [1]
+    xs.push(grow(var xs))
+    var a = [[1, 2], [3, 4]]
+    bump(mut a[1][shrink(var a)])
+    var p = Point { x: 1, y: 2 }
+    p.x += reset(var p)
+    _ = m
+    _ = b
+    _ = counts
+    _ = xs
+    _ = a
+    _ = p
+}
+
+// expect-error: E1403 a later argument changes a reserved place
+// expect-error: E1403 an index or key of this place changes what the steps before it reached
+// expect-error: E1403 the value changes the place `+=` reads before it and writes after it
+// expect-error: E1403 a later argument changes a reserved place
+// expect-error: E1403 an index or key of this place changes what the steps before it reached
+// expect-error: E1403 the value changes the place `+=` reads before it and writes after it

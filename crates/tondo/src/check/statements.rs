@@ -962,6 +962,8 @@ impl<'a> Checker<'a> {
     ) -> Option<hir::Stmt> {
         let (local, path, ty) = place;
         self.check_lent_write(cx, local, &path, span);
+        let target = hir::Place { local, path: path.clone() };
+        let changes_itself = self.changes_itself(&target, span);
         // Replacing the root of a `mut` loan must keep its extent (16.3).
         if op.is_none()
             && path.is_empty()
@@ -992,6 +994,9 @@ impl<'a> Checker<'a> {
             {
                 let value = self.expr(cx, value, Some(ty));
                 let value = self.coerce(value, ty);
+                if !changes_itself {
+                    self.check_compound_target(&target, op, &value);
+                }
                 // The key of a map's entry, read and then written, once.
                 let (mut stmts, path) = self.hoisted_keys(cx, path);
                 let read = self.place_read(cx, &hir::Place { local, path: path.clone() }, span);
@@ -1024,6 +1029,11 @@ impl<'a> Checker<'a> {
                 self.coerce(value, ty)
             }
         };
+        if let Some(op) = op
+            && !changes_itself
+        {
+            self.check_compound_target(&target, op, &value);
+        }
         cx.diverged |= value.ty == Ty::NEVER;
         Some(hir::Stmt::Assign { local, path, op, value, span })
     }
@@ -1249,25 +1259,14 @@ impl<'a> Checker<'a> {
             })
             .collect();
         for &(arg, shared) in &args {
+            if let hir::ExprKind::Loan(place) | hir::ExprKind::Region(place, _) = &arg.kind
+                && self.changes_itself(place, arg.span)
+            {
+                return;
+            }
             if !reserved.is_empty() {
                 let mut conflict = false;
-                let mut write = |root, path: &[hir::PlaceStep]| {
-                    conflict |= reserved.iter().any(|(place, bounds)| {
-                        place.local == root
-                            && !place.path.iter().zip(path).any(|steps| match steps {
-                                (hir::PlaceStep::Field(a), hir::PlaceStep::Field(b)) => a != b,
-                                (hir::PlaceStep::Index(a), hir::PlaceStep::Index(b)) => {
-                                    // Different signs may count to the same position.
-                                    matches!((&a.kind, &b.kind), (hir::ExprKind::Int(i), hir::ExprKind::Int(j))
-                                    if i != j && (*i < 0) == (*j < 0))
-                                }
-                                _ => false,
-                            })
-                            && !bounds.zip(path.get(place.path.len())).is_some_and(
-                                |(bounds, step)| matches!(step, hir::PlaceStep::Index(index) if outside(bounds, index)),
-                            )
-                    });
-                };
+                let mut write = |root, path: &[hir::PlaceStep]| conflict |= overlaps_reserved(&reserved, root, path);
                 match &arg.kind {
                     hir::ExprKind::Loan(place) => hir::written_path(&place.path, &mut write),
                     hir::ExprKind::Region(place, bounds) => {
@@ -1352,6 +1351,40 @@ impl<'a> Checker<'a> {
                     return;
                 }
             }
+        }
+    }
+
+    /// `E1403` when an index or key of a place changes what an earlier step
+    /// of it resolved, as `m[1, default: [:]][replace(var m), default: 0]`
+    /// does to the entry of `1` (16.3): the place is resolved left to right.
+    fn changes_itself(&mut self, place: &hir::Place, span: Span) -> bool {
+        let conflict = (1..place.path.len()).any(|at| {
+            let resolved = [(hir::Place { local: place.local, path: place.path[..at].to_vec() }, None)];
+            let mut conflict = false;
+            hir::written_path(&place.path[at..=at], &mut |root, path| {
+                conflict |= overlaps_reserved(&resolved, root, path);
+            });
+            conflict
+        });
+        if conflict {
+            let message = "an index or key of this place changes what the steps before it reached; evaluate it into a binding first";
+            self.diags.error("E1403", span, message);
+        }
+        conflict
+    }
+
+    /// `E1403` when the value of `place op= value` changes the place, which
+    /// the operator reads before the value and writes after it (13.8), as
+    /// `m[1, default: 0] += wipe(var m)` does to the entry it resolved.
+    fn check_compound_target(&mut self, place: &hir::Place, op: BinOp, value: &hir::Expr) {
+        let mut conflict = false;
+        hir::written(value, &mut |root, path| conflict |= overlaps_reserved(&[(place.clone(), None)], root, path));
+        if conflict {
+            let message = format!(
+                "the value changes the place `{}=` reads before it and writes after it; evaluate it into a binding first",
+                op.as_str()
+            );
+            self.diags.error("E1403", value.span, message);
         }
     }
 
@@ -2099,6 +2132,27 @@ impl<'a> Checker<'a> {
 
 /// The bounds of a region: start, end and step.
 type Bounds = [Option<Box<hir::Expr>>; 3];
+
+/// Whether writing `path` of `root` changes a reserved place: one of the
+/// same root that no different field, constant index or region's bounds
+/// set apart from it.
+fn overlaps_reserved(reserved: &[(hir::Place, Option<&Bounds>)], root: LocalId, path: &[hir::PlaceStep]) -> bool {
+    reserved.iter().any(|(place, bounds)| {
+        place.local == root
+            && !place.path.iter().zip(path).any(|steps| match steps {
+                (hir::PlaceStep::Field(a), hir::PlaceStep::Field(b)) => a != b,
+                (hir::PlaceStep::Index(a), hir::PlaceStep::Index(b)) => {
+                    // Different signs may count to the same position.
+                    matches!((&a.kind, &b.kind), (hir::ExprKind::Int(i), hir::ExprKind::Int(j))
+                    if i != j && (*i < 0) == (*j < 0))
+                }
+                _ => false,
+            })
+            && !bounds
+                .zip(path.get(place.path.len()))
+                .is_some_and(|(bounds, step)| matches!(step, hir::PlaceStep::Index(index) if outside(bounds, index)))
+    })
+}
 
 /// A region's `(start, end)`, `None` for the length, when its bounds are
 /// constants counted from the start and its step is one.
