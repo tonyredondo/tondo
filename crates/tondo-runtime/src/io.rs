@@ -2675,7 +2675,10 @@ mod tests {
     /// A close that may wait whose own thread the system refuses, with the
     /// pool's 64 threads of short work busy, has a thread of the pool past
     /// them, as long work, when the system gives the next: queued as short
-    /// work, it would wait behind them for good.
+    /// work, it would wait behind them for good. That thread runs first the
+    /// poll's other closes, queued before it, as that of a pipe's reader it
+    /// waits on: given it first, it would wait for good on that close,
+    /// queued as short work with no thread.
     #[test]
     fn a_close_that_may_wait_refused_its_thread_at_the_bound_has_one_past_it() {
         use std::sync::atomic::Ordering::SeqCst;
@@ -2686,8 +2689,10 @@ mod tests {
         busy(super::MOST_THREADS, &until);
         let before = crate::tasks::THREADS_REFUSALS.load(SeqCst);
         crate::tasks::THREADS_REFUSE_NEXT.store(1, SeqCst);
-        let closed = latch();
-        super::close_later(vec![closes(None, &closed, true, None, super::Mode::Long)]);
+        let (reader_closed, closed) = (latch(), latch());
+        let writer = closes(Some(&reader_closed), &closed, true, None, super::Mode::Long);
+        let reader = closes(None, &reader_closed, false, None, super::Mode::Host);
+        super::close_later(vec![writer, reader]);
         assert!(set_within(&closed, BOUND), "the close refused its own thread did not run within 10 s");
         assert_eq!(crate::tasks::THREADS_REFUSALS.load(SeqCst) - before, 1, "the close's own thread was not refused");
         assert_eq!(super::locked_pool().threads, super::MOST_THREADS + 1, "the close ran on no thread past the bound");
