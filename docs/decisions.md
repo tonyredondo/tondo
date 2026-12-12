@@ -13703,3 +13703,48 @@ row that should be refused reads, lists or writes outside it.
 
 cap-std, with cap-fs-ext, adds twelve crates to the runtime on Linux and
 ten on macOS, among them rustix.
+
+## A recording holds the calls cap-std makes below a root
+
+A replay gives back what each call of the C library gave in the recorded
+run, and ends where the program makes another call than the one recorded.
+On Linux rustix makes its calls of the system itself, so the calls cap-std
+makes below a root would go past the recording, and the replay of a
+program that makes them, as one that extracts an archive, would end at the
+first. The runtime takes rustix with `use-libc`, so that its calls go
+through the C library as the runtime's others do, and the replay has
+wrappers for those cap-std makes that it lacked: `mkdirat`, `symlinkat`,
+`readlinkat` and `renameat`; `faccessat`, which cap-std calls as it
+resolves a `..` itself, as it does on macOS and on Linux where `openat2`
+is missing; and `fstatfs`, which it asks of `/proc` before it sets
+permissions through it on Linux. The change of a mode there, and
+`openat2`, go through the C library's `syscall`, whose wrapper records
+them already.
+
+rustix also looks up functions with `dlsym` and calls what it finds, where
+the linker's redirection does not reach. The wrapper of `dlsym`, which
+gave the wrappers of `statx`, `copy_file_range` and `getrandom` on Linux,
+gives on macOS those of `renameat`, `unlinkat`, `linkat`, `utimensat`,
+`futimens` and `faccessat`. What else rustix looks up so, on Linux
+`renameat2`, `memfd_create`, `syncfs`, `prlimit64`, `preadv64v2`,
+`pwritev64v2`, `epoll_pwait2`, `setns` and `getauxval`, and on macOS
+`renameatx_np`, `preadv` and `pwritev`, nothing the runtime reaches calls:
+a use of one needs its wrapper and its name in that lookup first.
+
+A replay that answered `openat2` with `ENOSYS`, so that cap-std resolved a
+component at a time with calls the recording already held, was weighed and
+not written: with `openat2` recorded, nothing needs it.
+
+A build of the workspace, as `cargo test --workspace` and
+`cargo clippy --workspace`, gives the compiler's cap-std `use-libc` too,
+as cargo unifies a crate's features among the packages it builds
+together; `cargo build -p tondo` does not. The calls and their flags are
+the same either way.
+
+The C library costs about 105 instructions more for each file an
+extraction writes: a program that extracts 256 files 200 times does 0.8%
+more instructions and 4.7% more cycles in user space, and its time, which
+the kernel takes most of, moves by 0.2%, within the spread of its runs.
+The benchmarks of `bench/tondo` were not run for it: only cap-std uses
+rustix in the runtime, only an archive's extraction reaches cap-std there,
+and no benchmark extracts one.
