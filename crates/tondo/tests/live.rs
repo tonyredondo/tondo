@@ -509,8 +509,9 @@ fn values_kept_in_a_ref_convert_in_place() {
     let (done, said) = reload(&dir, &server.pid());
     assert!(done && said.contains("`State.more` is new: values alive get false"), "{said}");
     assert_eq!(server.answer("b"), "v2 b 0 false 2");
-    // A new field with a default starts with it.
-    edit(&file, "more: Bool }", "more: Bool, limit: Int = 10 }");
+    // A new field with a default starts with it, one that nests
+    // operations too.
+    edit(&file, "more: Bool }", "more: Bool, limit: Int = 2 * (3 + 4) }");
     edit(
         &file,
         "\"v2 {line} {shared.value.count} {shared.value.more}",
@@ -518,7 +519,7 @@ fn values_kept_in_a_ref_convert_in_place() {
     );
     let (done, said) = reload(&dir, &server.pid());
     assert!(done && said.contains("`State.limit` is new: values alive get its default"), "{said}");
-    assert_eq!(server.answer("c"), "v3 c 0 false 10 3");
+    assert_eq!(server.answer("c"), "v3 c 0 false 14 3");
     server.stop();
 }
 
