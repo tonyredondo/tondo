@@ -62,7 +62,10 @@ pub type Number = {
 pub fn number(text: String): Number ! JsonError {
     let input = Reader { native: jsonnative.reader(text, false, 1), rejectUnknown: false }
     match input.value()? {
-        Event.Number(value) => value
+        Event.Number(value) => {
+            input.requireEnd()?
+            value
+        }
         _ => fail input.failure(ErrorKind.Type, "`{text}` is not a JSON number")
     }
 }
@@ -867,9 +870,14 @@ pub fn decode[T: serialization.Decode](
 fn whole[T: serialization.Decode](input: Reader): T ! JsonError {
     let first = serialization.Source.value(input)?
     let value = serialization.Decode.decode[T](input, first)?
-    match serialization.Source.next(input)? {
-        none => value
-        some(_) => fail input.failure(ErrorKind.Syntax, "unexpected data after the value")
+    input.requireEnd()?
+    value
+}
+
+fn Reader.requireEnd(self): !JsonError {
+    match serialization.Source.next(self)? {
+        none => {}
+        some(_) => fail self.failure(ErrorKind.Syntax, "unexpected data after the value")
     }
 }
 

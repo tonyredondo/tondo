@@ -29,3 +29,15 @@ test jsonReadsBackWhatItWrites {
         (value: Sample) { assert(json.decode[Sample](json.encode(value)) == ok(value)) },
     )?
 }
+
+test jsonNumberConsumesTheSuffix {
+    testing.fuzz(
+        "suffix",
+        ["", " \t\r\n", " 3", "garbage", " true", ".0.1", "e+2", "0"],
+        (suffix: String) {
+            // Any complete document beginning with 2 must be a number.
+            let text = "2{suffix}"
+            assert(json.number(text).isOk() == json.parse(text).isOk())
+        },
+    )?
+}
