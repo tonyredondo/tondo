@@ -1,0 +1,33 @@
+import std.console
+
+fn mark(n: Int): Int {
+    console.println("arg {n}")
+    n
+}
+
+fn show(a: Int = 1 / 0, b: Int = 2) {
+    console.println("{a} {b}")
+}
+
+fn main() {
+    show(b: mark(2), a: mark(1))
+    match recover { show(b: mark(3)) } {
+        ok(_) => console.println("missed panic")
+        err(problem) => console.println(problem.code)
+    }
+    match recover {
+        defer show(b: mark(4))
+        console.println("registered")
+    } {
+        ok(_) => console.println("missed panic")
+        err(problem) => console.println(problem.code)
+    }
+}
+
+// expect-stdout: arg 2
+// expect-stdout: arg 1
+// expect-stdout: 1 2
+// expect-stdout: arg 3
+// expect-stdout: P0003
+// expect-stdout: arg 4
+// expect-stdout: P0003

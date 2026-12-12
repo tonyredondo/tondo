@@ -3880,7 +3880,9 @@ impl<'a> Checker<'a> {
         // expressions run in written order. Only then do their values fill
         // the parameter slots. A call already in order needs no bindings.
         let mut stmts = Vec::new();
-        let indices = slots.iter().flatten().chain(&pack).chain(&spread);
+        // A default can panic at the call (11.3). It comes after
+        // every supplied argument, even when it fills an earlier slot.
+        let indices = slots.iter().map(|slot| slot.as_ref().unwrap_or(&usize::MAX)).chain(&pack).chain(&spread);
         if !indices.is_sorted() {
             if let Some(value) = &mut receiver {
                 self.save_argument(cx, value, receiver_shared, &mut stmts);
