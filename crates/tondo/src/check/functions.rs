@@ -445,7 +445,15 @@ impl<'a> Checker<'a> {
     /// a method of the language that only reads, or a function of the program
     /// that only computes, which is known once all are declared.
     pub(super) fn dropped_result(&mut self, call: &ast::ExprKind, value: &hir::Expr, turn: TurnHint) {
-        if let hir::ExprKind::Call(Callee::Fn(id), ..) = &value.kind {
+        // A call whose operands run before their slots is the call it ends
+        // with, at the place the user wrote it.
+        let mut called = value;
+        while let hir::ExprKind::Arguments(block) = &called.kind
+            && let Some(tail) = &block.tail
+        {
+            called = tail;
+        }
+        if let hir::ExprKind::Call(Callee::Fn(id), ..) = &called.kind {
             self.dropped_calls.push((*id, value.span, turn));
         } else if let ast::ExprKind::Call { callee, .. } = call
             && let Some(method) = match &callee.kind {
@@ -454,7 +462,7 @@ impl<'a> Checker<'a> {
                 ast::ExprKind::Path(segments) if segments.len() > 1 => segments.last(),
                 _ => None,
             }
-            && let Some(receiver) = Self::receiver(value)
+            && let Some(receiver) = Self::receiver(called)
             && self.only_reads(receiver.ty, &method.name)
         {
             self.result_unused(value.span, turn);

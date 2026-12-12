@@ -1,0 +1,12 @@
+// An omitted default before a supplied argument runs after it (11.3), and
+// the call still says that nothing uses what it gives.
+fn sum(a: Int = 1, b: Int): Int {
+    a + b
+}
+
+fn main() {
+    let n = 2
+    sum(b: n)
+}
+
+// expect-warning: W1018 nothing uses what this call gives
