@@ -2990,15 +2990,17 @@ impl Builder<'_> {
             if let hir::ExprKind::Region(place, bounds) | hir::ExprKind::SharedRegion(place, bounds) = &arg.kind {
                 // The place and bounds are fixed now, for the copy back.
                 let place = self.place(place.local, &place.path);
-                if effects && indexed(&place) {
-                    self.check_bounds(&place);
-                }
                 let bounds = bounds.each_ref().map(|b| {
                     b.as_ref().map(|b| match self.expr(b) {
                         read @ Operand::Copy(_) => self.copy_operand(read, Ty::INT, b.span),
                         constant => constant,
                     })
                 });
+                // The bounds are operands of the place, as its indices are:
+                // they run before its base is checked, whatever follows.
+                if effects && indexed(&place) {
+                    self.check_bounds(&place);
+                }
                 let shared = matches!(arg.kind, hir::ExprKind::SharedRegion(..));
                 loans.push(Lent { place: place.clone(), region: Some(bounds.clone()), shared });
                 // Every view, shared or not, is made after the check, once

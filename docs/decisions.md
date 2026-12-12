@@ -15267,6 +15267,17 @@ lent, so not where it indexes by one or binds one whole (`loans_misplaced`);
 lowering reads a loan used as an index into a local of its own, which keeps
 such bodies open to inlining.
 
+A place is reached by one rule, whether it is read, lent or the base of a
+region: its indices and a region's bounds run first, left to right, then
+its steps are checked, and all of it before the next operand runs. So
+`row(mut grid[99][0:mark()])` prints `mark` and then panics with `P0001`,
+as `grid[99][mark()]` does, and so does
+`row(mut grid[99][0:mark()], mark())`, whose second `mark` never runs;
+`row(mut grid[99][0:1], mark())` panics before `mark`. The regions'
+overlaps are checked once every operand has run (16.4). Until 2026-12-12 a
+region whose call had a later operand that acts checked its base before its
+own bounds ran (`indexed_operand_turn`).
+
 ## A `defer` block cannot change what it captures
 
 A `defer` block is a closure made when the `defer` runs: it takes a copy of

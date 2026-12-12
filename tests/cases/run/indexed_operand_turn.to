@@ -4,7 +4,9 @@ import std.console
 // operand does or fails with (5.12): an indexed loan, given in order, by
 // name in another order, or before an omitted default; an indexed read in
 // a native call or a deferred call; and an indexed callee. The loan is not
-// copied for it: the call still changes the element it lends.
+// copied for it: the call still changes the element it lends. A region's
+// bounds run before its base is checked, as an index of a place does,
+// whether or not a later operand acts: `mark` comes first in both.
 
 fn mark(): Int {
     console.println("mark")
@@ -65,6 +67,14 @@ fn main() {
         ok(_) => console.println("ran")
         err(stopped) => console.println(stopped.code)
     }
+    match recover { row(mut grid[99][0:mark()], 1) } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    match recover { row(mut grid[99][0:mark()], mark()) } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
     match recover { channel[Int](discardWhenAbandoned: flags[99], capacity: capacity()) } {
         ok(_) => console.println("ran")
         err(stopped) => console.println(stopped.code)
@@ -86,6 +96,10 @@ fn main() {
 // expect-stdout: P0001
 // expect-stdout: P0001
 // expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: mark
+// expect-stdout: P0001
+// expect-stdout: mark
 // expect-stdout: P0001
 // expect-stdout: P0001
 // expect-stdout: P0001
