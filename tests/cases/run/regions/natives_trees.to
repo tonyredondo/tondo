@@ -1,0 +1,101 @@
+// The runtime's natives of a tree of the disk, and those with which the
+// HTTP server sends and writes files below a directory, `App.files` and
+// `App.uploads`, read the texts and bytes they are given (`READING` and
+// `READING_TEXTS` in regions.rs). Loops and handlers give them paths and
+// bodies their turns make, and the tree, the server and the client are
+// used again after those regions ended.
+
+import std.console
+import std.fs
+import std.http
+import std.path
+
+fn noise(): Int {
+    var total = 0
+    for i in 0..200 {
+        let junk = "junk {i} {i} {i} {i}"
+        total += junk.length()
+    }
+    total
+}
+
+fn treed(files: fs.FileSystem): String ! fs.FsError {
+    var lines: Array[String] = []
+    for i in 0..3 {
+        files.createDirectory("d{i}")?
+        files.writeBytes("d{i}/f{i}.txt", "tree {i} {i}".bytes())?
+        let read = String.fromBytes(files.readBytes("d{i}/f{i}.txt")?) ?? "?"
+        let size = files.metadata("d{i}/f{i}.txt")?.size
+        lines.push("{read} {files.sub("d{i}").list()?} {size} {files.exists("d{i}/f{i}.txt")}")
+        files.writeBytes("d{i}/g{i}.txt", "gone {i}".bytes())?
+        files.remove("d{i}/g{i}.txt")?
+        files.createDirectory("e{i}")?
+        files.remove("e{i}", recursive: true)?
+    }
+    lines.join(", ")
+}
+
+fn routes(dir: String): http.App {
+    var app = http.App()
+    app.use(
+        (request, next) {
+            if request.header("x-given").isSome() {
+                return next(request.withBody("given {request.path()}".bytes()))?
+            }
+            next(request)?
+        },
+    )
+    app.files("/static", fs.disk(dir).sub("tree"))
+    app.uploads("/up", path.join(dir, "up"))
+    app
+}
+
+fn clients(client: http.Client): String {
+    var lines: Array[String] = []
+    for i in 0..2 {
+        let file = client.get("/static/d{i}/f{i}.txt") ?? panic("no file")
+        lines.push("{file.status()} {file.text() ?? ""}")
+        let put = client.put("/up/p{i}.bin", body: http.Body.text("put {i}")) ?? panic("no put")
+        lines.push("{put.status()}")
+        let body = http.Body.text("read {i}")
+        let given =
+            client.put("/up/g{i}.bin", body: body, headers: ["x-given": "{i}"]) ?? panic("no given")
+        lines.push("{given.status()}")
+        let form = http.Body.multipart([http.Part.bytes("file{i}", [Byte(65u8)], "m{i}.bin")])
+        let posted = client.post("/up/", body: form) ?? panic("no post")
+        lines.push("{posted.status()}")
+    }
+    lines.join(" ")
+}
+
+fn main(): !(http.HttpError | fs.FsError) {
+    let dir = fs.createTemporaryDirectory()?
+    fs.createDirectory(path.join(dir, "tree"))?
+    fs.createDirectory(path.join(dir, "up"))?
+    let files = fs.disk(path.join(dir, "tree"))
+    let a = treed(files)?
+    let server = routes(dir).start(host: "127.0.{0}.1")?
+    let client = http.Client(baseUrl: server.url())
+    let b = clients(client)
+    let quiet = noise()
+    var later: Array[String] = []
+    for i in 0..2 {
+        let up = path.join(dir, "up")
+        later.push(
+            "{fs.readText(path.join(up, "p{i}.bin"))?} {fs.readText(path.join(up, "g{i}.bin"))?} {fs.readText(path.join(up, "m{i}.bin"))?}",
+        )
+    }
+    let again = files.list()?
+    let fetched = client.get("/static/d1/f1.txt")?.text()?
+    server.stop()
+    fs.remove(dir, recursive: true)?
+    console.println(a)
+    console.println(b)
+    console.println("{later.join(", ")} {again} {fetched} {quiet}")
+}
+
+// expect-optimization: 26:26 region goes in the region of a turn of the loop at line 24
+// expect-optimization: 33:22 region goes in the region of a turn of the loop at line 24
+// expect-stdout: tree 0 0 [f0.txt] 8 true, tree 1 1 [f1.txt] 8 true, tree 2 2 [f2.txt] 8 true
+// expect-stdout: 200 tree 0 0 201 201 201 200 tree 1 1 201 201 201
+// expect-stdout: put 0 given /up/g0.bin A, put 1 given /up/g1.bin A [d0, d1, d2] tree 1 1 3560

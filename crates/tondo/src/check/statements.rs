@@ -1533,11 +1533,13 @@ impl<'a> Checker<'a> {
     }
 
     /// Reports a call of an inherent operation that is private to another
-    /// module (7.8).
+    /// module (7.8). The standard library is one package, whose modules
+    /// share the operations they do not offer.
     pub(super) fn check_method_visible(&mut self, id: FnId, span: Span) {
-        if let Some(&(module, public)) = self.method_visibility.get(&id)
+        if let Some(&MethodVisibility { module, public, standard }) = self.method_visibility.get(&id)
             && module != self.module
             && !public
+            && !(standard && self.standard(span))
         {
             let name = self.signatures[id.0 as usize].name.clone();
             let message = format!("`{name}` is private to its module; declare it `pub` to use it here");

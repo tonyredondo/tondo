@@ -277,7 +277,9 @@ impl<'a> Checker<'a> {
             Some(message) => self.diags.error("E1505", f.name.span, message),
             None => {
                 self.methods.insert((owner, name.clone()), id);
-                self.method_visibility.insert(id, (f.module, f.public));
+                let standard = self.standard(f.span);
+                let visibility = MethodVisibility { module: f.module, public: f.public, standard };
+                self.method_visibility.insert(id, visibility);
             }
         }
     }
@@ -285,6 +287,12 @@ impl<'a> Checker<'a> {
     /// Whether `span` is in a fixture of documentation (Appendix C).
     pub(super) fn fixture(&self, span: Span) -> bool {
         self.sources.file_of(span.start).logical.starts_with("<fixture>/")
+    }
+
+    /// Whether `span` is in a file of the standard library: the toolchain
+    /// names its own so, and no file of a program.
+    pub(super) fn standard(&self, span: Span) -> bool {
+        self.sources.file_of(span.start).logical.starts_with("<std>/")
     }
 
     pub(super) fn record_has_field(&self, ty: Ty, name: &str) -> bool {

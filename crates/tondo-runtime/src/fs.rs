@@ -155,7 +155,9 @@ fn write_atomically(path: &str, data: &[u8]) -> Outcome<()> {
 pub(crate) fn replace(path: &str, data: &[u8]) -> std::io::Result<()> {
     write_atomically(path, data).map_err(|error| match error {
         FsError::NotFound => ErrorKind::NotFound.into(),
-        FsError::PermissionDenied => ErrorKind::PermissionDenied.into(),
+        // With the system's number: one without it is a path that left its
+        // root (`confined::left`).
+        FsError::PermissionDenied => std::io::Error::from_raw_os_error(libc::EACCES),
         FsError::AlreadyExists => ErrorKind::AlreadyExists.into(),
         FsError::NotADirectory => ErrorKind::NotADirectory.into(),
         FsError::IsADirectory => ErrorKind::IsADirectory.into(),

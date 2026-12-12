@@ -869,27 +869,49 @@ pub fn Request.body(self): __io.Reader {
     }
 }
 
-/// Writes the body, or the one given on, to a file from `offset` on, making
-/// the directories it is in: the file's length, or -1 with the failure in
-/// the request when it is the file's, and not the body's.
-fn Request.saved(self, path: String, offset: Int): Int ! Problem {
-    match self.given {
-        some(bytes) => return httpNative.saveGiven(self.native, path, offset, bytes)
-        none => self.unread()
+/// Writes the body to a file as it arrives; how many bytes.
+pub fn Request.saveTo(self, path: String): Int ! Problem {
+    let size = match self.given {
+        some(bytes) => httpNative.saveGiven(self.native, path, bytes)
+        none => {
+            self.unread()
+            httpNative.saveBody(self.native, path, 0)
+        }
     }
-    let size = httpNative.saveBody(self.native, path, offset)
-    let ended = httpNative.requestExceeded(self.native) or httpNative.requestStalled(self.native)
-    if size < 0 and ended {
-        fail bodyProblem(self.native, "the body", httpNative.failure(self.native))
+    if self.saved(size)? < 0 {
+        fail Problem.from(httpNative.failure(self.native).removePrefix("body\t"))
     }
     size
 }
 
-/// Writes the body to a file as it arrives; how many bytes.
-pub fn Request.saveTo(self, path: String): Int ! Problem {
-    let size = self.saved(path, 0)?
-    if size < 0 {
-        fail Problem.from(httpNative.failure(self.native).removePrefix("body\t"))
+/// Writes the body, or the one given on, from `offset` on to the file at
+/// `path` below `directory`, as `App.uploads` takes one: a path that a link
+/// would take out of the directory is not found, as one that is not there.
+fn Request.savedBelow(self, directory: String, path: String, offset: Int): Int ! Problem {
+    let size = match self.given {
+        some(bytes) => httpNative.saveGivenBelow(self.native, directory, path, offset, bytes)
+        none => {
+            self.unread()
+            httpNative.saveBodyBelow(self.native, directory, path, offset)
+        }
+    }
+    self.saved(size)?
+}
+
+/// The file's length after a save of the body, or -1 with the failure in the
+/// request when it is the file's, and neither the body's nor the path's.
+fn Request.saved(self, size: Int): Int ! Problem {
+    if size >= 0 {
+        return size
+    }
+    let failure = httpNative.failure(self.native)
+    let ended = httpNative.requestExceeded(self.native) or httpNative.requestStalled(self.native)
+    // A body given on neither passes a limit nor stops arriving.
+    if ended and self.given.isNone() {
+        fail bodyProblem(self.native, "the body", failure)
+    }
+    if failure.startsWith("outside\t") {
+        fail Problem.notFound()
     }
     size
 }
@@ -972,11 +994,25 @@ pub fn Upload.text(self): String ! Problem {
 
 /// Writes the part to a file as it arrives; how many bytes.
 pub fn Upload.saveTo(self, path: String): Int ! Problem {
-    let size = httpNative.uploadSave(self.native, path)
+    self.saved(httpNative.uploadSave(self.native, path))
+}
+
+/// Writes the part to the file at `path` below `directory`, as `App.uploads`
+/// takes one: a path that a link would take out of the directory is not
+/// found, as one that is not there.
+fn Upload.saveBelow(self, directory: String, path: String): Int ! Problem {
+    self.saved(httpNative.uploadSaveBelow(self.native, directory, path))
+}
+
+/// How many bytes a save of the part wrote, or why it did not.
+fn Upload.saved(self, size: Int): Int ! Problem {
     if size < 0 {
         let failure = httpNative.failure(self.native)
         if httpNative.requestExceeded(self.request) or httpNative.requestStalled(self.request) {
             fail bodyProblem(self.request, "the part `{self.field}`", failure)
+        }
+        if failure.startsWith("outside\t") {
+            fail Problem.notFound()
         }
         fail Problem.from(failure.removePrefix("body\t"))
     }

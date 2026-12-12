@@ -911,6 +911,14 @@ enum Head {
     Kind(std::mem::Discriminant<TyKind>),
 }
 
+/// Where an inherent operation can be called: from its module or, when it is
+/// `pub`, anywhere; and whether it is the standard library's.
+struct MethodVisibility {
+    module: u32,
+    public: bool,
+    standard: bool,
+}
+
 struct Checker<'a> {
     /// What an editor asks to know: each declaration and each name that
     /// refers to one.
@@ -1077,7 +1085,7 @@ struct Checker<'a> {
     /// The types whose methods `std.mcp` serves, said once (E1912).
     served: HashSet<Ty>,
     /// The module of each inherent operation, and whether it is `pub`.
-    method_visibility: HashMap<FnId, (u32, bool)>,
+    method_visibility: HashMap<FnId, MethodVisibility>,
     /// The module functions declared `pub`.
     public_fns: HashSet<FnId>,
     /// The module `std.prelude`, which declares the methods of the intrinsic

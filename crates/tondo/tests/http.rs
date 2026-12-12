@@ -577,6 +577,373 @@ fn produce(events: Sender[http.Event]) {
     assert!(stderr.contains("  method: GET\n  path: /crash\n"), "{stderr}");
 }
 
+/// What `App.files` serves of the places of `common::confinement`: a
+/// disk's tree, the same through an overlay and as the `sub` of its parent,
+/// and the trees below it of `SUBS`, each file with `GET`, `HEAD`, `304`,
+/// `206` and `416`, each directory's index and listing, and a parent, or the
+/// directory of a `sub`, replaced by a link that leaves between the
+/// handler's reply and its sending, which a middleware does there.
+/// Nothing outside the tree is served, listed or changed.
+#[test]
+fn files_stay_inside_their_tree() {
+    use common::confinement::{self, Read};
+    let program = r#"import std.console
+import std.fs
+import std.http
+
+fn main() {
+    var app = http.App()
+    app.use((request, next) {
+        let reply = next(request)?
+        if request.path() == "/replaced/dir/nested.txt" {
+            // The handler gave its reply: the server opens the file after this.
+            fs.rename("tree/root/dir", "tree/root/dir-before").expect("the directory moves")
+            fs.createSymlink("../outside", "tree/root/dir").expect("the link is made")
+        }
+        if request.path() == "/linked/nested.txt" {
+            fs.remove("tree/root/link-dir").expect("the link goes")
+            fs.createSymlink("../outside", "tree/root/link-dir").expect("the link is made")
+        }
+        reply
+    })
+    app.files("/files", fs.disk("tree/root"))
+    app.files("/layer", fs.overlay(fs.memory(), fs.disk("tree/root")))
+    app.files("/sub", fs.disk("tree").sub("root"))
+    app.files("/browse", fs.disk("tree/root"), listing: true)
+    app.files("/replaced", fs.disk("tree/root"))
+    app.files("/left", fs.disk("tree/root").sub("../outside"))
+    app.files("/left-layer", fs.overlay(fs.memory(), fs.disk("tree/root")).sub("../outside"))
+    app.files("/left-browse", fs.disk("tree/root").sub("../outside"), listing: true)
+    app.files("/linked", fs.disk("tree/root").sub("link-dir"))
+    app.files("/linked-layer", fs.overlay(fs.memory(), fs.disk("tree/root")).sub("link-dir"))
+    for (i, subs) in [SUBS].iter().enumerate() {
+        let top = fs.disk("tree/root")
+        let tree = subs.split(">").reduce(top, (tree, sub) => tree.sub(sub))
+        app.files("/below{i}", tree)
+        app.files("/below-layer{i}", fs.overlay(fs.memory(), tree))
+        app.files("/below-browse{i}", tree, listing: true)
+    }
+    let client = app.client()
+    for asked in [ASKED] {
+        let (kind, path) = asked.splitOnce(" ").expect("a kind and a path")
+        let answer = match kind {
+            "HEAD" => client.head(path)
+            "304" => {
+                let tag = match client.get(path) {
+                    ok(response) => response.header("etag") ?? ""
+                    err(_) => ""
+                }
+                client.get(path, headers: ["If-None-Match": tag])
+            }
+            "206" => client.get(path, headers: ["Range": "bytes=0-1"])
+            "416" => client.get(path, headers: ["Range": "bytes=100-"])
+            _ => client.get(path)
+        }
+        console.println("{asked}\t{shown(answer)}")
+    }
+}
+
+/// The status, the length and the body of an answer, on one line.
+fn shown(answer: http.Response ! http.HttpError): String {
+    let response = match answer {
+        ok(response) => response
+        err(http.HttpError.Status(response)) => response
+        err(other) => return "failed {other}"
+    }
+    let body = match response.text() {
+        ok(text) => text.replace("\n", "\\n")
+        err(error) => "unreadable {error}"
+    }
+    "{response.status()}\t{response.header("content-length") ?? "-"}\t{body}"
+}
+"#;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("http-files-inside");
+    let _ = std::fs::remove_dir_all(&dir);
+    let layout = confinement::lay_out(&dir.join("tree"));
+    let before = confinement::Outside::take(&layout);
+    // Each request a line asks, with what it must answer: a status, and the
+    // body of one that succeeds; a listing's names.
+    let mut asked: Vec<(String, u16, Expected)> = Vec::new();
+    let each_kind = |path: String, read: &Read, refused: u16| match read {
+        Read::Gives(text) => vec![
+            (format!("GET {path}"), 200, Expected::Body(text.to_string())),
+            (format!("HEAD {path}"), 200, Expected::Length(text.len())),
+            (format!("304 {path}"), 304, Expected::Body(String::new())),
+            (format!("206 {path}"), 206, Expected::Body(text[..2].to_string())),
+            (format!("416 {path}"), 416, Expected::Body(String::new())),
+        ],
+        Read::Refused | Read::Missing => {
+            let status = if *read == Read::Refused { refused } else { 404 };
+            ["GET", "HEAD", "304", "206", "416"].map(|kind| (format!("{kind} {path}"), status, Expected::Any)).into()
+        }
+    };
+    for case in confinement::READS {
+        // A `..` goes in one segment, as a client that does not clean it sends it.
+        let (url, refused) = match case.path.contains("..") {
+            true => (case.path.replace('/', "%2F"), 403),
+            false => (case.path.to_string(), 404),
+        };
+        for prefix in ["files", "layer", "sub"] {
+            asked.extend(each_kind(format!("/{prefix}/{url}"), &case.read, refused));
+        }
+    }
+    for (i, case) in confinement::SUBS.iter().enumerate() {
+        for prefix in ["below", "below-layer"] {
+            for (path, _) in confinement::SUB_READS {
+                asked.extend(each_kind(format!("/{prefix}{i}/{path}"), &case.read(path), 404));
+            }
+            // The index of the tree's own directory.
+            let index = if case.stays { Read::Gives(confinement::INDEX.into()) } else { Read::Refused };
+            asked.extend(each_kind(format!("/{prefix}{i}/"), &index, 404));
+        }
+    }
+    for (i, case) in confinement::SUBS.iter().enumerate() {
+        let (status, names) = match case.lists() {
+            Read::Gives(names) => (200, Expected::Names(names.to_string())),
+            _ => (404, Expected::Any),
+        };
+        asked.push((format!("GET /below-browse{i}/"), status, names));
+    }
+    // A `sub` that leaves by its name holds nothing.
+    for path in ["left/secret.txt", "left-layer/secret.txt", "left/", "left-browse/", "left/file.txt"] {
+        asked.extend(each_kind(format!("/{path}"), &Read::Missing, 404));
+    }
+    for case in confinement::LISTINGS {
+        let listed = case.lists();
+        let (status, names) = match &listed {
+            Read::Gives(names) => (200, Expected::Names(names.to_string())),
+            _ => (404, Expected::Any),
+        };
+        asked.push((format!("GET /browse/{}", case.path), status, names));
+        let index = matches!(&listed, Read::Gives(names) if names.split(' ').any(|name| name == "index.html"));
+        let (status, body) =
+            if index { (200, Expected::Body(confinement::INDEX.into())) } else { (404, Expected::Any) };
+        asked.push((format!("GET /files/{}", case.path), status, body));
+    }
+    // Last, as they change the tree.
+    asked.push(("GET /linked/nested.txt".into(), 404, Expected::Any));
+    asked.push(("GET /linked-layer/nested.txt".into(), 404, Expected::Any));
+    asked.push(("GET /replaced/dir/nested.txt".into(), 404, Expected::Any));
+    let list: Vec<String> = asked.iter().map(|(line, _, _)| format!("\"{line}\"")).collect();
+    let subs: Vec<String> = confinement::SUBS.iter().map(|case| format!("\"{}\"", case.subs.join(">"))).collect();
+    let program = program.replace("[ASKED]", &format!("[{}]", list.join(", ")));
+    std::fs::write(dir.join("main.to"), program.replace("[SUBS]", &format!("[{}]", subs.join(", ")))).unwrap();
+    let output = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["run", "main.to"])
+        .current_dir(&dir)
+        .env("TONDO_RT_CHECK_LEAKS", "1")
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{stderr}");
+    let answers: Vec<&str> = stdout.lines().collect();
+    assert_eq!(answers.len(), asked.len(), "{stdout}\n{stderr}");
+    let mut wrong = Vec::new();
+    for ((line, status, expected), answer) in asked.iter().zip(&answers) {
+        let fields: Vec<&str> = answer.splitn(4, '\t').collect();
+        let [said, got, length, body] = fields[..] else {
+            wrong.push(format!("{line}: {answer}"));
+            continue;
+        };
+        let leaked = [confinement::SECRET, confinement::OUTSIDE_NESTED, confinement::OUTSIDE_INDEX]
+            .iter()
+            .any(|text| body.contains(&text.replace('\n', "\\n")));
+        let right = said == line
+            && got == status.to_string()
+            && !leaked
+            && match expected {
+                Expected::Any => true,
+                Expected::Body(text) => body == text.replace('\n', "\\n"),
+                Expected::Length(size) => length == size.to_string() && body.is_empty(),
+                Expected::Names(names) => listed(body) == *names,
+            };
+        if !right {
+            wrong.push(format!("{line}: expected {status} {expected:?}, answered {}", &answer[line.len()..]));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {} answers are wrong:\n{}", wrong.len(), asked.len(), wrong.join("\n"));
+    assert_eq!(confinement::Outside::take(&layout), before);
+}
+
+/// What an answer of `files_stay_inside_their_tree` must hold beside its
+/// status.
+#[derive(Debug)]
+enum Expected {
+    Any,
+    Body(String),
+    Length(usize),
+    Names(String),
+}
+
+/// The names a listing page shows, sorted and joined by spaces.
+fn listed(page: &str) -> String {
+    let mut names: Vec<&str> = page
+        .split("<tr><td><a href=\"")
+        .skip(1)
+        .filter_map(|row| row.split_once("\">")?.1.split_once("</a>").map(|(name, _)| name.trim_end_matches('/')))
+        .filter(|name| *name != "..")
+        .collect();
+    names.sort();
+    names.join(" ")
+}
+
+/// What `App.uploads` writes at the places of `common::confinement`: each
+/// with a `PUT`, a `PUT` that resumes from the fifth byte and a multipart
+/// `POST` of its file name to its folder, and a directory replaced by a link
+/// that leaves before an upload to it, which a middleware does. What lands
+/// lands where the table says, and nothing outside the directory changes.
+#[test]
+fn uploads_stay_inside_their_directory() {
+    use common::confinement::{self, Write};
+    let program = r#"import std.console
+import std.fs
+import std.http
+
+fn main() {
+    var app = http.App()
+    app.use((request, next) {
+        if request.path() == "/put/dir/after.txt" {
+            fs.rename("tree/root/dir", "tree/root/dir-before").expect("the directory moves")
+            fs.createSymlink("../outside", "tree/root/dir").expect("the link is made")
+        }
+        // What a middleware that reads the body gives on.
+        if request.header("x-given").isSome() {
+            return next(request.withBody(request.bytes()?))?
+        }
+        next(request)?
+    })
+    app.uploads("/put", "tree/root")
+    let client = app.client()
+    for asked in [ASKED] {
+        let fields = asked.split(" ")
+        let (kind, url, name, place) = (fields[0], fields[1], fields[2], fields[3])
+        let given: Map[String, String] = if kind.startsWith("GIVEN-") { ["x-given": "yes"] } else { [:] }
+        let answer = match kind.removePrefix("GIVEN-") {
+            "PUT" => client.put(url, body: http.Body.text("put {url}\n"), headers: given)
+            "RESUME" => client.put(
+                url,
+                body: http.Body.text("resumed\n"),
+                headers: given.merge(["Content-Range": "bytes 4-11/12"]),
+            )
+            _ => {
+                let part = http.Part.bytes("file", "posted {name}\n".bytes(), fileName: name, contentType: "text/plain")
+                client.post(url, body: http.Body.multipart([part]))
+            }
+        }
+        let landed = match place {
+            "-" => "-"
+            _ => match fs.readText("tree/root/{place}") {
+                ok(text) => text.replace("\n", "\\n")
+                err(error) => "unread {error}"
+            }
+        }
+        console.println("{asked}\t{shown(answer)}\t{landed}")
+    }
+}
+
+/// The status and the body of an answer.
+fn shown(answer: http.Response ! http.HttpError): String {
+    let response = match answer {
+        ok(response) => response
+        err(http.HttpError.Status(response)) => response
+        err(other) => return "failed {other}"
+    }
+    match response.text() {
+        ok(text) => "{response.status()}\t{text.replace("\n", "\\n")}"
+        err(error) => "{response.status()}\tunreadable {error}"
+    }
+}
+"#;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("http-uploads-inside");
+    let _ = std::fs::remove_dir_all(&dir);
+    let layout = confinement::lay_out(&dir.join("tree"));
+    let before = confinement::Outside::take(&layout);
+    // Each request, as `kind url file-name place`, with its status and, for
+    // one that lands, the reply's body and what the place holds after it.
+    let mut asked: Vec<(String, u16, Option<Landed>)> = Vec::new();
+    for case in confinement::WRITES {
+        // A `..` goes in one segment, as a client that does not clean it
+        // sends it, and in a file name as a client gives one.
+        let lexical = case.path.contains("..");
+        let url = format!("/put/{}", case.path.replace('/', if lexical { "%2F" } else { "/" }));
+        let (folder, name) = match case.path.rsplit_once('/') {
+            _ if lexical => ("", case.path),
+            Some((folder, name)) => (folder, name),
+            None => ("", case.path),
+        };
+        let post = format!("/put/{folder}");
+        match case.write {
+            Write::Lands(place) => {
+                let saved = |size: usize| format!(r#"[{{"path":"{}","size":{size}}}]"#, case.path);
+                let put = format!("put {url}\n");
+                let posted = format!("posted {name}\n");
+                let lands = |reply: String, text: &str| Some(Landed { reply, text: text.replace('\n', "\\n") });
+                // The body that arrives, and the same one given on.
+                for given in ["", "GIVEN-"] {
+                    asked.push((format!("{given}PUT {url} - {place}"), 201, lands(saved(put.len()), &put)));
+                    asked.push((
+                        format!("{given}RESUME {url} - {place}"),
+                        200,
+                        lands(saved(12), &format!("{}resumed\n", &put[..4])),
+                    ));
+                }
+                asked.push((format!("POST {post} {name} {place}"), 201, lands(saved(posted.len()), &posted)));
+            }
+            Write::Refused => {
+                let status = if lexical { 403 } else { 404 };
+                for given in ["", "GIVEN-"] {
+                    asked.push((format!("{given}PUT {url} - -"), status, None));
+                    asked.push((format!("{given}RESUME {url} - -"), status, None));
+                }
+                asked.push((format!("POST {post} {name} -"), status, None));
+            }
+        }
+    }
+    // Last, as it changes the tree.
+    asked.push(("PUT /put/dir/after.txt - -".into(), 404, None));
+    asked.push(("GIVEN-PUT /put/dir/given.txt - -".into(), 404, None));
+    let list: Vec<String> = asked.iter().map(|(line, _, _)| format!("\"{line}\"")).collect();
+    std::fs::write(dir.join("main.to"), program.replace("ASKED", &list.join(", "))).unwrap();
+    let output = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["run", "main.to"])
+        .current_dir(&dir)
+        .env("TONDO_RT_CHECK_LEAKS", "1")
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{stderr}");
+    let answers: Vec<&str> = stdout.lines().collect();
+    assert_eq!(answers.len(), asked.len(), "{stdout}\n{stderr}");
+    println!("{} answers", answers.len());
+    let mut wrong = Vec::new();
+    for ((line, status, lands), answer) in asked.iter().zip(&answers) {
+        let fields: Vec<&str> = answer.splitn(4, '\t').collect();
+        let right = match (&fields[..], lands) {
+            ([said, got, reply, landed], Some(Landed { reply: saved, text })) => {
+                said == line && *got == status.to_string() && reply == saved && landed == text
+            }
+            ([said, got, _, landed], None) => said == line && *got == status.to_string() && *landed == "-",
+            _ => false,
+        };
+        if !right {
+            wrong.push(format!(
+                "{line}: expected {status} {lands:?}, answered {}",
+                &answer[line.len().min(answer.len())..]
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {} answers are wrong:\n{}", wrong.len(), asked.len(), wrong.join("\n"));
+    assert_eq!(confinement::Outside::take(&layout), before);
+}
+
+/// What an upload of `uploads_stay_inside_their_directory` that lands
+/// answers, and what its place holds after it, its newlines escaped.
+#[derive(Debug)]
+struct Landed {
+    reply: String,
+    text: String,
+}
+
 #[test]
 fn server_limits_heads_and_cancels_handlers_whose_client_left() {
     let program = r#"import std.console

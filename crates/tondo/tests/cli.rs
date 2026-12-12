@@ -1955,6 +1955,40 @@ fn a_types_constant_is_read_from_another_module() {
     assert!(api.contains("/// Where the axes cross.\npub const Point.Origin: Point"), "{api}");
 }
 
+/// The library's modules call the private operations of each other's types,
+/// and a program does not, whatever its package and its modules are called.
+#[test]
+fn a_private_operation_of_the_library_is_not_a_programs() {
+    let reads = |package: &str| {
+        format!(
+            "import std.console\nimport std.fs\n{package}\nfn main() {{\n    console.println(\"{{fs.disk().place()}}\")\n}}\n"
+        )
+    };
+    let refused = |dir: &std::path::Path, args: &[&str]| {
+        let (_, stderr, status) = tondo(dir, args);
+        assert_eq!(status, 1, "{stderr}");
+        assert!(stderr.contains("E1501") && stderr.contains("FileSystem.place` is private to its module"), "{stderr}");
+    };
+    let dir = scratch("library-private");
+    std::fs::write(dir.join("http.to"), reads("")).unwrap();
+    refused(&dir, &["check", "http.to"]);
+    std::fs::create_dir_all(dir.join("<std>")).unwrap();
+    std::fs::write(dir.join("<std>/http.to"), reads("")).unwrap();
+    refused(&dir, &["check", "<std>/http.to"]);
+    for package in ["app", "std"] {
+        let dir = scratch(&format!("library-private-{package}"));
+        std::fs::create_dir_all(dir.join("src/http")).unwrap();
+        std::fs::write(dir.join("tondo.toml"), format!("[package]\nname = \"{package}\"\n")).unwrap();
+        std::fs::write(
+            dir.join("src/main.to"),
+            format!("import {package}.http\n\nfn main() {{\n    http.shown()\n}}\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/http/http.to"), reads("").replace("fn main()", "pub fn shown()")).unwrap();
+        refused(&dir, &["check", "."]);
+    }
+}
+
 #[test]
 fn performance_warnings_name_what_the_compiler_cannot_fix() {
     let dir = scratch("performance");

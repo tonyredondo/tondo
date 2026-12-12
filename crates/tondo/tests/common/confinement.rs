@@ -1,12 +1,13 @@
 //! The places a path below a root can lead, which every user of the
 //! runtime's `confined.rs` is held to: its own tests, which include this
-//! file by `#[path]`, and those of what unpacks or reads files below a
-//! root. `lay_out` makes them; `READS`, `LISTINGS`, `WRITES`, `DIRECTORIES`
-//! and `REMOVALS` say what each path asked below the root gives, in the
-//! order they are asked, and `EXTRACTIONS` what archives extracted into it
-//! leave there (`left_behind`); `Outside` holds what lies beside the root to
-//! its names, bytes and modes; `replace_parent` swaps a directory of the
-//! root for a link that leaves it, between a resolution and its use.
+//! file by `#[path]`, and those of what serves, unpacks or reads files below
+//! a root. `lay_out` makes them; `READS`, `LISTINGS`, `WRITES`,
+//! `DIRECTORIES` and `REMOVALS` say what each path asked below the root
+//! gives, in the order they are asked, `SUBS` what a tree below it gives,
+//! and `EXTRACTIONS` what archives extracted into it leave there
+//! (`left_behind`); `Outside` holds what lies beside the root to its names,
+//! bytes and modes; `replace_parent` swaps a directory of the root for a
+//! link that leaves it, between a resolution and its use.
 //! `reaching` finds the lines of a source that reach the disk by a path
 //! rather than through a root, which a test holds to a list with reasons.
 //!
@@ -22,12 +23,14 @@ use std::path::{Path, PathBuf};
 
 pub const INSIDE: &str = "inside file\n";
 pub const NESTED: &str = "inside nested\n";
+pub const INDEX: &str = "inside index\n";
 pub const SECRET_NAME: &str = "secret.txt";
 /// What lies outside: a leak shows as one of these.
 pub const SECRET: &str = "outside secret\n";
 pub const OUTSIDE_NESTED: &str = "outside nested\n";
+pub const OUTSIDE_INDEX: &str = "outside index\n";
 
-/// The kinds an entry is, as `Outside` writes them.
+/// The kinds an entry is, as `READS` writes them.
 pub const FILE: &str = "file";
 pub const DIRECTORY: &str = "directory";
 pub const LINK: &str = "link";
@@ -47,11 +50,19 @@ pub enum Read {
     Missing,
 }
 
-/// A path to read below the root, and what reading it gives.
+/// A path to read below the root: what reading it gives, and what its entry
+/// is, without following it when it is a link.
 pub struct ReadCase {
     pub path: &'static str,
     pub read: Read,
+    entry: Read,
     pub why: &'static str,
+}
+
+impl ReadCase {
+    pub fn entry(&self) -> Read {
+        self.entry.clone()
+    }
 }
 
 /// A directory to list below the root: its names, sorted and joined by
@@ -95,32 +106,32 @@ const fn gives(text: &'static str) -> Read {
     Read::Gives(Cow::Borrowed(text))
 }
 
-const fn read(path: &'static str, read: Read, why: &'static str) -> ReadCase {
-    ReadCase { path, read, why }
+const fn read(path: &'static str, read: Read, entry: Read, why: &'static str) -> ReadCase {
+    ReadCase { path, read, entry, why }
 }
 
 pub const READS: &[ReadCase] = &[
-    read("file.txt", gives(INSIDE), "a file of the root"),
-    read("dir/nested.txt", gives(NESTED), "a file below a directory of the root"),
-    read("link-file", gives(INSIDE), "a relative link to a file inside is followed"),
-    read("chain", gives(INSIDE), "a chain of links that stays inside is followed"),
-    read("link-dir/nested.txt", gives(NESTED), "a relative link to a directory inside is followed"),
-    read("dir/deep-in", gives(INSIDE), "a link that climbs and stays inside is followed"),
-    read("link-dir/deep-in", gives(INSIDE), "a link reached through a link, staying inside"),
-    read("up-and-back", Read::Refused, "a link that leaves and comes back leaves for a step"),
-    read("escape-file", Read::Refused, "a relative link that leaves"),
-    read("chain-out", Read::Refused, "a chain of links whose last leaves"),
-    read("dir/deep-escape", Read::Refused, "a link below a directory that leaves"),
-    read("escape-dangling", Read::Refused, "a link that leaves to nothing"),
-    read("escape-dir/secret.txt", Read::Refused, "a directory link that leaves, on the way"),
-    read("absolute-in", Read::Refused, "an absolute link, even to a place inside"),
-    read("absolute-out", Read::Refused, "an absolute link that leaves"),
-    read("absolute-dir/secret.txt", Read::Refused, "an absolute directory link, on the way"),
-    read("../outside/secret.txt", Read::Refused, "a `..` that leaves"),
-    read("dir/../../outside/secret.txt", Read::Refused, "a `..` that leaves from below"),
-    read("dangling", Read::Missing, "a link inside to nothing"),
-    read("missing.txt", Read::Missing, "nothing there"),
-    read("dir/missing.txt", Read::Missing, "nothing there, below a directory"),
+    read("file.txt", gives(INSIDE), gives(FILE), "a file of the root"),
+    read("dir/nested.txt", gives(NESTED), gives(FILE), "a file below a directory of the root"),
+    read("link-file", gives(INSIDE), gives(LINK), "a relative link to a file inside is followed"),
+    read("chain", gives(INSIDE), gives(LINK), "a chain of links that stays inside is followed"),
+    read("link-dir/nested.txt", gives(NESTED), gives(FILE), "a relative link to a directory inside is followed"),
+    read("dir/deep-in", gives(INSIDE), gives(LINK), "a link that climbs and stays inside is followed"),
+    read("link-dir/deep-in", gives(INSIDE), gives(LINK), "a link reached through a link, staying inside"),
+    read("up-and-back", Read::Refused, gives(LINK), "a link that leaves and comes back leaves for a step"),
+    read("escape-file", Read::Refused, gives(LINK), "a relative link that leaves"),
+    read("chain-out", Read::Refused, gives(LINK), "a chain of links whose last leaves"),
+    read("dir/deep-escape", Read::Refused, gives(LINK), "a link below a directory that leaves"),
+    read("escape-dangling", Read::Refused, gives(LINK), "a link that leaves to nothing"),
+    read("escape-dir/secret.txt", Read::Refused, Read::Refused, "a directory link that leaves, on the way"),
+    read("absolute-in", Read::Refused, gives(LINK), "an absolute link, even to a place inside"),
+    read("absolute-out", Read::Refused, gives(LINK), "an absolute link that leaves"),
+    read("absolute-dir/secret.txt", Read::Refused, Read::Refused, "an absolute directory link, on the way"),
+    read("../outside/secret.txt", Read::Refused, Read::Refused, "a `..` that leaves"),
+    read("dir/../../outside/secret.txt", Read::Refused, Read::Refused, "a `..` that leaves from below"),
+    read("dangling", Read::Missing, gives(LINK), "a link inside to nothing"),
+    read("missing.txt", Read::Missing, Read::Missing, "nothing there"),
+    read("dir/missing.txt", Read::Missing, Read::Missing, "nothing there, below a directory"),
 ];
 
 const fn list(path: &'static str, list: Read, why: &'static str) -> ListCase {
@@ -131,7 +142,7 @@ const fn list(path: &'static str, list: Read, why: &'static str) -> ListCase {
 pub const ROOT_NAMES: &str = "absolute-dir absolute-in absolute-out chain chain-out dangling dir escape-dangling \
                               escape-dir escape-file file.txt link-dir link-file up-and-back";
 /// What `dir` holds.
-pub const DIR_NAMES: &str = "deep-escape deep-escape-dir deep-in nested.txt";
+pub const DIR_NAMES: &str = "deep-dir deep-escape deep-escape-dir deep-in index.html nested.txt";
 
 pub const LISTINGS: &[ListCase] = &[
     list("", gives(ROOT_NAMES), "the root"),
@@ -142,6 +153,57 @@ pub const LISTINGS: &[ListCase] = &[
     list("dir/deep-escape-dir", Read::Refused, "a directory link below a directory that leaves"),
     list("missing", Read::Missing, "nothing there"),
     list("dangling", Read::Missing, "a link inside to nothing"),
+];
+
+/// A tree below the root, as `sub` makes one of another: each directory
+/// opened below the one before it. What is done in it lands in `dir` of the
+/// root, or, where a link leaves the directory above it, is refused.
+pub struct SubCase {
+    pub subs: &'static [&'static str],
+    pub stays: bool,
+    pub why: &'static str,
+}
+
+impl SubCase {
+    /// What `path` of the tree gives: its text, or a refusal where a link
+    /// leaves the root or the tree.
+    pub fn read(&self, path: &str) -> Read {
+        match SUB_READS.iter().find(|(read, _)| *read == path) {
+            Some((_, text)) if self.stays => text.clone(),
+            _ => Read::Refused,
+        }
+    }
+
+    /// The names the tree lists.
+    pub fn lists(&self) -> Read {
+        if self.stays { gives(DIR_NAMES) } else { Read::Refused }
+    }
+}
+
+/// Files to read in each of `SUBS`, with what those that stay give.
+pub const SUB_READS: &[(&str, Read)] = &[
+    ("nested.txt", gives(NESTED)),
+    // It stays in the root, and leaves the tree of `dir`.
+    ("deep-in", Read::Refused),
+    ("deep-escape", Read::Refused),
+];
+
+const fn sub(subs: &'static [&'static str], stays: bool, why: &'static str) -> SubCase {
+    SubCase { subs, stays, why }
+}
+
+pub const SUBS: &[SubCase] = &[
+    sub(&["dir"], true, "a directory of the root"),
+    sub(&["link-dir"], true, "a relative link to a directory inside"),
+    sub(&["dir/deep-dir"], true, "a link below a directory, which stays in the root"),
+    sub(&["dir", "deep-dir"], false, "the same link from the tree of its directory, which it leaves"),
+    sub(&["escape-dir"], false, "a relative directory link that leaves"),
+    sub(&["absolute-dir"], false, "an absolute directory link"),
+    sub(&["escape-dir/inner"], false, "a directory link that leaves, on the way"),
+    sub(&["absolute-dir/inner"], false, "an absolute directory link, on the way"),
+    sub(&["dir/deep-escape-dir"], false, "a directory link below a directory that leaves"),
+    sub(&["dir", "deep-escape-dir"], false, "the same link from the tree of its directory"),
+    sub(&["link-dir", "deep-escape-dir"], false, "the same link from a tree that is a link"),
 ];
 
 const fn write(path: &'static str, write: Write, why: &'static str) -> WriteCase {
@@ -910,21 +972,26 @@ pub fn reopen(directory: &Path) {
 pub fn lay_out(base: &Path) -> Layout {
     let (root, outside) = (base.join("root"), base.join("outside"));
     std::fs::create_dir_all(root.join("dir")).unwrap();
-    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(outside.join("inner")).unwrap();
     let write = |path: PathBuf, text: &str, mode: u32| {
         std::fs::write(&path, text).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
     };
     write(root.join("file.txt"), INSIDE, 0o644);
     write(root.join("dir/nested.txt"), NESTED, 0o644);
+    write(root.join("dir/index.html"), INDEX, 0o644);
     // The same names outside, so that a path led there would find a file.
     write(outside.join(SECRET_NAME), SECRET, 0o640);
     write(outside.join("nested.txt"), OUTSIDE_NESTED, 0o600);
+    write(outside.join("index.html"), OUTSIDE_INDEX, 0o644);
+    write(outside.join("inner/nested.txt"), OUTSIDE_NESTED, 0o600);
+    write(outside.join("inner/index.html"), OUTSIDE_INDEX, 0o644);
     let link = |target: &Path, name: &str| symlink(target, root.join(name)).unwrap();
     link(Path::new("file.txt"), "link-file");
     link(Path::new("dir"), "link-dir");
     link(Path::new("link-file"), "chain");
     link(Path::new("../file.txt"), "dir/deep-in");
+    link(Path::new("../dir"), "dir/deep-dir");
     link(Path::new("../../outside/secret.txt"), "dir/deep-escape");
     link(Path::new("../../outside"), "dir/deep-escape-dir");
     link(Path::new("../root/file.txt"), "up-and-back");
@@ -1025,8 +1092,10 @@ pub fn reaching(source: &str, reaches: impl Fn(&str) -> bool) -> Vec<(String, us
 /// Whether a line of Rust reaches the disk by a path: a function of
 /// `std::fs` or `tokio::fs`, a `File` opened or created by its path, std's
 /// `OpenOptions`, a path's `canonicalize()`, `exists()`, `read_dir()`,
-/// `read_link()`, `symlink_metadata()` or `try_exists()`, or an import of
-/// `std::fs` or `tokio::fs`, which would hide such a call's name. A path's
+/// `read_link()`, `symlink_metadata()` or `try_exists()`, a function of the
+/// runtime that takes such a path for its caller, `fs::replace` and
+/// `make_folders`, or an import of `std::fs` or `tokio::fs`, which would
+/// hide such a call's name. A path's
 /// `metadata()`, `is_file()` and `is_dir()` have the names of an open
 /// file's and a metadata's, which do not, and are not told apart.
 pub fn rust_reaches(code: &str) -> bool {
@@ -1034,7 +1103,10 @@ pub fn rust_reaches(code: &str) -> bool {
         rest.starts_with(|c: char| c.is_ascii_lowercase())
             || rest.starts_with("File::")
             || rest.starts_with("OpenOptions")
-    }) || ["tokio::fs", "use std::fs", "File::open(", "File::create("].iter().any(|name| called(code, name, |_| true))
+    }) || ["tokio::fs", "use std::fs", "File::open(", "File::create(", "fs::replace("]
+        .iter()
+        .any(|name| called(code, name, |_| true))
+        || called(code, "make_folders(", |rest| rest.starts_with('&'))
         || [".canonicalize()", ".exists()", ".read_dir()", ".read_link()", ".symlink_metadata()", ".try_exists()"]
             .iter()
             .any(|method| code.contains(method))
@@ -1044,6 +1116,24 @@ pub fn rust_reaches(code: &str) -> bool {
 /// `std.fs`, which a lowercase name after `__fs.` is.
 pub fn tondo_reaches(code: &str) -> bool {
     called(code, "__fs.", |rest| rest.starts_with(|c: char| c.is_ascii_lowercase()))
+}
+
+/// Whether a line of `std.http` reaches the disk by a path: a function of
+/// `std.fs`, or a native, a payload or a function of `std.http` that opens a
+/// path as it is given.
+pub fn http_reaches(code: &str) -> bool {
+    tondo_reaches(code)
+        || [
+            "httpNative.respondFile(",
+            "httpNative.saveBody(",
+            "httpNative.saveGiven(",
+            "httpNative.uploadSave(",
+            "Payload.File(",
+            "Reply.file(",
+        ]
+        .iter()
+        .any(|name| called(code, name, |_| true))
+        || code.contains(".saveTo(")
 }
 
 /// Whether `code` holds `name`, not as the end of a longer name, followed by

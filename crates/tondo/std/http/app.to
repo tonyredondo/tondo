@@ -297,9 +297,10 @@ pub fn App.files(mut self, prefix: String, files: __fs.FileSystem, listing: Bool
         "{base}/*path",
         (request) {
             let relative = request.param("path")
-            _ = inside("", relative)?
+            _ = inside(relative)?
             let at = relative.removePrefix("/").removeSuffix("/")
             let folder = match files.metadata(at) {
+                ok(found) if found.kind == __fs.FileKind.Symlink => files.list(at).isOk()
                 ok(found) => found.kind == __fs.FileKind.Directory
                 err(_) => false
             }
@@ -314,11 +315,12 @@ pub fn App.files(mut self, prefix: String, files: __fs.FileSystem, listing: Bool
     )
 }
 
-/// A file of a tree: the disk's from its path, so the runtime sends it with
-/// ranges and its time, and another's from memory, with its digest.
+/// A file of a tree: the disk's opened below its directory, so the runtime
+/// sends it with ranges and its time, and another's from memory, with its
+/// digest.
 fn served(files: __fs.FileSystem, at: String): Reply ! Problem {
-    match files.directory() {
-        some(root) => Reply.file(inside(root, at)?)
+    match files.place() {
+        some(place) => Reply { code: 200, headerList: [], payload: Payload.Below(place, at) }
         none => match files.readBytes(at) {
             ok(contents) => {
                 let tag = match files.tag(at) {
@@ -416,12 +418,12 @@ pub fn App.uploads(mut self, prefix: String, directory: String) {
         pattern,
         (request) {
             let relative = request.param("path")
-            let path = inside(directory, relative)?
+            let below = inside(relative)?
             let offset = match request.header("content-range") {
                 some(range) => rangeStart(range)?
                 none => 0
             }
-            let size = request.saved(path, offset)?
+            let size = request.savedBelow(directory, below, offset)?
             if size < 0 {
                 fail Problem.conflict(httpNative.failure(request.native).removePrefix("body\t"))
             }
@@ -447,7 +449,7 @@ pub fn App.uploads(mut self, prefix: String, directory: String) {
                 } else {
                     "{folder.removeSuffix("/")}/{upload.fileName()}"
                 }
-                let size = upload.saveTo(inside(directory, relative)?)?
+                let size = upload.saveBelow(directory, inside(relative)?)?
                 saved.push(Saved { path: relative, size })
             }
             Reply.json(saved, status: 201)
@@ -875,14 +877,15 @@ fn routeSegments(path: String): Array[String] {
     parts
 }
 
-/// A path inside a directory, or `403` for one that would leave it.
-fn inside(directory: String, relative: String): String ! Problem {
+/// A path to open below a directory, or `403` for one whose spelling would
+/// leave it. Where its links lead is the open's to say (`confined.rs`).
+fn inside(relative: String): String ! Problem {
     for segment in relative.split("/") {
         if segment == ".." or segment.contains("\\") or segment.contains("\u{0}") {
             fail Problem.forbidden("the path `{relative}` leaves the directory")
         }
     }
-    "{directory.removeSuffix("/")}/{relative.removePrefix("/")}"
+    relative.removePrefix("/")
 }
 
 /// The first byte of `Content-Range: bytes start-end/total`.

@@ -112,7 +112,11 @@ pub type Change = {
 
 /// What the entry at the path is, without following a link.
 pub fn metadata(path: String): Metadata ! __fs.FsError {
-    let found = done(fsNative.stat(path))?
+    described(done(fsNative.stat(path))?)
+}
+
+/// The metadata of an entry, from the runtime's numbers of it.
+fn described(found: fsNative.Native): Metadata {
     let numbers = fsNative.numbers(found)
     let since = __time.seconds(numbers[3]) + __time.nanoseconds(numbers[4])
     Metadata {
@@ -404,7 +408,9 @@ pub type FileSystem = {
 }
 
 enum Tree {
-    Disk(String)
+    /// The directory the program named, and then that of each `sub`, a path
+    /// below the one before it.
+    Disk(Array[String])
     Memory(__sync.Mutex[Stored])
     Kept(Array[String], Array[Array[Byte]], Array[String])
     Layers(Array[FileSystem])
@@ -421,7 +427,7 @@ type Stored = {
 
 /// The directory `root` of the disk as a tree.
 pub fn disk(root: String = "."): FileSystem {
-    FileSystem { tree: Tree.Disk(root) }
+    FileSystem { tree: Tree.Disk([root]) }
 }
 
 /// An empty tree in memory, whose files' directories exist with them.
@@ -445,19 +451,30 @@ fn embeddedTree(names: Array[String], contents: Array[Array[Byte]], tags: Array[
 
 /// The tree under `directory` of this one.
 pub fn FileSystem.sub(self, directory: String): FileSystem {
-    match placed(directory) {
-        ok(at) if at.isEmpty() => self
-        ok(at) => FileSystem { tree: Tree.Under([self], at) }
-        err(_) => self
+    let at = match placed(directory) {
+        ok(at) if at.isEmpty() => return self
+        ok(at) => at
+        // Each path of it leaves the tree too, and is refused as such.
+        err(_) => return FileSystem { tree: Tree.Under([self], directory) }
+    }
+    match self.tree {
+        Tree.Disk(place) => FileSystem { tree: Tree.Disk(place.concat([at])) }
+        Tree.Layers(layers) => FileSystem { tree: Tree.Layers(layers.map(layer => layer.sub(at))) }
+        _ => FileSystem { tree: Tree.Under([self], at) }
     }
 }
 
 /// The directory of the disk this tree is, when it is one, for what hands
 /// paths to the system, as another program.
 pub fn FileSystem.directory(self): String? {
+    self.place().map(place => place.drop(1).reduce(place[0], (path, sub) => __path.join(path, sub)))
+}
+
+/// Where a disk's tree is, as `Tree.Disk` has it: what the runtime opens to
+/// stay inside, for `std.http`, which sends its files.
+fn FileSystem.place(self): Array[String]? {
     match self.tree {
-        Tree.Disk(root) => root
-        Tree.Under(inner, prefix) => inner[0].directory().map(root => __path.join(root, prefix))
+        Tree.Disk(place) => place
         _ => none
     }
 }
@@ -481,7 +498,10 @@ pub fn FileSystem.tag(self, path: String): String? {
 pub fn FileSystem.readBytes(self, path: String): Array[Byte] ! __fs.FsError {
     let at = placed(path)?
     match self.tree {
-        Tree.Disk(root) => __fs.readBytes(below(root, at))?
+        Tree.Disk(place) => match named(place, at) {
+            some(own) => __fs.readBytes(own)?
+            none => fsNative.bytes(done(fsNative.treeRead(place, at))?)
+        }
         Tree.Memory(stored) => match stored.update(s => s.files.get(at)) {
             some(contents) => contents
             none => fail missing(stored, at)
@@ -520,7 +540,12 @@ pub fn FileSystem.readText(self, path: String): String ! __fs.FsError {
 pub fn FileSystem.writeBytes(self, path: String, data: Array[Byte]): !__fs.FsError {
     let at = placed(path)?
     match self.tree {
-        Tree.Disk(root) => __fs.writeBytes(below(root, at), data)?
+        Tree.Disk(place) => match named(place, at) {
+            some(own) => __fs.writeBytes(own, data)?
+            none => {
+                _ = done(fsNative.treeWrite(place, at, data))?
+            }
+        }
         Tree.Memory(stored) => {
             let now = __time.utcNow()
             stored.update(
@@ -554,7 +579,10 @@ pub fn FileSystem.exists(self, path: String): Bool {
         err(_) => return false
     }
     match self.tree {
-        Tree.Disk(root) => __fs.exists(below(root, at))
+        Tree.Disk(place) => match named(place, at) {
+            some(own) => __fs.exists(own)
+            none => fsNative.treeExists(place, at)
+        }
         Tree.Memory(stored) =>
             at.isEmpty() or stored.update(s => at in s.files or at in s.directories)
         Tree.Kept(names, _, _) =>
@@ -568,7 +596,7 @@ pub fn FileSystem.exists(self, path: String): Bool {
 pub fn FileSystem.list(self, path: String = ""): Array[String] ! __fs.FsError {
     let at = placed(path)?
     var names: Array[String] = match self.tree {
-        Tree.Disk(root) => __fs.list(below(root, at))?
+        Tree.Disk(place) => fsNative.texts(done(fsNative.treeList(place, at))?)
         Tree.Memory(stored) => {
             let (files, directories) = stored.update(
                 s => (s.files.keys().collect(), s.directories.keys().collect()),
@@ -629,7 +657,10 @@ pub fn FileSystem.metadata(self, path: String): Metadata ! __fs.FsError {
         }
     }
     match self.tree {
-        Tree.Disk(root) => metadata(below(root, at))?
+        Tree.Disk(place) => match named(place, at) {
+            some(own) => metadata(own)?
+            none => described(done(fsNative.treeStat(place, at))?)
+        }
         Tree.Memory(stored) => {
             let (file, written, folder) = stored.update(
                 s => (s.files.get(at), s.written.get(at), at.isEmpty() or at in s.directories),
@@ -713,7 +744,9 @@ pub fn FileSystem.glob(self, pattern: String): Array[String] ! __fs.FsError {
 pub fn FileSystem.createDirectory(self, path: String): !__fs.FsError {
     let at = placed(path)?
     match self.tree {
-        Tree.Disk(root) => __fs.createDirectory(below(root, at))?
+        Tree.Disk(place) => {
+            _ = done(fsNative.treeCreateDirectory(place, at))?
+        }
         Tree.Memory(stored) => stored.update(
             (s) {
                 for directory in parents("{at}/x") {
@@ -735,7 +768,12 @@ pub fn FileSystem.createDirectory(self, path: String): !__fs.FsError {
 pub fn FileSystem.remove(self, path: String, recursive: Bool = false): !__fs.FsError {
     let at = placed(path)?
     match self.tree {
-        Tree.Disk(root) => __fs.remove(below(root, at), recursive: recursive)?
+        Tree.Disk(place) => match named(place, at) {
+            some(own) => __fs.remove(own, recursive: recursive)?
+            none => {
+                _ = done(fsNative.treeRemove(place, at, recursive))?
+            }
+        }
         Tree.Memory(stored) => {
             let prefix = "{at}/"
             let outcome = stored.update(
@@ -796,8 +834,10 @@ fn placed(path: String): String ! __fs.FsError {
     cleaned
 }
 
-fn below(root: String, at: String): String {
-    if at.isEmpty() { root } else { __path.join(root, at) }
+/// The directory the program named, when `at` is that of the tree at `place`
+/// itself: what it is and holds is asked as of any path of the program's.
+fn named(place: Array[String], at: String): String? {
+    if at.isEmpty() and place.length() == 1 { place[0] } else { none }
 }
 
 fn missing(stored: __sync.Mutex[Stored], at: String): __fs.FsError {

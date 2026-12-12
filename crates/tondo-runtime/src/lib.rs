@@ -24,10 +24,7 @@ mod codec;
 mod compiled;
 mod compress;
 mod config;
-// Used here by an archive's extraction, and included by the compiler for a
-// dump's sources and a package's files: public because the compiler uses
-// functions of it that the runtime does not.
-pub mod confined;
+mod confined;
 mod console;
 mod contexts;
 mod counters;

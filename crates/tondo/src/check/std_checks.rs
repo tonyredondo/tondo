@@ -339,7 +339,7 @@ impl<'a> Checker<'a> {
     pub(super) fn reflect_method(&mut self, ty: Ty, method: &str, mutating: bool) -> Result<(), String> {
         let key = self.owner_key(ty);
         let shown = self.types.display(ty);
-        let public = |id: &FnId| self.method_visibility.get(id).is_some_and(|&(_, public)| public);
+        let public = |id: &FnId| self.method_visibility.get(id).is_some_and(|method| method.public);
         let mut names: Vec<&str> = self
             .methods
             .iter()

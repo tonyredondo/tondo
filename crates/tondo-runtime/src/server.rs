@@ -2012,23 +2012,56 @@ pub unsafe extern "C" fn tondo_rt_http_respond_file(
     download: *const Str,
     region: *mut crate::regions::Region,
 ) -> *mut Str {
-    let r = request(object);
-    let (path, download, mut extra) = (text(path), text(download), strings(headers));
-    let opened = {
-        let path = path.clone();
-        wait(async move {
-            let (file, metadata) = blocking(false, move || -> std::io::Result<_> {
-                let file = std::fs::File::open(&path)?;
-                let metadata = file.metadata()?;
-                if metadata.is_dir() {
-                    return Err(std::io::Error::other("it is a directory"));
-                }
-                Ok((file, metadata))
-            })
-            .await??;
-            Ok::<_, std::io::Error>((Disk(Some(file)), metadata))
-        })
+    let path = text(path);
+    let named = path.clone();
+    // The path the program gave, as it gave it.
+    let open = move || -> std::io::Result<std::fs::File> {
+        let file = std::fs::File::open(&named)?;
+        if file.metadata()?.is_dir() {
+            return Err(std::io::Error::other("it is a directory"));
+        }
+        Ok(file)
     };
+    respond_opened(request(object), strings(headers), &path, &text(download), region, open)
+}
+
+/// Responds with the regular file at `path` of the tree of the disk at
+/// `place` (`files::tree`), as `App.files` does, opened now: the path stays
+/// inside the tree (`confined.rs`), and one that would leave it is a
+/// problem, as one that is not there.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_http_respond_below(
+    object: *mut NativeObject,
+    headers: *mut ArrayHeader,
+    place: *mut ArrayHeader,
+    path: *const Str,
+    region: *mut crate::regions::Region,
+) -> *mut Str {
+    let (place, path) = (strings(place), text(path));
+    let below = path.clone();
+    let open = move || super::files::tree(&place)?.open_regular(&below);
+    respond_opened(request(object), strings(headers), &path, "", region, open)
+}
+
+/// Responds with the file `open` gives, named `path` for its content type,
+/// as `tondo_rt_http_respond_file` says.
+fn respond_opened(
+    r: &Request,
+    mut extra: Vec<String>,
+    path: &str,
+    download: &str,
+    region: *mut crate::regions::Region,
+    open: impl FnOnce() -> std::io::Result<std::fs::File> + Send + 'static,
+) -> *mut Str {
+    let opened = wait(async move {
+        let (file, metadata) = blocking(false, move || -> std::io::Result<_> {
+            let file = open()?;
+            let metadata = file.metadata()?;
+            Ok((file, metadata))
+        })
+        .await??;
+        Ok::<_, std::io::Error>((Disk(Some(file)), metadata))
+    });
     let (file, metadata) = match opened {
         Some(Ok(opened)) => opened,
         Some(Err(error)) => return crate::strings::str_in(region, error.to_string().as_bytes()),
@@ -2046,7 +2079,7 @@ pub unsafe extern "C" fn tondo_rt_http_respond_file(
         length,
         etag: format!("\"{length:x}-{seconds:x}\""),
         modified: modified.map(|m| (seconds, httpdate::fmt_http_date(m))),
-        mime: mime_guess::from_path(&path).first_or_octet_stream().to_string(),
+        mime: mime_guess::from_path(path).first_or_octet_stream().to_string(),
     };
     respond_entity(r, extra, entity, |first, size| {
         let chunks = futures_util::stream::unfold((file, first, size), |(mut file, at, left)| async move {
@@ -2189,32 +2222,74 @@ fn respond_entity(r: &Request, mut extra: Vec<String>, entity: Entity, body: imp
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_http_save_body(object: *mut NativeObject, path: *const Str, offset: i64) -> i64 {
     let r = request(object);
-    save(r, text(path), offset, r.take_body())
+    let path = text(path);
+    // The path the program gave, as it gave it.
+    save(r, offset, r.take_body(), move |offset| {
+        make_folders(&path)?;
+        std::fs::OpenOptions::new().create(true).write(true).truncate(offset == 0).open(&path)
+    })
 }
 
-/// Writes the bytes that a middleware gave on for the body, as
-/// `tondo_rt_http_save_body` writes what arrives. They are whole already,
-/// so those of a whole file, from offset 0, replace it at once, as
-/// `fs.writeBytes` does. The body's limit is on what arrives: these are the
-/// program's own, and have none.
+/// Writes the body, as `tondo_rt_http_save_body` does, to the file at
+/// `path` below the directory `root`, as `App.uploads` takes one: the path
+/// stays inside the directory (`confined.rs`), and one that would leave it
+/// fails as `outside`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_http_save_body_below(
+    object: *mut NativeObject,
+    root: *const Str,
+    path: *const Str,
+    offset: i64,
+) -> i64 {
+    let r = request(object);
+    save(r, offset, r.take_body(), below(text(root), text(path)))
+}
+
+/// Writes the bytes that a middleware gave on for the body to a file. They
+/// are whole already, so they replace it at once, as `fs.writeBytes` does.
+/// The body's limit is on what arrives: these are the program's own, and
+/// have none.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_http_save_given(
     object: *mut NativeObject,
     path: *const Str,
+    data: *mut ArrayHeader,
+) -> i64 {
+    let path = text(path);
+    replace(request(object), given(data), move |given| {
+        make_folders(&path)?;
+        super::fs::replace(&path, given)
+    })
+}
+
+/// Writes the bytes given on for the body, as `tondo_rt_http_save_given`
+/// does, to the file at `path` below the directory `root`, as
+/// `tondo_rt_http_save_body_below` writes what arrives: from offset 0 they
+/// replace the file at once, and from another they go after what it has.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_http_save_given_below(
+    object: *mut NativeObject,
+    root: *const Str,
+    path: *const Str,
     offset: i64,
     data: *mut ArrayHeader,
 ) -> i64 {
-    let r = request(object);
-    let given = Bytes::copy_from_slice(unsafe { array_items::<u8>(data) });
-    let path = text(path);
+    let (r, root, path, given) = (request(object), text(root), text(path), given(data));
     if offset > 0 {
         let body = http_body_util::Full::new(given).map_err(|never| match never {});
-        return save(r, path, offset, Some(body));
+        return save(r, offset, Some(body), below(root, path));
     }
-    let replaced = wait(blocking(false, move || {
-        make_folders(&path)?;
-        super::fs::replace(&path, &given).map(|()| given.len() as u64)
-    }));
+    replace(r, given, move |given| folders_below(&root, &path)?.write_atomically(&path, given))
+}
+
+/// The bytes given on for a body, copied out of the program's array.
+fn given(data: *mut ArrayHeader) -> Bytes {
+    Bytes::copy_from_slice(unsafe { array_items::<u8>(data) })
+}
+
+/// Writes a whole body with `write`, which replaces a file at once.
+fn replace(r: &Request, given: Bytes, write: impl FnOnce(&[u8]) -> std::io::Result<()> + Send + 'static) -> i64 {
+    let replaced = wait(blocking(false, move || write(&given).map(|()| given.len() as u64)));
     saved_as(r, replaced.map(|replaced| replaced.flatten()))
 }
 
@@ -2223,20 +2298,54 @@ fn make_folders(path: &str) -> std::io::Result<()> {
     std::path::Path::new(path).parent().map_or(Ok(()), std::fs::create_dir_all)
 }
 
+/// The directory `root`, which is made, held open, with the directories
+/// that `path` is in below it made too.
+fn folders_below(root: &str, path: &str) -> std::io::Result<super::confined::Root> {
+    // The directory the program gave, made as it gave it.
+    std::fs::create_dir_all(root)?;
+    let tree = super::confined::Root::open(root)?;
+    if let Some(parent) = std::path::Path::new(path).parent().and_then(|parent| parent.to_str()) {
+        tree.create_directories(parent)?;
+    }
+    Ok(tree)
+}
+
+/// Opens the file at `path` below the directory `root` to write it from an
+/// offset, whole from 0, with the directories it is in made.
+fn below(root: String, path: String) -> impl FnOnce(u64) -> std::io::Result<std::fs::File> + Send + 'static {
+    move |offset| {
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.create(true).write(true).truncate(offset == 0);
+        folders_below(&root, &path)?.open_file(&path, &options)
+    }
+}
+
+/// The kind of a failure to write a file: `outside` for a path that would
+/// leave its directory, else `body`.
+fn writing(error: &std::io::Error) -> &'static str {
+    if super::confined::left(error) { "outside" } else { "body" }
+}
+
 /// What a write of a body to a file gives: the file's length, or -1 with the
 /// failure recorded; none, when the task was cancelled.
 fn saved_as(r: &Request, saved: Option<std::io::Result<u64>>) -> i64 {
-    let message = match saved {
+    let failure = match saved {
         Some(Ok(length)) => return length as i64,
-        Some(Err(error)) => error.to_string(),
-        None => "the task was cancelled".into(),
+        Some(Err(error)) => (writing(&error), error.to_string()),
+        None => ("body", "the task was cancelled".into()),
     };
-    *lock(&r.failure) = Some(("body", message));
+    *lock(&r.failure) = Some(failure);
     -1
 }
 
-/// Writes a body to a file from `offset` on, for the two above.
-fn save<B>(r: &Request, path: String, offset: i64, body: Option<B>) -> i64
+/// Writes a body to the file `open` gives for an offset, from that offset
+/// on, as `tondo_rt_http_save_body` says.
+fn save<B>(
+    r: &Request,
+    offset: i64,
+    body: Option<B>,
+    open: impl FnOnce(u64) -> std::io::Result<std::fs::File> + Send + 'static,
+) -> i64
 where
     B: hyper::body::Body<Data = Bytes, Error = Box<dyn std::error::Error + Send + Sync>> + Send + Unpin + 'static,
 {
@@ -2245,8 +2354,7 @@ where
         let offset = u64::try_from(offset).unwrap_or(0);
         let opened = blocking(false, move || -> std::io::Result<_> {
             use std::io::Seek;
-            make_folders(&path)?;
-            let mut file = std::fs::OpenOptions::new().create(true).write(true).truncate(offset == 0).open(&path)?;
+            let mut file = open(offset)?;
             let length = file.metadata()?.len();
             if offset > length {
                 return Err(std::io::Error::other(format!(
@@ -2476,16 +2584,40 @@ pub extern "C" fn tondo_rt_http_upload_read(
 /// failure recorded.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_http_upload_save(object: *mut NativeObject, path: *const Str) -> i64 {
+    let path = text(path);
+    // The path the program gave, as it gave it.
+    upload_save(object, move || {
+        if let Some(parent) = std::path::Path::new(&path).parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::File::create(&path)
+    })
+}
+
+/// Writes a part, as `tondo_rt_http_upload_save` does, to the file at
+/// `path` below the directory `root`, as `App.uploads` takes one: the path
+/// stays inside the directory (`confined.rs`), and one that would leave it
+/// fails as `outside`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_http_upload_save_below(
+    object: *mut NativeObject,
+    root: *const Str,
+    path: *const Str,
+) -> i64 {
+    let open = below(text(root), text(path));
+    upload_save(object, move || open(0))
+}
+
+/// Writes a part to the file `open` gives, as `tondo_rt_http_upload_save`
+/// says.
+fn upload_save(
+    object: *mut NativeObject,
+    open: impl FnOnce() -> std::io::Result<std::fs::File> + Send + 'static,
+) -> i64 {
     let Some(u) = native::get::<Upload>(object) else { return -1 };
-    let (path, field) = (text(path), lock(&u.field).take());
+    let field = lock(&u.field).take();
     let saved = wait(async move {
-        let created = blocking(false, move || -> std::io::Result<_> {
-            if let Some(parent) = std::path::Path::new(&path).parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::File::create(&path)
-        })
-        .await??;
+        let created = blocking(false, open).await??;
         let (mut file, mut total) = (Disk(Some(created)), 0u64);
         if let Some(mut field) = field {
             while let Some(chunk) = field.chunk().await.map_err(std::io::Error::other)? {
@@ -2498,11 +2630,11 @@ pub unsafe extern "C" fn tondo_rt_http_upload_save(object: *mut NativeObject, pa
     match saved {
         Some(Ok(total)) => total as i64,
         outcome => {
-            let message = match outcome {
-                Some(Err(error)) => error.to_string(),
-                _ => "the task was cancelled".into(),
+            let (kind, message) = match outcome {
+                Some(Err(error)) => (writing(&error), error.to_string()),
+                _ => ("body", "the task was cancelled".into()),
             };
-            *lock(&u.failure) = Some(("body", message));
+            *lock(&u.failure) = Some((kind, message));
             -1
         }
     }

@@ -15,6 +15,9 @@ enum Payload {
     /// A stream whose trailers follow its last bytes.
     Trailed(__io.Reader, Trailers)
     File(String, String)
+    /// A file of a tree of the disk: where the tree is and the path in it,
+    /// opened inside it when it is sent.
+    Below(Array[String], String)
     /// An embedded file: its path, its bytes and the digest of its `ETag`.
     Embedded(String, Array[Byte], String)
     Events(Receiver[Event])

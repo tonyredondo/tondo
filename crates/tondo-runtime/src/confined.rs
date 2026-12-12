@@ -1,10 +1,10 @@
 //! Paths that stay inside a directory: how a path that comes from outside
-//! the program, as a name an archive or a dump gives, is opened below a
-//! directory the program chose. The directory is held open and the system
-//! resolves each path from that handle, so that neither a link nor a parent
-//! replaced between two operations takes one out of it. A check of a path's
-//! spelling followed by an open of its name cannot promise that: what the
-//! check saw is not what the open finds.
+//! the program, as a request's or a name an archive or a dump gives, is
+//! opened below a directory the program chose. The directory is held open
+//! and the system resolves each path from that handle, so that neither a
+//! link nor a parent replaced between two operations takes one out of it. A
+//! check of a path's spelling followed by an open of its name cannot promise
+//! that: what the check saw is not what the open finds.
 //!
 //! A relative link whose resolution stays inside is followed. An absolute
 //! link, even one that names a place inside, and one whose resolution leaves
@@ -32,6 +32,12 @@ impl Root {
         Dir::open_ambient_dir(path, cap_std::ambient_authority()).map(|dir| Root { dir })
     }
 
+    /// The directory at `relative` as a root of its own, reached from this
+    /// one: what is below it leaves neither.
+    pub fn sub(&self, relative: &str) -> io::Result<Root> {
+        self.dir.open_dir(at(relative)).map(|dir| Root { dir })
+    }
+
     /// The regular file at `relative`, open to read.
     pub fn open_regular(&self, relative: &str) -> io::Result<std::fs::File> {
         self.open_file(relative, OpenOptions::new().read(true))
@@ -54,6 +60,22 @@ impl Root {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "it is not a regular file"));
         }
         Ok(file)
+    }
+
+    /// The bytes of the file at `relative`.
+    pub fn read(&self, relative: &str) -> io::Result<Vec<u8>> {
+        self.dir.read(at(relative))
+    }
+
+    /// What the entry at `relative` is, without following it when it is a
+    /// link: the links on the way to it are followed.
+    pub fn entry(&self, relative: &str) -> io::Result<Metadata> {
+        self.dir.symlink_metadata(at(relative))
+    }
+
+    /// Whether there is a file or a directory at `relative`, following links.
+    pub fn exists(&self, relative: &str) -> bool {
+        self.dir.exists(at(relative))
     }
 
     /// The names of what the directory at `relative` holds, in no order.
@@ -270,6 +292,13 @@ mod tests {
         for case in confinement::READS {
             let (path, why) = (case.path, case.why);
             seen.check("opening", path, outcome(text(root.open_regular(path))), case.read.clone(), why);
+            let read = root.read(path).map(|bytes| String::from_utf8(bytes).unwrap());
+            seen.check("reading", path, outcome(read), case.read.clone(), why);
+            let exists = Read::Gives(root.exists(path).to_string().into());
+            let expected = Read::Gives(matches!(case.read, Read::Gives(_)).to_string().into());
+            seen.check("whether there is", path, exists, expected, why);
+            let entry = root.entry(path).map(|found| kind(&found).to_string());
+            seen.check("the entry", path, outcome(entry), case.entry(), why);
         }
         let absolute = layout.outside.join(confinement::SECRET_NAME);
         let asked = outcome(text(root.open_regular(absolute.to_str().unwrap())));
@@ -381,6 +410,32 @@ mod tests {
         assert_eq!(Outside::take(&layout), before);
     }
 
+    /// The root of the last of `subs`, each below the one before it.
+    fn reached(root: &Root, subs: &[&str]) -> std::io::Result<Root> {
+        let (last, above) = subs.split_last().expect("a tree has a directory");
+        match above {
+            [] => root.sub(last),
+            above => reached(root, above)?.sub(last),
+        }
+    }
+
+    #[test]
+    fn roots_below_the_root_stay_inside_both() {
+        let layout = laid_out("subs");
+        let before = Outside::take(&layout);
+        let root = Root::open(&layout.root).unwrap();
+        let mut seen = Disagreements::default();
+        for case in confinement::SUBS {
+            let what = case.subs.join(" then ");
+            for (path, _) in confinement::SUB_READS {
+                let read = reached(&root, case.subs).and_then(|sub| sub.open_regular(path));
+                seen.check(&format!("opening `{path}` from"), &what, outcome(text(read)), case.read(path), case.why);
+            }
+        }
+        seen.none();
+        assert_eq!(Outside::take(&layout), before);
+    }
+
     #[test]
     fn a_parent_replaced_after_its_resolution_leads_nowhere_outside() {
         let layout = laid_out("replaced");
@@ -397,5 +452,15 @@ mod tests {
         seen.check("writing", "dir/new.txt", written, Read::Refused, why);
         seen.none();
         assert_eq!(Outside::take(&layout), before);
+    }
+
+    fn kind(found: &cap_std::fs::Metadata) -> &'static str {
+        if found.is_symlink() {
+            confinement::LINK
+        } else if found.is_dir() {
+            confinement::DIRECTORY
+        } else {
+            confinement::FILE
+        }
     }
 }

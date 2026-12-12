@@ -3,6 +3,7 @@
 //! Each operation runs on a thread of its own while the task waits, and
 //! gives a `Done`: its texts and numbers, or the code of its `FsError`.
 
+use super::confined::Root;
 use super::native::{self, NativeObject};
 use super::{ArrayHeader, Str};
 use crate::http::strings;
@@ -47,14 +48,15 @@ fn clean(path: &str) -> String {
 // The filesystem
 // ---------------------------------------------------------------------------
 
-/// What an operation of the filesystem gives: its texts and numbers, or
-/// the code of its `FsError` (1 and on); and a watch or an archive's
-/// extraction it started.
+/// What an operation of the filesystem gives: its texts, numbers and
+/// bytes, or the code of its `FsError` (1 and on); and a watch or an
+/// archive's extraction it started.
 #[derive(Default)]
 struct Done {
     failure: i64,
     texts: Vec<String>,
     numbers: Vec<i64>,
+    bytes: Vec<u8>,
     watch: Option<Mutex<Watch>>,
     extraction: Option<Box<extract::Extraction>>,
 }
@@ -129,6 +131,14 @@ pub extern "C" fn tondo_rt_files_texts(
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_files_bytes(
+    done: *mut NativeObject,
+    region: *mut crate::regions::Region,
+) -> *mut ArrayHeader {
+    crate::arrays::byte_array_in(region, native::get::<Done>(done).map_or(&[][..], |d| &d.bytes))
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_files_numbers(
     done: *mut NativeObject,
     region: *mut crate::regions::Region,
@@ -136,30 +146,39 @@ pub extern "C" fn tondo_rt_files_numbers(
     crate::arrays::int_array_in(region, native::get::<Done>(done).map_or(&[][..], |d| &d.numbers))
 }
 
-/// The `FileKind` index of a type.
-fn kind(file: std::fs::FileType) -> i64 {
-    if file.is_file() {
+/// The `FileKind` index of an entry that is a file, a directory, a link or
+/// another kind.
+fn kind(file: bool, directory: bool, link: bool) -> i64 {
+    if file {
         0
-    } else if file.is_dir() {
+    } else if directory {
         1
-    } else if file.is_symlink() {
+    } else if link {
         2
     } else {
         3
     }
 }
 
-/// `fs.metadata`: the kind, size, read-only flag, the seconds and
-/// nanoseconds of the last change since 1970, the permissions, the inode,
-/// the hard links and the ids of the owner and the group.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tondo_rt_files_stat(path: *const Str) -> *mut NativeObject {
-    let path = text(&path).to_string();
-    done(move || {
-        let metadata = io(std::fs::symlink_metadata(path))?;
-        let size = i64::try_from(metadata.len()).map_err(|_| 8)?;
-        let modified = io(metadata.modified())?;
-        let (seconds, nanos) = match modified.duration_since(std::time::UNIX_EPOCH) {
+/// What `fs.metadata` gives of an entry: the kind, size, read-only flag, the
+/// seconds and nanoseconds of the last change since 1970, the permissions,
+/// the inode, the hard links and the ids of the owner and the group.
+struct Described {
+    kind: i64,
+    size: u64,
+    readonly: bool,
+    modified: std::time::SystemTime,
+    mode: u32,
+    inode: u64,
+    links: u64,
+    owner: u32,
+    group: u32,
+}
+
+impl Described {
+    fn numbers(self) -> Result<Done, i64> {
+        let size = i64::try_from(self.size).map_err(|_| 8)?;
+        let (seconds, nanos) = match self.modified.duration_since(std::time::UNIX_EPOCH) {
             Ok(after) => (after.as_secs() as i64, after.subsec_nanos() as i64),
             Err(before) => {
                 let before = before.duration();
@@ -167,13 +186,183 @@ pub unsafe extern "C" fn tondo_rt_files_stat(path: *const Str) -> *mut NativeObj
                 (-(before.as_secs() as i64) - (nanos > 0) as i64, (1_000_000_000 - nanos) % 1_000_000_000)
             }
         };
-        let readonly = metadata.permissions().readonly() as i64;
-        let mode = (metadata.permissions().mode() & 0o7777) as i64;
-        let (inode, links) = (metadata.ino() as i64, metadata.nlink() as i64);
-        let (owner, group) = (metadata.uid() as i64, metadata.gid() as i64);
-        let numbers =
-            vec![kind(metadata.file_type()), size, readonly, seconds, nanos, mode, inode, links, owner, group];
+        let numbers = vec![
+            self.kind,
+            size,
+            self.readonly as i64,
+            seconds,
+            nanos,
+            (self.mode & 0o7777) as i64,
+            self.inode as i64,
+            self.links as i64,
+            self.owner as i64,
+            self.group as i64,
+        ];
         Ok(Done { numbers, ..Done::default() })
+    }
+}
+
+/// `fs.metadata`, of the entry itself.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_files_stat(path: *const Str) -> *mut NativeObject {
+    let path = text(&path).to_string();
+    done(move || {
+        let metadata = io(std::fs::symlink_metadata(path))?;
+        let found = metadata.file_type();
+        Described {
+            kind: kind(found.is_file(), found.is_dir(), found.is_symlink()),
+            size: metadata.len(),
+            readonly: metadata.permissions().readonly(),
+            modified: io(metadata.modified())?,
+            mode: metadata.permissions().mode(),
+            inode: metadata.ino(),
+            links: metadata.nlink(),
+            owner: metadata.uid(),
+            group: metadata.gid(),
+        }
+        .numbers()
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Trees of the disk
+// ---------------------------------------------------------------------------
+
+/// The directory of a tree of the disk (`fs.disk`), whose paths stay inside
+/// it (`confined.rs`). `place` is the directory the program named and then
+/// that of each `sub`, opened below the one before it: what is reached
+/// through the last leaves none of them.
+pub(super) fn tree(place: &[String]) -> std::io::Result<Root> {
+    reach(place, false)
+}
+
+/// The directory of a tree, as `tree`, each of its place made when it is
+/// missing if `make`.
+fn reach(place: &[String], make: bool) -> std::io::Result<Root> {
+    let (top, subs) = place.split_first().expect("a tree of the disk has a directory");
+    let top = if top.is_empty() { "." } else { top };
+    if make {
+        std::fs::create_dir_all(top)?;
+    }
+    subs.iter().try_fold(Root::open(top)?, |root, sub| {
+        if make {
+            root.create_directories(sub)?;
+        }
+        root.sub(sub)
+    })
+}
+
+/// The tree and the path in it that `path` of the tree at `place` is: the
+/// directory of a `sub` itself is an entry of the tree it is of.
+fn entry<'a>(place: &'a [String], path: &'a str) -> (&'a [String], &'a str) {
+    match place.split_last() {
+        Some((sub, above)) if path.is_empty() && !above.is_empty() => (above, sub),
+        _ => (place, path),
+    }
+}
+
+/// Runs `job` on a host thread, on the tree of the disk at `place` and the
+/// path in it that `path` is.
+fn in_tree(
+    place: *mut ArrayHeader,
+    path: *const Str,
+    job: impl FnOnce(&Root, &str) -> Result<Done, i64> + Send,
+) -> *mut NativeObject {
+    let (place, path) = (strings(place), text(&path).to_string());
+    done(move || {
+        let (place, path) = entry(&place, &path);
+        job(&io(tree(place))?, path)
+    })
+}
+
+/// `FileSystem.readBytes` of a tree of the disk.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_files_tree_read(place: *mut ArrayHeader, path: *const Str) -> *mut NativeObject {
+    in_tree(place, path, |found, path| Ok(Done { bytes: io(found.read(path))?, ..Done::default() }))
+}
+
+/// `FileSystem.writeBytes` of a tree of the disk, through a temporary file
+/// and a rename, as `fs.writeBytes`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_files_tree_write(
+    place: *mut ArrayHeader,
+    path: *const Str,
+    data: *mut ArrayHeader,
+) -> *mut NativeObject {
+    let data = unsafe { crate::array_items::<u8>(data) };
+    in_tree(place, path, move |found, path| {
+        io(found.write_atomically(path, data))?;
+        Ok(Done::default())
+    })
+}
+
+/// `FileSystem.metadata` of a tree of the disk: the entry itself.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_files_tree_stat(place: *mut ArrayHeader, path: *const Str) -> *mut NativeObject {
+    use cap_std::fs::MetadataExt as _;
+    in_tree(place, path, |found, path| {
+        let metadata = io(found.entry(path))?;
+        let found = metadata.file_type();
+        Described {
+            kind: kind(found.is_file(), found.is_dir(), found.is_symlink()),
+            size: metadata.len(),
+            readonly: metadata.permissions().readonly(),
+            modified: io(metadata.modified())?.into_std(),
+            mode: metadata.mode(),
+            inode: metadata.ino(),
+            links: metadata.nlink(),
+            owner: metadata.uid(),
+            group: metadata.gid(),
+        }
+        .numbers()
+    })
+}
+
+/// `FileSystem.list` of a tree of the disk: the names, unsorted.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_files_tree_list(place: *mut ArrayHeader, path: *const Str) -> *mut NativeObject {
+    in_tree(place, path, |found, path| {
+        let names = io(found.names(path))?;
+        let names = names.into_iter().map(|name| name.into_string().map_err(|_| INVALID_NAME));
+        Ok(texts(names.collect::<Result<_, _>>()?))
+    })
+}
+
+/// `FileSystem.exists` of a tree of the disk.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_files_tree_exists(place: *mut ArrayHeader, path: *const Str) -> u8 {
+    let (place, path) = (strings(place), text(&path).to_string());
+    super::io::host(false, move || {
+        let (place, path) = entry(&place, &path);
+        tree(place).is_ok_and(|found| found.exists(path))
+    }) as u8
+}
+
+/// `FileSystem.createDirectory` of a tree of the disk, whose own directory
+/// is one of those the path is in, and is made too.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_files_tree_create_directory(
+    place: *mut ArrayHeader,
+    path: *const Str,
+) -> *mut NativeObject {
+    let (place, path) = (strings(place), text(&path).to_string());
+    done(move || {
+        let (place, path) = entry(&place, &path);
+        io(reach(place, true).and_then(|found| found.create_directories(path)))?;
+        Ok(Done::default())
+    })
+}
+
+/// `FileSystem.remove` of a tree of the disk.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_files_tree_remove(
+    place: *mut ArrayHeader,
+    path: *const Str,
+    recursive: u8,
+) -> *mut NativeObject {
+    in_tree(place, path, move |found, path| {
+        io(found.remove(path, recursive != 0))?;
+        Ok(Done::default())
     })
 }
 
@@ -204,7 +393,8 @@ fn walk(root: &str, depth: Option<usize>, skip: bool, out: &mut Vec<(String, i64
         for entry in io(listed)? {
             let entry = io(entry)?;
             let name = entry.file_name().into_string().map_err(|_| INVALID_NAME)?;
-            entries.push((name, kind(io(entry.file_type())?)));
+            let found = io(entry.file_type())?;
+            entries.push((name, kind(found.is_file(), found.is_dir(), found.is_symlink())));
         }
         entries.sort();
         for (name, kind) in entries {

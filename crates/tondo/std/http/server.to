@@ -574,6 +574,12 @@ fn send(incoming: httpNative.Native, reply: Reply) {
                 send(incoming, problemReply(Problem.notFound()))
             }
         }
+        Payload.Below(place, path) => {
+            let problem = httpNative.respondBelow(incoming, reply.headerList, place, path)
+            if not problem.isEmpty() {
+                send(incoming, problemReply(Problem.notFound()))
+            }
+        }
         Payload.Embedded(name, contents, tag) => httpNative.respondBytes(
             incoming,
             reply.headerList,

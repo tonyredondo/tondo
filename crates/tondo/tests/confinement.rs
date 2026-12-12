@@ -1,14 +1,207 @@
 //! What reaches the disk below a directory held open (the runtime's
 //! `confined.rs`) is held here to the places of `common::confinement`: the
-//! archives `std.archive` extracts, the names of files a dump, a recording or
-//! a build gives the tools, the files a package's manifest names or its
-//! program embeds, and the sources that reach the disk by a path rather than
-//! through such a directory, each with why.
+//! trees of the disk of `std.fs`, the archives `std.archive` extracts, the
+//! names of files a dump, a recording or a build gives the tools, the files a
+//! package's manifest names or its program embeds, and the sources that reach
+//! the disk by a path rather than through such a directory, each with why.
+//! What `std.http` serves and takes is held to them in `tests/http.rs`.
 
 mod common;
 
-use common::confinement::{self, Formats};
+use common::confinement::{self, Formats, Read, Write};
 use std::path::{Path, PathBuf};
+
+/// What a tree of the disk, `fs.disk`, gives at the places of
+/// `common::confinement`, operation by operation in the tables' order:
+/// reading, the entry, whether it exists, listing, writing, making
+/// directories and removing. Nothing outside the tree is read, changed or
+/// made.
+#[test]
+fn disk_trees_stay_inside_their_directory() {
+    let program = r#"import std.console
+import std.fs
+
+fn main() {
+    let top = fs.disk("tree/root")
+    for asked in [ASKED] {
+        let fields = asked.split(" ")
+        // The trees below the top to ask, as `read@dir>deep-dir`.
+        let (kind, subs) = fields[0].splitOnce("@") ?? (fields[0], "")
+        let tree = subs.split(">").reduce(top, (tree, sub) => tree.sub(sub))
+        let (path, place) = (fields[1], fields[2])
+        let answer = match kind {
+            "read" => match tree.readText(path) {
+                ok(text) => "gives {text.replace("\n", "\\n")}"
+                err(error) => failed(error)
+            }
+            "entry" => match tree.metadata(path) {
+                ok(found) => "gives {named(found.kind)}"
+                err(error) => failed(error)
+            }
+            "exists" => "{tree.exists(path)}"
+            "list" => match tree.list(path) {
+                ok(names) => "gives {names.join(" ")}"
+                err(error) => failed(error)
+            }
+            "write" => match written(tree, fields[3], path) {
+                ok(_) => match fs.readText("tree/root/{place}") {
+                    ok(text) => "gives {text.replace("\n", "\\n")}"
+                    err(error) => "lost {error}"
+                }
+                err(error) => failed(error)
+            }
+            "make" => match tree.createDirectory(path) {
+                ok(_) => match fs.metadata("tree/root/{place}") {
+                    ok(found) => "gives {named(found.kind)}"
+                    err(error) => "lost {error}"
+                }
+                err(error) => failed(error)
+            }
+            _ => match tree.remove(path, recursive: kind == "remove-all") {
+                ok(_) => match fs.metadata("tree/root/{if place == "-" { path } else { place }}") {
+                    ok(found) => "kept {named(found.kind)}"
+                    err(_) => "gives"
+                }
+                err(error) => failed(error)
+            }
+        }
+        console.println("{asked}\t{answer}")
+    }
+}
+
+/// Writes the file at `path` of the tree in its directory `parent`, which
+/// is made first, as a writer does.
+fn written(tree: fs.FileSystem, parent: String, path: String): !fs.FsError {
+    if parent != "." {
+        tree.createDirectory(parent)?
+    }
+    tree.writeText(path, "written {path}\n")?
+}
+
+/// The name of a failure the tables tell apart.
+fn failed(error: fs.FsError): String {
+    match error {
+        fs.FsError.PermissionDenied => "refused"
+        fs.FsError.NotFound => "missing"
+        fs.FsError.InvalidName => "invalid"
+        other => "failed {other}"
+    }
+}
+
+/// The name of a kind, as the tables write it.
+fn named(kind: fs.FileKind): String {
+    match kind {
+        fs.FileKind.File => "file"
+        fs.FileKind.Directory => "directory"
+        fs.FileKind.Symlink => "link"
+        _ => "other"
+    }
+}
+"#;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("disk-trees-inside");
+    let _ = std::fs::remove_dir_all(&dir);
+    let layout = confinement::lay_out(&dir.join("tree"));
+    let before = confinement::Outside::take(&layout);
+    // Each operation, as `kind path place`, and what it must answer. A `..`
+    // that leaves is refused by its spelling, before the disk is asked.
+    let refused = |path: &str| if path.contains("..") { "invalid" } else { "refused" };
+    let answer = |path: &str, read: Read| match read {
+        Read::Gives(text) => format!("gives {}", text.replace('\n', "\\n")),
+        Read::Refused => refused(path).into(),
+        Read::Missing => "missing".into(),
+    };
+    let mut asked: Vec<(String, String)> = Vec::new();
+    for case in confinement::READS {
+        asked.push((format!("read {} -", case.path), answer(case.path, case.read.clone())));
+        asked.push((format!("entry {} -", case.path), answer(case.path, case.entry())));
+        let exists = matches!(case.read, Read::Gives(_));
+        asked.push((format!("exists {} -", case.path), exists.to_string()));
+    }
+    for case in confinement::LISTINGS {
+        let path = if case.path.is_empty() { "." } else { case.path };
+        asked.push((format!("list {path} -"), answer(case.path, case.lists())));
+    }
+    for case in confinement::SUBS {
+        let subs = case.subs.join(">");
+        for (path, _) in confinement::SUB_READS {
+            let read = case.read(path);
+            asked.push((format!("exists@{subs} {path} -"), matches!(read, Read::Gives(_)).to_string()));
+            asked.push((format!("read@{subs} {path} -"), answer(path, read)));
+        }
+        let kept = |stays: &str| if case.stays { stays.to_string() } else { refused("").to_string() };
+        asked.push((format!("entry@{subs} nested.txt -"), kept("gives file")));
+        asked.push((format!("list@{subs} . -"), answer("", case.lists())));
+    }
+    for case in confinement::WRITES {
+        let (place, expected) = match case.write {
+            Write::Lands(place) => (place, format!("gives written {}\\n", case.path)),
+            Write::Refused => ("-", refused(case.path).into()),
+        };
+        let parent = case.path.rsplit_once('/').map_or(".", |(parent, _)| parent);
+        asked.push((format!("write {} {place} {parent}", case.path), expected));
+    }
+    for case in confinement::DIRECTORIES {
+        let (place, expected) = match case.write {
+            Write::Lands(place) => (place, "gives directory".into()),
+            Write::Refused => ("-", refused(case.path).to_string()),
+        };
+        asked.push((format!("make {} {place}", case.path), expected));
+    }
+    for case in confinement::SUBS {
+        let subs = case.subs.join(">");
+        let kept = |stays: &str| if case.stays { stays.to_string() } else { refused("").to_string() };
+        asked.push((format!("write@{subs} sub.txt dir/sub.txt ."), kept("gives written sub.txt\\n")));
+        asked.push((format!("make@{subs} sub-made/deeper dir/sub-made/deeper"), kept("gives directory")));
+        asked.push((
+            format!("remove@{subs} {} dir/sub.txt", if case.stays { "sub.txt" } else { "nested.txt" }),
+            kept("gives"),
+        ));
+        asked.push((
+            format!("remove-all@{subs} {} dir/sub-made", if case.stays { "sub-made" } else { "inner" }),
+            kept("gives"),
+        ));
+    }
+    for case in confinement::REMOVALS {
+        let kind = if case.recursive { "remove-all" } else { "remove" };
+        let expected = if case.gone { "gives".into() } else { refused(case.path).to_string() };
+        asked.push((format!("{kind} {} -", case.path), expected));
+    }
+    let list: Vec<String> = asked.iter().map(|(line, _)| format!("\"{line}\"")).collect();
+    std::fs::write(dir.join("main.to"), program.replace("ASKED", &list.join(", "))).unwrap();
+    let output = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["run", "main.to"])
+        .current_dir(&dir)
+        .env("TONDO_RT_CHECK_LEAKS", "1")
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{stderr}");
+    let answers: Vec<&str> = stdout.lines().collect();
+    assert_eq!(answers.len(), asked.len(), "{stdout}\n{stderr}");
+    let mut wrong = Vec::new();
+    for ((line, expected), answer) in asked.iter().zip(&answers) {
+        let got = answer.strip_prefix(line.as_str()).and_then(|rest| rest.strip_prefix('\t'));
+        // A listing's names come in no order.
+        let right = match got {
+            Some(got) if line.starts_with("list ") => sorted(got) == sorted(expected),
+            Some(got) => got == expected,
+            None => false,
+        };
+        if !right {
+            wrong.push(format!("{line}: expected `{expected}`, answered `{answer}`"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {} answers are wrong:\n{}", wrong.len(), asked.len(), wrong.join("\n"));
+    assert!(confinement::no_temporary_files(&layout.root), "a write left its temporary file");
+    assert_eq!(confinement::Outside::take(&layout), before);
+}
+
+/// The words of an answer, sorted.
+fn sorted(answer: &str) -> Vec<&str> {
+    let mut words: Vec<&str> = answer.split(' ').collect();
+    words.sort();
+    words
+}
 
 /// What `Archive.extract` does with the archives of
 /// `common::confinement::EXTRACTIONS`, each written as a tar, a tar.gz, a
@@ -520,6 +713,48 @@ fn main() {
         }
     }
     app
+}
+
+/// What of the server reaches the disk by a path rather than through a
+/// directory held open (`confined.rs`), with why: the runtime's `server.rs`
+/// and the sources of `std.http`. A request's path reaches the disk only
+/// through a root, so a line that reaches it otherwise fails here until its
+/// reason is written.
+#[test]
+fn the_server_reaches_the_disk_by_a_path_only_where_it_says_why() {
+    use common::confinement::{http_reaches, rust_reaches};
+    // Each source, a function of it, how many of its lines reach the disk
+    // by a path, and why that path is not a request's.
+    let reasons: &[(&str, &str, usize, &str)] = &[
+        ("server.rs", "drop", 1, "the socket file of a server's Unix listener, at the path the program gave"),
+        ("server.rs", "pem", 1, "a certificate or a key, at the path the program gave"),
+        ("server.rs", "tondo_rt_http_server_stop", 1, "the socket file of the listener, as `drop`"),
+        ("server.rs", "tondo_rt_http_respond_file", 1, "`Reply.file`, at the path the program gave"),
+        ("server.rs", "tondo_rt_http_save_body", 2, "`Request.saveTo`, at the path the program gave"),
+        ("server.rs", "tondo_rt_http_upload_save", 2, "`Upload.saveTo`, at the path the program gave"),
+        ("server.rs", "tondo_rt_http_save_given", 2, "`Request.saveTo`, at the path the program gave"),
+        ("server.rs", "make_folders", 1, "what the two of `Request.saveTo` give it, the path the program gave"),
+        (
+            "server.rs",
+            "folders_below",
+            1,
+            "the directory the program gave `App.uploads`, made before a path is opened inside it",
+        ),
+        ("app.to", "App.client", 1, "the directory of the client's own socket"),
+        ("replies.to", "Reply.file", 1, "the path the program gave"),
+        ("requests.to", "Request.saveTo", 2, "the path the program gave"),
+        ("requests.to", "Upload.saveTo", 1, "the path the program gave"),
+        ("server.to", "send", 2, "a reply's `Payload.File`, which only `Reply.file` makes"),
+    ];
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut sources: Vec<Source> = vec![(manifest.join("../tondo-runtime/src/server.rs"), rust_reaches, &[])];
+    let mut http: Vec<PathBuf> =
+        std::fs::read_dir(manifest.join("std/http")).unwrap().map(|entry| entry.unwrap().path()).collect();
+    http.sort();
+    let http = http.into_iter().filter(|path| path.extension().is_some_and(|extension| extension == "to"));
+    sources.extend(http.map(|path| (path, http_reaches as fn(&str) -> bool, &[][..])));
+    let wrong = unexplained(&sources, reasons);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// What of `Archive.extract` reaches the disk by a path rather than through

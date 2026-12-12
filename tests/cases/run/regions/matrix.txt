@@ -101,10 +101,12 @@ native tondo_rt_http_request_form_of      cases/run/regions/natives_net.to
 native tondo_rt_http_respond              cases/run/regions/natives_net.to
 native tondo_rt_http_respond_bytes        cases/run/regions/natives_net.to cases/run/regions/natives_http.to
 native tondo_rt_http_respond_file         cases/run/regions/natives_net.to cases/run/regions/natives_http.to
+native tondo_rt_http_respond_below        cases/run/regions/natives_trees.to
 native tondo_rt_http_respond_stream       cases/run/regions/natives_net.to
 native tondo_rt_http_respond_text         cases/run/regions/natives_net.to cases/run/regions/natives_http.to
 native tondo_rt_http_respond_trailed      cases/run/regions/natives_net.to
-native tondo_rt_http_save_given           cases/run/http_uploads_given.to
+native tondo_rt_http_save_given           cases/run/http_save_given.to cases/run/http_given_replaced.to
+native tondo_rt_http_save_given_below     cases/run/regions/natives_trees.to cases/run/http_uploads_given.to
 native tondo_rt_http_send                 cases/run/regions/natives_net.to cases/run/regions/natives_http.to
 native tondo_rt_http_windows_1252         cases/run/regions/natives_net.to
 native tondo_rt_http_ws_connect           cases/run/regions/natives_net.to cases/run/regions/natives_http.to
@@ -255,6 +257,13 @@ native tondo_rt_files_space               cases/run/regions/natives_files.to
 native tondo_rt_files_stat                cases/run/regions/natives_files.to
 native tondo_rt_files_symlink             cases/run/regions/natives_files.to
 native tondo_rt_files_temporary           cases/run/regions/natives_files.to
+native tondo_rt_files_tree_create_directory cases/run/regions/natives_trees.to
+native tondo_rt_files_tree_exists         cases/run/regions/natives_trees.to
+native tondo_rt_files_tree_list           cases/run/regions/natives_trees.to
+native tondo_rt_files_tree_read           cases/run/regions/natives_trees.to
+native tondo_rt_files_tree_remove         cases/run/regions/natives_trees.to
+native tondo_rt_files_tree_stat           cases/run/regions/natives_trees.to
+native tondo_rt_files_tree_write          cases/run/regions/natives_trees.to
 native tondo_rt_files_walk                cases/run/regions/natives_files.to
 native tondo_rt_library_file_name         cases/run/regions/natives_files.to
 native tondo_rt_library_open              cases/run/regions/natives_files.to
@@ -294,8 +303,10 @@ native tondo_rt_http_listen_unix          cases/run/regions/natives_http.to
 native tondo_rt_http_media_type           cases/run/regions/natives_http.to
 native tondo_rt_http_request_header       cases/run/regions/natives_http.to
 native tondo_rt_http_save_body            cases/run/regions/natives_http.to
+native tondo_rt_http_save_body_below      cases/run/regions/natives_trees.to
 native tondo_rt_http_trailers_set         cases/run/regions/natives_http.to
 native tondo_rt_http_upload_save          cases/run/regions/natives_http.to
+native tondo_rt_http_upload_save_below    cases/run/regions/natives_trees.to
 native tondo_rt_net_bind                  cases/run/regions/natives_sockets.to
 native tondo_rt_net_bind_unix             cases/run/regions/natives_sockets.to
 native tondo_rt_net_canonical_ip          cases/run/regions/natives_sockets.to

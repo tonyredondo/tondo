@@ -1,0 +1,104 @@
+// The directory of a disk's tree itself, which the program named: it is
+// made with what is made below it, and it is an entry like any other. That
+// of a `sub` is one of the tree it is of, whose links that leave it are
+// refused, and one asked itself is what it is there.
+
+import std.console
+import std.embed
+import std.fs
+import std.path
+
+fn main(): !fs.FsError {
+    let dir = fs.createTemporaryDirectory()?
+    let at = (name: String): String { path.join(dir, name) }
+    fs.disk(at("new")).createDirectory("css")?
+    fs.disk(at("made")).createDirectory("")?
+    console.println("{fs.exists(at("new/css"))} {fs.exists(at("made"))}")
+    let tree = fs.disk(at("new"))
+    tree.sub("one").createDirectory("two/three")?
+    tree.sub("four").createDirectory("")?
+    console.println("{tree.list()?} {tree.sub("one").list()?} {tree.sub("missing").list()}")
+    console.println("{said(tree.sub("missing").writeText("a.txt", "a"))} {tree.sub("missing").exists("")}")
+    tree.sub("four").remove("")?
+    tree.sub("one").remove("", recursive: true)?
+    console.println("{tree.list()?} {said(tree.writeText("", "a"))}")
+    fs.disk(at("made")).remove("", recursive: true)?
+    console.println("{fs.exists(at("made"))}")
+
+    // Neither the tree nor the part of it is there yet.
+    let css = fs.disk(at("later")).sub("css")
+    console.println("{said(css.writeText("a.txt", "a"))} {css.exists("")} {fs.exists(at("later"))}")
+    css.sub("deep").createDirectory("x")?
+    css.sub("deep").writeText("x/a.txt", "deep")?
+    console.println("{fs.readText(at("later/css/deep/x/a.txt"))?} {css.sub("").sub(".").list()?}")
+
+    // A name that leaves the tree gives one that holds nothing, whatever
+    // the tree is.
+    let kept = fs.memory()
+    kept.writeText("a.txt", "memory")?
+    let trees = [tree, kept, embed.files("fs_tree_itself"), fs.overlay(kept, tree), tree.sub("css"), kept.sub("b")]
+    for whole in trees {
+        for name in ["..", "../new", "css/../../new"] {
+            let left = whole.sub(name)
+            console.println(
+                "{left.list()} {left.readText("a.txt")} {said(left.writeText("a.txt", "a"))} {said(left.createDirectory("a"))} {said(left.remove("a.txt"))} {left.metadata("").isErr()} {left.exists("")} {left.directory()} {left.tag("a.txt")} {left.sub("a").list()}",
+            )
+        }
+    }
+
+    // A directory of the tree, a link to it, and one that leaves the tree.
+    fs.createDirectory(at("outside"))?
+    fs.writeText(at("outside/a.txt"), "outside")?
+    tree.writeText("css/a.txt", "inside")?
+    fs.createSymlink("css", at("new/link"))?
+    fs.createSymlink("../outside", at("new/out"))?
+    let (link, out) = (tree.sub("link"), tree.sub("out"))
+    console.println("{link.readText("a.txt")?} {link.metadata("")?.kind} {link.metadata("a.txt")?.kind}")
+    console.println("{out.readText("a.txt")} {out.list()} {out.exists("a.txt")} {out.metadata("")?.kind}")
+    console.println("{said(out.writeText("b.txt", "b"))} {said(out.createDirectory("b"))} {said(out.remove("a.txt"))}")
+    console.println("{fs.overlay(fs.memory(), out).readText("a.txt")} {out.sub("deeper").exists("")}")
+    console.println("{fs.list(at("outside"))?} {out.directory() == some(at("new/out"))}")
+    // The link itself goes, and not what it names.
+    out.remove("")?
+    console.println("{tree.list()?} {fs.list(at("outside"))?}")
+    fs.remove(dir, recursive: true)?
+}
+
+fn said(result: !fs.FsError): String {
+    match result {
+        ok(_) => "ok"
+        err(error) => "{error}"
+    }
+}
+
+// expect-stdout: true true
+// expect-stdout: [css, four, one] [two] err(not found)
+// expect-stdout: not found false
+// expect-stdout: [css] is a directory
+// expect-stdout: false
+// expect-stdout: not found false false
+// expect-stdout: deep [deep]
+// expect-stdout: err(invalid name) err(invalid name) invalid name invalid name invalid name true false none none err(invalid name)
+// expect-stdout: err(invalid name) err(invalid name) invalid name invalid name invalid name true false none none err(invalid name)
+// expect-stdout: err(invalid name) err(invalid name) invalid name invalid name invalid name true false none none err(invalid name)
+// expect-stdout: err(invalid name) err(invalid name) invalid name invalid name invalid name true false none none err(invalid name)
+// expect-stdout: err(invalid name) err(invalid name) invalid name invalid name invalid name true false none none err(invalid name)
+// expect-stdout: err(invalid name) err(invalid name) invalid name invalid name invalid name true false none none err(invalid name)
+// expect-stdout: err(invalid name) err(invalid name) invalid name invalid name invalid name true false none none err(invalid name)
+// expect-stdout: err(invalid name) err(invalid name) invalid name invalid name invalid name true false none none err(invalid name)
+// expect-stdout: err(invalid name) err(invalid name) invalid name invalid name invalid name true false none none err(invalid name)
+// expect-stdout: err(invalid name) err(invalid name) invalid name invalid name invalid name true false none none err(invalid name)
+// expect-stdout: err(invalid name) err(invalid name) invalid name invalid name invalid name true false none none err(invalid name)
+// expect-stdout: err(invalid name) err(invalid name) invalid name invalid name invalid name true false none none err(invalid name)
+// expect-stdout: err(invalid name) err(invalid name) invalid name invalid name invalid name true false none none err(invalid name)
+// expect-stdout: err(invalid name) err(invalid name) invalid name invalid name invalid name true false none none err(invalid name)
+// expect-stdout: err(invalid name) err(invalid name) invalid name invalid name invalid name true false none none err(invalid name)
+// expect-stdout: err(invalid name) err(invalid name) invalid name invalid name invalid name true false none none err(invalid name)
+// expect-stdout: err(invalid name) err(invalid name) invalid name invalid name invalid name true false none none err(invalid name)
+// expect-stdout: err(invalid name) err(invalid name) invalid name invalid name invalid name true false none none err(invalid name)
+// expect-stdout: inside Symlink File
+// expect-stdout: err(permission denied) err(permission denied) false Symlink
+// expect-stdout: permission denied permission denied permission denied
+// expect-stdout: err(permission denied) false
+// expect-stdout: [a.txt] true
+// expect-stdout: [css, link] [a.txt]
