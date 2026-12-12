@@ -57,6 +57,9 @@ pub(crate) fn stop_runtime() {
     crate::cycles::stop();
     crate::io::stop();
     crate::diagnostics::stop();
+    // The host's handlers come back, and the thread that reads the signals
+    // ends, so that nothing starts a thread after those are joined.
+    crate::signals::stop();
     crate::recorder::give_back();
     crate::http::stop();
     join_threads();

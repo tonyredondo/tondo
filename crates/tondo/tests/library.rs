@@ -840,6 +840,156 @@ fn a_library_whose_process_feeds_from_a_silent_socket_ends() {
     assert!(run.status.success());
 }
 
+/// The library of `a_library_that_heard_signals_gives_the_host_its_handlers`.
+const HEARD: &str = r#"import std.env
+import std.http
+import std.process
+import std.time
+
+/// Serves `/` while a task of its own waits for the signals that end a
+/// server. Its port, or 0.
+pub extern fn heard_serve(): Int64 {
+    var app = http.App()
+    app.get("/", _ => http.Reply.text("here"))
+    match app.start() {
+        ok(server) => {
+            let port = server.address().splitOnce(":").map(parts => Int.parse(parts.1) ?? 0) ?? 0
+            spawn detached server.wait()
+            port
+        }
+        err(_) => 0
+    }
+}
+
+/// Sends the process `User1` and takes it from a channel of its own: 1 once
+/// it came, within 5 s, or 0.
+pub extern fn heard_signal(): Int64 {
+    let heard = process.signals(process.Signal.User1)
+    if process.signal(env.processId(), process.Signal.User1).isErr() {
+        return 0
+    }
+    let came = within time.seconds(5) { heard.receive() }
+    if came.isErr() { 0 } else { 1 }
+}
+"#;
+
+const HEARER: &str = r#"#include <arpa/inet.h>
+#include <dlfcn.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <string.h>
+#include <sys/socket.h>
+
+static int heard;
+
+static void mine(int signal) {
+    (void)signal;
+    __atomic_add_fetch(&heard, 1, __ATOMIC_SEQ_CST);
+}
+
+static const int ASKED[] = {SIGINT, SIGTERM, SIGQUIT, SIGUSR1, SIGPIPE};
+
+/* Whether each signal the library may catch has the host's handler. */
+static int all_mine(void) {
+    for (int at = 0; at < 5; at++) {
+        struct sigaction now;
+        sigaction(ASKED[at], NULL, &now);
+        if (now.sa_handler != mine) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* The head of the reply to a request of `/`. */
+static void ask(int port, char *head, size_t room) {
+    struct sockaddr_in to = {0};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(port);
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int client = socket(AF_INET, SOCK_STREAM, 0);
+    connect(client, (struct sockaddr *)&to, sizeof to);
+    const char *request = "GET / HTTP/1.1\r\nHost: here\r\nConnection: close\r\n\r\n";
+    write(client, request, strlen(request));
+    size_t got = 0;
+    head[0] = 0;
+    while (got < room - 1 && !strstr(head, "\r\n\r\n")) {
+        ssize_t n = read(client, head + got, room - 1 - got);
+        if (n <= 0) break;
+        got += n;
+        head[got] = 0;
+    }
+    close(client);
+}
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    struct sigaction handler = {0};
+    handler.sa_handler = mine;
+    handler.sa_flags = SA_RESTART;
+    sigemptyset(&handler.sa_mask);
+    for (int at = 0; at < 5; at++) {
+        sigaction(ASKED[at], &handler, NULL);
+    }
+    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    long long (*serve)(void) = (long long (*)(void))dlsym(library, "heard_serve");
+    long long (*signal_itself)(void) = (long long (*)(void))dlsym(library, "heard_signal");
+    void (*stop)(void) = (void (*)(void))dlsym(library, "heard_stop");
+    char head[512];
+    /* Two lives of the library, loaded once: the second starts again. */
+    for (int life = 0; life < 2; life++) {
+        ask((int)serve(), head, sizeof head);
+        printf("life %d serves: %.12s\n", life, head);
+        printf("life %d heard: %lld\n", life, signal_itself());
+        printf("life %d caught: %s\n", life, all_mine() ? "no" : "yes");
+        stop_watched(stop);
+        printf("life %d handlers after: %s\n", life, all_mine() ? "the host's" : "the library's");
+        raise(SIGUSR1);
+        printf("life %d the host heard: %d\n", life, __atomic_load_n(&heard, __ATOMIC_SEQ_CST));
+    }
+    dlclose(library);
+    printf("%s\n", dlopen(argv[1], RTLD_NOW | RTLD_NOLOAD) ? "loaded" : "unloaded");
+    return 0;
+}
+"#;
+
+/// A library whose server waited for the signals that end it, and which
+/// took a signal on a channel of its own, gives the host back its handlers
+/// at its end, of those and of `SIGPIPE`, and a signal then goes to the
+/// host's; it ends the thread that read them, so that it unloads; and
+/// started again, loaded still, it takes a signal again and serves again.
+#[test]
+fn a_library_that_heard_signals_gives_the_host_its_handlers() {
+    let dir = project("heard", HEARD);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("host.c"), format!("{WATCHED_STOP}{HEARER}")).unwrap();
+    let compiled =
+        common::command("cc").args(["host.c", "-o", "host", "-lpthread"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let shared = dir.join(if cfg!(target_os = "macos") { "out/libheard.dylib" } else { "out/libheard.so" });
+    let child =
+        common::command(dir.join("host")).arg(&shared).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let run = common::ended(child, "a host whose library heard signals");
+    // As in `a_library_that_tondo_built_ends_and_unloads`.
+    let kept = cfg!(any(target_os = "macos", target_env = "musl"));
+    let unloaded = if kept { "loaded" } else { "unloaded" };
+    let life = |n: usize| {
+        format!(
+            "life {n} serves: HTTP/1.1 200\nlife {n} heard: 1\nlife {n} caught: yes\n\
+             life {n} handlers after: the host's\nlife {n} the host heard: {}\n",
+            n + 1
+        )
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        format!("{}{}{unloaded}\n", life(0), life(1)),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(run.status.success());
+}
+
 const NAPS: &str = r#"import std.diagnostics
 import std.time
 

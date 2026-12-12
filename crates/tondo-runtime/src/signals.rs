@@ -3,12 +3,13 @@
 //! once; `process.signals` delivers those it names to a channel instead. A
 //! handler only writes the signal's number to a pipe, which a thread of its
 //! own reads. Those of the terminal, a change of its size and Ctrl-Z, go to
-//! `terminal`.
+//! `terminal`. A library's end gives back each handler it replaced and ends
+//! that thread (toolchain 7.7); its next start catches them again.
 
 use super::tasks::{ChannelObject, SenderObject, tondo_rt_channel_new, tondo_rt_sender_new, tondo_rt_sender_release};
 use super::{ArrayHeader, element};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// The signals of `process.Signal`, in the order of its variants.
 pub(crate) const SIGNALS: [i32; 7] =
@@ -102,101 +103,234 @@ pub(crate) fn at_turn() {
     }
 }
 
+/// Handlers of a signal of the runtime's that run now: a library's end,
+/// once it gave back those it replaced, waits until none runs, as their
+/// code is the library's (`handlers_out`).
+static HANDLING: AtomicUsize = AtomicUsize::new(0);
+
+/// A handler that runs, counted from its first statement to its last.
+pub(crate) struct Handling;
+
+impl Handling {
+    #[inline(always)]
+    pub(crate) fn begin() -> Handling {
+        HANDLING.fetch_add(1, Ordering::SeqCst);
+        Handling
+    }
+}
+
+impl Drop for Handling {
+    #[inline(always)]
+    fn drop(&mut self) {
+        HANDLING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Waits until no handler of the runtime's runs, once a library's end gave
+/// back the handlers they replaced: one that the system began before and
+/// that has not reached its count yet, a few instructions, is not waited
+/// for.
+pub(crate) fn handlers_out() {
+    while HANDLING.load(Ordering::SeqCst) > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// The handlers `catch` replaced, by signal, which a library's end gives
+/// back: written under `CATCHING`, and read there, or, once `GIVEN_BACK`
+/// is set, by nothing.
+struct Replaced(std::cell::UnsafeCell<[Option<libc::sigaction>; 32]>);
+
+unsafe impl Sync for Replaced {}
+
+static REPLACED: Replaced = Replaced(std::cell::UnsafeCell::new([None; 32]));
+static CATCHING: Mutex<()> = Mutex::new(());
+/// Set once a library's end gave the handlers back, until its next start:
+/// a handler that runs late, for a signal that came before, raises it again
+/// for the one given back, which gets it once this one returns.
+static GIVEN_BACK: AtomicBool = AtomicBool::new(false);
+
 extern "C" fn caught(signal: i32) {
-    // It may interrupt the program's thread: this write is not the program's.
+    let _handling = Handling::begin();
+    // It may interrupt the program's thread: what it calls is not the
+    // program's.
     let _outside = super::replay::Outside::enter();
+    if GIVEN_BACK.load(Ordering::SeqCst) {
+        // Blocked while this runs, it comes to the handler given back,
+        // after this one, which calls none of the host's code.
+        unsafe { libc::raise(signal) };
+        return;
+    }
     let byte = signal as u8;
     unsafe { libc::write(PIPE.load(Ordering::Relaxed), (&raw const byte).cast(), 1) };
 }
 
+/// Puts the runtime's handler on `signal`, and keeps the handler it
+/// replaces the first time in a library's life, for its end to give back.
 pub(crate) fn catch(signal: i32) {
-    unsafe { libc::signal(signal, caught as *const () as libc::sighandler_t) };
+    let _catching = CATCHING.lock().unwrap_or_else(|e| e.into_inner());
+    // As `signal` does: a call the signal interrupts goes on.
+    let mut handler: libc::sigaction = unsafe { std::mem::zeroed() };
+    handler.sa_sigaction = caught as *const () as libc::sighandler_t;
+    handler.sa_flags = libc::SA_RESTART;
+    let mut replaced: libc::sigaction = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::sigemptyset(&mut handler.sa_mask);
+        libc::sigaction(signal, &handler, &mut replaced);
+    }
+    let kept = unsafe { (*REPLACED.0.get()).get_mut(signal as usize) };
+    if let Some(kept) = kept.filter(|kept| kept.is_none())
+        && replaced.sa_sigaction != handler.sa_sigaction
+    {
+        *kept = Some(replaced);
+    }
+    // Caught again, as in a library's next life, it is its own.
+    GIVEN_BACK.store(false, Ordering::SeqCst);
 }
 
-/// Catches `SIGINT` and `SIGTERM` from now on, once: what they cancel is the
-/// program's tasks, so until `main` is about to start they end the process
-/// at once, as nothing of the program has run.
+/// What was started, until a library's end.
+struct Started {
+    /// The thread that reads the pipe.
+    watches: bool,
+    /// The catching of `SIGINT` and `SIGTERM`.
+    catches: bool,
+}
+
+static STARTED: Mutex<Started> = Mutex::new(Started { watches: false, catches: false });
+
+/// Catches `SIGINT` and `SIGTERM` from now on, once in a library's life:
+/// what they cancel is the program's tasks, so until `main` is about to
+/// start they end the process at once, as nothing of the program has run.
 pub(crate) fn start() {
-    static STARTED: std::sync::Once = std::sync::Once::new();
-    STARTED.call_once(|| {
-        if watch() {
-            catch(libc::SIGINT);
-            catch(libc::SIGTERM);
-        }
-    });
+    if !watch() {
+        return;
+    }
+    let mut started = STARTED.lock().unwrap_or_else(|e| e.into_inner());
+    if !std::mem::replace(&mut started.catches, true) {
+        catch(libc::SIGINT);
+        catch(libc::SIGTERM);
+    }
 }
 
-/// Starts the thread that takes the signals and catches `SIGQUIT`, once;
-/// whether signals can be caught. An executable calls it before it starts
-/// any thread or socket of the tools: a dump on disk or the program's socket
-/// tells whoever looks that it is up, and a `kill -QUIT` sent at the sight
-/// of it asks for a dump, not for the program's end. What it reads then, of
-/// a program whose tools have not started, is there or says it is empty.
+/// Starts the thread that takes the signals and catches `SIGQUIT`, once in
+/// a library's life; whether signals can be caught. An executable calls it
+/// before it starts any thread or socket of the tools: a dump on disk or the
+/// program's socket tells whoever looks that it is up, and a `kill -QUIT`
+/// sent at the sight of it asks for a dump, not for the program's end. What
+/// it reads then, of a program whose tools have not started, is there or
+/// says it is empty.
 pub(crate) fn watch() -> bool {
-    static WATCHES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *WATCHES.get_or_init(|| {
-        // A replay takes the signals its recording has, and a recorded run
-        // catches them with calls that are not the program's.
-        if super::replay::replaying() {
-            return false;
-        }
-        let _outside = super::replay::Outside::enter();
-        let mut fds = [0; 2];
-        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-            return false;
-        }
-        PIPE.store(fds[1], Ordering::Relaxed);
-        let reader = fds[0];
-        let watching = std::thread::Builder::new().name("signals".into()).stack_size(64 * 1024).spawn(move || {
-            loop {
-                let mut byte = 0u8;
-                match unsafe { libc::read(reader, (&raw mut byte).cast(), 1) } {
-                    1 => {}
-                    -1 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => continue,
-                    _ => return,
-                }
-                let signal = byte as i32;
-                // Ctrl-Z, and `fg`: the terminal goes back as it was and is
-                // taken again, here, whether the run is recorded or not.
-                if signal == libc::SIGTSTP {
-                    super::terminal::suspend();
-                    continue;
-                }
-                if signal == libc::SIGCONT {
-                    super::terminal::resume();
-                }
-                // `kill -QUIT` asks a program that dumps for one, and it
-                // goes on; another says where its tasks are, and ends.
-                if signal == libc::SIGQUIT && !routed(signal) {
-                    if super::diagnostics::asked_dump().is_some() {
-                        super::diagnostics::dump_on_signal();
-                        continue;
-                    }
-                    super::diagnostics::tasks_to_stderr();
-                    super::terminal::give_back();
-                    unsafe {
-                        libc::signal(libc::SIGQUIT, libc::SIG_DFL);
-                        libc::raise(libc::SIGQUIT);
-                    }
-                    continue;
-                }
-                // A recorded run takes it at the worker's next turn; a
-                // replay, where its recording does.
-                if super::replay::on() {
-                    if !super::replay::replaying() {
-                        keep(signal);
-                        super::tasks::wake_worker();
-                    }
-                    continue;
-                }
-                handle(signal);
+    let mut started = STARTED.lock().unwrap_or_else(|e| e.into_inner());
+    // A replay takes the signals its recording has, and a recorded run
+    // catches them with calls that are not the program's.
+    if started.watches || super::replay::replaying() {
+        return started.watches;
+    }
+    let _outside = super::replay::Outside::enter();
+    let mut fds = [0; 2];
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    PIPE.store(fds[1], Ordering::Relaxed);
+    let reader = fds[0];
+    // A thread of the runtime, which a library's end joins.
+    let watching = super::tasks::try_spawn_thread(Some(64 * 1024), move || {
+        loop {
+            let mut byte = 0u8;
+            match unsafe { libc::read(reader, (&raw mut byte).cast(), 1) } {
+                // No signal is 0: a library's end sends it.
+                1 if byte != 0 => {}
+                -1 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => continue,
+                _ => break,
             }
-        });
-        if watching.is_ok() && !super::replay::on() {
+            let signal = byte as i32;
+            // Ctrl-Z, and `fg`: the terminal goes back as it was and is
+            // taken again, here, whether the run is recorded or not.
+            if signal == libc::SIGTSTP {
+                super::terminal::suspend();
+                continue;
+            }
+            if signal == libc::SIGCONT {
+                super::terminal::resume();
+            }
+            // `kill -QUIT` asks a program that dumps for one, and it
+            // goes on; another says where its tasks are, and ends.
+            if signal == libc::SIGQUIT && !routed(signal) {
+                if super::diagnostics::asked_dump().is_some() {
+                    super::diagnostics::dump_on_signal();
+                    continue;
+                }
+                super::diagnostics::tasks_to_stderr();
+                super::terminal::give_back();
+                unsafe {
+                    libc::signal(libc::SIGQUIT, libc::SIG_DFL);
+                    libc::raise(libc::SIGQUIT);
+                }
+                continue;
+            }
+            // A recorded run takes it at the worker's next turn; a
+            // replay, where its recording does.
+            if super::replay::on() {
+                if !super::replay::replaying() {
+                    keep(signal);
+                    super::tasks::wake_worker();
+                }
+                continue;
+            }
+            handle(signal);
+        }
+        unsafe { libc::close(reader) };
+    });
+    if watching.is_ok() {
+        started.watches = true;
+        if !super::replay::on() {
             catch(libc::SIGQUIT);
         }
-        watching.is_ok()
-    })
+    } else {
+        unsafe {
+            libc::close(reader);
+            libc::close(fds[1]);
+        }
+        PIPE.store(-1, Ordering::Relaxed);
+    }
+    started.watches
+}
+
+/// At a library's end, before the runtime's threads are joined: each
+/// handler it replaced is given back, unless another took its place since,
+/// and once none of the runtime's runs, the thread that reads the pipe
+/// ends, and the channels are let go. A signal after it is the host's.
+pub(crate) fn stop() {
+    let mut started = STARTED.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let _catching = CATCHING.lock().unwrap_or_else(|e| e.into_inner());
+        let replaced = unsafe { &mut *REPLACED.0.get() };
+        for (signal, kept) in replaced.iter_mut().enumerate() {
+            let Some(previous) = kept.take() else { continue };
+            unsafe {
+                let mut current: libc::sigaction = std::mem::zeroed();
+                libc::sigaction(signal as i32, std::ptr::null(), &mut current);
+                if current.sa_sigaction == caught as *const () as libc::sighandler_t {
+                    libc::sigaction(signal as i32, &previous, std::ptr::null_mut());
+                }
+            }
+        }
+        GIVEN_BACK.store(true, Ordering::SeqCst);
+    }
+    handlers_out();
+    started.catches = false;
+    if std::mem::take(&mut started.watches) {
+        let writer = PIPE.swap(-1, Ordering::SeqCst);
+        let end = 0u8;
+        unsafe {
+            libc::write(writer, (&raw const end).cast(), 1);
+            libc::close(writer);
+        }
+    }
+    end();
+    ROUTED.store(0, Ordering::SeqCst);
+    LISTENING.store(false, Ordering::SeqCst);
+    ENDING.store(false, Ordering::SeqCst);
 }
 
 /// Whether a channel still takes the signal: those whose receivers the

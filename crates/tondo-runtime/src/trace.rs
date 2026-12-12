@@ -1050,6 +1050,9 @@ pub(crate) fn give_back_handlers() {
         }
     }
     INSTALLED.store(false, Ordering::Release);
+    // A fault that came before goes on in the library's code: it ends
+    // before the library may be unloaded.
+    crate::signals::handlers_out();
 }
 
 /// Hands a fault to the handler there was before, as if it had come to it.
@@ -1265,12 +1268,17 @@ pub(crate) fn watch_longer(more: std::time::Duration) {
 /// a watchdog ends the process by the fault's signal after `WATCH`
 /// seconds. A fault inside this report ends it at once, by the first's.
 extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc::c_void) {
+    // Counted while it runs the library's code, for a library's end, which
+    // gives the handlers back and then waits until none runs.
+    let handling = crate::signals::Handling::begin();
     // What it says and writes is the fault's, which a replay says too.
     let _outside = crate::replay::Outside::enter();
     unsafe {
         let (address, pc, fp, link) = faulted(info, context);
-        // In a library, a fault outside its tasks and code is its host's.
+        // In a library, a fault outside its tasks and code is its host's:
+        // uncounted before its handler runs, which may not return.
         if crate::library() && crate::tasks::current().is_null() && find(pc).is_none() {
+            drop(handling);
             forward(signal, info, context);
             return;
         }

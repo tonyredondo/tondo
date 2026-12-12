@@ -14165,3 +14165,31 @@ client's deadline, and the drop of a request whose body was not read.
 `poll_piece`, against the commit before gives a program 11 instructions
 more at each poll of a body's pieces: the load and two branches on it, a
 register cleared and a jump, and two registers more saved and restored.
+
+## A library's end gives the host back its handlers of signals
+
+A library that waited for signals, as a server's `wait` does, put its
+handlers on `SIGINT`, `SIGTERM` and `SIGQUIT`, and on those a program asks
+for, and its end left them there, in code the host then unloaded, with
+the thread that read them still running. The thread is now one of the
+runtime's, which the end joins, and the runtime keeps each handler it
+replaced the first time in a library's life. The end puts them back, waits
+for the handlers of the runtime's that are running, which count
+themselves, and ends the thread. A handler that runs after the handlers
+were given back, for a signal that came before, raises the signal again,
+which comes to the host's handler once this one returns. A library called
+again after its end catches them again, and its signals reach its tasks as
+in its first life. The handler of a fault, which the trace gives back at
+the end, waits for the same count.
+
+What the count cannot see is a handler the system entered before the end
+gave the handlers back and that has not counted itself yet, or one that
+has uncounted itself and not returned. In the build that ships, on
+x86-64, the runtime's handler runs 7 instructions before its count and 6
+after it, and the handler of a fault 11 before. A fault that is the
+host's, which that handler hands to the handler there was before, is
+uncounted before it does, as that handler may never return: about 25
+instructions to its call, the host's handler's own run, and 11 after it.
+A handler cannot count itself before its first instruction runs, and the
+system does not say which threads are inside one, so that window stays,
+and docs/pending.md holds it.

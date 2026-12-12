@@ -138,7 +138,7 @@ fn a_wait_for_another_task_accounts_for_its_interruption() {
     // The few waits that use Wait::block directly: the host, a clock,
     // a live build, and the wrapper for all waits on other tasks.
     let mut direct = vec![
-        ("http.rs", "wait"),
+        ("http.rs", "on_task"),
         ("io.rs", "host_cancellable"),
         ("io.rs", "wait_in"),
         ("clock.rs", "wait_for"),

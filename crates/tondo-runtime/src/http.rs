@@ -331,6 +331,27 @@ pub(crate) fn wait<T: Send + 'static>(future: impl Future<Output = T> + Send + '
     if current().is_null() {
         return outside(future);
     }
+    // In a library, a task on the thread of its C host goes on on a worker
+    // first: the spawn keeps tokio's context on the thread it runs on, a
+    // thread-local that drops, which would keep the library loaded while
+    // that thread lives.
+    if crate::library() {
+        super::tasks::leave_host_thread();
+        return off_host(future);
+    }
+    on_task(future)
+}
+
+/// `on_task` once the task left the thread of its C host: never inlined,
+/// so that the thread-locals its wait reads are those of the worker it is
+/// on now (`leave_host_thread`).
+#[inline(never)]
+fn off_host<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> Option<T> {
+    on_task(future)
+}
+
+/// `wait` on a task.
+fn on_task<T: Send + 'static>(future: impl Future<Output = T> + Send + 'static) -> Option<T> {
     // Wakes the task when the future ends or is dropped.
     struct Done {
         wait: Option<Arc<Wait>>,
