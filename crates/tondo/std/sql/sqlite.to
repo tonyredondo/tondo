@@ -32,8 +32,14 @@ fn runSqlite(opened: sqlNative.Native, statement: Statement): Outcome ! SqlError
         encoded.extend(encodedValue(value)?)
     }
     // Without parameters, a statement that writes may be several.
-    let batch = statement.parameters.isEmpty() and statement.operation != Operation.Query
-    let reply = sqlNative.run(opened, statement.text, encoded, batch)
+    let batch = statement.parameters.isEmpty() and not statement.operation.reads()
+    let reply = sqlNative.run(
+        opened,
+        statement.text,
+        encoded,
+        batch,
+        statement.operation == Operation.QueryOne,
+    )
     var at = 1
     if reply.get(0) != Byte(0u8) {
         let kind = kindOf(Int(reply.get(1) ?? Byte(10u8)))
@@ -69,7 +75,7 @@ fn runSqlite(opened: sqlNative.Native, statement: Statement): Outcome ! SqlError
         }
         rows.push(row)
     }
-    let query = statement.operation == Operation.Query
+    let query = statement.operation.reads()
     Outcome {
         columns
         rows

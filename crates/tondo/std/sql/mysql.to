@@ -284,7 +284,7 @@ fn MySql.command(self, code: Int, body: Array[Byte]): !SqlError {
 fn MySql.run(self, statement: Statement): Outcome ! SqlError {
     // Without parameters, a statement that writes may be several, as a
     // migration is: COM_QUERY runs them.
-    if statement.parameters.isEmpty() and statement.operation != Operation.Query {
+    if statement.parameters.isEmpty() and not statement.operation.reads() {
         self.command(3, statement.text.bytes())?
         var outcome = Outcome { columns: [], rows: [], affected: 0, lastId: none }
         for {
@@ -390,7 +390,7 @@ fn MySql.result(self, binary: Operation?): (Bool, Outcome) ! SqlError {
             let affected = lengthEncodedAt(first, var at)
             let lastId = lengthEncodedAt(first, var at)
             let status = unsigned(first, at, 2)
-            let reads = binary == Operation.Query
+            let reads = binary == Operation.Query or binary == Operation.QueryOne
             return (
                 status & MysqlMoreResults != 0,
                 Outcome {
@@ -439,7 +439,7 @@ fn MySql.result(self, binary: Operation?): (Bool, Outcome) ! SqlError {
         if packet.get(0) == Byte(255u8) {
             fail mysqlError(packet, connecting: false)
         }
-        if binary.isSome() {
+        if binary.isSome() and (binary != Operation.QueryOne or rows.isEmpty()) {
             rows.push(binaryRow(packet, fields))
         }
     }

@@ -13459,3 +13459,16 @@ or the formatter to produce as many zeros. Both a literal and
 The coefficient can still have as many digits as the author writes.
 The literal checker reads the same bound as the parser so a number the
 compiler accepts cannot fail at run time for exceeding that bound.
+
+## A driver keeps one row for queryOne
+
+A caller asking for the first row used to pay for every row twice in
+SQLite, once in the runtime and again in the driver. MySQL and PostgreSQL
+also kept the whole result. `Operation.QueryOne` tells a driver and its
+middleware how many rows to keep.
+
+The driver reads until the end. Stopping at the first row could hide a
+later error or leave unread replies for the next caller. Adding `LIMIT`
+would change the SQL and could change what it does. An incomplete read
+costs the connection. A caller that needs to inspect the other rows in
+middleware uses `query`.

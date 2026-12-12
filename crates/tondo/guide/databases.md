@@ -36,6 +36,14 @@ fn main(): !sql.SqlError {
   `ErrorKind.NoRows`. A record reads its fields from columns of the same
   name, without case or `_` (`created_at` is `createdAt`); a JSON column
   reads into a record or a list; one column reads as a value.
+- Drivers and middleware see `sql.Operation.QueryOne` for `queryOne`.
+  Keep the first row and read the rest through to the end so a later
+  error reaches the caller. Use `query` if middleware needs every row.
+  The driver leaves the SQL unchanged. Include a limit in the query
+  yourself when you want the server to stop after one row.
+- In SQLite, `affected` and `lastId` belong to the last statement of a
+  batch, even when it changes the schema. Use a query with `RETURNING`
+  when you need the key of a particular row.
 - `{array}` is the list `(?, ?, ?)` of its elements, for `IN`; `{query}`
   splices a `sql.Query` in, so `let wanted: sql.Query = "id > {1}"` builds
   a condition. `sql.identifier(table)` quotes a name; `sql.raw(text)` is

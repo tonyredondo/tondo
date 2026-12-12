@@ -409,6 +409,7 @@ fn write(query: Query, driver: Driver, out: var String, parameters: var Array[Va
 /// db.use((statement, next) {
 ///     let what = match statement.operation {
 ///         sql.Operation.Query => "query"
+///         sql.Operation.QueryOne => "queryOne"
 ///         sql.Operation.Execute => "execute"
 ///         sql.Operation.Begin => "begin"
 ///         sql.Operation.Commit => "commit"
@@ -425,6 +426,8 @@ fn write(query: Query, driver: Driver, out: var String, parameters: var Array[Va
 /// ```
 pub enum Operation {
     Query
+    /// Keep the first row and drain the rest, reporting any later error.
+    QueryOne
     Execute
     Begin
     Commit
@@ -435,12 +438,17 @@ impl Display for Operation {
     fn display(self): String {
         match self {
             Operation.Query => "query"
+            Operation.QueryOne => "queryOne"
             Operation.Execute => "execute"
             Operation.Begin => "begin"
             Operation.Commit => "commit"
             Operation.Rollback => "rollback"
         }
     }
+}
+
+fn Operation.reads(self): Bool {
+    self == Operation.Query or self == Operation.QueryOne
 }
 
 /// A statement as the driver runs it, which `use` sees and may change, as

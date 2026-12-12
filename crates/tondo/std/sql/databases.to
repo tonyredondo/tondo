@@ -39,6 +39,7 @@ pub type Database = {
     priv name: String
     priv host: String?
     priv idle: __sync.Mutex[Array[Connection]]
+    priv memoryLost: __sync.Atomic[Bool]
     priv permits: __sync.Semaphore
     priv layers: Array[fn(Statement, fn(Statement): Outcome ! SqlError): Outcome ! SqlError]
     /// The connection of a transaction, and how deep it is.
@@ -64,6 +65,7 @@ pub fn open(url: String, connections: Int = 10, driver: Driver? = none): Databas
         name
         host
         idle: __sync.Mutex([first])
+        memoryLost: __sync.Atomic(false)
         permits: __sync.Semaphore(most)
         layers: []
         pinned: none
@@ -123,9 +125,12 @@ pub fn Database.query[T: __serialization.Decode](self, query: Query): Array[T] !
 }
 
 /// The first row of a statement as a `T`; without rows, `none` for an
-/// optional `T`, and `NoRows` for another.
+/// optional `T`, and `NoRows` for another. Middleware and drivers receive
+/// `Operation.QueryOne`. The driver keeps only the first row, reads through
+/// the end and reports later errors too. The SQL is sent without a limit
+/// added to it.
 pub fn Database.queryOne[T: __serialization.Decode](self, query: Query): T ! SqlError {
-    let outcome = self.run(Operation.Query, query)?
+    let outcome = self.run(Operation.QueryOne, query)?
     match outcome.rows.get(0) {
         some(row) => rowAs[T](outcome.columns, row)?
         none => match __serialization.Decode.decode[T](Row.of([], []), __serialization.Event.Null) {
@@ -287,19 +292,21 @@ fn Database.through(self, statement: Statement, layer: Int): Outcome ! SqlError 
         some((connection, _)) => (connection.run)(statement)?
         none => {
             let permit = self.permits.acquire()
-            let connection = match self.take() {
-                ok(found) => found
-                err(error) => {
-                    permit.release()
-                    fail error
-                }
+            defer {
+                permit.release()
+            }
+            let connection = self.take()?
+            // A defer captures its values when registered. Share the
+            // decision with it and keep the permit until it runs.
+            let reusable = __sync.Atomic(false)
+            defer {
+                if reusable.load() { self.give(connection) } else { self.discard(connection) }
             }
             let outcome = (connection.run)(statement)
             match outcome {
-                err(error) if error.kind == ErrorKind.Connection => (connection.close)()
-                _ => self.give(connection)
+                err(error) if error.kind == ErrorKind.Connection => {}
+                _ => reusable.store(true)
             }
-            permit.release()
             outcome?
         }
     }
@@ -307,10 +314,23 @@ fn Database.through(self, statement: Statement, layer: Int): Outcome ! SqlError 
 
 /// An idle connection, or a new one.
 fn Database.take(self): Connection ! SqlError {
+    if self.memoryLost.load() {
+        fail SqlError.of(
+            ErrorKind.Connection,
+            "the in-memory SQLite connection was lost. Open a new database",
+        )
+    }
     match self.idle.update(idle => idle.pop()) {
         some(connection) => connection
         none => (self.driver.connect)(self.url)?
     }
+}
+
+fn Database.discard(self, connection: Connection) {
+    if self.driver.system == "sqlite" and self.name.removePrefix("//") == ":memory:" {
+        self.memoryLost.store(true)
+    }
+    (connection.close)()
 }
 
 fn Database.give(self, connection: Connection) {

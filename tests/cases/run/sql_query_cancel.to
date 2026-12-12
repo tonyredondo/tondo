@@ -1,0 +1,60 @@
+// A cancelled read never returns its unfinished connection to the pool.
+import std.sql
+import std.sync
+
+fn waiting(db: sql.Database) {
+    _ = db.queryOne[Int]("waiting")
+}
+
+fn main(): !sql.SqlError {
+    let started = sync.Barrier(2)
+    let stop = sync.Semaphore(1)
+    let held = stop.acquire()
+    let opened = sync.Atomic(0)
+    let closed = sync.Atomic(0)
+    let driver = sql.Driver {
+        system: "recording"
+        placeholder: _ => "?"
+        identifier: name => name
+        place: _ => ("recording", none)
+        connect: (_: String): sql.Connection ! sql.SqlError {
+            _ = opened.add(1)
+            sql.Connection {
+                run: (statement): sql.Outcome ! sql.SqlError {
+                    if statement.text == "waiting" {
+                        _ = started.wait()
+                        _ = stop.acquire()
+                    }
+                    assert("{statement.operation}" == "queryOne")
+                    if statement.text == "broken" {
+                        fail sql.SqlError.of(sql.ErrorKind.Connection, "drain failed")
+                    }
+                    sql.Outcome {
+                        columns: ["n"]
+                        rows: [[sql.Value.Int(7)]]
+                        affected: 0
+                        lastId: none
+                    }
+                }
+                close: () {
+                    _ = closed.add(1)
+                }
+            }
+        }
+    }
+    let db = sql.open("recording:", connections: 1, driver: driver)?
+    let task = spawn waiting(db)
+    _ = started.wait()
+    task.cancel()
+    held.release()
+    assert(closed.load() == 1)
+    assert(db.queryOne[Int]("ready")? == 7)
+    assert(db.queryOne[Int]("broken").isErr())
+    assert(closed.load() == 2)
+    assert(db.queryOne[Int]("ready")? == 7)
+    assert(opened.load() == 3)
+    db.close()
+    assert(closed.load() == 3)
+}
+
+// expect-exit: 0

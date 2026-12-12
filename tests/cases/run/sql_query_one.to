@@ -1,0 +1,27 @@
+// The middleware sees one buffered row. The driver still reaches an
+// error after that row and leaves the connection usable.
+import std.sql
+
+fn main(): !sql.SqlError {
+    var db = sql.open("sqlite::memory:")?
+    defer db.close()
+    db.use(
+        (statement, next) {
+            let outcome = next(statement)?
+            assert(outcome.rows.length() <= 1, "kept {outcome.rows.length()} rows")
+            assert("{statement.operation}" == "queryOne")
+            outcome
+        },
+    )
+    let first =
+        db.queryOne[Int](
+            "WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<10000) SELECT i FROM seq",
+        )?
+    assert(first == 1)
+    let late = db.queryOne[Int]("SELECT 1 UNION ALL SELECT abs(-9223372036854775808)")
+    assert(late.isErr(), "stopped before the error in the second row")
+    assert(db.queryOne[Int]("SELECT {2} UNION ALL SELECT {3}")? == 2)
+    assert(db.queryOne[Int?]("SELECT 0 WHERE 0")? == none)
+}
+
+// expect-exit: 0

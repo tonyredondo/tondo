@@ -350,6 +350,8 @@ for user in db.query[User]("SELECT id, name FROM {table} WHERE {sql.join(conditi
 ```tondo
 pub enum Operation {
     Query
+    /// Keep the first row and drain the rest, reporting any later error.
+    QueryOne
     Execute
     Begin
     Commit
@@ -368,6 +370,7 @@ var db = sql.open("sqlite::memory:")?
 db.use((statement, next) {
     let what = match statement.operation {
         sql.Operation.Query => "query"
+        sql.Operation.QueryOne => "queryOne"
         sql.Operation.Execute => "execute"
         sql.Operation.Begin => "begin"
         sql.Operation.Commit => "commit"
@@ -627,7 +630,10 @@ pub fn Database.queryOne[T: serialization.Decode](self, query: Query): T ! SqlEr
 ```
 
 The first row of a statement as a `T`; without rows, `none` for an
-optional `T`, and `NoRows` for another.
+optional `T`, and `NoRows` for another. Middleware and drivers receive
+`Operation.QueryOne`. The driver keeps only the first row, reads through
+the end and reports later errors too. The SQL is sent without a limit
+added to it.
 
 #### Database.transaction
 

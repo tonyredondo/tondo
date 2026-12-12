@@ -4179,6 +4179,8 @@ pub enum ErrorKind {
 }
 pub enum Operation {
     Query
+    /// Keep the first row and drain the rest, reporting any later error.
+    QueryOne
     Execute
     Begin
     Commit
