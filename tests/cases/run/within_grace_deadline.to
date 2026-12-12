@@ -1,0 +1,38 @@
+// A cleanup gives its wait a deadline. An interrupted receive of a
+// counted value must start the unwinding to that deadline even while
+// a cancellation or an earlier panic waits for the cleanup to end.
+import std.console
+import std.time
+
+fn clean(ready: Sender[Unit], idle: Receiver[Unit], stuck: Receiver[String], crash: Bool) {
+    defer {
+        let late = within time.milliseconds(10) { stuck.receive() }
+        console.println("cleanup timeout {late.isErr()}")
+    }
+    if crash {
+        panic("outer")
+    }
+    ready.send(())
+    _ = idle.receive()
+}
+
+fn main() {
+    let (release, stuck) = channel[String](1)
+    let (go, started) = channel[Unit](1)
+    let (stay, idle) = channel[Unit](1)
+    let job = spawn clean(go, idle, stuck, false)
+    _ = started.receive()
+    job.cancel()
+    stay.close()
+    release.close()
+
+    let (another, blocked) = channel[String](1)
+    let (send, receive) = channel[Unit](1)
+    let result = recover { clean(send, receive, blocked, true) }
+    console.println("caught {result.isErr()}")
+    another.close()
+}
+
+// expect-stdout: cleanup timeout true
+// expect-stdout: cleanup timeout true
+// expect-stdout: caught true
