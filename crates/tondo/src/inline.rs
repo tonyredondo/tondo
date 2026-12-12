@@ -287,6 +287,15 @@ fn made(body: &Body, writes: &[Writes], seed: &Made) -> Made {
                             }
                         }
                     }
+                    // A function called through a `fn` value is not known:
+                    // what it is lent it may change whole, as `writes` says.
+                    Rvalue::CallIndirect(_, arguments) => {
+                        for argument in arguments {
+                            if let Operand::Copy(place) = argument {
+                                change(place.local, fields(&place.path));
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }

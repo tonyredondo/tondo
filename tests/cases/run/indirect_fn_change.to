@@ -1,0 +1,31 @@
+import std.console
+
+// A `fn` value lent `var` to a function called through another `fn` value
+// may be changed there: the call after it calls what the variable holds
+// then, in a debug build and in a release one alike.
+
+fn old(n: Int): Int {
+    n
+}
+
+fn new(n: Int): Int {
+    n + 10
+}
+
+fn change(f: var fn(Int): Int): Int {
+    f = new
+    1
+}
+
+fn main() {
+    var f: fn(Int): Int = old
+    let edit: fn(var fn(Int): Int): Int = change
+    console.println("{f(edit(var f))} {f(2)}")
+
+    var g: fn(Int): Int = old
+    let callbacks = [edit]
+    console.println("{g(callbacks[0](var g))} {g(2)}")
+}
+
+// expect-stdout: 1 12
+// expect-stdout: 1 12
