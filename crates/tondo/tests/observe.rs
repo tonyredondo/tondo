@@ -5268,6 +5268,227 @@ fn a_build_says_where_its_files_came_from_and_brings_them_back() {
     let trace = adapter.ask("stackTrace", json!({ "threadId": stopped["threadId"] }));
     assert_eq!(trace["stackFrames"][0]["source"]["name"], "greet/src/greet.to", "{trace}");
     adapter.stop();
+
+    named_from_anywhere(&dir, Path::new(dump), &app, &cache, commit);
+}
+
+/// What a dump's table and frames name, as one from anywhere may, reaches
+/// no file but those a build gives below the places a tool keeps them
+/// (`roots::clean`): a name of `NAMES` that a build would not give is
+/// neither fetched nor shown, a table whose commit climbs out of the cache
+/// is not followed, and a link put where the cache keeps a file is replaced
+/// rather than written through. `dump` is of the program in `app`, whose
+/// dependency is at `commit`, with the cache of `tondo` in `cache`.
+fn named_from_anywhere(dir: &Path, dump: &Path, app: &Path, cache: &Path, commit: &str) {
+    use common::confinement::{Layout, NAMES, Outside};
+    let tondo_bin = env!("CARGO_BIN_EXE_tondo");
+    let tondo_in = |args: &[&str]| {
+        let mut command = common::command(tondo_bin);
+        command.args(args).current_dir(app).env("XDG_CACHE_HOME", cache);
+        command.output().unwrap()
+    };
+    let layout = Layout { root: app.to_path_buf(), outside: dir.join("outside") };
+    std::fs::create_dir_all(layout.outside.join("lib/src")).unwrap();
+    std::fs::write(layout.outside.join("lib/src/greet.to"), "the secret\n").unwrap();
+    let before = Outside::take(&layout);
+    let original: Value = serde_json::from_str(&std::fs::read_to_string(dump).unwrap()).unwrap();
+    // The dump with `table` for its sources, and for its first task's stack
+    // frames in the files `frames` names.
+    let crafted = |name: &str, table: &str, frames: &[&str]| {
+        let mut crafted = original.clone();
+        crafted["sources"] = json!(format!("TONDOROOTS1\n{table}END\n"));
+        if !frames.is_empty() {
+            let addresses: Vec<String> = (0..frames.len()).map(|at| format!("{:#x}", 0xf000 + at)).collect();
+            for (address, file) in addresses.iter().zip(frames) {
+                crafted["frames"][address] = json!({ "function": "hello", "file": file, "line": 1 });
+            }
+            crafted["tasks"][0]["stack"] = json!(addresses);
+        }
+        let path = dir.join(format!("{name}.dump.json"));
+        std::fs::write(&path, crafted.to_string()).unwrap();
+        path
+    };
+    // A dependency fetched before, as its checkout in the cache.
+    let checkout = cache.join(format!("tondo/deps/git-{commit}"));
+    std::fs::create_dir_all(&checkout).unwrap();
+    // A commit that climbs from the checkout and the cache's copies to a
+    // directory beside the cache: the file there would be read and copied.
+    let climbs = format!("R\t\thttps://example.invalid/app\t{commit}/../../../../outside\tlib\n");
+    let dumped = crafted("climbs", &climbs, &[]);
+    let found = tondo_in(&["source", "src/greet.to", "--from", dumped.to_str().unwrap()]);
+    assert!(!found.status.success(), "{}", String::from_utf8_lossy(&found.stdout));
+    // Each name a build would not give, in the table and as a frame.
+    let program = format!("R\t\thttps://example.invalid/app\t{commit}\t\n");
+    let mut frames = Vec::new();
+    for case in NAMES.iter().filter(|case| !case.clean && !case.name.contains('\0')) {
+        let dumped = crafted("named", &format!("{program}F\t{}\t1234\n", case.name), &[]);
+        let found = tondo_in(&["source", case.name, "--from", dumped.to_str().unwrap()]);
+        assert!(!found.status.success(), "`{}`: {}", case.name, case.why);
+        frames.push(case.name);
+    }
+    assert_eq!(Outside::take(&layout), before, "a name led outside the cache");
+    // What the cache keeps is under a hash, by the file's own name, and a
+    // link put there is replaced.
+    let fetched = |name: &str| {
+        let found = tondo_in(&["source", name, "--from", dump.to_str().unwrap(), "--json"]);
+        assert!(found.status.success(), "{}", String::from_utf8_lossy(&found.stderr));
+        let found: Value = serde_json::from_slice(&found.stdout).unwrap();
+        std::path::PathBuf::from(found["path"].as_str().unwrap())
+    };
+    let kept = fetched("greet/src/greet.to");
+    let sources = cache.join("tondo/sources");
+    let key = kept.parent().unwrap();
+    assert_eq!((key.parent(), kept.file_name()), (Some(sources.as_path()), Some("greet.to".as_ref())), "{kept:?}");
+    std::fs::remove_file(&kept).unwrap();
+    std::os::unix::fs::symlink(layout.outside.join("planted.to"), &kept).unwrap();
+    assert_eq!(fetched("greet/src/greet.to"), kept);
+    assert!(std::fs::symlink_metadata(&kept).unwrap().is_file(), "the link was followed");
+    assert!(std::fs::read_to_string(&kept).unwrap().contains("panic(\"boom {name}\")"));
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(&sources).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(Outside::take(&layout), before, "the cache wrote through its link");
+    // In the editor, a frame with such a name is its name alone.
+    let dumped = crafted("frames", &program, &frames);
+    let mut adapter = Adapter::start_in(cache);
+    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+    adapter.ask("launch", json!({ "dump": dumped, "cwd": app }));
+    adapter.until("initialized");
+    adapter.ask("configurationDone", json!({}));
+    let stopped = adapter.until("stopped");
+    let trace = adapter.ask("stackTrace", json!({ "threadId": stopped["threadId"] }));
+    let shown: Vec<&Value> = trace["stackFrames"].as_array().unwrap().iter().map(|frame| &frame["source"]).collect();
+    assert_eq!(shown.len(), frames.len(), "{trace}");
+    for source in shown {
+        assert_eq!(source.as_object().unwrap().keys().collect::<Vec<_>>(), ["name"], "{trace}");
+    }
+    adapter.stop();
+    assert_eq!(Outside::take(&layout), before);
+}
+
+/// A script outside a project is named by the path it was run by: the
+/// editor gets that path from a program that runs here, the recording's copy
+/// from a replay, read below it, and from a dump, which may come from
+/// anywhere, the name alone.
+#[test]
+fn a_script_named_by_its_path_is_shown_from_where_it_may_be_read() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("named-by-path");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (work, away, outside) = (dir.join("work"), dir.join("away"), dir.join("outside"));
+    for made in [&work, &away, &outside] {
+        std::fs::create_dir_all(made).unwrap();
+    }
+    let script = away.join("panics.to");
+    let program = "fn main() {\n    panic(\"boom\")\n}\n";
+    std::fs::write(&script, program).unwrap();
+    std::fs::write(outside.join("secret.to"), "the secret\n").unwrap();
+    let name = script.to_str().unwrap();
+    // Where the editor is shown `main`, in a session `launch` starts.
+    let shown = |launch: Value| {
+        let mut adapter = Adapter::start();
+        adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+        adapter.ask("launch", launch);
+        adapter.ask("setExceptionBreakpoints", json!({ "filters": ["panic"] }));
+        adapter.ask("configurationDone", json!({}));
+        let stopped = adapter.until("stopped");
+        let trace = adapter.ask("stackTrace", json!({ "threadId": stopped["threadId"] }));
+        let frames = trace["stackFrames"].as_array().unwrap();
+        let main = frames.iter().find(|frame| frame["name"] == "main").unwrap_or_else(|| panic!("{trace}"));
+        adapter.stop();
+        main["source"].clone()
+    };
+    // The program runs here: the path it was run by.
+    let source = shown(json!({ "program": script, "cwd": work }));
+    assert_eq!(source, json!({ "name": name, "path": name }));
+    // A recording, as on another machine where the script is not: its copy.
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let recorded = common::command(tondo).args(["run", "--record", "run", name]).current_dir(&work).output().unwrap();
+    assert!(!recorded.status.success(), "{}", String::from_utf8_lossy(&recorded.stderr));
+    std::fs::remove_file(&script).unwrap();
+    let kept = work.join("run/sources").join(name.trim_start_matches('/'));
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), program);
+    let source = shown(json!({ "replay": "run", "cwd": work }));
+    assert_eq!(source, json!({ "name": name, "path": kept }));
+    // A copy that a link takes out of the recording is none.
+    std::fs::remove_file(&kept).unwrap();
+    std::os::unix::fs::symlink(outside.join("secret.to"), &kept).unwrap();
+    let source = shown(json!({ "replay": "run", "cwd": work }));
+    assert_eq!(source, json!({ "name": name }));
+    // A dump: the name alone, though the script is here again.
+    std::fs::write(&script, program).unwrap();
+    let built = common::command(tondo).args(["build", name, "--output", "panics"]).current_dir(&work).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    common::command(work.join("panics")).env("TONDO_DUMP", work.join("dumps")).output().unwrap();
+    let dump = std::fs::read_dir(work.join("dumps")).unwrap().next().unwrap().unwrap().path();
+    let source = shown(json!({ "dump": dump, "cwd": work }));
+    assert_eq!(source, json!({ "name": name }));
+}
+
+/// A project whose `src` is a link to a directory outside it. A program
+/// that runs here is the user's own, so the editor gets its files through
+/// the link, as it gets a script by the path it was run by; a dump of the
+/// same build names the same files, and may come from anywhere, so the
+/// editor gets none of them through the link.
+#[test]
+fn a_linked_source_directory_is_followed_only_by_a_program_that_runs_here() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("linked-sources");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (project, shared) = (dir.join("linked"), dir.join("shared"));
+    std::fs::create_dir_all(shared.join("src")).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("tondo.toml"), "[package]\nname = \"linked\"\n").unwrap();
+    std::fs::write(shared.join("src/main.to"), "fn main() {\n    panic(\"boom\")\n}\n").unwrap();
+    std::os::unix::fs::symlink("../shared/src", project.join("src")).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", ".", "--output", "panics"]).current_dir(&project).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    common::command(project.join("panics")).env("TONDO_DUMP", dir.join("dumps")).output().unwrap();
+    let dump = std::fs::read_dir(dir.join("dumps")).unwrap().next().unwrap().unwrap().path();
+    // Without the file, a dump's frame is shown by its name, and by a
+    // reference to the commit it was built from when its table names a
+    // repository, as a checkout of this one does.
+    let table: Value = serde_json::from_slice(&std::fs::read(&dump).unwrap()).unwrap();
+    let repository = table["sources"].as_str().unwrap().lines().any(|line| {
+        let fields: Vec<&str> = line.split('\t').collect();
+        fields[0] == "R" && fields.get(2).is_some_and(|repository| !repository.is_empty())
+    });
+    let elsewhere = match repository {
+        true => json!({
+            "name": "src/main.to",
+            "path": "src/main.to",
+            "sourceReference": 1,
+            "origin": "at the commit it was built from",
+        }),
+        false => json!({ "name": "src/main.to" }),
+    };
+    // Each session, and where the editor is shown `main`.
+    let rows = [
+        (
+            "a program that runs here",
+            json!({ "program": ".", "cwd": project }),
+            json!({ "name": "src/main.to", "path": project.join("src/main.to") }),
+        ),
+        ("a dump of the same build", json!({ "dump": dump, "cwd": project }), elsewhere),
+    ];
+    for (session, launch, expected) in rows {
+        let mut adapter = Adapter::start();
+        adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+        adapter.ask("launch", launch);
+        adapter.ask("setExceptionBreakpoints", json!({ "filters": ["panic"] }));
+        adapter.ask("configurationDone", json!({}));
+        let stopped = adapter.until("stopped");
+        let trace = adapter.ask("stackTrace", json!({ "threadId": stopped["threadId"] }));
+        let frames = trace["stackFrames"].as_array().unwrap();
+        let main = frames.iter().find(|frame| frame["name"] == "main").unwrap_or_else(|| panic!("{trace}"));
+        adapter.stop();
+        assert_eq!(main["source"], expected, "{session}");
+    }
 }
 
 #[test]
@@ -7799,6 +8020,36 @@ fn a_failure_in_a_dump_becomes_a_test() {
     let unchecked = "    // What `charge` gives is not checked: hold it with `assert(testing.bench(...) == ...)`\n    \
         _ = testing.bench(\"charge\", () => charge(item, rate, mode))\n";
     assert!(written.contains(unchecked), "{written}");
+    // A dump from anywhere, whose file has a name a build would not give, as
+    // one of another project beside this one: no test is written.
+    let next_door = dir.with_file_name("next-door");
+    let _ = std::fs::remove_dir_all(&next_door);
+    std::fs::create_dir_all(next_door.join("src")).unwrap();
+    std::fs::copy(dir.join("tondo.toml"), next_door.join("tondo.toml")).unwrap();
+    std::fs::write(next_door.join("src/main.to"), program).unwrap();
+    let ours = std::fs::read_to_string(dir.join("src/main_test.to")).unwrap();
+    let original: Value = serde_json::from_slice(&std::fs::read(&dump).unwrap()).unwrap();
+    for case in common::confinement::NAMES.iter().filter(|case| !case.clean) {
+        let crafted = dir.join("crafted.dump.json");
+        std::fs::write(&crafted, renamed(&original, "src/main.to", case.name).to_string()).unwrap();
+        let run = common::command(tondo_bin).args(["dump", "test"]).arg(&crafted).current_dir(&dir).output().unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(!run.status.success(), "`{}`, {}: {said}", case.name.escape_debug(), case.why);
+        assert!(!next_door.join("src/main_test.to").exists(), "a test was written in another project");
+        assert_eq!(std::fs::read_to_string(dir.join("src/main_test.to")).unwrap(), ours);
+    }
+}
+
+/// `value` with `from` written `to` in each of its texts.
+fn renamed(value: &Value, from: &str, to: &str) -> Value {
+    match value {
+        Value::String(text) => json!(text.replace(from, to)),
+        Value::Array(list) => Value::Array(list.iter().map(|item| renamed(item, from, to)).collect()),
+        Value::Object(fields) => {
+            Value::Object(fields.iter().map(|(name, field)| (name.clone(), renamed(field, from, to))).collect())
+        }
+        other => other.clone(),
+    }
 }
 
 /// A dump of a debug build stops a task that computes, without calling

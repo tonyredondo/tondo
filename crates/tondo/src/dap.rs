@@ -677,7 +677,8 @@ impl Dumped {
                             frame["name"] = json!(function);
                             frame["line"] = json!(line.parse::<u64>().unwrap_or(0));
                             frame["column"] = json!(1);
-                            frame["source"] = source_of(&self.root, &self.roots, &mut self.sources.borrow_mut(), file);
+                            frame["source"] =
+                                source_of(&self.root, &self.roots, &mut self.sources.borrow_mut(), file, true);
                         }
                         frame
                     })
@@ -941,10 +942,14 @@ fn forward(
 
 /// A file as a frame names it for the editor: where it is here, if it is as
 /// the build had it; or a reference, which `source` answers from the commit
-/// it was built from, when the editor opens it, as if it were here.
-fn source_of(root: &Path, roots: &Roots, sources: &mut Vec<String>, file: &str) -> Value {
-    let here = crate::debug::source_for_editor(root, file);
-    if here == root.join(file) && roots.find(root, file) == crate::roots::Found::Elsewhere {
+/// it was built from, when the editor opens it, as if it were here; or its
+/// name alone, for a name that leads nowhere it may be read
+/// (`debug::source_for_editor`). `dumped` says the frame is a dump's.
+fn source_of(root: &Path, roots: &Roots, sources: &mut Vec<String>, file: &str, dumped: bool) -> Value {
+    let here = crate::debug::source_for_editor(root, file, dumped);
+    let local = here.as_ref().is_none_or(|here| *here == root.join(file));
+    let live = !dumped && !crate::debug::replaying();
+    if local && roots.find(root, file, live) == crate::roots::Found::Elsewhere {
         let at = sources.iter().position(|known| known == file).unwrap_or_else(|| {
             sources.push(file.to_string());
             sources.len() - 1
@@ -952,7 +957,15 @@ fn source_of(root: &Path, roots: &Roots, sources: &mut Vec<String>, file: &str) 
         let origin = if file.starts_with('<') { "of this tondo" } else { "at the commit it was built from" };
         return json!({ "name": file, "path": file, "sourceReference": at + 1, "origin": origin });
     }
-    json!({ "name": file, "path": here.display().to_string() })
+    editor_source(file, here)
+}
+
+/// A file for the editor: its name, and where it is when it may be read.
+fn editor_source(file: &str, here: Option<PathBuf>) -> Value {
+    match here {
+        Some(here) => json!({ "name": file, "path": here.display().to_string() }),
+        None => json!({ "name": file }),
+    }
 }
 
 /// The text of a file `source_of` gave a reference to; what cannot come
@@ -1402,8 +1415,10 @@ fn handle(
         "loadedSources" => {
             let answer = program.ask("files")?;
             let files: Vec<&str> = answer["files"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            let sources: Vec<Value> =
-                files.iter().map(|file| source_of(&program.root, &program.roots, &mut program.sources, file)).collect();
+            let sources: Vec<Value> = files
+                .iter()
+                .map(|file| source_of(&program.root, &program.roots, &mut program.sources, file, false))
+                .collect();
             Ok(json!({ "sources": sources }))
         }
         // Where each function of a name starts.
@@ -1420,7 +1435,7 @@ fn handle(
                         let at = &answer["breakpoint"];
                         ids.push(at["id"].as_u64().unwrap_or(0));
                         let file = at["file"].as_str().unwrap_or_default();
-                        let source = json!({ "name": file, "path": crate::debug::source_for_editor(&program.root, file).display().to_string() });
+                        let source = editor_source(file, crate::debug::source_for_editor(&program.root, file, false));
                         set.push(json!({ "verified": true, "line": at["line"], "source": source }));
                     }
                     Err(message) => set.push(json!({ "verified": false, "message": message })),
@@ -1613,8 +1628,9 @@ fn handle(
                             )
                         })
                         .collect();
-                    let path =
-                        crate::debug::source_for_editor(&program.root, effect["file"].as_str()?).display().to_string();
+                    let file = effect["file"].as_str()?;
+                    let path = crate::debug::source_for_editor(&program.root, file, false)
+                        .map_or(file.to_string(), |path| path.display().to_string());
                     (!changed.is_empty())
                         .then(|| json!({ "path": path, "line": effect["line"], "text": changed.join(", ") }))
                 })
@@ -1682,7 +1698,8 @@ fn handle(
             let stack = program.ask(&format!("stack {task}"))?;
             let place = stack["stack"].get(index as usize).and_then(Value::as_str).unwrap_or_default().to_string();
             let line = place.split_once(" in ").and_then(|(at, _)| at.rsplit_once(':')).and_then(|(file, line)| {
-                let text = std::fs::read_to_string(crate::debug::source_for_editor(&program.root, file)).ok()?;
+                let text =
+                    std::fs::read_to_string(crate::debug::source_for_editor(&program.root, file, false)?).ok()?;
                 text.lines().nth(line.parse::<usize>().ok()?.checked_sub(1)?).map(String::from)
             });
             program.targets = line.as_deref().map(calls).unwrap_or_default();
@@ -1727,8 +1744,7 @@ fn handle(
                     shown["symbol"] = json!(symbol);
                 }
                 if let Some((file, line)) = &instruction.line {
-                    let path = crate::debug::source_for_editor(&root, file);
-                    shown["location"] = json!({ "name": file, "path": path.display().to_string() });
+                    shown["location"] = editor_source(file, crate::debug::source_for_editor(&root, file, false));
                     shown["line"] = json!(line);
                 }
                 shown
@@ -1848,7 +1864,7 @@ fn handle(
                 .filter_map(|(index, frame)| {
                     let (place, function) = frame.as_str()?.split_once(" in ")?;
                     let (file, line) = place.rsplit_once(':')?;
-                    let source = source_of(&program.root, &program.roots, &mut program.sources, file);
+                    let source = source_of(&program.root, &program.roots, &mut program.sources, file, false);
                     let mut frame = json!({
                         "id": frame_id(task, index as u64), "name": function, "line": line.parse::<u64>().ok()?,
                         "column": 1, "source": source,
@@ -1871,7 +1887,7 @@ fn handle(
             for (index, place) in spawned.iter().enumerate() {
                 let Some((at, function)) = place.as_str().and_then(|p| p.split_once(" in ")) else { continue };
                 let Some((file, line)) = at.rsplit_once(':') else { continue };
-                let source = source_of(&program.root, &program.roots, &mut program.sources, file);
+                let source = source_of(&program.root, &program.roots, &mut program.sources, file, false);
                 frames.push(json!({
                     "id": frame_id(task, SPAWNED + 1 + index as u64), "name": function,
                     "line": line.parse::<u64>().unwrap_or(0), "column": 1, "presentationHint": "subtle",

@@ -1230,7 +1230,7 @@ fn reproduction(dump: &Value, frame: Option<u64>, bench: bool) -> Result<Reprodu
         if function == "main" || function.starts_with("spawn ") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(file) else {
+        let Some(text) = here(file) else {
             why = format!("{file} is not here: run this where the program's sources are");
             continue;
         };
@@ -1276,7 +1276,7 @@ fn reproduction(dump: &Value, frame: Option<u64>, bench: bool) -> Result<Reprodu
         let path = std::path::Path::new(file);
         let stem = path.file_stem().map_or(String::new(), |stem| stem.to_string_lossy().into_owned());
         let tests = path.with_file_name(format!("{stem}_test.to"));
-        let existing = std::fs::read_to_string(&tests).unwrap_or_default();
+        let existing = here(&tests.to_string_lossy()).unwrap_or_default();
         let base: String = function.split('.').map(|part| part[..1].to_uppercase() + &part[1..]).collect();
         let named = if bench { "bench" } else { "failedIn" };
         let mut name = format!("{named}{base}");
@@ -1298,6 +1298,16 @@ fn reproduction(dump: &Value, frame: Option<u64>, bench: bool) -> Result<Reprodu
         true => "the dump has no function with values to call".to_string(),
         false => why,
     })
+}
+
+/// The text of `file`, as a dump names it, read below the directory the
+/// command runs in: a name a build would not give, or one that a link takes
+/// out of it, is not here, as the dump may come from anywhere.
+fn here(file: &str) -> Option<String> {
+    let below = crate::roots::clean(file).then(|| crate::confined::Root::open(".")).and_then(Result::ok)?;
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut below.open_regular(file).ok()?, &mut text).ok()?;
+    Some(text)
 }
 
 /// `tondo dump test <file> [--frame <n>] [--bench]`: writes the test of a
@@ -1332,7 +1342,11 @@ pub fn dump_test(
         let message = "a test lives in a project, and this file has none: `tondo init` makes one of its directory";
         return Err(format!("{message}\nthe test would be:\n{}", found.text));
     }
-    let before = std::fs::read_to_string(&found.file).ok();
+    // The test goes below the directory the command runs in, where `here`
+    // read the function's file.
+    let written_at = found.file.to_string_lossy().into_owned();
+    let below = crate::confined::Root::open(".").map_err(|e| format!("cannot open the directory here: {e}"))?;
+    let before = here(&written_at);
     // A benchmark calls `testing.bench`, which the file imports.
     let kept = match bench {
         true => importing_testing(before.as_deref().unwrap_or_default()),
@@ -1345,7 +1359,7 @@ pub fn dump_test(
         _ => "\n\n",
     };
     let written = format!("{kept}{gap}{}", found.text);
-    std::fs::write(&found.file, &written).map_err(|e| format!("cannot write {}: {e}", found.file.display()))?;
+    below.write_atomically(&written_at, written.as_bytes()).map_err(|e| format!("cannot write {written_at}: {e}"))?;
     // A value may not write back as code: what cannot compile does not stay.
     let tondo = std::env::current_exe().map_err(|e| e.to_string())?;
     let ran = std::process::Command::new(&tondo)
@@ -1356,8 +1370,8 @@ pub fn dump_test(
     let report: Value = serde_json::from_slice(&ran.stdout).unwrap_or(Value::Null);
     if report["compiled"] == false || report["summary"]["executed"].as_u64().unwrap_or(0) == 0 {
         match before {
-            Some(text) => std::fs::write(&found.file, text),
-            None => std::fs::remove_file(&found.file),
+            Some(text) => below.write_atomically(&written_at, text.as_bytes()),
+            None => below.remove(&written_at, false),
         }
         .map_err(|e| e.to_string())?;
         let said = String::from_utf8_lossy(&ran.stderr);
@@ -2580,7 +2594,7 @@ fn sources(dump: &Value) -> Value {
     let roots = roots_of(dump);
     let here = std::env::current_dir().unwrap_or_default();
     let file = |file: &String| {
-        let state = match roots.find(&here, file) {
+        let state = match roots.find(&here, file, false) {
             Found::Same(_) => "same",
             Found::Changed(_) => "changed",
             Found::Elsewhere => "elsewhere",
@@ -2636,7 +2650,7 @@ pub fn source(file: &str, from: &std::path::Path, line: u64, json: bool) -> Resu
         _ => Roots::of_executable(from)?,
     };
     let here = std::env::current_dir().unwrap_or_default();
-    let found = roots.find(&here, file);
+    let found = roots.find(&here, file, false);
     let link = roots.link(file, line);
     let (path, state) = match found {
         Found::Same(path) => (path, "same"),
