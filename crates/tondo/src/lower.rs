@@ -2235,14 +2235,29 @@ impl Builder<'_> {
     fn in_order<'h>(&mut self, exprs: impl IntoIterator<Item = &'h hir::Expr>) -> Vec<Operand> {
         let exprs: Vec<&hir::Expr> = exprs.into_iter().collect();
         let later = later_written(&exprs);
-        exprs
-            .iter()
+        (0..exprs.len())
             .zip(later)
-            .map(|(e, later)| {
+            .map(|(at, later)| {
+                let e = exprs[at];
                 let operand = self.expr(e);
+                // An indexed read can panic: it comes before what a later
+                // operand may do or fail with (5.12).
+                if matches!(&operand, Operand::Copy(place) if indexed(place))
+                    && !exprs[at + 1..].iter().all(|e| read_late(e, true))
+                {
+                    return self.copy_operand(operand, e.ty, e.span);
+                }
                 self.kept(operand, &later, e)
             })
             .collect()
+    }
+
+    /// The bounds of an indexed place checked now, at its turn (5.12): it
+    /// is lent to a binding that nothing reads, so that nothing is copied
+    /// and the call that lends it later writes it back.
+    fn check_bounds(&mut self, place: &Place) {
+        let local = self.new_local(self.place_ty(place));
+        self.push(Statement::Lend(local, place.clone()));
     }
 
     /// Reordered loans are projected places, not bindings. Alias
@@ -2487,6 +2502,9 @@ impl Builder<'_> {
             hir::Stmt::Lend { local, place, argument } => {
                 let place = self.place(place.local, &place.path);
                 if argument.is_some() {
+                    if indexed(&place) {
+                        self.check_bounds(&place);
+                    }
                     self.argument_places.insert(*local, place);
                 } else {
                     let local = self.bind(*local);
@@ -2933,9 +2951,15 @@ impl Builder<'_> {
         let mut regions = Vec::new();
         let later = later_written(&args.iter().collect::<Vec<_>>());
         for (index, arg) in args.iter().enumerate() {
+            // What a later argument may do or fail with comes after the
+            // bounds of an indexed loan or region's base (5.12).
+            let effects = !args[index + 1..].iter().all(waits_for_call);
             if let hir::ExprKind::Region(place, bounds) | hir::ExprKind::SharedRegion(place, bounds) = &arg.kind {
                 // The place and bounds are fixed now, for the copy back.
                 let place = self.place(place.local, &place.path);
+                if effects && indexed(&place) {
+                    self.check_bounds(&place);
+                }
                 let bounds = bounds.each_ref().map(|b| {
                     b.as_ref().map(|b| match self.expr(b) {
                         read @ Operand::Copy(_) => self.copy_operand(read, Ty::INT, b.span),
@@ -2965,6 +2989,9 @@ impl Builder<'_> {
                     if lent.iter().any(|&l| self.root_local(l) == Some(place.local)));
             if let (true, Operand::Copy(place)) = (loan, &operand) {
                 loans.push(Lent { place: place.clone(), region: None, shared: false });
+                if effects && indexed(place) {
+                    self.check_bounds(place);
+                }
             }
             // An indexed read can panic. Force it before evaluating a
             // later argument even when that argument writes nothing.
@@ -3258,7 +3285,13 @@ impl Builder<'_> {
                 for arg in args {
                     hir::written(arg, &mut |id, _| changed.push(id));
                 }
-                let callee = self.kept(value, &changed, callee);
+                // An indexed callee can panic before the arguments run (5.12).
+                let callee = match matches!(&value, Operand::Copy(place) if indexed(place))
+                    && !args.iter().all(waits_for_call)
+                {
+                    true => self.copy_operand(value, callee.ty, callee.span),
+                    false => self.kept(value, &changed, callee),
+                };
                 let (operands, regions) = self.call_operands(args, e.span);
                 let result = self.temp(e.ty, Rvalue::CallIndirect(callee, operands), e.span);
                 self.finish_call(e.ty, regions);
@@ -3681,6 +3714,44 @@ fn stmt_kind(stmt: &hir::Stmt) -> &'static str {
         hir::Stmt::Break => "break",
         hir::Stmt::Continue => "continue",
         hir::Stmt::Loop { .. } | hir::Stmt::ForEach { .. } | hir::Stmt::ForRange { .. } => "for",
+    }
+}
+
+/// Whether a place selects an element by an index, which may panic.
+fn indexed(place: &Place) -> bool {
+    place.path.iter().any(|step| matches!(step, Proj::Index(..)))
+}
+
+/// Whether an operand does nothing before the statement that uses it reads
+/// it: a literal, a binding, or a field read through them, and with
+/// `elements`, an element read by an index of those, whose bounds that
+/// statement checks in its order.
+fn read_late(e: &hir::Expr, elements: bool) -> bool {
+    match &e.kind {
+        hir::ExprKind::Int(_)
+        | hir::ExprKind::Float(_)
+        | hir::ExprKind::Bool(_)
+        | hir::ExprKind::Char(_)
+        | hir::ExprKind::Str(_)
+        | hir::ExprKind::Unit
+        | hir::ExprKind::Local(_) => true,
+        hir::ExprKind::Field(base, _) => read_late(base, elements),
+        hir::ExprKind::Index(base, index) => elements && read_late(base, true) && read_late(index, false),
+        _ => false,
+    }
+}
+
+/// Whether a call's argument does nothing before the call: what `read_late`
+/// says but for an element, which an argument reads at its turn, and a loan
+/// indexed by such operands, whose bounds the call checks in its order.
+fn waits_for_call(e: &hir::Expr) -> bool {
+    match &e.kind {
+        hir::ExprKind::Loan(place) => place.path.iter().all(|step| match step {
+            hir::PlaceStep::Field(_) => true,
+            hir::PlaceStep::Index(index) => read_late(index, false),
+            hir::PlaceStep::Entry { .. } => false,
+        }),
+        _ => read_late(e, false),
     }
 }
 

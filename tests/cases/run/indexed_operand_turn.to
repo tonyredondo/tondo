@@ -1,0 +1,96 @@
+import std.console
+
+// An operand that can fail is checked at its turn, before what a later
+// operand does or fails with (5.12): an indexed loan, given in order, by
+// name in another order, or before an omitted default; an indexed read in
+// a native call or a deferred call; and an indexed callee. The loan is not
+// copied for it: the call still changes the element it lends.
+
+fn mark(): Int {
+    console.println("mark")
+    1
+}
+
+fn take(slot: mut Int, n: Int) {
+    slot += n
+}
+
+fn takeLast(n: Int, slot: mut Int) {
+    slot += n
+}
+
+fn add(slot: mut Int, delta: Int = 1 / 0) {
+    slot += delta
+}
+
+fn row(r: mut Array[Int], n: Int) {
+    r[0] += n
+}
+
+fn printPair(a: Int, b: Int) {
+    console.println("{a} {b}")
+}
+
+fn capacity(): Int {
+    console.println("capacity")
+    1
+}
+
+fn id(n: Int): Int {
+    n
+}
+
+fn deferred(xs: Array[Int]) {
+    defer printPair(xs[99], mark())
+}
+
+fn main() {
+    var xs = [1]
+    var grid = [[1]]
+    let flags = [true]
+    let fns: Array[fn(Int): Int] = [id]
+    match recover { take(mut xs[99], mark()) } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    match recover { takeLast(slot: mut xs[99], n: mark()) } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    match recover { add(slot: mut xs[99]) } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    match recover { row(mut grid[99][0:1], mark()) } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    match recover { channel[Int](discardWhenAbandoned: flags[99], capacity: capacity()) } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    match recover { deferred(xs) } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    match recover { fns[99](mark()) } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    take(mut xs[0], mark())
+    takeLast(slot: mut xs[0], n: mark())
+    row(mut grid[0][0:1], mark())
+    console.println("{xs} {grid}")
+}
+
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: mark
+// expect-stdout: mark
+// expect-stdout: mark
+// expect-stdout: [3] [[2]]
