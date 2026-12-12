@@ -588,11 +588,14 @@ pub extern "C" fn tondo_rt_unwinding() -> u8 {
 /// `recover` starts here, as the check after the call would start it, so
 /// that check delivers it at once and the code after the call does not run
 /// (language 11.15). A task's own cancellation needs nothing, as the check
-/// after a call that waits ends it. In the cleanups of an unwinding, only
-/// the alarm of a panic a task delivered ends a wait: it ends the cleanup
-/// too, as the wait has no value to give (`delivered_in_cleanup`).
+/// after a call that waits ends it. A cleanup may give its waits a
+/// deadline even while a cancellation or a panic waits for it to end.
 pub(crate) fn start_noted() {
     let Some(task) = task() else { return };
+    if task.expired && (task.grace.is_some() || !task.paused.is_empty()) {
+        tondo_rt_unwinding();
+        return;
+    }
     if !task.paused.is_empty() {
         delivered_in_cleanup();
         return;
