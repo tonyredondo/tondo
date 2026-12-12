@@ -1,10 +1,10 @@
 //! Paths that stay inside a directory: how a path that comes from outside
 //! the program, as a name an archive or a dump gives, is opened below a
-//! directory the program chose. The directory is held open and the system resolves each
-//! path from that handle, so that neither a link nor a parent replaced
-//! between two operations takes one out of it. A check of a path's spelling
-//! followed by an open of its name cannot promise that: what the check saw
-//! is not what the open finds.
+//! directory the program chose. The directory is held open and the system
+//! resolves each path from that handle, so that neither a link nor a parent
+//! replaced between two operations takes one out of it. A check of a path's
+//! spelling followed by an open of its name cannot promise that: what the
+//! check saw is not what the open finds.
 //!
 //! A relative link whose resolution stays inside is followed. An absolute
 //! link, even one that names a place inside, and one whose resolution leaves
