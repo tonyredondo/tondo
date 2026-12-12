@@ -1235,13 +1235,15 @@ impl<'a> Checker<'a> {
         // A projected loan fixes the place now (16.3). A nested call in
         // a later argument could invalidate even a checked map position.
         // Leave the outer loans themselves to the pairwise checks below.
-        let mut reserved: Vec<&hir::Place> = Vec::new();
+        // A region keeps its bounds: a later write to an element it leaves
+        // out changes nothing it lends.
+        let mut reserved: Vec<(hir::Place, Option<&Bounds>)> = Vec::new();
         let args: Vec<_> = args.collect();
         for &(arg, _) in &args {
             if !reserved.is_empty() {
                 let mut conflict = false;
                 let mut write = |root, path: &[hir::PlaceStep]| {
-                    conflict |= reserved.iter().any(|place| {
+                    conflict |= reserved.iter().any(|(place, bounds)| {
                         place.local == root
                             && !place.path.iter().zip(path).any(|steps| match steps {
                                 (hir::PlaceStep::Field(a), hir::PlaceStep::Field(b)) => a != b,
@@ -1252,6 +1254,9 @@ impl<'a> Checker<'a> {
                                 }
                                 _ => false,
                             })
+                            && !bounds.zip(path.get(place.path.len())).is_some_and(
+                                |(bounds, step)| matches!(step, hir::PlaceStep::Index(index) if outside(bounds, index)),
+                            )
                     });
                 };
                 match &arg.kind {
@@ -1274,13 +1279,14 @@ impl<'a> Checker<'a> {
                     return;
                 }
             }
-            if let hir::ExprKind::Loan(place) | hir::ExprKind::Region(place, _) = &arg.kind {
-                reserved.push(place);
+            match &arg.kind {
+                hir::ExprKind::Loan(place) => reserved.push((place.clone(), None)),
+                hir::ExprKind::Region(place, bounds) => reserved.push((place.clone(), Some(bounds))),
+                _ => {}
             }
         }
         // Each loan, whether it lends a region of its place, and whether it
         // is exclusive.
-        type Bounds = [Option<Box<hir::Expr>>; 3];
         let loans: Vec<(hir::Place, bool, bool, Option<&Bounds>)> = args
             .into_iter()
             .filter_map(|(a, shared)| match &a.kind {
@@ -2075,27 +2081,42 @@ impl<'a> Checker<'a> {
     }
 }
 
+/// The bounds of a region: start, end and step.
+type Bounds = [Option<Box<hir::Expr>>; 3];
+
+/// A region's `(start, end)`, `None` for the length, when its bounds are
+/// constants counted from the start and its step is one.
+fn constant_range(bounds: &Bounds) -> Option<(i128, Option<i128>)> {
+    let constant = |bound: &Option<Box<hir::Expr>>| -> Option<Option<i128>> {
+        match bound.as_deref().map(|e| &e.kind) {
+            None => Some(None),
+            Some(hir::ExprKind::Int(value)) if *value >= 0 => Some(Some(*value)),
+            _ => None,
+        }
+    };
+    let step = constant(&bounds[2])?;
+    if step.is_some_and(|step| step != 1) {
+        return None;
+    }
+    Some((constant(&bounds[0])?.unwrap_or(0), constant(&bounds[1])?))
+}
+
+/// Whether a constant index is outside a region, both counted from the
+/// start.
+fn outside(bounds: &Bounds, index: &hir::Expr) -> bool {
+    let hir::ExprKind::Int(at) = index.kind else { return false };
+    let Some((start, end)) = constant_range(bounds) else { return false };
+    at >= 0 && (at < start || end.is_some_and(|end| at >= end))
+}
+
 /// Whether two regions of one array, `[start:end:step]`, provably share an
 /// element: of constant bounds not below zero and no step but one, where an
 /// end left out is the array's length. A region that ends at a constant is
 /// valid only if the array reaches it, which the call needs.
-fn regions_overlap(a: &[Option<Box<hir::Expr>>; 3], b: &[Option<Box<hir::Expr>>; 3]) -> bool {
-    // `(start, end)`, `None` for the length; none when not constant.
-    let range = |bounds: &[Option<Box<hir::Expr>>; 3]| -> Option<(i128, Option<i128>)> {
-        let constant = |bound: &Option<Box<hir::Expr>>| -> Option<Option<i128>> {
-            match bound.as_deref().map(|e| &e.kind) {
-                None => Some(None),
-                Some(hir::ExprKind::Int(value)) if *value >= 0 => Some(Some(*value)),
-                _ => None,
-            }
-        };
-        let step = constant(&bounds[2])?;
-        if step.is_some_and(|step| step != 1) {
-            return None;
-        }
-        Some((constant(&bounds[0])?.unwrap_or(0), constant(&bounds[1])?))
+fn regions_overlap(a: &Bounds, b: &Bounds) -> bool {
+    let (Some((a_start, a_end)), Some((b_start, b_end))) = (constant_range(a), constant_range(b)) else {
+        return false;
     };
-    let (Some((a_start, a_end)), Some((b_start, b_end))) = (range(a), range(b)) else { return false };
     let from = a_start.max(b_start);
     match (a_end, b_end) {
         (Some(x), Some(y)) => from < x.min(y),

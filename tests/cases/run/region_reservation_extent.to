@@ -1,0 +1,25 @@
+// A later argument may change an element that a region it follows leaves
+// out (16.4).
+import std.console
+
+fn inc(x: mut Int): Int {
+    x += 1
+    1
+}
+
+fn update(xs: mut Array[Int], n: Int) {
+    xs[0] += n
+}
+
+fn main() {
+    var xs = [1, 2]
+    update(mut xs[0:1], inc(mut xs[1]))
+    console.println("{xs}")
+    var ys = [1, 2, 3, 4]
+    update(mut ys[1:3], inc(mut ys[3]))
+    update(mut ys[1:], inc(mut ys[0]))
+    console.println("{ys}")
+}
+
+// expect-stdout: [2, 3]
+// expect-stdout: [2, 4, 3, 5]

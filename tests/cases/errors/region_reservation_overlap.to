@@ -1,0 +1,25 @@
+// A later argument cannot change an element of a region lent before it
+// (16.3, 16.4).
+fn inc(x: mut Int): Int {
+    x += 1
+    1
+}
+
+fn update(xs: mut Array[Int], n: Int) {
+    xs[0] += n
+}
+
+fn first() {
+    var xs = [1, 2]
+    update(mut xs[0:1], inc(mut xs[0]))
+}
+
+fn open() {
+    var ys = [1, 2, 3, 4, 5, 6]
+    update(mut ys[1:], inc(mut ys[5]))
+}
+
+fn main() {}
+
+// expect-error: E1403 a later argument changes a reserved place
+// expect-error: E1403 a later argument changes a reserved place
