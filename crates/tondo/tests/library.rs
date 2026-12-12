@@ -521,6 +521,211 @@ fn a_body_read_from_a_thread_of_the_host_lets_the_library_unload() {
     assert!(run.status.success());
 }
 
+/// The library of `the_end_of_a_library_ends_the_host_futures_it_left`,
+/// with its certificate and key in place of `CERT` and `KEY`.
+const LIVES: &str = r#"import std.http
+import std.net
+import std.zstd
+
+fn double(n: Int64): Int64 {
+    n * 2
+}
+
+/// Twice a number, from a task of its own, which a worker runs.
+pub extern fn lives_twice(n: Int64): Int64 {
+    let task = spawn double(n)
+    task.wait()
+}
+
+/// Serves two replies read on the pool's threads, both through zstd, which
+/// reads nothing as it is made: `/plain` from a connection to `source`,
+/// and `/tls` from a connection of TLS that a listener of its own takes.
+/// Its port and that listener's, as port * 65536 + listener's, or 0.
+pub extern fn lives_serve(source: Int64): Int64 {
+    let tls = net.Tls.pem("CERT", "KEY")
+    let listener = match net.listen("127.0.0.1", 0, tls: tls) {
+        ok(listener) => listener
+        err(_) => return 0
+    }
+    var app = http.App()
+    app.get("/plain", (_) {
+        match net.connect("127.0.0.1", source) {
+            ok(stream) => http.Reply.stream(zstd.reader(stream.reader()))
+            err(_) => http.Reply.text("no source", status: 502)
+        }
+    })
+    // Its client sends nothing: the reply's read waits for a handshake
+    // that goes on by itself, at the workers' turns.
+    app.get("/tls", (_) {
+        match listener.accept() {
+            ok(connection) => http.Reply.stream(zstd.reader(connection.reader()))
+            err(_) => http.Reply.text("no connection", status: 502)
+        }
+    })
+    match app.start() {
+        ok(server) => {
+            let port = server.address().splitOnce(":").map(parts => Int.parse(parts.1) ?? 0) ?? 0
+            port * 65536 + listener.address().port
+        }
+        err(_) => 0
+    }
+}
+"#;
+
+const LIVES_HOST: &str = r#"#include <arpa/inet.h>
+#include <dlfcn.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+static struct sockaddr_in at(int port) {
+    struct sockaddr_in to = {0};
+    to.sin_family = AF_INET;
+    to.sin_port = htons(port);
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    return to;
+}
+
+/* A socket listening on a free port, and the port. */
+static int listening(int *port) {
+    struct sockaddr_in here = at(0);
+    socklen_t size = sizeof here;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    bind(fd, (struct sockaddr *)&here, sizeof here);
+    listen(fd, 4);
+    getsockname(fd, (struct sockaddr *)&here, &size);
+    *port = ntohs(here.sin_port);
+    return fd;
+}
+
+static int connected(int port) {
+    struct sockaddr_in to = at(port);
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    connect(fd, (struct sockaddr *)&to, sizeof to);
+    return fd;
+}
+
+/* The port of a socket's own end, or of its peer's, or -1. */
+static int port_of(int fd, int peer) {
+    struct sockaddr_in end;
+    socklen_t size = sizeof end;
+    int named = peer ? getpeername(fd, (struct sockaddr *)&end, &size) : getsockname(fd, (struct sockaddr *)&end, &size);
+    return named == 0 && end.sin_family == AF_INET ? ntohs(end.sin_port) : -1;
+}
+
+/* Whether this process holds a socket from `local` to `peer`: the
+   library's end of a connection, which only it holds. */
+static int holds(int local, int peer) {
+    for (int fd = 3; fd < 1024; fd++) {
+        if (port_of(fd, 0) == local && port_of(fd, 1) == peer) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Asks for `path` and reads the head of the reply. */
+static void ask(int client, const char *path, char *head, size_t room) {
+    char request[128];
+    snprintf(request, sizeof request, "GET %s HTTP/1.1\r\nHost: here\r\n\r\n", path);
+    write(client, request, strlen(request));
+    size_t got = 0;
+    head[0] = 0;
+    while (got < room - 1 && !strstr(head, "\r\n\r\n")) {
+        ssize_t n = read(client, head + got, room - 1 - got);
+        if (n <= 0) break;
+        got += n;
+        head[got] = 0;
+    }
+}
+
+static int source = -1, source_port, source_peer, tls_port, tls_client_port, ended = 0;
+
+/* Ends the plain reply's source once the end has let the TLS connection
+   go, which it does before it waits for the pool, where that reply's
+   read waits: marked first, so that an end that returns only after the
+   source ended sees the mark. */
+static void *ending(void *unused) {
+    while (holds(tls_port, tls_client_port)) {
+        usleep(1000);
+    }
+    __atomic_store_n(&ended, 1, __ATOMIC_SEQ_CST);
+    shutdown(source, SHUT_RDWR);
+    return NULL;
+}
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    /* An end that never comes ends the host. */
+    alarm(60);
+    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    long long (*serve)(long long) = (long long (*)(long long))dlsym(library, "lives_serve");
+    long long (*twice)(long long) = (long long (*)(long long))dlsym(library, "lives_twice");
+    void (*stop)(void) = (void (*)(void))dlsym(library, "lives_stop");
+    int sources = listening(&source_port);
+    long long ports = serve(source_port);
+    int http_port = (int)(ports >> 16);
+    tls_port = (int)(ports & 0xffff);
+    char head[512];
+    int tls_client = connected(tls_port);
+    tls_client_port = port_of(tls_client, 0);
+    ask(connected(http_port), "/tls", head, sizeof head);
+    printf("tls answered %.12s\n", head);
+    ask(connected(http_port), "/plain", head, sizeof head);
+    printf("plain answered %.12s\n", head);
+    source = accept(sources, NULL, NULL);
+    source_peer = port_of(source, 1);
+    printf("held: %s\n", holds(tls_port, tls_client_port) && holds(source_peer, source_port) ? "yes" : "no");
+    pthread_t thread;
+    pthread_create(&thread, NULL, ending, NULL);
+    stop();
+    printf("stopped after the source: %s\n", __atomic_load_n(&ended, __ATOMIC_SEQ_CST) ? "yes" : "no");
+    pthread_join(thread, NULL);
+    printf("let go by the stop: %s\n", !holds(tls_port, tls_client_port) && !holds(source_peer, source_port) ? "yes" : "no");
+    printf("again %lld\n", twice(2));
+    stop();
+    return 0;
+}
+"#;
+
+/// A library's end ends the futures of the host that its runtime left and
+/// waits for the pool's jobs, while their runtime and the workers' poll
+/// still run. Two replies read on the pool wait when the stop begins: one
+/// for a TLS handshake that its client never makes, which the end of its
+/// future fails, as nothing else would; the other on a socket, which the
+/// host ends once the first went, and whose wake comes from the workers'
+/// poll, so that the end, which waits for it, must not have let them go.
+/// The library's end of both connections is closed once the stop returns,
+/// and the library's next life runs a task.
+#[test]
+fn the_end_of_a_library_ends_the_host_futures_it_left() {
+    use rcgen::{CertificateParams, KeyPair};
+    let key = KeyPair::generate().unwrap();
+    let certificate = CertificateParams::new(vec!["localhost".to_string()]).unwrap().self_signed(&key).unwrap();
+    let escaped = |pem: String| pem.replace('\n', "\\n");
+    let source = LIVES.replace("CERT", &escaped(certificate.pem())).replace("KEY", &escaped(key.serialize_pem()));
+    let dir = project("lives", &source);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("host.c"), LIVES_HOST).unwrap();
+    let compiled =
+        common::command("cc").args(["host.c", "-o", "host", "-lpthread"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let shared = dir.join(if cfg!(target_os = "macos") { "out/liblives.dylib" } else { "out/liblives.so" });
+    let run = common::command(dir.join("host")).arg(&shared).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "tls answered HTTP/1.1 200\nplain answered HTTP/1.1 200\nheld: yes\nstopped after the source: yes\n\
+         let go by the stop: yes\nagain 4\n",
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(run.status.success());
+}
+
 const NAPS: &str = r#"import std.diagnostics
 import std.time
 

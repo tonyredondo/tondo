@@ -775,6 +775,64 @@ pub(crate) trait Turned: Send + Sync {
 static HOST_READY: Mutex<Vec<Arc<dyn Turned>>> = Mutex::new(Vec::new());
 static HOST_READY_COUNT: AtomicUsize = AtomicUsize::new(0);
 
+/// The turns of the host's futures in a library, whose end closes it first:
+/// a turn let in polls in the runtime of HTTP and gives the pool what it
+/// let go of, which the end then waits for, and one after the runtime ended
+/// would build another, whose threads no one ends and which keep the
+/// library loaded. A program never ends its runtime, and counts no turn.
+pub(super) static HOST_TURNS: Gate = Gate::new();
+
+/// What lets turns in, and lets a closer wait out those inside: a count of
+/// those inside and the mark that it closed, each read after the other is
+/// written, sequentially consistent, so that of a turn that counts itself
+/// as it closes and the closer, one sees the other. On a line of its own,
+/// as the workers write it beside nothing else.
+#[repr(align(128))]
+pub(super) struct Gate {
+    inside: AtomicUsize,
+    closed: AtomicBool,
+}
+
+/// One let in, until it drops.
+pub(super) struct Inside<'a>(&'a Gate);
+
+impl Drop for Inside<'_> {
+    fn drop(&mut self) {
+        self.0.inside.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Gate {
+    pub(super) const fn new() -> Gate {
+        Gate { inside: AtomicUsize::new(0), closed: AtomicBool::new(false) }
+    }
+
+    /// In, unless it closed.
+    pub(super) fn enter(&self) -> Option<Inside<'_>> {
+        self.inside.fetch_add(1, Ordering::SeqCst);
+        let inside = Inside(self);
+        (!self.closed.load(Ordering::SeqCst)).then_some(inside)
+    }
+
+    /// Lets no other in, and waits for those inside to leave.
+    pub(super) fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        while self.inside.load(Ordering::SeqCst) > 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Lets them in again, as before the first call of a library.
+    pub(super) fn open(&self) {
+        self.closed.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether it closed, as a look that may be late: only `enter` decides.
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
+    }
+}
+
 /// Polls `future` at a worker's turn: on a worker, its next, once the task
 /// it runs waits or ends, or after the events of the network it woke for,
 /// with no other worker woken; elsewhere, one woken for it. A task that
@@ -791,9 +849,12 @@ pub(crate) fn poll_soon(future: Arc<dyn Turned>) {
     }
 }
 
-/// Whether the host has futures ready that no worker turned yet.
+/// Whether the host has futures ready that no worker turned yet, and a
+/// turn would take them: while a library's end keeps the turns out, a
+/// worker goes on to the network's poll, which what the end waits for
+/// needs, rather than back to a turn it may not take.
 pub(super) fn host_waits() -> bool {
-    HOST_READY_COUNT.load(Ordering::SeqCst) > 0
+    HOST_READY_COUNT.load(Ordering::SeqCst) > 0 && !HOST_TURNS.is_closed()
 }
 
 /// Polls what the host has ready. A turn may queue another future, as
@@ -810,6 +871,16 @@ pub(super) fn turn_host() {
     if !host_waits() {
         return;
     }
+    // In a library, a turn let in before its end closed `HOST_TURNS` polls
+    // all it took, and the end waits for it before it ends the host's
+    // futures; none is let in after.
+    let _inside = match crate::library() {
+        true => match HOST_TURNS.enter() {
+            Some(inside) => Some(inside),
+            None => return,
+        },
+        false => None,
+    };
     // What they allocate is sampled with this thread's stack, which a
     // worker started before the sampling began looks up now.
     super::find_thread_stack();
@@ -954,6 +1025,41 @@ pub(super) fn start_worker(started: Started, seeks: Option<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A gate lets none in once it closed, and its close waits for one let
+    /// in before it: the turn a library's end let in polls in its runtime
+    /// before the runtime goes, and none polls after. Open again, as at
+    /// the library's next start, it lets them in.
+    #[test]
+    fn a_closed_gate_lets_none_in_and_waits_for_those_inside() {
+        static GATE: Gate = Gate::new();
+        let (inside, leave) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+        let turn = std::thread::spawn(move || {
+            let entered = GATE.enter();
+            inside.0.send(entered.is_some()).unwrap();
+            let _ = leave.1.recv();
+            drop(entered);
+        });
+        assert!(inside.1.recv().unwrap(), "an open gate let none in");
+        let closed = std::sync::mpsc::channel();
+        let closer = std::thread::spawn(move || {
+            GATE.close();
+            closed.0.send(()).unwrap();
+        });
+        while !GATE.closed.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        assert!(GATE.enter().is_none(), "a closed gate let one in");
+        let waited = closed.1.recv_timeout(Duration::from_millis(100));
+        assert!(waited.is_err(), "the close did not wait for the one inside");
+        leave.0.send(()).unwrap();
+        closed.1.recv().unwrap();
+        turn.join().unwrap();
+        closer.join().unwrap();
+        assert_eq!(GATE.inside.load(Ordering::SeqCst), 0, "one refused stayed counted");
+        GATE.open();
+        assert!(GATE.enter().is_some(), "a gate open again let none in");
+    }
 
     /// A recorded run's signals wait for a worker's turn, and their wake
     /// went to a worker as any other: a thread back from a RECHECK looks,

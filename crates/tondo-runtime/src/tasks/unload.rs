@@ -28,6 +28,16 @@ pub(crate) fn stop_runtime() {
     while live_tasks() > 0 {
         std::thread::sleep(Duration::from_millis(1));
     }
+    // The turns of the host's futures end first: one let in polls what it
+    // took and gives the pool what it let go of before it leaves, and none
+    // is let in after. Meanwhile the workers poll the network, for what
+    // the pool waits on.
+    HOST_TURNS.close();
+    // Then the host's futures end, and what they let go of closes, and the
+    // pool's jobs end, while what they wait on runs and before the runtime
+    // of HTTP that closing may wait in ends.
+    crate::server::end_host_futures();
+    crate::io::drain();
     STOPPING.store(true, Ordering::Release);
     // A thread that started as that was said is among those joined below.
     starts_settled();
@@ -45,6 +55,9 @@ pub(crate) fn stop_runtime() {
     crate::recorder::give_back();
     crate::http::stop();
     join_threads();
+    // A runtime of HTTP that a thread of the runtime asked for since, as
+    // it ended, ends too: its threads would keep the library loaded.
+    crate::http::stop();
     give_back_kept();
     // As before the first call.
     MONITOR.clear();
@@ -76,5 +89,7 @@ pub(crate) fn stop_runtime() {
     super::checker::restart();
     crate::cycles::restart();
     crate::profiling::restart();
+    HOST_TURNS.open();
+    crate::server::allow_host_futures();
     STOPPING.store(false, Ordering::Release);
 }

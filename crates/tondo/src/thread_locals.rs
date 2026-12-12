@@ -106,6 +106,10 @@ const ALLOWED_TAKEN: &[(&str, &str)] = &[
     ),
     ("tondo_runtime::live::eval::inner", "given to `tondo_rt_callback` as a `compiled::Run`, called through it"),
     ("tondo_runtime::io::close_later::{closure", "a job of the host pool, run by `io::serve` on a thread with no task"),
+    (
+        "tondo_runtime::server::end_host_futures::{closure",
+        "the end of a library's host futures, run on a thread of its own, which has no task",
+    ),
     ("tondo_runtime::io::host_cancellable<", "a job of the host pool, run by `io::serve` on a thread with no task"),
     ("tondo_runtime::io::host<", "a job of the host pool, run by `io::serve` on a thread with no task"),
     (

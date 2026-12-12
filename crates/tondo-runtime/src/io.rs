@@ -184,6 +184,34 @@ pub(crate) fn submit(job: Job, long: bool) {
     }
 }
 
+/// Waits until the pool has no job queued and none running, for a
+/// library's end, while the runtime of HTTP and the workers' poll that a
+/// job may wait in still run. It waits on a thread of the runtime of its
+/// own, which runs a job queued itself when no thread of the pool is free
+/// to: they may all wait on what a job behind them would close, as the
+/// ends of 64 processes whose output a reply read through a pipe, which
+/// only the close of that pipe lets go on.
+pub(crate) fn drain() {
+    super::tasks::spawn_thread(None, || {
+        loop {
+            let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+            if pool.jobs.is_empty() && pool.idle == pool.threads {
+                return;
+            }
+            if pool.idle == 0
+                && let Some(job) = pool.jobs.pop_front()
+            {
+                drop(pool);
+                job();
+                continue;
+            }
+            drop(pool);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    })
+    .join();
+}
+
 /// Ends the pool's threads once their jobs are done, for a library's end.
 pub(crate) fn stop() {
     let _pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
@@ -1279,6 +1307,17 @@ fn polled<F: std::future::Future>(
 pub(crate) fn held(poll: impl FnOnce()) {
     let ((), let_go) = holding(poll);
     close_later(let_go);
+}
+
+/// Runs `poll` as `held` does, and closes what it let go of after it on
+/// this thread, which may wait there: for a library's end, which runs it
+/// on a thread of its own, as the pool's threads may all wait on what
+/// those streams hold (`drain`).
+pub(crate) fn held_here(poll: impl FnOnce()) {
+    let ((), let_go) = holding(poll);
+    for stream in let_go {
+        unsafe { free(stream as *mut StreamObject) };
+    }
 }
 
 /// Closes the streams a poll let go on a thread of the pool, as closing

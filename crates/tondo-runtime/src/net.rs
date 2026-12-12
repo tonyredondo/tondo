@@ -308,6 +308,20 @@ impl Secure {
     }
 }
 
+/// The handshake of an accepted connection while it runs: dropped before it
+/// ended, even before its first poll, as when a library's end ends the
+/// host's futures, it fails the handshake, so that whoever waits for it
+/// goes on, rather than wait for an end that will not come.
+struct Unshaken(Option<Arc<Secure>>);
+
+impl Drop for Unshaken {
+    fn drop(&mut self) {
+        if let Some(secure) = self.0.take() {
+            secure.shaken(&Err(failure(TLS, "the TLS handshake ended with the runtime that ran it")));
+        }
+    }
+}
+
 /// The handshake of a connection: in the task that connects, or at the
 /// workers' turns for one accepted.
 async fn handshake(secure: &Secure) -> Result<(), Failure> {
@@ -1366,8 +1380,11 @@ pub unsafe extern "C" fn tondo_rt_net_accept(
         // The handshake happens on its own, at the workers' turns, so a
         // slow client does not hold up the next one; its failure is the
         // first read's and write's.
+        let unshaken = Unshaken(Some(secure.clone()));
         let _ = super::server::detach(async move {
+            let mut unshaken = unshaken;
             let shaken = handshake(&secure).await.map_err(|why| failure(TLS, why.detail));
+            unshaken.0 = None;
             secure.shaken(&shaken);
         });
         Ok(Net::Connection(connection))

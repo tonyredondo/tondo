@@ -878,22 +878,46 @@ pub(crate) struct Turning {
     waker: std::task::Waker,
     /// Itself, for one that nothing else keeps until it ends (`detach`).
     held: Mutex<Option<Arc<Turning>>>,
+    /// Whether a turn of it entered the runtime of HTTP, for the tests.
+    #[cfg(test)]
+    entered: std::sync::atomic::AtomicBool,
 }
 
 impl Turning {
     fn new() -> Arc<Turning> {
-        Arc::new_cyclic(|turning| Turning {
+        let turning = Arc::new_cyclic(|turning| Turning {
             future: Mutex::new(None),
             polling: std::sync::atomic::AtomicU8::new(IDLE),
             queued: std::sync::atomic::AtomicBool::new(false),
             done: std::sync::atomic::AtomicBool::new(false),
             waker: std::task::Waker::from(Arc::new(Woken(turning.clone()))),
             held: Mutex::new(None),
-        })
+            #[cfg(test)]
+            entered: std::sync::atomic::AtomicBool::new(false),
+        });
+        if crate::library() {
+            keep(&IN_LIBRARY, &turning);
+        }
+        turning
     }
 
-    fn start(&self, future: impl std::future::Future<Output = ()> + Send + 'static) {
-        *lock(&self.future) = Some(Box::pin(future));
+    /// Gives it its future, and says whether it took it: one given it
+    /// while a library ends its host's futures, or once that end ended it,
+    /// ends at once (`end_host_futures`). Both are read under the lock that
+    /// `abandon` takes, so that an end and a start on two threads see each
+    /// other. What the future holds closes on this thread, which is no
+    /// task's once the end began: through the pool, it would come after
+    /// the pool's drain.
+    fn start(&self, future: impl std::future::Future<Output = ()> + Send + 'static) -> bool {
+        let mut slot = lock(&self.future);
+        if ENDING.load(std::sync::atomic::Ordering::SeqCst) || self.done.load(std::sync::atomic::Ordering::SeqCst) {
+            drop(slot);
+            drop(future);
+            self.abandon();
+            return false;
+        }
+        *slot = Some(Box::pin(future));
+        true
     }
 
     /// Polls it, unless another thread polls it now, which polls it again
@@ -935,9 +959,12 @@ impl Turning {
     /// Ends it without polling it again: its future dropped, and itself no
     /// longer kept.
     fn abandon(&self) {
-        let future = lock(&self.future).take();
+        let future = {
+            let mut slot = lock(&self.future);
+            self.done.store(true, std::sync::atomic::Ordering::SeqCst);
+            slot.take()
+        };
         drop(future);
-        self.done.store(true, std::sync::atomic::Ordering::SeqCst);
         lock(&self.held).take();
     }
 
@@ -958,21 +985,43 @@ const AGAIN: u8 = 2;
 /// a task that waits on it may poll in place too (`Turning::run`).
 pub(crate) fn detach(future: impl std::future::Future<Output = ()> + Send + 'static) -> Arc<Turning> {
     let turning = Turning::new();
-    turning.start(future);
+    // Kept before it starts, so that an end that passes between the two,
+    // or a start that ends it at once, lets go of it.
     *lock(&turning.held) = Some(turning.clone());
+    if !turning.start(future) {
+        return turning;
+    }
     if crate::config::config().check_leaks.is_some() {
-        let mut detached = lock(&DETACHED);
-        if detached.len() == detached.capacity() {
-            detached.retain(|kept| kept.strong_count() > 0);
-        }
-        detached.push(Arc::downgrade(&turning));
+        keep(&DETACHED, &turning);
     }
     turning.soon();
     turning
 }
 
+/// Futures the workers poll at their turns, which an end lets go of.
+type Turnings = Mutex<Vec<std::sync::Weak<Turning>>>;
+
 /// The futures `detach` runs, kept while the leaks are checked, for `end`.
-static DETACHED: Mutex<Vec<std::sync::Weak<Turning>>> = Mutex::new(Vec::new());
+static DETACHED: Turnings = Mutex::new(Vec::new());
+/// Every one of a library, for its end (`end_host_futures`).
+static IN_LIBRARY: Turnings = Mutex::new(Vec::new());
+/// Set while a library ends its host's futures, until it starts again.
+static ENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn keep(kept: &Turnings, turning: &Arc<Turning>) {
+    let mut kept = lock(kept);
+    if kept.len() == kept.capacity() {
+        kept.retain(|kept| kept.strong_count() > 0);
+    }
+    kept.push(Arc::downgrade(turning));
+}
+
+/// Those of `kept` still turning, which it lets go of.
+fn still_turning(kept: &Turnings) -> Vec<Arc<Turning>> {
+    let kept = std::mem::take(&mut *lock(kept));
+    let turning = kept.iter().filter_map(std::sync::Weak::upgrade);
+    turning.filter(|t| !t.done.load(std::sync::atomic::Ordering::SeqCst)).collect()
+}
 
 /// The program ends, for the check of leaks: the futures `detach` runs that
 /// are still turning end too, and let go of what they hold, as a connection
@@ -981,15 +1030,52 @@ static DETACHED: Mutex<Vec<std::sync::Weak<Turning>>> = Mutex::new(Vec::new());
 /// thread leaves the workers' loop when `main` returns, and with it, alone
 /// or the one that waited for the network, the turns they had.
 pub(crate) fn end() {
-    let detached = std::mem::take(&mut *lock(&DETACHED));
-    let turning: Vec<Arc<Turning>> = detached.iter().filter_map(std::sync::Weak::upgrade).collect();
-    let pending: Vec<&Arc<Turning>> =
-        turning.iter().filter(|t| !t.done.load(std::sync::atomic::Ordering::SeqCst)).collect();
+    let pending = still_turning(&DETACHED);
     if pending.is_empty() {
         return;
     }
+    // In the runtime's context, which their drop may need, and as a poll
+    // does, without waiting in the middle: the streams they let go of
+    // close on the threads of the pool.
     let _context = runtime().enter();
     super::io::held(|| pending.into_iter().for_each(|turning| turning.abandon()));
+}
+
+/// A library ends, its tasks ended, while its runtime of HTTP and the
+/// workers' poll still run: every future of the host ends and lets go of
+/// what it holds, as a connection whose TLS handshake waits for its client
+/// holds its socket and keeps itself. Left, it would hold them past the
+/// end, and the next start would poll it with the timers of a runtime
+/// gone, which panics. Until `allow_host_futures`, one started ends at
+/// once.
+pub(crate) fn end_host_futures() {
+    ENDING.store(true, std::sync::atomic::Ordering::SeqCst);
+    if lock(&IN_LIBRARY).is_empty() {
+        return;
+    }
+    // On a thread of the runtime: tokio's context keeps a thread-local
+    // that drops, which on the thread of the host that ends the library
+    // would keep it loaded while that thread lives. The streams they let
+    // go of close there too, after them, rather than on the pool, whose
+    // threads may all wait on what those streams hold, as a process's
+    // output that a reply reads through a pipe.
+    super::tasks::spawn_thread(None, || {
+        let pending = still_turning(&IN_LIBRARY);
+        super::io::held_here(|| {
+            if !pending.is_empty() {
+                let _context = runtime().enter();
+                pending.iter().for_each(|turning| turning.abandon());
+            }
+        });
+    })
+    .join();
+}
+
+/// The library starts again: its host's futures run, as at its first start,
+/// and those of its last life, which ended, are forgotten.
+pub(crate) fn allow_host_futures() {
+    lock(&IN_LIBRARY).clear();
+    ENDING.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// What wakes a future the workers poll at their turns.
@@ -1010,6 +1096,12 @@ impl std::task::Wake for Woken {
 impl super::tasks::Turned for Turning {
     fn turn(self: Arc<Self>) {
         self.queued.store(false, std::sync::atomic::Ordering::SeqCst);
+        // One that ended, as what a library's end woke after it ended its
+        // host's futures, turns to nothing: it would enter the runtime of
+        // HTTP of the library's next life to poll nothing.
+        if self.done.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         // A library's stop ends the HTTP runtime while a worker that has not
         // left yet may still take a turn: that turn builds no other runtime,
         // which nothing would end and whose threads would keep the library
@@ -1022,6 +1114,8 @@ impl super::tasks::Turned for Turning {
             },
             false => super::http::runtime(),
         };
+        #[cfg(test)]
+        self.entered.store(true, std::sync::atomic::Ordering::SeqCst);
         let _context = runtime.enter();
         self.run();
     }
@@ -1104,7 +1198,9 @@ impl<F: std::future::Future<Output = ()> + Send + 'static> hyper::rt::Executor<F
     fn execute(&self, future: F) {
         let Some(exchange) = self.0.upgrade() else { return };
         let stream = Turning::new();
-        stream.start(future);
+        if !stream.start(future) {
+            return;
+        }
         let mut streams = lock(&exchange.streams);
         streams.retain(|stream| !stream.done.load(std::sync::atomic::Ordering::SeqCst));
         streams.push(stream.clone());
@@ -2448,6 +2544,17 @@ mod tests {
         assert!(crate::http::running().is_none(), "the turn started another runtime");
         assert!(connection.done.load(SeqCst), "the connection did not end");
         assert!(super::lock(&connection.future).is_none() && super::lock(&connection.held).is_none());
+    }
+
+    /// A future that ended, as one a library's end ended and its wake left
+    /// among those the workers turn, turns to nothing: it enters no runtime
+    /// of HTTP, which the library's next life would build for it.
+    #[test]
+    fn an_ended_future_turns_without_entering_the_runtime() {
+        let turning = super::Turning::new();
+        turning.abandon();
+        crate::tasks::Turned::turn(turning.clone());
+        assert!(!turning.entered.load(std::sync::atomic::Ordering::SeqCst), "an ended future entered the runtime");
     }
 
     /// A stream that a connection lets go as it is polled, as the file a
