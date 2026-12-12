@@ -4,6 +4,13 @@ For when the failure does not say enough: to see what a program holds as it
 runs. Prefer `run`, `test` and `dump_read` when they answer; a debugger is for a
 value that is wrong with no panic to say where.
 
+For a crash or a hang, try `TONDO_CHECKS=1 ./program` on the same build,
+or `tondo test --checks` on the failing test. The runtime checks the heap,
+region lifetimes, scheduler and lock order. A cycle of locks fails with
+`P0019` even with `TONDO_LOCK_ORDER=off`. A dump keeps each task's recent
+waits and wakes. To check the scheduler, run without a chosen task order,
+recording or replay.
+
 ```tondo file=tax.to
 import std.console
 

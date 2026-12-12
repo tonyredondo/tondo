@@ -78,6 +78,8 @@ pub struct Options {
     /// `--heap-check`: a block the tests freed is unreadable, and the first
     /// touch of it ends them with where it was freed, `TONDO_HEAP_CHECK`.
     pub heap_check: bool,
+    /// `--checks` runs the tests with all five runtime checks.
+    pub checks: bool,
     pub codeowners: Codeowners,
     pub show_output: bool,
     pub allow_empty: bool,

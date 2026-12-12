@@ -126,6 +126,16 @@ before it is pushed, with a C compiler for the target in
 mode the other variables of `crates/tondo/tests/cases.rs` choose: one
 case in every mode is a loop over them.
 
+Run `TONDO_CASES_CHECKS=1 cargo test --workspace --test cases cases` in a
+separate pass. It runs each program with `TONDO_CHECKS=1`, as `tondo test
+--checks` does for tests. This checks heap blocks, region lifetimes,
+scheduler rules and the order of locks, and keeps each task's recent waits
+and wakes. A lock cycle raises `P0019`. A warning that heap blocks or
+regions went unchecked fails the case. Keep stalls, scheduled orders,
+recording and replay in their own passes. An imposed order, recording or
+replay turns off the scheduler checker. Keep `local.sh heap` for mimalloc
+and the runtime's claim assertions, which require a separate build.
+
 A change to the optimizer, the regions or the runtime is measured before it
 lands, not after: `tondo test bench/tondo <projects> --bench --compiler HEAD
 --baseline bench/baselines/table.json --regression-by instructions

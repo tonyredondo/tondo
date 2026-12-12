@@ -696,6 +696,9 @@ export function registerTesting(
     vscode.commands.registerCommand('tondo.lockOrderTests', () =>
       wholeRun(['test', '--lock-order'], 'Running the tests, looking at the order of locks'),
     ),
+    vscode.commands.registerCommand('tondo.checkTests', () =>
+      wholeRun(['test', '--checks'], 'Running the tests with runtime checks'),
+    ),
     // A search runs until it is stopped, from a notification.
     vscode.commands.registerCommand('tondo.fuzzTest', (test?: vscode.TestItem, chosen?: vscode.TestItem[]) => {
       const request = new vscode.TestRunRequest(included(test, chosen), undefined, fuzz);

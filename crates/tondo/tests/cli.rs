@@ -1229,7 +1229,8 @@ fn codes_of_a_test_run() {
     assert!(["P2001", "P2002", "P2005", "P2008"].iter().all(|code| said.contains(code)), "{said}");
 }
 
-/// Locks taken in opposite orders warn in any test, and fail with `--lock-order`.
+/// The test runner's default warning must not override a request for all
+/// checks, whether by option or through the environment.
 #[test]
 fn a_test_says_of_locks_in_opposite_orders() {
     let manifest: &[u8] = b"[package]\nname = \"app\"\n";
@@ -1244,6 +1245,20 @@ fn a_test_says_of_locks_in_opposite_orders() {
     assert!(said.contains("crossed ... ok") && said.contains("orders that can deadlock"), "{said}");
     let said = said_by(&dir, &["test", "--lock-order"]);
     assert!(said.contains("crossed ... FAILED") && said.contains("P0019"), "{said}");
+    let (_, error, status) = tondo(&dir, &["test", "--checks", "--checks"]);
+    assert_eq!(status, 2);
+    assert!(error.contains("--checks appears twice"), "{error}");
+    for flags in [&["--checks"][..], &["--heap-check", "--checks", "--lock-order"], &[]] {
+        let run = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .arg("test")
+            .args(flags)
+            .current_dir(&dir)
+            .env("TONDO_CHECKS", if flags.is_empty() { "1" } else { "0" })
+            .output()
+            .unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        assert!(!run.status.success() && said.contains("crossed ... FAILED") && said.contains("P0019"), "{said}");
+    }
 }
 
 /// The text of a diagnostic names its file from the current directory when

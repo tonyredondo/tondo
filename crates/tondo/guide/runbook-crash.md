@@ -95,7 +95,9 @@ run that makes it, with the stack that touched it and, under `freed at`, the
 one that freed it. 0 bytes into a block is the count of its object, kept or
 let go of after the object went. Report it with both stacks. It holds a page
 per block alive and checks up to 65,536 at once, which
-`TONDO_HEAP_CHECK_BLOCKS` raises.
+`TONDO_HEAP_CHECK_BLOCKS` raises. If the value could have outlived a
+region, run with `TONDO_CHECKS=1` or `tondo test --checks` to check both.
+Look on stderr for any blocks or regions that went unchecked.
 
 ## Fix it
 

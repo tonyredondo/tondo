@@ -7,6 +7,7 @@ few of them together, cheapest first.
 | The question | What answers it |
 | --- | --- |
 | Does it do what I meant, for these inputs? | a test with `assert`, beside the code |
+| Does it use memory after its lifetime or take locks in both orders? | `test` with `checks: true`, or `tondo test --checks` |
 | Do the errors say why? | the same test, comparing `err(...)` |
 | Is there an input that breaks it? | `testing.fuzz`, and `test` with `fuzz` to search |
 | Does a state machine keep its rules after any events, in any order? | `model.machine`, written by the tool `model` |

@@ -223,6 +223,7 @@ fn worker(
         .envs(run.bench.is_none().then_some(("TONDO_RACE", "1")))
         .envs(run.options.workers.map(|workers| ("TONDO_WORKERS", workers.to_string())))
         .envs(run.options.heap_check.then_some(("TONDO_HEAP_CHECK", "1")))
+        .envs(run.options.checks.then_some(("TONDO_CHECKS", "1")))
         // What a test that does not end was doing, unless it measures.
         .envs((run.bench.is_none() && stores.profiles.is_none()).then_some(("TONDO_DIAGNOSTICS", "1")))
         .env("TONDO_TEST_NONCE", &nonce)

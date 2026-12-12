@@ -2336,6 +2336,9 @@ Reglas:
   a los archivos que ella nombra, como `perf stat -o <archivo>`: la salida
   de los trabajadores la recoge el runner. Sí admite los tres selectores,
   sharding, orden y reporte `json`.
+- `--checks` corre el ejecutable de los tests con `TONDO_CHECKS=1` (toolchain
+  7.17), de modo que un ciclo en el orden de los locks falla con `P0019`
+  aunque el runner solo lo avisaría.
 - `--heap-check` corre el ejecutable de los tests con `TONDO_HEAP_CHECK=1`
   (toolchain 7.17): un test que toca un bloque del heap ya liberado, en el
   runtime o en el código de C al que llama, falla en ese toque, con la pila

@@ -13432,3 +13432,25 @@ own host left the library loaded or crashed 5 times before the change,
 and never after it. Which ends first at a library's stop, the
 workers or the HTTP runtime, and what of the host's futures is still
 queued then, are left to the change that rewrites the end of the stop.
+
+## One switch runs the checks that need no rebuild
+
+A crash can be a value read after its block was freed or after its
+region ended. A hang can be a cycle of locks, a lost wake or a worker
+that slept with work ready. To check all five without first guessing
+which, run the same executable with `TONDO_CHECKS=1`, or its tests with
+`tondo test --checks`.
+
+The runtime sets the five existing switches when it reads the environment
+at startup. Each hook still reads just its own setting. The checks take
+precedence over individual settings, including the test runner's warning
+for locks. The limit on live heap blocks still applies. A chosen task
+order, recording or replay still turns off the scheduler check. The
+switch itself chooses no order, stalls no thread and records no run.
+
+The cases run a separate pass with `TONDO_CASES_CHECKS=1`. A warning
+that heap blocks or regions went unchecked fails the case even when its
+output and exit status match. Taking locks in both orders fails with
+`P0019` before the two tasks in `panic_deadlock_locks.to` can deadlock.
+Its ordinary run still checks `P0013` and the exact graph of who waits
+for whom.

@@ -150,9 +150,16 @@ pub(crate) struct Config {
 /// The settings, read the first time, as the program starts.
 pub(crate) fn config() -> &'static Config {
     static CONFIG: OnceLock<Config> = OnceLock::new();
-    CONFIG.get_or_init(|| {
-        let os = |name: &str| std::env::var_os(name);
-        let text = |name: &str| std::env::var(name).ok();
+    CONFIG.get_or_init(|| Config::read(|name| std::env::var_os(name)))
+}
+
+impl Config {
+    /// `TONDO_CHECKS`: `1` turns on all five checks here, so each hook
+    /// still reads just its own setting. A limit on blocks still applies.
+    fn read(os: impl Fn(&str) -> Option<OsString>) -> Self {
+        let text = |name| os(name).and_then(|value| value.into_string().ok());
+        let checks = on(&os("TONDO_CHECKS"));
+        let check = |name| if checks { Some(OsString::from("1")) } else { os(name) };
         Config {
             diagnostics: os("TONDO_DIAGNOSTICS"),
             dump: os("TONDO_DUMP"),
@@ -161,9 +168,9 @@ pub(crate) fn config() -> &'static Config {
             dump_command: os("TONDO_DUMP_COMMAND"),
             panic_format: os("TONDO_PANIC_FORMAT"),
             heap_rate: text("TONDO_HEAP_RATE"),
-            lock_order: text("TONDO_LOCK_ORDER"),
+            lock_order: if checks { Some("fail".into()) } else { text("TONDO_LOCK_ORDER") },
             zones: text("TONDO_ZONES"),
-            wakes: os("TONDO_WAKES"),
+            wakes: check("TONDO_WAKES"),
             versions: os("TONDO_VERSIONS"),
             cache_domains: text("TONDO_CACHE_DOMAINS"),
             workers: text("TONDO_WORKERS"),
@@ -171,10 +178,10 @@ pub(crate) fn config() -> &'static Config {
             trace: os("TONDO_TRACE"),
             race: os("TONDO_RACE"),
             live_hold: os("TONDO_LIVE_HOLD"),
-            check_lifetimes: os("TONDO_CHECK_LIFETIMES"),
-            heap_check: os("TONDO_HEAP_CHECK"),
+            check_lifetimes: check("TONDO_CHECK_LIFETIMES"),
+            heap_check: check("TONDO_HEAP_CHECK"),
             heap_check_blocks: text("TONDO_HEAP_CHECK_BLOCKS"),
-            check_scheduler: os("TONDO_CHECK_SCHEDULER"),
+            check_scheduler: check("TONDO_CHECK_SCHEDULER"),
             stalls: os("TONDO_RT_STALLS"),
             stalls_note: os("TONDO_RT_STALLS_NOTE"),
             check_leaks: os("TONDO_RT_CHECK_LEAKS"),
@@ -202,7 +209,33 @@ pub(crate) fn config() -> &'static Config {
             meta_request: os("TONDO_META_REQUEST"),
             meta_response: os("TONDO_META_RESPONSE"),
         }
-    })
+    }
+}
+
+#[test]
+fn checks_override_the_individual_switches_and_keep_the_block_limit() {
+    for value in ["0", "1", "yes"] {
+        let settings = Config::read(|name| match name {
+            "TONDO_CHECKS" => Some(value.into()),
+            "TONDO_LOCK_ORDER" => Some("off".into()),
+            "TONDO_HEAP_CHECK_BLOCKS" => Some("7".into()),
+            "TONDO_HEAP_CHECK" | "TONDO_CHECK_LIFETIMES" | "TONDO_CHECK_SCHEDULER" | "TONDO_WAKES" => Some("0".into()),
+            _ => None,
+        });
+        let enabled = value == "1";
+        assert_eq!(on(&settings.heap_check), enabled);
+        assert_eq!(on(&settings.check_lifetimes), enabled);
+        assert_eq!(on(&settings.check_scheduler), enabled);
+        assert_eq!(on(&settings.wakes), enabled);
+        assert_eq!(settings.lock_order.as_deref(), Some(if enabled { "fail" } else { "off" }));
+        assert_eq!(settings.heap_check_blocks.as_deref(), Some("7"));
+        assert!(
+            settings.stalls.is_none()
+                && settings.schedule.is_none()
+                && settings.record.is_none()
+                && settings.replay.is_none()
+        );
+    }
 }
 
 /// Whether a variable read as it started was `1`.

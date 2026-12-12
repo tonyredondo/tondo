@@ -280,6 +280,16 @@ fn a_run_times_the_program_and_not_its_build() {
 }
 
 #[test]
+fn checks_reach_the_test_executable() {
+    let tests = "import std.env\n\ntest checked {\n    assert((env.get(\"TONDO_CHECKS\") ?? \"\") == \"1\")\n}\n";
+    let dir = project("mcp_checks", &[("src/main.to", "fn main() {}\n"), ("src/main_test.to", tests)]);
+    let mut agent = Agent::start_with(&dir, &[("TONDO_CHECKS", Path::new("0"))]);
+    let (tested, text) = agent.call("test", json!({ "checks": true }));
+    assert_eq!(tested["report"]["summary"]["passed"], 1, "{text}");
+    agent.stop();
+}
+
+#[test]
 fn runs_tests_and_debugs() {
     let dir = project("mcp_run", &[("src/main.to", ECHO), ("src/main_test.to", TESTS)]);
     let mut agent = Agent::start(&dir);
