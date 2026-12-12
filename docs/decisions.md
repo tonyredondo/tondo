@@ -410,6 +410,12 @@ takes the lock and runs the ordinary operation on a loan of the state.
 Taking a lock the task already holds panics with `P0014` instead of
 hanging.
 
+When `ready` returns false, it has only seen a copy. Waking the other
+waiters then made two false predicates wake each other forever. The
+task registers before giving up the lock and wakes only those waiting
+to take it. The next writer wakes the predicates. In sync_ready.to two
+tasks waiting for one change each check the value twice.
+
 ## 2026-10-21 — Shared collections are built for contention
 
 A collection behind one lock is something any program can write; the
