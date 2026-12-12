@@ -300,18 +300,30 @@ pub unsafe extern "C" fn tondo_rt_main(
 /// that a test that would wait for good fails instead. True in that
 /// process, where the test goes on; out of it, false, after `check` read
 /// how the process ended and what it wrote on its standard output and
-/// error. A test that ends its process with a fault writes no dump into the
-/// user's cache.
+/// error. The process is marked with the test's path, which only that test
+/// takes for its own, so that a mark inherited from elsewhere runs no
+/// test in place; its standard input is at its end; and a test that ends
+/// its process with a fault writes no dump into the user's cache, and
+/// leaves no core.
 #[cfg(test)]
 pub(crate) fn alone_in_process(path: &str, check: impl FnOnce(std::process::ExitStatus, &str, &str)) -> bool {
     use std::io::Read;
-    if std::env::var_os("TONDO_TEST_ALONE").is_some() {
+    if std::env::var_os("TONDO_TEST_ALONE").is_some_and(|alone| alone == path) {
+        // A test that ends its process on purpose leaves no core, which a
+        // system that keeps them takes seconds and room to keep. Linux
+        // notes the crash under a limit of 0 still; a process that cannot
+        // be dumped it does not.
+        let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) }, 0, "the limit of cores was not set");
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        assert_eq!(unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) }, 0, "the process stayed one to dump");
         return true;
     }
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", path, "--test-threads", "1", "--nocapture"])
-        .env("TONDO_TEST_ALONE", "1")
+        .env("TONDO_TEST_ALONE", path)
         .env("TONDO_DUMP", "off")
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -342,6 +354,14 @@ pub(crate) fn alone_in_process(path: &str, check: impl FnOnce(std::process::Exit
     };
     check(status, &out, &err);
     false
+}
+
+/// Whether a process ended as a fault of the runtime ends it, by `abort`,
+/// rather than by a panic of the test or an exit.
+#[cfg(test)]
+pub(crate) fn aborted(status: std::process::ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal() == Some(libc::SIGABRT)
 }
 
 /// `alone_in_process` of a test that passes there and, with `said`, says

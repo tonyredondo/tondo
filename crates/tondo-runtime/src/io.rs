@@ -2530,7 +2530,7 @@ mod tests {
         use std::sync::atomic::Ordering::SeqCst;
         let path = format!("io::tests::{name}");
         if !crate::alone_in_process(&path, |status, out, err| {
-            assert!(!status.success(), "the close refused a thread did not end the program:\n{out}\n{err}");
+            assert!(crate::aborted(status), "the close refused a thread did not end the program:\n{out}\n{err}");
             assert!(err.contains("cannot start a thread"), "the program did not say why it ended:\n{err}");
         }) {
             return;
@@ -2613,7 +2613,7 @@ mod tests {
         if !crate::alone_in_process(&path, |status, out, err| match at_end {
             true => assert!(status.success() && out.contains("1 passed"), "the test failed:\n{out}\n{err}"),
             false => {
-                assert!(!status.success(), "the refused start did not end the program:\n{out}\n{err}");
+                assert!(crate::aborted(status), "the refused start did not end the program:\n{out}\n{err}");
                 assert!(err.contains("cannot start a thread"), "the program did not say why it ended:\n{err}");
                 assert!(out.contains("the job was queued"), "the program ended before the job was queued:\n{out}");
             }
@@ -2666,7 +2666,17 @@ mod tests {
         crate::tasks::THREADS_HELD.store(false, SeqCst);
         submitting.join().unwrap();
         crate::tasks::THREADS_REFUSED.store(false, SeqCst);
-        assert!(!set_within(&ran, std::time::Duration::from_millis(100)), "the job ran with no thread");
+        {
+            // The pool's one thread is busy and none starts: nothing runs
+            // the job until the drain.
+            let pool = super::locked_pool();
+            assert_eq!(
+                (pool.jobs.len(), pool.threads, pool.idle, pool.starting),
+                (1, 1, 0, 0),
+                "the job queued had a thread"
+            );
+        }
+        assert!(!*ran.0.lock().unwrap(), "the job ran with no thread");
         let drained = draining();
         assert!(set_within(&ran, BOUND), "the drain did not run the job within 10 s");
         set(&second_until);
@@ -2756,7 +2766,7 @@ mod tests {
         let drained = draining();
         while super::DRAIN_TURNS.load(SeqCst) < turns + 2 {
             assert!(drained.try_recv().is_err(), "the drain returned while a close ran alone");
-            assert!(since.elapsed() < 2 * BOUND, "the drain did not decide within 10 s");
+            assert!(since.elapsed() < 2 * BOUND, "the drain did not decide twice within 20 s of the test's start");
             std::thread::yield_now();
         }
         assert!(drained.try_recv().is_err(), "the drain returned while a close ran alone");

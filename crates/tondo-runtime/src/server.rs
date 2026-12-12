@@ -2667,6 +2667,44 @@ mod tests {
         crate::LIBRARY.store(false, SeqCst);
     }
 
+    /// A library's end ends its host's futures in the runtime of HTTP when
+    /// one runs, as what they hold, as a connection of tokio's, may need
+    /// its context to drop.
+    #[test]
+    fn a_librarys_end_ends_its_futures_in_the_runtime_of_http_that_runs() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
+        if !crate::passes_alone("server::tests::a_librarys_end_ends_its_futures_in_the_runtime_of_http_that_runs", None)
+        {
+            return;
+        }
+        /// Says, as it drops, whether it dropped in a runtime's context:
+        /// 1 for none, 2 for one.
+        struct Dropped(Arc<AtomicU8>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.store(1 + u8::from(tokio::runtime::Handle::try_current().is_ok()), SeqCst);
+            }
+        }
+        crate::LIBRARY.store(true, SeqCst);
+        let _ = crate::http::runtime();
+        let dropped = Arc::new(AtomicU8::new(0));
+        let turning = super::Turning::new();
+        let held = Dropped(dropped.clone());
+        assert!(
+            turning.start(async move {
+                let _held = held;
+                std::future::pending::<()>().await
+            }),
+            "the future did not start"
+        );
+        super::end_host_futures();
+        assert!(turning.done.load(SeqCst), "the future still turning did not end");
+        assert_eq!(dropped.load(SeqCst), 2, "the future ended out of the runtime of HTTP that runs");
+        super::allow_host_futures();
+        crate::LIBRARY.store(false, SeqCst);
+    }
+
     /// A wake of a future that ended, as one that what it waited on gives
     /// while a library's end ends it, queues it for no turn of the workers.
     #[test]
