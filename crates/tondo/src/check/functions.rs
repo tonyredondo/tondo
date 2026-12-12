@@ -927,7 +927,7 @@ impl<'a> Checker<'a> {
         // The loans a `defer` block keeps, lent from its captures.
         for &(index, lent) in cx.loans_kept.iter().rev() {
             let place = hir::Place { local: env, path: vec![hir::PlaceStep::Field(index)] };
-            body.stmts.insert(0, hir::Stmt::Lend { local: lent, place });
+            body.stmts.insert(0, hir::Stmt::Lend { local: lent, place, argument: None });
         }
         if let Some(outer) = outer_naming {
             self.naming = outer;
@@ -1000,15 +1000,23 @@ impl<'a> Checker<'a> {
                 self.closure_parts(cx, (&[], None, block), Some(unit), (true, false), false, span)
             }
             ast::Defer::Call(call) => {
-                if !matches!(call.kind, ast::ExprKind::Call { .. }) {
+                let ast::ExprKind::Call { args, .. } = &call.kind else {
                     self.diags.error(
                         "E1410",
                         call.span,
                         "`defer` takes a call, such as `defer close(file)`, or a block",
                     );
                     return None;
-                }
+                };
                 let value = self.expr(cx, call, Some(Ty::UNIT));
+                if let Some(arg) = args.iter().find(|arg| arg.mode == ast::Mode::Ref) {
+                    self.diags.error(
+                        "E1410",
+                        arg.span,
+                        "a deferred call cannot borrow: pass a value or use a `defer { ... }` block",
+                    );
+                    return None;
+                }
                 if value.ty != Ty::UNIT && !self.types.has_error(value.ty) {
                     let message = format!(
                         "a deferred call must return `Unit` and cannot fail, but this one returns {}; handle it in `defer {{ ... }}`",
@@ -1030,6 +1038,7 @@ impl<'a> Checker<'a> {
     /// The closure of `defer call(args)`: its operands are evaluated now
     /// and the call is made at the end of the scope.
     pub(super) fn deferred_call(&mut self, call: hir::Expr, span: Span) -> Option<hir::Expr> {
+        let (stmts, call) = Self::call_parts(call);
         let args = match &call.kind {
             hir::ExprKind::Call(_, _, args) | hir::ExprKind::CallValue(_, args) => args,
             hir::ExprKind::Error => return None,
@@ -1038,12 +1047,12 @@ impl<'a> Checker<'a> {
                 return None;
             }
         };
-        if args.iter().any(|a| matches!(a.kind, hir::ExprKind::Loan(_))) {
+        if args.iter().any(|a| matches!(a.kind, hir::ExprKind::Loan(_) | hir::ExprKind::Region(..))) {
             self.diags.error("E1410", span, "a deferred call cannot borrow: loans end before the scope does");
             return None;
         }
         let name = format!("defer in {}", self.naming);
-        Some(self.call_closure(call, &name, span))
+        Some(Self::with_arguments(stmts, self.call_closure(call, &name, span)))
     }
 
     /// A closure that makes `call` later with its callee and arguments,
@@ -1262,15 +1271,8 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn spawn_call(&mut self, call: hir::Expr, span: Span) -> hir::Expr {
+        let (stmts, call) = Self::call_parts(call);
         match call.kind {
-            // Named arguments are evaluated in order before the call.
-            hir::ExprKind::Block(mut block) if block.tail.is_some() => {
-                let tail = self.spawn_call(*block.tail.take().unwrap(), span);
-                block.ty = tail.ty;
-                let ty = tail.ty;
-                block.tail = Some(Box::new(tail));
-                Self::mk(hir::ExprKind::Block(block), ty, span)
-            }
             hir::ExprKind::Call(_, _, ref args) | hir::ExprKind::CallValue(_, ref args) => {
                 if args.iter().any(|a| matches!(a.kind, hir::ExprKind::Loan(_) | hir::ExprKind::Region(..))) {
                     let message = "a task cannot borrow: this call lends a place with `mut` or `var`; make the task return the new value instead";
@@ -1314,7 +1316,7 @@ impl<'a> Checker<'a> {
                 let erased = self.types.intern(TyKind::Fn(Vec::new(), result, false, Vec::new(), false));
                 let erased = Self::mk(hir::ExprKind::Erase(Box::new(closure), FnId(body)), erased, span);
                 let join = self.types.handle(Handle::Join, result);
-                Self::mk(hir::ExprKind::Spawn(Box::new(erased)), join, span)
+                Self::with_arguments(stmts, Self::mk(hir::ExprKind::Spawn(Box::new(erased)), join, span))
             }
             hir::ExprKind::Error => Self::error_expr(span),
             _ => {

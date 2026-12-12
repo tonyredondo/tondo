@@ -1162,8 +1162,7 @@ impl<'a> Checker<'a> {
         let (ty, callee_span, result) = (callee.ty, callee.span, call.ty);
         let read = Self::mk(hir::ExprKind::Local(local), ty, callee_span);
         let call = Self::mk(hir::ExprKind::CallValue(Box::new(read), values), result, span);
-        let block = hir::Block { stmts: vec![hir::Stmt::Let(local, callee)], tail: Some(Box::new(call)), ty: result };
-        Self::mk(hir::ExprKind::Block(block), result, span)
+        Self::with_arguments(vec![hir::Stmt::Let(local, callee)], call)
     }
 
     /// Whether a value expression reads a place.
@@ -3856,49 +3855,32 @@ impl<'a> Checker<'a> {
         {
             return Self::mk(hir::ExprKind::Str(text), Ty::STRING, span);
         }
-        // A function of `std.cpu.x64` or `std.cpu.arm64` is its instruction,
-        // where the call is (standard library 14.47).
-        if let Callee::Fn(id) = callee
-            && let Some(&instruction) = self.instructions.get(&id)
-            && slots.iter().all(Option::is_some)
-        {
-            let args: Vec<hir::Expr> = slots.iter().map(|slot| values[slot.unwrap()].take().unwrap()).collect();
-            if instruction == crate::instructions::Instruction::Pclmulqdq {
-                self.check_halves(&args[2]);
+        // A call has two orders (5.12). The receiver and the supplied
+        // expressions run in written order. Only then do their values fill
+        // the parameter slots. A call already in order needs no bindings.
+        let mut receiver = receiver;
+        let mut stmts = Vec::new();
+        let indices = slots.iter().flatten().chain(&pack).chain(&spread);
+        if !indices.is_sorted() {
+            if let Some(value) = &mut receiver {
+                self.save_argument(cx, value, receiver_shared, &mut stmts);
             }
-            self.instructions_used.insert(instruction);
-            let result = signature.result;
-            return Self::mk(
-                hir::ExprKind::Call(hir::Callee::Std(StdFn::Cpu(instruction)), Vec::new(), args),
-                result,
-                span,
-            );
-        }
-        // `format.apply` writes an integer or a float as one, as an
-        // interpolation does (standard library 10.6).
-        if let Callee::Fn(id) = callee
-            && self.is_std_fn(id, "format", "format.apply")
-            && let &[Some(value), Some(spec)] = slots.as_slice()
-            && let Some(typed) = self.typed_apply(type_args[0])
-        {
-            let (value, spec) = (values[value].take().unwrap(), values[spec].take().unwrap());
-            let result = self.types.subst(signature.result, &inference.map);
-            return self.apply_typed(typed, value, spec, result, span);
+            for (index, value) in values.iter_mut().enumerate() {
+                let shared = mode_of(index) == ast::Mode::Ref;
+                self.save_argument(cx, value.as_mut().unwrap(), shared, &mut stmts);
+            }
         }
         let result = self.types.subst(signature.result, &inference.map);
-        let mut ordered: Vec<(Option<usize>, hir::Expr)> = Vec::new();
-        if let Some(receiver) = receiver {
-            ordered.push((None, receiver));
-        }
+        let mut ordered: Vec<hir::Expr> = receiver.into_iter().collect();
         for (position, slot) in slots.into_iter().enumerate() {
             match slot {
-                Some(index) => ordered.push((Some(index), values[index].take().unwrap())),
+                Some(index) => ordered.push(values[index].take().unwrap()),
                 None => {
                     let mut value =
                         signature.defaults[first + position].clone().expect("an omitted argument has a default");
                     self.instantiate(&mut value, &inference.map);
                     value.span = span;
-                    ordered.push((None, value));
+                    ordered.push(value);
                 }
             }
         }
@@ -3927,43 +3909,96 @@ impl<'a> Checker<'a> {
                 }
                 None => Self::mk(hir::ExprKind::Array(items), array, span),
             };
-            ordered.push((pack.first().copied().or(spread), value));
+            ordered.push(value);
         }
-        // Named arguments out of declaration order are evaluated into
-        // temporaries first, in the order they are written.
-        let in_order = ordered.iter().filter_map(|(i, _)| *i).collect::<Vec<_>>().is_sorted();
-        if in_order {
-            let args = ordered.into_iter().map(|(_, value)| value).collect();
-            return Self::mk(hir::ExprKind::Call(callee, type_args, args), result, span);
-        }
-        let mut stmts = Vec::new();
-        let mut args = Vec::new();
-        for (index, value) in &mut ordered {
-            let mut value = std::mem::replace(value, Self::error_expr(span));
-            match (index, &mut value.kind) {
-                (Some(index), hir::ExprKind::Region(_, bounds)) => {
-                    // A region is lent where the call is; its bounds are
-                    // evaluated where they are written.
-                    for bound in bounds.iter_mut().flatten() {
-                        let local = self.hidden_local(cx, bound.ty);
-                        let read = Self::mk(hir::ExprKind::Local(local), bound.ty, bound.span);
-                        stmts.push((*index, hir::Stmt::Let(local, std::mem::replace(&mut **bound, read))));
-                    }
-                    args.push(value);
-                }
-                (Some(index), kind) if !matches!(kind, hir::ExprKind::Loan(_)) => {
-                    let local = self.hidden_local(cx, value.ty);
-                    args.push(Self::mk(hir::ExprKind::Local(local), value.ty, value.span));
-                    stmts.push((*index, hir::Stmt::Let(local, value)));
-                }
-                _ => args.push(value),
+        // Special calls use the same evaluation plan.
+        let call = if let Callee::Fn(id) = callee
+            && let Some(&instruction) = self.instructions.get(&id)
+        {
+            if instruction == crate::instructions::Instruction::Pclmulqdq {
+                self.check_halves(&ordered[2]);
             }
+            self.instructions_used.insert(instruction);
+            let cpu = Callee::Std(StdFn::Cpu(instruction));
+            Self::mk(hir::ExprKind::Call(cpu, Vec::new(), ordered), result, span)
+        } else if let Callee::Fn(id) = callee
+            && self.is_std_fn(id, "format", "format.apply")
+            && let Some(typed) = self.typed_apply(type_args[0])
+        {
+            let [value, spec] = ordered.try_into().unwrap_or_else(|_| unreachable!("format.apply takes two arguments"));
+            self.apply_typed(typed, value, spec, result, span)
+        } else {
+            Self::mk(hir::ExprKind::Call(callee, type_args, ordered), result, span)
+        };
+        Self::with_arguments(stmts, call)
+    }
+
+    /// Keep evaluation outside the invocation. A deferred or spawned call
+    /// replaces only the tail with the construction of its captures.
+    pub(super) fn with_arguments(stmts: Vec<hir::Stmt>, call: hir::Expr) -> hir::Expr {
+        if stmts.is_empty() {
+            return call;
         }
-        stmts.sort_by_key(|(index, _)| *index);
-        let call = Self::mk(hir::ExprKind::Call(callee, type_args, args), result, span);
-        let block =
-            hir::Block { stmts: stmts.into_iter().map(|(_, s)| s).collect(), tail: Some(Box::new(call)), ty: result };
-        Self::mk(hir::ExprKind::Block(block), result, span)
+        let (ty, span) = (call.ty, call.span);
+        let block = hir::Block { stmts, tail: Some(Box::new(call)), ty };
+        Self::mk(hir::ExprKind::Block(block), ty, span)
+    }
+
+    pub(super) fn call_parts(mut call: hir::Expr) -> (Vec<hir::Stmt>, hir::Expr) {
+        let mut stmts = Vec::new();
+        while let hir::ExprKind::Block(block) = &mut call.kind
+            && let Some(tail) = block.tail.take()
+        {
+            stmts.append(&mut block.stmts);
+            call = *tail;
+        }
+        (stmts, call)
+    }
+
+    fn save_argument(&mut self, cx: &mut FnCx, value: &mut hir::Expr, shared: bool, stmts: &mut Vec<hir::Stmt>) {
+        use hir::ExprKind as E;
+        let borrowed = shared && !self.types.is_copy(value.ty);
+        match &mut value.kind {
+            E::Loan(place) | E::Region(place, _) => {
+                // Keep the place itself for overlap checks and writeback.
+                // Looking up a map entry can run its default here.
+                if !place.path.is_empty() {
+                    let local = self.hidden_local(cx, value.ty);
+                    let place = std::mem::replace(place, hir::Place { local, path: Vec::new() });
+                    stmts.push(hir::Stmt::Lend { local, place, argument: Some(value.span) });
+                }
+                if let E::Region(_, bounds) = &mut value.kind {
+                    for bound in bounds.iter_mut().flatten() {
+                        self.save_argument(cx, bound, false, stmts);
+                    }
+                }
+                return;
+            }
+            // A shared read of an affine place must not move its owner.
+            E::Local(_) if borrowed => return,
+            E::Field(base, _) | E::Retype(base) | E::RefValue(base) if borrowed => {
+                self.save_argument(cx, base, true, stmts);
+                return;
+            }
+            E::Index(base, index) if borrowed => {
+                self.save_argument(cx, base, true, stmts);
+                self.save_argument(cx, index, false, stmts);
+                return;
+            }
+            E::Slice(base, bounds) if borrowed => {
+                self.save_argument(cx, base, true, stmts);
+                for bound in bounds.iter_mut().flatten() {
+                    self.save_argument(cx, bound, false, stmts);
+                }
+                return;
+            }
+            // Instructions that require a literal still see the literal.
+            E::Int(_) => return,
+            _ => {}
+        }
+        let local = self.hidden_local(cx, value.ty);
+        let read = Self::mk(E::Local(local), value.ty, value.span);
+        stmts.push(hir::Stmt::Let(local, std::mem::replace(value, read)));
     }
 
     /// One argument as written, before its parameter type is final; a

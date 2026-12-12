@@ -1,0 +1,86 @@
+import std.console
+
+type Meter = {
+    n: Int
+}
+
+fn start(): Meter {
+    console.println("receiver")
+    Meter { n: 10 }
+}
+
+fn mark(n: Int): Int {
+    console.println("arg {n}")
+    n
+}
+
+fn Meter.show(self, a: Int, b: Int) {
+    console.println("{self.n} {a} {b}")
+}
+
+fn log(a: Int, b: Int) {
+    console.println("{a} {b}")
+}
+
+fn stop(): Int ! String {
+    fail "argument"
+}
+
+fn register(): !String {
+    defer log(b: mark(2), a: mark(1))
+    defer start().show(b: stop()?, a: mark(9))
+}
+
+fn leave(early: Bool) {
+    defer log(b: 4, a: 3)
+    defer start().show(b: mark(2), a: mark(1))
+    console.println("body")
+    if early {
+        return
+    }
+    panic("unwind")
+}
+
+fn send(out: Sender[Int], value: Int) {
+    out.send(value)
+}
+
+fn main() {
+    leave(true)
+    match recover { leave(false) } {
+        ok(_) => console.println("missed panic")
+        err(problem) => console.println(problem.message)
+    }
+    match register() {
+        ok(_) => console.println("missed failure")
+        err(reason) => console.println(reason)
+    }
+    let (out, inbox) = channel[Int](1)
+    {
+        defer send(value: mark(5), out: out)
+        console.println("before")
+    }
+    console.println("{inbox.receive()}")
+}
+
+// expect-stdout: receiver
+// expect-stdout: arg 2
+// expect-stdout: arg 1
+// expect-stdout: body
+// expect-stdout: 10 1 2
+// expect-stdout: 3 4
+// expect-stdout: receiver
+// expect-stdout: arg 2
+// expect-stdout: arg 1
+// expect-stdout: body
+// expect-stdout: 10 1 2
+// expect-stdout: 3 4
+// expect-stdout: unwind
+// expect-stdout: arg 2
+// expect-stdout: arg 1
+// expect-stdout: receiver
+// expect-stdout: 1 2
+// expect-stdout: argument
+// expect-stdout: arg 5
+// expect-stdout: before
+// expect-stdout: some(5)

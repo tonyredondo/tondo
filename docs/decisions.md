@@ -15150,3 +15150,22 @@ of their own, and the one that drains on a signal is there: `App.listen`, or
 of `stop` says so.
 
 http_stop_in_a_defer_after_a_panic.to holds it.
+
+## A call evaluates its operands before putting them in parameter order
+
+In `make().show(b: second(), a: first())`, the receiver comes first,
+then `second()`, then `first()` (5.12). The checker used to bind only
+the two named arguments and leave `make()` in the call. A `defer`
+rejected the resulting block, even though its last expression was a call.
+
+When the orders differ, the checker now binds the receiver and the supplied
+arguments in written order. A loan keeps its place. The indices, map
+lookups and region bounds are fixed at that point, so the call can still
+check for overlap and write through to the original collection. A shared
+read of an affine value leaves its owner in place.
+
+Only the final call uses parameter order. For `defer` and `spawn` the
+checker replaces that call with the construction of its captures. The
+operands still run in the enclosing scope. If one fails, no cleanup or
+task has been registered. The cases `named_order`, `named_borrow`,
+`named_defer` and `named_defer_errors` exercise these rules.

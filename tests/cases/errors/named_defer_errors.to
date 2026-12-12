@@ -1,0 +1,13 @@
+fn read(_value: ref Int) {}
+
+fn change(_a: Int, _b: mut Array[Int]) {}
+
+fn main() {
+    let n = 1
+    defer read(ref n)
+    var values = [1, 2]
+    defer change(_b: mut values[0:1], _a: 2)
+}
+
+// expect-error: E1410 a deferred call cannot borrow
+// expect-error: E1410 a deferred call cannot borrow

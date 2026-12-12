@@ -1,0 +1,42 @@
+// Reordering a shared argument keeps its owner available.
+import std.console
+
+fn mark(n: Int): Int {
+    console.println("arg {n}")
+    n
+}
+
+fn inspect(a: Int, sender: ref Sender[Int]) {
+    console.println("{a} {sender.isClosed()}")
+}
+
+fn pair(left: mut Int, right: mut Int) {
+    left += 1
+    right += 1
+}
+
+fn main() {
+    let (out, inbox) = channel[Int]()
+    inspect(sender: ref out, a: mark(4))
+    out.close()
+    console.println("{inbox.isClosed()}")
+
+    // The paths fixed in source order still refer to the same array.
+    var xs = [1, 2]
+    pair(right: mut xs[mark(1)], left: mut xs[mark(0)])
+    console.println("{xs}")
+    match recover { pair(right: mut xs[mark(1)], left: mut xs[mark(-1)]) } {
+        ok(_) => console.println("missed overlap")
+        err(problem) => console.println(problem.message)
+    }
+}
+
+// expect-stdout: arg 4
+// expect-stdout: 4 false
+// expect-stdout: true
+// expect-stdout: arg 1
+// expect-stdout: arg 0
+// expect-stdout: [2, 3]
+// expect-stdout: arg 1
+// expect-stdout: arg -1
+// expect-stdout: one call cannot lend an element twice: two of its arguments reach index 1 of the same array

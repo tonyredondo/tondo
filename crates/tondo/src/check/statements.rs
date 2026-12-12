@@ -1839,7 +1839,7 @@ impl<'a> Checker<'a> {
     /// its part of the element at `place`.
     pub(super) fn lends(&mut self, pattern: &hir::Pattern, place: hir::Place, out: &mut Vec<hir::Stmt>) {
         match &pattern.kind {
-            hir::PatKind::Binding(local) => out.push(hir::Stmt::Lend { local: *local, place }),
+            hir::PatKind::Binding(local) => out.push(hir::Stmt::Lend { local: *local, place, argument: None }),
             hir::PatKind::Fields(items) => {
                 for (index, item) in items.iter().enumerate() {
                     let mut part = place.clone();

@@ -334,6 +334,9 @@ pub enum Stmt {
     Lend {
         local: LocalId,
         place: Place,
+        /// A reordered argument records the path now, and takes the
+        /// address only at the call, after all arguments have run.
+        argument: Option<Span>,
     },
     /// `with Context { ... }`: the context `context` has `value`, a `Ref`
     /// of its record, for the rest of the block (11.16).

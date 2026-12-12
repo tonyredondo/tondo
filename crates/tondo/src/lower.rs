@@ -651,6 +651,7 @@ struct Builder<'a> {
     blocks: Vec<(Vec<Statement>, Option<Terminator>)>,
     current: BlockId,
     hir_locals: Vec<Option<Local>>,
+    argument_places: HashMap<LocalId, Place>,
     /// What leaving each lexical scope does, in reverse order: release
     /// owned bindings and run `defer` cleanups.
     scopes: Vec<Vec<Exit>>,
@@ -749,6 +750,7 @@ fn lower_function(
         blocks: Vec::new(),
         current: BlockId(0),
         hir_locals: vec![None; function.locals.len()],
+        argument_places: HashMap::new(),
         scopes: Vec::new(),
         frames: vec![Vec::new()],
         loops: Vec::new(),
@@ -2469,10 +2471,15 @@ impl Builder<'_> {
                     self.scopes.last_mut().unwrap().push(Exit::Release(local));
                 }
             }
-            hir::Stmt::Lend { local, place } => {
+            hir::Stmt::Lend { local, place, argument } => {
                 let place = self.place(place.local, &place.path);
-                let local = self.bind(*local);
-                self.push(Statement::Lend(local, place));
+                if let Some(span) = argument {
+                    let place = self.frozen(place, *span);
+                    self.argument_places.insert(*local, place);
+                } else {
+                    let local = self.bind(*local);
+                    self.push(Statement::Lend(local, place));
+                }
             }
             // The context has a new value until the block ends, which
             // restores what the call saved (11.16).
@@ -2812,6 +2819,10 @@ impl Builder<'_> {
     }
 
     fn place(&mut self, local: LocalId, path: &[hir::PlaceStep]) -> Place {
+        if let Some(place) = self.argument_places.get(&local) {
+            debug_assert!(path.is_empty());
+            return place.clone();
+        }
         let mut place = Place::local(self.bind(local));
         for step in path {
             place = match step {
@@ -3576,6 +3587,7 @@ fn stmt_span(stmt: &hir::Stmt) -> Span {
         | hir::Stmt::Fail(value)
         | hir::Stmt::Return(Some(value)) => value.span,
         hir::Stmt::Assign { span, .. }
+        | hir::Stmt::Lend { argument: Some(span), .. }
         | hir::Stmt::AssignSlice { span, .. }
         | hir::Stmt::LockSync { span, .. }
         | hir::Stmt::ContextSet { span, .. }

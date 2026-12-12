@@ -1,0 +1,153 @@
+// The same operands go into parameter slots, in every written order.
+import std.console
+import std.format
+
+type Meter = {
+    n: Int
+}
+
+fn start(): Meter {
+    console.println("receiver")
+    Meter { n: 10 }
+}
+
+fn mark(n: Int): Int {
+    console.println("arg {n}")
+    n
+}
+
+fn Meter.show(self, a: Int, b: Int, c: Int = 3) {
+    console.println("{self.n} {a} {b} {c}")
+}
+
+fn Meter.add(mut self, a: Int, b: Int) {
+    self.n += a + b
+}
+
+fn change(a: Int, b: mut Array[Int]) {
+    b[0] += a
+}
+
+fn pack(first: Int, rest: ...Int) {
+    console.println("{first} {rest}")
+}
+
+fn extra(): Array[Int] {
+    [mark(2), mark(3)]
+}
+
+fn initial(): Meter {
+    console.println("default")
+    Meter { n: 0 }
+}
+
+fn spec(): String {
+    console.println("spec")
+    "03"
+}
+
+fn stop(): Meter {
+    panic("receiver")
+}
+
+fn main() {
+    start().show(a: mark(1), b: mark(2), c: mark(3))
+    start().show(a: mark(1), c: mark(3), b: mark(2))
+    start().show(b: mark(2), a: mark(1), c: mark(3))
+    start().show(b: mark(2), c: mark(3), a: mark(1))
+    start().show(c: mark(3), a: mark(1), b: mark(2))
+    start().show(c: mark(3), b: mark(2), a: mark(1))
+    let meter = start()
+    let third = mark(3)
+    let second = mark(2)
+    let first = mark(1)
+    meter.show(first, second, third)
+    let job = spawn start().show(b: mark(2), a: mark(1))
+    job.wait()
+
+    match format.apply(spec: spec(), value: mark(7)) {
+        ok(text) => console.println(text)
+        err(_) => console.println("bad format")
+    }
+    pack(rest: ...extra(), first: mark(1))
+
+    var numbers = [Meter { n: 10 }]
+    numbers[mark(0)].add(b: mark(2), a: mark(1))
+    console.println("{numbers[0].n}")
+    var counts: Map[Int, Meter] = [:]
+    counts[mark(0), default: initial()].add(b: mark(2), a: mark(1))
+    counts[mark(0), default: initial()].add(b: mark(2), a: mark(1))
+    console.println("{(counts[0] ?? Meter { n: 0 }).n}")
+    var grid = [[1, 2, 3]]
+    change(b: mut grid[mark(0)][mark(1):mark(2)], a: mark(3))
+    console.println("{grid}")
+    match recover { stop().show(b: mark(2), a: mark(1)) } {
+        ok(_) => console.println("missed panic")
+        err(problem) => console.println("caught {problem.message}")
+    }
+}
+
+// expect-stdout: receiver
+// expect-stdout: arg 1
+// expect-stdout: arg 2
+// expect-stdout: arg 3
+// expect-stdout: 10 1 2 3
+// expect-stdout: receiver
+// expect-stdout: arg 1
+// expect-stdout: arg 3
+// expect-stdout: arg 2
+// expect-stdout: 10 1 2 3
+// expect-stdout: receiver
+// expect-stdout: arg 2
+// expect-stdout: arg 1
+// expect-stdout: arg 3
+// expect-stdout: 10 1 2 3
+// expect-stdout: receiver
+// expect-stdout: arg 2
+// expect-stdout: arg 3
+// expect-stdout: arg 1
+// expect-stdout: 10 1 2 3
+// expect-stdout: receiver
+// expect-stdout: arg 3
+// expect-stdout: arg 1
+// expect-stdout: arg 2
+// expect-stdout: 10 1 2 3
+// expect-stdout: receiver
+// expect-stdout: arg 3
+// expect-stdout: arg 2
+// expect-stdout: arg 1
+// expect-stdout: 10 1 2 3
+// expect-stdout: receiver
+// expect-stdout: arg 3
+// expect-stdout: arg 2
+// expect-stdout: arg 1
+// expect-stdout: 10 1 2 3
+// expect-stdout: receiver
+// expect-stdout: arg 2
+// expect-stdout: arg 1
+// expect-stdout: 10 1 2 3
+// expect-stdout: spec
+// expect-stdout: arg 7
+// expect-stdout: 007
+// expect-stdout: arg 2
+// expect-stdout: arg 3
+// expect-stdout: arg 1
+// expect-stdout: 1 [2, 3]
+// expect-stdout: arg 0
+// expect-stdout: arg 2
+// expect-stdout: arg 1
+// expect-stdout: 13
+// expect-stdout: arg 0
+// expect-stdout: default
+// expect-stdout: arg 2
+// expect-stdout: arg 1
+// expect-stdout: arg 0
+// expect-stdout: arg 2
+// expect-stdout: arg 1
+// expect-stdout: 6
+// expect-stdout: arg 0
+// expect-stdout: arg 1
+// expect-stdout: arg 2
+// expect-stdout: arg 3
+// expect-stdout: [[1, 5, 3]]
+// expect-stdout: caught receiver

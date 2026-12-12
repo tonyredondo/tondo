@@ -96,6 +96,7 @@ pub fn check(
         diags,
         loops: Vec::new(),
         reported: HashSet::new(),
+        argument_roots: HashMap::new(),
         moves: HashSet::new(),
         quiet: false,
         gives: false,
@@ -115,6 +116,8 @@ struct Checker<'a> {
     loops: Vec<Loop>,
     /// What was reported, as `(code, position)`: loops are checked twice.
     reported: HashSet<(&'static str, u32)>,
+    /// An earlier operand may lend a place that a later one moves.
+    argument_roots: HashMap<LocalId, LocalId>,
     moves: HashSet<(LocalId, Span)>,
     /// Inside the operations of a `select`, which take their values only in
     /// the arm that wins: such moves are not recorded for lowering.
@@ -192,9 +195,12 @@ impl Checker<'_> {
             // The cleanup takes what it uses now and consumes it at the end
             // of the scope.
             Stmt::Defer { closure, .. } => self.consume(closure, flow),
-            Stmt::Lend { place, .. } => {
+            Stmt::Lend { local, place, argument } => {
+                if argument.is_some() {
+                    self.argument_roots.insert(*local, place.local);
+                }
                 let flow = self.indices(&place.path, flow)?;
-                self.use_local(place.local, Span::default(), &flow);
+                self.use_local(place.local, argument.unwrap_or_default(), &flow);
                 Some(flow)
             }
             // The state stays in the shared cell; `inner` is a loan of it.
@@ -341,6 +347,7 @@ impl Checker<'_> {
     }
 
     fn use_local(&mut self, local: LocalId, span: Span, flow: &Flow) {
+        let local = self.argument_roots.get(&local).copied().unwrap_or(local);
         if let Some(state) = flow.moved.get(&local) {
             let local = self.local(local);
             let when = if *state == Moved::Maybe { " on some paths" } else { "" };
