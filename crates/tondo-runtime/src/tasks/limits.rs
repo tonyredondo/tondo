@@ -146,7 +146,8 @@ pub(super) fn take_places() -> Option<*mut Limits> {
 /// While one is full, it holds none of the others, so that two tasks
 /// whose blocks nest the same limits in other orders cannot wait for each
 /// other. It waits for that one and tries all again unless a deadline,
-/// cancellation or alarm ended the wait.
+/// cancellation or alarm ended the wait, and with all of them taken still
+/// gives them back if one came meanwhile (`refused`).
 #[inline(never)]
 fn taken(mut limits: Vec<*mut NativeObject>) -> Option<Box<Limits>> {
     // Two callers may have entered the same limit. Keep both entries
@@ -165,6 +166,8 @@ fn taken(mut limits: Vec<*mut NativeObject>) -> Option<Box<Limits>> {
     // takes that place or gives it back, the wake was all that told the
     // limit's other waiters.
     let mut woken: Option<*mut NativeObject> = None;
+    // Whether it waited for a place, under the deadline it had then.
+    let mut waited = false;
     'again: loop {
         // A task that must stop stops here before it takes a place, as a
         // receive does before it takes a value (11.15, 11.17): at the
@@ -207,16 +210,50 @@ fn taken(mut limits: Vec<*mut NativeObject>) -> Option<Box<Limits>> {
                 return None;
             }
             woken = Some(object);
+            waited = true;
             continue 'again;
         }
-        // Every one taken.
+        // Every one taken: the new task may start, unless what ends a wait
+        // came while the task took them, which it gives back, each to the
+        // next task that waits for it.
         super::stalls::here(super::stalls::Point::Place);
+        if refused(waited) {
+            limits.iter().for_each(|&taken| limit_of(taken).give_back());
+            return None;
+        }
         // The task keeps a reference to each.
         for &object in &limits {
             unsafe { crate::native::retain(object) };
         }
         return Some(Box::new(Limits { entered: Vec::new(), held: limits }));
     }
+}
+
+/// Whether a spawn that took its places starts no task: its task must
+/// stop now (11.15), as it may have come to between the first take and the
+/// last; or the spawn waited, and the deadline of the wait passed before
+/// it took them (11.17). The wake of a place claimed that wait first, and
+/// its deadline's timer then claimed nothing, so the clock alone says so,
+/// in a `defer` too, whose waits a passed deadline ends. A cancelled
+/// task's `defer` without a `within` still takes places that were free,
+/// as it does what needs no wait.
+fn refused(waited: bool) -> bool {
+    if stops() {
+        return true;
+    }
+    if !waited {
+        return false;
+    }
+    let Some(task) = (unsafe { current().as_mut() }) else { return false };
+    if task.withins.last().is_some_and(|&(at, ..)| clock_now() >= at) {
+        expire(task);
+    }
+    // In a `defer`, the code that waited unwinds to it, as after a wait the
+    // deadline ended (`Wait::parked`).
+    if task.expired && task.deferring > 0 && task.grace.is_none() {
+        task.cut = true;
+    }
+    task.expired
 }
 
 /// Gives back the places a task that ends holds, and lets go of the

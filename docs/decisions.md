@@ -11348,8 +11348,14 @@ A `spawn` that waited for a place used to start a task even when a
 deadline ended the wait. The native now lets go of the body and starts
 the unwinding before making a task or a join, and a task woken for a
 place once it must stop takes none and passes the wake on to the next
-task that waits. Even a cancelled task's cleanup can set a deadline of
-its own. Where any caller can enter a limit, the compiler checks a spawn
+task that waits. With every place taken, it looks once more before the
+task starts: if its task must stop, or if it waited and its deadline
+passed meanwhile, which no wait saw, as the place's wake claimed the wait
+before the deadline's timer could, it gives every place back, each to
+the next task that waits, and starts nothing. So it does in a `defer`,
+whose waits a passed deadline ends, while a cancelled task's `defer`
+without a `within` still takes places that are free. Even a cancelled
+task's cleanup can set a deadline of its own. Where any caller can enter a limit, the compiler checks a spawn
 that may wait for cancellation once the frame owns its join, and before
 that for unwinding when the task can unwind: under a `within` with a
 deadline, a `recover`, or in a live build. A function that starts no
@@ -11369,6 +11375,12 @@ an alarm ends the wait. The test in observe.rs cancels the spawner once
 a dump shows it waiting; tasks_limit_spawner_cancelled.to cancels it
 once its spawn took a place, before its next statement, and
 tasks_limit_woken_cancelled.to once it was woken for one.
+tests/scheduler.rs holds a spawn where it took its places, through
+`TONDO_RT_STALLS_HOLD`, which holds one pass of a stall point until the
+test takes away the file it leaves: while its deadline passes, outside a
+`defer` and in a cancelled task's under grace, and, under two limits,
+while it is cancelled. The spawn started its task each time before, and
+now starts none, and the next task that waits gets the place.
 tasks_limit_detached.to starts a detached task in a function under a
 limit, in a debug build as in a release one. tests/live.rs refuses such a
 statement written as a spawn, as a call of a function that starts a task

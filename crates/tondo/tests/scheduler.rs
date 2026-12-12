@@ -10,6 +10,9 @@
 //! deadline ended and the task's look at it, and none leaves anything
 //! behind; and a monitor stopped between judging a worker held and marking
 //! it marks nothing once that worker runs nothing, so no worker is added.
+//! Held where it took its places of limits (`TONDO_RT_STALLS_HOLD`), a
+//! spawn whose deadline passed or whose task was cancelled meanwhile starts
+//! nothing and gives the places to the next task that waits.
 //! Given its choices, a run asks one of the clock at each pick, whether the
 //! network's poller is there or not.
 
@@ -171,6 +174,324 @@ fn a_host_job_and_a_deadline_race_in_both_orders_and_leave_nothing() {
     }
     assert!(gave > 0, "no job claimed the wait before the deadline, over eight seeds");
     assert!(dropped > 0, "no deadline ended the wait before the job claimed it, over eight seeds");
+}
+
+/// A spawn under limits, held once it took every place it needs
+/// (`stalls::Point::Place`): woken by the place it waited for, it is held
+/// while its deadline passes, which no wait sees, as the place's wake
+/// claimed the wait before the deadline's timer could, outside a `defer` and
+/// in a cancelled task's whose `within` gives grace; or, under two limits,
+/// it is held while it is cancelled. Each time the next task comes to wait
+/// for a place it holds meanwhile.
+const ADMIT: &str = r#"import std.console
+import std.env
+import std.fs
+import std.sync
+import std.tasks
+import std.time
+
+fn hold(ready: Sender[Unit], gate: Receiver[Unit]) {
+    ready.send(())
+    _ = gate.receive()
+}
+
+fn run(ran: sync.Atomic[Int]) {
+    ran.store(1)
+}
+
+fn signal(done: Sender[Unit]) {
+    done.send(())
+}
+
+/// The next task to want a place of `limit`: it starts a task there that
+/// says it ran.
+fn next(limit: tasks.Limit, done: Sender[Unit]) {
+    within limit { (spawn signal(done)).wait() }
+}
+
+/// Whether a spawn under `limit` and a deadline of `ms` started its task.
+/// It says when it entered both, then waits for the place.
+fn timed(limit: tasks.Limit, ran: sync.Atomic[Int], entered: Sender[time.Instant], ms: Int): String {
+    let started =
+        within time.milliseconds(ms), limit {
+            entered.send(time.now())
+            spawn run(ran)
+        }
+    match started {
+        ok(job) => {
+            job.wait()
+            "started"
+        }
+        err(_) => "timed out"
+    }
+}
+
+fn plain(
+    limit: tasks.Limit,
+    ran: sync.Atomic[Int],
+    entered: Sender[time.Instant],
+    ms: Int,
+    told: Sender[String],
+    ended: sync.Atomic[Int],
+) {
+    told.send(timed(limit, ran, entered, ms))
+    ended.store(1)
+}
+
+/// The same in the `defer` of a cancelled task, whose `within` gives its
+/// waits grace until its deadline.
+fn graced(
+    limit: tasks.Limit,
+    ran: sync.Atomic[Int],
+    entered: Sender[time.Instant],
+    ms: Int,
+    told: Sender[String],
+    ended: sync.Atomic[Int],
+    ready: Sender[Unit],
+    idle: Receiver[Unit],
+) {
+    defer {
+        told.send(timed(limit, ran, entered, ms))
+        ended.store(1)
+    }
+    ready.send(())
+    _ = idle.receive()
+}
+
+/// A spawn under two limits, the second full as it first tries.
+fn both(
+    a: tasks.Limit,
+    b: tasks.Limit,
+    ran: sync.Atomic[Int],
+    continued: sync.Atomic[Int],
+    ready: Sender[Unit],
+    ended: sync.Atomic[Int],
+) {
+    defer {
+        ended.store(1)
+    }
+    ready.send(())
+    within a {
+        within b {
+            let job = spawn run(ran)
+            continued.store(1)
+            job.wait()
+        }
+    }
+}
+
+/// Cancels `job`, which waits for it to end, beside the task that goes on.
+fn stop(job: Join[Unit]) {
+    job.cancel()
+}
+
+/// Asks each millisecond whether the hold left its file, until it did or
+/// the spawner ended without it.
+fn held(note: String, ended: sync.Atomic[Int]): Bool {
+    for not fs.exists(note) and ended.load() == 0 {
+        time.sleep(time.milliseconds(1))
+    }
+    fs.exists(note)
+}
+
+/// The spawner waits for the place `holder` keeps until `release`; woken,
+/// it takes it and is held there, while the next task comes to want it
+/// and the deadline passes. The test then lets it go on.
+fn deadline(note: String, ms: Int, graceful: Bool) {
+    let limit = tasks.limit(1)
+    let (ready, readied) = channel[Unit](1)
+    let (release, gate) = channel[Unit](1)
+    let holder = within limit { spawn hold(ready.copy(), gate) }
+    _ = readied.receive()
+    let ran = sync.Atomic(0)
+    let ended = sync.Atomic(0)
+    let (entered, entering) = channel[time.Instant](1)
+    let (told, telling) = channel[String](1)
+    if graceful {
+        let (stay, idle) = channel[Unit](1)
+        let spawner = spawn graced(limit, ran, entered, ms, told, ended, ready, idle)
+        _ = readied.receive()
+        let stopper = spawn stop(spawner)
+        heldPast(note, ms, limit, ran, ended, entering, telling, release, holder)
+        stopper.wait()
+        stay.close()
+    } else {
+        let spawner = spawn plain(limit, ran, entered, ms, told, ended)
+        heldPast(note, ms, limit, ran, ended, entering, telling, release, holder)
+        spawner.wait()
+    }
+}
+
+fn heldPast(
+    note: String,
+    ms: Int,
+    limit: tasks.Limit,
+    ran: sync.Atomic[Int],
+    ended: sync.Atomic[Int],
+    entering: Receiver[time.Instant],
+    telling: Receiver[String],
+    release: Sender[Unit],
+    holder: Join[Unit],
+) {
+    // One worker: the spawner waits for the place before this task goes on.
+    let since = entering.receive() ?? time.now()
+    release.send(())
+    holder.wait()
+    if not held(note, ended) {
+        console.println("no hold: the deadline came first")
+        return
+    }
+    let (done, admitted) = channel[Unit](1)
+    let waiter = spawn next(limit, done)
+    // Time is what is under test: the spawner's deadline passes.
+    for since.elapsed() <= time.milliseconds(ms) {
+        time.sleep(time.milliseconds(1))
+    }
+    _ = fs.writeText("{note}-past", "")
+    let outcome = telling.receive() ?? "nothing"
+    _ = admitted.receive()
+    waiter.wait()
+    console.println("{outcome}, ran {ran.load()}, next admitted")
+}
+
+/// The spawner takes the place of `a`, waits for the one `holder` keeps of
+/// `b`, and, woken, takes both and is held there, while it is cancelled and
+/// the next task comes to want the place of `a`. The test then lets it go
+/// on.
+fn cancelled(note: String) {
+    let a = tasks.limit(1)
+    let b = tasks.limit(1)
+    let (ready, readied) = channel[Unit](1)
+    let (release, gate) = channel[Unit](1)
+    let holder = within b { spawn hold(ready.copy(), gate) }
+    _ = readied.receive()
+    let ran = sync.Atomic(0)
+    let continued = sync.Atomic(0)
+    let ended = sync.Atomic(0)
+    let spawner = spawn both(a, b, ran, continued, ready, ended)
+    // One worker: the spawner waits for the place of `b` before this task
+    // goes on.
+    _ = readied.receive()
+    release.send(())
+    holder.wait()
+    if not held(note, ended) {
+        console.println("no hold")
+        return
+    }
+    let stopper = spawn stop(spawner)
+    let (done, admitted) = channel[Unit](1)
+    let waiter = spawn next(a, done)
+    _ = admitted.receive()
+    waiter.wait()
+    stopper.wait()
+    console.println("ran {ran.load()}, continued {continued.load()}, next admitted")
+}
+
+fn rounds(mode: String, note: String, ms: Int) {
+    match mode {
+        "cancel" => cancelled(note)
+        "defer" => deadline(note, ms, true)
+        _ => deadline(note, ms, false)
+    }
+}
+
+fn main() {
+    let mode = env.args().get(0) ?? ""
+    let note = env.args().get(1) ?? ""
+    let ms = Int.parse(env.args().get(2) ?? "") ?? 100
+    // In a task, which starts the workers, and the checker with its hold.
+    (spawn rounds(mode, note, ms)).wait()
+}
+"#;
+
+/// The hold of `ADMIT`: the second spawn under a limit to take its places,
+/// the holder's being the first.
+const ADMIT_HOLD: &str = "place 2";
+
+/// What `ADMIT` prints in `mode`, its deadline `ms`, held at its spawn's
+/// places until what should stop it came and the next task waits for a
+/// place: or that the deadline came first, before the place's wake.
+fn admitted(dir: &Path, mode: &str, ms: u64) -> String {
+    let notes = dir.join(format!("notes-{mode}-{ms}"));
+    let _ = std::fs::remove_dir_all(&notes);
+    std::fs::create_dir_all(&notes).unwrap();
+    let note = notes.join("place");
+    let mut child = common::command(dir.join("admit"))
+        .args([mode, note.to_str().unwrap(), &ms.to_string()])
+        .env("TONDO_CHECK_SCHEDULER", "1")
+        .env("TONDO_RT_STALLS_HOLD", ADMIT_HOLD)
+        .env("TONDO_RT_STALLS_NOTE", &notes)
+        .env("TONDO_DIAGNOSTICS", "1")
+        .env("TONDO_WORKERS", "1")
+        .env("TONDO_DUMP", "off")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id().to_string();
+    let held = common::until("the hold, or the program's end", || {
+        if note.exists() {
+            return Some(true);
+        }
+        child.try_wait().unwrap().map(|_| false)
+    });
+    if held {
+        if mode != "cancel" {
+            common::until("the deadline", || notes.join("place-past").exists().then_some(()));
+        }
+        // The next task waits for a place the spawn holds, and, in the
+        // cancelled round, the cancel came: its task waits for the spawner.
+        common::until("the next task's wait, and the cancel", || {
+            let output =
+                common::command(env!("CARGO_BIN_EXE_tondo")).args(["blocked", &pid]).current_dir(dir).output().unwrap();
+            let blocked = String::from_utf8_lossy(&output.stdout).into_owned();
+            let waits = |task: &str, end: &str| {
+                blocked.lines().any(|line| line.contains(&format!(" in {task} has waited ")) && line.ends_with(end))
+            };
+            (waits("next", "a place of a tasks.limit(1), all taken") && (mode != "cancel" || waits("stop", "to end")))
+                .then_some(())
+        });
+        std::fs::remove_file(&note).unwrap();
+    }
+    let run = common::ended(child, mode);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{mode}, {ms} ms: {stderr}");
+    String::from_utf8_lossy(&run.stdout).trim().to_string()
+}
+
+#[test]
+fn a_spawn_given_its_places_starts_nothing_once_its_deadline_or_a_cancel_came() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-admit");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("admit.to"), ADMIT).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "admit.to", "--output", "admit"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut wrong = Vec::new();
+    for (mode, expected) in [
+        ("deadline", "timed out, ran 0, next admitted"),
+        ("defer", "timed out, ran 0, next admitted"),
+        ("cancel", "ran 0, continued 0, next admitted"),
+    ] {
+        // The spawner must still wait for its place when the holder ends,
+        // its deadline to come: a margin a slow machine may miss, as its
+        // round then says, and the next gives four times as long.
+        let mut rounds = Vec::new();
+        for ms in [100, 400, 1600, 6400] {
+            let said = admitted(&dir, mode, ms);
+            let opened = !said.starts_with("no hold");
+            rounds.push(format!("{ms} ms: {said}"));
+            if opened {
+                break;
+            }
+        }
+        if !rounds.last().unwrap().ends_with(expected) {
+            wrong.push(format!("{mode}: {}", rounds.join("; ")));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// A worker held while `main` waits beside it, which ends its task and
