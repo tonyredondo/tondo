@@ -1,0 +1,41 @@
+// In a `defer` of a cancelled task, the waits of a `within` go on until
+// its deadline (11.15, 11.17). Once it passed and the `within` gave
+// `err(TimedOut)`, the `defer` goes on: a checkpoint does not end it, nor
+// does the return from a helper whose own `within` timed out.
+import std.console
+import std.tasks
+import std.time
+
+fn flush(stuck: Receiver[String]) {
+    let late = within time.milliseconds(10) { stuck.receive() }
+    console.println("flush timeout {late.isErr()}")
+}
+
+fn clean(ready: Sender[Unit], idle: Receiver[Unit], stuck: Receiver[String]) {
+    defer {
+        let late = within time.milliseconds(10) { stuck.receive() }
+        tasks.checkpoint()
+        console.println("cleanup timeout {late.isErr()}")
+        flush(stuck)
+        console.println("after flush")
+    }
+    ready.send(())
+    _ = idle.receive()
+}
+
+fn main() {
+    let (release, stuck) = channel[String](1)
+    let (go, started) = channel[Unit](1)
+    let (stay, idle) = channel[Unit](1)
+    let job = spawn clean(go, idle, stuck)
+    _ = started.receive()
+    job.cancel()
+    stay.close()
+    release.close()
+    console.println("end")
+}
+
+// expect-stdout: cleanup timeout true
+// expect-stdout: flush timeout true
+// expect-stdout: after flush
+// expect-stdout: end
