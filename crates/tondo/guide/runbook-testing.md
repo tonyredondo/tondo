@@ -258,6 +258,8 @@ test {"bench": true, "bench_time": 1}
   (`shipsOnlyWhatIsPaid`, not `test1`). Compare whole values, `==` on a
   record or on `ok(...)` and `err(...)`, rather than parts of them or text.
   A test in `tests/` sees only what is public, as a user of the package.
+  Tests that need the same server or database go in a `suite` that makes it
+  once per worker, each test passing alone (`tondo guide testing`).
 - **The errors** are part of what the code does: test that a bad input gives
   the error it should, not only that it fails. `recover { ... }` tests a panic.
 - **Fuzzing**: any function that takes outside input, text, bytes, a request,

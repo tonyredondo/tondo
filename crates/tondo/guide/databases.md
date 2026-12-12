@@ -53,6 +53,9 @@ fn main(): !sql.SqlError {
 - Errors have a kind: `Unique`, `ForeignKey`, `NotNull`, `Check`,
   `Conflict`, `Syntax`, `Timeout`, `Connection`, `NoRows`, `Decode`, with
   the database's `code` and the `constraint` it names.
+- Tests that share a database open it once per worker in a `suite`'s
+  setup, a disposable one, and keep each test's writes apart (`tondo guide
+  testing`).
 
 ```tondo
 import std.sql

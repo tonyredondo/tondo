@@ -108,7 +108,8 @@ fn find(id: Int): User? {
 ```
 
 - Tests send requests with `app.client()`, a `Client` the app answers in
-  the same process, with no port: `app.client().get("/users/1")?`.
+  the same process, with no port: `app.client().get("/users/1")?`. Tests
+  that share an app make it in a `suite`'s setup (`tondo guide testing`).
 - `request.json[T]()` answers `422` when the body breaks the rules of `T`
   (`@validate.Min(18)`, `tondo api std.validate`), with each in `errors`.
 - `request.queryAs[Search]()` reads the query into a type, and

@@ -40,6 +40,54 @@ suite slow {
 }
 ```
 
+When several tests need the same resource, as an app or a database, put
+them in a suite: its setup makes the resource once per worker, `defer`
+releases it, and every test of the suite uses it. Each test still passes
+alone, as `--exact` runs it: give it data of its own, or undo what it
+changes, as with a transaction it rolls back.
+
+```tondo test
+import std.http
+import std.sql
+
+fn openInventory(): sql.Database ! sql.SqlError {
+    let db = sql.open("sqlite::memory:", connections: 1)?
+    _ = db.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")?
+    _ = db.execute("INSERT INTO items (id, name) VALUES (1, 'Notebook')")?
+    db
+}
+
+suite inventory {
+    let db = openInventory()?        // once per worker, not once per test
+    defer db.close()
+
+    test readsAnItem {
+        assert(db.queryOne[String]("SELECT name FROM items WHERE id = 1")? == "Notebook")
+    }
+
+    test findsNoMissingItem {
+        assert(db.queryOne[String?]("SELECT name FROM items WHERE id = 999")?.isNone())
+    }
+}
+
+suite api {
+    var app = http.App()
+    app.get("/items/:id", (id: Int) { if id == 1 { some("Notebook") } else { none } })
+    let client = app.client()        // answers in this process, no port
+
+    test answersAnItem {
+        assert(client.get("/items/1")?.text()? == "Notebook")
+    }
+
+    test answers404ForAMissingItem {
+        match client.get("/items/9") {
+            err(http.HttpError.Status(response)) => assert(response.status() == 404)
+            other => assert(other.isErr(), "it answered")
+        }
+    }
+}
+```
+
 - `assert(condition)` and `assert(condition, "message")` fail a test.
 - `recover { ... }` tests that code panics, and how:
   `assert(recover { parse(bad) }.isErr())`, or `match` its `err(p)` to read
