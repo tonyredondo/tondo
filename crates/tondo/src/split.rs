@@ -429,6 +429,19 @@ fn split_in(body: &mut Body, types: &Types, loans: &[Vec<bool>], bindings: &[Loc
     }
     body.locals = rewriter.locals;
     body.names.resize(body.locals.len(), None);
+    // What the release of each value split here lets go of, part after
+    // part, and of one a former split made a part and this one splits.
+    let parts = |local: Local| match &nodes[local.0 as usize] {
+        Some(node) => node.counted(&body.locals, types),
+        None => vec![local],
+    };
+    let mut values: Vec<Vec<Local>> =
+        body.parts.iter().map(|value| value.iter().flat_map(|&local| parts(local)).collect()).collect();
+    let former: Vec<Local> = body.parts.iter().flatten().copied().collect();
+    let new = (0..count).map(|index| Local(index as u32)).filter(|local| !former.contains(local));
+    values.extend(new.filter(|&local| nodes[local.0 as usize].is_some()).map(parts));
+    values.retain(|value| value.len() > 1);
+    body.parts = values;
     let counted: Vec<Local> = nodes.iter().flatten().flat_map(|node| node.counted(&body.locals, types)).collect();
     drop_zero_releases(body, &counted);
 }

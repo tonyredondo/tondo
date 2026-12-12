@@ -1,0 +1,51 @@
+// A record whose parts hold tasks' joins, let go inside a `recover`: a
+// release build lets go of its parts one after another and asks once after
+// the last, as a debug build lets go of the record whole. The first task
+// ended with a panic that waited for whoever let go of its join (15.9),
+// which stops the block there; the second, still waiting, is cancelled and
+// waited for as the task unwinds, and the `recover` gives the first panic.
+import std.console
+
+type Hooks = {
+    first: fn(): Int
+    second: fn(): Int
+}
+
+fn fails(go: Receiver[Unit]) {
+    _ = go.receive()
+    panic("the first task failed")
+}
+
+fn waits(never: Receiver[Unit]) {
+    _ = never.receive()
+}
+
+fn holding(job: Join[Unit]): fn(): Int {
+    let jobs = [job]
+    () => jobs.length()
+}
+
+fn started(go: Receiver[Unit], never: Receiver[Unit]): (Join[Unit], Join[Unit]) {
+    match recover { (spawn fails(go), spawn waits(never)) } {
+        ok(jobs) => jobs
+        err(stopped) => stopped.resume()
+    }
+}
+
+fn main() {
+    let (go, gate) = channel[Unit](1)
+    let (stay, never) = channel[Unit](1)
+    let (failing, waiting) = started(gate, never)
+    go.send(())
+    match recover {
+        let hooks = Hooks { first: holding(failing), second: holding(waiting) }
+        console.println("hooks {hooks.first() + hooks.second()}")
+    } {
+        ok(_) => console.println("no panic")
+        err(stopped) => console.println("recovered: {stopped.message}")
+    }
+    stay.close()
+}
+
+// expect-stdout: hooks 2
+// expect-stdout: recovered: the first task failed

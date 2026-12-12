@@ -791,6 +791,7 @@ fn lower_function(
         names: b.names,
         scoped: Vec::new(),
         split: Vec::new(),
+        parts: Vec::new(),
         arguments: Vec::new(),
         params,
         loans: function.loans.clone(),
