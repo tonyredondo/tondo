@@ -522,7 +522,8 @@ fn a_body_read_from_a_thread_of_the_host_lets_the_library_unload() {
 }
 
 /// The library of `the_end_of_a_library_ends_the_host_futures_it_left`,
-/// with its certificate and key in place of `CERT` and `KEY`.
+/// with its certificate and key in place of `@@CERT@@` and `@@KEY@@`, which
+/// neither base64 nor the armour of PEM can hold.
 const LIVES: &str = r#"import std.http
 import std.net
 import std.zstd
@@ -542,7 +543,7 @@ pub extern fn lives_twice(n: Int64): Int64 {
 /// and `/tls` from a connection of TLS that a listener of its own takes.
 /// Its port and that listener's, as port * 65536 + listener's, or 0.
 pub extern fn lives_serve(source: Int64): Int64 {
-    let tls = net.Tls.pem("CERT", "KEY")
+    let tls = net.Tls.pem("@@CERT@@", "@@KEY@@")
     let listener = match net.listen("127.0.0.1", 0, tls: tls) {
         ok(listener) => listener
         err(_) => return 0
@@ -646,14 +647,14 @@ static int source = -1, source_port, source_peer, tls_port, tls_client_port, end
 
 /* Ends the plain reply's source once the end has let the TLS connection
    go, which it does before it waits for the pool, where that reply's
-   read waits: marked first, so that an end that returns only after the
-   source ended sees the mark. */
+   read waits: marked after, so that an end that returned before the
+   source ended never sees the mark. */
 static void *ending(void *unused) {
     while (holds(tls_port, tls_client_port)) {
         usleep(1000);
     }
-    __atomic_store_n(&ended, 1, __ATOMIC_SEQ_CST);
     shutdown(source, SHUT_RDWR);
+    __atomic_store_n(&ended, 1, __ATOMIC_SEQ_CST);
     return NULL;
 }
 
@@ -706,7 +707,8 @@ fn the_end_of_a_library_ends_the_host_futures_it_left() {
     let key = KeyPair::generate().unwrap();
     let certificate = CertificateParams::new(vec!["localhost".to_string()]).unwrap().self_signed(&key).unwrap();
     let escaped = |pem: String| pem.replace('\n', "\\n");
-    let source = LIVES.replace("CERT", &escaped(certificate.pem())).replace("KEY", &escaped(key.serialize_pem()));
+    let source =
+        LIVES.replace("@@CERT@@", &escaped(certificate.pem())).replace("@@KEY@@", &escaped(key.serialize_pem()));
     let dir = project("lives", &source);
     let built = tondo(&dir, &["build", "--library", "--output", "out"]);
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
