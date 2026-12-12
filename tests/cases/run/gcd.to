@@ -1,0 +1,50 @@
+// The absolute value of a signed minimum does not fit its type. Only
+// the result of gcd has to fit.
+import std.console
+import std.math
+
+fn minimum[T: Integer](low: T) {
+    assert(math.gcd(low, 2) == 2)
+    assert(math.gcd(2, low) == 2)
+    assert(math.gcd(low, 0 - 1) == 1)
+    assert(math.lcm(low, 0) == 0)
+    match recover { math.gcd(low, 0) } {
+        err(p) => assert(p.code == "P0005")
+        ok(_) => panic("the gcd cannot fit")
+    }
+}
+
+fn main() {
+    minimum(Int8.Min)
+    minimum(Int16.Min)
+    minimum(Int32.Min)
+    minimum(Int64.Min)
+    minimum(Int.Min)
+    minimum(Int128.Min)
+    assert(math.gcd(UInt128.Max, 3u128) == 3)
+    for a in -128..128 {
+        for b in -128..128 {
+            // Reduce the magnitudes in a wider type for the reference.
+            var x = a.abs()
+            var y = b.abs()
+            for y != 0 {
+                let remainder = x % y
+                x = y
+                y = remainder
+            }
+            let left = Int8.wrapping(a)
+            let right = Int8.wrapping(b)
+            if x == 128 {
+                match recover { math.gcd(left, right) } {
+                    err(p) => assert(p.code == "P0005")
+                    ok(_) => panic("gcd({a}, {b}) cannot fit")
+                }
+            } else {
+                assert(Int(math.gcd(left, right)) == x, "gcd({a}, {b}) must be {x}")
+            }
+        }
+    }
+    console.println("all Int8 pairs")
+}
+
+// expect-stdout: all Int8 pairs

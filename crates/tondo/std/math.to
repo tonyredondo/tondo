@@ -297,14 +297,16 @@ fn dotFloat(a: Array[Float], b: Array[Float]): Float {
 
 /// The greatest common divisor, never negative.
 pub fn gcd[T: Integer](a: T, b: T): T {
-    var x = magnitude(a)
-    var y = magnitude(b)
+    // A signed minimum has no positive counterpart, but its remainder
+    // always fits, even with -1 as the divisor.
+    var x = a
+    var y = b
     for y != 0 {
         let rest = x % y
         x = y
         y = rest
     }
-    x
+    magnitude(x)
 }
 
 /// The value without its sign; the least of a signed type panics.
