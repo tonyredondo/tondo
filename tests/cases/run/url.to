@@ -109,6 +109,11 @@ fn rfcExamples(): !url.UrlError {
         ("g/../h", "http://a/b/c/h"),
         ("g;x=1/./y", "http://a/b/c/g;x=1/y"),
         ("g;x=1/../y", "http://a/b/c/y"),
+        ("g?y/./x", "http://a/b/c/g?y/./x"),
+        ("g?y/../x", "http://a/b/c/g?y/../x"),
+        ("g#s/./x", "http://a/b/c/g#s/./x"),
+        ("g#s/../x", "http://a/b/c/g#s/../x"),
+        ("http:g", "http:g"),
     ]
     var wrong = 0
     for (reference, expected) in cases {
@@ -139,4 +144,4 @@ fn rfcExamples(): !url.UrlError {
 // expect-stdout: fe80::1%25en0 bücher.example
 // expect-stdout: /files/a/b/c d https://example.com/files/a%2Fb/c%20d?x=1 /files/a%2Fb/c%20d
 // expect-stdout: https://example.com/other/e%20f?x=1 https://example.com/a/b true
-// expect-stdout: 37 cases, 0 wrong
+// expect-stdout: 42 cases, 0 wrong
