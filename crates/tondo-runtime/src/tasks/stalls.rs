@@ -29,8 +29,8 @@
 //!
 //! With or without a seed, a library's end leaves `draining-first` or
 //! `draining-last` as its first or last drain first waits for the pool's
-//! jobs, and `drained-first-0` or `drained-last-0` as that drain returns
-//! with none left (`io::drain`).
+//! jobs, and `drained-first` or `drained-last` as that drain returns, with
+//! none left (`io::drain`).
 
 use super::*;
 use std::cell::Cell;

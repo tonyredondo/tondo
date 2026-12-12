@@ -297,14 +297,13 @@ fn locked_pool() -> MutexGuard<'static, Pool> {
 /// waits without a thread, as when one of the pool took it; past it, or at
 /// once for another refusal, it runs the jobs queued on this thread, one
 /// after the other, after saying so: one that waits on a job behind it
-/// then waits for good. Its first wait
-/// is noted (`tasks::stalls::note_now`), as `draining-first` or
-/// `draining-last`, for a test to end what a job waits on only then and
-/// know which drain waited, and after it its return, as `drained-first-` or
-/// `drained-last-` and what it left queued or running, which a test checks
-/// is nothing. The `last` drain marks its
-/// return under the lock of its last look: a thread refused after it ends
-/// the program, as no drain would run its job.
+/// then waits for good. Its first wait is noted (`tasks::stalls::note_now`),
+/// as `draining-first` or `draining-last`, for a test to end what a job
+/// waits on only then and know which drain waited, and after it its
+/// return, as `drained-first` or `drained-last`, which comes only with
+/// nothing queued nor running. The `last` drain marks its return under the
+/// lock of its last look: a thread refused after it ends the program, as no
+/// drain would run its job.
 pub(crate) fn drain(last: bool) {
     let (drain, mut noted, mut refused_since) = (if last { "last" } else { "first" }, false, None);
     loop {
@@ -313,10 +312,9 @@ pub(crate) fn drain(last: bool) {
             if last {
                 pool.last_drained = true;
             }
-            let left = pool.jobs.len() + pool.threads - pool.idle + pool.alone;
             drop(pool);
             if noted && super::tasks::stalls::noting() {
-                super::tasks::stalls::note_now(&format!("drained-{drain}-{left}"));
+                super::tasks::stalls::note_now(&format!("drained-{drain}"));
             }
             return;
         }

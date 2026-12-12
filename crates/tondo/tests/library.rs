@@ -694,7 +694,7 @@ int main(int argc, char **argv) {
     stop_watched(stop);
     printf("stopped after the source: %s\n", __atomic_load_n(&ended, __ATOMIC_SEQ_CST) ? "yes" : "no");
     char drained[4096];
-    snprintf(drained, sizeof drained, "%s/drained-first-0", getenv("TONDO_RT_STALLS_NOTE"));
+    snprintf(drained, sizeof drained, "%s/drained-first", getenv("TONDO_RT_STALLS_NOTE"));
     printf("drained to nothing: %s\n", access(drained, F_OK) == 0 ? "yes" : "no");
     pthread_join(thread, NULL);
     printf("let go by the stop: %s\n", !holds(tls_port, tls_client_port) && !holds(source_peer, source_port) ? "yes" : "no");
@@ -712,7 +712,7 @@ int main(int argc, char **argv) {
 /// host ends once the first went and the end waits for the pool, and
 /// whose wake comes from the workers' poll, so that the end, which waits
 /// for it, must not have let them go; it returns with nothing left in the
-/// pool, which its first drain notes (`draining-first`, `drained-first-0`),
+/// pool, which its first drain notes (`draining-first`, `drained-first`),
 /// so that one that returned while the read still waited fails whatever
 /// the order of the threads, as does an end whose first drain did not wait
 /// for it.
