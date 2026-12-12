@@ -1708,7 +1708,7 @@ impl<'a> Checker<'a> {
             return Self::error_expr(span);
         };
         let value = self.resolve_type(value);
-        if let Some(part) = self.not_send(value) {
+        if let Some(part) = self.types.not_send(value) {
             let what = match part == value {
                 true => format!("{} is not `Send`", self.display(value)),
                 false => format!("{} holds {}, which is not `Send`", self.display(value), self.display(part)),

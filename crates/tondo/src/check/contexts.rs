@@ -37,7 +37,7 @@ impl<'a> Checker<'a> {
             let mut initials = Vec::new();
             for (index, (field, (name, field_ty))) in declared.iter().zip(fields).enumerate() {
                 let what = format!("the field `{name}` of the context `{}`", decl.name.name);
-                if let Some(part) = self.not_send(field_ty) {
+                if let Some(part) = self.types.not_send(field_ty) {
                     let message = format!("tasks share {what}, but {} is not `Send`", self.display(part));
                     self.diags.error("E1616", field.ty.span, message);
                 }

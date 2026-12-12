@@ -1921,51 +1921,60 @@ impl Types {
     /// to another task. A raw `Pointer` is not, nor what holds one; a type
     /// parameter is checked where it is given a type.
     pub fn is_send(&self, ty: Ty) -> bool {
-        self.capable(ty, false, &mut Vec::new())
+        self.not_send(ty).is_none()
+    }
+
+    /// Keep the witness from the same walk that checked the capability.
+    /// Searching again for a failing field can follow a recursive type forever.
+    pub fn not_send(&self, ty: Ty) -> Option<Ty> {
+        self.missing_capability(ty, false, &mut Vec::new())
     }
 
     /// The closed `Share` capability (16.13): several tasks may observe a
     /// value at once. A `Join` or a `Group` is not.
     pub fn is_share(&self, ty: Ty) -> bool {
-        self.capable(ty, true, &mut Vec::new())
+        self.missing_capability(ty, true, &mut Vec::new()).is_none()
     }
 
-    fn capable(&self, ty: Ty, share: bool, visiting: &mut Vec<Ty>) -> bool {
-        if visiting.contains(&ty) {
-            return true;
+    fn missing_capability(&self, ty: Ty, share: bool, visiting: &mut Vec<(Ty, bool)>) -> Option<Ty> {
+        // A recursive proof closes only on the same question. Ref can
+        // ask for Share while proving Send, and a channel the converse.
+        if visiting.contains(&(ty, share)) {
+            return None;
         }
-        visiting.push(ty);
+        visiting.push((ty, share));
         let repr = self.repr(ty);
-        let parts: Vec<Ty> = match self.kind(repr) {
-            TyKind::Pointer(_) => {
-                visiting.pop();
-                return false;
+        let missing = match *self.kind(repr) {
+            TyKind::Pointer(_) => Some(ty),
+            TyKind::Handle(Handle::Join | Handle::Group, _) if share => Some(ty),
+            TyKind::Handle(Handle::Ref, value) => self
+                .missing_capability(value, false, visiting)
+                .or_else(|| self.missing_capability(value, true, visiting).map(|_| ty)),
+            // Both capabilities of either endpoint require Send of the
+            // payload. Tasks exchange it through the channel.
+            TyKind::Handle(Handle::Sender | Handle::Receiver | Handle::Join | Handle::Group, value) => {
+                self.missing_capability(value, false, visiting)
             }
-            TyKind::Handle(Handle::Join | Handle::Group, _) if share => {
-                visiting.pop();
-                return false;
+            TyKind::Handle(..) | TyKind::Fn(..) | TyKind::CFn(..) | TyKind::Param(_) => None,
+            TyKind::Opaque(id, _) => {
+                self.missing_capability(self.opaques[id as usize].carrier, share, visiting).map(|_| ty)
             }
-            TyKind::Handle(Handle::Ref, value) => {
-                let result = self.capable(*value, false, visiting) && self.capable(*value, true, visiting);
-                visiting.pop();
-                return result;
+            TyKind::Array(t) | TyKind::Deque(t) | TyKind::Set(t) | TyKind::Option(t) | TyKind::CArray(t, _) => {
+                self.missing_capability(t, share, visiting)
             }
-            TyKind::Handle(Handle::Join | Handle::Group | Handle::Sender | Handle::Receiver, value) => vec![*value],
-            // Function values, C functions, other handles and parameters.
-            TyKind::Handle(..) | TyKind::Fn(..) | TyKind::CFn(..) | TyKind::Param(_) => Vec::new(),
-            TyKind::Opaque(id, _) => vec![self.opaques[*id as usize].carrier],
-            TyKind::Array(t) | TyKind::Deque(t) | TyKind::Set(t) | TyKind::Option(t) | TyKind::CArray(t, _) => vec![*t],
-            TyKind::Map(a, b) | TyKind::Result(a, b) => vec![*a, *b],
-            TyKind::Tuple(items) | TyKind::Union(items) => items.clone(),
-            _ => match (self.components(repr), self.variants(repr)) {
-                (Some(items), _) => items,
-                (None, Some(variants)) => variants.concat(),
-                (None, None) => Vec::new(),
-            },
+            TyKind::Map(a, b) | TyKind::Result(a, b) => {
+                self.missing_capability(a, share, visiting).or_else(|| self.missing_capability(b, share, visiting))
+            }
+            TyKind::Tuple(ref items) | TyKind::Union(ref items) => {
+                items.iter().find_map(|&t| self.missing_capability(t, share, visiting))
+            }
+            _ => {
+                let parts = self.components(repr).or_else(|| self.variants(repr).map(|cases| cases.concat()));
+                parts.into_iter().flatten().find_map(|t| self.missing_capability(t, share, visiting))
+            }
         };
-        let result = parts.iter().all(|&t| self.capable(t, share, visiting));
         visiting.pop();
-        result
+        missing
     }
 
     /// The closed `Equatable` capability (8.11), computed coinductively for

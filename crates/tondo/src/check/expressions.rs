@@ -40,7 +40,7 @@ impl<'a> Checker<'a> {
             // Any task may call a `fn(...)` value (16.13).
             if found == expected
                 && !info.mutates
-                && let Some(part) = self.not_send(value.ty)
+                && let Some(part) = self.types.not_send(value.ty)
             {
                 let message = format!(
                     "this closure captures {}, which is not `Send`, so it cannot become {}, which any task may call; call the closure where it is instead",

@@ -1286,7 +1286,7 @@ impl<'a> Checker<'a> {
                     _ => args.iter().collect::<Vec<_>>(),
                 };
                 for value in crossing {
-                    if let Some(part) = self.not_send(value.ty) {
+                    if let Some(part) = self.types.not_send(value.ty) {
                         let message = format!(
                             "`spawn` moves this value into another task, but it holds {}, which is not `Send`: it stays in the task that has it",
                             self.display(part)
@@ -1295,7 +1295,7 @@ impl<'a> Checker<'a> {
                         return Self::error_expr(span);
                     }
                 }
-                if let Some(part) = self.not_send(call.ty) {
+                if let Some(part) = self.types.not_send(call.ty) {
                     let message = format!(
                         "the task's result goes back to its `Join`, but it holds {}, which is not `Send`",
                         self.display(part)

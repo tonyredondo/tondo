@@ -1,0 +1,30 @@
+// The channel transports the payload. Sharing an endpoint only needs
+// the payload to be Send, even when it cannot itself be shared.
+import std.console
+import std.reflect
+
+type Inbox = {
+    endpoint: Receiver[Join[Int]]
+}
+
+fn share[T: ~Copy + Share + Send](value: T): T {
+    value
+}
+
+fn through[T: ~Copy + Send](out: Sender[T], inbox: Receiver[T]) {
+    _ = share(out)
+    _ = share(inbox)
+}
+
+fn main() {
+    let (a, b) = channel[Join[Int]]()
+    through(share(a), share(b))
+    let (c, d) = channel[Int]()
+    through(share(c), share(d))
+    let caps = reflect.typeInfo[Inbox]().capabilities()
+    console.println(
+        "{caps.contains(reflect.TypeCapability.Send)} {caps.contains(reflect.TypeCapability.Share)}",
+    )
+}
+
+// expect-stdout: true true

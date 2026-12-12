@@ -1982,28 +1982,6 @@ impl<'a> Checker<'a> {
         hir::Expr { kind, ty, span }
     }
 
-    /// The part of a type that is not `Send`, if any: a `Pointer`, or a
-    /// value holding one.
-    pub(super) fn not_send(&self, ty: Ty) -> Option<Ty> {
-        if self.types.is_send(ty) {
-            return None;
-        }
-        let repr = self.types.repr(ty);
-        let parts = match self.types.kind(repr) {
-            TyKind::Pointer(_) => return Some(ty),
-            TyKind::Handle(_, value) => vec![*value],
-            TyKind::Array(t) | TyKind::Deque(t) | TyKind::Set(t) | TyKind::Option(t) | TyKind::CArray(t, _) => vec![*t],
-            TyKind::Map(a, b) | TyKind::Result(a, b) => vec![*a, *b],
-            TyKind::Tuple(items) | TyKind::Union(items) => items.clone(),
-            _ => match (self.types.components(repr), self.types.variants(repr)) {
-                (Some(items), _) => items,
-                (None, Some(variants)) => variants.concat(),
-                (None, None) => Vec::new(),
-            },
-        };
-        parts.into_iter().find_map(|part| self.not_send(part)).or(Some(ty))
-    }
-
     /// Whether a value may be a failure the program must see (11.9): a
     /// result that can fail.
     pub(super) fn must_use(&self, ty: Ty) -> bool {

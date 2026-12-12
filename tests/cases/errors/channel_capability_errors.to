@@ -1,0 +1,42 @@
+fn share[T: ~Copy + Share](value: T): T {
+    value
+}
+
+fn bad(a: Sender[Pointer[Int]], b: Receiver[Pointer[Int]], job: Join[Int]) {
+    _ = share(a)
+    _ = share(b)
+    _ = share(job)
+}
+
+// Send of Node depends on Share of Node through Ref. Reaching the
+// second question while answering the first does not prove it.
+type Node = {
+    next: Ref[Node]?
+    job: Join[Int]
+}
+
+fn hand[T: ~Copy + Send](value: T): T {
+    value
+}
+
+fn check(node: Node) {
+    _ = hand(node)
+}
+
+fn carry() {
+    _ = channel[Node]()
+}
+
+fn main() {
+    let (out, inbox) = channel[Join[Int]]()
+    _ = share(out)
+    out.close()
+    _ = inbox
+}
+
+// expect-error: E1105 `Sender[Pointer[Int]]` does not implement `Share`
+// expect-error: E1105 `Receiver[Pointer[Int]]` does not implement `Share`
+// expect-error: E1105 `Join[Int]` does not implement `Share`
+// expect-error: E1105 `Node` does not implement `Send`
+// expect-error: E1605 a channel carries its values between tasks, but `Node` holds `Ref[Node]`, which is not `Send`
+// expect-error: E1401 `out` was moved
