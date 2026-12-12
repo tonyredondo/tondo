@@ -413,6 +413,20 @@ system's count of mappings allow (`vm.max_map_count` on Linux). It covers
 what the program allocates on the heap. Regions have their check of their
 own, above.
 
+## Every check at once
+
+A crash or a hang whose cause is not yet known runs again, on the same
+build, with `TONDO_CHECKS=1` in its environment, or its test with `tondo
+test --checks`. That turns on together the checks of the runtime that need
+no other build: the heap's and the regions' lifetimes, above, the
+scheduler's, and the order in which tasks take locks, where a cycle fails
+with `P0019` even under `TONDO_LOCK_ORDER=off`. Each task also keeps its
+last waits and wakes, which `tondo blocked` and a dump show.
+`TONDO_HEAP_CHECK_BLOCKS` still bounds the heap's check, and a line on
+standard error says when blocks or regions went unchecked. An order of
+tasks chosen with `--schedules`, a recording or a replay leaves the
+scheduler's check out and the others on. Leave it out when measuring.
+
 ## A failure somewhere else: dumps
 
 The last line of that report matters when the program is not on the

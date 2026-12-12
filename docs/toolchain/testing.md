@@ -90,6 +90,11 @@ tell the story.
   touches memory after it was freed, in the runtime or in C code it calls,
   fails at that touch, with the stack that freed it
   ([Debugging](debugging.md#memory-touched-after-it-was-freed)).
+- `--checks` runs the tests under every check of the runtime that needs
+  no other build, at once: the heap's, the regions' lifetimes, the
+  scheduler's and the order of locks, whose cycle then fails the test
+  with `P0019` instead of a warning; and each task keeps its last waits
+  and wakes for a dump ([Debugging](debugging.md#every-check-at-once)).
 
 `--retry <n>` runs a failed test again, in a fresh worker. One that then
 passes is not a pass: it is flaky, it is reported with every attempt, and
