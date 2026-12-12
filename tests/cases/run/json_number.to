@@ -1,0 +1,25 @@
+// Read exactly one number, retaining the spelling even of integer tokens.
+import std.console
+import std.json
+
+fn main() {
+    for text in [
+        "-0",
+        "\t1.00E+3 \n",
+        "123456789012345678901234567890",
+        "2 3",
+        "2garbage",
+        "2 true",
+        "7.0.1",
+    ] {
+        console.println("{json.number(text).map(n => n.text())}")
+    }
+}
+
+// expect-stdout: ok(-0)
+// expect-stdout: ok(1.00E+3)
+// expect-stdout: ok(123456789012345678901234567890)
+// expect-stdout: err(unexpected data after the value at $ (line 1, column 3))
+// expect-stdout: err(unexpected data after the value at $ (line 1, column 2))
+// expect-stdout: err(unexpected data after the value at $ (line 1, column 3))
+// expect-stdout: err(unexpected data after the value at $ (line 1, column 4))
