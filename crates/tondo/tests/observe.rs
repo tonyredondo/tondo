@@ -8038,6 +8038,29 @@ fn a_failure_in_a_dump_becomes_a_test() {
         assert!(!next_door.join("src/main_test.to").exists(), "a test was written in another project");
         assert_eq!(std::fs::read_to_string(dir.join("src/main_test.to")).unwrap(), ours);
     }
+    // A dump whose innermost frame is outside, by its name or through a
+    // link here that leaves, and whose next one is here: it stops, rather
+    // than passing over the first for the next, and writes nothing.
+    std::os::unix::fs::symlink(next_door.join("src"), dir.join("linked")).unwrap();
+    for name in ["../next-door/src/main.to", "linked/main.to"] {
+        let mut crafted = original.clone();
+        let mut moved = 0;
+        for value in crafted["values"].as_array_mut().unwrap() {
+            let at = value["at"].as_str().unwrap_or_default();
+            if at.ends_with(" in Item.total") {
+                value["at"] = json!(at.replace("src/main.to", name));
+                moved += 1;
+            }
+        }
+        assert!(moved > 0, "{original}");
+        let path = dir.join("crafted.dump.json");
+        std::fs::write(&path, crafted.to_string()).unwrap();
+        let run = common::command(tondo_bin).args(["dump", "test"]).arg(&path).current_dir(&dir).output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        assert!(!run.status.success() && said.contains("is outside the directory here"), "`{name}`: {said}");
+        assert!(!next_door.join("src/main_test.to").exists(), "a test was written in another project");
+        assert_eq!(std::fs::read_to_string(dir.join("src/main_test.to")).unwrap(), ours, "`{name}`");
+    }
 }
 
 /// `value` with `from` written `to` in each of its texts.

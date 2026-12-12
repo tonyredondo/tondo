@@ -188,7 +188,7 @@ fn names_from_a_dump_reach_the_disk_by_a_path_only_where_they_say_why() {
         (
             manifest.join("src/observe.rs"),
             rust_reaches,
-            &["roots_of", "sources", "source", "reproduction", "here", "dump_test"],
+            &["roots_of", "sources", "source", "reproduction", "outside", "here", "dump_test"],
         ),
     ];
     let wrong = unexplained(&sources, reasons);

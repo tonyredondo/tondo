@@ -1221,12 +1221,18 @@ fn reproduction(dump: &Value, frame: Option<u64>, bench: bool) -> Result<Reprodu
     let of_task: Vec<&Value> = values.iter().filter(|v| v["task"] == task["id"]).collect();
     let mut frames: Vec<u64> = of_task.iter().filter_map(|v| v["frame"].as_u64()).collect();
     frames.dedup();
+    // A file outside the directory here stops it, where one that is only
+    // missing, as the standard library's, is passed over.
+    let named = of_task.iter().filter_map(|v| file_and_function(v["at"].as_str().unwrap_or_default()));
+    if let Some((file, _)) = named.into_iter().find(|&(file, _)| outside(file)) {
+        return Err(format!(
+            "{file} is outside the directory here, by its name or through a link, and `dump test` reads and writes only below it: run it where the program's sources are, from a dump of a build made there"
+        ));
+    }
     let mut why = String::new();
     for &at in frames.iter().filter(|&&at| frame.is_none_or(|frame| frame == at)) {
         let bound: Vec<&&Value> = of_task.iter().filter(|v| v["frame"] == at).collect();
-        let place = bound[0]["at"].as_str().unwrap_or_default();
-        let Some((file, function)) = place.split_once(" in ") else { continue };
-        let file = file.rsplit_once(':').map_or(file, |(file, _)| file);
+        let Some((file, function)) = file_and_function(bound[0]["at"].as_str().unwrap_or_default()) else { continue };
         if function == "main" || function.starts_with("spawn ") {
             continue;
         }
@@ -1298,6 +1304,22 @@ fn reproduction(dump: &Value, frame: Option<u64>, bench: bool) -> Result<Reprodu
         true => "the dump has no function with values to call".to_string(),
         false => why,
     })
+}
+
+/// The file and the function of a place a dump names, `file:line in
+/// function`.
+fn file_and_function(place: &str) -> Option<(&str, &str)> {
+    let (file, function) = place.split_once(" in ")?;
+    Some((file.rsplit_once(':').map_or(file, |(file, _)| file), function))
+}
+
+/// Whether `file`, as a dump names it, is outside the directory the command
+/// runs in: a name a build would not give, or one that a link takes out of
+/// it (`confined::left`).
+fn outside(file: &str) -> bool {
+    let below = crate::confined::Root::open(".");
+    !crate::roots::clean(file)
+        || below.and_then(|below| below.open_regular(file)).is_err_and(|error| crate::confined::left(&error))
 }
 
 /// The text of `file`, as a dump names it, read below the directory the
