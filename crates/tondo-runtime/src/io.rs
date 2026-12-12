@@ -1541,9 +1541,12 @@ fn closing_may_wait(stream: usize) -> bool {
 /// Closes a stream that may wait as it closes on a thread that runs that
 /// close alone, counted for the drain while it runs: it takes no thread of
 /// the pool from a close it may wait on, and ends with it. When the system
-/// gives no thread, it goes to the pool as any job (`submit`), behind the
-/// others: its count goes as it is queued, under one lock, so that a drain
-/// never sees it neither counted nor queued.
+/// gives no thread, it goes to the pool as long work (`submit`), behind the
+/// others, which asks for a thread past the bound of short work when none
+/// is idle: as short work, behind 64 threads busy, perhaps on what it
+/// would close, it would have none and wait for good. Its count goes as it
+/// is queued, under one lock, so that a drain never sees it neither
+/// counted nor queued.
 fn alone(stream: usize) {
     /// The count of a close running alone, given back as it ends, by a
     /// panic too, which would otherwise keep a drain waiting for good.
@@ -1561,7 +1564,7 @@ fn alone(stream: usize) {
     if super::tasks::try_spawn_thread(Some(256 * 1024), closed).is_err() {
         let mut pool = locked_pool();
         pool.alone -= 1;
-        submit_in(pool, Box::new(move || close_here(vec![stream])), false);
+        submit_in(pool, Box::new(move || close_here(vec![stream])), true);
     }
 }
 
@@ -2614,18 +2617,46 @@ mod tests {
     /// of what a poll let go ends the program, as for any job of the pool:
     /// left queued, they would wait with no thread for good, and what waits
     /// for them with them. So does one refused for a close that may wait,
-    /// whose own thread the system refused too.
+    /// whose own thread the system refused too, with the pool's 64 threads
+    /// of short work busy too, as it asks for one past them.
     #[test]
     fn a_close_the_system_gives_no_thread_ends_the_program() {
-        ends_the_program("a_close_the_system_gives_no_thread_ends_the_program", false);
+        ends_the_program("a_close_the_system_gives_no_thread_ends_the_program", false, false);
     }
 
     #[test]
     fn a_close_that_may_wait_the_system_gives_no_thread_ends_the_program() {
-        ends_the_program("a_close_that_may_wait_the_system_gives_no_thread_ends_the_program", true);
+        ends_the_program("a_close_that_may_wait_the_system_gives_no_thread_ends_the_program", true, false);
     }
 
-    fn ends_the_program(name: &str, may_wait: bool) {
+    #[test]
+    fn a_close_that_may_wait_the_system_gives_no_thread_at_the_bound_ends_the_program() {
+        ends_the_program("a_close_that_may_wait_the_system_gives_no_thread_at_the_bound_ends_the_program", true, true);
+    }
+
+    /// A close that may wait whose own thread the system refuses, with the
+    /// pool's 64 threads of short work busy, has a thread of the pool past
+    /// them, as long work, when the system gives the next: queued as short
+    /// work, it would wait behind them for good.
+    #[test]
+    fn a_close_that_may_wait_refused_its_thread_at_the_bound_has_one_past_it() {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !in_own_process("a_close_that_may_wait_refused_its_thread_at_the_bound_has_one_past_it", None) {
+            return;
+        }
+        let until = latch();
+        busy(super::MOST_THREADS, &until);
+        let before = crate::tasks::THREADS_REFUSALS.load(SeqCst);
+        crate::tasks::THREADS_REFUSE_NEXT.store(1, SeqCst);
+        let closed = latch();
+        super::close_later(vec![closes(None, &closed, true, None, super::Mode::Long)]);
+        assert!(set_within(&closed, BOUND), "the close refused its own thread did not run within 10 s");
+        assert_eq!(crate::tasks::THREADS_REFUSALS.load(SeqCst) - before, 1, "the close's own thread was not refused");
+        assert_eq!(super::locked_pool().threads, super::MOST_THREADS + 1, "the close ran on no thread past the bound");
+        set(&until);
+    }
+
+    fn ends_the_program(name: &str, may_wait: bool, at_the_bound: bool) {
         use std::sync::atomic::Ordering::SeqCst;
         let path = format!("io::tests::{name}");
         if !crate::alone_in_process(&path, |status, out, err| {
@@ -2633,6 +2664,9 @@ mod tests {
             assert!(err.contains("cannot start a thread"), "the program did not say why it ended:\n{err}");
         }) {
             return;
+        }
+        if at_the_bound {
+            busy(super::MOST_THREADS, &latch());
         }
         crate::tasks::THREADS_REFUSED.store(true, SeqCst);
         let closed = latch();

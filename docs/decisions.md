@@ -14277,6 +14277,14 @@ threads, ends the program, as on main, rather than wait in a queue that
 no drain will look at, which the sixth round of the heap check's reviews
 found. The mark goes as the library starts again.
 
+A close that may wait whose own thread the system refuses goes to the
+pool as long work: with no thread of the pool idle, it asks for one past
+the bound of short work, and the program ends when the system refuses
+that one too. As short work, it asked for none once the pool's 64 threads
+were busy, perhaps on what it would close, and waited behind them for
+good, as on main, which queued every close as short work; the sixth round
+of the heap check's reviews found it.
+
 ## A library's end asks the system for a thread for a second
 
 A library's end needs threads: to end the host's futures off the host's
