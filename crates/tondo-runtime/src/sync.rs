@@ -662,20 +662,18 @@ pub unsafe extern "C" fn tondo_rt_sync_await(guard: usize) -> usize {
         let object = object(guard);
         let o = &mut *object;
         let wait = Wait::new();
-        // This task changed the value, and is registered before it releases
-        // the lock, so no later change is missed.
+        // Only a false `ready` comes here. It saw a copy, so other
+        // predicates still wait for the next writer. Register before
+        // releasing the lock so that writer cannot miss this waiter.
         lock(&o.queue);
-        let mut woken = wake_changes(o);
         o.changes.push(Arc::as_ptr(&wait));
         o.state.fetch_or(PARKED, Ordering::AcqRel);
-        o.writer.store(super::tasks::current_id(), Ordering::Relaxed);
         let location = o.taken_at.load(Ordering::Relaxed) as *const Str;
         gave_up(o, current(), true);
         o.state.fetch_and(!WRITER, Ordering::Release);
         let (lockers, delay) = wake_lockers(o);
-        woken.extend(lockers);
         unlock(&o.queue);
-        deliver_all(woken);
+        deliver_all(lockers);
         if !delay.is_zero() {
             super::profiling::contended(delay);
         }

@@ -1,0 +1,43 @@
+// Two waiters check a closed gate. Neither that check nor reading
+// the gate in another task changes it. With one change each waiter
+// must call ready exactly twice, once closed and once open.
+import std.console
+import std.sync
+
+fn wait(gate: sync.Mutex[Bool], began: Sender[Unit]): Int {
+    let calls = sync.Atomic(0)
+    gate.updateWhen(
+        (open) {
+            if calls.add(1) == 1 {
+                began.send(())
+            }
+            open
+        },
+        (_) {},
+    )
+    calls.load()
+}
+
+fn read(gate: sync.Mutex[Bool]): Bool {
+    gate.get()
+}
+
+fn main() {
+    let gate = sync.Mutex(false)
+    let (tell, ready) = channel[Unit](2)
+    let a = spawn wait(gate, tell.copy())
+    let b = spawn wait(gate, tell)
+    _ = ready.receive()
+    _ = ready.receive()
+    var opened = 0
+    for _ in 0..32 {
+        if (spawn read(gate)).wait() {
+            opened += 1
+        }
+    }
+    gate.set(true)
+    console.println("open reads {opened}, checks {a.wait()} and {b.wait()}")
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-stdout: open reads 0, checks 2 and 2
