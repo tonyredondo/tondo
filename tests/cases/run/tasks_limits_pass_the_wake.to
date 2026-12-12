@@ -1,0 +1,58 @@
+// A place given back wakes the first task that waits for it, which then
+// tries every limit it runs within (11.17). Woken by `b`, the first task
+// misses `a` and waits there: `b`'s place, free, goes to the next task
+// that waits for it, which nothing else would wake. With one worker, the
+// tasks wait in the order they start.
+import std.console
+import std.tasks
+
+fn hold(ready: Sender[Unit], gate: Receiver[Unit]) {
+    ready.send(())
+    _ = gate.receive()
+}
+
+fn noop() {}
+
+fn signal(done: Sender[Unit]) {
+    done.send(())
+}
+
+fn first(a: tasks.Limit, b: tasks.Limit, ready: Sender[Unit]) {
+    ready.send(())
+    within a { within b { (spawn noop()).wait() } }
+}
+
+fn second(b: tasks.Limit, ready: Sender[Unit], done: Sender[Unit]) {
+    ready.send(())
+    within b { (spawn signal(done)).wait() }
+}
+
+fn main() {
+    let a = tasks.limit(1)
+    let b = tasks.limit(1)
+    let (ready, waiting) = channel[Unit](4)
+    let (releaseB, gateB) = channel[Unit](1)
+    let holderB = within b { spawn hold(ready.copy(), gateB) }
+    _ = waiting.receive()
+    let one = spawn first(a, b, ready.copy())
+    _ = waiting.receive()
+    let (done, ran) = channel[Unit](1)
+    let two = spawn second(b, ready.copy(), done)
+    _ = waiting.receive()
+    let (releaseA, gateA) = channel[Unit](1)
+    let holderA = within a { spawn hold(ready, gateA) }
+    _ = waiting.receive()
+    releaseB.close()
+    holderB.wait()
+    _ = ran.receive()
+    console.println("the second ran")
+    releaseA.close()
+    holderA.wait()
+    one.wait()
+    two.wait()
+    console.println("both ended")
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-stdout: the second ran
+// expect-stdout: both ended

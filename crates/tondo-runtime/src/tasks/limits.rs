@@ -161,6 +161,10 @@ fn taken(mut limits: Vec<*mut NativeObject>) -> Option<Box<Limits>> {
         }
     }
     limits.truncate(distinct);
+    // The limit whose place, given back, woke the task: until the task
+    // takes that place or gives it back, the wake was all that told the
+    // limit's other waiters.
+    let mut woken: Option<*mut NativeObject> = None;
     'again: loop {
         for (index, &object) in limits.iter().enumerate() {
             if limit_of(object).take() {
@@ -168,6 +172,13 @@ fn taken(mut limits: Vec<*mut NativeObject>) -> Option<Box<Limits>> {
             }
             // Full: give back what was taken, then wait for this one.
             limits[..index].iter().for_each(|&taken| limit_of(taken).give_back());
+            // A place that woke it and that it did not reach goes to the
+            // next task that waits for it, as this one may wait elsewhere.
+            if let Some(woke) = woken.take()
+                && !limits[..index].contains(&woke)
+            {
+                limit_of(woke).pass_on();
+            }
             let limit = limit_of(object);
             let wait = Wait::new();
             lock(&limit.lock);
@@ -193,6 +204,7 @@ fn taken(mut limits: Vec<*mut NativeObject>) -> Option<Box<Limits>> {
                 limit.pass_on();
                 return None;
             }
+            woken = Some(object);
             continue 'again;
         }
         // Every one taken: the task keeps a reference to each.
