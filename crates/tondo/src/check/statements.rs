@@ -2082,7 +2082,17 @@ impl<'a> Checker<'a> {
     pub(super) fn place_name(&self, cx: &FnCx, place: &hir::Place) -> String {
         let mut ty = cx.locals[place.local.0 as usize].ty;
         let mut name = cx.locals[place.local.0 as usize].name.clone();
-        for step in &place.path {
+        let mut path = &place.path[..];
+        // In a closure, a capture is a field of its environment, whose
+        // record has no fields while the body is checked: it is named as
+        // the binding it captures.
+        if Some(place.local) == cx.env
+            && let Some((hir::PlaceStep::Field(index), rest)) = path.split_first()
+        {
+            let capture = &cx.captures[*index as usize];
+            (name, ty, path) = (capture.name.clone(), capture.ty, rest);
+        }
+        for step in path {
             match step {
                 hir::PlaceStep::Field(index) => {
                     let field = match self.types.kind(self.types.repr(ty)) {

@@ -3,7 +3,8 @@
 // aggregate it is in (13.8): a key or a value that replaces or lends
 // exclusively that aggregate is refused, through a map's entry, a nested
 // map's key or value, a record's field, an array's element, a place of a
-// multiple assignment, or a map that the entry goes into.
+// multiple assignment, or a map that the entry goes into. In a closure or a
+// `defer` block, a captured binding is such an aggregate too.
 type P = { x: Int, y: Int }
 
 fn wipe(m: var Map[Int, P]): Int {
@@ -44,6 +45,20 @@ fn main() {
     xs[0] = grow(var xs)
     (xs[1], p.y) = (grow(var xs), 1)
     counts[1] = clear(var counts)
+    var q = P { x: 1, y: 2 }
+    var ys = [1, 2]
+    var tallies = [1: 1]
+    let change = () {
+        q.x = reset(var q)
+        ys[0] = grow(var ys)
+        (ys[1], q.y) = (grow(var ys), 1)
+        tallies[1] = clear(var tallies)
+    }
+    change()
+    var r = P { x: 1, y: 2 }
+    defer {
+        r.x = reset(var r)
+    }
     _ = m
     _ = b
     _ = p
@@ -58,3 +73,9 @@ fn main() {
 // expect-error: E1403 the value changes `xs`, which holds the place this `=` writes
 // expect-error: E1403 the value changes `xs`, which holds the place this `=` writes, reached before the value; write `let value = (grow(var xs), 1)` before it
 // expect-error: E1403 the value changes `counts`, the map this `=` inserts into, reached before the value; write `let value = clear(var counts)` before it, and use `value`
+// expect-error: E1403 the value changes `q`, which holds the place this `=` writes, reached before the value; write `let value = reset(var q)` before it
+// expect-error: E1403 the value changes `ys`, which holds the place this `=` writes, reached before the value; write `let value = grow(var ys)` before it
+// expect-error: E1403 the value changes `ys`, which holds the place this `=` writes, reached before the value; write `let value = (grow(var ys), 1)` before it
+// expect-error: E1403 the value changes `tallies`, the map this `=` inserts into, reached before the value; write `let value = clear(var tallies)` before it
+// expect-error: E1403 the value changes `r`, which holds the place this `=` writes, reached before the value; write `let value = reset(var r)` before it
+// expect-error: E1410 `r.x = reset(var r)` changes `r`

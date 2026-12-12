@@ -5,8 +5,8 @@
 // operation's value, an index or key of the same place, and the value of
 // `op=`, whether it changes what holds the place, the place itself or a
 // part of it. An array's element and a record's field are held to the same
-// rule, as a method's `var self` already is. A whole binding's `op=` is not:
-// run/compound_whole_binding.
+// rule, as a method's `var self` already is, and so is a binding a closure
+// captures. A whole binding's `op=` is not: run/compound_whole_binding.
 type Point = {
     x: Int
     y: Int
@@ -71,6 +71,13 @@ fn main() {
     p.x += reset(var p)
     a[0][0] += take(mut a[0][0])
     a[0] += lift(mut a[0][1])
+    var q = Point { x: 1, y: 2 }
+    var tallies = [1: 10]
+    let change = () {
+        q.x += reset(var q)
+        tallies[1, default: 0] += wipe(var tallies)
+    }
+    change()
     _ = m
     _ = b
     _ = counts
@@ -85,5 +92,7 @@ fn main() {
 // expect-error: E1403 a later argument changes a reserved place
 // expect-error: E1403 an index or key of this place changes what the steps before it reached
 // expect-error: E1403 the value changes `p`, which holds the place this `+=` reaches before the value and writes after it
+// expect-error: E1403 the value changes `q`, which holds the place this `+=` reaches before the value and writes after it
+// expect-error: E1403 the value changes `tallies`, which holds the place this `+=` reaches before the value and writes after it; write `let value = wipe(var tallies)` before it
 // expect-error: E1403 the value changes the place this `+=` reaches before the value and writes after it
 // expect-error: E1403 the value changes part of the place this `+=` reaches before the value and writes after it
