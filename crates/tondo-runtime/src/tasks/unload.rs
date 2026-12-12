@@ -58,6 +58,8 @@ pub(crate) fn stop_runtime() {
     // A runtime of HTTP that a thread of the runtime asked for since, as
     // it ended, ends too: its threads would keep the library loaded.
     crate::http::stop();
+    // The host's futures still listed for a turn, which have all ended.
+    work::drop_host_ready();
     give_back_kept();
     // As before the first call.
     MONITOR.clear();

@@ -833,6 +833,19 @@ impl Gate {
     }
 }
 
+/// Lets go of the futures of the host still listed for the workers' turns,
+/// at a library's end, once its threads have ended: each ended, and kept
+/// there, it would hold the count up into the next life, where a worker
+/// would be woken or added for nothing, and outlive the library's unload.
+/// Taken as a turn takes them, so that the count stays that of the list
+/// while a wake adds to both, and dropped once the lock is let go, as a
+/// drop may wake.
+pub(super) fn drop_host_ready() {
+    let ready = std::mem::take(&mut *HOST_READY.lock().unwrap_or_else(|e| e.into_inner()));
+    HOST_READY_COUNT.fetch_sub(ready.len(), Ordering::SeqCst);
+    drop(ready);
+}
+
 /// Polls `future` at a worker's turn: on a worker, its next, once the task
 /// it runs waits or ends, or after the events of the network it woke for,
 /// with no other worker woken; elsewhere, one woken for it. A task that

@@ -968,8 +968,12 @@ impl Turning {
         lock(&self.held).take();
     }
 
-    /// Polls it at a worker's next turn.
+    /// Polls it at a worker's next turn, unless it ended: a wake as a
+    /// library's end ends it would leave it among those the workers turn.
     fn soon(self: &Arc<Self>) {
+        if self.done.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         if !self.queued.swap(true, std::sync::atomic::Ordering::SeqCst) {
             super::tasks::poll_soon(self.clone());
         }
@@ -2559,6 +2563,16 @@ mod tests {
         turning.abandon();
         crate::tasks::Turned::turn(turning.clone());
         assert!(!turning.entered.load(std::sync::atomic::Ordering::SeqCst), "an ended future entered the runtime");
+    }
+
+    /// A wake of a future that ended, as one that what it waited on gives
+    /// while a library's end ends it, queues it for no turn of the workers.
+    #[test]
+    fn an_ended_future_is_not_queued_by_its_wake() {
+        let turning = super::Turning::new();
+        turning.abandon();
+        turning.soon();
+        assert!(!turning.queued.load(std::sync::atomic::Ordering::SeqCst), "an ended future was queued");
     }
 
     /// A stream that a connection lets go as it is polled, as the file a
