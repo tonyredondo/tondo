@@ -949,7 +949,8 @@ up to date as dumps come, each opening its report.
 of the task that failed whose arguments the dump has, with those values, in the
 module's test file, and says whether it fails the same way. A build with `--debug`
 keeps them all; a release build, what the optimizer left. `--frame <n>` picks the
-function.
+function. It runs where the program's sources are, writes the test below that
+directory, and fails if the dump names a file outside it.
 
 `tondo dump read <file> why` says what went wrong as far as the dump can tell:
 tasks that wait for each other, those that hold others up, the longest wait,
@@ -971,9 +972,14 @@ An executable keeps where its sources came from: the repository and commit of
 the program and of each dependency, without credentials, and a hash of each
 file. `tondo source <file> --from <dump>` gives a file as the build had it, from
 its repository when the one at hand is not it, and the editor opens those by
-itself, with breakpoints, as if they were here. `tondo build --no-source-links`
-keeps none of it. `[source] url` in `tondo.toml` says how a host that is not
-GitHub, GitLab, Bitbucket, Gitea, Forgejo or Azure DevOps links to a line.
+itself, with breakpoints, as if they were here. A dump, a recording or an
+executable may come from another machine, so `tondo` opens only the names of
+files a build gives, relative and with no empty, `.` or `..` part, and reads them
+below their directory without following a link out of it. A program that runs
+here, launched or attached by the debugger, gives its names as they are.
+`tondo build --no-source-links` keeps none of it. `[source] url` in `tondo.toml`
+says how a host that is not GitHub, GitLab, Bitbucket, Gitea, Forgejo or Azure
+DevOps links to a line.
 
 A program with `TONDO_DUMP`, in the debugger or with `TONDO_LOCK_ORDER=1` notes
 the order its tasks take locks in, and says when two are taken in both, a deadlock

@@ -1084,7 +1084,9 @@ más interna de la tarea que falló de la que el volcado tiene todos los argumen
 la del marco `<n>`, y escribe en el archivo de tests de su módulo un test que la llama
 con esos valores, escritos como código. Luego lo ejecuta y dice si falla como el
 volcado. Si un valor no se puede escribir como código, no deja nada y dice por qué.
-Se ejecuta donde están las fuentes del programa. Con `--bench` escribe en su lugar un
+Se ejecuta donde están las fuentes del programa. Lee la función y escribe el test
+bajo ese directorio, y falla si el volcado nombra un archivo fuera de él.
+Con `--bench` escribe en su lugar un
 benchmark de esa llamada, para el volcado de un momento lento: un test que llama a
 `testing.bench` con el nombre de la función y un closure que la llama con esos
 valores (10.4 de la especificación de tests), e importa `std.testing` si el archivo
@@ -1213,7 +1215,15 @@ queda en la caché. El hash dice también si el build tenía cambios sin confirm
 archivo del commit no coincidirá. `tondo dap` da en los marcos una referencia a lo
 que no está aquí como se compiló, y al abrirla el editor lo descarga: se navega y
 admite breakpoints como un archivo local. Si no llega, por un repositorio privado
-sin acceso, dice dónde está. El enlace de una línea sale de plantillas para GitHub,
+sin acceso, dice dónde está. Un volcado, una grabación o un ejecutable pueden venir
+de otra máquina: de sus nombres de archivo, `tondo` usa solo los que da un build,
+relativos y sin partes vacías, `.` ni `..`, y los lee bajo el directorio al que
+pertenecen, sin seguir un enlace que salga de él. Lo que trae de un repositorio se
+guarda en la caché bajo el hash de su repositorio, su commit y su ruta. Un programa
+que corre aquí, lanzado o adjuntado por el depurador, da sus nombres como son,
+también la ruta con que se ejecutó un script fuera de un proyecto; de esa ruta, una
+grabación da la copia que guarda, y un volcado, solo el nombre.
+El enlace de una línea sale de plantillas para GitHub,
 GitLab, Bitbucket, Gitea, Forgejo y Azure DevOps, por el dominio; otro host escribe
 la suya en `tondo.toml`, con `{repo}`, `{commit}`, `{path}` y `{line}`:
 

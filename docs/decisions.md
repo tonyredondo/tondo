@@ -13523,3 +13523,59 @@ outside it. A second test reads `files/extract.rs` and `std.archive` for
 every line that reaches the disk by a path and holds them to a list that
 says why: of the extraction, only the runtime's creation of `into`, before
 it is held open.
+
+## A dump's names of files are used only below the places they belong
+
+The table of where a program's sources came from, and the files its frames
+name, travel with a dump, a recording or an executable, which may come from
+another machine. The tools joined those names to the project, the cache, a
+dependency's checkout and a recording's copies as they were, and
+`tondo source` wrote what it fetched under the commit and the name the table
+gave. Now a name is used only when a build gives such names, `roots::clean`:
+relative, with no empty, `.` or `..` part, and no `\` or NUL. A line of the
+table whose prefix, directory or commit is not one is dropped when the table
+is read, a commit being the whole name of one, as a build writes it. Each
+file is read below its directory through `confined.rs`, which the compiler
+includes from the runtime, so that a link there that leaves is not followed.
+What is fetched is kept in the cache's `sources`, which only its user reads,
+under the SHA-256 of its repository, commit and path, or for a file of the
+standard library that of its text, so that a cache of the same version never
+gives old text. It is read without following a link and written through a
+file of its own and a rename. `git clone` takes `--` before the URL; which
+transports `git` may use is left as it is, as a decision of its own.
+
+`tondo dump test` reads the function's file and writes, restores or removes
+its test below the directory it runs in. A frame of the task it reads whose
+file is outside that directory, by its name or through a link that leaves,
+stops it before anything is read or written, rather than being passed over
+for the next frame, as a file that is only missing, as the standard
+library's, still is: a dump from anywhere never gets the test of another
+function written here.
+
+A program that runs here gives its names as they are, and they are the
+user's own: in a session that launches or attaches to a program here, the
+editor and the debugger get the path a script outside a project was run by,
+as `/tmp/a.to` or `../x/a.to`, which `roots::clean` refuses, and a file
+reached through a link, as in a project whose `src` links to a directory
+outside it, as before. Only a replay and a dump, which may come from
+anywhere, are confined: a name a build gives is read below its directory,
+and otherwise a replay shows the recording's copy of it, read below the
+recording, and a dump its name alone. One function of `debug.rs`,
+`source_for_editor`, decides it for every place that shows a file: the
+editor's frames, breakpoints, steps' effects, targets to step into and
+disassembly, and the lines `tondo debug` prints under a stop, `line_text`
+and `source_line`. Tony approved the sentences of the toolchain's
+specification that say this on 2026-12-12.
+
+The table `NAMES` of `crates/tondo/tests/common/confinement.rs`, with
+`COMMITS`, drives `roots.rs`'s tests and a test of `tondo source`, of
+`tondo dump test`, of the editor's frames of a dump and of a link put where
+the cache keeps a file. A test runs a script named by its path in each of
+the three sessions, another a project whose `src` links out of it in a live
+session and in a dump of the same build, and `tondo dump test` is given a
+dump whose innermost frame is outside, by its name and through a link, and
+whose next one is here. A last test reads `roots.rs` and the functions of
+`debug.rs`, `dap.rs` and `observe.rs` that take such a name for every line
+that reaches the disk by a path, and holds them to a list that says why: the
+read of `Roots::find` in a live session among them, a file of a program that
+runs here.
