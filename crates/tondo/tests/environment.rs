@@ -23,6 +23,11 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "\"TONDO_ENVIRONMENT_ALONE\"",
         "a unit test's mark that it runs in a process of its own, as it changes the system's environment",
     ),
+    (
+        "shared.rs",
+        "\"TONDO_SHARED_WAITS_HOLDING\"",
+        "a unit test's mark of what its process holds as it waits, each in a process of its own, as each faults",
+    ),
 ];
 
 fn runtime() -> std::path::PathBuf {
