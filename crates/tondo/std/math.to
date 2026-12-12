@@ -355,7 +355,12 @@ const LimbZero: UInt = 0
 pub fn BigInt.parse(text: String, radix: Int = 10): BigInt ! MathError {
     let digits = text.removePrefix("+")
     let negative = digits.startsWith("-")
-    let body = digits.removePrefix("-")
+    parseDigits(digits.removePrefix("-"), radix, negative, text)
+}
+
+// Both parsers have already consumed the sign. Check the digits once,
+// while building the coefficient, and report the original input on error.
+fn parseDigits(body: String, radix: Int, negative: Bool, text: String): BigInt ! MathError {
     if body.isEmpty() or radix < 2 or radix > 36 {
         fail MathError.NotANumber(text)
     }
@@ -896,8 +901,7 @@ fn decimalDigits(part: String): String? {
     if part.startsWith("_") or part.endsWith("_") or part.contains("__") {
         return none
     }
-    let digits = part.replace("_", "")
-    if digits.chars().all(c => c >= '0' and c <= '9') { digits } else { none }
+    part.replace("_", "")
 }
 
 /// The decimal a text writes: `-12.50`, `1e-3`, `+7`.
@@ -920,8 +924,14 @@ pub fn Decimal.parse(text: String): Decimal ! MathError {
     let negative = mantissa.startsWith("-")
     let body = if negative { mantissa.removePrefix("-") } else { mantissa.removePrefix("+") }
     let (left, right) = body.splitOnce(".") ?? (body, "")
-    let whole = decimalDigits(left) ?? fail MathError.NotANumber(text)
-    let fraction = decimalDigits(right) ?? fail MathError.NotANumber(text)
+    let (whole, fraction) = if body.contains("_") {
+        (
+            decimalDigits(left) ?? fail MathError.NotANumber(text),
+            decimalDigits(right) ?? fail MathError.NotANumber(text),
+        )
+    } else {
+        (left, right)
+    }
     if whole.isEmpty() and fraction.isEmpty() {
         fail MathError.NotANumber(text)
     }
@@ -935,10 +945,7 @@ pub fn Decimal.parse(text: String): Decimal ! MathError {
     let places =
         Int(Int128(kept.byteLength()) - Int128(whole.byteLength()) - Int128(exponent)) ??
             fail MathError.NotANumber(text)
-    let coefficient = match BigInt.parse(if negative { "-{kept}" } else { kept }) {
-        ok(value) => value
-        err(_) => fail MathError.NotANumber(text)
-    }
+    let coefficient = parseDigits(kept, 10, negative, text)?
     Decimal { coefficient, places }
 }
 
