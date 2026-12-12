@@ -1,0 +1,24 @@
+// The distance to the requested place can exceed Int even when
+// the rounded value is zero. Directed rounding can keep one unit.
+import std.console
+import std.math
+
+fn main() {
+    let one: math.Decimal = 1
+    let negative: math.Decimal = -1
+    let zero: math.Decimal = 0
+    let rounded = one.round(Int.Min)
+    assert(rounded == zero)
+    console.println("{rounded}")
+    assert(negative.round(Int.Min) == zero)
+    assert(zero.round(Int.Min) == zero)
+    assert(one.round(Int.Min, mode: math.Rounding.Floor) == zero)
+    assert(negative.round(Int.Min, mode: math.Rounding.Ceiling) == zero)
+    let unit = one.round(Int.Min, mode: math.Rounding.Up)
+    assert(unit > one)
+    assert(one.round(Int.Min + 1, mode: math.Rounding.Up) * 10 == unit)
+    assert(one.round(Int.Min, mode: math.Rounding.Ceiling) == unit)
+    assert(negative.round(Int.Min, mode: math.Rounding.Floor) == zero - unit)
+}
+
+// expect-stdout: 0
