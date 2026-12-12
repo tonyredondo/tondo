@@ -137,6 +137,14 @@ struct Start {
     done: Arc<AtomicBool>,
 }
 
+/// For the tests: while set, the system starts no thread, as at its limit.
+#[cfg(test)]
+pub(crate) static THREADS_REFUSED: AtomicBool = AtomicBool::new(false);
+/// For the tests: how many starts `THREADS_REFUSED` refused, for a test to
+/// see that one was asked for before it lets them through.
+#[cfg(test)]
+pub(crate) static THREADS_REFUSALS: AtomicUsize = AtomicUsize::new(0);
+
 /// Starts a runtime thread, or says why the system would not. A thread of
 /// POSIX's: std's `spawn` registers, on the thread that calls it, a
 /// thread-local that drops, and in a library a thread of its host that
@@ -145,6 +153,11 @@ pub(crate) fn try_spawn_thread(
     stack: Option<usize>,
     body: impl FnOnce() + Send + 'static,
 ) -> std::io::Result<RuntimeThread> {
+    #[cfg(test)]
+    if THREADS_REFUSED.load(Ordering::SeqCst) {
+        THREADS_REFUSALS.fetch_add(1, Ordering::SeqCst);
+        return Err(std::io::Error::from_raw_os_error(libc::EAGAIN));
+    }
     struct Running(Arc<AtomicBool>);
     impl Drop for Running {
         fn drop(&mut self) {

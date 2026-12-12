@@ -186,30 +186,30 @@ pub(crate) fn submit(job: Job, long: bool) {
 
 /// Waits until the pool has no job queued and none running, for a
 /// library's end, while the runtime of HTTP and the workers' poll that a
-/// job may wait in still run. It waits on a thread of the runtime of its
-/// own, which runs a job queued itself when no thread of the pool is free
-/// to: they may all wait on what a job behind them would close, as the
-/// ends of 64 processes whose output a reply read through a pipe, which
-/// only the close of that pipe lets go on.
+/// job may wait in still run. When jobs wait and no thread of the pool is
+/// free, it starts another, past the bound of short work: they may all
+/// wait on what a job behind them would close, as the ends of 64
+/// processes whose output a reply read through a pipe, which only the
+/// close of that pipe lets go on, and a job run after the other in one
+/// thread could wait on the next. A thread the system will not start now
+/// is asked for again: the host's call to end the library does not end it.
 pub(crate) fn drain() {
-    super::tasks::spawn_thread(None, || {
-        loop {
-            let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
-            if pool.jobs.is_empty() && pool.idle == pool.threads {
-                return;
-            }
-            if pool.idle == 0
-                && let Some(job) = pool.jobs.pop_front()
-            {
-                drop(pool);
-                job();
-                continue;
-            }
-            drop(pool);
-            std::thread::sleep(std::time::Duration::from_millis(1));
+    loop {
+        let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+        if pool.jobs.is_empty() && pool.idle == pool.threads {
+            return;
         }
-    })
-    .join();
+        if pool.idle == 0 && !pool.jobs.is_empty() {
+            pool.threads += 1;
+            drop(pool);
+            if super::tasks::try_spawn_thread(Some(256 * 1024), serve).is_err() {
+                POOL.lock().unwrap_or_else(|e| e.into_inner()).threads -= 1;
+            }
+        } else {
+            drop(pool);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 /// Ends the pool's threads once their jobs are done, for a library's end.
@@ -1309,32 +1309,30 @@ pub(crate) fn held(poll: impl FnOnce()) {
     close_later(let_go);
 }
 
-/// Runs `poll` as `held` does, and closes what it let go of after it on
-/// this thread, which may wait there: for a library's end, which runs it
-/// on a thread of its own, as the pool's threads may all wait on what
-/// those streams hold (`drain`).
-pub(crate) fn held_here(poll: impl FnOnce()) {
-    let ((), let_go) = holding(poll);
-    for stream in let_go {
-        unsafe { free(stream as *mut StreamObject) };
-    }
-}
-
 /// Closes the streams a poll let go on a thread of the pool, as closing
-/// may wait; a recorded run, which calls the system from its worker alone,
-/// closes them there, where closing does its work in place and never waits.
+/// may wait: each that may wait indefinitely, as a writer of gzip over a
+/// full pipe, on one of its own, as long work, since what it waits for may
+/// be the close of one behind it. A recorded run, which calls the system
+/// from its worker alone, closes them there, where closing does its work
+/// in place and never waits.
 fn close_later(let_go: Vec<usize>) {
-    if let_go.is_empty() {
-        return;
-    }
-    let close = move || {
+    fn close(let_go: Vec<usize>) {
         for stream in let_go {
             unsafe { free(stream as *mut StreamObject) };
         }
-    };
-    match super::replay::on() {
-        true => close(),
-        false => submit(Box::new(close), false),
+    }
+    if let_go.is_empty() {
+        return;
+    }
+    if super::replay::on() {
+        return close(let_go);
+    }
+    let mut short = let_go;
+    for stream in short.extract_if(.., |&mut stream| unsafe { (*(stream as *mut StreamObject)).mode } == Mode::Long) {
+        submit(Box::new(move || close(vec![stream])), true);
+    }
+    if !short.is_empty() {
+        submit(Box::new(move || close(short)), false);
     }
 }
 
@@ -2116,5 +2114,143 @@ mod tests {
         assert!(Pin::new(&mut ready).poll(&mut Context::from_waker(Waker::noop())).is_ready());
         assert_eq!(arriving.left(), None);
         assert_eq!(arriving.next(), Some(Err(())));
+    }
+
+    /// A library's end drains the pool. With no job and every thread of it
+    /// idle, it needs no thread, and a system that gives none does not end
+    /// the host there. When every thread of short work waits for the last
+    /// job queued, and the first queued waits for it too, the drain starts
+    /// threads, past a while when the system gives none, until all have
+    /// ended: run one after the other, the first would wait for the last
+    /// for ever. The pool is the process's, so it runs alone in a process
+    /// of its own.
+    #[test]
+    fn a_drain_starts_threads_for_jobs_that_wait_on_one_another() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::sync::{Arc, Condvar, Mutex};
+        use std::time::{Duration, Instant};
+        if std::env::var_os("TONDO_POOL_ALONE").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "io::tests::a_drain_starts_threads_for_jobs_that_wait_on_one_another"])
+                .args(["--test-threads", "1", "--nocapture"])
+                .env("TONDO_POOL_ALONE", "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "the test in its own process failed");
+            return;
+        }
+        let (refused, refusals) = (&crate::tasks::THREADS_REFUSED, &crate::tasks::THREADS_REFUSALS);
+        let bound = Duration::from_secs(10);
+        let draining = || {
+            let (drained, ended) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                super::drain();
+                let _ = drained.send(());
+            });
+            ended
+        };
+        refused.store(true, SeqCst);
+        assert!(draining().recv_timeout(bound).is_ok(), "the drain of an idle pool did not return within 10 s");
+        refused.store(false, SeqCst);
+        let last_ran = Arc::new((Mutex::new(false), Condvar::new()));
+        let waits_for_last = |last_ran: Arc<(Mutex<bool>, Condvar)>| {
+            move || {
+                let (ran, came) = &*last_ran;
+                let mut ran = ran.lock().unwrap();
+                while !*ran {
+                    ran = came.wait(ran).unwrap();
+                }
+            }
+        };
+        let waiting = Arc::new(AtomicUsize::new(0));
+        for _ in 0..super::MOST_THREADS {
+            let (waits, waiting) = (waits_for_last(last_ran.clone()), waiting.clone());
+            super::submit(
+                Box::new(move || {
+                    waiting.fetch_add(1, SeqCst);
+                    waits();
+                }),
+                false,
+            );
+        }
+        let since = Instant::now();
+        while waiting.load(SeqCst) < super::MOST_THREADS {
+            assert!(since.elapsed() < bound, "the pool's threads did not all take a job within 10 s");
+            std::thread::yield_now();
+        }
+        super::submit(Box::new(waits_for_last(last_ran.clone())), false);
+        super::submit(
+            Box::new(move || {
+                *last_ran.0.lock().unwrap() = true;
+                last_ran.1.notify_all();
+            }),
+            false,
+        );
+        refused.store(true, SeqCst);
+        let drained = draining();
+        let since = Instant::now();
+        while refusals.load(SeqCst) == 0 {
+            assert!(since.elapsed() < bound, "the drain asked for no thread within 10 s");
+            std::thread::yield_now();
+        }
+        refused.store(false, SeqCst);
+        assert!(drained.recv_timeout(bound).is_ok(), "the drain did not return within 10 s");
+    }
+
+    /// A stream that may wait for good as it closes, as a writer of gzip
+    /// over a full pipe, closes on a thread of its own, as long work, even
+    /// when every thread of short work waits: what it waits for may be the
+    /// close of one behind it, or, here, what those threads wait for. The
+    /// pool is the process's, so it runs alone in a process of its own.
+    #[test]
+    fn a_close_that_may_wait_for_good_has_a_thread_of_its_own() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::sync::{Arc, Condvar, Mutex};
+        use std::time::{Duration, Instant};
+        if std::env::var_os("TONDO_POOL_ALONE").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "io::tests::a_close_that_may_wait_for_good_has_a_thread_of_its_own"])
+                .args(["--test-threads", "1", "--nocapture"])
+                .env("TONDO_POOL_ALONE", "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "the test in its own process failed");
+            return;
+        }
+        type Closed = Arc<(Mutex<bool>, Condvar)>;
+        struct Long(Closed);
+        impl super::Host for Long {
+            fn finish(&mut self) -> std::io::Result<()> {
+                *self.0.0.lock().unwrap() = true;
+                self.0.1.notify_all();
+                Ok(())
+            }
+        }
+        let bound = Duration::from_secs(10);
+        let closed: Closed = Arc::new((Mutex::new(false), Condvar::new()));
+        let waiting = Arc::new(AtomicUsize::new(0));
+        for _ in 0..super::MOST_THREADS {
+            let (closed, waiting) = (closed.clone(), waiting.clone());
+            super::submit(
+                Box::new(move || {
+                    waiting.fetch_add(1, SeqCst);
+                    let mut done = closed.0.lock().unwrap();
+                    while !*done {
+                        done = closed.1.wait(done).unwrap();
+                    }
+                }),
+                false,
+            );
+        }
+        let since = Instant::now();
+        while waiting.load(SeqCst) < super::MOST_THREADS {
+            assert!(since.elapsed() < bound, "the pool's threads did not all take a job within 10 s");
+            std::thread::yield_now();
+        }
+        let stream = super::stream(Box::new(Long(closed.clone())), super::Mode::Long, false);
+        super::close_later(vec![stream as usize]);
+        let done = closed.0.lock().unwrap();
+        let (done, _) = closed.1.wait_timeout_while(done, bound, |done| !*done).unwrap();
+        assert!(*done, "the stream did not close within 10 s");
     }
 }

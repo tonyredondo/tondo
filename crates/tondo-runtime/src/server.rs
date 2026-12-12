@@ -1056,19 +1056,23 @@ pub(crate) fn end_host_futures() {
     // On a thread of the runtime: tokio's context keeps a thread-local
     // that drops, which on the thread of the host that ends the library
     // would keep it loaded while that thread lives. The streams they let
-    // go of close there too, after them, rather than on the pool, whose
-    // threads may all wait on what those streams hold, as a process's
-    // output that a reply reads through a pipe.
-    super::tasks::spawn_thread(None, || {
+    // go of close on the pool, whose drain comes next. A thread the system
+    // will not start now is asked for again, as the drain's is.
+    let end = || {
         let pending = still_turning(&IN_LIBRARY);
-        super::io::held_here(|| {
+        super::io::held(|| {
             if !pending.is_empty() {
                 let _context = runtime().enter();
                 pending.iter().for_each(|turning| turning.abandon());
             }
         });
-    })
-    .join();
+    };
+    loop {
+        match super::tasks::try_spawn_thread(None, end) {
+            Ok(thread) => return thread.join(),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(1)),
+        }
+    }
 }
 
 /// The library starts again: its host's futures run, as at its first start,
