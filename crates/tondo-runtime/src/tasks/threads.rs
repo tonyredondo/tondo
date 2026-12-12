@@ -305,8 +305,16 @@ static STARTING: Mutex<()> = Mutex::new(());
 /// a `ThreadSlot` that started before it did, so that `join_threads` finds
 /// it among those it joins. One that checks after it starts none.
 pub(crate) fn starts_settled() {
+    #[cfg(test)]
+    if STARTING.try_lock().is_err() {
+        SETTLING_WAITED.store(true, Ordering::SeqCst);
+    }
     drop(STARTING.lock().unwrap_or_else(|e| e.into_inner()));
 }
+
+/// Set as `starts_settled` waits for a start in progress, for a test.
+#[cfg(test)]
+static SETTLING_WAITED: AtomicBool = AtomicBool::new(false);
 
 impl ThreadSlot {
     pub(crate) const fn new() -> ThreadSlot {
@@ -319,15 +327,11 @@ impl ThreadSlot {
     /// host's futures that the end of a runtime of HTTP makes, it would
     /// outlive the library, in code the system unmaps.
     pub(crate) fn start_once(&self, start: impl FnOnce() -> RuntimeThread) {
-        self.start_unless(stopping, start);
-    }
-
-    fn start_unless(&self, ending: fn() -> bool, start: impl FnOnce() -> RuntimeThread) {
         if self.started.load(Ordering::Acquire) {
             return;
         }
         let _starting = STARTING.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.started.load(Ordering::Acquire) && !ending() {
+        if !self.started.load(Ordering::Acquire) && !stopping() {
             start();
             self.started.store(true, Ordering::Release);
         }
@@ -585,23 +589,63 @@ unsafe fn own_stack_bounds() -> Option<(usize, usize)> {
 mod tests {
     use super::*;
 
-    /// A thread started once is not started while a library's runtime
-    /// ends, and is started once it no longer does, as at its next start.
+    /// A thread of a `ThreadSlot` whose start began before a library's end
+    /// said it stops is among those the end joins: the end waits for the
+    /// start, held until it waits, before it goes on. One that checks after
+    /// starts none, and one starts again once the end is over, as at the
+    /// library's next start. It says the whole runtime stops, so it runs
+    /// alone in a process of its own.
     #[test]
-    fn a_thread_started_once_is_not_started_while_the_runtime_ends() {
-        let slot = ThreadSlot::new();
+    fn the_end_settles_a_start_in_progress_and_starts_none_after() {
+        if std::env::var_os("TONDO_THREAD_SLOT_ALONE").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tasks::threads::tests::the_end_settles_a_start_in_progress_and_starts_none_after"])
+                .args(["--test-threads", "1", "--nocapture"])
+                .env("TONDO_THREAD_SLOT_ALONE", "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "the test in its own process failed");
+            return;
+        }
+        use std::sync::mpsc::channel;
+        static SLOT: ThreadSlot = ThreadSlot::new();
+        static LATE: ThreadSlot = ThreadSlot::new();
+        let bound = Duration::from_secs(10);
         let ended = || RuntimeThread { done: Arc::new(AtomicBool::new(true)) };
-        slot.start_unless(|| true, || panic!("a thread started while the runtime ends"));
-        assert!(!slot.started.load(Ordering::Acquire), "a refused start counts as a start");
-        let mut starts = 0;
-        slot.start_unless(
-            || false,
-            || {
-                starts += 1;
+        let ((began, beginning), (go, going)) = (channel(), channel::<()>());
+        let starter = std::thread::spawn(move || {
+            SLOT.start_once(|| {
+                began.send(()).unwrap();
+                going.recv().unwrap();
                 ended()
-            },
-        );
-        slot.start_unless(|| false, || unreachable!("started twice"));
-        assert_eq!(starts, 1);
+            })
+        });
+        beginning.recv_timeout(bound).expect("the start did not begin within 10 s");
+        super::super::unload::say_stopping(true);
+        let (settled, settling) = channel();
+        let settler = std::thread::spawn(move || {
+            starts_settled();
+            settled.send(SLOT.started.load(Ordering::Acquire)).unwrap();
+        });
+        let deadline = Instant::now() + bound;
+        while !SETTLING_WAITED.load(Ordering::SeqCst) {
+            assert!(settling.try_recv().is_err(), "the end went on before the start in progress ended");
+            assert!(Instant::now() < deadline, "the end did not wait for the start in progress within 10 s");
+            std::thread::yield_now();
+        }
+        go.send(()).unwrap();
+        let started = settling.recv_timeout(bound).expect("the end did not go on within 10 s of the start");
+        assert!(started, "the end went on before the start in progress was counted");
+        LATE.start_once(|| panic!("a thread started after the end said it stops"));
+        super::super::unload::say_stopping(false);
+        let mut starts = 0;
+        LATE.start_once(|| {
+            starts += 1;
+            ended()
+        });
+        LATE.start_once(|| unreachable!("started twice"));
+        assert_eq!(starts, 1, "a thread did not start once the end was over");
+        starter.join().unwrap();
+        settler.join().unwrap();
     }
 }

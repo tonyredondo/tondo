@@ -82,7 +82,8 @@ pub(crate) struct Config {
     pub(crate) stalls: Option<OsString>,
     /// `TONDO_RT_STALLS_NOTE`, set by the toolchain's tests, a directory:
     /// with `stalls`, where the monitor leaves a file of what it did at its
-    /// stop before a mark (`tasks::stalls::note`).
+    /// stop before a mark, and where a library's end notes that it waits
+    /// for the pool's jobs (`tasks::stalls::note_now`).
     pub(crate) stalls_note: Option<OsString>,
     /// `TONDO_RT_STALLS_HOLD`, set by the toolchain's tests, a point's name
     /// and a pass, as `place 3`: with `check_scheduler` and `stalls_note`,

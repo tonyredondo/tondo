@@ -193,11 +193,18 @@ pub(crate) fn submit(job: Job, long: bool) {
 /// close of that pipe lets go on, and a job run after the other in one
 /// thread could wait on the next. A thread the system will not start now
 /// is asked for again: the host's call to end the library does not end it.
+/// Its first wait is noted (`tasks::stalls::note_now`), for a test to end what
+/// a job waits on only then.
 pub(crate) fn drain() {
+    let mut noted = false;
     loop {
         let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
         if pool.jobs.is_empty() && pool.idle == pool.threads {
             return;
+        }
+        if !noted {
+            noted = true;
+            super::tasks::stalls::note_now("draining");
         }
         if pool.idle == 0 && !pool.jobs.is_empty() {
             pool.threads += 1;

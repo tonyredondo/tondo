@@ -11,6 +11,12 @@ pub(crate) fn stopping() -> bool {
     STOPPING.load(Ordering::Acquire)
 }
 
+/// Says the runtime stops, or no longer does, for a test.
+#[cfg(test)]
+pub(super) fn say_stopping(on: bool) {
+    STOPPING.store(on, Ordering::Release);
+}
+
 /// Ends the tasks and the threads of the runtime, once the calls of the
 /// library in progress on other threads have returned.
 pub(crate) fn stop_runtime() {

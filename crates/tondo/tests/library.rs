@@ -578,6 +578,7 @@ const LIVES_HOST: &str = r#"#include <arpa/inet.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -646,11 +647,19 @@ static void ask(int client, const char *path, char *head, size_t room) {
 static int source = -1, source_port, source_peer, tls_port, tls_client_port, ended = 0;
 
 /* Ends the plain reply's source once the end has let the TLS connection
-   go, which it does before it waits for the pool, where that reply's
-   read waits: marked after, so that an end that returned before the
-   source ended never sees the mark. */
+   go and waits for the pool, where that reply's read waits, as the
+   runtime notes in the directory of `TONDO_RT_STALLS_NOTE`: an end that
+   did not wait would let the workers go before, and the read, whose wake
+   is theirs, would wait for good. Marked after, so that an end that
+   returned before the source ended never sees the mark. */
 static void *ending(void *unused) {
-    while (holds(tls_port, tls_client_port)) {
+    char draining[4096];
+    snprintf(draining, sizeof draining, "%s/draining", getenv("TONDO_RT_STALLS_NOTE"));
+    for (int waited = 0; holds(tls_port, tls_client_port) || access(draining, F_OK) != 0; waited++) {
+        if (waited == 10000) {
+            fprintf(stderr, "the end did not let the TLS connection go and wait for the pool within 10 s\n");
+            _exit(5);
+        }
         usleep(1000);
     }
     shutdown(source, SHUT_RDWR);
@@ -660,8 +669,6 @@ static void *ending(void *unused) {
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
-    /* An end that never comes ends the host. */
-    alarm(60);
     void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     long long (*serve)(long long) = (long long (*)(long long))dlsym(library, "lives_serve");
     long long (*twice)(long long) = (long long (*)(long long))dlsym(library, "lives_twice");
@@ -682,12 +689,12 @@ int main(int argc, char **argv) {
     printf("held: %s\n", holds(tls_port, tls_client_port) && holds(source_peer, source_port) ? "yes" : "no");
     pthread_t thread;
     pthread_create(&thread, NULL, ending, NULL);
-    stop();
+    stop_watched(stop);
     printf("stopped after the source: %s\n", __atomic_load_n(&ended, __ATOMIC_SEQ_CST) ? "yes" : "no");
     pthread_join(thread, NULL);
     printf("let go by the stop: %s\n", !holds(tls_port, tls_client_port) && !holds(source_peer, source_port) ? "yes" : "no");
     printf("again %lld\n", twice(2));
-    stop();
+    stop_watched(stop);
     return 0;
 }
 "#;
@@ -697,8 +704,9 @@ int main(int argc, char **argv) {
 /// still run. Two replies read on the pool wait when the stop begins: one
 /// for a TLS handshake that its client never makes, which the end of its
 /// future fails, as nothing else would; the other on a socket, which the
-/// host ends once the first went, and whose wake comes from the workers'
-/// poll, so that the end, which waits for it, must not have let them go.
+/// host ends once the first went and the end waits for the pool, and
+/// whose wake comes from the workers' poll, so that the end, which waits
+/// for it, must not have let them go.
 /// The library's end of both connections is closed once the stop returns,
 /// and the library's next life runs a task.
 #[test]
@@ -712,12 +720,22 @@ fn the_end_of_a_library_ends_the_host_futures_it_left() {
     let dir = project("lives", &source);
     let built = tondo(&dir, &["build", "--library", "--output", "out"]);
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    std::fs::write(dir.join("host.c"), LIVES_HOST).unwrap();
+    std::fs::write(dir.join("host.c"), format!("{WATCHED_STOP}{LIVES_HOST}")).unwrap();
     let compiled =
         common::command("cc").args(["host.c", "-o", "host", "-lpthread"]).current_dir(&dir).output().unwrap();
     assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
     let shared = dir.join(if cfg!(target_os = "macos") { "out/liblives.dylib" } else { "out/liblives.so" });
-    let run = common::command(dir.join("host")).arg(&shared).output().unwrap();
+    let notes = dir.join("notes");
+    let _ = std::fs::remove_dir_all(&notes);
+    std::fs::create_dir_all(&notes).unwrap();
+    let child = common::command(dir.join("host"))
+        .arg(&shared)
+        .env("TONDO_RT_STALLS_NOTE", &notes)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let run = common::ended(child, "a host whose library's end waits for the pool");
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
         "tls answered HTTP/1.1 200\nplain answered HTTP/1.1 200\nheld: yes\nstopped after the source: yes\n\

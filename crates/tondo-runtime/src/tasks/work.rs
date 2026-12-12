@@ -845,6 +845,8 @@ impl Gate {
     /// Waits for those inside to leave.
     pub(crate) fn wait_out(&self) {
         while self.inside.load(Ordering::SeqCst) > 0 {
+            #[cfg(test)]
+            WAITED_OUT.store(true, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(1));
         }
     }
@@ -859,6 +861,10 @@ impl Gate {
         self.closed.load(Ordering::Relaxed)
     }
 }
+
+/// Set as a gate's close waits for one inside, for a test.
+#[cfg(test)]
+static WAITED_OUT: AtomicBool = AtomicBool::new(false);
 
 /// Lets go of the futures of the host still listed for the workers' turns,
 /// at a library's end, once its threads have ended: each ended, and kept
@@ -1070,39 +1076,80 @@ pub(super) fn start_worker(started: Started, seeks: Option<usize>) {
 mod tests {
     use super::*;
 
-    /// A gate lets none in once it closed, and its close waits for one let
-    /// in before it: the turn a library's end let in polls in its runtime
-    /// before the runtime goes, and none polls after. Open again, as at
-    /// the library's next start, it lets them in.
+    /// In a library, a turn of the host's futures let in before its end
+    /// closed the turns polls what it took, and the close waits for it;
+    /// none is let in after, nor does a worker look for the futures listed
+    /// meanwhile, until the turns open again, as at the library's next
+    /// start. The turn inside is held until the close waits. It ends the
+    /// turns of the whole runtime, so it runs alone in a process of its own.
     #[test]
-    fn a_closed_gate_lets_none_in_and_waits_for_those_inside() {
-        static GATE: Gate = Gate::new();
-        let (inside, leave) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
-        let turn = std::thread::spawn(move || {
-            let entered = GATE.enter();
-            inside.0.send(entered.is_some()).unwrap();
-            let _ = leave.1.recv();
-            drop(entered);
-        });
-        assert!(inside.1.recv().unwrap(), "an open gate let none in");
-        let closed = std::sync::mpsc::channel();
+    fn a_librarys_end_waits_for_the_turn_inside_and_lets_none_after() {
+        if std::env::var_os("TONDO_HOST_TURNS_ALONE").is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tasks::work::tests::a_librarys_end_waits_for_the_turn_inside_and_lets_none_after"])
+                .args(["--test-threads", "1", "--nocapture"])
+                .env("TONDO_HOST_TURNS_ALONE", "1")
+                .status()
+                .unwrap();
+            assert!(status.success(), "the test in its own process failed");
+            return;
+        }
+        use std::sync::mpsc::{Receiver, Sender, channel};
+        /// A future whose turn says it began, then waits until told to end.
+        struct Held {
+            turns: AtomicUsize,
+            began: Mutex<Sender<()>>,
+            end: Mutex<Receiver<()>>,
+        }
+        impl Turned for Held {
+            fn turn(self: Arc<Self>) {
+                self.turns.fetch_add(1, Ordering::SeqCst);
+                let _ = self.began.lock().unwrap().send(());
+                let _ = self.end.lock().unwrap().recv();
+            }
+        }
+        let held = || {
+            let ((began, beginning), (ending, end)) = (channel(), channel());
+            let future = Arc::new(Held { turns: AtomicUsize::new(0), began: Mutex::new(began), end: Mutex::new(end) });
+            (future, beginning, ending)
+        };
+        crate::LIBRARY.store(true, Ordering::Relaxed);
+        let bound = Duration::from_secs(10);
+        let (first, began, end) = held();
+        poll_soon(first.clone());
+        let turn = std::thread::spawn(turn_host);
+        began.recv_timeout(bound).expect("the turn did not begin within 10 s");
+        let (closed, close) = channel();
         let closer = std::thread::spawn(move || {
-            GATE.close();
-            closed.0.send(()).unwrap();
+            HOST_TURNS.close();
+            closed.send(()).unwrap();
         });
-        while !GATE.closed.load(Ordering::SeqCst) {
+        let deadline = Instant::now() + bound;
+        while !WAITED_OUT.load(Ordering::SeqCst) {
+            assert!(close.try_recv().is_err(), "the close returned with a turn inside");
+            assert!(Instant::now() < deadline, "the close did not wait for the turn inside within 10 s");
             std::thread::yield_now();
         }
-        assert!(GATE.enter().is_none(), "a closed gate let one in");
-        let waited = closed.1.recv_timeout(Duration::from_millis(100));
-        assert!(waited.is_err(), "the close did not wait for the one inside");
-        leave.0.send(()).unwrap();
-        closed.1.recv().unwrap();
+        assert!(HOST_TURNS.enter().is_none(), "the closed turns let one in");
+        let (second, _, second_end) = held();
+        drop(second_end);
+        poll_soon(second.clone());
+        assert!(!host_waits(), "the workers look for the host's futures while the turns are closed");
+        turn_host();
+        assert_eq!(second.turns.load(Ordering::SeqCst), 0, "a turn polled a future while the turns are closed");
+        end.send(()).unwrap();
         turn.join().unwrap();
+        close.recv_timeout(bound).expect("the close did not return within 10 s of the turn's end");
         closer.join().unwrap();
-        assert_eq!(GATE.inside.load(Ordering::SeqCst), 0, "one refused stayed counted");
-        GATE.open();
-        assert!(GATE.enter().is_some(), "a gate open again let none in");
+        HOST_TURNS.open();
+        assert!(host_waits(), "the workers do not look for the host's futures once the turns open again");
+        turn_host();
+        assert_eq!(
+            second.turns.load(Ordering::SeqCst),
+            1,
+            "the turns open again did not poll the future listed meanwhile"
+        );
+        assert_eq!(first.turns.load(Ordering::SeqCst), 1, "the turn inside polled its future again");
     }
 
     /// The count of the host's ready futures is the length of their list,

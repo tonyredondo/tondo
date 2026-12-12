@@ -26,6 +26,9 @@
 //! as one a tool holds, so that the others run: a window held open for as
 //! long as the test needs to act in it, with no time guessed, and no stop
 //! drawn but those of a seed given too.
+//!
+//! With or without a seed, a library's end leaves `draining` as it first
+//! waits for the pool's jobs (`io::drain`).
 
 use super::*;
 use std::cell::Cell;
@@ -133,7 +136,7 @@ static HOLD_PASSES: AtomicU64 = AtomicU64::new(0);
 /// test that hangs.
 const HOLD_CAP: Duration = Duration::from_secs(60);
 /// The directory of `TONDO_RT_STALLS_NOTE`, if one was given.
-static NOTES: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+static NOTES: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
 /// The thread a draw takes the monitor for, as it has no slot.
 const MONITOR: u64 = u64::MAX;
 
@@ -150,9 +153,6 @@ const STOPS: u32 = 3;
 /// hold, with a point, a pass and a directory given.
 pub(super) fn start() {
     let config = crate::config::config();
-    if let Some(dir) = &config.stalls_note {
-        let _ = NOTES.set(PathBuf::from(dir));
-    }
     let given = config.stalls.as_deref().and_then(|seed| seed.to_str()?.trim().parse::<u64>().ok());
     if let Some(seed) = given {
         SEED.store(seed, Ordering::Relaxed);
@@ -160,7 +160,7 @@ pub(super) fn start() {
         ON.store(true, Ordering::Relaxed);
     }
     if let Some(held) = config.stalls_hold.as_deref().and_then(|hold| held(hold.to_str()?))
-        && NOTES.get().is_some()
+        && notes().is_some()
     {
         let _ = HOLD.set(held);
         ON.store(true, Ordering::Relaxed);
@@ -175,17 +175,29 @@ fn held(hold: &str) -> Option<(Point, u64)> {
 }
 
 /// Leaves an empty file named `what` in the directory of
-/// `TONDO_RT_STALLS_NOTE`, if one was given with the stops.
+/// `TONDO_RT_STALLS_NOTE`, if one was given with a seed.
 #[inline]
 pub(crate) fn note(what: &str) {
     if SEEDED.load(Ordering::Relaxed)
-        && let Some(dir) = NOTES.get()
+        && let Some(dir) = notes()
     {
         // By a thread of its own: a busy disk may hold the one that makes a
         // file for longer than the checker lets the monitor go without a look.
         let file = dir.join(what);
         let _ = try_spawn_thread(Some(64 * 1024), move || drop(std::fs::File::create(file)));
     }
+}
+
+/// The same with or without a seed, and the file is there as it returns:
+/// for a library's end, which may come before another thread writes it.
+pub(crate) fn note_now(what: &str) {
+    if let Some(dir) = notes() {
+        let _ = std::fs::File::create(dir.join(what));
+    }
+}
+
+fn notes() -> Option<&'static PathBuf> {
+    NOTES.get_or_init(|| crate::config::config().stalls_note.as_ref().map(PathBuf::from)).as_ref()
 }
 
 /// Stops this thread here, if the seed says so, or holds it, if the hold
@@ -244,7 +256,7 @@ fn stop(point: Point) {
 /// meanwhile: no test holds a window under one.
 #[cold]
 fn hold(point: Point) {
-    let Some(dir) = NOTES.get() else { return };
+    let Some(dir) = notes() else { return };
     let file = dir.join(point.name());
     if std::fs::File::create(&file).is_err() {
         return;
