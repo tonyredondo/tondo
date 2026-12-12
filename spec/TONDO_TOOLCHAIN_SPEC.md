@@ -2829,10 +2829,11 @@ src/main.to:6  total += values[i]
   del runtime que este `tondo` enlaza, con lo que inlinan de los crates que
   usa, no el de esos crates, y lista cada uso de la dirección de un
   thread-local hecha antes de una llamada que puede cambiar la tarea de hilo
-  (decisión 393): leer o escribir por ella, darla a una función, devolverla
-  o guardarla fuera del marco, o darla a la llamada que puede cambiar de
-  hilo. Una tarea que espera puede seguir en otro hilo, y esa dirección es
-  entonces la del hilo que dejó. De cada uno da la función, el thread-local,
+  (decisión 393): leer o escribir por ella, darla a una función que vuelve
+  (una que nunca vuelve termina el programa), devolverla o guardarla fuera
+  del marco, o darla a la llamada que puede cambiar de hilo. Una tarea que
+  espera puede seguir en otro hilo, y esa dirección es entonces la del
+  hilo que dejó. De cada uno da la función, el thread-local,
   dónde se usa, la llamada y su camino hasta `tasks::stacks::switch`; una
   llamada a `tasks::work::run`, que cambia a una tarea y vuelve en su hilo,
   no cuenta, ni una por un puntero. Termina con error si hay un uso que el
