@@ -1155,7 +1155,22 @@ impl<'a> Checker<'a> {
             let written = ast::Expr { kind: call.kind.clone(), span };
             self.failure_lost(&written, true);
         }
-        Self::mk(hir::ExprKind::TaskOp(hir::TaskOp::Detach, vec![join]), Ty::UNIT, span)
+        Self::detached(join, span)
+    }
+
+    /// The detach of a join, on the spawn itself where named arguments out
+    /// of order made a block of their temporaries around it: that spawn
+    /// starts its task detached, which takes no place of a limit (11.17).
+    fn detached(join: hir::Expr, span: Span) -> hir::Expr {
+        match join.kind {
+            hir::ExprKind::Block(mut block) if block.tail.is_some() => {
+                let tail = Self::detached(*block.tail.take().unwrap(), span);
+                block.ty = tail.ty;
+                block.tail = Some(Box::new(tail));
+                Self::mk(hir::ExprKind::Block(block), Ty::UNIT, span)
+            }
+            _ => Self::mk(hir::ExprKind::TaskOp(hir::TaskOp::Detach, vec![join]), Ty::UNIT, span),
+        }
     }
 
     /// E1303: a task that can fail, whose `Join` is dropped where it is
