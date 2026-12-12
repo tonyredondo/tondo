@@ -1018,7 +1018,16 @@ mod tests {
         );
         std::fs::create_dir_all(dir).unwrap();
         let executable = dir.join("tondo");
-        std::fs::write(&executable, script).unwrap();
+        // A fork in another test could inherit the open writer and keep
+        // the script busy across our exec, even after a rename. Only the
+        // child that writes the script opens it, and we wait for its exit.
+        let written = Command::new("/bin/sh")
+            .args(["-c", r#"printf %s "$1" > "$2""#, "sh"])
+            .arg(script)
+            .arg(&executable)
+            .status()
+            .unwrap();
+        assert!(written.success(), "writing {}: {written}", executable.display());
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
         Tondo { revision: "f".repeat(40), executable, sha256: "ab".repeat(32) }
     }
