@@ -1316,13 +1316,19 @@ pub(crate) fn held(poll: impl FnOnce()) {
 /// from its worker alone, closes them there, where closing does its work
 /// in place and never waits.
 fn close_later(let_go: Vec<usize>) {
+    if !let_go.is_empty() {
+        closing(let_go);
+    }
+}
+
+/// `close_later` of what a poll let go, out of the line of the polls, most
+/// of which let nothing go.
+#[inline(never)]
+fn closing(let_go: Vec<usize>) {
     fn close(let_go: Vec<usize>) {
         for stream in let_go {
             unsafe { free(stream as *mut StreamObject) };
         }
-    }
-    if let_go.is_empty() {
-        return;
     }
     if super::replay::on() {
         return close(let_go);

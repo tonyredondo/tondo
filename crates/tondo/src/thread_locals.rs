@@ -105,7 +105,7 @@ const ALLOWED_TAKEN: &[(&str, &str)] = &[
         "the handler of a fault's signal, which the kernel enters on the thread that faulted",
     ),
     ("tondo_runtime::live::eval::inner", "given to `tondo_rt_callback` as a `compiled::Run`, called through it"),
-    ("tondo_runtime::io::close_later::{closure", "a job of the host pool, run by `io::serve` on a thread with no task"),
+    ("tondo_runtime::io::closing::{closure", "a job of the host pool, run by `io::serve` on a thread with no task"),
     (
         "tondo_runtime::server::end_host_futures::{closure",
         "the end of a library's host futures, run on a thread of its own, which has no task",
