@@ -1,0 +1,31 @@
+// The first whole second inside the range has a partial second before it.
+import std.time
+
+fn check(nanos: Int) {
+    let duration = time.nanoseconds(nanos)
+    assert(time.utc(duration).sinceEpoch() == duration, "round trip of {nanos} ns")
+}
+
+fn main() {
+    check(Int.Min)
+    check(Int.Min + 1)
+    check(Int.Max - 1)
+    check(Int.Max)
+    let second = 1_000_000_000
+    let day = 86400 * second
+    for boundary in [
+        Int.Min / second * second,
+        -day,
+        -second,
+        0,
+        second,
+        day,
+        Int.Max / second * second,
+    ] {
+        check(boundary - 1)
+        check(boundary)
+        check(boundary + 1)
+    }
+}
+
+// expect-exit: 0

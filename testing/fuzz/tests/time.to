@@ -1,0 +1,13 @@
+import std.testing
+import std.time
+
+test utcInvertsSinceEpoch {
+    testing.fuzz(
+        "nanoseconds",
+        [Int.Min, -9223372036000000001, -1, 0, 1, Int.Max],
+        (nanos: Int) {
+            let duration = time.nanoseconds(nanos)
+            assert(time.utc(duration).sinceEpoch() == duration)
+        },
+    )?
+}

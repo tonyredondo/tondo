@@ -132,7 +132,9 @@ fn sinceEpoch(date: __time.DateTime): __time.Duration {
             date.hour * 3600 +
             date.minute * 60 +
             date.second
-    __time.nanoseconds(seconds * 1000000000 + date.nanosecond)
+    // The start of the second containing Duration's minimum is out of range.
+    let nanos = Int128(seconds) * 1000000000 + Int128(date.nanosecond)
+    __time.nanoseconds(Int(nanos).expect("the date is outside the range of a Duration"))
 }
 
 /// Shorter first.
