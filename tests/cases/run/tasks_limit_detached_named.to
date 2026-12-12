@@ -1,0 +1,53 @@
+// `spawn detached` takes no place of a limit (11.17), whatever the order
+// its named arguments are written in. Out of the order of the parameters,
+// they are evaluated in the order written, before the task starts, and the
+// task still starts detached: under a limit whose one place is held until
+// later, neither spawn waits.
+import std.console
+import std.tasks
+
+fn hold(ready: Sender[Unit], gate: Receiver[Unit]) {
+    ready.send(())
+    _ = gate.receive()
+}
+
+fn signals(said: Sender[Int], value: Int) {
+    said.send(value)
+}
+
+fn noted(word: String, value: Int): Int {
+    console.println(word)
+    value
+}
+
+fn passed(word: String, said: Sender[Int]): Sender[Int] {
+    console.println(word)
+    said
+}
+
+fn main() {
+    let limit = tasks.limit(1)
+    let (release, gate) = channel[Unit](1)
+    let (ready, holding) = channel[Unit](1)
+    let holder = within limit { spawn hold(ready, gate) }
+    _ = holding.receive()
+    let (said, heard) = channel[Int](2)
+    within limit { spawn detached signals(said: said.copy(), value: 1) }
+    within limit {
+        spawn detached signals(
+            value: noted("the value first", 2),
+            said: passed("the sender second", said),
+        )
+    }
+    console.println("both started under a full limit")
+    let first = heard.receive() ?? 0
+    let second = heard.receive() ?? 0
+    console.println("signals {first + second}")
+    release.close()
+    holder.wait()
+}
+
+// expect-stdout: the value first
+// expect-stdout: the sender second
+// expect-stdout: both started under a full limit
+// expect-stdout: signals 3
