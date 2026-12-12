@@ -922,6 +922,7 @@ Toda evaluación es de izquierda a derecha:
 
 - Receptor antes que argumentos.
 - Argumentos en orden textual.
+- Los valores por defecto de los argumentos omitidos, después de todos los argumentos escritos y en el orden de sus parámetros (11.3).
 - Elementos de arrays, maps, records y literales `std.sync` en orden textual.
 - Dentro de una entrada de map, clave antes que valor.
 - Operando izquierdo antes que derecho.
@@ -3358,7 +3359,8 @@ remove("cache", recursive: true)
 
 El valor por defecto es una constante: un literal, `none`, `[]`, `[:]`, o una
 variante, tuple o record cuyos componentes también lo son, con operadores
-aritméticos entre ellos. Se evalúa en cada llamada que lo usa, en el scope del
+aritméticos entre ellos. Se evalúa en cada llamada que lo usa, después de todos
+los argumentos escritos y en el orden de los parámetros (5.12), en el scope del
 módulo de la función, y no puede nombrar otros parámetros. Los parámetros con
 valor por defecto pueden ir en cualquier posición, pero solo los que siguen al
 último argumento posicional pueden omitirse; los demás se dan por nombre. Un
