@@ -248,8 +248,9 @@ struct Versions {
 /// Which functions get a version for a level whose vectors are wider (rule
 /// 19 of `std.simd`): those whose code uses vectors of more than 128 bits.
 /// A version passes such a vector as its level does, so a function stays
-/// without one where it passes one through a `fn(...)` value, or to a
-/// function without a version, as those take it as the build's level does;
+/// without one where it passes one through a `fn(...)` value, a task's body
+/// too, or to a function without a version, as those take it as the
+/// build's level does;
 /// and where it calls C, as its calls of C are built in their turn. A
 /// function whose `Vector[T]` is the widest of its code has a clone of 256
 /// bits (18.11), the body of its version, which `version_body` gives; a
@@ -288,6 +289,9 @@ fn versioned(types: &Types, bodies: &[Body], version_body: &[usize], base_of: &[
                     Rvalue::CallIndirect(Operand::Copy(callee), _) if fn_wide(body.place_ty(types, callee)) => {
                         return false;
                     }
+                    // The runtime calls a task's body as the build's level
+                    // does, and takes its result as the spawn says.
+                    Rvalue::Spawn(Operand::Copy(task), ..) if fn_wide(body.place_ty(types, task)) => return false,
                     _ => {}
                 }
             }

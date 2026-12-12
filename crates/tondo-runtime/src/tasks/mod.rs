@@ -113,6 +113,10 @@ pub enum ResultKind {
     Float64 = 2,
     Float32 = 3,
     Memory = 4,
+    /// A vector of 128 bits, in a vector register.
+    Vector128 = 5,
+    /// A vector of 256 bits, in a register of an x64 with AVX2.
+    Vector256 = 6,
 }
 
 /// The states of a task: it runs, it is switching out to wait, it waits,

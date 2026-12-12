@@ -863,6 +863,24 @@ fn a_task_keeps_the_constant_of_an_instruction() {
     }
 }
 
+/// A task whose result is a vector of 256 bits, where the build's level
+/// has AVX2 and the vector is one register: the runtime reads it from that
+/// register, as it reads one of 128 bits from its own, which the cases hold.
+#[test]
+fn a_task_gives_back_a_vector_of_256_bits() {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") {
+        let dir = scratch("task-wide-vector");
+        let source = "import std.console\nimport std.simd\n\nfn wide(n: Int32): simd.Vector256[Int32] {\n    \
+            simd.Vector256[Int32].all(n)\n}\n\nfn main() {\n    console.println(\"{(spawn wide(7)).wait()}\")\n}\n";
+        std::fs::write(dir.join("main.to"), source).unwrap();
+        for build in [&[][..], &["--debug"]] {
+            let (out, err, code) = tondo(&dir, &[&["run", "--cpu", "native"][..], build, &["main.to"]].concat());
+            assert_eq!((out.as_str(), code), ("<7, 7, 7, 7, 7, 7, 7, 7>\n", 0), "{err}");
+        }
+    }
+}
+
 /// `cpu.has` (standard library 14.44): a feature of the build's level and
 /// one of the other architecture are known when compiling, with no test
 /// and nothing of the way that does not run; one above the level asks

@@ -1,0 +1,56 @@
+import std.console
+import std.simd
+
+// A task gives back a vector as any value: one of 128 bits comes back in a
+// vector register, which the runtime reads as such, and one of 256 bits in
+// memory where the build's level has no register that wide. The spawn and
+// the group read it, and so does a function that spawns such a task, which
+// gets no version for a wider level, as the runtime calls the task's body
+// at the build's level.
+
+fn ints(n: Int32): simd.Vector128[Int32] {
+    simd.Vector128[Int32].of(n, 2, 3, 4)
+}
+
+fn floats(x: Float): simd.Vector128[Float] {
+    simd.Vector128[Float].of(x, 0.5)
+}
+
+fn halves(x: Float32): simd.Vector128[Float32] {
+    simd.Vector128[Float32].all(x)
+}
+
+fn same(n: Int32): simd.Mask128[Int32] {
+    ints(n).equal(simd.Vector128[Int32].all(2))
+}
+
+fn wide(n: Int32): simd.Vector256[Int32] {
+    simd.Vector256[Int32].all(n)
+}
+
+fn main() {
+    let here = wide(6)
+    console.println("{here}")
+    console.println("{(spawn ints(5)).wait()}")
+    console.println("{(spawn floats(1.5)).wait()}")
+    console.println("{(spawn halves(0.25)).wait()}")
+    console.println("{(spawn same(2)).wait()}")
+    console.println("{(spawn wide(7)).wait()}")
+    let counts: Array[Int32] = [1, 2]
+    console.println("{counts.map(n => spawn ints(n)).wait()}")
+    var group = Group[simd.Vector128[Int32]]()
+    group.add(spawn ints(9))
+    console.println("{group.next()}")
+    group.add(spawn ints(8))
+    console.println("{group.wait()}")
+}
+
+// expect-stdout: <6, 6, 6, 6, 6, 6, 6, 6>
+// expect-stdout: <5, 2, 3, 4>
+// expect-stdout: <1.5, 0.5>
+// expect-stdout: <0.25, 0.25, 0.25, 0.25>
+// expect-stdout: <true, true, false, false>
+// expect-stdout: <7, 7, 7, 7, 7, 7, 7, 7>
+// expect-stdout: [<1, 2, 3, 4>, <2, 2, 3, 4>]
+// expect-stdout: some(<9, 2, 3, 4>)
+// expect-stdout: [<8, 2, 3, 4>]

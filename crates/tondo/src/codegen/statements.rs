@@ -759,6 +759,13 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     Class::Zero => 0,
                     Class::Scalar(types::F64) => 2,
                     Class::Scalar(types::F32) => 3,
+                    Class::Scalar(vector) if vector.is_vector() => match vector.bits() {
+                        128 => 5,
+                        bits => {
+                            assert_eq!(bits, 256, "a vector in one register is of 128 or 256 bits");
+                            6
+                        }
+                    },
                     Class::Scalar(_) => 1,
                     Class::Memory => 4,
                 };

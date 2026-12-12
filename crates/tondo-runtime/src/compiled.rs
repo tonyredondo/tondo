@@ -184,8 +184,50 @@ pub unsafe fn body(kind: super::tasks::ResultKind, code: usize, captures: *mut u
                 let f: unsafe extern "C" fn(*mut u8, *mut u8) = std::mem::transmute(code);
                 f(out, captures);
             }
+            ResultKind::Vector128 => vector128(code, captures, out),
+            ResultKind::Vector256 => vector256(code, captures, out),
         }
     }
+}
+
+/// A task's body whose result is a vector of 128 bits, which comes back in
+/// the first vector register, as C's vectors do.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+unsafe fn vector128(code: usize, captures: *mut u8, out: *mut u8) {
+    use std::arch::x86_64::__m128i;
+    unsafe {
+        let f: unsafe extern "C" fn(*mut u8) -> __m128i = std::mem::transmute(code);
+        (out as *mut __m128i).write_unaligned(f(captures));
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+unsafe fn vector128(code: usize, captures: *mut u8, out: *mut u8) {
+    use std::arch::aarch64::uint8x16_t;
+    unsafe {
+        let f: unsafe extern "C" fn(*mut u8) -> uint8x16_t = std::mem::transmute(code);
+        (out as *mut uint8x16_t).write_unaligned(f(captures));
+    }
+}
+
+/// A task's body whose result is a vector of 256 bits, one register only
+/// on an x64 with AVX2, where the compiler makes such code.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+#[inline(never)]
+unsafe fn vector256(code: usize, captures: *mut u8, out: *mut u8) {
+    use std::arch::x86_64::__m256i;
+    unsafe {
+        let f: unsafe extern "C" fn(*mut u8) -> __m256i = std::mem::transmute(code);
+        (out as *mut __m256i).write_unaligned(f(captures));
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+unsafe fn vector256(_: usize, _: *mut u8, _: *mut u8) {
+    unreachable!("a vector of 256 bits is one register only on x64")
 }
 
 /// Whether a condition the debugger compiled holds, from its code's
