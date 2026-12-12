@@ -1,24 +1,81 @@
 import std.console
 import std.env
 
-// A check that failed shows nothing after a `recover` that stopped its
-// panic: the index of a read that panicked is not known within the array
-// when the program goes on, so a write at that index keeps its check. On
-// the way that did not panic, the read shows it, and the write needs none.
+// A check that failed shows nothing on the way a `recover` goes on. Each
+// check here fails once, then again in a loop: after the write to
+// `xs[at]` panicked, `at` is not known within the array, so the read, the
+// write and the loan that follow keep their checks, and so do a text's
+// byte, a divisor, an overflow and a negation that failed before. On the
+// way that did not panic, the read of `ys[first]` shows it, and the write
+// needs none.
+
+fn bump(slot: mut Int) {
+    slot += 1
+}
 
 fn main() {
     var xs: Array[Int] = []
-    let at = env.args().length() + 98
-    match recover {
-        let value = xs[at]
-        value
-    } {
-        ok(_) => console.println("missed read")
+    let n = env.args().length()
+    let at = n + 98
+    let (zero, top, bottom) = (n, Int.Max - n, Int.Min + n)
+    let word = "go"
+    match recover { xs[at] } {
+        ok(_) => console.println("missed first read")
         err(problem) => console.println(problem.code)
     }
-    match recover { xs[at] = 1 } {
-        ok(_) => console.println("missed write")
+    match recover { bump(mut xs[at]) } {
+        ok(_) => console.println("missed first loan")
         err(problem) => console.println(problem.code)
+    }
+    match recover { word.byteAt(at) } {
+        ok(_) => console.println("missed first byte")
+        err(problem) => console.println(problem.code)
+    }
+    match recover { 7 / zero } {
+        ok(_) => console.println("missed first divisor")
+        err(problem) => console.println(problem.code)
+    }
+    match recover { top + 1 } {
+        ok(_) => console.println("missed first overflow")
+        err(problem) => console.println(problem.code)
+    }
+    match recover { -bottom } {
+        ok(_) => console.println("missed first negation")
+        err(problem) => console.println(problem.code)
+    }
+    for _ in 0..2 {
+        match recover { xs[at] = 1 } {
+            ok(_) => console.println("missed first write")
+            err(problem) => console.println(problem.code)
+        }
+        match recover { xs[at] } {
+            ok(_) => console.println("missed read")
+            err(problem) => console.println(problem.code)
+        }
+        match recover { xs[at] = 1 } {
+            ok(_) => console.println("missed write")
+            err(problem) => console.println(problem.code)
+        }
+        match recover { bump(mut xs[at]) } {
+            ok(_) => console.println("missed loan")
+            err(problem) => console.println(problem.code)
+        }
+        match recover { word.byteAt(at) } {
+            ok(_) => console.println("missed byte")
+            err(problem) => console.println(problem.code)
+        }
+        match recover { 7 / zero } {
+            ok(_) => console.println("missed divisor")
+            err(problem) => console.println(problem.code)
+        }
+        match recover { top + 1 } {
+            ok(_) => console.println("missed overflow")
+            err(problem) => console.println(problem.code)
+        }
+        match recover { -bottom } {
+            ok(_) => console.println("missed negation")
+            err(problem) => console.println(problem.code)
+        }
     }
     var ys = [1, 2, 3]
     ys.push(at)
@@ -30,6 +87,30 @@ fn main() {
 
 // expect-stdout: P0001
 // expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0003
+// expect-stdout: P0005
+// expect-stdout: P0005
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0003
+// expect-stdout: P0005
+// expect-stdout: P0005
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0003
+// expect-stdout: P0005
+// expect-stdout: P0005
 // expect-stdout: 11
-// expect-no-optimization: 19:24 unchecked
-// expect-optimization: 27:8 unchecked stays within its array
+// expect-optimization: 47:28 checked keeps its bounds check, in a loop
+// expect-optimization: 51:25 checked keeps its bounds check, in a loop
+// expect-optimization: 55:28 checked keeps its bounds check, in a loop
+// expect-optimization: 59:37 checked keeps its bounds check, in a loop
+// expect-optimization: 71:25 checked keeps its overflow check, in a loop
+// expect-optimization: 84:8 unchecked stays within its array
