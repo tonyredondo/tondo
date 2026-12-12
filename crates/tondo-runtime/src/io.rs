@@ -191,6 +191,34 @@ pub(crate) fn submit(job: Job, long: bool) {
     submit_in(locked_pool(), job, long);
 }
 
+/// `submit` of long work unless a library's end has begun, which it reads
+/// under the lock that queues the job: the end begins before its first
+/// drain takes that lock, so a job queued is queued before that drain,
+/// which waits for it. False, with nothing queued, once the end has begun.
+fn submit_before_the_end(job: Job) -> bool {
+    let pool = locked_pool();
+    #[cfg(test)]
+    if let Some(before) = BEFORE_THE_END_IS_READ.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        before();
+    }
+    if super::server::ending() {
+        return false;
+    }
+    submit_in(pool, job, true);
+    true
+}
+
+/// What a read or a wait gives a thread that is neither a task nor a turn
+/// once a library's end has stopped it: not `Interrupted`, which says to
+/// ask again, as the readers of gzip and zstd do in their loops, where a
+/// read the end stopped would give it again at once, and for good.
+pub(crate) const STOPPED: ErrorKind = ErrorKind::Other;
+
+/// For the tests: what `submit_before_the_end` runs under the pool's lock
+/// before it reads whether the end has begun.
+#[cfg(test)]
+static BEFORE_THE_END_IS_READ: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
 /// `submit`, under the pool's lock taken already.
 fn submit_in(pool: MutexGuard<'_, Pool>, job: Job, long: bool) {
     if let Err(refused) = queue_in(pool, job, long)
@@ -756,32 +784,29 @@ impl Host for Stdin {
             return self.read(buffer);
         }
         if !input.reading {
+            // Output written so far is delivered before waiting for input.
+            super::flush_stdout();
             // Nor once a library's end has begun: a thread that is neither
             // a task nor a turn, as a process's feeder, would give the
             // pool a read there that the end waits for while the input is
-            // silent, or that no thread takes. It ends as its wait would.
-            if super::server::ending() {
-                return Err(ErrorKind::Interrupted.into());
+            // silent, or that no thread takes. The end stops it.
+            let queued = submit_before_the_end(Box::new(|| {
+                let mut chunk = vec![0; READ_CHUNK];
+                let read = std::io::stdin().read(&mut chunk);
+                let mut input = console_input();
+                match read {
+                    Ok(0) => input.end = true,
+                    Ok(count) => input.bytes.extend_from_slice(&chunk[..count]),
+                    Err(failure) => input.failure = Some(failure),
+                }
+                input.reading = false;
+                drop(input);
+                INPUT_READ.notify_waiters();
+            }));
+            if !queued {
+                return Err(STOPPED.into());
             }
             input.reading = true;
-            // Output written so far is delivered before waiting for input.
-            super::flush_stdout();
-            submit(
-                Box::new(|| {
-                    let mut chunk = vec![0; READ_CHUNK];
-                    let read = std::io::stdin().read(&mut chunk);
-                    let mut input = console_input();
-                    match read {
-                        Ok(0) => input.end = true,
-                        Ok(count) => input.bytes.extend_from_slice(&chunk[..count]),
-                        Err(failure) => input.failure = Some(failure),
-                    }
-                    input.reading = false;
-                    drop(input);
-                    INPUT_READ.notify_waiters();
-                }),
-                true,
-            );
         }
         self.waiting = true;
         Err(ErrorKind::WouldBlock.into())
@@ -1242,7 +1267,13 @@ fn ready<R: Send + 'static>(
             continue;
         }
         // Cancelled or out of time: the operation fails where it would wait.
-        let kind = if waited.is_none() { ErrorKind::Interrupted } else { ErrorKind::TimedOut };
+        // Outside a task, only a library's end ends the wait, which stops
+        // what it waited for.
+        let kind = match waited {
+            None if current().is_null() => STOPPED,
+            None => ErrorKind::Interrupted,
+            Some(_) => ErrorKind::TimedOut,
+        };
         let mut state = shared.state();
         state.give_up(Some(kind));
         let result = op(&mut state);
@@ -2761,36 +2792,41 @@ mod tests {
         println!("the close refused a thread after the last drain was left queued");
     }
 
-    /// A thread of the runtime that reads the console's input once `go` is
-    /// set, as a process's feeder does (`process::feed`), and gives what
-    /// the read gave.
-    fn feeder() -> (Latch, std::sync::mpsc::Receiver<std::io::Result<Option<usize>>>) {
+    /// A thread of the runtime that reads a stream once `go` is set, as a
+    /// process's feeder does (`process::feed`), and gives what the read
+    /// gave: the stream `stream` makes there.
+    fn feeder(stream: impl FnOnce() -> usize + Send + 'static) -> Feeder {
         let (go, (gave, given)) = (latch(), std::sync::mpsc::channel());
         let going = go.clone();
         drop(crate::tasks::spawn_thread(None, move || {
             if set_within(&going, 2 * BOUND) {
-                let read = super::run(super::console_stream(2), |s| s.read(64 * 1024));
+                let read = super::run(stream() as *mut super::StreamObject, |s| s.read(64 * 1024));
                 let _ = gave.send(read.map(|read| read.map(|bytes| bytes.len())));
             }
         }));
         (go, given)
     }
 
+    /// The console's input, for `feeder`.
+    fn console() -> usize {
+        super::console_stream(2) as usize
+    }
+
+    /// A feeder, its latch and what its read gave.
+    type Feeder = (Latch, std::sync::mpsc::Receiver<std::io::Result<Option<usize>>>);
+
     /// Lets a feeder read where a library's end is, and checks that the
-    /// read gave up as its wait would, and left no read of the console
-    /// begun nor a job in the pool.
-    fn reads_nothing_at_the_end(go: Latch, given: std::sync::mpsc::Receiver<std::io::Result<Option<usize>>>, at: &str) {
+    /// read the end stopped returned, with a failure no reader asks again
+    /// on, `stopped`, and left no read of the console begun nor work in
+    /// the pool.
+    fn reads_nothing_at_the_end((go, given): Feeder, stopped: std::io::ErrorKind, at: &str) {
         set(&go);
         let read =
             given.recv_timeout(BOUND).unwrap_or_else(|_| panic!("the feeder's read {at} did not return within 10 s"));
-        assert_eq!(
-            read.map_err(|error| error.kind()),
-            Err(std::io::ErrorKind::Interrupted),
-            "the feeder's read {at} did not give up"
-        );
+        assert_eq!(read.map_err(|error| error.kind()), Err(stopped), "the feeder's read {at} did not stop");
         assert!(!super::console_input().reading, "the feeder {at} left a read of the console begun");
         let pool = super::locked_pool();
-        assert_eq!((pool.jobs.len(), pool.threads), (0, 0), "the feeder {at} gave the pool a job");
+        assert_eq!((pool.jobs.len(), pool.threads - pool.idle), (0, 0), "the feeder {at} gave the pool a job");
     }
 
     /// The feeder of a library's process that reads the console once the
@@ -2804,14 +2840,14 @@ mod tests {
             return;
         }
         crate::LIBRARY.store(true, SeqCst);
-        let (go, given) = feeder();
+        let fed = feeder(console);
         *crate::tasks::AFTER_DRAINS.lock().unwrap() = Some(Box::new(move || {
             crate::tasks::THREADS_REFUSE_NEXT.store(1, SeqCst);
-            reads_nothing_at_the_end(go, given, "after the drains");
+            reads_nothing_at_the_end(fed, super::STOPPED, "after the drains");
         }));
         crate::tasks::stop_runtime();
         crate::tasks::THREADS_REFUSE_NEXT.store(0, SeqCst);
-        let (go, given) = feeder();
+        let (go, given) = feeder(console);
         set(&go);
         let read = given.recv_timeout(BOUND).expect("a read after the end did not return within 10 s");
         assert_eq!(read.ok(), Some(None), "a read after the end did not read the input to its end");
@@ -2871,18 +2907,131 @@ mod tests {
             return;
         }
         crate::LIBRARY.store(true, SeqCst);
-        let (go, given) = feeder();
+        let fed = feeder(console);
         *crate::tasks::BETWEEN_DRAINS.lock().unwrap() = Some(Box::new(move || {
             crate::tasks::THREADS_REFUSE_NEXT.store(1, SeqCst);
-            reads_nothing_at_the_end(go, given, "between the drains");
+            reads_nothing_at_the_end(fed, super::STOPPED, "between the drains");
         }));
         crate::tasks::stop_runtime();
         crate::tasks::THREADS_REFUSE_NEXT.store(0, SeqCst);
-        let (go, given) = feeder();
+        let fed = feeder(console);
         *crate::tasks::AFTER_DRAINS.lock().unwrap() =
-            Some(Box::new(move || reads_nothing_at_the_end(go, given, "after the drains")));
+            Some(Box::new(move || reads_nothing_at_the_end(fed, super::STOPPED, "after the drains")));
         crate::tasks::stop_runtime();
         crate::LIBRARY.store(false, SeqCst);
+    }
+
+    /// `alone_in_process` of a test that passes there with a standard input
+    /// that gives `input` and then its end.
+    fn in_own_process_reading(name: &str, input: &[u8]) -> bool {
+        let path = format!("io::tests::{name}");
+        crate::alone_with_input(&path, input, |status, out, err| {
+            assert!(
+                status.success() && out.contains("1 passed"),
+                "the test {path} in its own process failed:\n{out}\n{err}"
+            );
+        })
+    }
+
+    /// zstd's frame of `hello`, then the first bytes of another.
+    fn zstd_frame_begun() -> Vec<u8> {
+        use ruzstd::encoding::{CompressionLevel, compress_to_vec};
+        let mut bytes = compress_to_vec(&b"hello"[..], CompressionLevel::Fastest);
+        bytes.extend_from_slice(&compress_to_vec(&b"world"[..], CompressionLevel::Fastest)[..3]);
+        bytes
+    }
+
+    /// A reader through zstd (`1`) or gzip (`0`) of `from` that reads
+    /// `hello` before a library's end, in a library.
+    fn hello_through(from: *mut super::StreamObject, zstd: u8) -> usize {
+        crate::LIBRARY.store(true, std::sync::atomic::Ordering::SeqCst);
+        let reader = unsafe { crate::compress::tondo_rt_unpack_reader(from, zstd) };
+        let read = super::run(reader, |s| s.read(64 * 1024)).expect("the read before the end failed");
+        assert_eq!(read.as_deref(), Some(&b"hello"[..]), "the read before the end did not give the frame");
+        reader as usize
+    }
+
+    /// Lets each feeder read after a library's end drained the pool, and
+    /// checks that the stop returns, as the reads do, each with the failure
+    /// given beside it.
+    fn the_end_stops(feeders: Vec<(Feeder, std::io::ErrorKind)>) {
+        use std::sync::atomic::Ordering::SeqCst;
+        *crate::tasks::AFTER_DRAINS.lock().unwrap() = Some(Box::new(move || {
+            for (feeder, stopped) in feeders {
+                reads_nothing_at_the_end(feeder, stopped, "after the drains");
+            }
+        }));
+        crate::tasks::stop_runtime();
+        crate::LIBRARY.store(false, SeqCst);
+    }
+
+    /// A feeder of zstd over the console, a frame begun and the input at
+    /// its end, reads at a library's end what the end stopped: the reader
+    /// of zstd asks again on an interrupted read, and a read that gave
+    /// that at once spun there for good. Stopped in a frame's header, it
+    /// gives the format's failure, as for any failure of what it reads.
+    #[test]
+    fn a_librarys_end_stops_a_read_through_zstd_of_the_console() {
+        if !in_own_process_reading("a_librarys_end_stops_a_read_through_zstd_of_the_console", &zstd_frame_begun()) {
+            return;
+        }
+        let reader = hello_through(super::console_stream(2), 1);
+        the_end_stops(vec![(feeder(move || reader), std::io::ErrorKind::InvalidData)]);
+    }
+
+    /// The same of gzip, whose reader asks again on it as it reads a
+    /// header, which it does as it is made, and a trailer: over the
+    /// console with a member begun, and one made at the end.
+    #[test]
+    fn a_librarys_end_stops_a_read_through_gzip_of_the_console() {
+        use std::io::Write;
+        let mut member = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        member.write_all(b"hello").unwrap();
+        let member = member.finish().unwrap();
+        if !in_own_process_reading(
+            "a_librarys_end_stops_a_read_through_gzip_of_the_console",
+            &member[..member.len() - 4],
+        ) {
+            return;
+        }
+        let reader = hello_through(super::console_stream(2), 0);
+        let made_at_the_end =
+            || unsafe { crate::compress::tondo_rt_unpack_reader(super::console_stream(2), 0) } as usize;
+        the_end_stops(vec![(feeder(move || reader), super::STOPPED), (feeder(made_at_the_end), super::STOPPED)]);
+    }
+
+    /// The same of zstd over a pipe whose writer stays open and silent,
+    /// whose wait the end ends.
+    #[test]
+    fn a_librarys_end_stops_a_read_through_zstd_of_a_silent_pipe() {
+        if !in_own_process("a_librarys_end_stops_a_read_through_zstd_of_a_silent_pipe", None) {
+            return;
+        }
+        let ends = crate::pipes::tondo_rt_pipe(1 << 16);
+        let (writer, pipe) = (crate::pipes::tondo_rt_pipe_writer(ends), crate::pipes::tondo_rt_pipe_reader(ends));
+        let bytes = zstd_frame_begun();
+        super::run(writer, move |s| s.write(&bytes)).expect("the pipe was not written");
+        let reader = hello_through(pipe, 1);
+        the_end_stops(vec![(feeder(move || reader), std::io::ErrorKind::InvalidData)]);
+    }
+
+    /// A read of the console that the end begins under after it delivered
+    /// the output queues no job: it reads whether the end began under the
+    /// pool's lock, which the first drain takes after the end began. The
+    /// end begins here under that lock, just before the read looks, so a
+    /// read that looked outside the lock, before the flush or after it,
+    /// would queue the job.
+    #[test]
+    fn a_read_of_the_console_the_end_begins_under_queues_no_job() {
+        if !in_own_process("a_read_of_the_console_the_end_begins_under_queues_no_job", None) {
+            return;
+        }
+        *super::BEFORE_THE_END_IS_READ.lock().unwrap() = Some(Box::new(crate::server::end_host_futures));
+        let read = super::run(super::console_stream(2), |s| s.read(64 * 1024));
+        assert_eq!(read.map_err(|error| error.kind()), Err(super::STOPPED), "the read the end began under went on");
+        assert!(!super::console_input().reading, "the read left a read of the console begun");
+        assert_eq!(super::locked_pool().jobs.len(), 0, "the read gave the pool a job");
+        crate::server::allow_host_futures();
     }
 
     /// A job queued while a thread of the pool starts counts on that thread

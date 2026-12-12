@@ -14149,7 +14149,7 @@ futures are closed, before the workers leave: it lets none in after, tells
 those that wait to stop, which ends their waits as a cancel does, and
 waits for those inside while the runtime and the workers' poll still run.
 Then it frees the runtime once, and a later start opens it again. What a
-refused thread does, an interrupted read, a body's frame that fails, the
+refused thread does, a read the end stopped, a body's frame that fails, the
 drain of an unread request skipped, no code of the program sees: the
 program's tasks have ended by then.
 
@@ -14162,9 +14162,28 @@ that a read after the library started again waited for good, at the
 input's end too; between the drains, the second drain started its thread,
 which waited on a silent input, and the end with it; given its thread
 after them, the end's join waited on it. Main ended the host where the
-thread was refused. The read now gives up as its wait would, with
-`Interrupted`. One started before the end still holds the end while its
-input is silent, as on main.
+thread was refused. The read now gives up as its wait would. It reads
+whether the end has begun under the pool's lock as it queues its job,
+after it delivered the output: the end begins before its first drain takes
+that lock, so a job queued is queued before that drain, which waits for
+it, and none after. One queued before still holds the end while its input
+is silent: the first drain here, and on main, by its code, the join of the
+runtime's threads.
+
+What the end stops fails with a kind that no reader asks again on,
+`Other` (`io::STOPPED`): the read of the console once the end has begun,
+and a wait of a thread that is neither a task nor a turn, which only the
+end ends. `Interrupted`, which a cancel gives, says to ask again, and the
+readers of zstd and gzip do, ruzstd's `read_exact` and flate2's loops over
+a header and a trailer, where a read the end stopped gives it again at
+once: the seventh round of the heap check's reviews found a feeder over
+`zstd.reader(console.stdin())`, a frame begun, spinning at full CPU at the
+end, where main read the input's end and the reader failed, and one over
+zstd of a silent `io.pipe()` spinning where main waited. The other way,
+that the readers' source turn every `Interrupted` into a kind they do not
+ask again on, would also end the spin of a cancel that stops long work,
+the branch `c1-1-b`, but would change for every reader what a call that a
+signal interrupted means, which they rightly ask again on.
 
 The admission is a count with a mark, the same `Gate` that closes the
 turns of the host's futures, and not a lock. A lock's read side would be a

@@ -307,19 +307,32 @@ pub unsafe extern "C" fn tondo_rt_main(
 /// leaves no core.
 #[cfg(test)]
 pub(crate) fn alone_in_process(path: &str, check: impl FnOnce(std::process::ExitStatus, &str, &str)) -> bool {
-    alone_reading(path, false, check)
+    alone_reading(path, Some(&[]), check)
+}
+
+/// `alone_in_process` with a standard input that gives `bytes`, fewer than
+/// a pipe holds, and then its end.
+#[cfg(test)]
+pub(crate) fn alone_with_input(
+    path: &str,
+    bytes: &[u8],
+    check: impl FnOnce(std::process::ExitStatus, &str, &str),
+) -> bool {
+    alone_reading(path, Some(bytes), check)
 }
 
 /// `alone_in_process` with a standard input that sends nothing and never
 /// ends, a pipe this process holds open until that one ended.
 #[cfg(test)]
 pub(crate) fn alone_with_silent_input(path: &str, check: impl FnOnce(std::process::ExitStatus, &str, &str)) -> bool {
-    alone_reading(path, true, check)
+    alone_reading(path, None, check)
 }
 
+/// The process of `alone_in_process`, whose standard input gives `input`
+/// and then its end, or nothing without end.
 #[cfg(test)]
-fn alone_reading(path: &str, silent: bool, check: impl FnOnce(std::process::ExitStatus, &str, &str)) -> bool {
-    use std::io::Read;
+fn alone_reading(path: &str, input: Option<&[u8]>, check: impl FnOnce(std::process::ExitStatus, &str, &str)) -> bool {
+    use std::io::{Read, Write};
     use std::process::Stdio;
     if std::env::var_os("TONDO_TEST_ALONE").is_some_and(|alone| alone == path) {
         // A test that ends its process on purpose leaves no core, which a
@@ -336,7 +349,7 @@ fn alone_reading(path: &str, silent: bool, check: impl FnOnce(std::process::Exit
         .args(["--exact", path, "--test-threads", "1", "--nocapture"])
         .env("TONDO_TEST_ALONE", path)
         .env("TONDO_DUMP", "off")
-        .stdin(if silent { Stdio::piped() } else { Stdio::null() })
+        .stdin(if input.is_some_and(<[u8]>::is_empty) { Stdio::null() } else { Stdio::piped() })
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -349,7 +362,13 @@ fn alone_reading(path: &str, silent: bool, check: impl FnOnce(std::process::Exit
         })
     }
     let (out, err) = (reading(child.stdout.take().unwrap()), reading(child.stderr.take().unwrap()));
-    let _silent = child.stdin.take();
+    let mut stdin = child.stdin.take();
+    if let Some(bytes) = input
+        && let Some(mut given) = stdin.take()
+    {
+        given.write_all(bytes).unwrap();
+    }
+    let _silent = stdin;
     // A thread of its own waits for the process, as `common::ended` does;
     // the bound only ends a hang.
     let pid = child.id();
