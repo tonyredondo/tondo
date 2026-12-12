@@ -6716,7 +6716,15 @@ posteriores solo pueden crear préstamos compatibles sobre una región solapada;
 no pueden moverla ni obtener acceso exclusivo incompatible. Lo mismo rige dentro
 de un argumento: un índice o una clave de su lugar se evalúa después de los
 pasos que lo preceden, que ya quedan reservados, y no puede reasignarlos ni
-prestarlos en exclusiva. El callee comienza después de resolver todos los
+prestarlos en exclusiva. Un argumento `ref` que no es una región —un valor
+completo, un campo o un elemento— y un receptor `self` simple se leen en su
+turno: no quedan reservados, y un argumento posterior puede cambiar su origen
+sin cambiar lo que la llamada observa. Si se solapan de forma demostrable con un
+préstamo exclusivo de la misma llamada, la llamada es `E1403`; si el
+solapamiento depende de índices que solo se conocen al ejecutarla, no se
+comprueba y el callee observa lo leído en su turno. Entre los argumentos `ref`,
+solo una región compartida (16.4) queda reservada desde su turno.
+El callee comienza después de resolver todos los
 argumentos. Si una evaluación falla antes, se liberan las reservas ya creadas y
 ningún préstamo escapa de la llamada. La regla especial para resolver varias
 regiones de un mismo origen sin detach intermedio se define en 16.4.

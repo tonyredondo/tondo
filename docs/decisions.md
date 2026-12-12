@@ -15183,11 +15183,13 @@ A call runs its operands in the order they are written, and the default of
 an omitted argument after all of them, in the order of the parameters
 (5.12, 11.3): a default can panic, and a panic must not come before an
 argument that was written. A loan argument is reserved from its turn until
-the call returns (16.3). `check_loan_overlap` holds those reservations: a
-loan, the receiver a built-in operation lends as a method's `var self`,
-and the target of `op=` through a field, an element or an entry, which is
-reached before its value and written after, are reserved at their turn, and a later operand that moves, replaces or
-lends exclusively what one of them reached is `E1403`. The steps of one
+the call returns (16.3), save the shared reads below. `check_loan_overlap`
+holds those reservations for a loan and for the receiver a built-in
+operation lends as a method's `var self`, and `check_compound_target` for
+the target of `op=` through a field, an element or an entry, which is
+reached before its value and written after: each is reserved at its turn,
+and a later operand that moves, replaces or lends exclusively what one of
+them reached is `E1403`. The steps of one
 place count as operands too, so an index or a key that changes what the
 steps before it reached is `E1403`, as in `bump(mut a[1][shrink(var a)])`
 and `m[1, default: []].push(replace(var m))`. User methods already
@@ -15230,15 +15232,23 @@ that lends an element the region leaves out is not
 the array exclusively too, the region, `SharedRegion`, becomes a view only
 after every operand ran and the regions were checked for overlap; where it
 does not, the region is the slice made at its turn, which the reservation
-keeps from changing before the call. A shared read of a whole value or of an element, as
-`ref x`, `ref xs[i]` or a plain `self`, is a read at its turn instead,
-neither reserved nor checked against the exclusive loans. So
+keeps from changing before the call. A shared read of a whole value, a
+field or an element, as `ref x`, `ref xs[i]` or a plain `self`, is a read
+at its turn instead, and is not reserved: a later operand may change what
+it read, and the call sees the value of its turn. A call where such a
+read overlaps an exclusive loan of the same call whatever the indices is
+still `E1403`, as `both(ref xs, mut xs)` and `element(ref xs[0], mut xs)`
+are (`ref_overlap_errors`); where the overlap depends on an index known
+only when the call runs, nothing checks it, no `P0004` either. So
 `overwrite(mut xs[i], ref xs[j])` with `i = j` reads the element before it
 is overwritten, in either written order (`named_affine_alias`), and
 `mix(mut xs[0:2], ref xs[i])` reads `xs[i]` before the region is lent,
 inside the region or outside it (`shared_element_beside_region`). The
 maintainer chose this boundary; reserving shared elements as well would
-refuse what `named_affine_alias` accepts.
+refuse what `named_affine_alias` accepts. 16.3 states it, with the `E1403`
+of a provable overlap, in a sentence the maintainer approved on
+2026-12-12, placed after the rule inside an argument so that that rule's
+«Lo mismo» keeps its referent.
 
 An ordinary call and a deferred or spawned one differ in what such a read
 does to an affine value. An ordinary call reads its receiver or a `ref`
