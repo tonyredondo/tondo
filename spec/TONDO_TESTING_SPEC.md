@@ -1750,7 +1750,10 @@ las tareas corren en otro orden:
   prioridad, y la cuenta empieza otra vez. Así una tarea que pregunta con
   `tasks.checkpoint()` en un bucle hasta que otra la para no cuelga el test en
   ninguna seed, como no lo cuelga el runtime (11.15 del lenguaje), y todo orden
-  en que una tarea va por delante menos de mil pasos sigue siendo posible;
+  en que una tarea va por delante menos de mil pasos sigue siendo posible.
+  Si una tarea lleva mil turnos seguidos a la cabeza de la cola de las que
+  pueden correr, le toca el siguiente, salvo que ese turno corresponda a la
+  que sigue en prioridad, en cuyo caso le toca el de después.
 - y en las ventanas que el sistema deja entre dos pasos que otra tarea puede
   ver: entre dar a un socket su dirección y escuchar en él, cuando su archivo
   ya está y una conexión se rechaza, y entre enviar una señal al propio

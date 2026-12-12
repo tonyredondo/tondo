@@ -9055,6 +9055,20 @@ drops too. The two cases now pass in every seed tried, in tens of
 milliseconds in a debug build that records, and the test of the three
 values sees each of them under seeds and under `all`.
 
+A pair passing a message back and forth could keep a third task from
+running without either taking two turns in a row. The seeded worker
+now also counts how many times it passes the head of the runnable
+queue. The head gets the next turn after a thousand passes, or the one
+after that if the next priority is due. New tasks join at the back,
+so every waiting task reaches the head. These counts use no clock and
+draw no extra number from the seed.
+
+In tasks_pass_the_turn.to the two tasks cannot stop until their parent
+runs. With seeds `26` and `4e` the test used to reach its timeout. The
+tests in `tasks/orders.rs` check that the first thousand picks stay as
+chosen, the next priority still runs after a streak and three waiting
+tasks each get their turn beside a pair that alternates.
+
 ## The scheduler checked as it runs
 
 The three faults of "A task woken next to a worker that computes" were

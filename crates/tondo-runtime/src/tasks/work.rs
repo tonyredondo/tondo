@@ -282,7 +282,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 }
                 let next = match exploring() {
                     Some(seed) if !queue.runnable.is_empty() => {
-                        let at = prioritized(seed, &queue.runnable);
+                        let at = prioritized(seed, &mut queue);
                         queue.runnable.remove(at)
                     }
                     _ => queue.runnable.pop_front(),
