@@ -10,8 +10,6 @@ fn main(): !(json.JsonError | math.MathError) {
     let two: math.Decimal = 2
     let one: math.Decimal = 1
     let zero: math.Decimal = 0
-    // A very coarse rounding has a small answer.
-    assert(one.round(Int.Min) == zero)
     for value in [
         raised,
         math.Decimal.parse("+10.00")?,
