@@ -334,6 +334,24 @@ struct Stop {
     /// The task that runs the `recover`, `None` once it ended.
     task: Option<usize>,
     panic: Option<Box<Record>>,
+    /// How many `within`s that task ran as it entered the `recover`.
+    within: usize,
+}
+
+/// A `recover` a task runs: the owner of the tasks started in it, made
+/// with the first, and how many `within`s the task ran as it entered it,
+/// which says whether the grace of a cleanup's `within` (11.15) holds the
+/// panics of its tasks: those of a `recover` around that `within`.
+pub(crate) struct Recovering {
+    owner: Option<Arc<Owner>>,
+    within: usize,
+}
+
+impl Recovering {
+    /// Whether the grace of the `within` at `level` holds its panics.
+    fn graced(&self, level: usize) -> bool {
+        self.within <= level
+    }
 }
 
 impl Owner {
@@ -356,9 +374,10 @@ pub(crate) fn owner_of_new() -> Option<Arc<Owner>> {
     let task = task()?;
     let at = task as *mut Task as usize;
     match task.recovers.last_mut() {
-        Some(owner) => {
-            let stop = || Arc::new(Owner(Mutex::new(Stop { task: Some(at), panic: None })));
-            Some(owner.get_or_insert_with(stop).clone())
+        Some(recovering) => {
+            let within = recovering.within;
+            let stop = || Arc::new(Owner(Mutex::new(Stop { task: Some(at), panic: None, within })));
+            Some(recovering.owner.get_or_insert_with(stop).clone())
         }
         None => task.owner.clone().filter(|_| belongs(task)),
     }
@@ -372,7 +391,7 @@ pub(crate) fn deliver(task: &Task, panic: Box<Record>) -> Option<Box<Record>> {
     let Some(at) = state.task.filter(|_| state.panic.is_none()) else { return Some(panic) };
     state.panic = Some(panic);
     // Under the lock: the task cannot leave the `recover` meanwhile.
-    unsafe { crate::tasks::alarm(at as *mut Task) };
+    unsafe { crate::tasks::alarm(at as *mut Task, state.within) };
     None
 }
 
@@ -381,28 +400,50 @@ pub(crate) fn deliver(task: &Task, panic: Box<Record>) -> Option<Box<Record>> {
 fn take_alarm(task: &mut Task) {
     // In a cleanup, it waits in its `recover`: a wait that meets it takes
     // it (`delivered_in_cleanup`), or the `recover` reports it as it ends.
-    // Under the grace of a `within`, it waits for that `within` to end, as
-    // a cancellation does, whose deadline alone ends its waits (11.15).
-    if !task.paused.is_empty() || task.grace.is_some() || !task.alarm.swap(false, Ordering::AcqRel) {
+    if !task.paused.is_empty() || !task.alarm.load(Ordering::Acquire) {
         return;
     }
-    crate::tasks::attend(false);
-    let delivered: Vec<Box<Record>> =
-        task.recovers.iter().rev().flatten().filter_map(|o| o.state().panic.take()).collect();
+    // Under the grace of a `within`, the panics of the `recover`s around it
+    // wait for it to end, as a cancellation does, whose deadline alone ends
+    // its waits (11.15); those of one entered inside it go on (15.9).
+    let level = task.grace;
+    let delivered: Vec<Box<Record>> = task
+        .recovers
+        .iter()
+        .rev()
+        .filter(|recovering| level.is_none_or(|level| !recovering.graced(level)))
+        .filter_map(|recovering| recovering.owner.as_ref()?.state().panic.take())
+        .collect();
+    calm(task);
     for panic in delivered {
         rethrow(panic, false);
     }
 }
 
-/// After a wait in a cleanup for a task whose panic went to a `recover` of
-/// the running task: that panic goes on here, as a wait's (`rethrow`), and
-/// ends the cleanup. Outside a cleanup, the check after the wait takes it.
+/// Whether a task of a `recover` the running task entered inside the
+/// `within` that gives it grace delivered a panic: the grace does not hold
+/// it, and a wait ends at it as it would outside (15.9).
+pub(crate) fn alarmed_in_grace(task: &Task) -> bool {
+    let Some(level) = task.grace else { return false };
+    task.alarm.load(Ordering::Acquire)
+        && task
+            .recovers
+            .iter()
+            .filter(|recovering| !recovering.graced(level))
+            .any(|recovering| recovering.owner.as_ref().is_some_and(|owner| owner.state().panic.is_some()))
+}
+
+/// After a wait for a task whose panic went to a `recover` of the running
+/// task, in a cleanup or under the grace of a `within`, which would hold
+/// that panic: the wait has nothing to give, so the panic goes on here, as
+/// a wait's (`rethrow`), and ends the cleanup, or the `defer` the `within`
+/// is in. Elsewhere, the check after the wait takes it.
 pub(crate) fn delivered_in_cleanup() {
     let Some(task) = task() else { return };
-    if task.paused.is_empty() {
+    if task.paused.is_empty() && task.grace.is_none() {
         return;
     }
-    let delivered = task.recovers.iter().rev().flatten().find_map(|o| o.state().panic.take());
+    let delivered = task.recovers.iter().rev().find_map(|recovering| recovering.owner.as_ref()?.state().panic.take());
     calm(task);
     if let Some(panic) = delivered {
         rethrow(panic, true);
@@ -414,7 +455,8 @@ fn calm(task: &mut Task) {
     if !task.alarm.load(Ordering::Acquire) {
         return;
     }
-    let states: Vec<_> = task.recovers.iter().flatten().map(|o| o.state()).collect();
+    let states: Vec<_> =
+        task.recovers.iter().filter_map(|recovering| Some(recovering.owner.as_ref()?.state())).collect();
     if states.iter().all(|state| state.panic.is_none()) && task.alarm.swap(false, Ordering::AcqRel) {
         crate::tasks::attend(false);
     }
@@ -602,7 +644,8 @@ pub(crate) fn start_noted() {
         delivered_in_cleanup();
         return;
     }
-    if crate::tasks::cancelled_itself() {
+    // Under grace, a cancellation ends no wait: a panic did.
+    if task.grace.is_none() && crate::tasks::cancelled_itself() {
         return;
     }
     tondo_rt_unwinding();
@@ -729,7 +772,8 @@ pub(crate) fn defer_runs() {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_recover_enter() {
     if let Some(task) = task() {
-        task.recovers.push(None);
+        let within = task.withins.len();
+        task.recovers.push(Recovering { owner: None, within });
     }
 }
 
@@ -738,7 +782,7 @@ pub extern "C" fn tondo_rt_recover_enter() {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_recover_end() -> u8 {
     let Some(task) = task() else { return 0 };
-    if let Some(panic) = task.recovers.last().and_then(|o| o.as_ref()?.close()) {
+    if let Some(panic) = task.recovers.last().and_then(|recovering| recovering.owner.as_ref()?.close()) {
         rethrow(panic, false);
     }
     take_alarm(task);
@@ -761,7 +805,7 @@ pub extern "C" fn tondo_rt_recover_end() -> u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_recover_leave() {
     let Some(task) = task() else { return };
-    let delivered = task.recovers.pop().flatten().and_then(|owner| owner.close());
+    let delivered = task.recovers.pop().and_then(|recovering| recovering.owner?.close());
     calm(task);
     if let Some(panic) = delivered {
         rethrow(panic, false);
@@ -780,7 +824,7 @@ pub extern "C" fn tondo_rt_recover_catch() -> u8 {
     if !deadline {
         task.caught = task.paused.pop().flatten();
     }
-    if let Some(other) = task.recovers.pop().flatten().and_then(|owner| owner.close()) {
+    if let Some(other) = task.recovers.pop().and_then(|recovering| recovering.owner?.close()) {
         other.print(false, true);
     }
     calm(task);

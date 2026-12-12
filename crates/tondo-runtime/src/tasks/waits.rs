@@ -211,7 +211,12 @@ impl Wait {
         } else {
             task.waiting = self;
             unlock(&task.waiting_lock);
-            let fired = self.block_fully();
+            // A panic that grace does not hold ends the wait as it would
+            // outside (15.9). One delivered from now on claims the wait
+            // (`alarm`); one delivered before, while there was no wait to
+            // end, is seen here.
+            let alarmed = task.grace.is_some() && crate::panics::alarmed_in_grace(task);
+            let fired = if alarmed && self.claim_own(CANCELLED) { CANCELLED } else { self.block_fully() };
             lock_unseen(&task.waiting_lock);
             task.waiting = std::ptr::null();
             unlock(&task.waiting_lock);

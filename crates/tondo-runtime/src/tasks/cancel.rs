@@ -250,15 +250,26 @@ pub(super) unsafe fn cancel_task(task: *mut Task) {
 
 /// Stops `task`, which runs a `recover` a task of which ended with a panic
 /// (language 15.9), as soon as it can: its wait ends as a cancellation's
-/// would, and it unwinds from there. Called while it runs the `recover`.
-pub(crate) unsafe fn alarm(task: *mut Task) {
+/// would, and it unwinds from there. Called while it runs the `recover`;
+/// `within` is how many `within` blocks it ran as it entered it: the grace
+/// of a cleanup's `within` entered after that, inside the `recover`, holds
+/// the panic (11.15).
+pub(crate) unsafe fn alarm(task: *mut Task, within: usize) {
     unsafe {
         let t = &mut *task;
         if !t.alarm.swap(true, Ordering::SeqCst) {
             attend(true);
         }
         lock_unseen(&t.waiting_lock);
-        let woken = if t.waiting.is_null() || t.grace.is_some() { None } else { (*t.waiting).claim(CANCELLED) };
+        // A task sets its grace before it waits, so a wait read here was
+        // made under the grace read with it. Without a wait the task runs,
+        // and may be setting its grace: it is read only once the task is
+        // seen waiting, which it leaves only under this lock.
+        let woken = if t.waiting.is_null() || t.grace.is_some_and(|level| within <= level) {
+            None
+        } else {
+            (*t.waiting).claim(CANCELLED)
+        };
         unlock(&t.waiting_lock);
         deliver_all(woken);
     }

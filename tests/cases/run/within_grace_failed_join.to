@@ -1,0 +1,48 @@
+// A wait for a task whose panic went to a `recover` of the waiting task
+// gives no value (15.9): in the `within` a `defer` of that task, cancelled,
+// entered, where the panic otherwise waits for that `within` to end
+// (11.15), the wait takes it, as a wait in a cleanup does, and the cleanup
+// ends there. The outer deadline only bounds a hang.
+import std.console
+import std.time
+
+fn crash(go: Receiver[Unit]): Int {
+    _ = go.receive()
+    panic("sibling")
+}
+
+fn cleanup(go: Sender[Unit], sibling: Join[Int]) {
+    _ =
+        within time.seconds(60) {
+            go.send(())
+            let count = sibling.wait()
+            console.println("sibling {count}")
+        }
+    console.println("after the within")
+}
+
+fn work(ready: Sender[Unit], idle: Receiver[Unit]) {
+    _ =
+        recover {
+            let (go, told) = channel[Unit](1)
+            let sibling = spawn crash(told)
+            defer cleanup(go, sibling)
+            ready.send(())
+            _ = idle.receive()
+        }
+}
+
+fn main() {
+    let (ready, started) = channel[Unit](1)
+    let (stay, idle) = channel[Unit](1)
+    let caught =
+        recover {
+            let job = spawn work(ready, idle)
+            _ = started.receive()
+            job.cancel()
+        }
+    console.println("caught {caught.isErr()}")
+    stay.close()
+}
+
+// expect-stdout: caught true

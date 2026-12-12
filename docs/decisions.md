@@ -13992,3 +13992,28 @@ artifacts use a token of their own, so no job needs more. A test,
 `tests/workflows.rs`, refuses a secret anywhere but in the signing step,
 and a workflow that does not say, for all its jobs, that the token only
 reads.
+
+## A cleanup's grace holds only the panics of the recovers around it
+
+In a `defer` of a cancelled task, a `within` gives its waits until its
+deadline (11.15, 11.17), and the panic a task of a `recover` ends with
+waits for that `within` to end, as the cancellation does: a cleanup that
+must send what it holds is not cut short by a sibling's panic. That hold
+took every panic, also that of a `recover` entered inside the `within`,
+whose block then ran on past its task's panic, against 15.9; and a wait
+for the very task that failed gave zeros, as no check took its panic.
+
+Each `recover` now keeps how many `within`s its task ran as it entered
+it. The grace holds only the panics of the `recover`s around the
+`within` that gives it: one entered inside it stops at its next check or
+wait, as outside, whether the panic came before that wait or during it. A
+wait for a task whose panic went to a `recover` of the waiting task, by
+a join, a group or a `select`, has no value to give: under grace it
+takes that panic, as it does in a cleanup, and the `defer` ends there.
+
+within_grace_holds_the_alarm.to holds the sibling's panic until the
+`within` ended, with the sibling's place of a limit as the sign that its
+panic was delivered, since a task gives its places back only after that.
+within_grace_failed_join.to waits for the task that failed, which gave
+`sibling 0` before; within_grace_inner_recover.to no longer runs on past
+its task's panic.

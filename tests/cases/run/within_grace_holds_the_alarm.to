@@ -1,10 +1,14 @@
 // The panic a task of a `recover` ended with stops the task that runs the
 // `recover` as soon as it can (15.9), but not inside the `within` a `defer`
-// of that task, cancelled, entered: there only the deadline ends a wait,
-// as for a cancellation (11.15, 11.17). The panic waits for that `within`
-// to end, and the deadline of one inside it gives `err(TimedOut)` first.
-// The outer deadline only bounds a hang; the inner one passed at its wait.
+// of that task, cancelled, entered, when the `recover` is older than it:
+// there only the deadline ends a wait, as for a cancellation (11.15,
+// 11.17). The panic waits for that `within` to end, and the deadline of one
+// inside it gives `err(TimedOut)` first. The sibling holds the only place
+// of `limit` until it ends, after its panic went to the `recover`: the
+// cleanup's own task takes that place only then. The outer deadline only
+// bounds a hang; the inner one passed at its wait.
 import std.console
+import std.tasks
 import std.time
 
 fn crash(go: Receiver[Unit]) {
@@ -12,11 +16,13 @@ fn crash(go: Receiver[Unit]) {
     panic("sibling")
 }
 
-fn cleanup(go: Sender[Unit], sibling: Join[Unit], stuck: Receiver[Unit]) {
+fn noop() {}
+
+fn cleanup(go: Sender[Unit], limit: tasks.Limit, stuck: Receiver[Unit]) {
     _ =
         within time.seconds(60) {
             go.send(())
-            sibling.wait()
+            within limit { (spawn noop()).wait() }
             let late = within time.milliseconds(0) { stuck.receive() }
             console.println("cleanup timeout {late.isErr()}")
         }
@@ -25,11 +31,13 @@ fn cleanup(go: Sender[Unit], sibling: Join[Unit], stuck: Receiver[Unit]) {
 fn work(ready: Sender[Unit], idle: Receiver[Unit], stuck: Receiver[Unit]) {
     _ =
         recover {
+            let limit = tasks.limit(1)
             let (go, told) = channel[Unit](1)
-            let sibling = spawn crash(told)
-            defer cleanup(go, sibling, stuck)
+            let sibling = within limit { spawn crash(told) }
+            defer cleanup(go, limit, stuck)
             ready.send(())
             _ = idle.receive()
+            sibling.wait()
         }
 }
 

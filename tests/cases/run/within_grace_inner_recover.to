@@ -1,0 +1,52 @@
+// A `recover` entered inside the `within` a `defer` of a cancelled task
+// entered stops at the panic of one of its tasks as soon as it can (15.9):
+// the grace of that `within` (11.15, 11.17) holds only the panics of the
+// `recover`s around it. The crashing task holds the only place of `limit`
+// until it ends, after its panic went to the inner `recover`: the next task
+// there takes that place only then, and the check after its wait unwinds to
+// the inner `recover`. The deadline only bounds a hang.
+import std.console
+import std.tasks
+import std.time
+
+fn crash() {
+    panic("inner")
+}
+
+fn noop() {}
+
+fn cleanup() {
+    _ =
+        within time.seconds(60) {
+            let limit = tasks.limit(1)
+            let inner =
+                recover {
+                    let crashing = within limit { spawn crash() }
+                    within limit { (spawn noop()).wait() }
+                    console.println("after the panic")
+                    crashing.wait()
+                }
+            console.println("inner caught {inner.isErr()}")
+        }
+    console.println("cleanup done")
+}
+
+fn work(ready: Sender[Unit], idle: Receiver[Unit]) {
+    defer cleanup()
+    ready.send(())
+    _ = idle.receive()
+}
+
+fn main() {
+    let (ready, started) = channel[Unit](1)
+    let (stay, idle) = channel[Unit](1)
+    let job = spawn work(ready, idle)
+    _ = started.receive()
+    job.cancel()
+    console.println("end")
+    stay.close()
+}
+
+// expect-stdout: inner caught true
+// expect-stdout: cleanup done
+// expect-stdout: end

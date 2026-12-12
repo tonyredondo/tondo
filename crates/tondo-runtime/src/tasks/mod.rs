@@ -235,7 +235,7 @@ pub(crate) struct Task {
     pub(crate) inherited: AtomicU64,
     /// The `recover` blocks it is running, innermost last (language 15.9),
     /// with the tasks of each once it starts one.
-    pub(crate) recovers: Vec<Option<Arc<super::panics::Owner>>>,
+    pub(crate) recovers: Vec<super::panics::Recovering>,
     /// The `recover` it belongs to: started without `detached` inside one,
     /// or by a task that belongs to one.
     pub(crate) owner: Option<Arc<super::panics::Owner>>,
