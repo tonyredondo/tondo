@@ -37,9 +37,49 @@ fn plus(db: sql.Database, index: Int): Int {
     db.queryOne[Int]("SELECT {index} + 1") ?? 0
 }
 
+// A function can report the same SQLSTATE as a plan invalidation.
+// The session-local sequence counts calls even when the query fails.
+fn plans(url: String): !sql.SqlError {
+    for single in [false, true] {
+        let db = sql.open(url, connections: 1)?
+        defer db.close()
+        _ = db.execute("CREATE TEMP SEQUENCE s")?
+        _ = db.execute("CREATE FUNCTION pg_temp.f() RETURNS integer LANGUAGE plpgsql VOLATILE AS $$ DECLARE n integer := nextval('s'); BEGIN IF n = 4 THEN RAISE EXCEPTION 'late' USING ERRCODE = '0A000'; END IF; RETURN n; END; $$")?
+        let text = sql.raw("SELECT pg_temp.f() FROM generate_series(1,2)")
+        if single {
+            assert(db.queryOne[Int](text)? == 1)
+            match db.queryOne[Int](text) {
+                ok(_) => panic("retried a late queryOne error")
+                err(error) => assert(error.code == "0A000" and error.message == "late", "{error}")
+            }
+        } else {
+            assert(db.query[Int](text)? == [1, 2])
+            match db.query[Int](text) {
+                ok(_) => panic("retried a late query error")
+                err(error) => assert(error.code == "0A000" and error.message == "late", "{error}")
+            }
+        }
+        assert(db.queryOne[Int]("SELECT last_value FROM s")? == 4)
+    }
+
+    // Replacing the first of two plans must leave the second name alone.
+    let db = sql.open(url, connections: 1)?
+    defer db.close()
+    _ = db.execute("CREATE TEMP TABLE t(v integer); INSERT INTO t VALUES(1)")?
+    let text = sql.raw("SELECT * FROM t")
+    assert(db.queryOne[Int](text)? == 1)
+    assert(db.queryOne[Int]("SELECT 42")? == 42)
+    _ = db.execute("ALTER TABLE t ALTER COLUMN v TYPE bigint")?
+    assert(db.queryOne[Int](text)? == 1)
+    assert(db.queryOne[Int]("SELECT 42")? == 42)
+}
+
 fn main(): !sql.SqlError {
     let url = env.get("DATABASE_URL") ?? ""
     let postgres = url.startsWith("postgres")
+    if postgres {
+        plans(url)?
+    }
     var db = sql.open(url, connections: 4)?
     let nothing: Array[String] = []
     let seen = sync.Mutex(nothing)
