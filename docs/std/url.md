@@ -64,6 +64,11 @@ pub type Url = {
 A URL, `https://ada@example.com:8443/docs/a?q=1#intro`, or a relative
 reference, `../a.png`. `Display` writes it back, encoding what the path
 and the fragment need, so one changed with `with` is a valid URL.
+It keeps the `//`, `?` and `#` of an empty authority, query or fragment,
+even after a `with` that leaves the part empty. Without an authority,
+a scheme and an absolute path print as in `http:/x`. To drop an empty
+query or fragment, resolve a path without it. To drop any of the three,
+parse the URL without its delimiter.
 
 ```tondo
 import std.console
@@ -72,6 +77,9 @@ import std.url
 let base = url.parse("https://example.com/docs/guide/?lang=en")?
 let next = base.resolve("../api?page=2&page=3")?
 console.println("{base.isAbsolute()} {base.param("lang")} {next.path} {next.params("page")}")
+let bare = url.parse("https://example.com/a?#")?
+let edited = bare with { query: "", fragment: "" }
+console.println("{edited} {edited.resolve("/a")?}")
 ```
 
 Implements `Display`, `reflect.Reflect`.
