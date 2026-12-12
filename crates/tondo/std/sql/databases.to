@@ -39,7 +39,7 @@ pub type Database = {
     priv name: String
     priv host: String?
     priv idle: __sync.Mutex[Array[Connection]]
-    priv memoryLost: __sync.Atomic[Bool]
+    priv inMemory: Bool
     priv permits: __sync.Semaphore
     priv layers: Array[fn(Statement, fn(Statement): Outcome ! SqlError): Outcome ! SqlError]
     /// The connection of a transaction, and how deep it is.
@@ -50,6 +50,8 @@ pub type Database = {
 /// `sqlite:app.db`, `sqlite::memory:`, `postgres://user:secret@host/name`
 /// or `mysql://user:secret@host/name`, or another for `driver`. One
 /// connection opens now, so a wrong URL fails here.
+/// If SQLite loses the only connection to a database in memory, later
+/// operations fail with `ErrorKind.Connection`. Open a new database.
 pub fn open(url: String, connections: Int = 10, driver: Driver? = none): Database ! SqlError {
     let chosen = match driver {
         some(given) => given
@@ -58,14 +60,15 @@ pub fn open(url: String, connections: Int = 10, driver: Driver? = none): Databas
     let (name, host) = (chosen.place)(url)
     let first = (chosen.connect)(url)?
     // A database in memory is one per connection: it has one.
-    let most = if url.contains(":memory:") { 1 } else if connections < 1 { 1 } else { connections }
+    let inMemory = chosen.system == "sqlite" and sqliteInMemory(name)
+    let most = if inMemory or connections < 1 { 1 } else { connections }
     Database {
         driver: chosen
         url
         name
         host
         idle: __sync.Mutex([first])
-        memoryLost: __sync.Atomic(false)
+        inMemory
         permits: __sync.Semaphore(most)
         layers: []
         pinned: none
@@ -300,7 +303,7 @@ fn Database.through(self, statement: Statement, layer: Int): Outcome ! SqlError 
             // decision with it and keep the permit until it runs.
             let reusable = __sync.Atomic(false)
             defer {
-                if reusable.load() { self.give(connection) } else { self.discard(connection) }
+                if reusable.load() { self.give(connection) } else { (connection.close)() }
             }
             let outcome = (connection.run)(statement)
             match outcome {
@@ -314,23 +317,16 @@ fn Database.through(self, statement: Statement, layer: Int): Outcome ! SqlError 
 
 /// An idle connection, or a new one.
 fn Database.take(self): Connection ! SqlError {
-    if self.memoryLost.load() {
-        fail SqlError.of(
+    // We hold the only permit of a memory pool. Its connection opened
+    // with the pool, so an empty slot means the database was lost.
+    match self.idle.update(idle => idle.pop()) {
+        some(connection) => connection
+        none if self.inMemory => fail SqlError.of(
             ErrorKind.Connection,
             "the in-memory SQLite connection was lost. Open a new database",
         )
-    }
-    match self.idle.update(idle => idle.pop()) {
-        some(connection) => connection
         none => (self.driver.connect)(self.url)?
     }
-}
-
-fn Database.discard(self, connection: Connection) {
-    if self.driver.system == "sqlite" and self.name.removePrefix("//") == ":memory:" {
-        self.memoryLost.store(true)
-    }
-    (connection.close)()
 }
 
 fn Database.give(self, connection: Connection) {

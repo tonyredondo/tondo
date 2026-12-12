@@ -6907,7 +6907,9 @@ Base de datos, pool y `use`:
   `sqlite::memory:`, `postgres://` o `postgresql://`, `mysql://` o
   `mariadb://`; otro necesita `driver:`. Abre una conexión enseguida, así que
   una URL que no sirve falla ahí. Una base de datos en memoria de SQLite tiene
-  una conexión, porque cada conexión tendría la suya.
+  una conexión, porque cada conexión tendría la suya. Si se pierde la única
+  conexión de una base de SQLite en memoria, las operaciones siguientes dan
+  `ErrorKind.Connection` hasta que se abra otra base.
 - Un `Database` es un pool que comparten sus copias: hasta `connections`
   tareas ejecutan a la vez, cada una en una conexión; las demás esperan. Una
   conexión cuyo error es de `Connection` se cierra en vez de volver al pool.

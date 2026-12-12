@@ -1,0 +1,27 @@
+// The sole connection owns the database. Once it is gone, opening another
+// on the same pool would silently replace the contents with an empty set.
+import std.sql
+
+fn main(): !sql.SqlError {
+    for url in [
+        "sqlite::memory:",
+        "sqlite:file::memory:?cache=private",
+        "sqlite:file:db?cache=private&mode=memory",
+    ] {
+        let db = sql.open(url)?
+        let copy = db
+        _ = db.execute("CREATE TABLE t(id INTEGER PRIMARY KEY)")?
+        db.close()
+        for _ in 0..2 {
+            match copy.queryOne[Int]("SELECT count(*) FROM t") {
+                ok(_) => panic("reconnected after losing {url}")
+                err(error) => {
+                    assert(error.kind == sql.ErrorKind.Connection, "{url} {error}")
+                    assert(error.message.contains("Open a new database"))
+                }
+            }
+        }
+    }
+}
+
+// expect-exit: 0

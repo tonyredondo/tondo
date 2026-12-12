@@ -30,7 +30,9 @@ fn main(): !sql.SqlError {
 - `sql.open(url, connections: 10)` opens a pool that tasks share:
   `sqlite:app.db`, `sqlite::memory:`, `postgres://user:secret@host/name`,
   `mysql://user:secret@host/name`. One connection opens at once, so a
-  wrong URL fails there.
+  wrong URL fails there. If SQLite loses the only connection to a database
+  in memory, later operations fail with `ErrorKind.Connection`. Open a new
+  database.
 - `execute` gives a `sql.Done` (`affected`, `lastId`); `query[T]` the rows;
   `queryOne[T]` the first, `none` without one for a `T?`, else
   `ErrorKind.NoRows`. A record reads its fields from columns of the same
