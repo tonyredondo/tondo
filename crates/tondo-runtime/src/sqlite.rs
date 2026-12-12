@@ -141,8 +141,10 @@ impl Connection {
         loop {
             *self.current() = Observations::default();
             let Some(mut statement) = batch.next()? else { return Ok(last) };
-            // Step once as execute_batch does, ignoring any returned rows.
-            statement.raw_query().next()?;
+            // A row from RETURNING can precede a deferred constraint error.
+            // Resetting a cursor on drop would hide that error.
+            let mut rows = statement.raw_query();
+            while rows.next()?.is_some() {}
             last = self.current().latest.done(&self.db);
         }
     }

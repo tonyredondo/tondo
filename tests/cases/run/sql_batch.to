@@ -1,0 +1,46 @@
+// RETURNING can yield rows before SQLite checks a deferred constraint.
+// Only a completed statement can report a count or let the next one run.
+import std.sql
+
+fn main(): !sql.SqlError {
+    for bound in [false, true] {
+        let db = sql.open("sqlite::memory:")?
+        defer db.close()
+        _ = db.execute("CREATE TABLE t(id INTEGER PRIMARY KEY)")?
+        _ = db.execute("CREATE TABLE p(id INTEGER PRIMARY KEY)")?
+        _ =
+            db.execute(
+                "CREATE TABLE c(id INTEGER PRIMARY KEY, pid REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED)",
+            )?
+        let changed = if bound {
+            db.execute("INSERT INTO t VALUES ({1}),({2}) RETURNING id")?
+        } else {
+            db.execute("INSERT INTO t VALUES (1),(2) RETURNING id")?
+        }
+        assert(changed.affected == 2 and changed.lastId == 2)
+        let orphan = if bound {
+            db.execute("INSERT INTO c VALUES({7},99) RETURNING id")
+        } else {
+            db.execute("INSERT INTO c VALUES(7,99) RETURNING id")
+        }
+        match orphan {
+            ok(_) => panic("reported a row that was rolled back")
+            err(error) => assert(error.kind == sql.ErrorKind.ForeignKey)
+        }
+        assert(db.queryOne[Int]("SELECT count(*) FROM c")? == 0)
+        let late = if bound {
+            db.execute("SELECT {1} UNION ALL SELECT abs(-9223372036854775808)")
+        } else {
+            db.execute(
+                "SELECT 1 UNION ALL SELECT abs(-9223372036854775808); INSERT INTO t VALUES(3)",
+            )
+        }
+        match late {
+            ok(_) => panic("missed the second row")
+            err(error) => assert(error.message.contains("integer overflow"), "{error}")
+        }
+        assert(db.queryOne[Int]("SELECT count(*) FROM t")? == 2)
+    }
+}
+
+// expect-exit: 0
