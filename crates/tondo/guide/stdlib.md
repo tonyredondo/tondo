@@ -57,7 +57,7 @@ std.crypto     passwords, sealing with a key, signatures, PEM keys and certifica
 std.random     seeded and entropy generators
 std.uuid       UUID v4, v5, v7, as text in every format
 std.format     a text builder, formats chosen at run time, numbers and plurals per language
-std.math       floating-point math, Pi and E, and integers' gcd and lcm
+std.math       floating-point math, exact decimals, big integers, gcd and lcm
 std.sync       Mutex, Atomic, shared collections, rate limits, retries (`tondo guide tasks`)
 std.validate   rules on the fields of a type, which reading checks: lengths, bounds, patterns
 std.executor   pools that bound work, actors with a mailbox (`tondo guide tasks`)
@@ -66,6 +66,14 @@ std.reflect    values by name at run time (`tondo guide meta`)
 std.ffi        C types and memory (`tondo guide ffi`)
 std.testing    what a test tells the runner (`tondo guide testing`)
 ```
+
+## Exact decimals
+
+Use `let price: math.Decimal = 19.99` for an exact decimal. For text,
+`math.Decimal.parse("1.2e-3")?` gives `0.0012`. Each sign can appear once.
+A single underscore may separate digits. The exponent must be between
+-10000 and 10000, inclusive. For a larger shift, write the number in full.
+An invalid literal gives `E1102` and invalid text gives `MathError.NotANumber`.
 
 ## Files, JSON and processes
 

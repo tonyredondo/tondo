@@ -8223,8 +8223,9 @@ pub trait Fractional: Number
   `T`. Donde se espera un `math.BigInt` o un `math.Decimal` (14.5 de la
   biblioteca estándar), un literal es ese número exacto, de cualquier tamaño,
   y para un `Decimal` también un literal float, que nunca pasa por un
-  `Float`: `let price: math.Decimal = 19.99`. Un literal entero más ancho que
-  `UInt128` solo vale ahí.
+  `Float`: `let price: math.Decimal = 19.99`. En un literal de `math.Decimal`,
+  un exponente fuera de −10 000 a 10 000 da `E1102`. Un literal entero más
+  ancho que `UInt128` solo vale ahí.
 - **Los números del lenguaje.** Todos los enteros y floats implementan
   `Additive` y `Number`, con los operadores comprobados de 18.2: `fromInt` es
   la conversión comprobada, un pánico `P0005` si el valor no cabe. Los enteros

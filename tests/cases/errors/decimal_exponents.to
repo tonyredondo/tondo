@@ -1,0 +1,12 @@
+import std.math
+
+fn main() {
+    let a: math.Decimal = 1e10001
+    let b: math.Decimal = -1.0E-10_001
+    let c: math.Decimal = 1e999999999999999999999999999999999999999999999
+    _ = (a, b, c)
+}
+
+// expect-error: E1102 the exponent of a math.Decimal literal must be between -10000 and 10000
+// expect-error: E1102 the exponent of a math.Decimal literal must be between -10000 and 10000
+// expect-error: E1102 the exponent of a math.Decimal literal must be between -10000 and 10000

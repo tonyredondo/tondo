@@ -886,7 +886,8 @@ pub enum Rounding {
     Ceiling
 }
 
-const MaxDecimalExponent: Int = Int.Max
+// The literal checker reads this same limit before it calls decimalOf.
+const MaxDecimalExponent: Int = 10_000
 
 // Each underscore separates two digits of the same part of the mantissa.
 fn decimalDigits(part: String): String? {
@@ -898,6 +899,10 @@ fn decimalDigits(part: String): String? {
 }
 
 /// The decimal a text writes: `-12.50`, `1e-3`, `+7`.
+/// The mantissa and exponent each take one optional sign. Single
+/// underscores may separate digits. The exponent can range from -10000
+/// to 10000, inclusive, with no limit on the digits of the coefficient.
+/// Invalid or out-of-range text gives `MathError.NotANumber(text)`.
 pub fn Decimal.parse(text: String): Decimal ! MathError {
     let lower = text.toLowerAscii()
     let (mantissa, exponent) = match lower.splitOnce("e") {
