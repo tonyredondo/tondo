@@ -15220,11 +15220,17 @@ rule: a call reserves its receiver at its turn, before its arguments run,
 and an `=` reaches an entry it inserts only after its value. The cases
 `assign_origin_changed` and `assign_origin_kept` hold both sides.
 
-Among shared operands, only a view is reserved. A shared region of an
-array that the same call also lends exclusively, `SharedRegion`, keeps its
-origin and bounds, is reserved from its turn as an exclusive loan is, and
-becomes a view only after every operand ran and the regions were checked
-for overlap (16.4). A shared read of a whole value or of an element, as
+Among shared operands, only a region is reserved. A shared region,
+`ref xs[a:b]`, keeps its origin and bounds and is reserved from its turn
+as an exclusive loan is, whether or not the call also lends its array
+exclusively (16.4): a later operand that replaces the array or changes it
+in place, as `peek(ref xs[0:1], replace(var xs))`, is `E1403`, and one
+that lends an element the region leaves out is not
+(`shared_region_reserved`, `shared_region_order`). Where the call lends
+the array exclusively too, the region, `SharedRegion`, becomes a view only
+after every operand ran and the regions were checked for overlap; where it
+does not, the region is the slice made at its turn, which the reservation
+keeps from changing before the call. A shared read of a whole value or of an element, as
 `ref x`, `ref xs[i]` or a plain `self`, is a read at its turn instead,
 neither reserved nor checked against the exclusive loans. So
 `overwrite(mut xs[i], ref xs[j])` with `i = j` reads the element before it

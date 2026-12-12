@@ -1,6 +1,8 @@
-// A shared region of an array that the call also lends exclusively is a
-// view, made with the others once every argument has run: a later argument
-// cannot change the array first (16.3, 16.4).
+// A shared region is a view of its array while its call runs, reserved
+// from its turn whether or not the call also lends the array exclusively:
+// a later argument cannot change the array first (16.3, 16.4). Computing
+// that argument into a binding first is valid, as run/shared_region_order
+// holds.
 fn mix(left: mut Array[Int], right: ref Array[Int], tag: Int = 0) {
     left[0] = right[0] + tag
 }
@@ -12,6 +14,15 @@ fn ordered(right: ref Array[Int], tag: Int, left: mut Array[Int]) {
 fn replace(xs: var Array[Int]): Int {
     xs = [7, 8, 9]
     3
+}
+
+fn peek(right: ref Array[Int], tag: Int): Int {
+    right[0] + tag
+}
+
+fn grow(xs: var Array[Int]): Int {
+    xs.push(4)
+    1
 }
 
 fn bump(xs: mut Array[Int]): Int {
@@ -34,8 +45,16 @@ fn bound(i: Int) {
     mix(right: ref xs[i:3], left: mut xs[0:bump(mut xs)])
 }
 
+fn alone() {
+    var xs = [1, 2, 3]
+    _ = peek(ref xs[0:1], replace(var xs))
+    _ = peek(ref xs[1:], grow(var xs))
+}
+
 fn main() {}
 
 // expect-error: E1403 a later argument changes a reserved place
 // expect-error: E1403 a later argument changes a reserved place
 // expect-error: E1403 resolving another loan changes a reserved place
+// expect-error: E1403 a later argument changes a reserved place
+// expect-error: E1403 a later argument changes a reserved place
