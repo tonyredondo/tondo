@@ -218,6 +218,8 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
         "request" | "signal" | "schedule" => crate::tasks::views::unmoved_looks(),
         _ => Vec::new(),
     };
+    // Only what runs the program's code is here, as that code may switch the
+    // task to another thread: what reads thread-locals after it is `written`.
     let (stopped, tasks, contexts, values, objects, (ready, scheduler)) = crate::cycles::without_collections(|| {
         let stopped = wait.is_some_and(crate::tasks::stop_world);
         let current = here.is_some();
@@ -246,6 +248,32 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
         }
         (stopped, tasks, contexts, values, objects, viewed)
     });
+    // The tasks that ended with an error nobody read: what a program that
+    // waits for them shows of its cause.
+    let unread = crate::tasks::unread_failures();
+    written(reason, message, Gathered { stopped, tasks, contexts, values, objects, ready, scheduler, unread })
+}
+
+/// What a dump gathers, running the program's code that shows its values,
+/// the contexts of its tasks and the failures nobody read.
+struct Gathered {
+    stopped: bool,
+    tasks: Vec<crate::tasks::Shot>,
+    contexts: Vec<String>,
+    values: (Vec<String>, Option<crate::debugger::Missing>),
+    objects: Option<crate::heap::Objects>,
+    ready: std::collections::HashMap<u64, crate::tasks::views::Ready>,
+    scheduler: String,
+    unread: Vec<(u64, Vec<usize>, String)>,
+}
+
+/// A dump's JSON, of what `dump` gathered: never inlined, so that the
+/// thread-locals it reads, as the keys of its hash maps, are those of the
+/// thread the task is on after the program's code that `dump` ran, which
+/// may have switched it (toolchain 7.19).
+#[inline(never)]
+fn written(reason: &str, message: &str, gathered: Gathered) -> String {
+    let Gathered { stopped, tasks, contexts, values, objects, ready, scheduler, unread } = gathered;
     let (samples, dropped) = crate::heap::alive(false);
     let (region_samples, region_dropped) = crate::heap::alive(true);
     let mut frames = Frames::default();
@@ -302,9 +330,7 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
             contexts[index]
         );
     }
-    // The tasks that ended with an error nobody read: what a program that
-    // waits for them shows of its cause.
-    let unread: Vec<String> = crate::tasks::unread_failures()
+    let unread: Vec<String> = unread
         .into_iter()
         .map(|(task, spawned, result)| {
             let result = if values_shown() { format!(",\"result\":{}", quoted(&result)) } else { String::new() };
