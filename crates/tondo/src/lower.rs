@@ -2839,8 +2839,15 @@ impl Builder<'_> {
     /// A local holding the value of an index expression.
     fn index_local(&mut self, index: &hir::Expr) -> Local {
         // Fix each index before evaluating the next projection. Copying
-        // all indices at the end is too late for grid[i][advance(var i)].
-        let mutable = matches!(index.kind, hir::ExprKind::Local(id) if self.function.locals[id.0 as usize].mutable);
+        // all indices at the end is too late for grid[i][advance(var i)],
+        // and for `grid[{ i }][advance(var i)]`, whose block gives `i`.
+        let mut value = index;
+        while let hir::ExprKind::Block(block) = &value.kind
+            && let Some(tail) = &block.tail
+        {
+            value = tail;
+        }
+        let mutable = matches!(value.kind, hir::ExprKind::Local(id) if self.function.locals[id.0 as usize].mutable);
         match self.expr(index) {
             Operand::Copy(Place { local, path }) if path.is_empty() && !mutable => local,
             value => {

@@ -1,0 +1,31 @@
+import std.console
+
+// An index is fixed before the next step of its place is evaluated, also
+// when a block gives it (5.12): the row of `grid[{ i }]` is the one `i`
+// named then, though the column's index changes `i`.
+
+fn advance(i: var Int): Int {
+    i = 1
+    0
+}
+
+fn add(delta: Int, slot: mut Int) {
+    slot += delta
+}
+
+fn main() {
+    var i = 0
+    var grid = [[1], [2]]
+    add(slot: mut grid[{ i }][advance(var i)], delta: 1)
+    console.println("{grid} {i}")
+    var j = 0
+    var rows = [[1], [2]]
+    rows[{
+        let at = j
+        at + j
+    }][advance(var j)] += 10
+    console.println("{rows} {j}")
+}
+
+// expect-stdout: [[2], [2]] 1
+// expect-stdout: [[11], [2]] 1
