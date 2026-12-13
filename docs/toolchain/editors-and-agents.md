@@ -70,7 +70,10 @@ of the toolchain to the editor:
   beside each line the editor shows the values it last produced.
 - **A running program.** *Add a Logpoint to a Running Program*, *Show What
   a Running Program Waits For*, and profiles shown beside the code, each
-  hot line with its share.
+  hot line with its share. A profile saved before, as *Profile Test*
+  saves them in `target/profiles/`, opens from the Explorer as its flame
+  graph and table of functions; where another editor takes the file,
+  *Open With… → Tondo Profile*.
 - **Dumps and recordings** open as debugging sessions. *Write a Test From
   a Dump* writes the test that fails as the dump did, and *Find the Commit
   That Broke a Test* bisects with it.
