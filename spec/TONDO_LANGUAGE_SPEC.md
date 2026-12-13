@@ -4291,7 +4291,9 @@ mismo dueño afín en dos brazos produce `E1615`.
 
 `job.cancel()`, `group.cancel()`, un `wait(timeout:)` vencido y el primer error
 de `group.wait()` cancelan tareas. La cancelación es cooperativa: la tarea se
-detiene en su siguiente espera, o al instante si ya está esperando. La operación
+detiene en su siguiente espera, o al instante si ya está esperando. También se
+detiene al volver de una llamada a una función que puede esperar, porque espera
+o inicia una tarea bajo un límite, aunque esa vez no haya esperado. La operación
 que esperaba no devuelve nada; la tarea termina ejecutando sus `defer` y
 liberando sus valores, y sus propios `Join` y grupos pendientes se cancelan
 también. Un cálculo que no espera no se interrumpe, salvo que lo pregunte:

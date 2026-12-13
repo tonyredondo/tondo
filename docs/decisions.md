@@ -11368,21 +11368,25 @@ a task at a spawn that a limit elsewhere in the program made no wait at
 all. A function that starts no such task, and calls none that may wait,
 keeps its code, as does a program that enters no limit; a call of one
 that starts such a task is still followed by the check of a call that
-may wait, as that function returns through a cancellation's way. A
-detached task takes no place, and its spawn no test. A debug build's
-verifier holds every spawn that may wait to its test before its join is
-used, to a branch on what the test said, and, where it gave no join, to
-reading nothing of it and to asking first whether the task unwinds, in a
-program that does, and in a live build whether or not it enters a limit.
-The pass that gives an array room before a counted loop reads the way
-with no join as it reads a cancellation's. A live build tests every
-spawn as if a limit could be entered, as a frame of older code may be
-within one that the new code no longer enters, and a live reload does
-not run again a statement that may wait, as one that starts a task under
-a limit or calls a function that may wait: the code an entry runs again
-asks nothing after it, so a wait cut short there would leave the frame a
-value made up. That frame stays on its old code, and the reload says
-why.
+may wait, as that function returns through a cancellation's way. That
+check stops a cancelled caller as the call returns, even when the call
+waited for nothing, as after any call of a function that may wait, which
+11.15 says: the caller cannot tell how the callee returned. A callee
+that said it left by a cancellation would let the caller go on to its
+next wait, and is for later. A detached task takes no place, and its
+spawn no test. A debug build's verifier holds every spawn that may wait
+to its test before its join is used, to a branch on what the test said,
+and, where it gave no join, to reading nothing of it and to asking first
+whether the task unwinds, in a program that does, and in a live build
+whether or not it enters a limit. The pass that gives an array room
+before a counted loop reads the way with no join as it reads a
+cancellation's. A live build tests every spawn as if a limit could be
+entered, as a frame of older code may be within one that the new code no
+longer enters, and a live reload does not run again a statement that may
+wait, as one that starts a task under a limit or calls a function that
+may wait: the code an entry runs again asks nothing after it, so a wait
+cut short there would leave the frame a value made up. That frame stays
+on its old code, and the reload says why.
 
 tasks_limit_interrupted.to keeps the place taken until the deadline or
 an alarm ends the wait. The test in observe.rs cancels the spawner once
