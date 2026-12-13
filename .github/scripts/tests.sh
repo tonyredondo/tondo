@@ -19,9 +19,10 @@ jq -r 'select(.profile.test == true and .executable != null)
 } > "$work/order"
 # On Linux a watchdog ends a binary, in a process group of its own, that
 # runs past half an hour or holds past its share of the machine's memory,
-# with what each of its processes held and a QUIT first, at which a Tondo
-# program says where each task is: a runaway test then fails with its log,
-# where otherwise it took the runner down with it, log and all.
+# with what each of its processes held, where its threads were then and,
+# for one that ran too long, a minute before, and a QUIT first, at which a
+# Tondo program says where each task is: a runaway test then fails with its
+# log, where otherwise it took the runner down with it, log and all.
 share=
 if [ -r /proc/meminfo ] && command -v setsid > /dev/null; then
     share=$(awk -v at_once="$at_once" '/MemTotal/ { print int($2 * 0.6 / at_once) }' /proc/meminfo)
@@ -58,10 +59,17 @@ tr '\n' '\0' < "$work/order" | xargs -0 -n 1 -P "$at_once" sh -c '
             done
         }
         # Every process that descends from the binary, or is of its group,
-        # with its threads: the call each is in and what it waits for in
-        # the kernel, and its open files; then the locks of the system. A
-        # hang is read from this, where a stack alone says little: which
-        # build waits, on what, and who holds it.
+        # and how long it has run, with its threads: the call each is in and
+        # what it waits for in the kernel, its state, the processor time it
+        # took in user and in system code, in ticks, and how often it
+        # switched; then the open files and the locks of the system. A hang
+        # is read from this, where a stack alone says little: which build
+        # waits, on what, and who holds it. The watchdog takes it a minute
+        # before it ends a binary and again as it ends it: a thread that
+        # stopped is the same in both, one that loops took user time between
+        # them, and one slowed in the kernel took system time, switched, and
+        # called with other arguments.
+        tick=$(getconf CLK_TCK)
         threads() {
             family=" $pid " grew=1
             while [ -n "$grew" ]; do
@@ -74,14 +82,25 @@ tr '\n' '\0' < "$work/order" | xargs -0 -n 1 -P "$at_once" sh -c '
                     family="$family${proc#/proc/} " grew=1
                 done
             done
+            read -r up _ < /proc/uptime
             for proc in $family; do
-                echo "process $proc: $(tr "\0" " " < "/proc/$proc/cmdline" 2> /dev/null | cut -c1-300)"
+                set -- ?
+                read -r line 2> /dev/null < "/proc/$proc/stat" && set -- ${line##*) }
+                age=$((${up%.*} - ${20:-0} / tick))
+                echo "process $proc, $age s old: $(tr "\0" " " < "/proc/$proc/cmdline" 2> /dev/null | cut -c1-300)"
                 for thread in /proc/"$proc"/task/*; do
                     comm= wchan= call=
                     read -r comm 2> /dev/null < "$thread/comm"
                     read -r wchan 2> /dev/null < "$thread/wchan"
                     read -r call 2> /dev/null < "$thread/syscall"
-                    echo "  thread ${thread##*/} $comm: waits in ${wchan:-?}, call ${call:-?}"
+                    set -- ?
+                    read -r line 2> /dev/null < "$thread/stat" && set -- ${line##*) }
+                    switches=
+                    while read -r key count; do
+                        case $key in *ctxt_switches:) switches="$switches $count" ;; esac
+                    done 2> /dev/null < "$thread/status"
+                    echo "  thread ${thread##*/} $comm: waits in ${wchan:-?}, call ${call:-?}, state $1," \
+                        "user ${12:-?} system ${13:-?} in 1/$tick s, switches${switches:- ?}"
                 done
                 for fd in /proc/"$proc"/fd/*; do
                     echo "  fd ${fd##*/}: $(readlink "$fd" 2> /dev/null)"
@@ -90,12 +109,21 @@ tr '\n' '\0' < "$work/order" | xargs -0 -n 1 -P "$at_once" sh -c '
             echo "locks:"
             cat /proc/locks 2> /dev/null
         }
+        cap=1800 early=
         while kill -0 "$pid" 2> /dev/null; do
             held=0
             for kib in $(group); do held=$((held + kib)); done
-            if [ "$held" -gt "$share" ] || [ $(($(date +%s) - start)) -gt 1800 ]; then
+            ran=$(($(date +%s) - start))
+            if [ "$ran" -gt $((cap - 60)) ] && [ -z "$early" ]; then
+                early=1
                 {
-                    echo "watchdog: $name holds $held KiB after $(($(date +%s) - start)) s, past $share KiB or 1800 s:"
+                    echo "watchdog: $name has run $ran s, a minute short of $cap s; its threads now, to set beside those at $cap s:"
+                    threads
+                } >> "$work/$name.log" 2>&1
+            fi
+            if [ "$held" -gt "$share" ] || [ "$ran" -gt "$cap" ]; then
+                {
+                    echo "watchdog: $name holds $held KiB after $ran s, past $share KiB or $cap s:"
                     echo "pid parent state KiB wchan command"
                     group all
                     threads
