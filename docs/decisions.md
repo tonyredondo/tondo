@@ -13581,3 +13581,14 @@ non-finite float. Ordinary JSON keeps writing non-finite floats as `null`.
 stream writer validates the entire document before sending bytes. Its
 `flush` and `encodeTo` report the first encoding or I/O error. Snapshots
 use ordinary JSON text and retain their existing format.
+
+## A directory given to `fmt` need not be a project
+
+Formatting depends only on the syntax of each file. A directory can be a
+single module, a set of scripts or a whole project, so `tondo fmt src` starts
+at `src` and takes its immediate `.to` files, tests included. Descending into
+subdirectories is explicit (`--recursive` or `-r`). The walk shares the
+project reader's exclusions to keep it out of build output, vendored code,
+hidden entries and symbolic links. Sorting each directory argument's files
+by path keeps the output of `--check` (`-c`), `--compact` and `--json`
+independent of filesystem order.

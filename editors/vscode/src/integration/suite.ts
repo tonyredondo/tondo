@@ -195,6 +195,28 @@ const tests: [string, () => Promise<void>][] = [
     },
   ],
   [
+    'a folder can be checked, formatted or shown compactly with its subfolders',
+    async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tondo-format-'));
+      fs.mkdirSync(path.join(dir, 'nested'));
+      const file = path.join(dir, 'nested/one.to');
+      fs.writeFileSync(file, 'fn one(){}\n');
+      const window: Pick<typeof vscode.window, 'showOpenDialog'> = vscode.window;
+      const original = window.showOpenDialog;
+      window.showOpenDialog = async () => [vscode.Uri.file(dir)];
+      try {
+        assert.equal(await ended('tondo.formatFolder', ['Format', 'This folder only']), 0);
+        assert.equal(await ended('tondo.formatFolder', ['Check', 'Include subfolders']), 1);
+        assert.equal(fs.readFileSync(file, 'utf8'), 'fn one(){}\n');
+        assert.equal(await ended('tondo.formatFolder', ['Format', 'Include subfolders']), 0);
+        assert.equal(await shown('tondo.formatFolder', ['Show in Compact Form', 'Include subfolders']), 'fn one(){}\n');
+        assert.equal(fs.readFileSync(file, 'utf8'), 'fn one() {}\n');
+      } finally {
+        window.showOpenDialog = original;
+      }
+    },
+  ],
+  [
     'what a release build makes of the code',
     async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tondo-told-'));

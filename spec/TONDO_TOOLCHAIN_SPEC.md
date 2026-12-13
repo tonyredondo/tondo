@@ -311,7 +311,7 @@ tondo build [<project>|<file.to>] [--output <path>] [--link <library>]... [--sta
 tondo build --library [<project>|<file.to>] [--output <dir>] [--debug] [--cpu <level>] [--no-logpoints] [--no-lifetimes] [--json]
 tondo check [<project>|<file.to>] [--library] [--json]
 tondo expand [<project>|<file.to>] [--json]
-tondo fmt [--check | --compact] [--json] <file.to>...
+tondo fmt [--check | -c | --compact] [--recursive | -r] [--json] <file.to|directory>...
 tondo api [<module>|<module>.<declaration>|<file.to>] [--private] [--list] [--project <dir>] [--json]
 tondo api --search <palabras> [--project <dir>] [--json]
 tondo graph [<project>|<dir>|<file.to>] [--packages | --files] [--module <module> [--reverse]] [--json | --dot | --mermaid]
@@ -389,9 +389,15 @@ tondo version [--json]
   máquina necesita para compilar para esta (sección 7.8).
 - `expand` muestra, con su formato canónico, el `impl` que dio el provider de
   cada `derive` (27.3 del lenguaje), y dónde está el `derive`.
-- `fmt` aplica el formato canónico (21) a archivos sueltos y nombra los que
-  cambió; `--check` falla si alguno no lo cumple. `--compact` escribe en stdout, sin tocar el archivo, su
-  forma compacta: los mismos tokens, comentarios incluidos, sin sangría, con
+- `fmt` acepta archivos y directorios en el orden indicado. De cada directorio
+  toma, por orden de ruta, los archivos regulares `.to` que contiene
+  directamente, incluidos los de pruebas. Con `--recursive` o `-r` incluye los
+  subdirectorios. Al recorrer un directorio omite los nombres que empiezan por
+  punto, los enlaces simbólicos y los directorios `target` y `vendor`. Aplica
+  el formato canónico (21) a cada archivo y nombra los que cambió. Con
+  `--check` o `-c` no escribe y falla si alguno no lo cumple. `--compact`
+  escribe en stdout, sin modificar los archivos, la forma compacta de cada uno:
+  los mismos tokens, comentarios incluidos, sin sangría, con
   espacios solo donde dos tokens se unirían y una línea por línea lógica, sin
   la que sigue a `{`. Es Tondo válido, para dar código a un modelo con unos
   15 % menos de tokens; `fmt` lo devuelve a la forma canónica.

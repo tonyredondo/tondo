@@ -794,6 +794,11 @@
         "category": "Tondo"
       },
       {
+        "command": "tondo.formatFolder",
+        "title": "Format a Folder…",
+        "category": "Tondo"
+      },
+      {
         "command": "tondo.unreached",
         "title": "Mark What Nothing Reaches",
         "category": "Tondo"

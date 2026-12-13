@@ -2721,14 +2721,27 @@ fn asm_command(args: &[OsString]) -> Result<ExitCode, String> {
 fn fmt_command(args: &[OsString]) -> Result<ExitCode, String> {
     let mut args = args.to_vec();
     let json = take_flag(&mut args, "--json");
-    let check = take_flag(&mut args, "--check");
+    // Take both spellings even when both were given.
+    let check = take_flag(&mut args, "--check") | take_flag(&mut args, "-c");
+    let recursive = take_flag(&mut args, "--recursive") | take_flag(&mut args, "-r");
     let compact = take_flag(&mut args, "--compact");
     if let Some(flag) = args.iter().find(|a| a.to_string_lossy().starts_with('-')) {
         return Err(format!("fmt does not take {}\n{USAGE}", flag.display()));
     }
-    let files = args;
-    if files.is_empty() {
-        return Err(format!("expected a source file\n{USAGE}"));
+    if args.is_empty() {
+        return Err(format!("expected a source file or directory\n{USAGE}"));
+    }
+    let mut files = Vec::new();
+    for path in args.into_iter().map(PathBuf::from) {
+        if path.is_dir() {
+            files.extend(tondo::project::format_files(&path, recursive)?);
+        } else {
+            files.push(path);
+        }
+    }
+    // A directory can yield a name JSON cannot encode. Check before writing any file.
+    if json && let Some(path) = files.iter().find(|path| path.to_str().is_none()) {
+        return Err(format!("cannot report {path:?} in JSON: rename it to a UTF-8 path or omit --json"));
     }
     let mut status = ExitCode::SUCCESS;
     // With `--json`: each file, whether it changed (or would, with
@@ -2736,8 +2749,7 @@ fn fmt_command(args: &[OsString]) -> Result<ExitCode, String> {
     let mut reported: Vec<serde_json::Value> = Vec::new();
     // Each file formatted on every core, then said and written in the order
     // of the arguments, as one after another were.
-    let done = tondo::parallel::map(&files, 1, |file| {
-        let path = Path::new(file);
+    let done = tondo::parallel::map(&files, 1, |path| {
         let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let mut sources = tondo::source::SourceMap::default();
         let index = sources.add(path, text);
@@ -2748,8 +2760,7 @@ fn fmt_command(args: &[OsString]) -> Result<ExitCode, String> {
         };
         Ok::<_, String>((sources, diags, output))
     });
-    for (file, done) in files.iter().zip(done) {
-        let path = Path::new(file);
+    for (path, done) in files.iter().zip(done) {
         let (sources, diags, output) = done?;
         let source_id = format!("root:{}", path.display());
         if compact {

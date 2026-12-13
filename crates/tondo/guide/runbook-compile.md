@@ -60,5 +60,7 @@ check {"path": "greet.to"}
 `explain` says more of a code, and `guide` with the topic `pitfalls` what is
 often wrong coming from other languages. While writing, `complete` gives what
 can be written at a place and `expand` what each `derive` wrote; once it
-compiles, `format` lays the files out, and `compact` shows one in fewer
-tokens.
+compiles, `format` lays the files out, and `compact` shows the code in fewer
+tokens. To check a whole tree before writing it, use `tondo fmt -c -r .`
+or call `format` with `{"files": ["."], "recursive": true, "check": true}`.
+Leave out `-c` or `check` to apply the changes.

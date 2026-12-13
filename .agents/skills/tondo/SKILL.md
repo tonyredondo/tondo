@@ -101,7 +101,7 @@ tondo check [...] [--json]         diagnostics only; JSON for tools
 tondo fix [...]                    apply the compiler's safe repairs
 tondo explain E1102                what a code of an error or a panic means
 tondo test [<project>]             run the tests
-tondo fmt <file.to>                canonical layout; --compact prints the fewest tokens
+tondo fmt <file.to|directory>...   canonical layout; -r includes subdirectories, -c only checks
 tondo api <module>                 a module's declarations and docs, no bodies:
                                    std.http, std.fs, prelude, app.models, a dependency
 tondo api <module>.<Type>          one type, its methods and an example: String,

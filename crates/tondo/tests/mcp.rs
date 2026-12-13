@@ -82,6 +82,23 @@ fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
 }
 
 #[test]
+fn fmt_directories_through_both_tools() {
+    let dir = project("mcp_fmt_directories", &[("src/nested/one.to", "fn one(){}\n")]);
+    let mut agent = Agent::start(&dir);
+    let (direct, _) = agent.call("format", json!({"files": ["src"]}));
+    assert_eq!(direct["report"]["files"], json!([]));
+    let (checked, _) = agent.call("format", json!({"files": ["src"], "check": true, "recursive": true}));
+    assert_eq!(checked["exit_code"], 1);
+    assert_eq!(checked["report"]["files"], json!([{"file": "src/nested/one.to", "changed": true}]));
+    let (formatted, _) = agent.call("format", json!({"files": ["src"], "recursive": true}));
+    assert_eq!(formatted["report"]["files"], checked["report"]["files"]);
+    let (_, compact) = agent.call("compact", json!({"file": "src", "recursive": true}));
+    assert_eq!(compact, "fn one(){}\n");
+    assert_eq!(std::fs::read_to_string(dir.join("src/nested/one.to")).unwrap(), "fn one() {}\n");
+    agent.stop();
+}
+
+#[test]
 fn both_eras_of_the_protocol() {
     let dir = project("mcp_eras", &[]);
     let mut agent = Agent::start(&dir);

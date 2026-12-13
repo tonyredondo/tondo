@@ -220,10 +220,10 @@ pub fn sources(dir: &Path, name: &str, target: Option<Target>) -> Result<(Vec<Pr
     let source = dir.join("src");
     let mut paths = Vec::new();
     let root_dir = if source.is_dir() {
-        walk(&source, true, &mut paths)?;
+        walk(&source, true, Files::Sources, &mut paths)?;
         source
     } else if dir.join("tondo.toml").is_file() || dir.join("main.to").is_file() {
-        walk(dir, false, &mut paths)?;
+        walk(dir, false, Files::Sources, &mut paths)?;
         dir.to_path_buf()
     } else {
         return Err(format!("{} is not a Tondo project: add src/main.to or main.to", dir.display()));
@@ -274,7 +274,7 @@ pub fn test_sources(
     let source = dir.join("src");
     let (root_dir, recursive) = if source.is_dir() { (source, true) } else { (dir.to_path_buf(), false) };
     let mut paths = Vec::new();
-    walk_tests(&root_dir, recursive, &mut paths)?;
+    walk(&root_dir, recursive, Files::Tests, &mut paths)?;
     misordered_names(&paths)?;
     paths.retain(|path| belongs(path, target));
     paths.sort();
@@ -288,8 +288,8 @@ pub fn test_sources(
     let tests = dir.join("tests");
     let mut paths = Vec::new();
     if tests.is_dir() {
-        walk(&tests, true, &mut paths)?;
-        walk_tests(&tests, true, &mut paths)?;
+        walk(&tests, true, Files::Sources, &mut paths)?;
+        walk(&tests, true, Files::Tests, &mut paths)?;
     }
     misordered_names(&paths)?;
     paths.retain(|path| belongs(path, target));
@@ -313,43 +313,44 @@ pub fn test_sources(
     Ok((companions, roots))
 }
 
-/// The `*_test.to` files under `dir`.
-fn walk_tests(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    let entries = std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let kind = entry.file_type().map_err(|e| e.to_string())?;
-        if name.starts_with('.') || kind.is_symlink() {
-            continue;
-        }
-        if kind.is_dir() {
-            if recursive && name != "target" && name != "vendor" {
-                walk_tests(&entry.path(), true, out)?;
-            }
-        } else if name.ends_with("_test.to") {
-            out.push(entry.path());
-        }
-    }
-    Ok(())
+/// The .to files of a directory given to `fmt`, including tests and
+/// every target. The directory need not be a project.
+pub fn format_files(dir: &Path, recursive: bool) -> Result<Vec<PathBuf>, String> {
+    let mut paths = Vec::new();
+    walk(dir, recursive, Files::Format, &mut paths)?;
+    paths.sort();
+    Ok(paths)
 }
 
-fn walk(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) -> Result<(), String> {
+#[derive(Clone, Copy)]
+enum Files {
+    Sources,
+    Tests,
+    Format,
+}
+
+fn walk(dir: &Path, recursive: bool, files: Files, out: &mut Vec<PathBuf>) -> Result<(), String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        let kind = entry.file_type().map_err(|e| format!("cannot read {}: {e}", entry.path().display()))?;
         if name.starts_with('.') || kind.is_symlink() {
             continue;
         }
         if kind.is_dir() {
             if recursive && name != "target" && name != "vendor" {
-                walk(&entry.path(), true, out)?;
+                walk(&entry.path(), true, files, out)?;
             }
-        } else if (name.ends_with(".to") && !name.ends_with("_test.to")) || name.ends_with(".proto") {
+            continue;
+        }
+        let include = match files {
+            Files::Sources => (name.ends_with(".to") && !name.ends_with("_test.to")) || name.ends_with(".proto"),
+            Files::Tests => name.ends_with("_test.to"),
+            Files::Format => kind.is_file() && name.ends_with(".to"),
+        };
+        if include {
             out.push(entry.path());
         }
     }

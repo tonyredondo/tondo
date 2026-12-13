@@ -56,8 +56,10 @@ usage:
   tondo fix [<project>|<file.to>] [--library] [--json]
                                                        apply the compiler's safe repairs to the program's files
   tondo expand [<project>|<file.to>] [--json]          show what each `derive` expanded to
-  tondo fmt [--check | --compact] [--json] <file.to>...
-                                                       format files canonically, or print them compactly
+  tondo fmt [--check | -c | --compact] [--recursive | -r] [--json] <file.to|directory>...
+                                                       format files and the .to files of each directory, naming those changed
+                                                       --recursive includes subdirectories, skipping hidden entries, links, target/ and vendor/
+                                                       --check reports files that need formatting and --compact prints compact code, both without writing
   tondo api [<module>|<module>.<declaration>|<file.to>] [--private] [--list] [--project <dir>] [--json]
   tondo api --search <words> [--project <dir>] [--json]
   tondo api --diff <commit> [--project <dir>] [--json]

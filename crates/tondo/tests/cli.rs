@@ -104,6 +104,99 @@ fn says_errors_as_json() {
 }
 
 #[test]
+fn fmt_directories_in_argument_and_path_order() {
+    let dir = scratch("fmt-directories");
+    for sub in ["src/nested", "src/.hidden", "src/nested/target", "src/vendor", "empty", "outside"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    let skipped = [
+        "src/.hidden/a.to",
+        "src/.secret.to",
+        "src/nested/target/a.to",
+        "src/vendor/a.to",
+        "src/other.proto",
+        "outside/a.to",
+    ];
+    let direct = ["src/a_test.to", "src/z.to"];
+    let nested = "src/nested/b_macos.to";
+    let raw = "fn one(){}\n";
+    for file in skipped.into_iter().chain(direct).chain([nested, "explicit"]) {
+        std::fs::write(dir.join(file), raw).unwrap();
+    }
+    std::os::unix::fs::symlink("../outside", dir.join("src/linked")).unwrap();
+    std::os::unix::fs::symlink("../outside/a.to", dir.join("src/linked.to")).unwrap();
+    std::os::unix::fs::symlink("..", dir.join("src/nested/cycle")).unwrap();
+    let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+    assert_eq!(tondo(&dir, &["fmt", "empty"]), (String::new(), String::new(), 0));
+    let (out, err, status) = tondo(&dir, &["fmt", "src", "explicit"]);
+    assert_eq!(status, 0, "{err}");
+    assert_eq!(out, "formatted src/a_test.to\nformatted src/z.to\nformatted explicit\n");
+    for file in direct.into_iter().chain(["explicit"]) {
+        assert_eq!(read(file), "fn one() {}\n");
+    }
+    assert_eq!(read(nested), raw);
+    let checked = tondo(&dir, &["fmt", "--check", "--recursive", "src"]);
+    assert_eq!(checked, (String::new(), format!("{nested} is not formatted\n"), 1));
+    assert_eq!(tondo(&dir, &["fmt", "-c", "-r", "src"]), checked);
+    assert_eq!(tondo(&dir.join("src"), &["fmt", "-c", "-r", "."]).2, 1);
+    assert_eq!(tondo(&dir, &["fmt", "-cr", "src"]).2, 2);
+    let (compact, status) = json(&dir, &["fmt", "--compact", "-r", "--json", "src"]);
+    assert_eq!(status, 0, "{compact}");
+    assert_eq!(
+        compact["files"],
+        json!([
+            {"file": direct[0], "compact": raw},
+            {"file": nested, "compact": raw},
+            {"file": direct[1], "compact": raw}
+        ])
+    );
+    assert_eq!(read(nested), raw);
+    let (out, err, status) = tondo(&dir, &["fmt", "--recursive", "src"]);
+    assert_eq!(status, 0, "{err}");
+    assert_eq!(out, format!("formatted {nested}\n"));
+    assert_eq!(read(nested), "fn one() {}\n");
+    assert_eq!(tondo(&dir, &["fmt", "-r", "-c", "src"]), (String::new(), String::new(), 0));
+    for file in skipped {
+        assert_eq!(read(file), raw, "{file}");
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn fmt_directories_reject_paths_json_cannot_report_before_writing() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = scratch("fmt-paths");
+    let first = dir.join("a.to");
+    let raw = "fn one(){}\n";
+    std::fs::write(&first, raw).unwrap();
+    std::fs::write(dir.join(std::ffi::OsStr::from_bytes(b"bad\xff.to")), raw).unwrap();
+    let (report, status) = json(&dir, &["fmt", "--json", "."]);
+    assert_eq!(status, 3, "{report}");
+    assert!(report["message"].as_str().unwrap().contains("UTF-8"), "{report}");
+    assert_eq!(std::fs::read_to_string(first).unwrap(), raw);
+}
+
+#[test]
+fn fmt_directories_report_an_unreadable_subdirectory() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("fmt-unreadable");
+    let closed = dir.join("src/closed");
+    std::fs::create_dir_all(&closed).unwrap();
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // The superuser can still list it.
+    let denied = std::fs::read_dir(&closed).is_err();
+    let (out, _, status) = tondo(&dir, &["fmt", "-r", "--check", "--json", "src"]);
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let report: Value = serde_json::from_str(&out).unwrap();
+    if denied {
+        assert_eq!(status, 3, "{report}");
+        assert!(report["message"].as_str().unwrap().contains("cannot read src/closed"), "{report}");
+    } else {
+        assert_eq!(status, 0, "{report}");
+    }
+}
+
+#[test]
 fn commands_give_json() {
     let dir = scratch("cli-json");
     let (version, status) = json(&dir, &["version", "--json"]);

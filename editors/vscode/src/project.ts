@@ -128,6 +128,36 @@ async function compact(): Promise<void> {
   }
 }
 
+async function formatFolder(): Promise<void> {
+  const picked = await vscode.window.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, openLabel: 'Choose Folder' });
+  if (!picked?.[0]) {
+    return;
+  }
+  const dir = picked[0].fsPath;
+  const mode = await vscode.window.showQuickPick(['Check', 'Format', 'Show in Compact Form'], { title: dir });
+  const scope = mode && (await vscode.window.showQuickPick(['This folder only', 'Include subfolders'], { title: dir }));
+  if (!scope) {
+    return;
+  }
+  const args = ['fmt'];
+  if (scope === 'Include subfolders') {
+    args.push('--recursive');
+  }
+  if (mode === 'Show in Compact Form') {
+    const text = await said([...args, '--compact', dir], dir);
+    if (text) {
+      await show(text, 'tondo');
+    } else if (text === '') {
+      void vscode.window.showInformationMessage('No .to files in the selected folders.');
+    }
+  } else {
+    if (mode === 'Check') {
+      args.push('--check');
+    }
+    await inTerminal([...args, dir], dir);
+  }
+}
+
 async function expansions(): Promise<void> {
   const cwd = await projectDir();
   const text = cwd && (await said(['expand', cwd], cwd));
@@ -177,6 +207,7 @@ export function registerProject(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('tondo.searchApi', searchApi),
     vscode.commands.registerCommand('tondo.expand', expansions),
     vscode.commands.registerCommand('tondo.compact', compact),
+    vscode.commands.registerCommand('tondo.formatFolder', formatFolder),
     vscode.commands.registerCommand('tondo.unreached', markUnreached),
     vscode.commands.registerCommand('tondo.exportGraph', exportGraph),
     vscode.commands.registerCommand('tondo.addDependency', addDependency),

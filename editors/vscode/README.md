@@ -29,7 +29,10 @@ project, running, debugging and testing it.
   folding and smart selection; semantic highlighting; *Run* and *Debug*
   over `main` or a script; and formatting, of a selection too, on save by
   default, when the imports a file lacks are added and those it does not use
-  removed.
+  removed. *Tondo: Format a Folder…* checks or formats the `.to` files on
+  disk or shows their compact form. Choose *Include subfolders* for the
+  whole tree. Tondo skips hidden entries, symbolic links, `target/` and
+  `vendor/`.
 - **Files of each system and architecture**: `watch_linux.to`,
   `watch_macos.to`, `signals_unix.to`, `checksum_arm64.to` and
   `poll_linux_x64.to` carry a badge with their target (`L`, `M`, `LM`, `X`,

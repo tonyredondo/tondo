@@ -1342,13 +1342,17 @@ fn command(name: &str, args: &Args) -> Result<Reply, String> {
         "format" => {
             push(&["fmt", "--json"]);
             switch(&mut argv, "--check", "check");
+            switch(&mut argv, "--recursive", "recursive");
             let files = args.list("files");
             if files.is_empty() {
-                return Err("give `files`: the .to files to format".into());
+                return Err("give `files`: the .to files or directories to format".into());
             }
             argv.extend(files);
         }
-        "compact" => push(&["fmt", "--compact", &args.need("file")?]),
+        "compact" => {
+            push(&["fmt", "--compact", &args.need("file")?]);
+            switch(&mut argv, "--recursive", "recursive");
+        }
         "model" => push(&["model", &path, &args.need("function")?, "--json"]),
         "expand" => push(&["expand", &path, "--json"]),
         "api" => {
@@ -2404,6 +2408,11 @@ const PATH: (&str, &str, &str) =
     ("path", "string", "A .to file or a project directory; the server's directory by default.");
 const LIBRARY: (&str, &str, &str) = ("library", "boolean", "As a library for C, without main (`--library`).");
 const FILE: (&str, &str, &str) = ("file", "string!", "The .to file.");
+const RECURSIVE: (&str, &str, &str) = (
+    "recursive",
+    "boolean",
+    "Include subdirectories, skipping hidden entries, symbolic links, target/ and vendor/ (`--recursive`).",
+);
 const LINE: (&str, &str, &str) = ("line", "integer!", "The line, from 1.");
 const COLUMN: (&str, &str, &str) = ("column", "integer!", "The column, from 1, in characters.");
 const STATIC: (&str, &str, &str) = ("static", "boolean", "A static executable, with musl on Linux (`--static`).");
@@ -2474,15 +2483,19 @@ those `apply` chooses by the ids `check` gives (a fix that needs a decision appl
     },
     Tool {
         name: "format",
-        description: "Format .to files canonically, rewriting them; with `check`, only tell which are not formatted.",
+        description: "Format .to files canonically. With `check`, only report which need formatting.",
         kind: Kind::Edits,
-        params: &[("files", "strings!", "The .to files."), ("check", "boolean", "Change nothing (`--check`).")],
+        params: &[
+            ("files", "strings!", "The .to files or directories to format."),
+            ("check", "boolean", "Change nothing (`--check`)."),
+            RECURSIVE,
+        ],
     },
     Tool {
         name: "compact",
-        description: "A .to file in compact form, which says the same in fewer tokens; the file does not change.",
+        description: "Show the code in fewer tokens without changing the files.",
         kind: Kind::Reads,
-        params: &[FILE],
+        params: &[("file", "string!", "A .to file or a directory of them."), RECURSIVE],
     },
     Tool {
         name: "expand",

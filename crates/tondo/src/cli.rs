@@ -70,8 +70,12 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "fmt",
-        usage: &["tondo fmt [--check | --compact] [--json] <file.to>..."],
-        summary: &["format files canonically, or print them compactly"],
+        usage: &["tondo fmt [--check | -c | --compact] [--recursive | -r] [--json] <file.to|directory>..."],
+        summary: &[
+            "format files and the .to files of each directory, naming those changed",
+            "--recursive includes subdirectories, skipping hidden entries, links, target/ and vendor/",
+            "--check reports files that need formatting and --compact prints compact code, both without writing",
+        ],
     },
     Command {
         name: "api",

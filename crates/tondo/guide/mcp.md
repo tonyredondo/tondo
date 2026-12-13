@@ -26,7 +26,10 @@ source and stack, as data.
    modules. `hover` and `complete` work at a place of a file.
 3. Write, then `check`: each diagnostic has an id and says what to write.
    `fix` applies the safe repairs, or those chosen by id.
-4. `format` the files written; `compact` shows one in fewer tokens.
+4. Give `format` a list of files or directories in `files`. With `check`
+   it reports what would change. Give `compact` a file or directory in
+   `file` to see the code in fewer tokens. Both take `recursive` to include
+   subdirectories.
 5. `run` or `test`; `explain` says what a code of an error or a panic means.
 
 Tools: `check`, `fix`, `format`, `compact`, `expand`, `api`, `guide`,

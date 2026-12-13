@@ -24,8 +24,10 @@ tondo completions zsh             what bash, zsh or fish completes of tondo
 tondo check [<path>]              diagnostics only, each with its code and repair;
                                   of a project, of its tests too once its code is right
 tondo fix [<path>]                apply the compiler's safe repairs, then check
-tondo fmt <file.to>...            canonical layout, naming the files it changed; --check changes nothing
-tondo fmt --compact <file.to>     the same code in about 15% fewer tokens
+tondo fmt app.to src              format app.to and the .to files directly in src
+tondo fmt --recursive src         include subdirectories (-r)
+tondo fmt -c -r .                 check the tree without writing it (--check --recursive)
+tondo fmt --compact <file|dir>    print the same code in about 15% fewer tokens
 tondo explain E1102               what an error, warning or panic code means
 tondo model apply                 write and run the test of a state machine, with no model to write
 tondo expand [<path>]             what each `derive` wrote
@@ -36,6 +38,12 @@ tondo api --list                  every module: std, the project's, dependencies
 tondo guide [<topic>]             this guide; --list names the topics
 tondo graph [<path>]              modules, files and imports; --dot or --mermaid
 ```
+
+`tondo fmt` takes files and directories in argument order. Within each
+directory it takes regular `.to` files in path order, including tests and
+files for other targets. It skips dot names, symbolic links, `target/` and
+`vendor/`. An empty directory succeeds. `--check` fails if any file needs
+formatting. `--compact` also accepts `-r` and leaves the files untouched.
 
 Every diagnostic says what to write. `tondo check --json` gives them as
 data, with spans and, for many, `fixes` as edits; `safe` ones are what
