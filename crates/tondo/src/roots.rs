@@ -6,6 +6,7 @@
 
 use crate::source::SourceMap;
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -139,13 +140,17 @@ impl Roots {
         let mut roots = Roots::default();
         for line in text.lines() {
             match line.split('\t').collect::<Vec<_>>().as_slice() {
-                ["R", prefix, repository, commit, directory] => roots.roots.push(Root {
-                    prefix: prefix.to_string(),
-                    repository: repository.to_string(),
-                    commit: commit.to_string(),
-                    directory: directory.to_string(),
-                }),
-                ["F", file, hash] => drop(roots.files.insert(file.to_string(), hash.to_string())),
+                ["R", prefix, repository, commit, directory] if root_is_safe(prefix, commit, directory) => {
+                    roots.roots.push(Root {
+                        prefix: prefix.to_string(),
+                        repository: repository.to_string(),
+                        commit: commit.to_string(),
+                        directory: directory.to_string(),
+                    })
+                }
+                ["F", file, hash] if source_path_is_safe(file) => {
+                    drop(roots.files.insert(file.to_string(), hash.to_string()))
+                }
                 ["U", template] => roots.template = Some(template.to_string()),
                 ["B", mode, cpu] => roots.build = Some((mode.to_string(), cpu.to_string())),
                 _ => {}
@@ -172,13 +177,20 @@ impl Roots {
 
     /// The repository a file of the program is in, and its path there.
     pub fn place(&self, file: &str) -> Option<(&Root, String)> {
-        let root = self.roots.iter().filter(|r| file.starts_with(&r.prefix)).max_by_key(|r| r.prefix.len())?;
+        if !source_path_is_safe(file) {
+            return None;
+        }
+        let root = self
+            .roots
+            .iter()
+            .filter(|r| root_is_safe(&r.prefix, &r.commit, &r.directory) && file.starts_with(&r.prefix))
+            .max_by_key(|r| r.prefix.len())?;
         let inside = &file[root.prefix.len()..];
         let path = match root.directory.as_str() {
             "" => inside.to_string(),
             directory => format!("{directory}/{inside}"),
         };
-        Some((root, path))
+        source_path_is_safe(&path).then_some((root, path))
     }
 
     /// The page of a line of a file at its provider.
@@ -259,6 +271,9 @@ pub enum Found {
 impl Roots {
     /// Where `file` is, for a tool that runs in `root`.
     pub fn find(&self, root: &Path, file: &str) -> Found {
+        if !source_path_is_safe(file) {
+            return Found::Lost;
+        }
         // The standard library's comes with `tondo`.
         if file.starts_with("<std>/") {
             return Found::Elsewhere;
@@ -278,34 +293,136 @@ impl Roots {
     /// repository, or from there: only what that file needs, with the
     /// credentials `git` has. It stays in the cache, by its commit.
     pub fn fetch(&self, file: &str) -> Result<PathBuf, String> {
+        if !source_path_is_safe(file) {
+            return Err(format!("{file} is not a source path"));
+        }
         if let Some(name) = file.strip_prefix("<std>/") {
             return standard(name);
         }
         let (root, path) = self.place(file).ok_or_else(|| format!("no repository is known for {file}"))?;
-        let kept = crate::driver::cache_dir().join("sources").join(&root.commit).join(file);
-        if kept.is_file() {
+        let kept = source_cache(&[&root.repository, &root.commit, &path])?;
+        if cached_source(&kept)? {
             return Ok(kept);
         }
-        let checkout = crate::driver::cache_dir().join("deps").join(format!("git-{}", root.commit)).join(&path);
-        let bytes = match std::fs::read(&checkout) {
-            Ok(bytes) => bytes,
-            Err(_) => from_repository(&root.repository, &root.commit, &path)?,
+        let bytes = match checkout_source(&root.commit, &path).and_then(|checkout| std::fs::read(checkout).ok()) {
+            Some(bytes) => bytes,
+            None => from_repository(&root.repository, &root.commit, &path)?,
         };
-        let parent = kept.parent().expect("a file in the cache");
-        std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-        std::fs::write(&kept, bytes).map_err(|e| format!("cannot write {}: {e}", kept.display()))?;
+        keep_source(&kept, &bytes)?;
         Ok(kept)
     }
+}
+
+/// Whether a source-table path is relative and has no `.` or `..` part.
+pub(crate) fn source_path_is_safe(path: &str) -> bool {
+    !path.is_empty()
+        && path.split(['/', '\\']).all(|part| !part.is_empty() && part != "." && part != "..")
+        && Path::new(path).components().all(|part| matches!(part, std::path::Component::Normal(_)))
+}
+
+/// Whether the path-like fields of a repository root cannot leave a directory.
+fn root_is_safe(prefix: &str, commit: &str, directory: &str) -> bool {
+    let prefix_is_safe = prefix.is_empty() || prefix.strip_suffix('/').is_some_and(source_path_is_safe);
+    prefix_is_safe
+        && (directory.is_empty() || source_path_is_safe(directory))
+        && !commit.is_empty()
+        && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// A fetched source's path, named only by the SHA-256 of its identity.
+fn source_name(parts: &[&str]) -> String {
+    let mut identity = Vec::new();
+    for part in parts {
+        identity.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        identity.extend_from_slice(part.as_bytes());
+    }
+    format!("{}.to", crate::hash::sha256_hex(&identity))
+}
+
+/// A fetched source's path in its private cache.
+fn source_cache(parts: &[&str]) -> Result<PathBuf, String> {
+    let directory = crate::driver::cache_dir().join("sources");
+    private_directory(&directory)?;
+    Ok(directory.join(source_name(parts)))
+}
+
+/// Makes a private cache directory and refuses a symlink in its place.
+fn private_directory(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+        let metadata = std::fs::symlink_metadata(path).map_err(|e| format!("cannot inspect {}: {e}", path.display()))?;
+        if !metadata.file_type().is_dir() {
+            return Err(format!("the source cache {} is not a directory", path.display()));
+        }
+        let permissions = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(path, permissions)
+            .map_err(|e| format!("cannot make {} private: {e}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+        let metadata = std::fs::symlink_metadata(path).map_err(|e| format!("cannot inspect {}: {e}", path.display()))?;
+        if !metadata.file_type().is_dir() {
+            return Err(format!("the source cache {} is not a directory", path.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a cache entry is an ordinary file, never a followed symlink.
+fn cached_source(path: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => Ok(true),
+        Ok(_) => Err(format!("the source cache entry {} is not a file", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("cannot inspect {}: {error}", path.display())),
+    }
+}
+
+/// Writes a fetched source through a new file and replaces no symlink target.
+fn keep_source(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let temporary = path.with_extension(format!("tmp{}", crate::driver::aside()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let result = (|| {
+        let mut file = options.open(&temporary).map_err(|e| format!("cannot write {}: {e}", temporary.display()))?;
+        file.write_all(bytes).map_err(|e| format!("cannot write {}: {e}", temporary.display()))?;
+        std::fs::rename(&temporary, path).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
+/// A dependency checkout's source only when its resolved path remains inside it.
+fn checkout_source(commit: &str, path: &str) -> Option<PathBuf> {
+    let checkout = crate::driver::cache_dir().join("deps").join(format!("git-{commit}"));
+    if !std::fs::symlink_metadata(&checkout).ok()?.file_type().is_dir() {
+        return None;
+    }
+    let checkout = checkout.canonicalize().ok()?;
+    let source = checkout.join(path).canonicalize().ok()?;
+    (source.starts_with(&checkout) && source.is_file()).then_some(source)
 }
 
 /// A file of the standard library, as this `tondo` has it.
 fn standard(name: &str) -> Result<PathBuf, String> {
     let path = name.strip_suffix(".to").unwrap_or(name);
     let text = crate::stdlib::file(path).ok_or_else(|| format!("the standard library has no {name}"))?;
-    let kept = crate::driver::cache_dir().join("sources").join(crate::driver::VERSION).join(name);
-    let parent = kept.parent().expect("a file in the cache");
-    std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-    std::fs::write(&kept, text).map_err(|e| format!("cannot write {}: {e}", kept.display()))?;
+    let kept = source_cache(&[crate::driver::VERSION, name])?;
+    if !cached_source(&kept)? {
+        keep_source(&kept, text.as_bytes())?;
+    }
     Ok(kept)
 }
 
@@ -313,7 +430,7 @@ fn standard(name: &str) -> Result<PathBuf, String> {
 /// git brings each file as it is asked for.
 fn from_repository(url: &str, commit: &str, path: &str) -> Result<Vec<u8>, String> {
     let cache = crate::driver::cache_dir().join("git");
-    std::fs::create_dir_all(&cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
+    private_directory(&cache)?;
     let repository = cache.join(crate::driver::fingerprint(&[url.as_bytes()]));
     let ran = |command: &mut Command| -> Result<Vec<u8>, String> {
         let output = command.output().map_err(|e| format!("cannot run `git`: {e}"))?;
@@ -322,12 +439,17 @@ fn from_repository(url: &str, commit: &str, path: &str) -> Result<Vec<u8>, Strin
             false => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
         }
     };
-    if !repository.is_dir() {
-        let partial = repository.with_extension(format!("partial{}", std::process::id()));
-        let mut clone = Command::new("git");
-        clone.args(["clone", "--quiet", "--bare", "--filter=blob:none", url]).arg(&partial);
-        ran(&mut clone).map_err(|e| format!("cannot reach {url}: {e}"))?;
-        std::fs::rename(&partial, &repository).map_err(|e| e.to_string())?;
+    match std::fs::symlink_metadata(&repository) {
+        Ok(metadata) if metadata.file_type().is_dir() => {}
+        Ok(_) => return Err(format!("the repository cache {} is not a directory", repository.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let partial = repository.with_extension(format!("partial{}", std::process::id()));
+            let mut clone = Command::new("git");
+            clone.args(["clone", "--quiet", "--bare", "--filter=blob:none", "--", url]).arg(&partial);
+            ran(&mut clone).map_err(|e| format!("cannot reach {url}: {e}"))?;
+            std::fs::rename(&partial, &repository).map_err(|e| e.to_string())?;
+        }
+        Err(error) => return Err(format!("cannot inspect {}: {error}", repository.display())),
     }
     let git = |args: &[&str]| {
         let mut command = Command::new("git");
@@ -414,5 +536,53 @@ mod tests {
         let (root, path) = written.place("greet/src/greet.to").unwrap();
         assert_eq!((root.commit.as_str(), path.as_str()), ("def", "src/greet.to"));
         assert_eq!(written.place("src/main.to").unwrap().1, "api/src/main.to");
+    }
+
+    #[test]
+    fn unsafe_source_metadata_is_discarded() {
+        let root = |prefix: &str, commit: &str, directory: &str| {
+            Roots::parse(&format!("R\t{prefix}\thttps://github.com/a/b\t{commit}\t{directory}\n"))
+        };
+        for parsed in [
+            root("../", "abc123", ""),
+            root("/absolute/", "abc123", ""),
+            root("./", "abc123", ""),
+            root("src", "abc123", ""),
+            root("", "../abc123", ""),
+            root("", "abc123", "../outside"),
+            root("", "abc123", "/outside"),
+            root("", "abc123", "."),
+        ] {
+            assert!(parsed.roots.is_empty(), "{parsed:?}");
+        }
+        for file in [
+            "../outside.to",
+            "/outside.to",
+            "src/../../outside.to",
+            "src/./main.to",
+            "src//main.to",
+            r"src\..\outside.to",
+        ] {
+            let parsed = Roots::parse(&format!("F\t{file}\t1234\n"));
+            assert!(parsed.files.is_empty(), "{parsed:?}");
+        }
+    }
+
+    #[test]
+    fn unsafe_frame_paths_reach_no_filesystem_path() {
+        let roots = roots("https://github.com/a/b", "api");
+        for file in ["../outside.to", "/outside.to", "src/../../outside.to", r"src\..\outside.to"] {
+            assert_eq!(roots.place(file), None);
+            assert_eq!(roots.find(Path::new("project"), file), Found::Lost);
+            assert!(roots.fetch(file).is_err());
+        }
+    }
+
+    #[test]
+    fn fetched_sources_have_hash_encoded_names() {
+        let name = source_name(&["https://github.com/a/b", "abc123", "src/main.to"]);
+        assert_eq!(name.len(), 67);
+        assert!(name.ends_with(".to"));
+        assert!(name[..64].bytes().all(|byte| byte.is_ascii_hexdigit()));
     }
 }
