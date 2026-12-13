@@ -202,7 +202,7 @@ The [`todo-api`](../../examples/todo-api) example is a whole service, the
 - [Reply](#reply): [`Reply.text`](#replytext), [`Reply.html`](#replyhtml), [`Reply.json`](#replyjson), [`Reply.bytes`](#replybytes), [`Reply.stream`](#replystream), [`Reply.file`](#replyfile), [`Reply.events`](#replyevents), [`Reply.redirect`](#replyredirect), [`Reply.empty`](#replyempty), [`Reply.notFound`](#replynotfound), [`Reply.header`](#replyheader), [`Reply.addHeader`](#replyaddheader), [`Reply.withStatus`](#replywithstatus), [`Reply.body`](#replybody), [`Reply.withBody`](#replywithbody), [`Reply.problem`](#replyproblem), [`Reply.status`](#replystatus), [`Reply.headers`](#replyheaders), [`Reply.cookie`](#replycookie)
 - [Trailers](#trailers): [`Trailers`](#trailers-1), [`Trailers.set`](#trailersset), [`Trailers.all`](#trailersall)
 - [SameSite](#samesite)
-- [App](#app): [`App.websocket`](#appwebsocket), [`App`](#app-1), [`App.get`](#appget), [`App.post`](#apppost), [`App.put`](#appput), [`App.patch`](#apppatch), [`App.delete`](#appdelete), [`App.route`](#approute), [`App.use`](#appuse), [`App.cors`](#appcors), [`App.mount`](#appmount), [`App.grpc`](#appgrpc), [`App.files`](#appfiles), [`App.uploads`](#appuploads), [`App.compress`](#appcompress), [`App.client`](#appclient), [`App.trustProxies`](#apptrustproxies), [`App.openApi`](#appopenapi), [`App.listen`](#applisten), [`App.start`](#appstart)
+- [App](#app): [`App.websocket`](#appwebsocket), [`App`](#app-1), [`App.get`](#appget), [`App.post`](#apppost), [`App.put`](#appput), [`App.patch`](#apppatch), [`App.delete`](#appdelete), [`App.route`](#approute), [`App.use`](#appuse), [`App.cors`](#appcors), [`App.mount`](#appmount), [`App.grpc`](#appgrpc), [`App.files`](#appfiles), [`App.uploads`](#appuploads), [`App.compress`](#appcompress), [`App.client`](#appclient), [`App.trustProxies`](#apptrustproxies), [`App.openApi`](#appopenapi), [`App.accessLog`](#appaccesslog), [`App.listen`](#applisten), [`App.start`](#appstart)
 - [GrpcService](#grpcservice)
 - [Saved](#saved)
 - [ServerLimits](#serverlimits)
@@ -2332,6 +2332,32 @@ pub fn App.openApi(
 
 Serves the OpenAPI document of the routes the compiler described, at
 `path`.
+
+#### App.accessLog
+
+```tondo
+pub fn App.accessLog(mut self, output: io.Writer? = none)
+```
+
+Writes to standard error, or to `output`, a line for each request the
+app answers: its method, its path without the query, the status that
+went out, and the time from when a task took the request until its
+response was ready, by the monotonic clock: `GET /files 200 480µs`. The
+status is the one the client gets, which a middleware does not always
+see, as a panic's `500` or a file's `206` and `304`; `-` when the client
+left first. `Reply.events` is ready when its events end. It logs in
+`listen`, `start` and `client`, not in an app given to `mount`; a server
+without it does no work for it.
+
+```tondo
+import std.http
+
+var app = http.App()
+app.get("/", _ => http.Reply.text("hello"))
+// `GET / 200 85µs` on standard error for each request.
+app.accessLog()
+app.listen(port: 8080)?
+```
 
 #### App.listen
 

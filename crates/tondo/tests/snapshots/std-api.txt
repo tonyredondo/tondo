@@ -1524,6 +1524,7 @@ pub enum SameSite {
     None
 }
 pub fn App(): App
+pub fn App.accessLog(mut self, output: io.Writer? = none)
 pub fn App.client(self): Client
 pub fn App.compress(mut self, minimum: Int = 1024)
 pub fn App.cors(

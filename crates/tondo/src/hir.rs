@@ -2090,6 +2090,7 @@ pub const NATIVES: &[Native] = {
         http("requestLimitOf", &[Object], Int, "tondo_rt_http_request_limit_of"),
         http("requestExceeded", &[Object], Bool, "tondo_rt_http_request_exceeded"),
         http("requestStalled", &[Object], Bool, "tondo_rt_http_request_stalled"),
+        http("requestStatus", &[Object], Int, "tondo_rt_http_request_status"),
         http("serverAddress", &[Object], String, "tondo_rt_http_server_address"),
         http("accept", &[Object], Object, "tondo_rt_http_accept"),
         http("connectionOpen", &[Object], Bool, "tondo_rt_http_connection_open"),

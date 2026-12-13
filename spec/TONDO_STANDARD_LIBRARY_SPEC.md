@@ -5286,6 +5286,7 @@ pub fn App(): App
 pub fn App.get(mut self, path: String, handler: fn(Request): Reply ! Problem)   // y post, put, patch, delete
 pub fn App.route(mut self, method: String, path: String, handler: fn(Request): Reply ! Problem, operation: String = "")
 pub fn App.use(mut self, middleware: fn(Request, fn(Request): Reply ! Problem): Reply ! Problem)
+pub fn App.accessLog(mut self, output: io.Writer? = none)
 pub fn App.trustProxies(mut self, networks: ...net.Network)
 pub fn App.mount(mut self, prefix: String, other: App)
 pub fn App.files(mut self, prefix: String, files: fs.FileSystem, listing: Bool = false)
@@ -5431,6 +5432,23 @@ pub alias TlsVersion = net.TlsVersion
 - El middleware rodea las rutas de su app y la respuesta a los paths sin ruta;
   el primero añadido es el exterior. `mount` añade las rutas de otra app bajo
   un prefijo, con el middleware de esa app solo alrededor de ellas.
+- `App.accessLog` escribe en la salida de error, o en `output`, una línea por
+  cada petición que atiende la app: el método, el path tal como llegó y sin la
+  query, el estado que envió el servidor y el tiempo desde que una tarea toma
+  la petición hasta que su respuesta está lista, medido con el reloj
+  monotónico (14.3) y redondeado a microsegundos: `GET /files 200 480µs`. El
+  estado es el que recibe el cliente, también el `404` o el `405` de un path
+  sin ruta, el `500` de un pánico o de un estado que no es válido, los `206`,
+  `304` y `416` de un archivo y el `101` de un WebSocket; si el cliente se fue
+  antes de la respuesta, la línea lleva `-`. Una respuesta que sigue
+  enviándose, como un stream o un archivo, está lista cuando su estado y sus
+  cabeceras pasan a la conexión; la de `Reply.events`, cuando terminan sus
+  eventos. El registro está fuera del middleware, así que ve lo que el
+  servidor envía de verdad. Vale para `listen`, `start` y `client`; el de una
+  app montada con `mount` no cuenta.
+- Sin `accessLog`, el servidor no trabaja para el registro en ninguna
+  petición: elige al empezar a servir cómo las atiende, y sin registro no
+  comprueba nada, no lee el reloj, no reserva memoria ni escribe.
 - `Reply.file` envía un archivo con el content type de su extensión, `ETag` y
   `Last-Modified`. Responde a `Range` (también `bytes=-n`) con `206` y la parte
   pedida, así que una descarga se reanuda, a `If-None-Match` y

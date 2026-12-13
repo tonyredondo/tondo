@@ -89,6 +89,8 @@ fn main(): !http.HttpError {
         console.println("{request.method()} {request.route()} {reply.status()}")
         reply
     })
+    // A line on standard error for each request: `GET /users/1 200 85µs`.
+    app.accessLog()
 
     app.files("/downloads", fs.disk("public"))    // GET with ranges: downloads resume
     app.files("/browse", fs.disk("public"), listing: true)   // and a page of each folder
@@ -155,6 +157,13 @@ fn find(id: Int): User? {
   errors become 500s. Bad input to a typed handler is a 400 that says why.
 - A handler or middleware that panics answers 500; the panic is reported on
   standard error with the request's method and path, and the server goes on.
+- `app.accessLog()` writes a line on standard error for each request the app
+  answers: method, path without the query, the status that went out and the
+  time until the response was ready, `GET /files 200 480µs`. The status is
+  the one the client got, also what middleware does not see: a panic's 500, a
+  file's 206, 304 and 416; `-` when the client left first. `output:` takes
+  another `io.Writer`. It logs in `listen`, `start` and `client`; a server
+  without it does no work for it.
 - `app.mount("/admin", adminApp)` adds another app's routes with its own
   middleware. `app.start()` serves in a task of its own and gives a `Server`
   with `url()` and `stop()`, for tests. `stop()` drains: the requests that

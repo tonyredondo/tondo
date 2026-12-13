@@ -13592,3 +13592,38 @@ project reader's exclusions to keep it out of build output, vendored code,
 hidden entries and symbolic links. Sorting each directory argument's files
 by path keeps the output of `--check` (`-c`), `--compact` and `--json`
 independent of filesystem order.
+
+## An access log chosen once per server, from the status the runtime sent
+
+`App.accessLog` (issue #57) writes a line for each request:
+`GET /files 200 480µs`. The status in it is the one the client got, and
+only the runtime knows that one: a file's `206`, `304` and `416` are
+decided in `respond_entity`, and a status that is not valid becomes a `500`
+where the response is built. Middleware sees neither, nor the `500` of a
+panic, which `answer` recovers outside the pipeline. So the runtime keeps
+the status it sent where it kept whether it sent one: `Answering.answered`,
+a flag stored once for each response, became `Answering.sent`, the status,
+0 before it. It is still one store, of a value the response holds, and
+`cancel_if_gone` reads `0` where it read `false`. Only the log reads it,
+through `requestStatus`.
+
+A server without the log runs the code it ran before. The choice is made
+once, in `serving`, as it starts: a log has its own `serveLogged`
+and `converseLogged`, copies of `serve` and `converse` that spawn
+`answerLogged`, which reads the monotonic clock, runs `answer` as it is and
+writes the line in a `defer`. A parameter of `serve` or `converse`, a
+function to call or a check of the log, would have changed the code that
+answers each request without one, which the issue asked to keep free of
+any check, clock, allocation or write. The copies are under thirty lines.
+
+A client that leaves before its response cancels the handler's task, whose
+`defer` writes the line with `-`: no status went out, and the number nginx
+uses for it, `499`, is not HTTP's. `Reply.events` sends its events from the
+task that answers, so its line comes when they end and says how long they
+took; the other replies are ready when their status and headers go to the
+connection, which sends the rest of a stream or a file after. The issue
+also asked whether a spinner of `std.cli.progress` should show each request
+in flight on a terminal. It draws on standard output and checks that one,
+writes `label: count` when it is no terminal, and starts a task for each
+spinner; an example's middleware could not show the status either. The log
+writes plain lines everywhere.

@@ -1,12 +1,37 @@
 // Serving an application: listening, limits, TLS, proxies and each
 // request's answer.
 
+import std.console as __console
 import std.internal.codec as codecNative
 import std.internal.http as httpNative
+import std.io as __io
 import std.net as __net
 import std.panics as __panics
 import std.process as __process
 import std.time as __time
+
+/// Writes to standard error, or to `output`, a line for each request the
+/// app answers: its method, its path without the query, the status that
+/// went out, and the time from when a task took the request until its
+/// response was ready, by the monotonic clock: `GET /files 200 480µs`. The
+/// status is the one the client gets, which a middleware does not always
+/// see, as a panic's `500` or a file's `206` and `304`; `-` when the client
+/// left first. `Reply.events` is ready when its events end. It logs in
+/// `listen`, `start` and `client`, not in an app given to `mount`; a server
+/// without it does no work for it.
+///
+/// ```tondo
+/// import std.http
+///
+/// var app = http.App()
+/// app.get("/", _ => http.Reply.text("hello"))
+/// // `GET / 200 85µs` on standard error for each request.
+/// app.accessLog()
+/// app.listen(port: 8080)?
+/// ```
+pub fn App.accessLog(mut self, output: __io.Writer? = none) {
+    self.requestLog = some(output ?? __console.stderr())
+}
 
 /// Serves until the task is cancelled or the server stops; `port` 0 takes
 /// any free port. With `socket`, it serves on that Unix socket instead,
@@ -42,7 +67,7 @@ pub fn App.start(
 ): Server ! HttpError {
     let listening = bound(host, port, tls, socket, limits)?
     let (finished, ended) = channel[Unit](1)
-    spawn detached serveThenSignal(listening, self.pipeline(), finished)
+    spawn detached serveThenSignal(listening, self.pipeline(), self.requestLog, finished)
     Server { native: listening, secure: tls.isSome(), ended }
 }
 
@@ -364,11 +389,23 @@ fn bound(
 fn serveThenSignal(
     server: httpNative.Native,
     handler: fn(Request): Reply ! Problem,
+    log: __io.Writer?,
     finished: Sender[Unit],
 ) {
-    serve(server, handler)
+    serving(server, handler, log)
     // Every one that waits hears it: `stop` and `wait`.
     finished.close()
+}
+
+/// Serves with a line for each request in `log` when there is one. The
+/// choice is made here, once for the server, so that one without a log
+/// answers its requests with the code it would have without logs: no
+/// check, clock, allocation or write for them.
+fn serving(server: httpNative.Native, handler: fn(Request): Reply ! Problem, log: __io.Writer?) {
+    match log {
+        some(output) => serveLogged(server, handler, output)
+        none => serve(server, handler)
+    }
 }
 
 fn serve(server: httpNative.Native, handler: fn(Request): Reply ! Problem) {
@@ -396,6 +433,56 @@ fn converse(connection: httpNative.Native, handler: fn(Request): Reply ! Problem
             spawn detached answer(incoming, handler)
         }
     }
+}
+
+/// `serve`, with a line for each request in `log`.
+fn serveLogged(server: httpNative.Native, handler: fn(Request): Reply ! Problem, log: __io.Writer) {
+    for {
+        let connection = httpNative.accept(server)
+        if not httpNative.connectionOpen(connection) {
+            return
+        }
+        spawn detached converseLogged(connection, handler, log)
+    }
+}
+
+/// `converse`, with a line for each request in `log`.
+fn converseLogged(
+    connection: httpNative.Native,
+    handler: fn(Request): Reply ! Problem,
+    log: __io.Writer,
+) {
+    for {
+        let incoming = httpNative.connectionNext(connection)
+        if not httpNative.requestOpen(incoming) {
+            return
+        }
+        if httpNative.requestInTurn(incoming) {
+            answerLogged(incoming, handler, log)
+        } else {
+            spawn detached answerLogged(incoming, handler, log)
+        }
+    }
+}
+
+/// `answer`, and then the request's line in `log`: the status the runtime
+/// sent, which it alone knows for a file or a status that is not valid,
+/// and the time, to the nearest microsecond.
+fn answerLogged(
+    incoming: httpNative.Native,
+    handler: fn(Request): Reply ! Problem,
+    log: __io.Writer,
+) {
+    let started = __time.now()
+    // Also when the task is cancelled, as when the client left first.
+    defer {
+        let status = httpNative.requestStatus(incoming)
+        let sent = if status == 0 { "-" } else { "{status}" }
+        let took = __time.microseconds((started.elapsed().nanoseconds() + 500) / 1000)
+        let (method, path) = (httpNative.requestMethod(incoming), httpNative.requestPath(incoming))
+        _ = log.write("{method} {path} {sent} {took}\n")
+    }
+    answer(incoming, handler)
 }
 
 fn answer(incoming: httpNative.Native, handler: fn(Request): Reply ! Problem) {

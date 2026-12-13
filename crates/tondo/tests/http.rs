@@ -675,13 +675,151 @@ fn main(): !http.HttpError {
     console.println("{"{http.get(server.url())}".startsWith("err(cannot connect")}")
     console.println("{"{http.Client(trust: "missing.pem").get(server.url())}".startsWith("err(cannot connect: the trusted certificates `missing.pem`")}")
     server.stop()
+    // A request of HTTP/2 is answered by a task of its own, which logs it too.
+    app.accessLog()
+    let logged = app.start(tls: http.Tls.files("server.pem", "server.key"))?
+    console.println(client.get("{logged.url()}/?page=2")?.text()?)
+    logged.stop()
 }
 "#;
     let files =
         [("authority.pem", authority.pem()), ("server.pem", certificate.pem()), ("server.key", key.serialize_pem())];
     let (stdout, stderr, success) = run("http-tls", program, &files);
-    assert_eq!(stdout, "true HTTP/2.0 secure HTTP/2.0\ntrue\ntrue\n", "{stderr}");
+    assert_eq!(stdout, "true HTTP/2.0 secure HTTP/2.0\ntrue\ntrue\nsecure HTTP/2.0\n", "{stderr}");
     assert!(success, "{stderr}");
+    let logged: Vec<&str> = stderr.lines().filter(|line| access_logged(line)).collect();
+    assert_eq!(logged.len(), 1, "{stderr}");
+    assert!(logged[0].starts_with("GET / 200 "), "{stderr}");
+}
+
+/// Whether a line is one of `App.accessLog`: a method, a path, a status or
+/// `-`, and a time.
+fn access_logged(line: &str) -> bool {
+    let fields: Vec<&str> = line.split(' ').collect();
+    let status = |field: &str| field == "-" || (field.len() == 3 && field.bytes().all(|b| b.is_ascii_digit()));
+    let time = |field: &str| field.starts_with(|c: char| c.is_ascii_digit()) && field.ends_with('s');
+    matches!(fields[..], [method, path, code, took]
+        if method.bytes().all(|b| b.is_ascii_uppercase()) && path.starts_with('/') && status(code) && time(took))
+}
+
+/// `App.accessLog()` writes to standard error, and a request whose client
+/// left before its response has its line, with `-` for the status, once
+/// its handler is cancelled.
+#[test]
+fn access_log_on_standard_error_with_a_client_gone() {
+    let program = r#"import std.console
+import std.http
+import std.time
+
+fn main(): !http.HttpError {
+    var app = http.App()
+    app.get("/hello", _ => http.Reply.text("hello"))
+    app.get("/slow", (_) {
+        defer {
+            console.eprintln("cancelled")
+        }
+        console.eprintln("started")
+        time.sleep(time.hours(1))
+        http.Reply.text("late")
+    })
+    app.accessLog()
+    let server = app.start()?
+    console.eprintln(server.address())
+    _ = console.readLine()
+    server.stop()
+}
+"#;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("http_access_log");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.to"), program).unwrap();
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["run", "main.to"])
+        .current_dir(&dir)
+        .env("TONDO_RT_CHECK_LEAKS", "1")
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Standard error is not buffered: each line arrives when it is written.
+    // The timeout only turns what never comes into a failure instead of a
+    // hang, with a build's margin.
+    let (lines, received) = std::sync::mpsc::channel();
+    let stderr = child.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            let _ = lines.send(line);
+        }
+    });
+    let line = || received.recv_timeout(Duration::from_secs(180)).unwrap();
+    let address = line();
+    let mut kept = TcpStream::connect(&address).unwrap();
+    kept.write_all(b"GET /hello?name=ada HTTP/1.1\r\nhost: here\r\nconnection: close\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    kept.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    let hello = line();
+    assert!(access_logged(&hello) && hello.starts_with("GET /hello 200 "), "{hello}");
+    let gone = TcpStream::connect(&address).unwrap();
+    (&gone).write_all(b"GET /slow HTTP/1.1\r\nhost: here\r\n\r\n").unwrap();
+    assert_eq!(line(), "started");
+    drop(gone);
+    assert_eq!(line(), "cancelled");
+    let slow = line();
+    assert!(access_logged(&slow) && slow.starts_with("GET /slow - "), "{slow}");
+    drop(child.stdin.take());
+    let rest: Vec<String> = received.iter().collect();
+    assert!(child.wait().unwrap().success(), "{}", rest.join("\n"));
+}
+
+/// A server without `App.accessLog` answers its requests with the code it
+/// had before the log, none of which the log's runs: counted by coverage,
+/// the standard library's lines too, `answer` runs for each request and
+/// the functions of the log are there and never run.
+#[test]
+fn a_server_without_access_log_runs_none_of_its_code() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("http_access_log_off");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("tondo.toml"), "[package]\nname = \"app\"\n").unwrap();
+    std::fs::write(dir.join("src/main.to"), "fn main() {}\n").unwrap();
+    let tests = r#"import std.http
+
+test served {
+    var app = http.App()
+    app.get("/hello", _ => http.Reply.text("hello"))
+    let server = app.start()?
+    for _ in 0..3 {
+        assert(http.get("{server.url()}/hello")?.text()? == "hello")
+    }
+    server.stop()
+}
+"#;
+    std::fs::write(dir.join("src/main_test.to"), tests).unwrap();
+    let report = format!("coverage={}", dir.join("coverage.json").display());
+    let output = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["test", "--coverage", "--report", &report])
+        .current_dir(&dir)
+        .env("TONDO_COVERAGE_STD", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let text = std::fs::read_to_string(dir.join("coverage.json")).unwrap();
+    let covered: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let file = covered["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| file["file"].as_str().is_some_and(|name| name.ends_with("http/server.to")));
+    let functions = &file.expect("the coverage of std/http/server.to")["functions"];
+    let runs = |name: &str| {
+        let function = functions.as_array().unwrap().iter().find(|f| f["name"] == name);
+        function.unwrap_or_else(|| panic!("no function {name} in {functions}"))["count"].as_u64().unwrap()
+    };
+    assert_eq!(runs("http.answer"), 3, "{functions}");
+    for logged in ["http.serveLogged", "http.converseLogged", "http.answerLogged", "defer in http.answerLogged"] {
+        assert_eq!(runs(logged), 0, "{logged}: {functions}");
+    }
 }
 
 /// A proxy that answers a request for a whole URL itself, with what it was

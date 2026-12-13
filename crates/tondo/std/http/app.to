@@ -48,11 +48,21 @@ pub type App = {
     priv schemas: Map[String, String]
     priv docs: (String, String, String)?
     priv proxies: Array[__net.Network]
+    /// Where `accessLog` writes a line for each request.
+    priv requestLog: __io.Writer?
 }
 
 /// An app without routes.
 pub fn App(): App {
-    App { routes: [], layers: [], operations: [], schemas: [:], docs: none, proxies: [] }
+    App {
+        routes: []
+        layers: []
+        operations: []
+        schemas: [:]
+        docs: none
+        proxies: []
+        requestLog: none
+    }
 }
 
 /// Routes `GET` and `HEAD` requests of `path`, whose `:name` segments are
@@ -629,15 +639,15 @@ pub fn App.client(self): Client {
         ok(_) => {}
         err(error) => panic("`App.client` could not serve the app: {error}")
     }
-    spawn detached serveClient(listening, self.pipeline())
+    spawn detached serveClient(listening, self.pipeline(), self.requestLog)
     Client(baseUrl: "http://app", socket: socket)
 }
 
 /// Serves the requests of `App.client`: the client's own server, which a
 /// test that uses it leaves running without fault.
-fn serveClient(server: httpNative.Native, handler: fn(Request): Reply ! Problem) {
+fn serveClient(server: httpNative.Native, handler: fn(Request): Reply ! Problem, log: __io.Writer?) {
     httpNative.serviceTask()
-    serve(server, handler)
+    serving(server, handler, log)
 }
 
 /// The handler a server runs: the routes, inside the middleware.

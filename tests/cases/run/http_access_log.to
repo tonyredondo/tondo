@@ -1,0 +1,115 @@
+// `App.accessLog` writes a line for each request the app answers: its
+// method, its path without the query, the status that went out and the
+// time it took. The status is the one the client got, also a panic's
+// `500`, the `500` of a status that is not valid and a file's `206`, `304`
+// and `416`, which a middleware does not see; a path without a route, a
+// middleware's own answer and a WebSocket's `101` have their lines too, and
+// so does `App.client`. Each line is read once its response came, which
+// waits for it, so they come in order.
+
+import std.console
+import std.fs
+import std.http
+import std.io
+
+fn main(): !(http.HttpError | fs.FsError | io.IoError) {
+    let directory = fs.createTemporaryDirectory()?
+    fs.writeText("{directory}/notes.txt", "0123456789")?
+    let (output, log) = io.pipe()
+    var app = http.App()
+    app.accessLog(output: output)
+    app.cors(["https://example.com"])
+    app.get("/hello", _ => http.Reply.text("hello"))
+    app.post("/items", _ => http.Reply.text("made", status: 201))
+    app.get("/old", _ => http.Reply.redirect("/hello"))
+    app.get("/users/:id", request => http.Reply.text("user {request.intParam("id")?}"))
+    app.get(
+        "/broken",
+        (_) {
+            fail http.Problem(500, "broken on purpose")
+        },
+    )
+    app.get("/panics", _ => panic("a handler's fault"))
+    app.get("/odd", _ => http.Reply.text("odd", status: 42))
+    app.files("/files", fs.disk(directory))
+    app.websocket("/chat", (_, socket) => socket.close()?)
+    let server = app.start()?
+    let client = http.Client(baseUrl: server.url(), redirects: 0)
+    let whole = sent(client, "GET", "/files/notes.txt", [:])?
+    logged(log, whole.status())?
+    let tag = whole.header("etag") ?? ""
+    let preflight = ["origin": "https://example.com", "access-control-request-method": "GET"]
+    let asked: Array[(String, String, Map[String, String])] = [
+        ("GET", "/hello?name=ada", [:]),
+        ("HEAD", "/hello", [:]),
+        ("POST", "/items", [:]),
+        ("GET", "/old", [:]),
+        ("GET", "/users/7", [:]),
+        ("GET", "/users/seven", [:]),
+        ("GET", "/broken", [:]),
+        ("GET", "/panics", [:]),
+        ("GET", "/odd", [:]),
+        ("GET", "/missing", [:]),
+        ("DELETE", "/hello", [:]),
+        ("OPTIONS", "/hello", preflight),
+        ("GET", "/files/notes.txt", ["range": "bytes=2-4"]),
+        ("GET", "/files/notes.txt", ["if-none-match": tag]),
+        ("GET", "/files/notes.txt", ["range": "bytes=50-"]),
+        ("GET", "/files/gone.txt", [:]),
+    ]
+    for (method, path, headers) in asked {
+        logged(log, sent(client, method, path, headers)?.status())?
+    }
+    let socket = http.WebSocket.connect("ws://{server.address()}/chat")?
+    logged(log, 101)?
+    _ = socket.receive()
+    logged(log, app.client().get("/hello")?.status())?
+    server.stop()
+}
+
+/// The response to a request, whatever its status.
+fn sent(
+    client: http.Client,
+    method: String,
+    path: String,
+    headers: Map[String, String],
+): http.Response ! http.HttpError {
+    match client.request(method, path, headers: headers) {
+        ok(response) => response
+        err(http.HttpError.Status(response)) => response
+        err(error) => fail error
+    }
+}
+
+/// The next line of the log without its time, which it checks is one, and
+/// what the client got when the line says another status.
+fn logged(log: io.Reader, got: Int): !io.IoError {
+    let line = log.readLine()? ?? "the log ended"
+    let at = line.findLast(" ") ?? 0
+    let (head, took) = (line.slice(0, at) ?? "", line.slice(at + 1, line.length()) ?? "")
+    let status = head.split(" ").last() ?? ""
+    let client = if status == "{got}" { "" } else { ", but the client got {got}" }
+    let time = if took.endsWith("s") and took != "-" { "" } else { ", and no time: {line}" }
+    console.println("{head}{client}{time}")
+}
+
+// expect-stdout: GET /files/notes.txt 200
+// expect-stdout: GET /hello 200
+// expect-stdout: HEAD /hello 200
+// expect-stdout: POST /items 201
+// expect-stdout: GET /old 302
+// expect-stdout: GET /users/7 200
+// expect-stdout: GET /users/seven 400
+// expect-stdout: GET /broken 500
+// expect-stdout: GET /panics 500
+// expect-stdout: GET /odd 500
+// expect-stdout: GET /missing 404
+// expect-stdout: DELETE /hello 405
+// expect-stdout: OPTIONS /hello 204
+// expect-stdout: GET /files/notes.txt 206
+// expect-stdout: GET /files/notes.txt 304
+// expect-stdout: GET /files/notes.txt 416
+// expect-stdout: GET /files/gone.txt 404
+// expect-stdout: GET /chat 101
+// expect-stdout: GET /hello 200
+// expect-stderr: panic[P0008]: explicit-panic: a handler's fault

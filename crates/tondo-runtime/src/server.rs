@@ -297,13 +297,16 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Unhurried<S> {
 }
 
 /// Who answers a request: the task, which goes on only while its client
-/// waits, whether the response went out, and whether the client is gone;
-/// and of its body, which the reading of it shares, whether it went past
-/// its limit or stopped arriving for longer than the server allows.
+/// waits, the status of the response once it went out, and whether the
+/// client is gone; and of its body, which the reading of it shares, whether
+/// it went past its limit or stopped arriving for longer than the server
+/// allows.
 #[derive(Default)]
 struct Answering {
     task: std::sync::atomic::AtomicU64,
-    answered: std::sync::atomic::AtomicBool,
+    /// 0 until the response went out. The status, rather than a flag, is
+    /// the same one store, and what an access log reads (`App.accessLog`).
+    sent: std::sync::atomic::AtomicU16,
     gone: std::sync::atomic::AtomicBool,
     exceeded: std::sync::atomic::AtomicBool,
     stalled: std::sync::atomic::AtomicBool,
@@ -317,7 +320,7 @@ impl Answering {
     fn cancel_if_gone(&self) {
         use std::sync::atomic::Ordering::SeqCst;
         let task = self.task.load(SeqCst);
-        if task != 0 && self.gone.load(SeqCst) && !self.answered.load(SeqCst) {
+        if task != 0 && self.gone.load(SeqCst) && self.sent.load(SeqCst) == 0 {
             super::tasks::cancel_by_id(task);
         }
     }
@@ -423,7 +426,7 @@ impl Request {
     }
 
     fn send(&self, response: hyper::Response<Body>) {
-        self.answering.answered.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.answering.sent.store(response.status().as_u16(), std::sync::atomic::Ordering::SeqCst);
         if let Some(reply) = lock(&self.reply).take() {
             let _ = reply.send(response);
         }
@@ -1651,6 +1654,13 @@ pub extern "C" fn tondo_rt_http_request_exceeded(object: *mut NativeObject) -> u
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_http_request_stalled(object: *mut NativeObject) -> u8 {
     request(object).answering.stalled.load(std::sync::atomic::Ordering::Acquire) as u8
+}
+
+/// The status of the response that went out, or 0 before one did, as when
+/// the client went away first.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_http_request_status(object: *mut NativeObject) -> i64 {
+    i64::from(request(object).answering.sent.load(std::sync::atomic::Ordering::SeqCst))
 }
 
 /// The body as a stream of `std.io`; an empty one once taken.

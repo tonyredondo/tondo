@@ -38,6 +38,8 @@ requests {"program": "<pid>"}
 => /slow
 ```
 
+`app.accessLog()` in the program writes a line for each request with the time
+it took, `GET /slow 200 300.183ms`, to see which ones are slow before following one.
 `logpoint` with `request` follows one kind of request on a line, without stopping
 anything; `dump_trend` says which kinds grow slower over the dumps of a directory.
 A dump taken while a request is slow, with `TONDO_DUMP_WHEN=request=<seconds>`,
