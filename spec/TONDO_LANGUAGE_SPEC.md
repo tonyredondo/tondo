@@ -4306,8 +4306,12 @@ cancelan y se esperan, y con ella termina ese `defer`; los siguientes se
 ejecutan. Las esperas de un `within` en el que entra un `defer` de la
 tarea cancelada, o una función que llama, siguen hasta su plazo (11.17):
 así una limpieza que necesita esperar, como el último envío de un tracer al
-recibir `SIGTERM`, dice cuánto tiempo tiene. Cuando `cancel()` regresa, la
-tarea ya terminó.
+recibir `SIGTERM`, dice cuánto tiempo tiene. Tampoco las termina el pánico de
+una tarea de un `recover` que rodea a ese `within`, que espera, como la
+cancelación, a que el `within` termine. El de un `recover` en el que se entra
+dentro del `within` sí las termina, como fuera de una limpieza (15.9): detiene
+la tarea en cuanto puede, a más tardar en su siguiente espera, que no da nada.
+Cuando `cancel()` regresa, la tarea ya terminó.
 
 En un `defer` de la tarea cancelada, `tasks.checkpoint()` no la detiene, pero
 sigue cediendo su worker como en cualquier otro sitio, y `tasks.cancelled()` da
