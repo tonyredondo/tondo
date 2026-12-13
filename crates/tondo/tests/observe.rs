@@ -83,10 +83,14 @@ fn listed(pid: u32) -> bool {
 fn ps_and_counters() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("observe");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("watched.to"), PROGRAM).unwrap();
-    let executable = dir.join("watched");
+    // A name no other program running has, as the test asks for it by
+    // name: with a fixed one, the same test of another run of this suite
+    // answered to it too, and `counters` named two programs.
+    let name = format!("watched-{}", std::process::id());
+    std::fs::write(dir.join(format!("{name}.to")), PROGRAM).unwrap();
+    let executable = dir.join(&name);
     let status = common::command(env!("CARGO_BIN_EXE_tondo"))
-        .args(["build", "watched.to", "--output"])
+        .args(["build", &format!("{name}.to"), "--output"])
         .arg(&executable)
         .current_dir(&dir)
         .status()
@@ -105,7 +109,7 @@ fn ps_and_counters() {
     assert!(listed(child.id()));
 
     // By name, as one program has it.
-    let sample = tondo(&["counters", "watched", "--count", "1", "--interval", "0.1", "--json"]);
+    let sample = tondo(&["counters", &name, "--count", "1", "--interval", "0.1", "--json"]);
     let value = |name: &str| {
         let counters = sample["counters"].as_array().unwrap();
         counters.iter().find(|c| c["name"] == name).map(|c| c["value"].as_i64().unwrap())
@@ -128,6 +132,8 @@ fn ps_and_counters() {
     assert!(!listed(child.id()));
     drop(child.stdin.take());
     child.wait().unwrap();
+    let _ = std::fs::remove_file(&executable);
+    let _ = std::fs::remove_file(dir.join(format!("{name}.to")));
 }
 
 const IN_REGIONS: &str = r#"import std.console
