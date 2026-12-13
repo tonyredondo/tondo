@@ -717,12 +717,9 @@ pub(crate) fn join_flight(flight: u64) {
 pub(crate) fn flight_step(did: impl FnOnce() -> super::diagnostics::Did) {
     if let Some(task) = unsafe { current().as_ref() }.filter(|task| task.flight != 0) {
         let here = super::trace::walk(super::trace::frame_pointer(), stack_bounds().unwrap_or((0, 0)));
-        super::diagnostics::step(task.flight, task.id, did(), here.take(FLIGHT_FRAMES).collect());
+        super::diagnostics::step(task.flight, task.id, did(), super::diagnostics::At::here(here));
     }
 }
-
-/// How many callers of a step its timeline keeps, to find the program's code.
-const FLIGHT_FRAMES: usize = 16;
 
 /// The running task's number in a trace, or 0 outside any task.
 pub(crate) fn current_id() -> u64 {
@@ -763,7 +760,12 @@ pub(crate) extern "C" fn trampoline() -> ! {
             super::panics::unheld(&mut *task);
             // Before whoever waits for it hears: the request may end then.
             if (*task).flight != 0 {
-                super::diagnostics::step((*task).flight, (*task).id, super::diagnostics::Did::Ended, Vec::new());
+                super::diagnostics::step(
+                    (*task).flight,
+                    (*task).id,
+                    super::diagnostics::Did::Ended,
+                    super::diagnostics::At::NOWHERE,
+                );
             }
             // A panic it ended with goes to its `recover`, or to whoever
             // waits for it.

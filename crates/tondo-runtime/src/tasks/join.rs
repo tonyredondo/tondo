@@ -333,7 +333,7 @@ pub unsafe extern "C" fn tondo_rt_spawn(
         if let Some(parent) = current().as_ref().filter(|parent| parent.flight != 0) {
             (*task).flight = parent.flight;
             let did = crate::diagnostics::Did::Spawned((*task).id);
-            crate::diagnostics::step(parent.flight, parent.id, did, spawned.frames().to_vec());
+            crate::diagnostics::step(parent.flight, parent.id, did, crate::diagnostics::At::Spawn(spawned.frames()));
         }
         (*task).origin = Some(spawned);
     }

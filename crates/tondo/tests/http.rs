@@ -956,6 +956,7 @@ raw /raw
 const ALLOCATIONS: &str = r#"import std.console
 import std.diagnostics
 import std.http
+import std.time
 
 fn allocations(): Int {
     var count = 0
@@ -993,6 +994,12 @@ fn each(exchange: fn(): Int ! http.HttpError): Int ! http.HttpError {
     least
 }
 
+/// A handler that waits 2 ms, which the request's timeline keeps as a step.
+fn later(): String {
+    time.sleep(time.milliseconds(2))
+    "later"
+}
+
 fn main(): !http.HttpError {
     var app = http.App()
     app.get("/hello", () => "hello")
@@ -1001,15 +1008,18 @@ fn main(): !http.HttpError {
         "/headed",
         _ => http.Reply.text("hello").header("X-Kind", "greeting").header("Cache-Control", "no-store"),
     )
+    app.get("/later", later)
     let server = app.start()?
     let client = http.Client(baseUrl: server.url())
     let bytes = "x".repeat(64).bytes()
     let got = each(() => client.get("/hello")?.text()?.length())?
     let posted = each(() => client.post("/size", body: http.Body.bytes(bytes))?.text()?.length())?
     let headed = each(() => client.get("/headed")?.text()?.length())?
+    let waited = each(() => client.get("/later")?.text()?.length())?
     console.println("a GET read whole: {got}")
     console.println("a POST of bytes: {posted}")
     console.println("a reply with headers: {headed}")
+    console.println("a reply after a wait: {waited}")
     server.stop()
 }
 "#;
@@ -1052,8 +1062,13 @@ fn a_shape_of_request_says_how_far_its_allocations_are() {
 /// 200 × 47 by up to 59 here and by 69 in the least of CI's three windows:
 /// the server's wait for the next request made a new `Wait` whenever the
 /// runtime's thread that ended the read of the body still held the last
-/// one, as it often did on a few cores. Each count holds what the commits
-/// of PR #51's HTTP part took off it, from 52, 66 and 63 before them:
+/// one, as it often did on a few cores. A POST went past it again, by 51
+/// on a loaded runner of CI: the program reads its metrics, so it is
+/// watched and keeps each request's timeline, and a wait of a millisecond
+/// or more, as the wait for the body became on a busy machine, was a step
+/// that collected its stack in three allocations; the step now keeps the
+/// stack in place. Each count holds what the commits of PR #51's HTTP part
+/// took off it, from 52, 66 and 63 before them:
 ///
 /// - a GET read whole with `text()`, 33: a body of no bytes sent without a
 ///   box (985eb4c3), the common header values as static texts (eb768afc),
@@ -1067,7 +1082,10 @@ fn a_shape_of_request_says_how_far_its_allocations_are() {
 ///   without a box too (985eb4c3);
 /// - a reply with two headers of its own, 40: the same as the GET, the
 ///   headers read where the handler's array holds them taking off the most
-///   (f0610bd7).
+///   (f0610bd7);
+/// - a reply after its handler waits 2 ms, 33: the same as the GET, as the
+///   step its wait leaves in the timeline allocates nothing, where it took
+///   three on every request before.
 ///
 /// The copy of a request's head out of hyper's buffer (0c9a1e56) takes off
 /// bytes, some 8 KiB a request, and no allocation: without it the counts
@@ -1090,7 +1108,8 @@ fn a_request_allocates_what_it_did() {
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     let output = common::command(dir.join("counted")).env("TONDO_WORKERS", "1").output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let expected = [("a GET read whole", 33), ("a POST of bytes", 47), ("a reply with headers", 40)];
+    let expected =
+        [("a GET read whole", 33), ("a POST of bytes", 47), ("a reply with headers", 40), ("a reply after a wait", 33)];
     let stdout = String::from_utf8_lossy(&output.stdout);
     // Each shape's total for the 200.
     let found: Vec<(&str, i64)> = stdout

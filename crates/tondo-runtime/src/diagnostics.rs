@@ -140,7 +140,42 @@ struct Step {
     ms: u128,
     task: u64,
     did: Did,
-    at: Vec<usize>,
+    at: At,
+}
+
+/// How many callers of a step its timeline keeps, to find the program's code.
+pub(crate) const FLIGHT_FRAMES: usize = 16;
+
+/// Where a step was, innermost first, kept with no allocation of its own:
+/// the timeline keeps each wait that lasts a millisecond or more, a busy
+/// machine makes more of a request's waits last that long, and when each
+/// such step allocated, a request allocated more the busier the machine.
+pub(crate) enum At {
+    /// The place of a spawn, which the program keeps (`trace::spawned`).
+    Spawn(&'static [usize]),
+    /// The first `FLIGHT_FRAMES` addresses of a stack, and how many it had.
+    Here([usize; FLIGHT_FRAMES], usize),
+}
+
+impl At {
+    pub(crate) const NOWHERE: At = At::Spawn(&[]);
+
+    pub(crate) fn here(stack: impl Iterator<Item = usize>) -> At {
+        let mut addresses = [0; FLIGHT_FRAMES];
+        let mut count = 0;
+        for (slot, address) in addresses.iter_mut().zip(stack) {
+            *slot = address;
+            count += 1;
+        }
+        At::Here(addresses, count)
+    }
+
+    fn addresses(&self) -> &[usize] {
+        match self {
+            At::Spawn(addresses) => addresses,
+            At::Here(addresses, count) => &addresses[..*count],
+        }
+    }
 }
 
 /// What a request's timeline shows.
@@ -169,7 +204,7 @@ pub(crate) fn flight_text(flight: u64) -> Option<String> {
 }
 
 /// Adds to the timeline of a request in flight, by its number in a task.
-pub(crate) fn step(flight: u64, task: u64, did: Did, at: Vec<usize>) {
+pub(crate) fn step(flight: u64, task: u64, did: Did, at: At) {
     let mut flights = FLIGHTS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(flight) = flights.iter_mut().find(|found| found.id + 1 == flight)
         && flight.steps.len() < STEPS
@@ -225,7 +260,7 @@ impl Flown {
         }
         drop(flights);
         super::tasks::join_flight(self.0 + 1);
-        step(self.0 + 1, task, Did::Took, Vec::new());
+        step(self.0 + 1, task, Did::Took, At::NOWHERE);
     }
 }
 
@@ -268,7 +303,12 @@ fn flight_json(flight: &Flight, ms: u128, frames: &mut Frames) -> String {
                 Did::Ended => "\"what\":\"ended\"".to_string(),
                 Did::Panicked(text) => format!("\"what\":\"panicked\",\"text\":{}", quoted(text)),
             };
-            format!("{{\"ms\":{},\"task\":{},{detail},\"at\":{}}}", step.ms, step.task, frames.list(&step.at))
+            format!(
+                "{{\"ms\":{},\"task\":{},{detail},\"at\":{}}}",
+                step.ms,
+                step.task,
+                frames.list(step.at.addresses())
+            )
         })
         .collect();
     format!(
