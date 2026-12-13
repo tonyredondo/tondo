@@ -21,15 +21,16 @@ async function main(): Promise<void> {
     throw new Error('TONDO_BIN names the `tondo` to test with');
   }
   const project = fs.mkdtempSync(path.join(os.tmpdir(), 'tondo-editor-'));
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'tondo-editor-user-'));
   fs.mkdirSync(path.join(project, 'src'));
-  fs.mkdirSync(path.join(project, '.vscode'));
+  fs.mkdirSync(path.join(userData, 'User'));
   fs.writeFileSync(path.join(project, 'tondo.toml'), '[package]\nname = "app"\n');
   fs.writeFileSync(path.join(project, 'src/main.to'), MAIN);
-  fs.writeFileSync(path.join(project, '.vscode/settings.json'), JSON.stringify({ 'tondo.path': tondo }));
+  fs.writeFileSync(path.join(userData, 'User/settings.json'), JSON.stringify({ 'tondo.path': tondo }));
   await runTests({
     extensionDevelopmentPath: path.resolve(__dirname, '../..'),
     extensionTestsPath: path.resolve(__dirname, 'suite.js'),
-    launchArgs: [project, '--disable-gpu', '--disable-workspace-trust', '--skip-welcome'],
+    launchArgs: [project, '--disable-gpu', '--disable-workspace-trust', '--skip-welcome', `--user-data-dir=${userData}`],
   });
 }
 
