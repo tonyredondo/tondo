@@ -513,16 +513,43 @@ fn main() {
 /// A profile of the processor counts the time its program took: each sample
 /// weighs what its thread took since its sample before, by the thread's
 /// own clock, so a sampler whose rounds come late, as macOS's came every
-/// 8 ms for every 1, still adds up to the time that passed. The program's
-/// own count, C's `clock()`, is the measure.
+/// 8 ms for every 1, still adds up to the time that passed. The measure is
+/// that clock: the program reads its thread's around `fib`, on its one
+/// worker, which keeps `fib` on that thread, and the profile's weight of
+/// `fib` is held to it. The program first computes until it was sampled, as
+/// a thread's first sample weighs a period whatever the thread took before.
+/// The process's clock, C's `clock()`, was the measure before, and it counts
+/// what the profile leaves out by design: the start before the sampling, and
+/// the thread that sends the profile to the tool, whose time is the
+/// profile's own. With four loops busy on the program's two processors, the
+/// profile counted down to 0.62 of the process's time in 40 runs, where it
+/// counted 0.99 to 1.00 of the thread's in all 40; in other such runs the
+/// thread that sends the profile took up to 13 ms while `fib` took 131.
 #[test]
 fn a_cpu_profile_counts_the_processor_time_taken() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("profile-time");
     std::fs::create_dir_all(&dir).unwrap();
-    let program = "import std.console
+    let program = r#"import std.console
+import std.diagnostics
+import std.env
 import std.ffi
 
-extern fn clock(): ffi.CLong
+extern type Timespec = { seconds: Int, nanoseconds: Int }
+
+extern fn clock_gettime(clock: ffi.CInt, at: Pointer[Timespec]): ffi.CInt
+
+/// The processor time the thread that runs has taken, in microseconds, by
+/// C's `CLOCK_THREAD_CPUTIME_ID`, 16 on macOS and 3 on Linux.
+fn threadTime(): Int {
+    let thread: ffi.CInt = if env.build().target.endsWith("macos") { 16 } else { 3 }
+    let at = ffi.allocate[Timespec]()
+    let time = unsafe {
+        _ = clock_gettime(thread, at)
+        at.read()
+    }
+    unsafe { ffi.free(at) }
+    time.seconds * 1_000_000 + time.nanoseconds / 1000
+}
 
 fn fib(n: Int): Int {
     if n < 2 {
@@ -531,37 +558,66 @@ fn fib(n: Int): Int {
     fib(n - 1) + fib(n - 2)
 }
 
-fn main() {
-    console.println(\"{fib(38)}\")
-    let used = unsafe { clock() }
-    console.println(\"took {used}\")
+fn sampled(): Int {
+    for metric in diagnostics.metrics() {
+        if metric.name == "profile.samples" {
+            return metric.value
+        }
+    }
+    0
 }
-";
+
+/// Computes until the profile has taken two samples since it began; the
+/// turns are bounded only against a hang.
+fn warm(): Int {
+    let before = sampled()
+    var total = 0
+    for i in 0..1_000_000_000 {
+        total = total + i % 7
+        if i % 1024 == 0 and sampled() - before >= 2 {
+            break
+        }
+    }
+    total
+}
+
+fn main() {
+    _ = warm()
+    let before = threadTime()
+    let found = fib(38)
+    let used = threadTime() - before
+    console.println("{found}")
+    console.println("took {used}")
+}
+"#;
     std::fs::write(dir.join("clocked.to"), program).unwrap();
-    let tondo = |args: &[&str]| {
-        let output = common::command(env!("CARGO_BIN_EXE_tondo")).args(args).current_dir(&dir).output().unwrap();
+    let tondo = |args: &[&str], workers: Option<&str>| {
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+        command.args(args).current_dir(&dir);
+        if let Some(workers) = workers {
+            command.env("TONDO_WORKERS", workers);
+        }
+        let output = command.output().unwrap();
         assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8_lossy(&output.stdout).into_owned()
     };
-    tondo(&["build", "clocked.to", "--output", "clocked"]);
-    // The program writes its number and its processor time, in the
-    // microseconds of `clock()`, and the profile its line of JSON.
-    let out = tondo(&["profile", "--cpu", "--json", "--output", "clocked.pprof", "--", "./clocked"]);
+    tondo(&["build", "clocked.to", "--output", "clocked"], None);
+    // The program writes its number and the processor time `fib` took, in
+    // microseconds, on one worker.
+    let out = tondo(&["profile", "--cpu", "--json", "--output", "clocked.pprof", "--", "./clocked"], Some("1"));
     let took: i64 =
         out.lines().find_map(|line| line.strip_prefix("took ")?.parse::<i64>().ok()).expect("its time") / 1000;
-    let line = out.lines().find(|line| line.starts_with('{')).expect("the profile's JSON");
-    let said: Value = serde_json::from_str(line).unwrap();
-    let counted = said["processor_ms"].as_i64().expect("the processor time of a cpu profile");
+    let shown: Value = serde_json::from_str(&tondo(&["profile", "show", "clocked.pprof", "--json"], None)).unwrap();
+    let functions = shown["functions"].as_array().expect("the functions of the profile");
+    let fib = functions.iter().find(|function| function["function"] == "fib").expect("fib in the profile");
+    let counted = fib["cum"].as_i64().expect("the time of fib") / 1_000_000;
     // Within a tenth over, for the clocks' rounding. Under by up to a
-    // quarter: the program's clock counts its start before the sampling,
-    // the runtime's other threads, and the time of each thread before its
-    // first sample, which weighs one millisecond, and after its last; on
-    // CI's virtual Macs, whose sampler wakes every 8 to 13 ms, those ends
-    // are a round each. A tighter low side would start to catch a lost
-    // first round, not a wrong weight: that weight gave an eighth.
+    // quarter: what the thread took after its last sample in `fib` is
+    // counted in the sample after it, which is not in `fib`; on CI's virtual
+    // Macs, whose sampler wakes every 8 to 13 ms, that is up to a round.
     assert!(
         counted * 4 >= took * 3 && counted * 10 <= took * 11,
-        "the profile counts {counted} ms of processor time, and the program took {took} ms: {said}"
+        "the profile counts {counted} ms of processor time in fib, and fib took {took} ms of its thread's: {fib}"
     );
 }
 
