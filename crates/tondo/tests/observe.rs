@@ -409,7 +409,12 @@ fn counters_and_dumps_show_what_regions_hold() {
 
 /// A program that computes until the profile of a tool has sampled it,
 /// as its metrics say, rather than for a time a busy machine may outlast;
-/// the turns are bounded only against a hang.
+/// the turns are bounded only against a hang. `crunch` does a thousand
+/// turns first, some 50 ms of a processor, which a loaded machine does
+/// not shorten, and counts only the samples taken since it began: those of
+/// the program's start, and of the workers its spawn starts, which a loaded
+/// machine makes slow, are not its own, and once they were 20 it stopped
+/// after 16 turns with none of its own.
 const TRACED: &str = r#"import std.console
 import std.diagnostics
 
@@ -423,10 +428,11 @@ fn main() {
 }
 
 fn crunch(): Int {
+    let before = sampled()
     var total = 0
     for i in 0..100_000 {
         total = total + fib(20 + i % 4)
-        if i % 16 == 15 and sampled() >= 20 {
+        if i >= 1023 and i % 16 == 15 and sampled() - before >= 20 {
             break
         }
     }
