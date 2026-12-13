@@ -15,6 +15,7 @@
 import std.fs as __fs
 import std.gzip as __gzip
 import std.internal.codec as codecNative
+import std.internal.fs as fsNative
 import std.internal.text as textNative
 import std.io as __io
 import std.path as __path
@@ -259,16 +260,23 @@ pub fn Archive.extract(self, into: String): !ArchiveError {
     let root = __path.clean(into)
     for (index, entry) in self.listed.iter().enumerate() {
         let target = inside(root, entry.name)?
-        let parent = __path.parent(target) ?? root
-        failed(__fs.createDirectory(parent), parent)?
+        let name = __path.clean(entry.name)
         match entry.kind {
-            EntryKind.Directory => failed(__fs.createDirectory(target), target)?
-            EntryKind.File => {
-                failed(__fs.writeBytes(target, self.bodies[index]), target)?
-                if entry.permissions != 0 {
-                    failed(__fs.setPermissions(target, entry.permissions), target)?
-                }
-            }
+            EntryKind.Directory => extracted(
+                fsNative.extractArchiveEntry(root, name, 0, [], "", entry.permissions),
+                target,
+            )?
+            EntryKind.File => extracted(
+                fsNative.extractArchiveEntry(
+                    root,
+                    name,
+                    1,
+                    self.bodies[index],
+                    "",
+                    entry.permissions,
+                ),
+                target,
+            )?
             EntryKind.Symlink => {
                 let pointed = entry.target ?? ""
                 if __path.isAbsolute(pointed) {
@@ -277,9 +285,10 @@ pub fn Archive.extract(self, into: String): !ArchiveError {
                     )
                 }
                 _ = inside(root, __path.join(__path.parent(entry.name) ?? "", pointed))?
-                // A link of an earlier extraction gives way.
-                _ = __fs.remove(target)
-                failed(__fs.createSymlink(pointed, target), target)?
+                extracted(
+                    fsNative.extractArchiveEntry(root, name, 2, [], pointed, entry.permissions),
+                    target,
+                )?
             }
         }
     }
@@ -299,6 +308,26 @@ fn failed(result: !__fs.FsError, path: String): !ArchiveError {
         ok(_) => {}
         err(error) => fail problem("{path}: {error}")
     }
+}
+
+/// The filesystem error of an archive entry extracted by the runtime's
+/// descriptor-relative boundary.
+fn extracted(result: fsNative.Native, path: String): !ArchiveError {
+    let code = fsNative.failure(result)
+    if code == 0 {
+        return
+    }
+    let error = match code {
+        1 => __fs.FsError.NotFound
+        2 => __fs.FsError.PermissionDenied
+        3 => __fs.FsError.AlreadyExists
+        4 => __fs.FsError.NotADirectory
+        5 => __fs.FsError.IsADirectory
+        6 => __fs.FsError.InvalidData
+        7 => __fs.FsError.InvalidName
+        _ => __fs.FsError.Host(fsNative.hostError(result))
+    }
+    fail problem("{path}: {error}")
 }
 
 /// The files of the archive as a tree of `std.fs`, in memory.

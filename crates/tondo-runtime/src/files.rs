@@ -7,9 +7,12 @@ use super::native::{self, NativeObject};
 use super::{ArrayHeader, Str};
 use crate::http::strings;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::ErrorKind;
+use std::ffi::{CStr, CString};
+use std::io::{ErrorKind, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 fn text(s: &*const Str) -> &str {
@@ -280,6 +283,206 @@ pub unsafe extern "C" fn tondo_rt_files_symlink(target: *const Str, link: *const
     let (target, link) = (text(&target).to_string(), text(&link).to_string());
     done(move || {
         io(std::os::unix::fs::symlink(target, link))?;
+        Ok(Done::default())
+    })
+}
+
+/// The clean, relative components of an archive entry. The standard library
+/// checks these too; the runtime boundary does not rely on its caller.
+fn archive_components(path: &str) -> Result<Vec<CString>, i64> {
+    if path.starts_with('/') {
+        return Err(INVALID_NAME);
+    }
+    let mut components = Vec::new();
+    for component in path.split('/') {
+        match component {
+            "" | "." => {}
+            ".." => return Err(INVALID_NAME),
+            component => components.push(CString::new(component).map_err(|_| INVALID_NAME)?),
+        }
+    }
+    if components.is_empty() {
+        Err(INVALID_NAME)
+    } else {
+        Ok(components)
+    }
+}
+
+/// Opens a child directory without following a link, making it when absent.
+/// Each later operation remains relative to the descriptor this gives.
+fn archive_directory_at(parent: &OwnedFd, name: &CStr) -> Result<OwnedFd, i64> {
+    let open = || unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    let mut descriptor = open();
+    if descriptor < 0 && std::io::Error::last_os_error().kind() == ErrorKind::NotFound {
+        let made = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o777) };
+        if made != 0 && std::io::Error::last_os_error().kind() != ErrorKind::AlreadyExists {
+            return Err(failure(&std::io::Error::last_os_error()));
+        }
+        descriptor = open();
+    }
+    if descriptor < 0 {
+        Err(failure(&std::io::Error::last_os_error()))
+    } else {
+        Ok(unsafe { OwnedFd::from_raw_fd(descriptor) })
+    }
+}
+
+/// Opens the root named by the caller, then walks to an entry's parent
+/// without following any archive-controlled component.
+fn archive_parent(root: &str, components: &[CString]) -> Result<OwnedFd, i64> {
+    io(std::fs::create_dir_all(root))?;
+    let root = io(std::fs::File::open(root))?;
+    if !io(root.metadata())?.is_dir() {
+        return Err(failure(&std::io::Error::from(ErrorKind::NotADirectory)));
+    }
+    let mut directory: OwnedFd = root.into();
+    for component in &components[..components.len() - 1] {
+        directory = archive_directory_at(&directory, component)?;
+    }
+    Ok(directory)
+}
+
+/// A link target that is relative to its entry and cannot climb above the
+/// archive root. Links already on disk are never consulted by this check.
+fn archive_link_beneath(entry: &[CString], target: &str) -> Result<CString, i64> {
+    if target.starts_with('/') {
+        return Err(INVALID_NAME);
+    }
+    let mut depth = entry.len() - 1;
+    for component in target.split('/') {
+        match component {
+            "" | "." => {}
+            ".." if depth == 0 => return Err(INVALID_NAME),
+            ".." => depth -= 1,
+            _ => depth += 1,
+        }
+    }
+    CString::new(target).map_err(|_| INVALID_NAME)
+}
+
+fn archive_unlink_at(parent: &OwnedFd, name: &CStr) -> Result<(), i64> {
+    if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) } == 0 {
+        return Ok(());
+    }
+    let first = std::io::Error::last_os_error();
+    if first.kind() == ErrorKind::NotFound {
+        return Ok(());
+    }
+    if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) } == 0 {
+        Ok(())
+    } else {
+        Err(failure(&std::io::Error::last_os_error()))
+    }
+}
+
+static ARCHIVE_TEMPORARY: AtomicUsize = AtomicUsize::new(0);
+
+/// Writes a regular archive entry through a new file in its opened parent.
+/// The final rename replaces a link itself and never follows its target.
+fn archive_write_at(parent: &OwnedFd, name: &CStr, data: &[u8], permissions: i64) -> Result<(), i64> {
+    let mut metadata: libc::stat = unsafe { std::mem::zeroed() };
+    let existing =
+        unsafe { libc::fstatat(parent.as_raw_fd(), name.as_ptr(), &mut metadata, libc::AT_SYMLINK_NOFOLLOW) };
+    let old_mode = (existing == 0 && metadata.st_mode & libc::S_IFMT == libc::S_IFREG)
+        .then_some(metadata.st_mode & 0o7777);
+    let temporary = loop {
+        let count = ARCHIVE_TEMPORARY.fetch_add(1, Ordering::Relaxed);
+        let name = CString::new(format!(".tondo-archive-{}-{count}", std::process::id()))
+            .map_err(|_| INVALID_NAME)?;
+        let descriptor = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o666,
+            )
+        };
+        if descriptor >= 0 {
+            break (name, unsafe { OwnedFd::from_raw_fd(descriptor) });
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != ErrorKind::AlreadyExists {
+            return Err(failure(&error));
+        }
+    };
+    let (temporary_name, descriptor) = temporary;
+    let written = (|| {
+        let mut file = std::fs::File::from(descriptor);
+        io(file.write_all(data))?;
+        let mode = if permissions != 0 {
+            Some(permissions as libc::mode_t & 0o7777)
+        } else {
+            old_mode
+        };
+        if let Some(mode) = mode {
+            if unsafe { libc::fchmod(file.as_raw_fd(), mode) } != 0 {
+                return Err(failure(&std::io::Error::last_os_error()));
+            }
+        }
+        io(file.flush())?;
+        if unsafe {
+            libc::renameat(parent.as_raw_fd(), temporary_name.as_ptr(), parent.as_raw_fd(), name.as_ptr())
+        } != 0
+        {
+            return Err(failure(&std::io::Error::last_os_error()));
+        }
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = unsafe { libc::unlinkat(parent.as_raw_fd(), temporary_name.as_ptr(), 0) };
+    }
+    written
+}
+
+/// Extracts one archive entry beneath an opened root. Every archive-controlled
+/// parent is opened with `O_NOFOLLOW`, so an earlier or pre-existing link can
+/// neither redirect a write nor redirect creation of another link.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_files_extract_archive_entry(
+    root: *const Str,
+    path: *const Str,
+    kind: i64,
+    data: *mut ArrayHeader,
+    target: *const Str,
+    permissions: i64,
+) -> *mut NativeObject {
+    let root = text(&root).to_string();
+    let path = text(&path).to_string();
+    let data = unsafe { crate::array_items::<u8>(data) }.to_vec();
+    let target = text(&target).to_string();
+    done(move || {
+        let components = archive_components(&path)?;
+        let link_target = match kind {
+            0 | 1 => None,
+            2 => Some(archive_link_beneath(&components, &target)?),
+            _ => return Err(INVALID_NAME),
+        };
+        let parent = archive_parent(&root, &components)?;
+        let Some(name) = components.last() else {
+            return Err(INVALID_NAME);
+        };
+        match kind {
+            0 => {
+                _ = archive_directory_at(&parent, name)?;
+            }
+            1 => archive_write_at(&parent, name, &data, permissions)?,
+            2 => {
+                let Some(target) = link_target else {
+                    return Err(INVALID_NAME);
+                };
+                archive_unlink_at(&parent, name)?;
+                if unsafe { libc::symlinkat(target.as_ptr(), parent.as_raw_fd(), name.as_ptr()) } != 0 {
+                    return Err(failure(&std::io::Error::last_os_error()));
+                }
+            }
+            _ => return Err(INVALID_NAME),
+        }
         Ok(Done::default())
     })
 }
