@@ -25,6 +25,10 @@ fn write(path: PathBuf, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
+fn quoted(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
 /// A program with `main`, and the package `show` it depends on: its traits
 /// and their providers.
 fn project(name: &str, main: &str) -> PathBuf {
@@ -234,4 +238,37 @@ fn main() {}
     ] {
         assert!(stderr.contains(expected), "missing {expected} in {stderr}");
     }
+}
+
+#[test]
+fn provider_files_stay_inside_the_package() {
+    let main = "import show\n\npub type Point = { x: Int }\nderive show.Show for Point\n\nfn main() {}\n";
+    let dir = project("derive-path-confined", main);
+    let package = dir.join("libs/show");
+    let outside = dir.join("provider-secret.to");
+    write(outside.clone(), "HOST_PROVIDER_SECRET\n");
+    std::fs::create_dir_all(package.join("derive/directory.to")).unwrap();
+    let manifest = |provider: &str| format!("[package]\nname = \"show\"\n\n[derive]\nShow = {}\n", quoted(provider));
+    let rejected = |provider: &str, reason: &str| {
+        write(package.join("tondo.toml"), &manifest(provider));
+        let (_, stderr, status) = tondo(&dir, &["check"]);
+        assert_eq!(status, 1, "{stderr}");
+        assert!(stderr.contains("the provider") && stderr.contains(reason), "{stderr}");
+        assert!(!stderr.contains("HOST_PROVIDER_SECRET"), "{stderr}");
+    };
+
+    rejected(&outside.display().to_string(), "must be a relative path inside the package");
+    rejected("../../provider-secret.to", "must be a relative path inside the package");
+    rejected("derive/missing.to", "cannot read");
+    rejected("derive/directory.to", "is not a regular file");
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, package.join("derive/escape.to")).unwrap();
+        rejected("derive/escape.to", "resolves outside the package");
+    }
+
+    write(package.join("tondo.toml"), &manifest("derive/show.to"));
+    let (_, stderr, status) = tondo(&dir, &["check"]);
+    assert_eq!(status, 0, "{stderr}");
 }

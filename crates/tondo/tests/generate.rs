@@ -32,6 +32,10 @@ fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
     dir
 }
 
+fn quoted(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
 #[test]
 fn generates_modules_from_inputs_and_declarations() {
     let dir = project(
@@ -226,10 +230,6 @@ program = \"gen/hand.to\"
 outputs = [\"other\"]
 roots = [\"models.Missing\", \"models.User\", \"one.Thing\"]
 
-[generators.reads]
-program = \"gen/hand.to\"
-inputs = [\"missing.txt\"]
-outputs = [\"reads\"]
 ";
     let files = [
         ("tondo.toml", manifest.to_string()),
@@ -262,10 +262,90 @@ outputs = [\"reads\"]
         "error[E2106]: the generator `[generators.roots]` of the package `app`: its root `models.Missing` is not a public record, enum, newtype or function",
         "error[E2109]: the generator `[generators.roots]` of the package `app`: `app.models.User` names `one.Thing`, which a generator of this build writes",
         "error[E2109]: the generator `[generators.roots]` of the package `app`: its root `one.Thing` is in `app.one`, which a generator of this build writes",
-        "error[E2106]: the generator `[generators.reads]` of the package `app`: cannot read its input `missing.txt`",
         // A generator with a problem adds none of its modules.
         "error[E1008]: the package `app` has no module `app.one`",
     ] {
         assert!(stderr.contains(expected), "missing {expected} in {stderr}");
     }
+}
+
+#[test]
+fn generator_files_stay_inside_the_package() {
+    let generator = r#"import std.meta
+
+pub fn generate(request: meta.GenerateRequest): meta.GenerateResponse ! meta.Error {
+    let input = request.input("data/input.txt")?
+    var out = request.sourceBuilder()
+    out.write("made", "pub const Value: String = \"{input.text() ?? ""}\"")?
+    out.finish()
+}
+"#;
+    let outside =
+        project("generate-path-outside", &[("program.to", generator), ("secret.txt", "HOST_SECRET_SENTINEL")]);
+    let dir = project(
+        "generate-path-confined",
+        &[("src/main.to", "fn main() {}\n"), ("gen/valid.to", generator), ("data/input.txt", "safe")],
+    );
+    let manifest = |program: &str, input: &str| {
+        format!(
+            "[package]\nname = \"app\"\n\n[generators.made]\nprogram = {}\ninputs = [{}]\noutputs = [\"made\"]\n",
+            quoted(program),
+            quoted(input)
+        )
+    };
+    let rejected = |program: &str, input: &str, declared: &str, reason: &str| {
+        std::fs::write(dir.join("tondo.toml"), manifest(program, input)).unwrap();
+        let (_, stderr, status) = tondo(&dir, &["check"]);
+        assert_eq!(status, 1, "{stderr}");
+        assert!(stderr.contains(declared) && stderr.contains(reason), "{stderr}");
+        assert!(!stderr.contains("HOST_SECRET_SENTINEL"), "{stderr}");
+    };
+
+    let outside_program = outside.join("program.to");
+    let outside_input = outside.join("secret.txt");
+    rejected(
+        &outside_program.display().to_string(),
+        "data/input.txt",
+        "the generator program",
+        "must be a relative path inside the package",
+    );
+    rejected(
+        "../generate-path-outside/program.to",
+        "data/input.txt",
+        "the generator program",
+        "must be a relative path inside the package",
+    );
+    rejected(
+        "gen/valid.to",
+        &outside_input.display().to_string(),
+        "the generator input",
+        "must be a relative path inside the package",
+    );
+    rejected(
+        "gen/valid.to",
+        "../generate-path-outside/secret.txt",
+        "the generator input",
+        "must be a relative path inside the package",
+    );
+    rejected("gen/valid.to", "data/missing.txt", "the generator input", "cannot read");
+    rejected("gen/valid.to", "data", "the generator input", "is not a regular file");
+
+    #[cfg(windows)]
+    {
+        for program in [r"C:\host\program.to", r"\\server\share\program.to", r"\\?\C:\host\program.to"] {
+            rejected(program, "data/input.txt", "the generator program", "must be a relative path inside the package");
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside_program, dir.join("gen/escape.to")).unwrap();
+        std::os::unix::fs::symlink(&outside_input, dir.join("data/escape.txt")).unwrap();
+        rejected("gen/escape.to", "data/input.txt", "the generator program", "resolves outside the package");
+        rejected("gen/valid.to", "data/escape.txt", "the generator input", "resolves outside the package");
+    }
+
+    std::fs::write(dir.join("tondo.toml"), manifest("gen/valid.to", "data/input.txt")).unwrap();
+    let (_, stderr, status) = tondo(&dir, &["check"]);
+    assert_eq!(status, 0, "{stderr}");
 }
