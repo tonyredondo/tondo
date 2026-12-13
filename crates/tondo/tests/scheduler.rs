@@ -182,7 +182,8 @@ fn a_host_job_and_a_deadline_race_in_both_orders_and_leave_nothing() {
 /// claimed the wait before the deadline's timer could, outside a `defer` and
 /// in a cancelled task's whose `within` gives grace; or, under two limits,
 /// it is held while it is cancelled. Each time the next task comes to wait
-/// for a place it holds meanwhile.
+/// for a place it holds meanwhile. The holder lets its place go only once
+/// the test saw the spawner wait for it.
 const ADMIT: &str = r#"import std.console
 import std.env
 import std.fs
@@ -294,6 +295,14 @@ fn held(note: String, ended: sync.Atomic[Int]): Bool {
     fs.exists(note)
 }
 
+/// Asks each millisecond whether the test, which saw the spawner wait for
+/// its place, left the file of `note`, until it did or the spawner ended.
+fn seen(note: String, ended: sync.Atomic[Int]) {
+    for not fs.exists("{note}-waiting") and ended.load() == 0 {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
 /// The spawner waits for the place `holder` keeps until `release`; woken,
 /// it takes it and is held there, while the next task comes to want it
 /// and the deadline passes. The test then lets it go on.
@@ -333,8 +342,8 @@ fn heldPast(
     release: Sender[Unit],
     holder: Join[Unit],
 ) {
-    // One worker: the spawner waits for the place before this task goes on.
     let since = entering.receive() ?? time.now()
+    seen(note, ended)
     release.send(())
     holder.wait()
     if not held(note, ended) {
@@ -369,9 +378,8 @@ fn cancelled(note: String) {
     let continued = sync.Atomic(0)
     let ended = sync.Atomic(0)
     let spawner = spawn both(a, b, ran, continued, ready, ended)
-    // One worker: the spawner waits for the place of `b` before this task
-    // goes on.
     _ = readied.receive()
+    seen(note, ended)
     release.send(())
     holder.wait()
     if not held(note, ended) {
@@ -422,13 +430,34 @@ fn admitted(dir: &Path, mode: &str, ms: u64) -> String {
         .env("TONDO_RT_STALLS_HOLD", ADMIT_HOLD)
         .env("TONDO_RT_STALLS_NOTE", &notes)
         .env("TONDO_DIAGNOSTICS", "1")
-        .env("TONDO_WORKERS", "1")
         .env("TONDO_DUMP", "off")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     let pid = child.id().to_string();
+    let blocked = || {
+        let output =
+            common::command(env!("CARGO_BIN_EXE_tondo")).args(["blocked", &pid]).current_dir(dir).output().unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    // Whether a task in `function` waits for what `end` says.
+    let waits = |blocked: &str, function: &str, end: &str| {
+        blocked.lines().any(|line| line.contains(&format!(" in {function} has waited ")) && line.ends_with(end))
+    };
+    let place = "a place of a tasks.limit(1), all taken";
+    // The holder lets its place go once the spawner waits for it; a
+    // deadline that comes first ends the spawner, and the round.
+    let spawner = if mode == "cancel" { "both" } else { "timed" };
+    let waiting = common::until("the spawner's wait for its place, or the program's end", || {
+        if waits(&blocked(), spawner, place) {
+            return Some(true);
+        }
+        child.try_wait().unwrap().map(|_| false)
+    });
+    if waiting {
+        std::fs::write(notes.join("place-waiting"), "").unwrap();
+    }
     let held = common::until("the hold, or the program's end", || {
         if note.exists() {
             return Some(true);
@@ -442,14 +471,8 @@ fn admitted(dir: &Path, mode: &str, ms: u64) -> String {
         // The next task waits for a place the spawn holds, and, in the
         // cancelled round, the cancel came: its task waits for the spawner.
         common::until("the next task's wait, and the cancel", || {
-            let output =
-                common::command(env!("CARGO_BIN_EXE_tondo")).args(["blocked", &pid]).current_dir(dir).output().unwrap();
-            let blocked = String::from_utf8_lossy(&output.stdout).into_owned();
-            let waits = |task: &str, end: &str| {
-                blocked.lines().any(|line| line.contains(&format!(" in {task} has waited ")) && line.ends_with(end))
-            };
-            (waits("next", "a place of a tasks.limit(1), all taken") && (mode != "cancel" || waits("stop", "to end")))
-                .then_some(())
+            let blocked = blocked();
+            (waits(&blocked, "next", place) && (mode != "cancel" || waits(&blocked, "stop", "to end"))).then_some(())
         });
         std::fs::remove_file(&note).unwrap();
     }
@@ -492,6 +515,139 @@ fn a_spawn_given_its_places_starts_nothing_once_its_deadline_or_a_cancel_came() 
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A spawner woken by the place it waited for, held before it tries again
+/// (`stalls::Point::Woken`) while it is cancelled: it takes no place and
+/// starts no task (11.15, 11.17), and passes the wake on to the next task
+/// that waits for the place, which otherwise waits for a free place for
+/// ever. The program goes on at each step only once the test saw the one
+/// before: the spawner, then the next task, waiting for the place, and the
+/// cancel waiting for the spawner to end.
+const WOKEN: &str = r#"import std.console
+import std.env
+import std.fs
+import std.sync
+import std.tasks
+import std.time
+
+fn hold(gate: Receiver[Unit]) {
+    _ = gate.receive()
+}
+
+fn run(ran: sync.Atomic[Int]) {
+    ran.store(1)
+}
+
+fn signal(done: Sender[Unit]) {
+    done.send(())
+}
+
+/// Starts a task under `limit`, then says it went on.
+fn start(limit: tasks.Limit, ran: sync.Atomic[Int], continued: sync.Atomic[Int]) {
+    within limit {
+        let job = spawn run(ran)
+        continued.store(1)
+        job.wait()
+    }
+}
+
+/// The next task to want the place of `limit`.
+fn next(limit: tasks.Limit, done: Sender[Unit]) {
+    within limit { (spawn signal(done)).wait() }
+}
+
+fn stop(job: Join[Unit]) {
+    job.cancel()
+}
+
+/// Asks each millisecond whether the file `path` is there.
+fn until(path: String) {
+    for not fs.exists(path) {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+fn main() {
+    let notes = env.args().get(0) ?? ""
+    let limit = tasks.limit(1)
+    let (release, gate) = channel[Unit](1)
+    let holder = within limit { spawn hold(gate) }
+    let ran = sync.Atomic(0)
+    let continued = sync.Atomic(0)
+    let spawner = spawn start(limit, ran, continued)
+    until("{notes}/spawner")
+    let (done, admitted) = channel[Unit](1)
+    let waiter = spawn next(limit, done)
+    until("{notes}/next")
+    release.send(())
+    holder.wait()
+    until("{notes}/woken")
+    let stopper = spawn stop(spawner)
+    _ = admitted.receive()
+    waiter.wait()
+    stopper.wait()
+    console.println("ran {ran.load()}, continued {continued.load()}, next admitted")
+}
+"#;
+
+#[test]
+fn a_spawner_woken_for_its_place_and_cancelled_passes_the_wake_on() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-woken");
+    let _ = std::fs::remove_dir_all(&dir);
+    let notes = dir.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(dir.join("woken.to"), WOKEN).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "woken.to", "--output", "woken"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut child = common::command(dir.join("woken"))
+        .arg(&notes)
+        .env("TONDO_CHECK_SCHEDULER", "1")
+        .env("TONDO_RT_STALLS_HOLD", "woken 1")
+        .env("TONDO_RT_STALLS_NOTE", &notes)
+        .env("TONDO_DIAGNOSTICS", "1")
+        .env("TONDO_DUMP", "off")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id().to_string();
+    // Whether a task in `function` waits for what `end` says, as
+    // `tondo blocked` lists it; false once the program ended.
+    let waits = |child: &mut std::process::Child, function: &str, end: &str| {
+        if child.try_wait().unwrap().is_some() {
+            return Some(false);
+        }
+        let output = common::command(tondo).args(["blocked", &pid]).current_dir(&dir).output().unwrap();
+        let blocked = String::from_utf8_lossy(&output.stdout).into_owned();
+        blocked
+            .lines()
+            .any(|line| line.contains(&format!(" in {function} has waited ")) && line.ends_with(end))
+            .then_some(true)
+    };
+    let place = "a place of a tasks.limit(1), all taken";
+    let held = notes.join("woken");
+    let mut going = true;
+    for (function, file) in [("start", "spawner"), ("next", "next")] {
+        going = going
+            && common::until(&format!("the wait of {function} for the place"), || waits(&mut child, function, place));
+        if going {
+            std::fs::write(notes.join(file), "").unwrap();
+        }
+    }
+    going = going
+        && common::until("the hold of the woken spawner", || {
+            if held.exists() { Some(true) } else { child.try_wait().unwrap().map(|_| false) }
+        });
+    if going && common::until("the cancel", || waits(&mut child, "stop", "to end")) {
+        std::fs::remove_file(&held).unwrap();
+    }
+    let run = common::ended(child, "woken");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ran 0, continued 0, next admitted", "{stderr}");
 }
 
 /// A worker held while `main` waits beside it, which ends its task and

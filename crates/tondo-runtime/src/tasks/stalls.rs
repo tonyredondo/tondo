@@ -62,11 +62,25 @@ pub(crate) enum Point {
     /// each: a cancel or a deadline may come meanwhile, which it must see
     /// before the new task starts (`limits::taken`).
     Place,
+    /// A task woken by the place it waited for, before it tries again: a
+    /// cancel or a deadline may come meanwhile, which it must see before it
+    /// takes a place, passing the wake on to the next task that waits
+    /// (`limits::taken`).
+    Woken,
 }
 
 /// Every point, in order.
-const POINTS: [Point; 8] =
-    [Point::Look, Point::Mark, Point::Take, Point::Leave, Point::Give, Point::Kill, Point::Pick, Point::Place];
+const POINTS: [Point; 9] = [
+    Point::Look,
+    Point::Mark,
+    Point::Take,
+    Point::Leave,
+    Point::Give,
+    Point::Kill,
+    Point::Pick,
+    Point::Place,
+    Point::Woken,
+];
 
 impl Point {
     /// The passes over which a thread makes its stops at this point, about
@@ -74,8 +88,8 @@ impl Point {
     /// a worker takes from the shared queue now and then, one comes back
     /// from a call another stood in for seldom, a job of the host ends now
     /// and then, a task ends a process's stages seldom, a worker looks at
-    /// the network at a pick now and then, and a task takes a place of a
-    /// limit now and then.
+    /// the network at a pick now and then, a task takes a place of a limit
+    /// now and then, and one is woken for a place now and then.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -86,6 +100,7 @@ impl Point {
             Point::Kill => 8,
             Point::Pick => 8,
             Point::Place => 8,
+            Point::Woken => 8,
         }
     }
 
@@ -100,6 +115,7 @@ impl Point {
             Point::Kill => "kill",
             Point::Pick => "pick",
             Point::Place => "place",
+            Point::Woken => "woken",
         }
     }
 }
@@ -183,7 +199,7 @@ pub(crate) fn here(point: Point) {
 
 thread_local! {
     /// This thread's passes at each point, and the stops it has made.
-    static PASSES: Cell<[u64; 8]> = const { Cell::new([0; 8]) };
+    static PASSES: Cell<[u64; 9]> = const { Cell::new([0; 9]) };
     static STOPPED: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -223,7 +239,9 @@ fn stop(point: Point) {
 /// Stands here until the test takes away the file this leaves, its task
 /// aside, as one a tool holds, while another worker runs the others.
 /// Nothing tells it the file is gone, so it asks at a pace, with a cap that
-/// only bounds a test that hangs.
+/// only bounds a test that hangs. Under an order a seed gives the tasks
+/// (`TONDO_RT_SCHEDULE`) a task does not step aside, and no other runs
+/// meanwhile: no test holds a window under one.
 #[cold]
 fn hold(point: Point) {
     let Some(dir) = NOTES.get() else { return };
@@ -267,6 +285,7 @@ mod tests {
     #[test]
     fn a_hold_names_a_point_and_a_pass() {
         assert!(matches!(held("place 3"), Some((Point::Place, 3))));
+        assert!(matches!(held("woken 1"), Some((Point::Woken, 1))));
         assert!(matches!(held(" mark 1 "), Some((Point::Mark, 1))));
         assert!(held("place 0").is_none());
         assert!(held("place").is_none());

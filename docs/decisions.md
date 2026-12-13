@@ -11388,27 +11388,31 @@ tasks_limit_interrupted.to keeps the place taken until the deadline or
 an alarm ends the wait. The test in observe.rs cancels the spawner once
 a dump shows it waiting; tasks_limit_spawner_cancelled.to cancels it
 once its spawn took a place, before its next statement, which it runs
-and in which it sees the cancellation, and
-tasks_limit_woken_cancelled.to once it was woken for one.
-tasks_spawn_without_a_place_goes_on.to starts a task that takes no place
-in a cancelled task of a program with a limit elsewhere, which stopped
-there before, and now goes on to its next wait; verify.rs's test takes
-out each part of what the verifier holds a spawn to, in a live build
-too, and finds it gone. tasks_limit_reserved.to pushes the join of such
-a spawn in every turn of a counted loop, which takes room for all of
-them before it. tests/scheduler.rs holds a spawn where it took its
-places, through `TONDO_RT_STALLS_HOLD`, which holds one pass of a stall
-point until the test takes away the file it leaves: while its deadline
-passes, outside a `defer` and in a cancelled task's under grace, and,
-under two limits, while it is cancelled. The spawn started its task each
-time before, and now starts none, and the next task that waits gets the
-place. tasks_limit_detached.to starts a detached task in a function
-under a limit, in a debug build as in a release one. tests/live.rs
-refuses such a statement written as a spawn, as a call of a function
-that starts a task and as a call of a function value; and it keeps safe
-an old frame inside a limit that a patch took out, cancelled while the
-new code it calls waits for a place, which faulted on a null join
-before. waits.rs checks the waits on other tasks in the runtime's
+and in which it sees the cancellation. tests/scheduler.rs holds a
+spawner woken for its place before it tries again, through
+`TONDO_RT_STALLS_HOLD`, while it is cancelled: it takes none, and passes
+the wake on to the next task that waits, which would wait for ever
+otherwise. tasks_spawn_without_a_place_goes_on.to starts a task that
+takes no place in a cancelled task of a program with a limit elsewhere,
+which stopped there before, and now goes on to its next wait;
+verify.rs's test takes out each part of what the verifier holds a spawn
+to, in a live build too, and finds it gone. tasks_limit_reserved.to
+pushes the join of such a spawn in every turn of a counted loop, which
+takes room for all of them before it. tests/scheduler.rs holds a spawn
+where it took its places, through `TONDO_RT_STALLS_HOLD`, which holds
+one pass of a stall point until the test takes away the file it leaves:
+while its deadline passes, outside a `defer` and in a cancelled task's
+under grace, and, under two limits, while it is cancelled. The spawn
+started its task each time before, and now starts none, and the next
+task that waits gets the place. Both tests let the holder go only once
+`tondo blocked` shows the spawner waiting for its place, with as many
+workers as the machine gives. tasks_limit_detached.to starts a detached
+task in a function under a limit, in a debug build as in a release one.
+tests/live.rs refuses such a statement written as a spawn, as a call of
+a function that starts a task and as a call of a function value; and it
+keeps safe an old frame inside a limit that a patch took out, cancelled
+while the new code it calls waits for a place, which faulted on a null
+join before. waits.rs checks the waits on other tasks in the runtime's
 sources, including the few whose result has no count and whose plain
 check can start the unwinding itself.
 

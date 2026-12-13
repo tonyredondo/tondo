@@ -211,6 +211,7 @@ fn taken(mut limits: Vec<*mut NativeObject>) -> Option<Box<Limits>> {
             }
             woken = Some(object);
             waited = true;
+            super::stalls::here(super::stalls::Point::Woken);
             continue 'again;
         }
         // Every one taken: the new task may start, unless what ends a wait
