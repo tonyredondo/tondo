@@ -222,10 +222,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@f13886b937689c021905a6b90929199931d60db1 # v2.8.1
       - uses: ./.github/actions/runtime
         with:
           label: ${{ matrix.os }}-${{ matrix.target }}
@@ -246,7 +246,7 @@ jobs:
           save: true
       # The way in that the README and AGENTS.md give.
       - run: sh dist/install.sh "$RUNNER_TEMP/bin"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tondo-${{ matrix.target }}
           path: dist/tondo-${{ matrix.target }}.tar.gz
