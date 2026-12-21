@@ -27,7 +27,16 @@ pub(super) fn contexts_json(described: Vec<crate::contexts::Described>) -> Strin
 /// The dumps being written, asked by a signal or a schedule, which the end
 /// of the process waits for: one asked for just before the program ends,
 /// or written slowly, as under emulation, is not lost with the process.
-static WRITING: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+static WRITING: std::sync::Mutex<Writings> = std::sync::Mutex::new(Writings { now: 0, waited: false, ended: false });
+
+struct Writings {
+    now: usize,
+    /// Whether the end waits for them: `finished` is registered.
+    waited: bool,
+    /// The end has begun, and no dump starts: the process would cut it, and
+    /// what it did meanwhile, as deleting the one before it, would stay.
+    ended: bool,
+}
 /// Told when the last dump being written ends.
 static WRITTEN: std::sync::Condvar = std::sync::Condvar::new();
 
@@ -38,30 +47,46 @@ const FINISHING: std::time::Duration = std::time::Duration::from_secs(10);
 struct Writing;
 
 impl Writing {
-    fn start() -> Writing {
-        static WAITS: std::sync::Once = std::sync::Once::new();
-        WAITS.call_once(|| crate::at_exit(finished));
-        *WRITING.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-        Writing
+    /// None once the program ends.
+    fn start() -> Option<Writing> {
+        let mut writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        if writing.ended {
+            return None;
+        }
+        writing.now += 1;
+        let waited = std::mem::replace(&mut writing.waited, true);
+        drop(writing);
+        if !waited {
+            crate::at_exit(finished);
+        }
+        Some(Writing)
     }
+}
+
+/// A library that ended is called again: it dumps as before, and its next
+/// end waits for its dumps.
+pub(super) fn dump_again() {
+    let mut writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    (writing.waited, writing.ended) = (false, false);
 }
 
 impl Drop for Writing {
     fn drop(&mut self) {
         let mut writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-        *writing -= 1;
-        if *writing == 0 {
+        writing.now -= 1;
+        if writing.now == 0 {
             WRITTEN.notify_all();
         }
     }
 }
 
 /// At the end of the process, however it ends but by a crash: the dumps
-/// being written, until the last ends; `FINISHING` only bounds a dump that
-/// never would.
+/// being written, until the last ends, and no other starts; `FINISHING` only
+/// bounds a dump that never would.
 extern "C" fn finished(_: *mut u8) {
-    let writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = WRITTEN.wait_timeout_while(writing, FINISHING, |writing| *writing > 0);
+    let mut writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    writing.ended = true;
+    let _ = WRITTEN.wait_timeout_while(writing, FINISHING, |writing| writing.now > 0);
 }
 
 /// Whether a dump holds values: not with `TONDO_DUMP_VALUES=off`. A value
@@ -892,7 +917,7 @@ pub(crate) fn dump_on_signal() {
     let Some(dir) = asked_dump() else { return };
     let number = NUMBER.fetch_add(1, Ordering::Relaxed) + 1;
     // Counted from the signal on, before its thread starts.
-    let writing = Writing::start();
+    let Some(writing) = Writing::start() else { return };
     let _ = crate::tasks::try_spawn_thread(Some(DUMPING_STACK), move || {
         let _writing = writing;
         retire_here();
@@ -979,34 +1004,45 @@ pub(super) fn dumps_on_schedule(schedule: Schedule, dir: PathBuf) {
             last_timed = now;
         }
         number += 1;
-        let _writing = Writing::start();
+        let Some(_writing) = Writing::start() else { return };
         if to_log() {
             logged(&dump("schedule", &why, None, Some(std::time::Duration::from_millis(100))));
             continue;
         }
         let path = dir.join(format!("{program}-{}-{number}.dump.json.gz", std::process::id()));
         let text = compressed(&dump("schedule", &why, None, Some(std::time::Duration::from_millis(100))));
-        let length = text.len() as u64;
-        let forget = |written: &mut std::collections::VecDeque<(PathBuf, u64)>| {
-            if let Some((oldest, _)) = written.pop_front() {
-                let _ = std::fs::remove_file(oldest);
-            }
-        };
-        // The room holds before a dump is written. What it keeps goes only
-        // once the new one is there: the program may end at any moment, and
-        // the last ones are what is wanted of a program that ended.
-        let room = schedule.room.unwrap_or(u64::MAX);
-        while !written.is_empty() && written.iter().map(|(_, size)| size).sum::<u64>() + length > room {
-            forget(&mut written);
-        }
-        if write_whole(&path, &text).is_ok() {
-            written.push_back((path.clone(), length));
-            while written.len() > schedule.keep.max(1) {
-                forget(&mut written);
-            }
+        if kept(&mut written, &path, &text, &schedule) {
             dumped(&path);
         }
     }
+}
+
+/// Writes the schedule's next dump and lets go of the oldest it keeps, past
+/// how many or how much room: whether it could write it. What it keeps goes
+/// only once the new one is there, as the program may be killed at any
+/// moment, and the last ones are what is wanted of a program that ended: for
+/// the time of a write, the directory holds one more than fits.
+fn kept(
+    written: &mut std::collections::VecDeque<(PathBuf, u64)>,
+    path: &std::path::Path,
+    text: &[u8],
+    schedule: &Schedule,
+) -> bool {
+    if write_whole(path, text).is_err() {
+        return false;
+    }
+    written.push_back((path.to_path_buf(), text.len() as u64));
+    let room = schedule.room.unwrap_or(u64::MAX);
+    let past = |written: &std::collections::VecDeque<(PathBuf, u64)>| {
+        written.len() > schedule.keep.max(1) || written.iter().map(|(_, size)| size).sum::<u64>() > room
+    };
+    // The newest stays, whatever it takes.
+    while written.len() > 1 && past(written) {
+        if let Some((oldest, _)) = written.pop_front() {
+            let _ = std::fs::remove_file(oldest);
+        }
+    }
+    true
 }
 
 /// Writes a dump of the program to `path`, as a debugger asks with the
@@ -1170,7 +1206,7 @@ mod tests {
     #[test]
     fn the_end_waits_for_a_dump_being_written() {
         static ENDED: AtomicBool = AtomicBool::new(false);
-        let writing = Writing::start();
+        let writing = Writing::start().unwrap();
         let thread = std::thread::spawn(move || {
             // Time is what is under test: an end that did not wait for the
             // dump would come before this one does.
@@ -1180,7 +1216,44 @@ mod tests {
         });
         finished(std::ptr::null_mut());
         assert!(ENDED.load(Ordering::SeqCst));
-        assert_eq!(*WRITING.lock().unwrap(), 0);
+        assert_eq!(WRITING.lock().unwrap().now, 0);
         thread.join().unwrap();
+        // What would start after it, the process would cut.
+        assert!(Writing::start().is_none());
+        // But in a library that is called again, whose next end waits too.
+        dump_again();
+        let writing = Writing::start().unwrap();
+        assert!(WRITING.lock().unwrap().waited);
+        drop(writing);
+    }
+
+    /// The dumps a schedule keeps go only once the next one is there: one
+    /// that cannot be written leaves those before it, however little room
+    /// they have.
+    #[test]
+    fn a_dump_goes_only_once_the_next_is_there() {
+        let dir = std::env::temp_dir().join(format!("tondo-kept-dumps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut written = Default::default();
+        let mut keep =
+            |name: &str, when: &str| kept(&mut written, &dir.join(name), &[0; 700], &Schedule::parse(when).unwrap());
+        let there = || {
+            let mut names: Vec<String> =
+                std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        };
+        assert!(keep("1", "every=1s,size=1k"));
+        assert_eq!(there(), ["1"]);
+        assert!(!keep("missing/2", "every=1s,size=1k"));
+        assert_eq!(there(), ["1"]);
+        assert!(keep("3", "every=1s,size=1k"));
+        assert_eq!(there(), ["3"]);
+        // Two fit, and a third does not; then only one may stay.
+        assert!(keep("4", "every=1s,size=2k") && keep("5", "every=1s,size=2k"));
+        assert_eq!(there(), ["4", "5"]);
+        assert!(keep("6", "every=1s,keep=1"));
+        assert_eq!(there(), ["6"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

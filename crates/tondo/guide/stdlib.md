@@ -937,7 +937,7 @@ as the editor does when it opens a dump. `tondo dump diff <a> <b>` says what
 changed between two dumps of a program. With `TONDO_DUMP_WHEN=every=5m`, or
 `memory=512m`, `memory=90%` of its cgroup's limit, which the kernel kills it at
 without a dump, `stall=30s` with work and nothing moving, `request=5s` for a slow
-request, `cpu=90`, `keep=10` and `size=1g`, a program dumps by itself,
+request, `cpu=90`, `keep=10` and `size=1g`, with room for one more while it is written, a program dumps by itself,
 and `tondo dump trend <dir>` says what keeps growing over those dumps: a leak
 by the line that makes it, or tasks piling up in one place. With `TONDO_DUMP`, `kill -QUIT` asks for a dump and
 the program goes on. `TONDO_DUMP_COMMAND` is a shell command that takes each

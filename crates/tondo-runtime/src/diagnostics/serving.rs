@@ -95,6 +95,7 @@ static LISTENED: AtomicBool = AtomicBool::new(false);
 /// After a library's end, at its next call: the threads of the tools that
 /// its first start started.
 pub(crate) fn start_again() {
+    dump_again();
     if !crate::replay::on() {
         schedule_dumps();
     }
