@@ -13616,12 +13616,21 @@ function to call or a check of the log, would have changed the code that
 answers each request without one, which the issue asked to keep free of
 any check, clock, allocation or write. The copies are under thirty lines.
 
-A client that leaves before its response cancels the handler's task, whose
-`defer` writes the line with `-`: no status went out, and the number nginx
-uses for it, `499`, is not HTTP's. `Reply.events` sends its events from the
-task that answers, so its line comes when they end and says how long they
-took; the other replies are ready when their status and headers go to the
+A client that leaves before its response, or a server that closes the
+connection when its grace passes, cancels the handler's task, whose `defer`
+writes the line with `-`: no status went out, and the number nginx uses for
+it, `499`, is not HTTP's. `Reply.events` sends its events from the task
+that answers, so its line comes when they end and says how long they took;
+the other replies are ready when their status and headers go to the
 connection, which sends the rest of a stream or a file after.
+
+The task that answers a request writes its line, so an `output` that takes
+its time delays the response and the next requests of its connection, and a
+request cancelled while it waits loses its line, as any wait of a cancelled
+task ends at once. A task of its own for the log would need a queue with a
+bound and a rule for when it is full; `std.log` in a handler costs the
+same. A file's `writer()` gathers its lines, as `io.Writer`s do, so the
+program flushes it or sends standard error to the file.
 
 The path is written with each byte outside ASCII as `%XX`. As it arrived, a
 client could put U+009B in the line, which starts a sequence of a terminal,

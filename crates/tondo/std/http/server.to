@@ -11,16 +11,23 @@ import std.panics as __panics
 import std.process as __process
 import std.time as __time
 
-/// Writes to standard error, or to `output`, a line for each request the
-/// app answers: its method, its path without the query, the status that
-/// went out, and the time from when a task took the request until its
-/// response was ready, by the monotonic clock: `GET /files 200 480µs`. Each
-/// byte of the path outside ASCII is written as `%XX`, so the line holds no
-/// control characters. The status is the one the client gets, which a
-/// middleware does not always see, as a panic's `500` or a file's `206` and
-/// `304`; `-` when the client left first. `Reply.events` is ready when its
-/// events end. It logs in `listen`, `start` and `client`, not in an app
-/// given to `mount`; a server without it does no work for it.
+/// Writes to standard error, or to `output`, a line for each request the app
+/// answers: its method, its path without the query, the status that went
+/// out, and the time from when a task took the request until its response
+/// was ready, by the monotonic clock: `GET /files 200 480µs`. Each byte of
+/// the path outside ASCII is written as `%XX`, so the line holds no control
+/// characters. The status is the one the client gets, which a middleware
+/// does not always see, as a panic's `500` or a file's `206` and `304`; `-`
+/// when the client left, or the server closed the connection, before the
+/// response. `Reply.events` is ready when its events end. It logs in
+/// `listen`, `start` and `client`, not in an app given to `mount`; a server
+/// without it does no work for it.
+///
+/// The task that answers a request writes its line: an `output` that takes
+/// its time delays the response and the next requests of its connection, and
+/// a request cancelled while it waits loses its line. A file's `writer()`
+/// gathers up to 64 KiB first: `flush` it now and then from a task, or log
+/// to standard error and send that to the file.
 ///
 /// ```tondo
 /// import std.http
@@ -476,7 +483,7 @@ fn answerLogged(
     log: __io.Writer,
 ) {
     let started = __time.now()
-    // Also when the task is cancelled, as when the client left first.
+    // Also when the task is cancelled, as when the connection closed first.
     defer {
         let status = httpNative.requestStatus(incoming)
         let sent = if status == 0 { "-" } else { "{status}" }

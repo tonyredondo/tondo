@@ -5440,12 +5440,15 @@ pub alias TlsVersion = net.TlsVersion
   monotónico (14.3) y redondeado a microsegundos: `GET /files 200 480µs`. El
   estado es el que recibe el cliente, también el `404` o el `405` de un path
   sin ruta, el `500` de un pánico o de un estado que no es válido, los `206`,
-  `304` y `416` de un archivo y el `101` de un WebSocket; si el cliente se fue
-  antes de la respuesta, la línea lleva `-`. Una respuesta que sigue
-  enviándose, como un stream o un archivo, está lista cuando su estado y sus
-  cabeceras pasan a la conexión; la de `Reply.events`, cuando terminan sus
-  eventos. El registro está fuera del middleware, así que ve lo que el
-  servidor envía de verdad. Vale para `listen`, `start` y `client`; el de una
+  `304` y `416` de un archivo y el `101` de un WebSocket; si el cliente se fue,
+  o el servidor cerró la conexión, antes de la respuesta, la línea lleva `-`.
+  Una respuesta que sigue enviándose, como un stream o un archivo, está lista
+  cuando su estado y sus cabeceras pasan a la conexión; la de `Reply.events`,
+  cuando terminan sus eventos. El registro está fuera del middleware, así que
+  ve lo que el servidor envía de verdad. La tarea que atiende la petición
+  escribe su línea: una `output` que tarda retrasa la respuesta y las
+  peticiones siguientes de su conexión, y si la petición se cancela mientras
+  espera, su línea se pierde. Vale para `listen`, `start` y `client`; el de una
   app montada con `mount` no cuenta.
 - Sin `accessLog`, el servidor no trabaja para el registro en ninguna
   petición: elige al empezar a servir cómo las atiende, y sin registro no

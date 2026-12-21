@@ -162,9 +162,15 @@ fn find(id: Int): User? {
   time until the response was ready, `GET /files 200 480µs`. Bytes of the path
   outside ASCII are written as `%XX`, so no line holds control characters. The
   status is the one the client got, also what middleware does not see: a
-  panic's 500, a file's 206, 304 and 416; `-` when the client left first.
-  `output:` takes another `io.Writer`. It logs in `listen`, `start` and
-  `client`; a server without it does no work for it.
+  panic's 500, a file's 206, 304 and 416; `-` when the client left, or the
+  server closed the connection, before the response. `output:` takes another
+  `io.Writer`. It logs in `listen`, `start` and `client`; a server without it
+  does no work for it.
+- The task that answers a request writes its line of the log: an `output` of
+  `accessLog` that takes its time delays the response and the next requests of
+  its connection, and a request cancelled while it waits loses its line. A
+  file's `writer()` gathers up to 64 KiB first: `flush` it now and then from a
+  task, or log to standard error and send that to the file.
 - `app.mount("/admin", adminApp)` adds another app's routes with its own
   middleware. `app.start()` serves in a task of its own and gives a `Server`
   with `url()` and `stop()`, for tests. `stop()` drains: the requests that

@@ -1,0 +1,134 @@
+// What `App.accessLog` does with its `output`: requests answered at once
+// share it, each line whole; one that waits holds the next request of the
+// connection, and nothing else; one that fails leaves the responses as they
+// are; and a request whose connection the server closes, its grace past,
+// has `-` for its status.
+
+import std.console
+import std.http
+import std.io
+import std.net
+import std.time
+
+fn main(): !(http.HttpError | io.IoError | net.NetError) {
+    atOnce()?
+    waiting()?
+    failing()?
+    closed()?
+}
+
+/// Eight requests that are all in their handlers before the first is
+/// answered.
+fn atOnce(): !(http.HttpError | io.IoError) {
+    let (output, log) = io.pipe()
+    let (began, begins) = channel[Unit](8)
+    let (opens, open) = channel[Unit](1)
+    var app = http.App()
+    app.get(
+        "/at/:n",
+        (request) {
+            _ = began.send(())
+            _ = open.receive()
+            http.Reply.text("done", status: 230 + request.intParam("n")?)
+        },
+    )
+    app.accessLog(output: output)
+    let server = app.start()?
+    let asked = for n in 0..8 { spawn http.get("{server.url()}/at/{n}") }
+    for _ in 0..8 {
+        _ = begins.receive()
+    }
+    opens.close()
+    for request in asked {
+        _ = request.wait()?
+    }
+    var lines: Array[String] = []
+    for _ in 0..8 {
+        lines.push(line(log)?)
+    }
+    lines.sort()
+    console.println(lines.join(", "))
+    server.stop()
+}
+
+/// The output is full when the first line comes, so the second request of
+/// the connection, sent with the first, is handled only once it is read.
+fn waiting(): !(http.HttpError | io.IoError | net.NetError) {
+    let (output, log) = io.pipe(capacity: 1)
+    output.write("full\n")?
+    let (happens, happened) = channel[String](4)
+    let handled = happens.copy()
+    var app = http.App()
+    app.get(
+        "/:name",
+        (request) {
+            _ = handled.send("{request.param("name")} handled")
+            http.Reply.text("done")
+        },
+    )
+    app.accessLog(output: output)
+    let server = app.start()?
+    let at = server.address().splitOnce(":") ?? ("", "")
+    let connection = net.connect(at.0, Int.parse(at.1) ?? 0)?
+    connection.write("GET /first HTTP/1.1\r\nhost: here\r\n\r\n")?
+    connection.write("GET /second HTTP/1.1\r\nhost: here\r\nconnection: close\r\n\r\n")?
+    console.println(happened.receive() ?? "")
+    // Time is what is under test: that the second is not handled meanwhile.
+    time.sleep(time.milliseconds(100))
+    _ = happens.send("the output is read")
+    console.println("{log.readLine()? ?? ""}, {line(log)?}, {line(log)?}")
+    console.println("{happened.receive() ?? ""}, {happened.receive() ?? ""}")
+    console.println("{connection.readText()?.split("HTTP/1.1 200 OK").length() - 1} responses")
+    server.stop()
+}
+
+/// Nobody reads the output any more.
+fn failing(): !(http.HttpError | io.IoError) {
+    let (output, log) = io.pipe()
+    log.close()?
+    var app = http.App()
+    app.get("/hello", _ => http.Reply.text("hello"))
+    app.accessLog(output: output)
+    let server = app.start()?
+    for _ in 0..2 {
+        console.println(
+            "{http.get("{server.url()}/hello")?.status()}, written: {output.write("x").isOk()}",
+        )
+    }
+    server.stop()
+}
+
+fn closed(): !(http.HttpError | io.IoError) {
+    let (output, log) = io.pipe()
+    let (began, begins) = channel[Unit](1)
+    var app = http.App()
+    app.get(
+        "/slow",
+        (_) {
+            _ = began.send(())
+            time.sleep(time.hours(1))
+            http.Reply.text("late")
+        },
+    )
+    app.accessLog(output: output)
+    let server = app.start()?
+    let asked = spawn http.get("{server.url()}/slow")
+    _ = begins.receive()
+    server.stop(grace: time.milliseconds(0))
+    console.println("{line(log)?}, and an answer: {asked.wait().isOk()}")
+}
+
+/// The next line of the log without its time.
+fn line(log: io.Reader): String ! io.IoError {
+    let whole = log.readLine()? ?? "the log ended"
+    whole.slice(0, whole.findLast(" ") ?? 0) ?? ""
+}
+
+// expect-stdout: GET /at/0 230, GET /at/1 231, GET /at/2 232, GET /at/3 233, GET /at/4 234, GET /at/5 235, GET /at/6 236, GET /at/7 237
+// expect-stdout: first handled
+// expect-stdout: full, GET /first 200, GET /second 200
+// expect-stdout: the output is read, second handled
+// expect-stdout: 2 responses
+// expect-stdout: 200, written: false
+// expect-stdout: 200, written: false
+// expect-stdout: GET /slow -, and an answer: false
