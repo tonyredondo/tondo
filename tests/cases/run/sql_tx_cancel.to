@@ -1,0 +1,81 @@
+// A stopped callback must finish the transaction before another user
+// can acquire the only in-memory connection.
+import std.sql
+import std.sync
+
+fn waiting(
+    db: sql.Database,
+    started: Sender[Int],
+    stop: Receiver[Int],
+    saved: sync.Mutex[sql.Database?],
+) {
+    _ = db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO t VALUES (1)")?
+            saved.set(some(tx))
+            started.send(1)
+            _ = stop.receive()
+        },
+    )
+}
+
+fn check(db: sql.Database, saved: sync.Mutex[sql.Database?]): !sql.SqlError {
+    let stale = saved.get() ?? panic("missing transaction")
+    match stale.execute("INSERT INTO t VALUES (2)") {
+        err(error) => {
+            assert(error.kind == sql.ErrorKind.Other)
+            assert(error.message == "transaction expired")
+        }
+        ok(_) => panic("the callback ended")
+    }
+    assert(db.queryOne[Int]("SELECT count(*) FROM t")? == 0)
+}
+
+fn main(): !sql.SqlError {
+    let db = sql.open("sqlite::memory:")?
+    defer db.close()
+    _ = db.execute("CREATE TABLE t(v INTEGER)")?
+    let empty: sql.Database? = none
+    let saved = sync.Mutex(empty)
+    let (a, b) = channel[Int](1)
+    let (_keep, stop) = channel[Int](1)
+    let child = spawn waiting(db, a, stop, saved)
+    _ = b.receive()
+    child.cancel()
+    check(db, saved)?
+    let failed = db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO t VALUES (1)")?
+            saved.set(some(tx))
+            fail sql.SqlError.of(sql.ErrorKind.Other, "stop")
+        },
+    )
+    assert(failed.isErr())
+    check(db, saved)?
+    let stopped =
+        recover {
+            db.transaction(
+                (tx): !sql.SqlError {
+                    _ = tx.execute("INSERT INTO t VALUES (1)")?
+                    saved.set(some(tx))
+                    panic("stop")
+                },
+            )
+        }
+    assert(stopped.isErr())
+    check(db, saved)?
+    db.transaction(
+        (tx): !sql.SqlError {
+            let (started, ready) = channel[Int](1)
+            let (_keepAlive, blocked) = channel[Int](1)
+            let nested = spawn waiting(tx, started, blocked, saved)
+            _ = ready.receive()
+            nested.cancel()
+            check(tx, saved)?
+            _ = tx.execute("INSERT INTO t VALUES (3)")?
+        },
+    )?
+    assert(db.queryOne[Int]("SELECT count(*) FROM t")? == 1)
+}
+
+// expect-exit: 0

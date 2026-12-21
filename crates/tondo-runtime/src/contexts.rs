@@ -540,6 +540,20 @@ pub extern "C" fn tondo_rt_within_enter(limit: i64) {
     crate::tasks::within_starts(task, level);
 }
 
+/// The first instruction of the private `within` in the SQL rollback
+/// defer. Give just this block its own budget even if its caller's
+/// deadline caused the unwind. Leaving or catching the block restores
+/// the outer deadline as usual. Renew cancellation grace for this level.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_sql_cleanup_deadline(limit: i64) {
+    let Some(task) = (unsafe { crate::tasks::current().as_mut() }) else { return };
+    let Some(level) = task.withins.len().checked_sub(1) else { return };
+    crate::tasks::within_ends(task, level);
+    let at = crate::tasks::clock_now() + Duration::from_nanos(limit.max(0) as u64);
+    task.withins[level] = (at, level, 0);
+    crate::tasks::cleanup_grace(task, level);
+}
+
 /// The block of a `within` ends: a deadline of its that passed with no
 /// check after it is gone with it.
 #[unsafe(no_mangle)]

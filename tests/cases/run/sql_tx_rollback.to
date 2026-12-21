@@ -1,0 +1,64 @@
+// Cancellation can arrive after rollback has started waiting for its
+// acknowledgement. That wait belongs to the cleanup, not its caller.
+import std.sql
+import std.sync
+import std.tasks
+
+fn failWork(db: sql.Database) {
+    _ = db.transaction(
+        (_: sql.Database): !sql.SqlError {
+            fail sql.SqlError.of(sql.ErrorKind.Other, "stop")
+        },
+    )
+}
+
+fn respond(held: sync.Permit, cancelled: sync.Atomic[Bool]) {
+    for not cancelled.load() {
+        tasks.checkpoint()
+    }
+    held.release()
+}
+
+fn main(): !sql.SqlError {
+    let active = sync.Atomic(false)
+    let cancelled = sync.Atomic(false)
+    let ack = sync.Semaphore(1)
+    let held = ack.acquire()
+    let complete = sync.Atomic(false)
+    let driver = sql.Driver {
+        system: "recording"
+        placeholder: _ => "?"
+        identifier: name => name
+        place: _ => ("recording", none)
+        connect: (_: String): sql.Connection ! sql.SqlError {
+            sql.Connection {
+                run: (statement): sql.Outcome ! sql.SqlError {
+                    if statement.operation == sql.Operation.Rollback {
+                        active.store(true)
+                        for not tasks.cancelled() {
+                            tasks.checkpoint()
+                        }
+                        cancelled.store(true)
+                        let reply = ack.acquire()
+                        reply.release()
+                        complete.store(true)
+                    }
+                    sql.Outcome { columns: [], rows: [], affected: 0, lastId: none }
+                }
+                close: () {}
+            }
+        }
+    }
+    let db = sql.open("recording:", connections: 1, driver: driver)?
+    let job = spawn failWork(db)
+    for not active.load() {
+        tasks.checkpoint()
+    }
+    let reply = spawn respond(held, cancelled)
+    job.cancel()
+    reply.wait()
+    assert(complete.load(), "cancellation interrupted rollback")
+    db.close()
+}
+
+// expect-exit: 0

@@ -68,10 +68,17 @@ fn transfer(db: sql.Database, from: Int, to: Int, amount: Int): !sql.SqlError {
 }
 ```
 
-- `transaction` commits when the closure succeeds and rolls back when it
-  fails or panics. Its `tx` is a `Database` on the transaction's
-  connection, so functions that take a `Database` work inside; one inside
-  another is a savepoint.
+- Pass `tx` to functions that take a `Database`, including in child tasks.
+  When the closure ends, the transaction waits for calls already started.
+  A later call with a saved `tx` or middleware `next` fails with
+  `ErrorKind.Other`, "transaction expired". A nested transaction is a
+  savepoint. Finish other calls on the parent before opening one and use
+  the inner database until it ends.
+- Success commits. Failure, cancellation, a deadline or a panic starts a
+  rollback with five seconds of its own. If a commit is uncertain, check
+  the result before trying again. The pool discards that connection. If
+  an in-memory SQLite database loses its only connection, open a new
+  database. The old handle keeps reporting `ErrorKind.Connection`.
 - `migrate(files)` applies the `.sql` files of a tree in the order of
   their names, each once, whole and in a transaction, and fails if one
   applied before changed: add a new file instead. `embed.files("migrations")`

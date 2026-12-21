@@ -190,7 +190,7 @@ false false true false true
 false false false true true
 true
 true
-2 [begin, execute, begin, execute, rollback, queryOne, commit]
+2 [begin, execute, begin, execute, rollback, execute, queryOne, commit]
 true 2 ada
 210
 ";

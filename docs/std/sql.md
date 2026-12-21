@@ -645,8 +645,17 @@ pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T
 
 Runs `work` in a transaction on one connection, with a `Database` that
 runs its statements there, so a function that takes a `Database` works
-in it too. It commits when `work` succeeds and rolls back when it fails
-or panics; one inside another is a savepoint.
+in it too. Child tasks can use that database until `work` ends. The
+transaction waits for calls already under way. Later calls through a
+copy or a saved `next` fail with `ErrorKind.Other`, "transaction expired".
+A nested transaction is a savepoint. It needs exclusive use of its
+parent until it ends.
+
+Success commits. A failure, panic, cancellation or deadline rolls back
+with a separate five-second deadline. If the result is uncertain the
+pool discards the connection and never retries a commit. If this loses
+an in-memory SQLite database, open a new one. The old one keeps
+returning `ErrorKind.Connection`.
 
 ```tondo
 import std.sql
@@ -675,4 +684,5 @@ with a digest of each: a file applied before that changed is an error.
 pub fn Database.close(self)
 ```
 
-Closes the connections the pool holds.
+Closes the connections the pool holds. A transaction cannot close its
+pool, so calling `close` on its database has no effect.

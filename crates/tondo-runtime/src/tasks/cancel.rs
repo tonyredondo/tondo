@@ -26,7 +26,15 @@ pub(super) fn halted(task: &Task) -> bool {
 /// cancelled task, its waits go on until its deadline.
 pub(crate) fn within_starts(task: &mut Task, level: usize) {
     let cancelled = task.cancelled.load(Ordering::Acquire) || task.alarm.load(Ordering::Acquire);
-    if cancelled && task.deferring > 0 && task.grace.is_none() {
+    if cancelled {
+        cleanup_grace(task, level);
+    }
+}
+
+/// Protect a bounded cleanup's waits, including when a cancellation
+/// arrives after SQL has already sent a rollback to the driver.
+pub(crate) fn cleanup_grace(task: &mut Task, level: usize) {
+    if task.deferring > 0 && task.grace.is_none() {
         task.grace = Some(level);
         let until = task.withins[level].0.saturating_duration_since(*EPOCH);
         GRACED.fetch_max(until.as_nanos().min(u64::MAX as u128) as u64, Ordering::SeqCst);

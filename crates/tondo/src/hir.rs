@@ -1908,7 +1908,8 @@ pub const NATIVES: &[Native] = {
         process("kill", &[Int, Int], Int, "tondo_rt_process_kill"),
         process("which", &[String], String, "tondo_rt_process_which"),
         process("alone", &[Command], Pipeline, "tondo_rt_process_alone"),
-        // `std.internal.sql`: SQLite, for `std.sql`.
+        // `std.internal.sql`: transaction cleanup and SQLite, for `std.sql`.
+        sql("cleanupDeadline", &[Int], Unit, "tondo_rt_sql_cleanup_deadline"),
         sql("open", &[String], Object, "tondo_rt_sqlite_open"),
         sql("failure", &[Object], String, "tondo_rt_sqlite_failure"),
         sql("run", &[Object, String, Bytes, Bool, Bool], Bytes, "tondo_rt_sqlite_run"),

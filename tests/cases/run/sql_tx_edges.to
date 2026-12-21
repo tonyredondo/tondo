@@ -1,0 +1,56 @@
+// Cancel after a command starts but before its acknowledgement. Neither
+// an uncertain BEGIN nor an uncertain COMMIT can return to the pool.
+import std.sql
+import std.sync
+
+fn work(db: sql.Database) {
+    _ = db.transaction((_: sql.Database): !sql.SqlError {})
+}
+
+fn main(): !sql.SqlError {
+    for edge in ["begin", "commit"] {
+        let started = sync.Barrier(2)
+        let stop = sync.Semaphore(1)
+        let held = stop.acquire()
+        let events: Array[String] = []
+        let seen = sync.Mutex(events)
+        let driver = sql.Driver {
+            system: "recording"
+            placeholder: _ => "?"
+            identifier: name => name
+            place: _ => ("recording", none)
+            connect: (_: String): sql.Connection ! sql.SqlError {
+                seen.update(log => log.push("open"))
+                sql.Connection {
+                    run: (statement): sql.Outcome ! sql.SqlError {
+                        let action = "{statement.operation}"
+                        seen.update(log => log.push(action))
+                        if action == edge {
+                            _ = started.wait()
+                            _ = stop.acquire()
+                        }
+                        sql.Outcome {
+                            columns: ["n"]
+                            rows: [[sql.Value.Int(1)]]
+                            affected: 0
+                            lastId: none
+                        }
+                    }
+                    close: () => seen.update(log => log.push("close"))
+                }
+            }
+        }
+        let db = sql.open("recording:", connections: 1, driver: driver)?
+        let job = spawn work(db)
+        _ = started.wait()
+        job.cancel()
+        held.release()
+        let before = if edge == "begin" { ["open", "begin"] } else { ["open", "begin", "commit"] }
+        assert(seen.get() == before.concat(["close"]), "{seen.get()}")
+        assert(db.queryOne[Int]("again")? == 1)
+        db.close()
+        assert(seen.get() == before.concat(["close", "open", "queryOne", "close"]))
+    }
+}
+
+// expect-exit: 0

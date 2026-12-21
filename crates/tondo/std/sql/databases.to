@@ -54,7 +54,7 @@ pub type Database = {
     priv permits: __sync.Semaphore
     priv layers: Array[fn(Statement, fn(Statement): Outcome ! SqlError): Outcome ! SqlError]
     /// The connection of a transaction, and how deep it is.
-    priv pinned: (PoolEntry, Int)?
+    priv pinned: Lease?
 }
 
 /// The database of a URL, with up to `connections` at once:
@@ -156,8 +156,17 @@ pub fn Database.queryOne[T: __serialization.Decode](self, query: Query): T ! Sql
 
 /// Runs `work` in a transaction on one connection, with a `Database` that
 /// runs its statements there, so a function that takes a `Database` works
-/// in it too. It commits when `work` succeeds and rolls back when it fails
-/// or panics; one inside another is a savepoint.
+/// in it too. Child tasks can use that database until `work` ends. The
+/// transaction waits for calls already under way. Later calls through a
+/// copy or a saved `next` fail with `ErrorKind.Other`, "transaction expired".
+/// A nested transaction is a savepoint. It needs exclusive use of its
+/// parent until it ends.
+///
+/// Success commits. A failure, panic, cancellation or deadline rolls back
+/// with a separate five-second deadline. If the result is uncertain the
+/// pool discards the connection and never retries a commit. If this loses
+/// an in-memory SQLite database, open a new one. The old one keeps
+/// returning `ErrorKind.Connection`.
 ///
 /// ```tondo
 /// import std.sql
@@ -170,64 +179,32 @@ pub fn Database.queryOne[T: __serialization.Decode](self, query: Query): T ! Sql
 /// }
 /// ```
 pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T ! SqlError {
-    let database = self
-    let held: __sync.Permit? = match self.pinned {
-        some(_) => none
-        none => some(self.permits.acquire())
-    }
-    let (entry, depth) = match self.pinned {
-        some(pinned) => pinned
-        none => match self.take() {
-            ok(taken) => (taken, 0)
-            err(error) => {
-                match held {
-                    some(permit) => permit.release()
-                    none => {}
+    match self.pinned {
+        some(parent) => {
+            parent.enter(true)?
+            defer parent.leave(Savepoint)
+            self.scoped(parent.session, parent.depth + 1, work)?
+        }
+        none => {
+            let permit = self.permits.acquire()
+            defer {
+                permit.release()
+            }
+            let entry = self.take()?
+            let connections = self.idle
+            let session = Session {
+                connection: entry.connection
+                serial: __sync.Semaphore(1)
+                broken: __sync.Atomic(false)
+            }
+            defer {
+                if session.broken.load() {
+                    (entry.connection.close)()
+                } else {
+                    give(connections, entry)
                 }
-                fail error
             }
-        }
-    }
-    let inner = self with { pinned: (entry, depth + 1) }
-    let point = "tondo_{depth}"
-    let (begin, commit, rollback) = if depth == 0 {
-        ("BEGIN", "COMMIT", "ROLLBACK")
-    } else {
-        ("SAVEPOINT {point}", "RELEASE SAVEPOINT {point}", "ROLLBACK TO SAVEPOINT {point}")
-    }
-    let done = (outcome: !SqlError) {
-        if depth == 0 {
-            match outcome {
-                ok(_) => database.give(entry)
-                err(_) => (entry.connection.close)()
-            }
-        }
-        match held {
-            some(permit) => permit.release()
-            none => {}
-        }
-    }
-    match inner.run(Operation.Begin, raw(begin)) {
-        ok(_) => {}
-        err(error) => {
-            done(err(error))
-            fail error
-        }
-    }
-    match recover { work(inner) } {
-        ok(ok(value)) => {
-            let committed = inner.run(Operation.Commit, raw(commit))
-            done(committed.map(_ => ()))
-            _ = committed?
-            value
-        }
-        ok(err(error)) => {
-            done(inner.run(Operation.Rollback, raw(rollback)).map(_ => ()))
-            fail error
-        }
-        err(stopped) => {
-            done(inner.run(Operation.Rollback, raw(rollback)).map(_ => ()))
-            stopped.resume()
+            self.scoped(session, 0, work)?
         }
     }
 }
@@ -269,8 +246,12 @@ pub fn Database.migrate(self, files: __fs.FileSystem): !SqlError {
     }
 }
 
-/// Closes the connections the pool holds.
+/// Closes the connections the pool holds. A transaction cannot close its
+/// pool, so calling `close` on its database has no effect.
 pub fn Database.close(self) {
+    if self.pinned.isSome() {
+        return
+    }
     for entry in self.idle.update(
         (idle) {
             let all = idle
@@ -283,6 +264,10 @@ pub fn Database.close(self) {
 }
 
 fn Database.run(self, operation: Operation, query: Query): Outcome ! SqlError {
+    match self.pinned {
+        some(lease) if lease.closed() => fail expired()
+        _ => {}
+    }
     let (text, parameters) = rendered(query, self.driver)
     let statement = Statement {
         text
@@ -296,6 +281,17 @@ fn Database.run(self, operation: Operation, query: Query): Outcome ! SqlError {
 }
 
 fn Database.through(self, statement: Statement, layer: Int): Outcome ! SqlError {
+    match self.pinned {
+        some(lease) => {
+            lease.enter(false)?
+            defer lease.leave(Call)
+            self.step(statement, layer)?
+        }
+        none => self.step(statement, layer)?
+    }
+}
+
+fn Database.step(self, statement: Statement, layer: Int): Outcome ! SqlError {
     if layer < self.layers.length() {
         let database = self
         let next = (inner: Statement): Outcome ! SqlError { database.through(inner, layer + 1)? }
@@ -303,7 +299,7 @@ fn Database.through(self, statement: Statement, layer: Int): Outcome ! SqlError 
         return middleware(statement, next)?
     }
     match self.pinned {
-        some((entry, _)) => (entry.connection.run)(statement)?
+        some(lease) => lease.run(statement)?
         none => {
             let permit = self.permits.acquire()
             defer {
@@ -313,10 +309,7 @@ fn Database.through(self, statement: Statement, layer: Int): Outcome ! SqlError 
             let connections = self.idle
             defer {
                 if entry.reusable.swap(false) {
-                    match connections.tryUpdate(idle => idle.push(entry)) {
-                        some(_) => {}
-                        none => giveWhenBusy(connections, entry)
-                    }
+                    give(connections, entry)
                 } else {
                     (entry.connection.close)()
                 }
@@ -328,6 +321,13 @@ fn Database.through(self, statement: Statement, layer: Int): Outcome ! SqlError 
             }
             outcome?
         }
+    }
+}
+
+fn give(connections: __sync.Mutex[Array[PoolEntry]], entry: PoolEntry) {
+    match connections.tryUpdate(idle => idle.push(entry)) {
+        some(_) => {}
+        none => giveWhenBusy(connections, entry)
     }
 }
 
@@ -361,10 +361,6 @@ fn Database.take(self): PoolEntry ! SqlError {
         )
         none => poolEntry((self.driver.connect)(self.url)?)
     }
-}
-
-fn Database.give(self, entry: PoolEntry) {
-    self.idle.update(idle => idle.push(entry))
 }
 
 /// A row as a `T`: a record by its columns' names, or the value of its only

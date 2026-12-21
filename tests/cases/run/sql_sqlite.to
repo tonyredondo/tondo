@@ -109,6 +109,7 @@ fn main(): !sql.SqlError {
 // expect-stdout:   sqlite begin SAVEPOINT tondo_1 []
 // expect-stdout:   sqlite execute INSERT INTO users (name) VALUES (?) [dee]
 // expect-stdout:   sqlite rollback ROLLBACK TO SAVEPOINT tondo_1 []
+// expect-stdout:   sqlite execute RELEASE SAVEPOINT tondo_1 []
 // expect-stdout: true
 // expect-stdout:   sqlite queryOne SELECT count(*) FROM users []
 // expect-stdout:   sqlite commit COMMIT []

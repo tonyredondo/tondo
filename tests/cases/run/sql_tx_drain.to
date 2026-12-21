@@ -1,0 +1,74 @@
+// The transaction owner can return a child task that still uses the
+// connection. No later call can get in, and commit waits for the child.
+import std.sql
+import std.sync
+import std.tasks
+
+fn read(db: sql.Database): Int {
+    db.queryOne[Int]("read") ?? -1
+}
+
+fn owner(db: sql.Database, started: sync.Barrier, ready: Sender[sql.Database]): Int {
+    let child =
+        db.transaction(
+            (tx): Join[Int] ! sql.SqlError {
+                let job = spawn read(tx)
+                _ = started.wait()
+                ready.send(tx)
+                job
+            },
+        ) ??
+            return -1
+    child.wait()
+}
+
+fn main(): !sql.SqlError {
+    let started = sync.Barrier(2)
+    let stop = sync.Semaphore(1)
+    let held = stop.acquire()
+    let committed = sync.Atomic(false)
+    let driver = sql.Driver {
+        system: "recording"
+        placeholder: _ => "?"
+        identifier: name => name
+        place: _ => ("recording", none)
+        connect: (_: String): sql.Connection ! sql.SqlError {
+            sql.Connection {
+                run: (statement): sql.Outcome ! sql.SqlError {
+                    if statement.text == "read" {
+                        _ = started.wait()
+                        _ = stop.acquire()
+                    }
+                    if statement.operation == sql.Operation.Commit {
+                        committed.store(true)
+                    }
+                    sql.Outcome {
+                        columns: ["n"]
+                        rows: [[sql.Value.Int(7)]]
+                        affected: 0
+                        lastId: none
+                    }
+                }
+                close: () {}
+            }
+        }
+    }
+    let db = sql.open("recording:", connections: 1, driver: driver)?
+    let (a, b) = channel[sql.Database](1)
+    let job = spawn owner(db, started, a)
+    let tx = b.receive() ?? panic("missing transaction")
+    for {
+        match tx.transaction((_: sql.Database): !sql.SqlError {}) {
+            err(error) if error.message == "transaction expired" => break
+            err(_) => tasks.checkpoint()
+            ok(_) => panic("overlapping savepoint")
+        }
+    }
+    assert(not committed.load())
+    held.release()
+    assert(job.wait() == 7)
+    assert(committed.load())
+    db.close()
+}
+
+// expect-exit: 0

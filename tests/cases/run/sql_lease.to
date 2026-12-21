@@ -1,0 +1,83 @@
+// A handle or middleware continuation cannot use a connection after
+// its callback ends, even when the pool has lent it at the same depth.
+import std.sql
+import std.sync
+
+fn expired[T](result: T ! sql.SqlError) {
+    match result {
+        ok(_) => panic("used an expired transaction")
+        err(error) => {
+            assert(error.kind == sql.ErrorKind.Other)
+            assert(error.message == "transaction expired")
+        }
+    }
+}
+
+fn count(db: sql.Database): Int ! sql.SqlError {
+    db.queryOne[Int]("SELECT count(*) FROM t")?
+}
+
+fn main(): !sql.SqlError {
+    var db = sql.open("sqlite::memory:")?
+    defer db.close()
+    _ = db.execute("CREATE TABLE t(v INTEGER)")?
+    let empty: (fn(): sql.Outcome ! sql.SqlError)? = none
+    let saved = sync.Mutex(empty)
+    let control = sync.Mutex(empty)
+    db.use(
+        (statement, next) {
+            if statement.operation == sql.Operation.QueryOne {
+                saved.set(some((): sql.Outcome ! sql.SqlError { next(statement)? }))
+            }
+            if statement.operation == sql.Operation.Commit {
+                control.set(some((): sql.Outcome ! sql.SqlError { next(statement)? }))
+            }
+            next(statement)?
+        },
+    )
+    let stale =
+        db.transaction(
+            (tx): sql.Database ! sql.SqlError {
+                assert(count(tx)? == 0)
+                tx
+            },
+        )?
+    let again = saved.get() ?? panic("missing continuation")
+    let commit = control.get() ?? panic("missing commit")
+    expired(commit())
+    expired(count(stale))
+    expired(again())
+    db.transaction(
+        (outer): !sql.SqlError {
+            _ = outer.execute("INSERT INTO t VALUES (1)")?
+            expired(count(stale))
+            expired(stale.execute("INSERT INTO t VALUES (2)"))
+            expired(stale.transaction((_: sql.Database): !sql.SqlError {}))
+            expired(again())
+            expired(commit())
+            let old = outer.transaction((nested): sql.Database ! sql.SqlError { nested })?
+            outer.transaction(
+                (nested): !sql.SqlError {
+                    expired(count(old))
+                    match count(outer) {
+                        err(error) => {
+                            assert(error.kind == sql.ErrorKind.Other)
+                            assert(
+                                error.message ==
+                                    "a savepoint needs exclusive use of the transaction",
+                            )
+                        }
+                        ok(_) => panic("used parent during savepoint")
+                    }
+                    assert(count(nested)? == 1)
+                },
+            )?
+            expired(count(old))
+            let child = spawn count(outer)
+            assert(child.wait()? == 1)
+        },
+    )?
+    assert(count(db)? == 1)
+}
+
+// expect-exit: 0

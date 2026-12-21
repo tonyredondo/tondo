@@ -13651,6 +13651,28 @@ would change the SQL and could change what it does. An incomplete read
 costs the connection. A caller that needs to inspect the other rows in
 middleware uses `query`.
 
+## A transaction lends its connection for one callback
+
+A copy of the database passed to a callback could outlive the callback
+and read another transaction on the same connection. Each callback and
+savepoint now has its own lease. Calls enter before middleware, so a saved
+`next` cannot outlive the lease either. A single atomic count closes
+admission and tracks outstanding calls. The last call signals completion
+without waiting on the transaction owner, even during cancellation.
+
+Child tasks may use the lease. A semaphore serializes driver calls on the
+connection. A savepoint needs exclusive access because a statement by a
+sibling would otherwise become part of it.
+
+The pool holds the permit until the transaction has ended or the
+connection has been discarded. A rollback in a defer gets a private
+five-second deadline so it can still wait after cancellation or an outer
+deadline. Leaving that block restores the caller's deadline. A lost
+acknowledgement can mean a commit succeeded, so the pool retires the
+connection and never retries the commit. Replacing the sole connection
+to a SQLite database in memory would silently create an empty database.
+Its old handle reports the loss instead.
+
 ## Canonical JSON can fail
 
 Signing a document requires the same bytes from every writer. In

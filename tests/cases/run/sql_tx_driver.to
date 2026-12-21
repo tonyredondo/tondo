@@ -1,0 +1,95 @@
+// A recording driver counts completions and checks that cleanup gets a
+// new budget when the callback exceeded its own deadline.
+import std.sql
+import std.sync
+import std.time
+
+fn main(): !sql.SqlError {
+    let events: Array[String] = []
+    let seen = sync.Mutex(events)
+    let fault = sync.Mutex("")
+    let driver = sql.Driver {
+        system: "recording"
+        placeholder: _ => "?"
+        identifier: name => name
+        place: _ => ("recording", none)
+        connect: (_: String): sql.Connection ! sql.SqlError {
+            seen.update(log => log.push("open"))
+            sql.Connection {
+                run: (statement): sql.Outcome ! sql.SqlError {
+                    let op = "{statement.operation}"
+                    seen.update(log => log.push(op))
+                    if op == "rollback" {
+                        let timeLeft = time.remaining() ?? panic("unbounded rollback")
+                        assert(timeLeft.nanoseconds() > 0, "expired cleanup")
+                    }
+                    if op == fault.get() {
+                        fail sql.SqlError.of(sql.ErrorKind.Connection, "missing response")
+                    }
+                    sql.Outcome {
+                        columns: ["n"]
+                        rows: [[sql.Value.Int(1)]]
+                        affected: 0
+                        lastId: none
+                    }
+                }
+                close: () => seen.update(log => log.push("close"))
+            }
+        }
+    }
+    let db = sql.open("recording:", connections: 1, driver: driver)?
+    let never = sync.Semaphore(1)
+    let held = never.acquire()
+    let timeout =
+        within time.nanoseconds(0) {
+            _ = db.transaction(
+                (_: sql.Database): !sql.SqlError {
+                    _ = never.acquire()
+                },
+            )
+            1
+        }
+    held.release()
+    assert(timeout.isErr())
+    assert(seen.get() == ["open", "begin", "rollback"], "{seen.get()}")
+    assert(db.queryOne[Int]("again")? == 1)
+    assert(time.remaining().isNone())
+    seen.set([])
+    fault.set("commit")
+    assert(db.transaction((_: sql.Database): !sql.SqlError {}).isErr())
+    assert(seen.get() == ["begin", "commit", "close"], "{seen.get()}")
+    assert(db.queryOne[Int]("again")? == 1)
+    assert(seen.get() == ["begin", "commit", "close", "open", "queryOne"])
+    seen.set([])
+    fault.set("rollback")
+    let failed = db.transaction(
+        (_: sql.Database): !sql.SqlError {
+            fail sql.SqlError.of(sql.ErrorKind.Other, "original")
+        },
+    )
+    match failed {
+        err(error) => assert(error.message == "original")
+        ok(_) => panic("missing original failure")
+    }
+    assert(seen.get() == ["begin", "rollback", "close"], "{seen.get()}")
+    seen.set([])
+    fault.set("begin")
+    assert(db.transaction((_: sql.Database): !sql.SqlError {}).isErr())
+    assert(seen.get() == ["open", "begin", "close"], "{seen.get()}")
+    db.close()
+    seen.set([])
+    let memory = driver with { system: "sqlite", place: _ => (":memory:", none) }
+    let lost = sql.open("sqlite::memory:", driver: memory)?
+    fault.set("commit")
+    assert(lost.transaction((_: sql.Database): !sql.SqlError {}).isErr())
+    for _ in 0..2 {
+        match lost.queryOne[Int]("again") {
+            err(error) => assert(error.kind == sql.ErrorKind.Connection)
+            ok(_) => panic("a new empty database replaced the original")
+        }
+    }
+    assert(seen.get() == ["open", "begin", "commit", "close"])
+    lost.close()
+}
+
+// expect-exit: 0
