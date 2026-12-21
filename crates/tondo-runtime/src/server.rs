@@ -488,10 +488,21 @@ fn plain(status: u16, message: &str) -> hyper::Response<Body> {
     response
 }
 
+/// A program's response, whose status is a final one, or a `500` that says
+/// it is not. hyper would put a `500` of its own in the place of an interim
+/// one, `1xx`, over HTTP/1.1, after what was sent is known, and over HTTP/2
+/// send it and break the stream. `101` is `accept_websocket`'s alone.
+fn response<'a>(status: i64, headers: impl IntoIterator<Item = &'a str>, body: Body) -> hyper::Response<Body> {
+    match u16::try_from(status) {
+        Ok(code @ 200..=999) => built(code, headers, body),
+        _ => plain(500, &format!("a response's status is from 200 to 999, not {status}")),
+    }
+}
+
 /// A response with the status and headers, names and values in turn, read
 /// where they are: a handler's come from the array of its reply.
-fn response<'a>(status: i64, headers: impl IntoIterator<Item = &'a str>, body: Body) -> hyper::Response<Body> {
-    let mut builder = hyper::Response::builder().status(u16::try_from(status).unwrap_or(500));
+fn built<'a>(status: u16, headers: impl IntoIterator<Item = &'a str>, body: Body) -> hyper::Response<Body> {
+    let mut builder = hyper::Response::builder().status(status);
     let mut headers = headers.into_iter();
     while let (Some(name), Some(value)) = (headers.next(), headers.next()) {
         builder = match (hyper::header::HeaderName::try_from(name), super::client::header_value(value)) {
@@ -2353,7 +2364,7 @@ pub extern "C" fn tondo_rt_http_accept_websocket(object: *mut NativeObject) -> *
     };
     let accept = derive_accept_key(key.as_bytes());
     let headers = ["upgrade", "websocket", "connection", "Upgrade", "sec-websocket-accept", accept.as_str()];
-    r.send(response(101, headers, Body::Empty));
+    r.send(built(101, headers, Body::Empty));
     let upgraded = wait(async move {
         let upgraded = upgrade.await?;
         let io = hyper_util::rt::TokioIo::new(upgraded);

@@ -668,6 +668,7 @@ import std.http
 fn main(): !http.HttpError {
     var app = http.App()
     app.get("/", (request) { http.Reply.text("secure {request.version()}") })
+    app.get("/as/:status", request => http.Reply.text("x", status: request.intParam("status")?))
     let server = app.start(tls: http.Tls.files("server.pem", "server.key"))?
     let client = http.Client(trust: "authority.pem")
     let response = client.get(server.url())?
@@ -679,17 +680,29 @@ fn main(): !http.HttpError {
     app.accessLog()
     let logged = app.start(tls: http.Tls.files("server.pem", "server.key"))?
     console.println(client.get("{logged.url()}/?page=2")?.text()?)
+    // An interim status is no response's: the client gets the `500` that
+    // the log says, and the stream ends well.
+    for status in [100, 101, 103, 199, 1000] {
+        match client.get("{logged.url()}/as/{status}") {
+            err(http.HttpError.Status(refused)) => console.println("{refused.status()} {refused.text()?}")
+            other => console.println("{status}: {other.isOk()}")
+        }
+    }
     logged.stop()
 }
 "#;
     let files =
         [("authority.pem", authority.pem()), ("server.pem", certificate.pem()), ("server.key", key.serialize_pem())];
     let (stdout, stderr, success) = run("http-tls", program, &files);
-    assert_eq!(stdout, "true HTTP/2.0 secure HTTP/2.0\ntrue\ntrue\nsecure HTTP/2.0\n", "{stderr}");
+    let refused = [100, 101, 103, 199, 1000].map(|n| format!("500 a response's status is from 200 to 999, not {n}\n"));
+    let expected = format!("true HTTP/2.0 secure HTTP/2.0\ntrue\ntrue\nsecure HTTP/2.0\n{}", refused.concat());
+    assert_eq!(stdout, expected, "{stderr}");
     assert!(success, "{stderr}");
     let logged: Vec<&str> = stderr.lines().filter(|line| access_logged(line)).collect();
-    assert_eq!(logged.len(), 1, "{stderr}");
-    assert!(logged[0].starts_with("GET / 200 "), "{stderr}");
+    let mut logged: Vec<&str> = logged.iter().map(|line| line.rsplit_once(' ').unwrap().0).collect();
+    logged.sort_unstable();
+    let statuses = ["GET / 200", "GET /as/100 500", "GET /as/1000 500", "GET /as/101 500", "GET /as/103 500"];
+    assert_eq!(logged, [&statuses[..], &["GET /as/199 500"]].concat(), "{stderr}");
 }
 
 /// Whether a line is one of `App.accessLog`: a method, a path, a status or

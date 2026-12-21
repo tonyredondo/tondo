@@ -1,7 +1,7 @@
 // `App.accessLog` writes a line for each request the app answers: its
 // method, its path without the query, the status that went out and the
 // time it took. The status is the one the client got, also a panic's
-// `500`, the `500` of a status that is not valid and a file's `206`, `304`
+// `500`, the `500` of a status that is not a final one and a file's `206`, `304`
 // and `416`, which a middleware does not see; a path without a route, a
 // middleware's own answer and a WebSocket's `101` have their lines too, and
 // so does `App.client`. Each line is read once its response came, which
@@ -31,6 +31,8 @@ fn main(): !(http.HttpError | fs.FsError | io.IoError) {
     )
     app.get("/panics", _ => panic("a handler's fault"))
     app.get("/odd", _ => http.Reply.text("odd", status: 42))
+    app.get("/early", _ => http.Reply.text("early", status: 103))
+    app.get("/switch", _ => http.Reply.text("switch", status: 101))
     app.files("/files", fs.disk(directory))
     app.websocket("/chat", (_, socket) => socket.close()?)
     let server = app.start()?
@@ -49,6 +51,8 @@ fn main(): !(http.HttpError | fs.FsError | io.IoError) {
         ("GET", "/broken", [:]),
         ("GET", "/panics", [:]),
         ("GET", "/odd", [:]),
+        ("GET", "/early", [:]),
+        ("GET", "/switch", [:]),
         ("GET", "/missing", [:]),
         ("DELETE", "/hello", [:]),
         ("OPTIONS", "/hello", preflight),
@@ -103,6 +107,8 @@ fn logged(log: io.Reader, got: Int): !io.IoError {
 // expect-stdout: GET /broken 500
 // expect-stdout: GET /panics 500
 // expect-stdout: GET /odd 500
+// expect-stdout: GET /early 500
+// expect-stdout: GET /switch 500
 // expect-stdout: GET /missing 404
 // expect-stdout: DELETE /hello 405
 // expect-stdout: OPTIONS /hello 204
