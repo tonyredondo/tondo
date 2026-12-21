@@ -2,11 +2,11 @@
 //! and archives into the cache, and `tondo.lock`, which pins the exact
 //! commit or content of each fetched dependency.
 
+use crate::fetch::{self, Clone, Commit, Reference, Repository, Revision, Sha256};
 use crate::project::{Arch, ProjectFile, System, is_identifier};
 use crate::toml::{self, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 pub struct Package {
     /// The package name: the first segment of its module paths, unique in
@@ -130,16 +130,8 @@ pub struct Generator {
 #[derive(Clone)]
 enum Source {
     Path(PathBuf),
-    Git { url: String, reference: Reference },
-    Archive { url: String, sha256: Option<String> },
-}
-
-#[derive(Clone)]
-enum Reference {
-    Tag(String),
-    Branch(String),
-    Rev(String),
-    Default,
+    Git { url: Repository, reference: Reference },
+    Archive { url: fetch::Archive, sha256: Option<Sha256> },
 }
 
 impl Source {
@@ -153,7 +145,7 @@ impl Source {
                 Reference::Rev(rev) => format!("git+{url}?rev={rev}"),
                 Reference::Default => format!("git+{url}"),
             },
-            Source::Archive { url, .. } => url.clone(),
+            Source::Archive { url, .. } => url.to_string(),
         }
     }
 }
@@ -557,9 +549,9 @@ fn dependency(alias: &str, value: &Value) -> Result<Source, String> {
     }
     if let Some(url) = get.remove("git") {
         let references: Vec<Reference> = [
-            get.remove("tag").map(Reference::Tag),
-            get.remove("branch").map(Reference::Branch),
-            get.remove("rev").map(Reference::Rev),
+            get.remove("tag").map(|tag| Reference::Tag(Revision::new(&tag))),
+            get.remove("branch").map(|branch| Reference::Branch(Revision::new(&branch))),
+            get.remove("rev").map(|rev| Reference::Rev(Revision::new(&rev))),
         ]
         .into_iter()
         .flatten()
@@ -567,14 +559,12 @@ fn dependency(alias: &str, value: &Value) -> Result<Source, String> {
         if references.len() > 1 {
             return Err(format!("dependency `{alias}`: give one of `tag`, `branch` or `rev`"));
         }
-        return Ok(Source::Git { url, reference: references.into_iter().next().unwrap_or(Reference::Default) });
+        let reference = references.into_iter().next().unwrap_or(Reference::Default);
+        return Ok(Source::Git { url: Repository::new(&url), reference });
     }
-    let url = get.remove("url").unwrap();
-    let sha256 = get.remove("sha256");
-    if sha256.as_ref().is_some_and(|h| h.len() != 64 || !h.chars().all(|c| c.is_ascii_hexdigit())) {
-        return Err(format!("dependency `{alias}`: `sha256` must be 64 hexadecimal digits"));
-    }
-    Ok(Source::Archive { url, sha256: sha256.map(|h| h.to_lowercase()) })
+    let url = fetch::Archive::new(&get["url"]);
+    let sha256 = get.get("sha256").map(|hash| Sha256::new(hash)).transpose();
+    Ok(Source::Archive { url, sha256: sha256.map_err(|e| format!("dependency `{alias}`: {e}"))? })
 }
 
 /// Resolves the package graph of the project in `dir`, or of the script
@@ -758,16 +748,18 @@ impl Resolver<'_> {
                 return Ok(dir);
             }
             Source::Git { url, reference } => {
-                let (commit, dir) = git_checkout(alias, url, reference, pinned.as_deref())
+                let pinned = pinned.map(|pin| Commit::new(&pin)).transpose()?;
+                let (commit, dir) = git_checkout(alias, url, reference, pinned)
                     .map_err(|e| format!("dependency `{alias}` ({url}): {e}"))?;
-                self.used.insert(key, commit.clone());
-                self.origins.insert(std::fs::canonicalize(&dir).unwrap_or(dir.clone()), (url.clone(), commit));
+                self.used.insert(key, commit.to_string());
+                self.origins
+                    .insert(std::fs::canonicalize(&dir).unwrap_or(dir.clone()), (url.to_string(), commit.to_string()));
                 dir
             }
             Source::Archive { url, sha256 } => {
-                let expected = pinned.as_deref().or(sha256.as_deref());
-                let (hash, dir) =
-                    archive(alias, url, expected).map_err(|e| format!("dependency `{alias}` ({url}): {e}"))?;
+                let pinned = pinned.map(|pin| Sha256::new(&pin)).transpose()?;
+                let (hash, dir) = archive(alias, url, pinned.as_ref().or(sha256.as_ref()))
+                    .map_err(|e| format!("dependency `{alias}` ({url}): {e}"))?;
                 if let Some(declared) = sha256
                     && *declared != hash
                 {
@@ -775,7 +767,7 @@ impl Resolver<'_> {
                         "dependency `{alias}`: the archive has SHA-256 {hash}, but tondo.toml declares {declared}"
                     ));
                 }
-                self.used.insert(key, hash);
+                self.used.insert(key, hash.to_string());
                 dir
             }
         };
@@ -795,6 +787,12 @@ fn read_lock(path: &Path) -> Result<BTreeMap<String, String>, String> {
         let (Some(source), Some(pin)) = (field("source"), field("commit").or(field("sha256"))) else {
             return Err(invalid(format!("line {}: a package needs `source` and `commit` or `sha256`", table.line)));
         };
+        // The pin names a directory of the cache, and what git is asked for.
+        let whole = match source.starts_with("git+") {
+            true => Commit::new(pin).map(|_| ()),
+            false => Sha256::new(pin).map(|_| ()),
+        };
+        whole.map_err(|e| invalid(format!("line {}: {e}", table.line)))?;
         pins.insert(source.to_string(), pin.to_string());
     }
     Ok(pins)
@@ -811,95 +809,71 @@ fn write_lock(pins: &BTreeMap<String, String>) -> String {
     text
 }
 
-fn run(command: &mut Command) -> Result<String, String> {
-    let program = command.get_program().to_string_lossy().into_owned();
-    let output =
-        command.output().map_err(|e| format!("cannot run `{program}`: {e}; install it to fetch dependencies"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("`{program}` failed: {}", stderr.trim()));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
 fn cache(kind: &str) -> Result<PathBuf, String> {
     let dir = crate::driver::cache_dir().join(kind);
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     Ok(dir)
 }
 
-/// The commit of a repository and a directory with its files at that
-/// commit; with `pinned`, that commit.
 /// Says on stderr that a package is being downloaded (toolchain 6).
 fn fetching(alias: &str, what: &str) {
     eprintln!("fetching {alias}: {what}");
 }
 
+/// The commit of a repository and a directory with its files at that
+/// commit; with `pinned`, that commit.
 fn git_checkout(
     alias: &str,
-    url: &str,
+    url: &Repository,
     reference: &Reference,
-    pinned: Option<&str>,
-) -> Result<(String, PathBuf), String> {
+    pinned: Option<Commit>,
+) -> Result<(Commit, PathBuf), String> {
     let deps = cache("deps")?;
-    if let Some(commit) = pinned {
+    if let Some(commit) = &pinned {
         let dir = deps.join(format!("git-{commit}"));
         if dir.is_dir() {
-            return Ok((commit.to_string(), dir));
+            return Ok((commit.clone(), dir));
         }
     }
-    let repository = cache("git")?.join(crate::driver::fingerprint(&[url.as_bytes()]));
+    let repository = cache("git")?.join(crate::driver::fingerprint(&[url.to_string().as_bytes()]));
     let what = match reference {
         Reference::Tag(tag) => format!("git {url}, tag {tag}"),
         Reference::Branch(branch) => format!("git {url}, branch {branch}"),
         Reference::Rev(rev) => format!("git {url}, rev {rev}"),
         Reference::Default => format!("git {url}"),
     };
-    let cloned = !repository.is_dir();
-    if cloned {
+    let there = repository.is_dir();
+    if !there {
         fetching(alias, &what);
-        let partial = repository.with_extension(format!("partial{}", std::process::id()));
-        run(Command::new("git").args(["clone", "--quiet", "--bare", url]).arg(&partial))?;
-        std::fs::rename(&partial, &repository).map_err(|e| e.to_string())?;
     }
-    let git = |args: &[&str]| run(Command::new("git").arg("-C").arg(&repository).args(args));
-    let known = |commit: &str| git(&["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_ok();
-    if pinned.is_none_or(|commit| !known(commit)) {
-        if !cloned {
+    let repository = Clone::of(url, &[], repository)?;
+    if pinned.as_ref().is_none_or(|commit| !repository.has(commit)) {
+        if there {
             fetching(alias, &what);
         }
-        git(&["fetch", "--quiet", "--force", "origin", "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"])?;
+        repository.run(&[
+            "fetch",
+            "--quiet",
+            "--force",
+            "origin",
+            "+refs/heads/*:refs/heads/*",
+            "+refs/tags/*:refs/tags/*",
+        ])?;
     }
-    let commit = match (pinned, reference) {
-        (Some(commit), _) => commit.to_string(),
-        (None, Reference::Tag(tag)) => git(&["rev-parse", &format!("refs/tags/{tag}^{{commit}}")])
-            .map_err(|_| format!("the repository has no tag `{tag}`"))?,
-        (None, Reference::Branch(branch)) => git(&["rev-parse", &format!("refs/heads/{branch}^{{commit}}")])
-            .map_err(|_| format!("the repository has no branch `{branch}`"))?,
-        (None, Reference::Rev(rev)) => git(&["rev-parse", &format!("{rev}^{{commit}}")])
-            .map_err(|_| format!("the repository has no commit `{rev}`"))?,
-        (None, Reference::Default) => git(&["rev-parse", "HEAD^{commit}"])?,
+    let commit = match pinned {
+        Some(commit) => commit,
+        None => repository.commit(reference)?,
     };
-    if !known(&commit) {
+    if !repository.has(&commit) {
         return Err(format!("the repository has no commit {commit}; `tondo update` resolves it again"));
     }
     let dir = deps.join(format!("git-{commit}"));
     if !dir.is_dir() {
         let partial = deps.join(format!(".partial-{}", std::process::id()));
         std::fs::create_dir_all(&partial).map_err(|e| e.to_string())?;
-        let mut archive = Command::new("git")
-            .arg("-C")
-            .arg(&repository)
-            .args(["archive", "--format=tar", &commit])
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot run `git`: {e}"))?;
-        let stdout = archive.stdout.take().expect("piped");
-        let extracted = Command::new("tar").arg("-x").arg("-C").arg(&partial).stdin(stdout).status();
-        let archived = archive.wait().map_err(|e| e.to_string())?;
-        if !archived.success() || !extracted.is_ok_and(|s| s.success()) {
+        if let Err(message) = repository.extract(&commit, &partial) {
             let _ = std::fs::remove_dir_all(&partial);
-            return Err(format!("cannot extract commit {commit}"));
+            return Err(message);
         }
         std::fs::rename(&partial, &dir).map_err(|e| e.to_string())?;
     }
@@ -908,46 +882,29 @@ fn git_checkout(
 
 /// The SHA-256 of an archive and the directory of its contents; with
 /// `expected`, a cached copy is used and a download must match it.
-fn archive(alias: &str, url: &str, expected: Option<&str>) -> Result<(String, PathBuf), String> {
+fn archive(alias: &str, url: &fetch::Archive, expected: Option<&Sha256>) -> Result<(Sha256, PathBuf), String> {
     let deps = cache("deps")?;
     if let Some(hash) = expected {
         let dir = deps.join(format!("sha256-{hash}"));
         if dir.is_dir() {
-            return Ok((hash.to_string(), dir));
+            return Ok((hash.clone(), dir));
         }
     }
-    fetching(alias, url);
+    fetching(alias, &url.to_string());
     let partial = deps.join(format!(".partial-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&partial);
     std::fs::create_dir_all(&partial).map_err(|e| e.to_string())?;
-    let name = url.rsplit('/').next().unwrap_or("archive").split(['?', '#']).next().unwrap_or("archive").to_string();
-    let file = partial.join(&name);
-    run(Command::new("curl")
-        .args(["--fail", "--silent", "--show-error", "--location", "--output"])
-        .arg(&file)
-        .arg(url))?;
-    let bytes = std::fs::read(&file).map_err(|e| e.to_string())?;
-    let hash = crate::hash::sha256_hex(&bytes);
+    let file = fetch::download(url, &partial)?;
+    let hash = Sha256::of(&std::fs::read(&file).map_err(|e| e.to_string())?);
     if let Some(expected) = expected
-        && expected != hash
+        && *expected != hash
     {
         let _ = std::fs::remove_dir_all(&partial);
         return Err(format!("the archive has SHA-256 {hash}, but {expected} was expected"));
     }
     let contents = partial.join("contents");
     std::fs::create_dir_all(&contents).map_err(|e| e.to_string())?;
-    if name.ends_with(".zip") {
-        run(Command::new("unzip").arg("-q").arg(&file).arg("-d").arg(&contents))?;
-    } else {
-        run(Command::new("tar").arg("-xf").arg(&file).arg("-C").arg(&contents))?;
-    }
-    // An archive usually holds one top directory, such as `zlib-1.0/`.
-    let entries: Vec<PathBuf> =
-        std::fs::read_dir(&contents).map_err(|e| e.to_string())?.filter_map(|e| e.ok().map(|e| e.path())).collect();
-    let root = match entries.as_slice() {
-        [single] if single.is_dir() => single.clone(),
-        _ => contents.clone(),
-    };
+    let root = fetch::extract(&file, &contents)?;
     let dir = deps.join(format!("sha256-{hash}"));
     if !dir.is_dir() {
         std::fs::rename(&root, &dir).map_err(|e| e.to_string())?;

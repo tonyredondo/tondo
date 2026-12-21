@@ -31,6 +31,7 @@ pub mod elide;
 pub mod embed;
 pub mod exhaust;
 pub mod explain;
+pub mod fetch;
 pub mod fmt;
 pub mod graph;
 pub mod guide;

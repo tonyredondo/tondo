@@ -11,6 +11,7 @@
 //! the cache under the hash of where it came from, never under its name.
 
 use crate::confined::Root as Below;
+use crate::fetch::{Clone, Commit, Repository};
 use crate::source::SourceMap;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -151,7 +152,7 @@ impl Roots {
                 ["R", prefix, repository, commit, directory]
                     if (prefix.is_empty() || prefix.strip_suffix('/').is_some_and(clean))
                         && (directory.is_empty() || clean(directory))
-                        && object_id(commit) =>
+                        && Commit::new(commit).is_ok() =>
                 {
                     roots.roots.push(Root {
                         prefix: prefix.to_string(),
@@ -340,11 +341,6 @@ pub fn plain(name: &str) -> bool {
     !name.contains(['\\', '\0']) && name.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
-/// Whether `commit` is the whole name of a commit, as a build writes it.
-fn object_id(commit: &str) -> bool {
-    matches!(commit.len(), 40 | 64) && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
 /// The bytes of the regular file `name` below `dir`, reached without
 /// leaving it; an empty `dir` is the directory here, as `dir.join(name)`
 /// takes it.
@@ -410,32 +406,13 @@ fn from_repository(url: &str, commit: &str, path: &str) -> Result<Vec<u8>, Strin
     let cache = crate::driver::cache_dir().join("git");
     std::fs::create_dir_all(&cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
     let repository = cache.join(crate::driver::fingerprint(&[url.as_bytes()]));
-    let ran = |command: &mut Command| -> Result<Vec<u8>, String> {
-        let output = command.output().map_err(|e| format!("cannot run `git`: {e}"))?;
-        match output.status.success() {
-            true => Ok(output.stdout),
-            false => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
-        }
-    };
-    if !repository.is_dir() {
-        let partial = repository.with_extension(format!("partial{}", std::process::id()));
-        let mut clone = Command::new("git");
-        clone.args(["clone", "--quiet", "--bare", "--filter=blob:none", "--", url]).arg(&partial);
-        ran(&mut clone).map_err(|e| format!("cannot reach {url}: {e}"))?;
-        std::fs::rename(&partial, &repository).map_err(|e| e.to_string())?;
+    let (address, id) = (Repository::new(url), Commit::new(commit)?);
+    let unreachable = |e: String| format!("cannot reach {url}: {e}");
+    let repository = Clone::of(&address, &["--filter=blob:none"], repository).map_err(unreachable)?;
+    if !repository.has(&id) {
+        repository.bring(&id, &["--filter=blob:none"]).map_err(unreachable)?;
     }
-    let git = |args: &[&str]| {
-        let mut command = Command::new("git");
-        command.arg("-C").arg(&repository).args(args);
-        ran(&mut command)
-    };
-    if git(&["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_err() {
-        // By its name, which most servers take; else all there is.
-        git(&["fetch", "--quiet", "--filter=blob:none", "origin", commit])
-            .or_else(|_| git(&["fetch", "--quiet", "--filter=blob:none", "origin", "+refs/*:refs/*"]))
-            .map_err(|e| format!("cannot reach {url}: {e}"))?;
-    }
-    git(&["show", &format!("{commit}:{path}")]).map_err(|_| format!("{url} has no {path} at {commit}"))
+    repository.file(&id, path).map_err(|_| format!("{url} has no {path} at {commit}"))
 }
 
 #[cfg(test)]

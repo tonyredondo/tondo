@@ -782,12 +782,13 @@ fn extraction_reaches_the_disk_by_a_path_only_where_it_says_why() {
 }
 
 /// What of the tools reaches the disk by a path where they use a name a
-/// dump, a recording or a build's table gives, with why: `roots.rs`, and
-/// the functions of `debug.rs`, `dap.rs` and `observe.rs` that take such a
-/// name. Those names reach the disk only below a directory held open
-/// (`confined.rs`), once `roots::clean` says a build gives them, but for
-/// those of a program that runs here, which are the user's own; a line that
-/// reaches it otherwise fails here until its reason is written.
+/// dump, a recording or a build's table gives, with why: `roots.rs`, the
+/// `fetch.rs` it brings a repository's files with, and the functions of
+/// `debug.rs`, `dap.rs` and `observe.rs` that take such a name. Those names
+/// reach the disk only below a directory held open (`confined.rs`), once
+/// `roots::clean` says a build gives them, but for those of a program that
+/// runs here, which are the user's own; a line that reaches it otherwise
+/// fails here until its reason is written.
 #[test]
 fn names_from_a_dump_reach_the_disk_by_a_path_only_where_they_say_why() {
     use common::confinement::rust_reaches;
@@ -796,7 +797,9 @@ fn names_from_a_dump_reach_the_disk_by_a_path_only_where_they_say_why() {
         ("roots.rs", "of_executable", 1, "the executable the command was given"),
         ("roots.rs", "find", 1, "a file of a program that runs here, by the name it gives, as the user's own"),
         ("roots.rs", "private", 1, "the cache's `sources`, made readable by its user alone"),
-        ("roots.rs", "from_repository", 2, "the cache's `git` and its clone of a repository, by the hash of its URL"),
+        ("roots.rs", "from_repository", 1, "the cache's `git`, where the clone of a repository is"),
+        ("fetch.rs", "of", 1, "the cache's clone of a repository, by the hash of its address"),
+        ("fetch.rs", "extract", 1, "the directory of the cache an archive was extracted in"),
         (
             "debug.rs",
             "keep_sources",
@@ -819,8 +822,9 @@ fn names_from_a_dump_reach_the_disk_by_a_path_only_where_they_say_why() {
         ),
     ];
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let sources: [Source; 4] = [
+    let sources: [Source; 5] = [
         (manifest.join("src/roots.rs"), rust_reaches, &[]),
+        (manifest.join("src/fetch.rs"), rust_reaches, &[]),
         (
             manifest.join("src/debug.rs"),
             rust_reaches,

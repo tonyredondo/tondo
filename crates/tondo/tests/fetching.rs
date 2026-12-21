@@ -1,0 +1,318 @@
+//! What a manifest, a script's header or a lock gives to the programs that
+//! fetch a package, `git`, `curl`, `tar` and `unzip`, is held here to being
+//! data: a value never reaches one of them where it reads its options. The
+//! sources that start them are held to one module, `src/fetch.rs`, or to a
+//! reason.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+/// The programs that fetch a package.
+const PROGRAMS: [&str; 4] = ["git", "curl", "tar", "unzip"];
+
+/// A directory with what the tests fetch, a repository and archives of a
+/// package `dep`, and one with stand-ins of the programs that write down
+/// what each was given before it runs.
+struct Place {
+    root: PathBuf,
+    /// The repository's address and the commit of its tag `v1`, which its
+    /// branch `main` is at too.
+    repository: String,
+    commit: String,
+}
+
+fn write(path: PathBuf, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// Runs a tool of the system in `dir`: what it printed.
+fn tool(dir: &Path, program: &str, args: &[&str]) -> String {
+    let output = common::command(program).args(args).current_dir(dir).output().unwrap();
+    assert!(output.status.success(), "{program} {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+impl Place {
+    fn new(name: &str) -> Place {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fetching").join(name);
+        let _ = std::fs::remove_dir_all(&root);
+        write(root.join("dep/tondo.toml"), "[package]\nname = \"dep\"\n");
+        write(root.join("dep/src/dep.to"), "pub fn one(): Int {\n    1\n}\n");
+        std::os::unix::fs::symlink(root.join("dep"), root.join("link")).unwrap();
+        // Two that a pattern would match as one.
+        for archive in ["dep.tar.gz", "dep[1].tar.gz", "contents"] {
+            tool(&root, "tar", &["-czf", archive, "dep"]);
+        }
+        tool(&root, "tar", &["-czf", "link.tar.gz", "link"]);
+        let repository = root.join("repository");
+        write(repository.join("tondo.toml"), "[package]\nname = \"dep\"\n");
+        write(repository.join("src/dep.to"), "pub fn one(): Int {\n    1\n}\n");
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["add", "-A"],
+            &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "commit", "-qm", "one"],
+            &["-c", "tag.gpgSign=false", "tag", "v1"],
+        ] {
+            tool(&repository, "git", args);
+        }
+        let commit = tool(&repository, "git", &["rev-parse", "HEAD"]);
+        for program in PROGRAMS {
+            let path = root.join("programs").join(program);
+            let real = tool(&root, "sh", &["-c", "command -v \"$0\" || echo /nowhere", program]);
+            // Each argument on a line, and a line with nothing else after them.
+            write(
+                path.clone(),
+                &format!(
+                    "#!/bin/sh\n{{ printf '%s\\n' {program} \"$@\"; echo ---; }} >> \"$STARTED\"\nexec {real} \"$@\"\n"
+                ),
+            );
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        Place { repository: format!("file://{}", repository.display()), commit, root }
+    }
+
+    fn archive(&self, name: &str) -> String {
+        format!("file://{}/{name}", self.root.display())
+    }
+
+    /// `tondo check` of the project, or the script, `run`, with a cache of
+    /// its own: whether it passes, what it says, and what each program was
+    /// given, the program first.
+    fn check(&self, run: &Path) -> (bool, String, Vec<Vec<String>>) {
+        let (dir, started) = match run.is_dir() {
+            true => (run, run.join("started")),
+            false => (run.parent().unwrap(), run.with_extension("started")),
+        };
+        std::fs::write(&started, "").unwrap();
+        let output = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .arg("check")
+            .arg(run)
+            .current_dir(dir)
+            .env("PATH", format!("{}:{}", self.root.join("programs").display(), std::env::var("PATH").unwrap()))
+            .env("STARTED", &started)
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stderr).into_owned() + &String::from_utf8_lossy(&output.stdout);
+        let text = std::fs::read_to_string(&started).unwrap();
+        let runs = text.split("---\n").filter(|run| !run.is_empty());
+        (output.status.success(), said, runs.map(|run| run.lines().map(str::to_string).collect()).collect())
+    }
+
+    /// A project `name` that depends on `dep`, with `lock` as its
+    /// `tondo.lock` when it is not empty.
+    fn project(&self, name: &str, dep: &str, lock: &str) -> PathBuf {
+        let project = self.root.join(name);
+        let manifest = format!("[package]\nname = \"app\"\n\n[dependencies]\ndep = {dep}\n");
+        write(project.join("tondo.toml"), &manifest);
+        write(project.join("src/main.to"), "import dep\nimport std.console\n\nconsole.println(\"{dep.one()}\")\n");
+        if !lock.is_empty() {
+            write(project.join("tondo.lock"), lock);
+        }
+        project
+    }
+}
+
+fn quote(text: &str) -> String {
+    tondo::toml::quote(text)
+}
+
+/// Whether the argument at `at` of what a program was given can only be
+/// data to it: behind the end of its options, a reference below `refs/`, or
+/// the whole name of a commit, with what git takes after it.
+fn data(run: &[String], at: usize) -> bool {
+    let argument = &run[at];
+    let commit = argument.split(['^', ':']).next().unwrap();
+    run[1..at].iter().any(|before| before == "--" || before == "--end-of-options")
+        || argument.starts_with("refs/")
+        || (matches!(commit.len(), 40 | 64) && commit.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Every key of a dependency, in a manifest and in a script, with values
+/// that a program would take for one of its options: they name nothing
+/// there, and do nothing.
+#[test]
+fn an_option_in_a_dependency_is_only_data() {
+    let place = Place::new("options");
+    let planted = place.root.join("planted");
+    // Options of curl's, one of them a file of more, and of git's.
+    let options = [
+        "-Kcurl.conf".to_string(),
+        format!("--output={}", planted.display()),
+        format!("--upload-pack=touch {};", planted.display()),
+        format!("--config=core.sshCommand=touch {}", planted.display()),
+        "--help".to_string(),
+    ];
+    let payload = format!("url = \"{}\"\noutput = \"{}\"\n", place.archive("contents"), planted.display());
+    let repository = quote(&place.repository);
+    for (index, option) in options.iter().enumerate() {
+        let value = quote(option);
+        for (key, dep) in [
+            ("url", format!("{{ url = {value} }}")),
+            ("git", format!("{{ git = {value} }}")),
+            ("tag", format!("{{ git = {repository}, tag = {value} }}")),
+            ("branch", format!("{{ git = {repository}, branch = {value} }}")),
+            ("rev", format!("{{ git = {repository}, rev = {value} }}")),
+        ] {
+            let project = place.project(&format!("{key}{index}"), &dep, "");
+            let script = place.root.join(format!("script-{key}{index}/run.to"));
+            let text = format!("// tondo: dependency dep = {dep}\n\nimport std.console\n\nconsole.println(\"\")\n");
+            write(script.clone(), &text);
+            for run in [project, script] {
+                let dir = if run.is_dir() { &run } else { run.parent().unwrap() };
+                write(dir.join("curl.conf"), &payload);
+                let (passed, said, started) = place.check(&run);
+                let what = format!("{key} = {value} in {}", run.display());
+                assert!(!passed && said.contains("dependency `dep`"), "{what}: {said}");
+                assert!(!planted.exists(), "{what} wrote a file");
+                let mut given = 0;
+                for run in &started {
+                    for (at, _) in run.iter().enumerate().skip(1).filter(|(_, argument)| argument.contains(option)) {
+                        given += 1;
+                        assert!(data(run, at), "{what}: {} reads it as an option: {run:?}", run[0]);
+                    }
+                }
+                assert!(given > 0, "{what}: no program was given it: {started:?}");
+            }
+        }
+    }
+}
+
+/// A pin of `tondo.lock` names a directory of the cache and what git is
+/// asked for: only a whole commit, or a whole SHA-256, is one.
+#[test]
+fn a_pin_is_a_whole_commit_or_sha_256() {
+    let place = Place::new("pins");
+    let (commit, repository) = (&place.commit, &place.repository);
+    let elsewhere = format!("{commit}/../../../../../dep");
+    let git = format!("{{ git = {}, tag = \"v1\" }}", quote(repository));
+    let url = place.archive("dep.tar.gz");
+    let archive = format!("{{ url = {} }}", quote(&url));
+    for (index, pin) in ["HEAD", "v1", &commit[..8], "--help", "--batch-check", "", &elsewhere].iter().enumerate() {
+        for (kind, dep, source, field) in
+            [("git", &git, format!("git+{repository}?tag=v1"), "commit"), ("archive", &archive, url.clone(), "sha256")]
+        {
+            let lock = format!("version = 1\n\n[[package]]\nsource = {}\n{field} = {}\n", quote(&source), quote(pin));
+            let project = place.project(&format!("{kind}{index}"), dep, &lock);
+            // What the pin would be joined to, for one that leaves it.
+            std::fs::create_dir_all(project.join("cache/tondo/deps").join(format!("git-{commit}"))).unwrap();
+            let (passed, said, started) = place.check(&project);
+            assert!(!passed && started.is_empty(), "{field} = {pin:?}: started {started:?}, and said {said}");
+            let advice =
+                said.contains("tondo.lock: line 3: ") && said.contains("; delete it to fetch the dependencies");
+            assert!(advice, "{field} = {pin:?}: {said}");
+        }
+    }
+}
+
+/// What dependencies of every kind give to each program is data there, and
+/// they are fetched as before: also an address that curl would take for a
+/// pattern, and one whose last part is a name `tondo` uses.
+#[test]
+fn every_value_reaches_its_program_as_data() {
+    let place = Place::new("data");
+    let repository = quote(&place.repository);
+    let git = |rest: &str| format!("{{ git = {repository}{rest} }}");
+    let url = |name: &str| format!("{{ url = {} }}", quote(&place.archive(name)));
+    let short = &place.commit[..8];
+    let deps = [
+        git(""),
+        git(", tag = \"v1\""),
+        git(", branch = \"main\""),
+        git(", rev = \"main\""),
+        git(&format!(", rev = \"{short}\"")),
+        git(&format!(", rev = \"{}\"", place.commit)),
+        url("dep.tar.gz"),
+        url("dep[1].tar.gz"),
+        url("contents"),
+    ];
+    let mut programs = std::collections::BTreeSet::new();
+    for (index, dep) in deps.iter().enumerate() {
+        let project = place.project(&format!("project{index}"), dep, "");
+        let mut fetched = Vec::new();
+        // The second time from the lock it wrote, with nothing in the cache.
+        for time in ["resolved", "pinned"] {
+            let _ = std::fs::remove_dir_all(project.join("cache"));
+            let (passed, said, started) = place.check(&project);
+            assert!(passed && !started.is_empty(), "{dep}, {time}: {said}");
+            fetched.extend(started);
+        }
+        let values = [place.repository.as_str(), "file://", "v1", "main", short];
+        let mut given = 0;
+        for run in &fetched {
+            programs.insert(run[0].clone());
+            for (at, argument) in run.iter().enumerate().skip(1) {
+                // The programs' own paths are below the cache.
+                if values.iter().any(|value| argument.contains(value)) && !argument.contains("/cache/tondo/") {
+                    given += 1;
+                    assert!(data(run, at), "{dep}: `{argument}` is where {} reads its options: {run:?}", run[0]);
+                }
+            }
+        }
+        assert!(given >= 2, "{dep}: its values are in what the programs were given: {fetched:?}");
+    }
+    assert!(["git", "curl", "tar"].iter().all(|program| programs.contains(*program)), "{programs:?}");
+}
+
+/// An archive whose one entry is a link holds no package: the link may lead
+/// to any directory here.
+#[test]
+fn a_link_is_no_package() {
+    let place = Place::new("link");
+    let project = place.project("project", &format!("{{ url = {} }}", quote(&place.archive("link.tar.gz"))), "");
+    let (passed, said, _) = place.check(&project);
+    assert!(!passed && said.contains("the archive holds only a link, `link`"), "{said}");
+    let kept = std::fs::read_dir(project.join("cache/tondo/deps")).unwrap();
+    let kept: Vec<_> = kept.map(|entry| entry.unwrap().file_name()).collect();
+    assert!(!kept.iter().any(|name| name.to_string_lossy().starts_with("sha256-")), "{kept:?}");
+}
+
+/// Only `src/fetch.rs`, whose types say what an address, a revision and a
+/// pin may be, starts these programs with what a manifest, a script, a lock
+/// or a table of sources gives. Each other start of one is here with what
+/// it gives, and a new one fails until its reason is written.
+#[test]
+fn only_one_module_fetches_packages() {
+    // Each source, how many starts it has, and where its values come from.
+    let reasons: &[(&str, usize, &str)] = &[
+        ("affected.rs", 1, "`git diff` against the revision of the command line"),
+        ("bisect.rs", 1, "`git` over the commits between the revisions of the command line"),
+        ("built.rs", 1, "`git status`, with nothing given"),
+        ("driver.rs", 4, "the revision of the command line, and the commit git gave for it"),
+        ("observe.rs", 1, "`git merge-base` of commits of a table, whole ones by `Roots::parse`"),
+        ("roots.rs", 1, "`git` asked for the address and the root of the project, with nothing given"),
+        ("runner/series.rs", 2, "the revisions of the command line, and the commits git gave for them"),
+    ];
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let (mut found, mut pending) = (Vec::new(), vec![sources.clone()]);
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            let name = path.strip_prefix(&sources).unwrap().display().to_string();
+            if name == "fetch.rs" || path.extension().is_none_or(|extension| extension != "rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            // Its own tests make the repositories they read.
+            let code = text.split("\n#[cfg(test)]\nmod ").next().unwrap();
+            // Spelled in two, so that this line is not a start in a test.
+            let starts = |program| code.matches(&format!(concat!("Command::", "new(\"{}\")"), program)).count();
+            match PROGRAMS.iter().map(starts).sum() {
+                0 => {}
+                count => found.push((name, count)),
+            }
+        }
+    }
+    found.sort();
+    let listed: Vec<(String, usize)> = reasons.iter().map(|(name, count, _)| (name.to_string(), *count)).collect();
+    assert_eq!(
+        found, listed,
+        "what starts {PROGRAMS:?} with what a package says goes through `fetch.rs`; anything else is listed here with where its values come from"
+    );
+}

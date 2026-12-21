@@ -14602,3 +14602,24 @@ one, both with a body given on too, and a multipart `POST`. A test of
 through a directory held open, and holds them to a list that says why each
 path is the program's, not a request's: a new one fails there until it
 says so.
+
+## What a package says reaches the programs that fetch it as data
+
+`git`, `curl`, `tar` and `unzip` bring a dependency here, and read what a
+manifest and `tondo.lock` say of it as data, never as options of theirs.
+One module, `fetch.rs`, starts them for `deps.rs` and `roots.rs`. An
+address goes behind `--`, a `rev` behind `--end-of-options`, which `git
+rev-parse` knows since 2.30, a tag and a branch below `refs/`, and a
+commit is checked to be a whole one. `curl` takes the address as it is
+written, not as a pattern of several.
+
+A pin names a directory of the cache, so `tondo.lock` takes only what
+`tondo` writes there: a commit of 40 or 64 hexadecimal digits, or a
+SHA-256 of 64. Any other, as `HEAD` or an abbreviated commit, is an error
+at its line that says to delete the lock. An archive whose one entry is a
+link is refused, as the link would be taken for the package's directory.
+
+`tests/fetching.rs` puts stand-ins of the four programs on `PATH`, which
+write down what they are given, and checks that no value of a manifest, a
+script or a lock is where one reads its options. It also holds every start
+of the four in the sources to `fetch.rs` or to a reason.
