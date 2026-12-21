@@ -6,7 +6,7 @@ import std.console
 // its value (13.8), so nothing refuses it; a place with steps that its value
 // changes is E1403, as errors/reserved_place_change holds. An `Int`, an
 // array that holds a count, a type that takes `+` by `Additive`, the same
-// in a loop, and a binding a closure captures.
+// in a loop, and a binding a closure captures, of either kind.
 
 type Money = { cents: Int }
 
@@ -57,7 +57,12 @@ fn main() {
         count += bump(var count)
         count
     }
-    console.println("{n} {xs} {wallet.cents} {total} {rows} {add()}")
+    var purse = Money { cents: 1 }
+    let change = () {
+        purse += pay(var purse)
+        purse.cents
+    }
+    console.println("{n} {xs} {wallet.cents} {total} {rows} {add()} {change()}")
 }
 
-// expect-stdout: 3 [6, 7] 55 6 [3, 3] 3
+// expect-stdout: 3 [6, 7] 55 6 [3, 3] 3 6

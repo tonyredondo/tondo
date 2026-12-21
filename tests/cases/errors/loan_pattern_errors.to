@@ -48,6 +48,19 @@ fn main() {
     }
     let pairs = [(1, 2)]
     for (a, mut b) in pairs {}
+    // The same of a collection that a closure captured.
+    var kept = [1, 2]
+    let raise = () {
+        for mut value in kept {
+            value += kept.length()
+            let count = () => kept.length()
+            kept[0] = count()
+        }
+        for ref value in kept {
+            kept.push(value)
+        }
+    }
+    raise()
 }
 
 // expect-error: E1411 lending its elements as `mut` or `var` changes `values`, which is a `ref` loan
@@ -64,4 +77,8 @@ fn main() {
 // expect-error: E1411 `push` can change the length of `row`, a `mut` binding that keeps its extent; bind it as `var row`
 // expect-error: E1411 lending its elements as `mut` or `var` changes `pairs`
 // expect-error: E1403 `self.items` is lent to the `mut` or `var` bindings of the loop until it ends
+// expect-error: E1403 `kept` is lent to the `mut` or `var` bindings of the loop until it ends; reach its elements through them
+// expect-error: E1403 `kept` is lent to the `mut` or `var` bindings of the loop until it ends; reach its elements through them
+// expect-error: E1403 `kept` is lent to the `mut` or `var` bindings of the loop until it ends; reach its elements through them
+// expect-error: E1403 `kept` is lent to the `ref` bindings of the loop until it ends, so it cannot change inside it
 // expect-warning: W1002 `value` is never used: write `_` instead, or `_value` to hold its value until the block ends

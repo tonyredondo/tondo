@@ -1080,6 +1080,7 @@ impl<'a> Checker<'a> {
                 let span = value.span.to(segment.span);
                 value = self.field_access(value, FieldRef::Name(&segment.name), segment.span, span);
             }
+            self.check_lent_read(cx, &value, value.span);
             return value;
         }
         if let Some(local) = self.lookup(cx, &first.name) {
@@ -1092,12 +1093,7 @@ impl<'a> Checker<'a> {
                 let span = value.span.to(segment.span);
                 value = self.field_access(value, FieldRef::Name(&segment.name), segment.span, span);
             }
-            if let Some(place) = hir::Place::of(value.clone())
-                && let Some((lent, true)) = lent_conflict(cx, &place)
-            {
-                let lent = self.place_name(cx, lent);
-                self.lent_error(&lent, true, value.span);
-            }
+            self.check_lent_read(cx, &value, value.span);
             return value;
         }
         // In a template, a name that is no binding is a field of its data,

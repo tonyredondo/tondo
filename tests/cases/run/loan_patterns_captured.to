@@ -1,0 +1,75 @@
+// A `for` whose bindings borrow the elements of a collection that a closure
+// captured borrows the closure's own copy, as one of a local does.
+import std.console
+
+type Shelf = {
+    items: Array[Int]
+    more: Array[Int]
+    offset: Int
+}
+
+fn main() {
+    var xs = [1, 2, 3]
+    var ages = ["ada": 1, "bob": 2]
+    var shelf = Shelf { items: [1, 2], more: [5], offset: 10 }
+    var groups = ["a": [1, 2], "b": [3]]
+    var grid = [[1], [2, 3]]
+    let run = () {
+        for mut x in xs {
+            x *= 10
+        }
+        for ref x in xs {
+            console.println("x {x}")
+        }
+        for (key, mut age) in ages {
+            if key == "bob" {
+                age += 40
+            }
+        }
+        // Another field of the same capture is free, to change and to read.
+        for mut item in shelf.items {
+            item += shelf.offset
+            shelf.more.push(item)
+            shelf.offset += 1
+        }
+        for ref item in shelf.more {
+            console.println("more {item}")
+        }
+        for var row in grid {
+            row.push(row.length())
+        }
+        for mut cell in grid[xs.length() - 2] {
+            cell += 100
+        }
+        for (_, mut list) in groups {
+            for mut n in list {
+                n += 7
+            }
+        }
+        // An entry, which the loop adds when the map has none.
+        for mut n in groups["c", default: [4]] {
+            n += 1
+        }
+        for mut x in xs {
+            let twice = () => shelf.offset * 2
+            x += twice()
+        }
+        console.println("{xs} {ages} {groups}")
+        console.println("{shelf.items} {shelf.more} {shelf.offset} {grid}")
+    }
+    run()
+    // The bindings captured are as they were.
+    console.println("{xs} {ages} {groups}")
+    console.println("{shelf.items} {shelf.more} {shelf.offset} {grid}")
+}
+
+// expect-stdout: x 10
+// expect-stdout: x 20
+// expect-stdout: x 30
+// expect-stdout: more 5
+// expect-stdout: more 11
+// expect-stdout: more 13
+// expect-stdout: [34, 44, 54] [ada: 1, bob: 42] [a: [8, 9], b: [10], c: [5]]
+// expect-stdout: [11, 13] [5, 11, 13] 12 [[1, 1], [102, 103, 102]]
+// expect-stdout: [1, 2, 3] [ada: 1, bob: 2] [a: [1, 2], b: [3]]
+// expect-stdout: [1, 2] [5] 10 [[1], [2, 3]]

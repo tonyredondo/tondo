@@ -725,10 +725,6 @@ impl<'a> Checker<'a> {
                         return Some(Self::error_expr(span));
                     }
                     Some(local) => {
-                        if let Some((lent, _)) = parent.lent.iter().find(|(place, e)| place.local == local && *e) {
-                            let lent = self.place_name(parent, lent);
-                            self.lent_error(&lent, true, span);
-                        }
                         let ty = parent.locals[local.0 as usize].ty;
                         let mutable = parent.mutable[local.0 as usize] && Some(local) != parent.env;
                         (Self::mk(hir::ExprKind::Local(local), ty, span), mutable)
@@ -739,6 +735,7 @@ impl<'a> Checker<'a> {
                         (source, mutable)
                     }
                 };
+                self.check_lent_read(parent, &source, span);
                 // A defer block is no value that outlives its scope.
                 if !cx.unsafe_body && !cx.deferred && self.holds_pointer(source.ty) {
                     let message = format!(

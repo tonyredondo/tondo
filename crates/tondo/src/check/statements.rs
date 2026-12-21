@@ -2151,20 +2151,36 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// A place as written, such as `self.items`.
-    pub(super) fn place_name(&self, cx: &FnCx, place: &hir::Place) -> String {
-        let mut ty = cx.locals[place.local.0 as usize].ty;
-        let mut name = cx.locals[place.local.0 as usize].name.clone();
-        let mut path = &place.path[..];
-        // In a closure, a capture is a field of its environment, whose
-        // record has no fields while the body is checked: it is named as
-        // the binding it captures.
+    /// The name and type of the binding a place is of, and the steps from
+    /// it. In a closure, a capture is a field of its environment, whose
+    /// record has no fields while the body is checked: the binding is the
+    /// one it captures.
+    fn place_root<'c>(cx: &'c FnCx, place: &'c hir::Place) -> (&'c str, Ty, &'c [hir::PlaceStep]) {
         if Some(place.local) == cx.env
-            && let Some((hir::PlaceStep::Field(index), rest)) = path.split_first()
+            && let Some((hir::PlaceStep::Field(index), rest)) = place.path.split_first()
         {
             let capture = &cx.captures[*index as usize];
-            (name, ty, path) = (capture.name.clone(), capture.ty, rest);
+            return (&capture.name, capture.ty, rest);
         }
+        let local = &cx.locals[place.local.0 as usize];
+        (&local.name, local.ty, &place.path)
+    }
+
+    /// Reports a read of a place that overlaps a collection lent to the
+    /// `mut` or `var` bindings of an enclosing `for`.
+    pub(super) fn check_lent_read(&mut self, cx: &FnCx, value: &hir::Expr, span: Span) {
+        if let Some(place) = hir::Place::of(value.clone())
+            && let Some((lent, true)) = lent_conflict(cx, &place)
+        {
+            let lent = self.place_name(cx, lent);
+            self.lent_error(&lent, true, span);
+        }
+    }
+
+    /// A place as written, such as `self.items`.
+    pub(super) fn place_name(&self, cx: &FnCx, place: &hir::Place) -> String {
+        let (name, mut ty, path) = Self::place_root(cx, place);
+        let mut name = name.to_string();
         for step in path {
             match step {
                 hir::PlaceStep::Field(index) => {
@@ -2239,10 +2255,10 @@ impl<'a> Checker<'a> {
 
     /// An expression reading a place.
     pub(super) fn place_read(&mut self, cx: &FnCx, place: &hir::Place, span: Span) -> hir::Expr {
-        let ty = cx.locals[place.local.0 as usize].ty;
+        let (_, ty, path) = Self::place_root(cx, place);
         // A map's entry is found, or added, where the place is.
-        if place.path.iter().any(|step| matches!(step, hir::PlaceStep::Entry { .. })) {
-            let ty = place.path.iter().fold(ty, |ty, step| match (step, self.types.kind(self.types.repr(ty))) {
+        if path.iter().any(|step| matches!(step, hir::PlaceStep::Entry { .. })) {
+            let ty = path.iter().fold(ty, |ty, step| match (step, self.types.kind(self.types.repr(ty))) {
                 (hir::PlaceStep::Field(index), _) => {
                     self.types.components(ty).map_or(Ty::ERROR, |c| c[*index as usize])
                 }
@@ -2252,8 +2268,13 @@ impl<'a> Checker<'a> {
             });
             return Self::mk(hir::ExprKind::PlaceValue(place.clone()), ty, span);
         }
-        let mut value = Self::mk(hir::ExprKind::Local(place.local), ty, span);
-        for step in &place.path {
+        let mut value = Self::mk(hir::ExprKind::Local(place.local), cx.locals[place.local.0 as usize].ty, span);
+        if let Some(hir::PlaceStep::Field(index)) = place.path.first()
+            && path.len() < place.path.len()
+        {
+            value = Self::mk(hir::ExprKind::Field(Box::new(value), *index), ty, span);
+        }
+        for step in path {
             value = match step {
                 hir::PlaceStep::Field(index) => {
                     let ty = self.types.components(value.ty).map_or(Ty::ERROR, |c| c[*index as usize]);
