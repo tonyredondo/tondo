@@ -835,6 +835,26 @@ test served {
     }
 }
 
+/// `serveLogged` and `converseLogged` are `serve` and `converse` with the
+/// log passed on, copies so that a server without one runs its own code: a
+/// change to one is made to the other.
+#[test]
+fn the_servers_loops_and_their_logged_copies_are_alike() {
+    let server = include_str!("../std/http/server.to");
+    let function = |name: &str| {
+        let from = server.find(&format!("\nfn {name}(")).unwrap_or_else(|| panic!("no function {name}"));
+        let text = &server[from..];
+        let whole = &text[..text.find("\n}\n").unwrap()];
+        whole.split_whitespace().collect::<String>()
+    };
+    for name in ["serve", "converse"] {
+        let logged = function(&format!("{name}Logged"));
+        assert!(logged.contains("log:__io.Writer"), "{logged}");
+        let same = logged.replace("log:__io.Writer", "").replace("Logged", "").replace(",log)", ")");
+        assert_eq!(same.replace(",,", ",").replace(",)", ")"), function(name), "`{name}` and `{name}Logged` differ");
+    }
+}
+
 /// A proxy that answers a request for a whole URL itself, with what it was
 /// asked, and opens a tunnel for `CONNECT`; what it was asked to connect to
 /// goes in `asked`.
