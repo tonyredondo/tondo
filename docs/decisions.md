@@ -13621,9 +13621,17 @@ A client that leaves before its response cancels the handler's task, whose
 uses for it, `499`, is not HTTP's. `Reply.events` sends its events from the
 task that answers, so its line comes when they end and says how long they
 took; the other replies are ready when their status and headers go to the
-connection, which sends the rest of a stream or a file after. The issue
-also asked whether a spinner of `std.cli.progress` should show each request
-in flight on a terminal. It draws on standard output and checks that one,
-writes `label: count` when it is no terminal, and starts a task for each
-spinner; an example's middleware could not show the status either. The log
-writes plain lines everywhere.
+connection, which sends the rest of a stream or a file after.
+
+The path is written with each byte outside ASCII as `%XX`. As it arrived, a
+client could put U+009B in the line, which starts a sequence of a terminal,
+or U+2028, which some viewers take for the end of the line. HTTP's library
+refuses the control characters of ASCII in a path and in a method, over
+HTTP/1.1 and HTTP/2, which the test that sends every byte holds, so none is
+escaped here.
+
+The issue also asked whether a spinner of `std.cli.progress` should show
+each request in flight on a terminal. It draws on standard output and
+checks that one, writes `label: count` when it is no terminal, and starts a
+task for each spinner; an example's middleware could not show the status
+either. The log writes plain lines everywhere.

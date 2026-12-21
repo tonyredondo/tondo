@@ -2,6 +2,7 @@
 // request's answer.
 
 import std.console as __console
+import std.encoding as __encoding
 import std.internal.codec as codecNative
 import std.internal.http as httpNative
 import std.io as __io
@@ -13,12 +14,13 @@ import std.time as __time
 /// Writes to standard error, or to `output`, a line for each request the
 /// app answers: its method, its path without the query, the status that
 /// went out, and the time from when a task took the request until its
-/// response was ready, by the monotonic clock: `GET /files 200 480µs`. The
-/// status is the one the client gets, which a middleware does not always
-/// see, as a panic's `500` or a file's `206` and `304`; `-` when the client
-/// left first. `Reply.events` is ready when its events end. It logs in
-/// `listen`, `start` and `client`, not in an app given to `mount`; a server
-/// without it does no work for it.
+/// response was ready, by the monotonic clock: `GET /files 200 480µs`. Each
+/// byte of the path outside ASCII is written as `%XX`, so the line holds no
+/// control characters. The status is the one the client gets, which a
+/// middleware does not always see, as a panic's `500` or a file's `206` and
+/// `304`; `-` when the client left first. `Reply.events` is ready when its
+/// events end. It logs in `listen`, `start` and `client`, not in an app
+/// given to `mount`; a server without it does no work for it.
 ///
 /// ```tondo
 /// import std.http
@@ -479,10 +481,28 @@ fn answerLogged(
         let status = httpNative.requestStatus(incoming)
         let sent = if status == 0 { "-" } else { "{status}" }
         let took = __time.microseconds((started.elapsed().nanoseconds() + 500) / 1000)
-        let (method, path) = (httpNative.requestMethod(incoming), httpNative.requestPath(incoming))
+        let (method, path) = (
+            httpNative.requestMethod(incoming),
+            asciiPath(httpNative.requestPath(incoming)),
+        )
         _ = log.write("{method} {path} {sent} {took}\n")
     }
     answer(incoming, handler)
+}
+
+/// A path with each byte outside ASCII as `%XX`: U+009B starts a sequence
+/// of a terminal, and U+2028 ends a line for some viewers. A request with a
+/// control character of ASCII in its path or its method never gets here,
+/// as the library of HTTP refuses it.
+fn asciiPath(path: String): String {
+    if path.length() == path.byteLength() {
+        return path
+    }
+    path
+        .chars()
+        .map(c => if c.code() < 0x80 { "{c}" } else { __encoding.urlEncode("{c}") })
+        .collect()
+        .join("")
 }
 
 fn answer(incoming: httpNative.Native, handler: fn(Request): Reply ! Problem) {

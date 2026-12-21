@@ -5433,9 +5433,10 @@ pub alias TlsVersion = net.TlsVersion
   el primero añadido es el exterior. `mount` añade las rutas de otra app bajo
   un prefijo, con el middleware de esa app solo alrededor de ellas.
 - `App.accessLog` escribe en la salida de error, o en `output`, una línea por
-  cada petición que atiende la app: el método, el path tal como llegó y sin la
-  query, el estado que envió el servidor y el tiempo desde que una tarea toma
-  la petición hasta que su respuesta está lista, medido con el reloj
+  cada petición que atiende la app: el método, el path sin la query, con cada
+  byte fuera de ASCII escrito como `%XX`, así que la línea no lleva caracteres
+  de control, el estado que envió el servidor y el tiempo desde que una tarea
+  toma la petición hasta que su respuesta está lista, medido con el reloj
   monotónico (14.3) y redondeado a microsegundos: `GET /files 200 480µs`. El
   estado es el que recibe el cliente, también el `404` o el `405` de un path
   sin ruta, el `500` de un pánico o de un estado que no es válido, los `206`,

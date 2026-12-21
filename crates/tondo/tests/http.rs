@@ -715,6 +715,136 @@ fn access_logged(line: &str) -> bool {
         if method.bytes().all(|b| b.is_ascii_uppercase()) && path.starts_with('/') && status(code) && time(took))
 }
 
+/// A program that runs, and the lines of its standard error, which is not
+/// buffered, as they come.
+fn started(name: &str, program: &str) -> (std::process::Child, std::sync::mpsc::Receiver<String>) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.to"), program).unwrap();
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["run", "main.to"])
+        .current_dir(&dir)
+        .env("TONDO_RT_CHECK_LEAKS", "1")
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Whoever waits for a line gives up after a build's margin, so that
+    // what never comes is a failure and not a hang.
+    let (lines, received) = std::sync::mpsc::channel();
+    let stderr = child.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            let _ = lines.send(line);
+        }
+    });
+    (child, received)
+}
+
+/// Whether the app answered a request with a `404`, sent as its bytes over
+/// HTTP/1.1 or HTTP/2, and not the library of the protocol with a refusal.
+fn answered_404(address: &str, method: &[u8], path: &[u8], http2: bool) -> bool {
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(180))).unwrap();
+    if !http2 {
+        stream
+            .write_all(&[method, b" ", path, b" HTTP/1.1\r\nhost: here\r\nconnection: close\r\n\r\n"].concat())
+            .unwrap();
+        let mut answer = Vec::new();
+        // One it refuses may end in a reset.
+        let _ = stream.read_to_end(&mut answer);
+        return answer.starts_with(b"HTTP/1.1 404 ");
+    }
+    // The client's preface, its empty SETTINGS and the request's HEADERS,
+    // whose fields are literals without Huffman (RFC 7541, 6.2.2).
+    let mut fields = Vec::new();
+    for (name, value) in [(&b":method"[..], method), (b":scheme", b"http"), (b":authority", b"here"), (b":path", path)]
+    {
+        fields.extend([&[0, name.len() as u8], name, &[value.len() as u8], value].concat());
+    }
+    let headers = [&[0, 0, fields.len() as u8, 1, 5, 0, 0, 0, 1], &fields[..]].concat();
+    stream.write_all(&[b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0", &headers[..]].concat()).unwrap();
+    loop {
+        let mut head = [0; 9];
+        if stream.read_exact(&mut head).is_err() {
+            return false;
+        }
+        let mut payload = vec![0; u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize];
+        if stream.read_exact(&mut payload).is_err() {
+            return false;
+        }
+        match head[3] {
+            // HEADERS, which start with `:status: 404` of the static table.
+            1 => return payload[0] == 0x80 | 13,
+            // RST_STREAM and GOAWAY.
+            3 | 7 => return false,
+            _ => {}
+        }
+    }
+}
+
+/// A line of `App.accessLog` is one line whatever a client sends: a byte of
+/// the path that is not ASCII is written as `%XX`, and no control character
+/// gets as far as the app, in the path or in the method, over HTTP/1.1 or
+/// HTTP/2. Each byte is tried in both, and the characters whose UTF-8 a
+/// terminal or a viewer may take for a control or for the end of a line.
+#[test]
+fn no_byte_a_client_sends_reaches_the_access_log_raw() {
+    let program = r#"import std.console
+import std.http
+
+fn main(): !http.HttpError {
+    var app = http.App()
+    app.accessLog()
+    let server = app.start()?
+    console.eprintln(server.address())
+    _ = console.readLine()
+    server.stop()
+}
+"#;
+    let (mut child, received) = started("http_access_log_bytes", program);
+    let address = received.recv_timeout(Duration::from_secs(180)).unwrap();
+    let c1 = (0x80..=0xbf).map(|byte| vec![0xc2, byte]);
+    let marks = ["\u{e9}", "\u{2028}", "\u{202e}", "\u{1f600}"].map(|text| text.as_bytes().to_vec());
+    let pieces: Vec<Vec<u8>> = (0..=255).map(|byte| vec![byte]).chain(c1).chain(marks).collect();
+    let visible = |bytes: &[u8]| -> String {
+        let one = |b: &u8| if (0x21..=0x7e).contains(b) { (*b as char).to_string() } else { format!("%{b:02X}") };
+        bytes.iter().map(one).collect()
+    };
+    let mut expected = Vec::new();
+    for http2 in [false, true] {
+        for piece in &pieces {
+            let path = [b"/a", &piece[..], b"z"].concat();
+            if answered_404(&address, b"GET", &path, http2) {
+                // The query is left out, and a fragment never counts.
+                let end = path.iter().position(|b| matches!(b, b'?' | b'#')).unwrap_or(path.len());
+                expected.push(format!("GET {} 404", visible(&path[..end])));
+            }
+            let method = [b"G", &piece[..], b"T"].concat();
+            if answered_404(&address, &method, b"/method", http2) {
+                assert!(method.iter().all(u8::is_ascii_graphic), "{method:?} got through");
+                expected.push(format!("{} /method 404", visible(&method)));
+            }
+        }
+        // What a client may send is answered: the letters, and UTF-8.
+        for sent in
+            ["GET /aez 404", "GET /a%C3%A9z 404", "GET /a%C2%9Bz 404", "GET /a%E2%80%A8z 404", "GET /method 404"]
+        {
+            assert!(expected.iter().any(|line| line == sent), "{sent} was refused");
+        }
+    }
+    drop(child.stdin.take());
+    let mut logged: Vec<String> =
+        received.iter().map(|line| line.rsplit_once(' ').map_or(line.clone(), |(head, _)| head.to_string())).collect();
+    assert!(child.wait().unwrap().success(), "{}", logged.join("\n"));
+    logged.sort_unstable();
+    expected.sort_unstable();
+    let missing: Vec<&String> = expected.iter().filter(|line| !logged.contains(line)).take(5).collect();
+    let others: Vec<&String> = logged.iter().filter(|line| !expected.contains(line)).take(5).collect();
+    assert!(logged == expected, "not in the log: {missing:?}; not expected there: {others:?}");
+}
+
 /// `App.accessLog()` writes to standard error, and a request whose client
 /// left before its response has its line, with `-` for the status, once
 /// its handler is cancelled.
@@ -742,28 +872,7 @@ fn main(): !http.HttpError {
     server.stop()
 }
 "#;
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("http_access_log");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("main.to"), program).unwrap();
-    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
-        .args(["run", "main.to"])
-        .current_dir(&dir)
-        .env("TONDO_RT_CHECK_LEAKS", "1")
-        .stdin(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    // Standard error is not buffered: each line arrives when it is written.
-    // The timeout only turns what never comes into a failure instead of a
-    // hang, with a build's margin.
-    let (lines, received) = std::sync::mpsc::channel();
-    let stderr = child.stderr.take().unwrap();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            let _ = lines.send(line);
-        }
-    });
+    let (mut child, received) = started("http_access_log", program);
     let line = || received.recv_timeout(Duration::from_secs(180)).unwrap();
     let address = line();
     let mut kept = TcpStream::connect(&address).unwrap();

@@ -2342,12 +2342,13 @@ pub fn App.accessLog(mut self, output: io.Writer? = none)
 Writes to standard error, or to `output`, a line for each request the
 app answers: its method, its path without the query, the status that
 went out, and the time from when a task took the request until its
-response was ready, by the monotonic clock: `GET /files 200 480µs`. The
-status is the one the client gets, which a middleware does not always
-see, as a panic's `500` or a file's `206` and `304`; `-` when the client
-left first. `Reply.events` is ready when its events end. It logs in
-`listen`, `start` and `client`, not in an app given to `mount`; a server
-without it does no work for it.
+response was ready, by the monotonic clock: `GET /files 200 480µs`. Each
+byte of the path outside ASCII is written as `%XX`, so the line holds no
+control characters. The status is the one the client gets, which a
+middleware does not always see, as a panic's `500` or a file's `206` and
+`304`; `-` when the client left first. `Reply.events` is ready when its
+events end. It logs in `listen`, `start` and `client`, not in an app
+given to `mount`; a server without it does no work for it.
 
 ```tondo
 import std.http
