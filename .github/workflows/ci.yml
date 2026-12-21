@@ -44,19 +44,19 @@ jobs:
     # A test that hangs fails the job instead of holding a runner for hours.
     timeout-minutes: 150
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Every build of the cases does not fit in what the runner leaves free.
       - if: runner.os == 'Linux'
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
       # The .NET SDK alone, which the line above takes with the rest, for the
       # profiler of .NET in tests/dotnet.
       - if: runner.os == 'Linux' && contains(matrix.run, 'workspace')
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: 8.0.x
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: test-${{ matrix.target }}
           save-if: ${{ contains(matrix.run, 'workspace') }}
@@ -132,7 +132,7 @@ jobs:
       - if: failure()
         run: .github/scripts/diagnose.sh "$RUNNER_TEMP/dumps"
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dumps-${{ matrix.target }}-${{ strategy.job-index }}
           path: ${{ runner.temp }}/dumps
@@ -149,7 +149,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
@@ -166,14 +166,14 @@ jobs:
           echo "commit=$base" >> "$GITHUB_OUTPUT"
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: build-times
       - uses: ./.github/actions/runtime
         with:
           label: ubuntu-22.04-x86_64-linux-gnu-release
       # The tondo of that commit, built once for each commit.
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/tondo/compiler/${{ steps.base.outputs.commit }}
           key: base-compiler-${{ steps.base.outputs.commit }}
@@ -200,7 +200,7 @@ jobs:
       - if: ${{ !cancelled() && github.event_name == 'push' }}
         run: mkdir -p ~/.cache/tondo/compiler/${{ github.sha }} && cp target/release/tondo ~/.cache/tondo/compiler/${{ github.sha }}/
       - if: ${{ !cancelled() && github.event_name == 'push' }}
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/tondo/compiler/${{ github.sha }}
           key: base-compiler-${{ github.sha }}
@@ -222,10 +222,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: ./.github/actions/runtime
         with:
           label: ${{ matrix.os }}-${{ matrix.target }}
@@ -246,7 +246,7 @@ jobs:
           save: true
       # The way in that the README and AGENTS.md give.
       - run: sh dist/install.sh "$RUNNER_TEMP/bin"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tondo-${{ matrix.target }}
           path: dist/tondo-${{ matrix.target }}.tar.gz
@@ -272,19 +272,19 @@ jobs:
     # A hang under emulation fails the job instead of holding it for hours.
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
       # A version of its own, rather than the latest, which the action
       # reads from ziglang.org's index, at times not even JSON.
       # Without its cache, which kept one entry for each run and filled
       # Actions' cache: zig compiles a few files of C here.
-      - uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.0
           use-cache: false
-      - uses: docker/setup-qemu-action@v3
-      - uses: Swatinem/rust-cache@v2
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: ./.github/actions/runtime
         with:
           label: across-${{ matrix.os }}-${{ matrix.arch }}
@@ -324,10 +324,10 @@ jobs:
     # A hang fails the job instead of holding it for hours.
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: musl-${{ matrix.target }}
           save-if: ${{ contains(matrix.run, 'workspace') }}
@@ -366,7 +366,7 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work -v "$GITHUB_STEP_SUMMARY:/summary" -e GITHUB_STEP_SUMMARY=/summary
           alpine sh .github/scripts/diagnose.sh target/ci-dumps
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dumps-${{ matrix.target }}-musl-${{ strategy.job-index }}
           path: target/ci-dumps
@@ -390,10 +390,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: ./.github/actions/runtime
         with:
           label: alpine-${{ matrix.target }}
@@ -412,7 +412,7 @@ jobs:
         with:
           label: alpine-${{ matrix.target }}
           save: true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tondo-${{ matrix.target }}
           path: dist/tondo-${{ matrix.target }}.tar.gz
@@ -431,8 +431,8 @@ jobs:
             arch: aarch64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: tondo-${{ matrix.arch }}-linux-*
           path: built
@@ -444,10 +444,10 @@ jobs:
   one-core:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: ./.github/actions/runtime
         with:
           label: ubuntu-latest-x86_64-linux-gnu
@@ -469,8 +469,8 @@ jobs:
       run:
         working-directory: editors/vscode
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -480,7 +480,7 @@ jobs:
       # The extension in a real VS Code, with a `tondo` of this commit.
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: ./.github/actions/runtime
         with:
           label: ubuntu-latest-x86_64-linux-gnu
@@ -499,7 +499,7 @@ jobs:
       - run: nvim --headless --clean -l testing/editors/neovim.lua target/debug/tondo
         working-directory: .
       - run: npm run package
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tondo-vscode
           path: editors/vscode/*.vsix
