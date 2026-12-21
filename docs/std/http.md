@@ -118,7 +118,7 @@ message for the log and answers `internal server error`.
 ## Around every request
 
 Middleware is a function that takes the request and the rest of the chain.
-It is where logging, authentication and metrics go, once:
+It is where authentication and metrics go, once:
 
 ```tondo
 import std.console
@@ -154,6 +154,44 @@ A `context` set in a middleware with `with` holds for the handler and for
 every function and task under it, which is how a request's id reaches each
 line of its log ([Contexts](../language/14-contexts.md)).
 
+[`App.accessLog`](#appaccesslog) writes a line for each request, with the
+status the client got. A middleware does not always see that one: a panic
+becomes a 500 after it, and a file may go out as a 206 or a 304. The lines
+go to standard error, or to the `output` they are given, here a pipe:
+
+```tondo
+import std.console
+import std.http
+import std.io
+
+fn main(): !(http.HttpError | io.IoError) {
+    let (output, log) = io.pipe()
+    var app = http.App()
+    app.accessLog(output: output)
+    app.get("/users/:id", request => http.Reply.text("user {request.intParam("id")?}"))
+    app.get("/broken", _ => panic("a handler's fault"))
+    let server = app.start()?
+    defer server.stop()
+
+    for path in ["/users/7?full=yes", "/users/seven", "/broken"] {
+        _ = http.get("{server.url()}{path}")
+        // As `GET /users/7 200 85µs`: a time is never the same twice.
+        let line = (log.readLine()? ?? "").split(" ")
+        console.println("{line[0]} {line[1]} {line[2]}")
+    }
+}
+```
+
+```text output
+GET /users/7 200
+GET /users/seven 400
+GET /broken 500
+```
+
+A request whose client left before the response has `-` for its status. The
+task that answers writes the line, so an `output` that is slow delays the
+response. A server without the log does no work for it.
+
 ## What to reach for
 
 | To | Use |
@@ -165,6 +203,7 @@ line of its log ([Contexts](../language/14-contexts.md)).
 | Talk over a WebSocket | [`App.websocket`](#appwebsocket), [`WebSocket.connect`](#websocketconnect) |
 | Describe the API | [`App.openApi`](#appopenapi) |
 | Let a page of another origin call it | [`App.cors`](#appcors) |
+| See each request, its status and its time | [`App.accessLog`](#appaccesslog) |
 | Serve gRPC beside the routes | [`App.grpc`](#appgrpc), with [`std.grpc`](grpc.md) |
 | Call another service | [`get`](#get), [`post`](#post), or a [`Client`](#client) with a base URL, headers and a timeout |
 | Send a form, a file or a stream | [`Body.form`](#bodyform), [`Body.multipart`](#bodymultipart), [`Body.stream`](#bodystream) |
