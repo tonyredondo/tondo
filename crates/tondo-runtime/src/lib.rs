@@ -263,6 +263,7 @@ pub unsafe extern "C" fn tondo_rt_main(
     heap::checked::start();
     replay::start();
     meta::start();
+    signals::watch();
     diagnostics::start();
     signals::start();
     debugger::start_stopped();

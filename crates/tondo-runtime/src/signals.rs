@@ -113,19 +113,37 @@ pub(crate) fn catch(signal: i32) {
     unsafe { libc::signal(signal, caught as *const () as libc::sighandler_t) };
 }
 
-/// Catches `SIGINT` and `SIGTERM` from now on, once.
+/// Catches `SIGINT` and `SIGTERM` from now on, once: what they cancel is the
+/// program's tasks, so until `main` is about to start they end the process
+/// at once, as nothing of the program has run.
 pub(crate) fn start() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
+        if watch() {
+            catch(libc::SIGINT);
+            catch(libc::SIGTERM);
+        }
+    });
+}
+
+/// Starts the thread that takes the signals and catches `SIGQUIT`, once;
+/// whether signals can be caught. An executable calls it before it starts
+/// any thread or socket of the tools: a dump on disk or the program's socket
+/// tells whoever looks that it is up, and a `kill -QUIT` sent at the sight
+/// of it asks for a dump, not for the program's end. What it reads then, of
+/// a program whose tools have not started, is there or says it is empty.
+pub(crate) fn watch() -> bool {
+    static WATCHES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WATCHES.get_or_init(|| {
         // A replay takes the signals its recording has, and a recorded run
         // catches them with calls that are not the program's.
         if super::replay::replaying() {
-            return;
+            return false;
         }
         let _outside = super::replay::Outside::enter();
         let mut fds = [0; 2];
         if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-            return;
+            return false;
         }
         PIPE.store(fds[1], Ordering::Relaxed);
         let reader = fds[0];
@@ -174,14 +192,11 @@ pub(crate) fn start() {
                 handle(signal);
             }
         });
-        if watching.is_ok() {
-            catch(libc::SIGINT);
-            catch(libc::SIGTERM);
-            if !super::replay::on() {
-                catch(libc::SIGQUIT);
-            }
+        if watching.is_ok() && !super::replay::on() {
+            catch(libc::SIGQUIT);
         }
-    });
+        watching.is_ok()
+    })
 }
 
 /// Whether a channel still takes the signal: those whose receivers the

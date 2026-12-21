@@ -136,7 +136,7 @@ const ALLOWED_TAKEN: &[(&str, &str)] = &[
         "std::thread::lifecycle::spawn_unchecked<",
         "the work a thread starts with, called on that thread before it runs any task",
     ),
-    ("tondo_runtime::signals::start::", "the work a thread starts with, called on that thread before it runs any task"),
+    ("tondo_runtime::signals::watch::", "the work a thread starts with, called on that thread before it runs any task"),
     (
         "tondo_runtime::cycles::collector",
         "the work a thread starts with, called on that thread before it runs any task",

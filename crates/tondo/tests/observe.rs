@@ -5943,6 +5943,49 @@ fn a_signal_asks_for_a_dump_and_dumps_show_what_grows() {
     assert_eq!(std::fs::read_dir(dir.join("small")).unwrap().count(), 1);
 }
 
+/// A program tells it is up before its `main` starts, as with its socket: a
+/// `kill -QUIT` then asks for a dump as at any other time, and the program
+/// goes on.
+#[test]
+fn a_signal_before_main_asks_for_a_dump() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dump-early");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("dumps")).unwrap();
+    std::fs::write(dir.join("early.to"), "import std.console\n\nfn main() {\n    console.println(\"ran\")\n}\n")
+        .unwrap();
+    let tondo_bin = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo_bin).args(["build", "early.to", "--output", "early"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    // Traced from its start, it waits a while for a tool before `main`.
+    let mut child = common::command(dir.join("early"))
+        .env("TONDO_DUMP", dir.join("dumps"))
+        .env("TONDO_TRACE", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id().to_string();
+    let socket = std::env::temp_dir().join(format!("tondo-{}", unsafe { libc::geteuid() })).join(&pid);
+    let mut tool = until("the program's socket", || std::os::unix::net::UnixStream::connect(&socket).ok());
+    assert!(common::command("kill").args(["-QUIT", &pid]).status().unwrap().success());
+    until("the dump of the signal, or the program's end", || {
+        (!dumps_in(&dir.join("dumps")).is_empty() || child.try_wait().unwrap().is_some()).then_some(())
+    });
+    // The tool it waits for, so that it goes on now; gone if it ended.
+    let _ = std::io::Write::write_all(&mut tool, b"trace\n");
+    let output = common::ended(child, "the program");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "ran\n");
+    let dumps = dumps_in(&dir.join("dumps"));
+    assert!(dumps.len() == 1 && dumps[0].to_string_lossy().ends_with("-quit-1.dump.json.gz"), "{dumps:?}");
+    let summary = tondo(&["dump", "read", dumps[0].to_str().unwrap(), "--json"]);
+    assert!(summary["summary"].as_str().unwrap().contains("dumped on a signal"), "{summary}");
+}
+
 #[test]
 fn a_dump_of_a_server_has_its_requests_in_flight() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
