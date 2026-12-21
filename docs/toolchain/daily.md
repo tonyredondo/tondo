@@ -154,8 +154,8 @@ $ tondo fix
 fixes applied: 1
 ```
 
-`tondo fmt` writes a file in the one layout there is. It has no options, so
-there is nothing to configure and nothing to argue about:
+`tondo fmt` writes a file in the one layout there is. There are no layout
+settings, so there is nothing to configure and nothing to argue about:
 
 ```text
 $ cat ugly.to
@@ -178,8 +178,17 @@ fn main() {
 }
 ```
 
-`tondo fmt --check` fails when a file is not formatted, for a CI job, and
-`tondo fmt --compact` prints a file in fewer tokens, for a model's context.
+Give `tondo fmt` files and directories together. `tondo fmt src` formats the
+`.to` files directly in `src`, tests included, and `tondo fmt --recursive src`,
+or `-r`, those of its subdirectories too. It takes its arguments in order, and
+each directory's files in the order of their paths. It leaves out names that
+start with a dot, symbolic links, `target/` and `vendor/`, and an empty
+directory succeeds.
+
+In CI, `tondo fmt --check --recursive .` writes nothing and fails when a file of
+the tree is not formatted; the short flags are written apart, `-c -r`.
+`tondo fmt --compact` prints each file in fewer tokens, for a model's context,
+and leaves it as it is.
 
 ## Explain, and look things up
 
