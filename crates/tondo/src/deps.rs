@@ -232,21 +232,40 @@ fn declared(rest: &str) -> Result<(String, Source), String> {
 }
 
 /// The `tondo add` that writes the dependency of a `// tondo: dependency`
-/// line into a project's tondo.toml.
+/// line into a project's tondo.toml, for a shell to be given.
 pub fn add_command(rest: &str) -> Option<String> {
     let (alias, source) = declared(rest).ok()?;
-    let flags = match source {
-        Source::Path(path) => format!("--path {}", path.display()),
-        Source::Git { url, reference } => match reference {
-            Reference::Tag(tag) => format!("--git {url} --tag {tag}"),
-            Reference::Branch(branch) => format!("--git {url} --branch {branch}"),
-            Reference::Rev(rev) => format!("--git {url} --rev {rev}"),
-            Reference::Default => format!("--git {url}"),
-        },
-        Source::Archive { url, sha256: None } => format!("--url {url}"),
-        Source::Archive { url, sha256: Some(hash) } => format!("--url {url} --sha256 {hash}"),
-    };
-    Some(format!("tondo add {alias} {flags}"))
+    let mut words = vec!["tondo".to_string(), "add".into(), alias];
+    let mut option = |name: &str, value: String| words.extend([name.to_string(), shell_word(&value)]);
+    match source {
+        Source::Path(path) => option("--path", path.display().to_string()),
+        Source::Git { url, reference } => {
+            option("--git", url.to_string());
+            match reference {
+                Reference::Tag(tag) => option("--tag", tag.to_string()),
+                Reference::Branch(branch) => option("--branch", branch.to_string()),
+                Reference::Rev(rev) => option("--rev", rev.to_string()),
+                Reference::Default => {}
+            }
+        }
+        Source::Archive { url, sha256 } => {
+            option("--url", url.to_string());
+            if let Some(hash) = sha256 {
+                option("--sha256", hash.to_string());
+            }
+        }
+    }
+    Some(words.join(" "))
+}
+
+/// `text` as one word of a shell's command, in quotes when it has anything a
+/// shell reads as more than itself.
+fn shell_word(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-./:@%+=,".contains(c);
+    match !text.is_empty() && text.chars().all(plain) {
+        true => text.to_string(),
+        false => format!("'{}'", text.replace('\'', "'\\''")),
+    }
 }
 
 /// What the header of a script declares: its dependencies (toolchain 2).
@@ -911,4 +930,27 @@ fn archive(alias: &str, url: &fetch::Archive, expected: Option<&Sha256>) -> Resu
     }
     let _ = std::fs::remove_dir_all(&partial);
     Ok((hash, dir))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The command a message suggests is pasted in a shell: each value of
+    /// the line it comes from is one word there.
+    #[test]
+    fn a_suggested_command_keeps_each_value_in_one_word() {
+        let suggested = |line: &str| add_command(line).unwrap();
+        let usual = r#"http = { git = "https://github.com/acme/http", tag = "v1.2.0" }"#;
+        assert_eq!(suggested(usual), "tondo add http --git https://github.com/acme/http --tag v1.2.0");
+        for value in ["https://x/a.zip?a=1&b=2", "https://x/$(id)", "a; id", "it's", "`id`", ""] {
+            let command = suggested(&format!("dep = {{ git = \"file:///r\", branch = {} }}", toml::quote(value)));
+            let printed = std::process::Command::new("sh")
+                .args(["-c", &command.replacen("tondo", "printf '%s\\n'", 1)])
+                .output()
+                .unwrap();
+            let words = format!("add\ndep\n--git\nfile:///r\n--branch\n{value}\n");
+            assert_eq!(String::from_utf8(printed.stdout).unwrap(), words, "{command}");
+        }
+    }
 }
