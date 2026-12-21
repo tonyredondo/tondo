@@ -348,7 +348,7 @@ impl<'a> Checker<'a> {
         let mut result = expected;
         let mut out: Vec<hir::SelectArm> = Vec::new();
         let mut otherwise: Option<hir::Expr> = None;
-        let mut taken: Vec<LocalId> = Vec::new();
+        let mut taken: Vec<hir::Place> = Vec::new();
         for (index, arm) in arms.iter().enumerate() {
             let outer = std::mem::replace(&mut cx.diverged, false);
             cx.scopes.open();
@@ -386,14 +386,14 @@ impl<'a> Checker<'a> {
                             if !op.takes(position) || self.types.is_copy(operand.ty) {
                                 continue;
                             }
-                            if taken.contains(&place.local) {
-                                let name = &cx.locals[place.local.0 as usize].name;
+                            if taken.iter().any(|t| !t.apart(&place)) {
+                                let name = self.place_name(cx, &place);
                                 let message = format!(
                                     "`{name}` is taken by two arms of this `select`, but only one arm runs; give each arm its own value"
                                 );
                                 self.diags.error("E1615", operand.span, message);
                             }
-                            taken.push(place.local);
+                            taken.push(place);
                         }
                     }
                     let pattern = arm.pattern.as_ref().map(|p| {

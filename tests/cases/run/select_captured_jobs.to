@@ -1,0 +1,23 @@
+import std.console
+
+// Two arms of a `select` may take two values that a closure captured, as
+// two bindings of a function: only the same value in both is `E1615`
+// (11.14).
+
+fn work(n: Int): Int {
+    n
+}
+
+fn main() {
+    let first = spawn work(7)
+    let second = spawn work(7)
+    let race = () {
+        select {
+            let n = first.wait() => console.println("{n}")
+            let n = second.wait() => console.println("{n}")
+        }
+    }
+    race()
+}
+
+// expect-stdout: 7

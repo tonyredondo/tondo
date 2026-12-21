@@ -29,11 +29,19 @@ fn main() {
     let timeout = select {
         inbox.receive(timeout: time.milliseconds(5)) => 1
     }
+    let late = spawn square(3)
+    let captured = () {
+        select {
+            let x = late.wait() => x
+            let y = late.wait() => y
+        }
+    }
 }
 
 // expect-error: E1612 `select` waits for `receiver.receive()`, `sender.send(value)`, `job.wait()`, `group.next()` or `time.sleep(delay)`
 // expect-error: E1613 `select` needs at least one operation to wait for
 // expect-error: E1613 the `else` arm of `select` comes last
 // expect-error: E1615 `job` is taken by two arms of this `select`, but only one arm runs
+// expect-error: E1615 `late` is taken by two arms of this `select`, but only one arm runs
 // expect-error: E1201 this pattern can fail, for example on `none`
 // expect-error: E1612 in `select`, a timeout is an arm of its own: `time.sleep(delay) => ...`
