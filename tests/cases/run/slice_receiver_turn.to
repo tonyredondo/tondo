@@ -3,8 +3,9 @@ import std.console
 // A plain `self` receiver is read at its turn and is not reserved (16.3):
 // a slice given as one is the copy made there, so a later argument may
 // change its array, and the method reads the elements of its turn. So it
-// is beside an exclusive loan of another binding, and as the first argument
-// of `Trait.method(value)`. One whose method also lends a part of
+// is beside an exclusive loan of another binding, in a closure that
+// captures both too, or of another field of its record, and as the first
+// argument of `Trait.method(value)`. One whose method also lends a part of
 // the same array exclusively, at an index known only when it runs, is the
 // copy of its turn too: nothing is checked, and what the method writes does
 // not reach it.
@@ -34,6 +35,8 @@ impl Mix for Array[Int] {
     }
 }
 
+type Two = { left: Array[Int], right: Array[Int] }
+
 fn grow(xs: var Array[Int]): Int {
     xs = [10, 20, 30]
     0
@@ -46,6 +49,14 @@ fn main() {
     var ys = [4, 5]
     let mixed = xs[0:2].mix(grow(var xs), mut ys)
     console.println("{mixed} {ys}")
+    let captured = () {
+        let summed = xs[1:].mix(grow(var xs), mut ys)
+        console.println("{summed} {ys}")
+    }
+    captured()
+    var two = Two { left: [1, 2, 3], right: [4, 5] }
+    let fields = two.left[0:2].mix(grow(var two.left), mut two.right)
+    console.println("{fields} {two.left} {two.right}")
     xs = [1, 2, 3]
     let named = Total.plusTotal(xs[0:2], grow(var xs))
     console.println("{named} {xs}")
@@ -62,6 +73,8 @@ fn main() {
 
 // expect-stdout: 3 [10, 20, 30]
 // expect-stdout: 30 [30, 5]
+// expect-stdout: 50 [50, 5]
+// expect-stdout: 3 [10, 20, 30] [3, 5]
 // expect-stdout: 3 [10, 20, 30]
 // expect-stdout: 3 [[10, 20, 30], [3, 5]]
 // expect-stdout: 3 [3, 2, 3]

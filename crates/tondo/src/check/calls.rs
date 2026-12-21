@@ -3656,12 +3656,12 @@ impl<'a> Checker<'a> {
             *value = Some(self.finish_argument(cx, raw, ty, mode_of(index)));
         }
         self.c_arguments = c_arguments;
-        // The bindings the call lends exclusively.
+        // The places the call lends exclusively.
         let exclusive: Vec<_> = receiver
             .iter()
             .chain(values.iter().flatten())
             .filter_map(|arg| match &arg.kind {
-                hir::ExprKind::Loan(place) | hir::ExprKind::Region(place, _) => Some(place.local),
+                hir::ExprKind::Loan(place) | hir::ExprKind::Region(place, _) => Some(place.clone()),
                 _ => None,
             })
             .collect();
@@ -3990,10 +3990,10 @@ impl<'a> Checker<'a> {
         (stmts, call)
     }
 
-    fn shared_region(arg: &mut hir::Expr, exclusive: &[LocalId]) {
+    fn shared_region(arg: &mut hir::Expr, exclusive: &[hir::Place]) {
         if let hir::ExprKind::Slice(base, bounds) = &mut arg.kind
             && let Some(place) = hir::Place::of((**base).clone())
-            && exclusive.contains(&place.local)
+            && exclusive.iter().any(|e| !place.apart(e))
         {
             arg.kind = hir::ExprKind::SharedRegion(place, std::mem::take(bounds));
         }

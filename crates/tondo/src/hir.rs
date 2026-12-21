@@ -604,6 +604,23 @@ impl Place {
         steps.reverse();
         Some(Place { local, path: steps })
     }
+
+    /// Whether the two places are of different origins: a binding, and the
+    /// fields before the first index or key, as those that hold what a
+    /// closure captures. Two elements of one collection are of one origin,
+    /// whichever fields of theirs the places go on to.
+    pub fn apart(&self, other: &Place) -> bool {
+        self.local != other.local
+            || self
+                .path
+                .iter()
+                .zip(&other.path)
+                .map_while(|steps| match steps {
+                    (PlaceStep::Field(a), PlaceStep::Field(b)) => Some(a != b),
+                    _ => None,
+                })
+                .any(|apart| apart)
+    }
 }
 
 #[derive(Clone)]
