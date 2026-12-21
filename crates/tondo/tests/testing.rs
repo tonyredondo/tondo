@@ -32,6 +32,11 @@ fn tondo_on(dir: &Path, args: &[&str], uncounted: bool) -> (String, String, i32)
     if !args.contains(&"--bench") {
         command.env("TONDO_CHECK_LIFETIMES", "1");
     }
+    said(&mut command)
+}
+
+/// What a command says and its exit status.
+fn said(command: &mut std::process::Command) -> (String, String, i32) {
     let output = command.output().unwrap();
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     (text(&output.stdout), text(&output.stderr), output.status.code().unwrap_or(-1))
@@ -4646,12 +4651,84 @@ Event.Kick(hard) => if hard and gate.turns == 2 { panic(\"broken\") } else { gat
 /// default one: the largest go through about a hundred thousand states, which
 /// a debug `tondo` under an emulator, beside the other tests, does not explore
 /// in a minute.
+///
+/// All of them run here without the check of lifetimes, which makes the end
+/// of a region calls to the system: the models end some 25 million, and with
+/// it took 160 s of the system's time where they take 4, which on CI's
+/// runners put this binary past its half an hour. One of them runs with it
+/// below, and all of them do in the Nightly, which
+/// `the_nightly_checks_the_lifetimes_of_every_model` holds.
 #[test]
 fn the_models_of_the_runtime_hold() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/models");
-    let (stdout, stderr, status) = tondo(&dir, &["test", "--models", "--timeout", "600"]);
-    assert_eq!(status, 0, "{stdout}{stderr}");
+    let stdout = models("models-unchecked", &[], false);
     assert!(stdout.contains("lockAsTlcDoes ... ok"), "{stdout}");
+}
+
+/// One of the largest models with the memory of each region that ends made
+/// unreadable: it goes through the explorer of `std.model`, as all do.
+#[test]
+fn a_model_of_the_runtime_holds_with_its_lifetimes_checked() {
+    let stdout = models("models-checked", &["--exact", "models::integration::lock::lockAsTlcDoes"], true);
+    assert!(stdout.contains("lockAsTlcDoes ... ok"), "{stdout}");
+}
+
+/// Runs the models of `testing/models` that `args` choose, with the check of
+/// lifetimes or without, and gives the report. The programs that ran them say
+/// which it was, by their own environment: a check lost on its way to them
+/// would leave every test as green as before.
+fn models(name: &str, args: &[&str], lifetimes: bool) -> String {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/models");
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let ran = scratch.join("ran");
+    let wrapper = scratch.join("wrapper");
+    let script =
+        format!("#!/bin/sh\necho \"${{TONDO_CHECK_LIFETIMES:-unchecked}}\" >> '{}'\nexec \"$@\"\n", ran.display());
+    std::fs::write(&wrapper, script).unwrap();
+    std::fs::set_permissions(&wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let args = [&["test", "--models", "--timeout", "600", "--exec", wrapper.to_str().unwrap()], args].concat();
+    let (stdout, stderr, status) = if lifetimes {
+        tondo(&dir, &args)
+    } else {
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+        said(command.args(&args).current_dir(&dir).env_remove("TONDO_CHECK_LIFETIMES"))
+    };
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    let ran = std::fs::read_to_string(&ran).unwrap();
+    let expected = if lifetimes { "1" } else { "unchecked" };
+    assert!(ran.lines().all(|line| line == expected), "TONDO_CHECK_LIFETIMES was not {expected}: {ran}");
+    stdout
+}
+
+/// The Nightly runs every model with the memory of each region that ends made
+/// unreadable, in its job `heap`, and so does that job's twin on one's own
+/// machine, `local.sh heap`: the workspace's tests run one so, and nothing
+/// else would tell that the step is gone, or that it chooses fewer.
+#[test]
+fn the_nightly_checks_the_lifetimes_of_every_model() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+    let nightly = read(".github/workflows/nightly.yml");
+    let job = nightly.split_once("\n  heap:\n").expect("the Nightly's job `heap`").1;
+    // Up to the next job, whose name is indented as this one's.
+    let job: Vec<&str> = job
+        .lines()
+        .take_while(|line| !line.starts_with("  ") || line.starts_with("   ") || line.starts_with("  #"))
+        .collect();
+    let job = job.join("\n");
+    let step = [
+        "if: ${{ !cancelled() }}",
+        "working-directory: testing/models",
+        "run: ../../target/debug/tondo test --models --timeout 600",
+        "TONDO_CHECK_LIFETIMES: 1",
+    ];
+    let whole = |found: &str| step.iter().all(|part| found.lines().any(|line| line.trim() == *part));
+    assert!(job.split("\n      - ").any(whole), "no step of the job `heap` has each of {step:#?}:\n{job}");
+    let local = read(".github/scripts/local.sh");
+    let command = "TONDO_CHECK_LIFETIMES=1 \"$CARGO_TARGET_DIR/debug/tondo\" test --models --timeout 600)";
+    let runs = |line: &str| !line.trim_start().starts_with('#') && line.contains(command);
+    assert!(local.lines().any(runs), "`local.sh heap` does not run `{command}`");
 }
 
 /// The fuzz tests of the standard library's parsers in `testing/fuzz`, with

@@ -161,10 +161,11 @@ A change to the passes that decide who holds a count of a value, `borrowed`,
 heap's own checks on before it lands: `.github/scripts/local.sh <out> heap`
 builds the runtime with `TONDO_RUNTIME_HEAP_CHECKS=1`, the allocator
 checking its own lists, and runs every case, the examples' tests and the
-models' ten times. A count dropped where it was needed is a block freed
-twice, or read after it was freed, in a program made from safe code, and no
-case, order or gate shows it until something walks the heap; a round of the
-models catches such a block about once in two, which is why they run ten.
+models' ten times, and the models' once more with `TONDO_CHECK_LIFETIMES=1`.
+A count dropped where it was needed is a block freed twice, or read after it
+was freed, in a program made from safe code, and no case, order or gate shows
+it until something walks the heap; a round of the models catches such a block
+about once in two, which is why they run ten.
 The Nightly runs the same job, and a released `tondo` never has the checks.
 
 `.github/scripts/local.sh` runs what CI and the Nightly add, in containers
@@ -315,8 +316,10 @@ Ask the toolchain before guessing why code is slow or allocates:
   memory of each region that ends unreadable, its addresses never given
   again: a value the compiler put in a region it outlives faults where it
   is read, and the report says so. The cases, the examples' tests and
-  `bench/tondo`'s tests run with it; a change to what goes in regions is
-  tried with it on the programs that run what it touches.
+  `bench/tondo`'s tests run with it, and so do the models', all of them in
+  the Nightly and in `local.sh heap` and one in the workspace's tests, as it
+  makes the end of a region calls to the system; a change to what goes in
+  regions is tried with it on the programs that run what it touches.
 - `tondo test --exec <command>` runs the tests' executable under a
   command: `perf stat`, `valgrind`, `gdb --args`.
 - When a row's cycles move with the same instructions and the same code,
