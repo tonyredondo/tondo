@@ -2302,17 +2302,19 @@ impl Builder<'_> {
     /// Two loans can overlap only if every step selects the same
     /// place. On equality keep comparing, since grid[i][j] and
     /// grid[k][l] may name disjoint elements of one row (16.4).
-    fn check_disjoint(&mut self, loans: &[Lent], span: Span) {
+    /// `checked` when the bounds of all of them already are.
+    fn check_disjoint(&mut self, loans: &[Lent], checked: bool, span: Span) {
         for (index, first) in loans.iter().enumerate() {
             for second in &loans[index + 1..] {
                 if first.place.local == second.place.local && !(first.shared && second.shared) {
-                    self.check_pair(first, second, span);
+                    self.check_pair(first, second, if checked { &[] } else { loans }, span);
                 }
             }
         }
     }
 
-    fn check_pair(&mut self, first: &Lent, second: &Lent, span: Span) {
+    /// `unchecked` are the loans whose bounds come before an overlap.
+    fn check_pair(&mut self, first: &Lent, second: &Lent, unchecked: &[Lent], span: Span) {
         let (left, right) = (&first.place, &second.place);
         let mut last_index = None;
         let mut done = None;
@@ -2353,6 +2355,9 @@ impl Builder<'_> {
                 self.goto(done);
             }
         } else if let Some(index) = last_index {
+            for loan in unchecked.iter().filter(|loan| indexed(&loan.place)) {
+                self.check_bounds(&loan.place);
+            }
             // The message goes on this way alone, as an `assert`'s does.
             self.in_frame(|builder| {
                 let pieces = vec![
@@ -2516,13 +2521,16 @@ impl Builder<'_> {
             hir::Stmt::Lend { local, place, argument } => {
                 let place = self.place(place.local, &place.path);
                 if argument.is_some() {
-                    if indexed(&place) {
-                        self.check_bounds(&place);
-                    }
                     self.argument_places.insert(*local, place);
                 } else {
                     let local = self.bind(*local);
                     self.push(Statement::Lend(local, place));
+                }
+            }
+            hir::Stmt::CheckLent(local) => {
+                let place = self.place(*local, &[]);
+                if indexed(&place) {
+                    self.check_bounds(&place);
                 }
             }
             // The context has a new value until the block ends, which
@@ -2986,11 +2994,18 @@ impl Builder<'_> {
         let mut loans: Vec<Lent> = Vec::new();
         let mut regions = Vec::new();
         let later = later_written(&args.iter().collect::<Vec<_>>());
+        // The regions whose bases are not checked yet; the call checks those
+        // left at the end.
+        let mut unchecked: Vec<(&hir::Place, Place)> = Vec::new();
         for (index, arg) in args.iter().enumerate() {
+            for (_, place) in unchecked.extract_if(.., |(region, _)| checked_before(region, arg)) {
+                self.check_bounds(&place);
+            }
             // What a later argument may do or fail with comes after the
             // bounds of an indexed loan or region's base (5.12).
             let effects = !args[index + 1..].iter().all(waits_for_call);
             if let hir::ExprKind::Region(place, bounds) | hir::ExprKind::SharedRegion(place, bounds) = &arg.kind {
+                let origin = place;
                 // The place and bounds are fixed now, for the copy back.
                 let place = self.place(place.local, &place.path);
                 let bounds = bounds.each_ref().map(|b| {
@@ -3001,13 +3016,13 @@ impl Builder<'_> {
                 });
                 // The bounds are operands of the place, as its indices are:
                 // they run before its base is checked, whatever follows.
-                if effects && indexed(&place) {
-                    self.check_bounds(&place);
+                if indexed(&place) {
+                    unchecked.push((origin, place.clone()));
                 }
                 let shared = matches!(arg.kind, hir::ExprKind::SharedRegion(..));
                 loans.push(Lent { place: place.clone(), region: Some(bounds.clone()), shared });
-                // Every view, shared or not, is made after the check, once
-                // all bases and bounds are evaluated (16.4).
+                // Every view, shared or not, is made once all bases and
+                // bounds are evaluated (16.4).
                 regions.push(RegionCopy {
                     index: operands.len(),
                     place,
@@ -3028,6 +3043,10 @@ impl Builder<'_> {
             if let (true, Operand::Copy(place)) = (loan, &operand) {
                 loans.push(Lent { place: place.clone(), region: None, shared: false });
                 if effects && indexed(place) {
+                    // Bounds are checked in the order of the arguments.
+                    for (_, region) in unchecked.drain(..) {
+                        self.check_bounds(&region);
+                    }
                     self.check_bounds(place);
                 }
             }
@@ -3044,12 +3063,20 @@ impl Builder<'_> {
             };
             operands.push(operand);
         }
-        self.check_disjoint(&loans, span);
+        // All the bounds are checked before any overlap (16.4): each place's,
+        // then those of each region, as its view is made. Two loans of
+        // elements leave theirs to the call, and to the way that finds them
+        // the same.
+        let early = loans.len() > 1 && !regions.is_empty() || loans.len() > 2;
+        for loan in loans.iter().filter(|loan| early && indexed(&loan.place)) {
+            self.check_bounds(&loan.place);
+        }
         for region in &mut regions {
             let copy = Rvalue::Slice(Operand::Copy(region.place.clone()), region.bounds.clone(), region.span);
             operands[region.index] = self.temp(region.ty, copy, region.span);
             region.copy = Some(operands[region.index].clone());
         }
+        self.check_disjoint(&loans, early, span);
         // A shared view goes back nowhere.
         regions.retain(|region| !region.shared);
         (operands, regions)
@@ -3743,7 +3770,7 @@ fn stmt_kind(stmt: &hir::Stmt) -> &'static str {
         hir::Stmt::Destructure(..) => "let",
         hir::Stmt::Assign { .. } | hir::Stmt::AssignSlice { .. } => "assign",
         hir::Stmt::Defer { .. } => "defer",
-        hir::Stmt::Lend { .. } => "lend",
+        hir::Stmt::Lend { .. } | hir::Stmt::CheckLent(_) => "lend",
         hir::Stmt::LockSync { .. } | hir::Stmt::AwaitChange(..) => "lock",
         hir::Stmt::ContextSet { .. } | hir::Stmt::ContextsActivate { .. } => "with",
         hir::Stmt::Expr(_) => "expr",
@@ -3791,6 +3818,15 @@ fn waits_for_call(e: &hir::Expr) -> bool {
         }),
         _ => read_late(e, false),
     }
+}
+
+/// Whether the base of a region already evaluated is checked before the next
+/// argument runs: when that one may act or fail (5.12), but for another
+/// region of the same origin. Several of one origin run their bases, indices
+/// and bounds first, and are checked after (16.4).
+pub(crate) fn checked_before(region: &hir::Place, next: &hir::Expr) -> bool {
+    !waits_for_call(next)
+        && !matches!(&next.kind, hir::ExprKind::Region(p, _) | hir::ExprKind::SharedRegion(p, _) if !p.apart(region))
 }
 
 /// For each expression, the bindings the ones after it may change.

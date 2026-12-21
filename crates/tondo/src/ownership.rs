@@ -219,7 +219,7 @@ impl Checker<'_> {
             Stmt::LockSync { handle, .. } => self.consume(handle, flow),
             Stmt::ContextSet { value, .. } => self.consume(value, flow),
             Stmt::ContextsActivate { activate, .. } => self.consume(activate, flow),
-            Stmt::AwaitChange(..) => Some(flow),
+            Stmt::CheckLent(_) | Stmt::AwaitChange(..) => Some(flow),
             Stmt::Expr(value) => self.consume(value, flow),
             Stmt::Return(value) => {
                 if let Some(value) = value {

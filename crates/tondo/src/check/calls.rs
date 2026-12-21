@@ -3897,13 +3897,30 @@ impl<'a> Checker<'a> {
         // every supplied argument, even when it fills an earlier slot.
         let indices = slots.iter().map(|slot| slot.as_ref().unwrap_or(&usize::MAX)).chain(&pack).chain(&spread);
         if !indices.is_sorted() {
-            if let Some(value) = &mut receiver {
-                self.save_argument(cx, value, receiver_shared, &mut stmts);
+            let written = receiver.iter_mut().map(|value| (value, receiver_shared));
+            let given = values.iter_mut().enumerate();
+            let given = given.map(|(i, value)| (value.as_mut().unwrap(), mode_of(i) == ast::Mode::Ref));
+            // The regions whose bases are not checked yet, with their checks.
+            let mut unchecked: Vec<(hir::Place, hir::Stmt)> = Vec::new();
+            for (value, shared) in written.chain(given) {
+                let ready = unchecked.extract_if(.., |(region, _)| crate::lower::checked_before(region, value));
+                stmts.extend(ready.map(|(_, check)| check));
+                let region = match &value.kind {
+                    hir::ExprKind::Region(place, _) | hir::ExprKind::SharedRegion(place, _) => Some(place.clone()),
+                    _ => None,
+                };
+                let check = self.save_argument(cx, value, shared, &mut stmts);
+                match (region, check) {
+                    (Some(region), Some(check)) => unchecked.push((region, check)),
+                    // Bounds are checked in the order of the arguments.
+                    (None, Some(check)) => {
+                        stmts.extend(unchecked.drain(..).map(|(_, check)| check));
+                        stmts.push(check);
+                    }
+                    (_, None) => {}
+                }
             }
-            for (index, value) in values.iter_mut().enumerate() {
-                let shared = mode_of(index) == ast::Mode::Ref;
-                self.save_argument(cx, value.as_mut().unwrap(), shared, &mut stmts);
-            }
+            stmts.extend(unchecked.into_iter().map(|(_, check)| check));
         }
         let result = self.types.subst(signature.result, &inference.map);
         let mut ordered: Vec<hir::Expr> = receiver.into_iter().collect();
@@ -3999,39 +4016,44 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Evaluates an argument now, in `stmts`, for a call that takes it
+    /// later. A loan keeps its place, whose bounds the statement given back
+    /// checks, for the caller to put where they are checked.
     pub(super) fn save_argument(
         &mut self,
         cx: &mut FnCx,
         value: &mut hir::Expr,
         shared: bool,
         stmts: &mut Vec<hir::Stmt>,
-    ) {
+    ) -> Option<hir::Stmt> {
         use hir::ExprKind as E;
         let borrowed = shared && !self.types.is_copy(value.ty);
         match &mut value.kind {
             E::Loan(place) | E::Region(place, _) | E::SharedRegion(place, _) => {
                 // Keep the place itself for overlap checks and writeback.
                 // Looking up a map entry can run its default here.
-                if !place.path.is_empty() {
+                let check = (!place.path.is_empty()).then(|| {
                     let local = self.hidden_local(cx, value.ty);
                     let place = std::mem::replace(place, hir::Place { local, path: Vec::new() });
                     stmts.push(hir::Stmt::Lend { local, place, argument: Some(value.span) });
-                }
+                    hir::Stmt::CheckLent(local)
+                });
                 if let E::Region(_, bounds) | E::SharedRegion(_, bounds) = &mut value.kind {
                     for bound in bounds.iter_mut().flatten() {
                         self.save_argument(cx, bound, false, stmts);
                     }
                 }
-                return;
+                return check;
             }
             // Instructions that require a literal still see the literal.
-            E::Int(_) => return,
+            E::Int(_) => return None,
             _ => {}
         }
         let local = self.hidden_local(cx, value.ty);
         let read = Self::mk(E::Local(local), value.ty, value.span);
         let value = std::mem::replace(value, read);
         stmts.push(if borrowed { hir::Stmt::Observe(local, value) } else { hir::Stmt::Let(local, value) });
+        None
     }
 
     /// One argument as written, before its parameter type is final; a

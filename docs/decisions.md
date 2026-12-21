@@ -15266,7 +15266,8 @@ beside a reserved region is refused, as beside an exclusive loan:
 `peek(ref xs[0:1], bump(mut xs[i]))` is `E1403` whatever `i` is, as
 `take(mut xs[0:1], bump(mut xs[i]))` is. Where the call lends
 the array exclusively too, the region, `SharedRegion`, becomes a view only
-after every operand ran and the regions were checked for overlap; where it
+after every operand ran and every bound was checked, a step of 0 among
+them, and the overlaps are checked last; where it
 does not, the region is the slice made at its turn, which the reservation
 keeps from changing before the call. A shared read of a whole value, a
 field or an element, as `ref x`, `ref xs[i]` or a plain `self`, is a read
@@ -15324,10 +15325,26 @@ its steps are checked, and all of it before the next operand runs. So
 `row(mut grid[99][0:mark()])` prints `mark` and then panics with `P0001`,
 as `grid[99][mark()]` does, and so does
 `row(mut grid[99][0:mark()], mark())`, whose second `mark` never runs;
-`row(mut grid[99][0:1], mark())` panics before `mark`. The regions'
-overlaps are checked once every operand has run (16.4). Until 2026-12-12 a
-region whose call had a later operand that acts checked its base before its
-own bounds ran (`indexed_operand_turn`).
+`row(mut grid[99][0:1], mark())` panics before `mark`. An indexed loan
+after a region, as `three(mut grid[99][0:1], mut other[77], mark())`, has
+the region's base checked first. Once every operand has run, the call
+checks the bounds of all its places, in order, then the steps of its
+regions, and only then whether two of them overlap (16.4), so `P0004`
+never stands for a bound that failed (`loan_bounds_order`). Several regions
+of one origin are the exception 16.4 makes: their bases, indices and
+bounds all run, left to right, before any of their bases is checked, so
+`pair(mut grid[99][0:1], mut grid[0][0:mark()])` prints `mark` and then
+fails with `P0001`. An operand of another kind that may act has the bases
+of the regions before it checked first, and so has a region of another
+origin. An origin is a binding and the fields before the first index or
+key: two bindings are of two origins, in a closure that captures them too,
+and so are two fields of one record, while `tables[99].left` and
+`tables[0].right` are of one, as `grid[99]` and `grid[0]` are
+(`hir::Place::apart`, `region_origins`). Arguments named out of the
+parameters' order follow the same rule in the order written: their places
+are recorded one by one, and `CheckLent` checks each where the rule says.
+Until 2026-12-12 a region whose call had a later operand that acts checked
+its base before its own bounds ran (`indexed_operand_turn`).
 
 ## A `defer` block cannot change what it captures
 

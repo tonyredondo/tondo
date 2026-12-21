@@ -1,0 +1,71 @@
+import std.console
+
+// What counts as one origin for the regions of a call (16.4): a binding and
+// the fields before the first index or key. Two of one origin run their
+// bases, indices and bounds before any is checked, so `mark` comes before
+// `P0001`; of two origins, the first is checked before the bounds of the
+// second run. Two that are of one origin may still be disjoint: by a field
+// after the index, or by the index itself, even when it is known only as
+// the call runs.
+
+type Table = { left: Array[Int], right: Array[Int] }
+
+type Pair = { one: Array[Table], two: Array[Table] }
+
+fn mark(): Int {
+    console.println("mark")
+    1
+}
+
+fn add(a: mut Array[Int], b: mut Array[Int]) {
+    a[0] += b[0]
+}
+
+fn see(a: ref Array[Int], b: mut Array[Int]) {
+    b[0] += a[0]
+}
+
+fn told(outcome: Result[Unit, Panic]) {
+    match outcome {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+}
+
+fn table(n: Int): Table {
+    Table { left: [n, n], right: [n * 10, n * 10] }
+}
+
+fn main() {
+    var tables = [table(1), table(2)]
+    var pair = Pair { one: [table(1)], two: [table(2)] }
+    // One origin: the fields differ, or not, after the index.
+    told(recover { add(mut tables[99].left[0:1], mut tables[0].right[0:mark()]) })
+    told(recover { add(mut tables[99].left[0:1], mut tables[0].left[0:mark()]) })
+    told(recover { add(b: mut tables[99].left[0:1], a: mut tables[0].right[0:mark()]) })
+    // Two origins: the fields differ before it.
+    told(recover { add(mut pair.one[99].left[0:1], mut pair.two[0].left[0:mark()]) })
+    told(recover { add(b: mut pair.one[99].left[0:1], a: mut pair.two[0].left[0:mark()]) })
+    // Disjoint parts of one origin are lent together.
+    add(mut tables[0].left[0:1], mut tables[0].right[0:1])
+    add(mut tables[0].left[0:1], mut tables[1].left[0:1])
+    see(ref tables[0].left[0:1], mut tables[1].right[0:1])
+    let (zero, one) = (0, 1)
+    add(mut tables[zero].left[0:1], mut tables[one].left[0:1])
+    console.println("{tables[0].left} {tables[0].right} {tables[1].left} {tables[1].right}")
+    // The same part, by indices known only now.
+    told(recover { add(mut tables[one].left[0:1], mut tables[zero + 1].left[0:2]) })
+    told(recover { add(mut tables[one].left[0:1], mut tables[zero + 1].right[0:2]) })
+}
+
+// expect-stdout: mark
+// expect-stdout: P0001
+// expect-stdout: mark
+// expect-stdout: P0001
+// expect-stdout: mark
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: [15, 1] [10, 10] [2, 2] [33, 20]
+// expect-stdout: P0004
+// expect-stdout: ran

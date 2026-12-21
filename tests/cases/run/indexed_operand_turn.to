@@ -6,9 +6,13 @@ import std.console
 // a native call or a deferred call; and an indexed callee. The loan is not
 // copied for it: the call still changes the element it lends. A region's
 // bounds run before its base is checked, as an index of a place does,
-// whether or not a later operand acts: `mark` comes first in both. An
+// whether or not a later operand acts: `mark` comes first in both.
+// Several regions of one origin run their bases, indices and bounds
+// before any is checked (16.4): `mark` comes first there too. An
 // element an `op=` changes is read before its value, whatever the value
 // does: `P0001` comes before `mark` and before a loan of another element.
+
+type Table = { left: Array[Array[Int]], right: Array[Array[Int]] }
 
 fn mark(): Int {
     console.println("mark")
@@ -32,6 +36,10 @@ fn bump(slot: mut Int): Int {
     1
 }
 
+fn pair(a: mut Array[Int], b: mut Array[Int]) {
+    a[0] += b[0]
+}
+
 fn row(r: mut Array[Int], n: Int) {
     r[0] += n
 }
@@ -53,7 +61,69 @@ fn deferred(xs: Array[Int]) {
     defer printPair(xs[99], mark())
 }
 
+// Two fields of a record, and two bindings that a closure captures, are of
+// two origins: the first is checked before the bounds of the second run.
+fn origins() {
+    var table = Table { left: [[1]], right: [[1]] }
+    match recover { pair(mut table.left[99][0:1], mut table.right[0][0:mark()]) } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    // Two elements of one array are of one origin, whatever field follows.
+    var tables = [table]
+    match recover { pair(mut tables[99].left[0][0:1], mut tables[0].right[0][0:mark()]) } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    var left = [[1]]
+    var right = [[1]]
+    let captured = () {
+        match recover { pair(mut left[99][0:1], mut right[0][0:mark()]) } {
+            ok(_) => console.println("ran")
+            err(stopped) => console.println(stopped.code)
+        }
+        match recover { pair(mut left[99][0:1], mut left[0][0:mark()]) } {
+            ok(_) => console.println("ran")
+            err(stopped) => console.println(stopped.code)
+        }
+    }
+    captured()
+}
+
+fn pairLast(a: mut Array[Int], b: mut Array[Int], n: Int) {
+    a[0] += b[0] + n
+}
+
+fn rowLast(n: Int, r: mut Array[Int]) {
+    r[0] += n
+}
+
+// The same order holds for arguments named out of the parameters' order: a
+// region's own bounds run before its base is checked, its base before a
+// later argument that acts, and those of one origin after all of them.
+fn named() {
+    var grid = [[1]]
+    match recover { rowLast(r: mut grid[99][0:mark()], n: 1) } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    match recover { rowLast(r: mut grid[99][0:1], n: mark()) } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    match recover { pair(b: mut grid[99][0:1], a: mut grid[0][0:mark()]) } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    match recover { pairLast(b: mut grid[99][0:1], a: mut grid[0][0:mark()], n: mark()) } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+}
+
 fn main() {
+    origins()
+    named()
     var xs = [1]
     var grid = [[1]]
     let flags = [true]
@@ -79,6 +149,14 @@ fn main() {
         err(stopped) => console.println(stopped.code)
     }
     match recover { row(mut grid[99][0:mark()], mark()) } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    match recover { pair(mut grid[99][0:1], mut grid[0][0:mark()]) } {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+    match recover { pairLast(mut grid[99][0:1], mut grid[0][0:mark()], mark()) } {
         ok(_) => console.println("ran")
         err(stopped) => console.println(stopped.code)
     }
@@ -113,8 +191,25 @@ fn main() {
 }
 
 // expect-stdout: P0001
+// expect-stdout: mark
 // expect-stdout: P0001
 // expect-stdout: P0001
+// expect-stdout: mark
+// expect-stdout: P0001
+// expect-stdout: mark
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: mark
+// expect-stdout: P0001
+// expect-stdout: mark
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: mark
+// expect-stdout: P0001
+// expect-stdout: mark
 // expect-stdout: P0001
 // expect-stdout: mark
 // expect-stdout: P0001

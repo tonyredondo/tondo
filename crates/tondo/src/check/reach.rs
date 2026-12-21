@@ -221,7 +221,11 @@ pub(crate) fn each_expr(block: &hir::Block, f: &mut impl FnMut(&hir::Expr)) {
                 expr(end, f);
                 each_expr(body, f);
             }
-            hir::Stmt::AwaitChange(..) | hir::Stmt::Return(None) | hir::Stmt::Break | hir::Stmt::Continue => {}
+            hir::Stmt::CheckLent(_)
+            | hir::Stmt::AwaitChange(..)
+            | hir::Stmt::Return(None)
+            | hir::Stmt::Break
+            | hir::Stmt::Continue => {}
         }
     }
     block.tail.iter().for_each(|tail| expr(tail, f));

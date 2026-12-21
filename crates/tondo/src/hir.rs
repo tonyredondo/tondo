@@ -350,6 +350,9 @@ pub enum Stmt {
         /// address only at the call, after all arguments have run.
         argument: Option<Span>,
     },
+    /// Checks the bounds of a reordered argument's place, which its `Lend`
+    /// recorded: a region's own bounds run in between (5.12).
+    CheckLent(LocalId),
     /// `with Context { ... }`: the context `context` has `value`, a `Ref`
     /// of its record, for the rest of the block (11.16).
     ContextSet {
@@ -2672,7 +2675,7 @@ fn written_block(block: &Block, out: &mut dyn FnMut(LocalId, &[PlaceStep])) {
             Stmt::ContextSet { value, .. } => written(value, out),
             Stmt::ContextsActivate { activate, .. } => written(activate, out),
             Stmt::Return(value) => value.iter().for_each(|value| written(value, out)),
-            Stmt::AwaitChange(..) | Stmt::Break | Stmt::Continue => {}
+            Stmt::CheckLent(_) | Stmt::AwaitChange(..) | Stmt::Break | Stmt::Continue => {}
             Stmt::Loop { condition, body, .. } => {
                 condition.iter().for_each(|condition| written(condition, out));
                 written_block(body, out);
