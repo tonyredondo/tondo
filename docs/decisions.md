@@ -13911,3 +13911,30 @@ those a program embeds through `tondo check` and `tondo run`. A guard reads
 `deps.rs`, `embed.rs`, `templates.rs`, `meta.rs`, `driver.rs` and the cache
 keys' readers for every line that reaches the disk by a path, and holds
 each to a reason.
+
+## Only the signing has the keys
+
+The step of CI that packed `tondo` for macOS had the certificate and the
+notarization key in its environment, and it also compiled `tondo`. A build
+runs the build scripts and macros of every dependency, so any of them
+could read the keys. On a pull request the step left the certificate
+empty, but gave the other four secrets whenever GitHub did, as for a
+branch of this repository.
+
+`dist/package.sh <target> build` compiles, `dist/sign-macos.sh` signs and
+notarizes in a step of its own, the only one with secrets, on a push
+alone, and `dist/package.sh <target> pack` checks that the result compiles
+and runs a program, and packs it. With no step named, `dist/package.sh`
+does the whole, for someone who packs `tondo` by hand, and gives the keys
+to the signing alone there too. The pack holds what it held.
+
+The steps of a job share its machine, so this keeps the keys from what
+runs in a build, not from something a build leaves behind for a later
+step. Signing in a job of its own would do that, at the cost of another
+macOS runner on each push.
+
+Every workflow says `permissions: contents: read`: the caches and the
+artifacts use a token of their own, so no job needs more. A test,
+`tests/workflows.rs`, refuses a secret anywhere but in the signing step,
+and a workflow that does not say, for all its jobs, that the token only
+reads.

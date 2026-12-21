@@ -1,8 +1,10 @@
-//! The workflows run another repository's action by its commit. A tag is its
-//! owner's to move, and whoever takes their account has it name other code,
-//! which then runs in our jobs: the package's holds the keys that sign
-//! `tondo`. The version stands beside the commit in a comment, for whoever
-//! updates it.
+//! What runs in the workflows, and what it is given. Another repository's
+//! action runs by its commit: a tag is its owner's to move, and whoever
+//! takes their account has it name other code, which then runs in our jobs.
+//! The version stands beside the commit in a comment, for whoever updates
+//! it. The keys that sign `tondo` go to the signing alone, not to a build,
+//! which runs the code of every dependency, and the token of every job reads
+//! the tree and no more.
 
 use std::path::{Path, PathBuf};
 
@@ -110,5 +112,129 @@ fn only_a_commit_with_its_version_holds_an_action() {
     }
     for line in ["      # - uses: actions/checkout@v4", "      # What uses: this", "        run: tondo-uses: 1"] {
         assert_eq!(used(line), None, "{line}");
+    }
+}
+
+/// The one step that is given secrets, by what it runs, and when it does.
+const SIGNS: &str = "run: sh dist/sign-macos.sh dist/tondo-${{ matrix.target }}/bin/tondo";
+const SIGNS_IF: &str = "if: github.event_name == 'push' && runner.os == 'macOS'";
+
+/// How far a line is from the margin, or `None` for a blank or a comment.
+fn depth(line: &str) -> Option<usize> {
+    let text = line.trim_start();
+    (!text.is_empty() && !text.starts_with('#')).then(|| line.len() - text.len())
+}
+
+/// The lines that hold a secret, outside a step that may: the one that
+/// runs `SIGNS` alone, on a push. A step is a list's item, `- `, with the
+/// lines further in below it.
+fn leaked(text: &str) -> Vec<usize> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut found = Vec::new();
+    for (number, line) in lines.iter().enumerate() {
+        let code = line.split(" #").next().unwrap();
+        if !code.to_lowercase().contains("secrets") || depth(line).is_none() {
+            continue;
+        }
+        let mut inside = depth(line).unwrap();
+        let start = lines[..=number].iter().rposition(|above| match depth(above) {
+            Some(at) if at < inside || above.trim_start().starts_with("- ") && at <= inside => {
+                inside = at;
+                above.trim_start().starts_with("- ")
+            }
+            _ => false,
+        });
+        let step: Vec<&str> = start.map_or(Vec::new(), |start| {
+            let below = lines[start + 1..].iter().take_while(|below| depth(below).is_none_or(|at| at > inside));
+            std::iter::once(&lines[start]).chain(below).map(|line| line.trim_start().trim_start_matches("- ")).collect()
+        });
+        if !(step.contains(&SIGNS) && step.contains(&SIGNS_IF)) {
+            found.push(number + 1);
+        }
+    }
+    found
+}
+
+/// Whether a workflow says, for all of its jobs, that their token reads and
+/// no more: a block `permissions:` at the margin whose every line is `read`
+/// or `none`.
+fn only_reads(text: &str) -> bool {
+    let mut lines = text.lines().skip_while(|line| *line != "permissions:").skip(1);
+    let granted: Vec<&str> = lines
+        .by_ref()
+        .take_while(|line| depth(line) != Some(0))
+        .filter(|line| depth(line).is_some())
+        .map(|line| line.split(" #").next().unwrap().trim())
+        .collect();
+    !granted.is_empty() && granted.iter().all(|line| line.ends_with(": read") || line.ends_with(": none"))
+}
+
+#[test]
+fn only_the_signing_has_secrets_and_a_token_only_reads() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut read = Vec::new();
+    files(&root.join(".github"), &mut read);
+    let (mut signs, mut wrong) = (0, Vec::new());
+    for path in read {
+        let text = std::fs::read_to_string(&path).unwrap();
+        let shown = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
+        signs += text.lines().filter(|line| line.trim_start().trim_start_matches("- ") == SIGNS).count();
+        for line in leaked(&text) {
+            wrong.push(format!(
+                "{shown}:{line}: a secret is for the step that signs alone: a step that builds or tests runs the \
+                 code of every dependency, which would have it too. Give it to a step of its own that runs `{SIGNS}` \
+                 with `{SIGNS_IF}`, or, for another use, propose that step to the maintainer and name it here"
+            ));
+        }
+        if path.parent().is_some_and(|dir| dir.ends_with("workflows")) && !only_reads(&text) {
+            wrong.push(format!(
+                "{shown}: write `permissions:` with `contents: read` below it before `jobs:`, as without it the token \
+                 of each job has what the repository's settings give; a job that needs more has `permissions:` of its \
+                 own, with why"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(signs, 1, "the package's job signs in one step");
+}
+
+/// What the test above takes for a secret given to the signing alone, and
+/// for a token that only reads.
+#[test]
+fn a_secret_elsewhere_and_a_token_that_writes_are_refused() {
+    let step = |run: &str, when: &str| {
+        format!(
+            "permissions:\n  contents: read\n\njobs:\n  package:\n    steps:\n      - run: cargo build\n      - {when}\n        \
+             {run}\n        env:\n          KEY: ${{{{ secrets.KEY }}}}\n      - run: cargo test\n"
+        )
+    };
+    let signs = step(SIGNS, SIGNS_IF);
+    assert!(leaked(&signs).is_empty() && only_reads(&signs), "{signs}");
+    for (text, line) in [
+        (step("run: dist/package.sh x build", SIGNS_IF), 11),
+        (step(&format!("{SIGNS} && cargo build"), SIGNS_IF), 11),
+        (step(SIGNS, "if: always()"), 11),
+        (signs.replace("      - run: cargo test", "      - run: cargo test ${{ secrets.KEY }}"), 12),
+        (
+            signs.replace(
+                "      - run: cargo build",
+                "      - run: x\n        with: { token: \"${{ secrets['K'] }}\" }",
+            ),
+            8,
+        ),
+        (signs.replace("    steps:", "    env: { ALL: \"${{ toJSON(secrets) }}\" }\n    steps:"), 6),
+        (signs.replace("    steps:", "    secrets: inherit\n    steps:"), 6),
+        (format!("env:\n  KEY: ${{{{ secrets.KEY }}}}\n{signs}"), 2),
+    ] {
+        assert_eq!(leaked(&text), [line], "{text}");
+    }
+    for (from, to) in [
+        ("permissions:\n  contents: read\n", ""),
+        ("permissions:\n  contents: read\n", "permissions: write-all\n"),
+        ("permissions:\n  contents: read\n", "permissions:\n"),
+        ("contents: read", "contents: write"),
+        ("contents: read", "contents: read\n  packages: write # to publish"),
+    ] {
+        assert!(!only_reads(&signs.replace(from, to)), "{to}");
     }
 }

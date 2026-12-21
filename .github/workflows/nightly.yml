@@ -9,6 +9,11 @@ on:
     - cron: '17 3 * * *'
   workflow_dispatch:
 
+# What the token of a job may do: read the tree. A job that needs more asks
+# for it itself, with why.
+permissions:
+  contents: read
+
 jobs:
   # The tests built across for the other architecture, with zig as the C
   # compiler and linker, and run under qemu's emulation, as

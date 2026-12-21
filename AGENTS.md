@@ -184,6 +184,9 @@ The workflows run another repository's action by its 40-digit commit, with
 its version in a comment beside it, as a tag may be moved to other code:
 `cargo test -p tondo --test workflows` holds `.github` to it and says how to
 read the commit of a version.
+The same test keeps the keys that sign `tondo` to the step that runs
+`dist/sign-macos.sh`, apart from every build, and holds each workflow to
+`permissions:` that only read; a job that needs more asks for it itself.
 
 - The implementation follows the specifications. Changing one is the
   maintainer's decision: propose it, with a recommendation, before

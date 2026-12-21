@@ -12,6 +12,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# What the token of a job may do: read the tree. A job that needs more asks
+# for it itself, with why.
+permissions:
+  contents: read
+
 # The tests of each platform, and beside them the `tondo` built for each,
 # packed as an artifact: dist/tondo-<target>.tar.gz. dist/install.sh takes
 # a pack only from a run of main where every job passed.
@@ -229,16 +234,19 @@ jobs:
       - uses: ./.github/actions/runtime
         with:
           label: ${{ matrix.os }}-${{ matrix.target }}
-      # On macOS, signed with the Developer ID and notarized, on pushes to
-      # main: a fork's pull request has no secrets, and its build is not
-      # signed.
-      - run: dist/package.sh ${{ matrix.target }}
+      # The build runs the code of every dependency, and has no secret.
+      - run: dist/package.sh ${{ matrix.target }} build
+      # Signed with the Developer ID and notarized, on pushes to main: the
+      # one step that has the keys. A pull request's build is not signed.
+      - if: github.event_name == 'push' && runner.os == 'macOS'
+        run: sh dist/sign-macos.sh dist/tondo-${{ matrix.target }}/bin/tondo
         env:
-          MACOS_CERTIFICATE: ${{ github.event_name == 'push' && secrets.MACOS_CERTIFICATE || '' }}
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      - run: dist/package.sh ${{ matrix.target }} pack
       - if: ${{ !cancelled() }}
         uses: ./.github/actions/runtime
         with:
