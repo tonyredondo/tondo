@@ -23,7 +23,8 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// The lines of the items `#[cfg(test)]` marks, to the brace that closes
-/// each.
+/// each, or to the `;` that ends one without braces, as a static or a
+/// statement: the code after it is not the tests'.
 fn tested(lines: &[&str]) -> Vec<usize> {
     let mut out = Vec::new();
     let mut at = 0;
@@ -35,7 +36,7 @@ fn tested(lines: &[&str]) -> Vec<usize> {
                 depth += lines[at].matches('{').count() as i64 - lines[at].matches('}').count() as i64;
                 opened |= lines[at].contains('{');
                 out.push(at);
-                if opened && depth <= 0 {
+                if (opened && depth <= 0) || (!opened && lines[at].ends_with(';')) {
                     break;
                 }
                 at += 1;
@@ -44,6 +45,19 @@ fn tested(lines: &[&str]) -> Vec<usize> {
         at += 1;
     }
     out
+}
+
+/// What `tested` reads: an item without braces ends at its `;`, so that
+/// the production code after a static or a statement the tests set is
+/// not read as theirs; an item with braces ends at the one that closes it.
+#[test]
+fn an_item_tests_mark_ends_where_it_does() {
+    let lines = ["#[cfg(test)]", "static HELD: u8 = 0;", "fn wait() {", "pause();", "}"];
+    assert_eq!(tested(&lines), [1]);
+    let lines = ["#[cfg(test)]", "HELD.store(1,", "Ordering::SeqCst);", "pause();"];
+    assert_eq!(tested(&lines), [1, 2]);
+    let lines = ["#[cfg(test)]", "fn held() {", "pause();", "}", "fn wait() {", "pause();", "}"];
+    assert_eq!(tested(&lines), [1, 2, 3]);
 }
 
 #[test]
