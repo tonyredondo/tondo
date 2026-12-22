@@ -40,6 +40,12 @@ fn main(): !sql.SqlError {
         ok(_) => console.println("migrated")
         err(error) => console.println("{error}")
     }
+    let broken = fs.memory()
+    _ = broken.writeText("003_broken.sql", "SELEC 1;\n")
+    match db.migrate(broken) {
+        ok(_) => console.println("migrated")
+        err(error) => console.println("{error.message.startsWith("the migration `003_broken.sql`: ")}")
+    }
 
     db.use((statement, next) {
         console.println("  {statement.system} {statement.operation} {statement.text} {statement.parameters}")
@@ -88,6 +94,7 @@ fn main(): !sql.SqlError {
 
 // expect-stdout: [001_users.sql, 002_more.sql]
 // expect-stdout: the migration `001_users.sql` changed after it was applied: add a new one instead
+// expect-stdout: true
 // expect-stdout:   sqlite execute INSERT INTO users (name, email, balance) VALUES (?, ?, ?) [ada'; DROP TABLE users; --, ada@example.com, 10.5]
 // expect-stdout: 1 some(1)
 // expect-stdout:   sqlite execute INSERT INTO users (name, prefs) VALUES (?, ?) [bo, {"theme": "dark", "tags": ["a"]}]

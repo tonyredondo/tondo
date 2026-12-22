@@ -245,14 +245,16 @@ pub fn Database.migrate(self, files: __fs.FileSystem): !SqlError {
             none => {}
         }
         let now = "{__time.utcNow()}"
-        self.transaction(
-            (db): !SqlError {
-                _ = db.execute(raw(text))?
-                let applied: Query =
-                    "INSERT INTO tondo_migrations (name, digest, applied) VALUES ({name}, {digest}, {now})"
-                _ = db.execute(applied)?
-            },
-        )?
+        self
+            .transaction(
+                (db): !SqlError {
+                    _ = db.execute(raw(text))?
+                    let applied: Query =
+                        "INSERT INTO tondo_migrations (name, digest, applied) VALUES ({name}, {digest}, {now})"
+                    _ = db.execute(applied)?
+                },
+            )
+            .mapErr(error => error with { message: "the migration `{name}`: {error.message}" })?
     }
 }
 
