@@ -2040,18 +2040,10 @@ fn trends(dumps: &[Value]) -> Value {
     // What regions hold counts as the heap does, where it is made.
     let mut sites: std::collections::BTreeMap<String, Vec<f64>> = Default::default();
     for (index, dump) in dumps.iter().enumerate() {
-        let heap = heap(dump);
-        let held = [(&heap["sites"], ""), (&heap["regions"]["sites"], ", in regions")];
-        for (list, in_regions) in held {
-            for site in list.as_array().into_iter().flatten() {
-                let place = format!(
-                    "{} from {}{in_regions}",
-                    site["kind"].as_str().unwrap_or_default(),
-                    site["site"].as_str().unwrap_or_default()
-                );
-                sites.entry(place).or_insert_with(|| vec![0.0; dumps.len()])[index] +=
-                    site["bytes"].as_f64().unwrap_or(0.0);
-            }
+        for site in memory_sites(&heap(dump)) {
+            let place = format!("{} from {}", site["kind"].as_str().unwrap_or_default(), site_text(&site));
+            sites.entry(place).or_insert_with(|| vec![0.0; dumps.len()])[index] +=
+                site["bytes"].as_f64().unwrap_or(0.0);
         }
     }
     let mut growing: Vec<(String, Vec<f64>)> = sites.into_iter().filter(|(_, series)| rose(series)).collect();
@@ -2315,12 +2307,8 @@ fn dumps_differ(a: &Value, b: &Value) -> Value {
         .collect();
     // The memory by the place that made it, what grew the most first.
     let places = |dump: &Value| -> std::collections::HashMap<String, f64> {
-        let heap = heap(dump);
-        let sites = heap["sites"].as_array().cloned().unwrap_or_default();
-        let key = |site: &Value| {
-            format!("{} at {}", site["kind"].as_str().unwrap_or_default(), site["site"].as_str().unwrap_or_default())
-        };
-        sites.iter().map(|site| (key(site), site["bytes"].as_f64().unwrap_or(0.0))).collect()
+        let key = |site: &Value| format!("{} at {}", site["kind"].as_str().unwrap_or_default(), site_text(site));
+        memory_sites(&heap(dump)).iter().map(|site| (key(site), site["bytes"].as_f64().unwrap_or(0.0))).collect()
     };
     let (was, now) = (places(a), places(b));
     let mut memory: Vec<(String, f64)> = was
@@ -3107,8 +3095,12 @@ fn why(dump: &Value) -> Value {
     found["requests"] = oldest.into();
     found["in_flight"] = json!(dump["requests"].as_array().map_or(0, Vec::len));
     found["crowded"] = stacks(&tasks).into_iter().filter(|g| g["count"].as_u64() > Some(1)).take(5).collect();
-    found["memory"] = heap["sites"].as_array().into_iter().flatten().take(3).cloned().collect();
-    found["bytes"] = heap["bytes"].clone();
+    let mut sites = memory_sites(&heap);
+    sites.sort_by(|a, b| b["bytes"].as_f64().unwrap_or(0.0).total_cmp(&a["bytes"].as_f64().unwrap_or(0.0)));
+    sites.truncate(3);
+    found["memory"] = sites.into();
+    let held = |part: &Value| part["bytes"].as_f64().unwrap_or(0.0);
+    found["bytes"] = json!(held(&heap) + held(&heap["regions"]));
     if let Some(why) = values_missing(dump) {
         found["values_missing"] = json!(why);
         found["values_kept"] = json!(kept_values(dump));
@@ -3602,7 +3594,7 @@ fn why_text(found: &Value) -> String {
     for site in list("memory") {
         let held = site["bytes"].as_f64().unwrap_or(0.0);
         let share = if total > 0.0 { held / total * 100.0 } else { 0.0 };
-        let (at, kind) = (text(&site["site"]), text(&site["kind"]));
+        let (at, kind) = (site_text(site), text(&site["kind"]));
         out.push_str(&format!("{} of the live memory ({share:.0} %) is {kind} from {at}\n", bytes(held)));
     }
     if !list("events").is_empty() {
@@ -3688,16 +3680,36 @@ fn find(dump: &Value, tasks: &[Value], text: &str) -> Vec<Value> {
             found(json!({ "in": "object", "address": address, "value": value }), format!("object {address}: {value}"));
         }
     }
-    for site in heap(dump)["sites"].as_array().into_iter().flatten() {
+    for site in memory_sites(&heap(dump)) {
         let at = site["site"].as_str().unwrap_or_default();
         if has(at) {
             found(
-                json!({ "in": "memory", "at": at }),
-                format!("memory: {} from {at}", bytes(site["bytes"].as_f64().unwrap_or(0.0))),
+                json!({ "in": "memory", "at": at, "in_regions": site["in_regions"] }),
+                format!("memory: {} from {}", bytes(site["bytes"].as_f64().unwrap_or(0.0)), site_text(&site)),
             );
         }
     }
     out
+}
+
+/// Every site of the live memory `heap` gives, the heap's and then the
+/// regions', each with `in_regions`: one that has both is there twice.
+fn memory_sites(heap: &Value) -> Vec<Value> {
+    let mut sites = Vec::new();
+    for (list, in_regions) in [(&heap["sites"], false), (&heap["regions"]["sites"], true)] {
+        for site in list.as_array().into_iter().flatten() {
+            let mut site = site.clone();
+            site["in_regions"] = json!(in_regions);
+            sites.push(site);
+        }
+    }
+    sites
+}
+
+/// Where a site of `memory_sites` is, and that it is in regions.
+fn site_text(site: &Value) -> String {
+    let in_regions = if site["in_regions"] == true { ", in regions" } else { "" };
+    format!("{}{in_regions}", site["site"].as_str().unwrap_or_default())
 }
 
 /// The live memory the samples stand for, by where it was allocated and

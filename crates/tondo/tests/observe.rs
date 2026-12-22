@@ -6274,6 +6274,91 @@ fn a_signal_asks_for_a_dump_and_dumps_show_what_grows() {
     assert_eq!(std::fs::read_dir(dir.join("small")).unwrap().count(), 1);
 }
 
+/// What a program keeps shows by its place whether it lies on the heap, as
+/// in a debug build, or in a region, as in a release one: in what changed
+/// between two dumps, in what stands out in one, and in what is found in it.
+#[test]
+fn memory_in_regions_has_its_places_too() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dump-regions");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = "import std.console\n\nfn main() {\n    var kept: Array[String] = []\n    for round in 0..2 {\n        \
+        for i in 0..20000 {\n            kept.push(\"value {round} {i} with more text in it\")\n        }\n        \
+        console.println(\"{kept.length()}\")\n        _ = console.readLine()\n    }\n    \
+        console.println(\"{kept.length()}\")\n}\n";
+    std::fs::write(dir.join("keeps.to"), program).unwrap();
+    let tondo_bin = env!("CARGO_BIN_EXE_tondo");
+    for (name, build, in_regions) in [("region", None, true), ("heap", Some("--debug"), false)] {
+        let mut building = common::command(tondo_bin);
+        building.args(["build", "keeps.to", "--output", name]).args(build).current_dir(&dir);
+        let built = building.output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let mut child = Started::new(
+            common::command(dir.join(name))
+                .env("TONDO_DIAGNOSTICS", "1")
+                .env("TONDO_HEAP_RATE", "4096")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let pid = child.id().to_string();
+        let mut said = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut dumps = Vec::new();
+        for kept in ["20000", "40000"] {
+            // It holds them all, and waits for its input.
+            assert_eq!(said.next().unwrap().unwrap(), kept);
+            let dump = dir.join(format!("{name}-{kept}.dump.json")).to_str().unwrap().to_string();
+            let dumped = common::command(tondo_bin).args(["dump", &pid, "--output", &dump]).output().unwrap();
+            assert!(dumped.status.success(), "{}", String::from_utf8_lossy(&dumped.stderr));
+            dumps.push(dump);
+            std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"\n").unwrap();
+        }
+        assert!(child.wait().unwrap().success());
+        let place =
+            if in_regions { "String at keeps.to:7 in main, in regions" } else { "String at keeps.to:7 in main" };
+        let grew = |diff: &Value, place: &str| {
+            let places = diff["memory"].as_array().unwrap();
+            places.iter().filter(|at| at["place"] == place).map(|at| at["bytes"].as_f64().unwrap()).sum::<f64>()
+        };
+        let diff = tondo(&["dump", "diff", &dumps[0], &dumps[1], "--json"]);
+        assert!(grew(&diff, place) > 0.0, "{diff}");
+        let why = tondo(&["dump", "read", &dumps[1], "why", "--json"]);
+        let first = &why["why"]["memory"][0];
+        assert_eq!((&first["site"], &first["in_regions"]), (&json!("keeps.to:7 in main"), &json!(in_regions)), "{why}");
+        // The shares are of all the memory, the heap's and the regions'.
+        let sum: f64 = why["why"]["memory"].as_array().unwrap().iter().map(|at| at["bytes"].as_f64().unwrap()).sum();
+        assert!(sum <= why["why"]["bytes"].as_f64().unwrap(), "{why}");
+        let text = |view: &[&str]| {
+            let shown = common::command(tondo_bin).args(["dump", "read", &dumps[1]]).args(view).output().unwrap();
+            String::from_utf8(shown.stdout).unwrap()
+        };
+        let line = if in_regions { " from keeps.to:7 in main, in regions\n" } else { " from keeps.to:7 in main\n" };
+        for view in [&["why"][..], &["find", "keeps.to:7"]] {
+            assert!(text(view).contains(line), "{view:?}: {}", text(view));
+        }
+        if !in_regions {
+            continue;
+        }
+        // A place that has both, as one whose values go to a region only at
+        // times, is there twice, each apart.
+        let mut both: Value = serde_json::from_slice(&std::fs::read(&dumps[1]).unwrap()).unwrap();
+        both["heap"]["samples"] = both["heap"]["region_samples"].clone();
+        let written = dir.join("both.dump.json").to_str().unwrap().to_string();
+        std::fs::write(&written, both.to_string()).unwrap();
+        let diff = tondo(&["dump", "diff", &dumps[0], &written, "--json"]);
+        assert!(grew(&diff, place) > 0.0 && grew(&diff, "String at keeps.to:7 in main") > 0.0, "{diff}");
+        let found = tondo(&["dump", "read", &written, "find", "keeps.to:7", "--json"]);
+        let found = found["found"].as_array().unwrap();
+        for apart in [true, false] {
+            assert!(found.iter().any(|at| at["in"] == "memory" && at["in_regions"] == apart), "{found:?}");
+        }
+    }
+}
+
 /// A program tells it is up before its `main` starts, as with its socket: a
 /// `kill -QUIT` then asks for a dump as at any other time, and the program
 /// goes on.
