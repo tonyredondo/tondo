@@ -1,0 +1,212 @@
+// What counts with an atomic and then registers the `defer` that counts
+// back does both or neither when a task of the `recover` panics meanwhile:
+// the panic stops the task that runs the block as soon as it can (language
+// 15.9), but not at the operation, which is done by then. `add`, `swap` and
+// `compareExchange`, their result read or not, in the block or in a function
+// it calls, leave nothing counted; a `store` is followed by what goes with
+// it. The labels of `profile.withLabels`, and the memory of `ffi.allocate`,
+// are given back the same way: once they are there, so is the `defer` that
+// takes them back. A loop that waits with a `compareExchange` or a `swap`
+// that change nothing still stops. The panic arrives inside the read of a pipe, which another task closes
+// only once the task that panics has ended, so it is there at the operation.
+import std.console
+import std.ffi
+import std.fs
+import std.process
+import std.profile
+import std.sync
+import std.tasks
+import std.time
+
+const Pipe = "recover-atomic-then-defer"
+
+fn crash(inside: sync.Atomic[Int]): Int {
+    for inside.load() == 0 {
+        time.sleep(time.milliseconds(1))
+    }
+    panic("of the block")
+}
+
+// The open waits for the other side to open the pipe too; the close, which
+// ends the read, comes once `first` has ended.
+fn written(inside: sync.Atomic[Int], first: Join[Int]) {
+    match fs.open(Pipe, fs.OpenMode.Append) {
+        ok(opened) => {
+            var file = opened
+            inside.store(1)
+            _ = recover { first.wait() }
+            _ = file.close()
+        }
+        err(problem) => panic("{problem}")
+    }
+}
+
+fn enter(count: sync.Atomic[Int]): !String {
+    match count.compareExchange(0, 1) {
+        sync.CompareExchange.Exchanged(_) => {}
+        sync.CompareExchange.Mismatch(seen) => fail "it had {seen}"
+    }
+}
+
+fn leave(count: sync.Atomic[Int]) {
+    _ = count.add(-1)
+}
+
+fn trial(name: String, work: fn(sync.Atomic[Int])) {
+    let count = sync.Atomic(0)
+    let outcome =
+        recover {
+            let inside = sync.Atomic(0)
+            let first = spawn crash(inside)
+            let _writer = spawn written(inside, first)
+            work(count)
+        }
+    match outcome {
+        ok(_) => console.println("{name}: went on")
+        err(stopped) => console.println("{name}: {count.load()} left, {stopped.message}")
+    }
+}
+
+fn main() {
+    _ = fs.remove(Pipe)
+    _ = process.command("mkfifo", Pipe).output()
+    trial(
+        "add",
+        (count) {
+            let _text = fs.readText(Pipe) ?? ""
+            _ = count.add(1)
+            defer leave(count)
+            tasks.checkpoint()
+        },
+    )
+    trial(
+        "swap",
+        (count) {
+            let _text = fs.readText(Pipe) ?? ""
+            let before = count.swap(1)
+            defer {
+                _ = count.swap(before)
+            }
+            tasks.checkpoint()
+        },
+    )
+    trial(
+        "compareExchange",
+        (count) {
+            let _text = fs.readText(Pipe) ?? ""
+            match count.compareExchange(0, 1) {
+                sync.CompareExchange.Exchanged(_) => {
+                    defer leave(count)
+                    tasks.checkpoint()
+                }
+                sync.CompareExchange.Mismatch(_) => {}
+            }
+        },
+    )
+    trial(
+        "an argument by its index",
+        (count) {
+            let ones = [1]
+            let _text = fs.readText(Pipe) ?? ""
+            _ = count.swap(ones[0])
+            defer leave(count)
+            tasks.checkpoint()
+        },
+    )
+    trial(
+        "in a function",
+        (count) {
+            let _text = fs.readText(Pipe) ?? ""
+            match enter(count) {
+                ok(_) => {
+                    defer leave(count)
+                    tasks.checkpoint()
+                }
+                err(problem) => console.println(problem)
+            }
+        },
+    )
+    trial(
+        "store",
+        (count) {
+            let _text = fs.readText(Pipe) ?? ""
+            count.store(1)
+            count.store(0)
+            tasks.checkpoint()
+        },
+    )
+    trial(
+        "labels",
+        (_) {
+            let labels = ["where": "inside"]
+            let _text = fs.readText(Pipe) ?? ""
+            profile.withLabels(
+                labels,
+                () => console.println("labels: put, with what takes them back"),
+            )
+            tasks.checkpoint()
+        },
+    )
+    trial(
+        "memory",
+        (_) {
+            let _text = fs.readText(Pipe) ?? ""
+            let block = ffi.allocate[Byte](16)
+            defer {
+                unsafe { ffi.free(block.cast[ffi.Void]()) }
+                console.println("memory: given back")
+            }
+            tasks.checkpoint()
+        },
+    )
+    spins()
+    _ = fs.remove(Pipe)
+}
+
+fn holds(lock: sync.Atomic[Int]) {
+    for lock.load() == 1 {}
+    panic("held the lock")
+}
+
+fn takes(lock: sync.Atomic[Int]): Bool {
+    match lock.compareExchange(0, 1) {
+        sync.CompareExchange.Exchanged(_) => true
+        sync.CompareExchange.Mismatch(_) => false
+    }
+}
+
+// Each waits for a lock whose task panicked with it.
+fn spins() {
+    let first = sync.Atomic(1)
+    let one =
+        recover {
+            let _holder = spawn holds(first)
+            first.store(2)
+            for not takes(first) {}
+        }
+    let second = sync.Atomic(1)
+    let other =
+        recover {
+            let _holder = spawn holds(second)
+            second.store(2)
+            for second.swap(2) != 0 {}
+        }
+    match (one, other) {
+        (err(by), err(also)) => console.println("a loop: {by.message}, {also.message}")
+        _ => console.println("a loop: went on")
+    }
+}
+
+// expect-stdout: add: 0 left, of the block
+// expect-stdout: swap: 0 left, of the block
+// expect-stdout: compareExchange: 0 left, of the block
+// expect-stdout: an argument by its index: 0 left, of the block
+// expect-stdout: in a function: 0 left, of the block
+// expect-stdout: store: 0 left, of the block
+// expect-stdout: labels: put, with what takes them back
+// expect-stdout: labels: 0 left, of the block
+// expect-stdout: memory: given back
+// expect-stdout: memory: 0 left, of the block
+// expect-stdout: a loop: held the lock, held the lock
+// expect-no-replay: a recorded run has one worker, which the call blocked in C keeps from the task that writes the pipe
+// expect-no-schedule: one worker runs the tasks, which the call blocked in C keeps from the task that writes the pipe

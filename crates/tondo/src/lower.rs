@@ -299,6 +299,9 @@ pub(crate) fn may_panic(types: &Types, place_ty: &dyn Fn(&Place) -> Ty, statemen
                     Rvalue::ArrayOp(hir::ArrayOp::New, ..) | Rvalue::MapOp(hir::MapOp::New, ..) => false,
                     Rvalue::Call(hir::Callee::Std(hir::StdFn::Number(op)), _) => op.may_panic(),
                     Rvalue::Call(hir::Callee::Std(hir::StdFn::Simd(op)), _) => op.may_panic(),
+                    Rvalue::TaskOp(hir::TaskOp::Atomic(hir::AtomicOp::Store), operands, ..) => {
+                        operands.iter().any(read)
+                    }
                     // What codegen writes in place, which never panics.
                     Rvalue::Call(hir::Callee::Std(hir::StdFn::Native(index)), _)
                         if hir::IN_ONE_INSTRUCTION.contains(&hir::NATIVES[*index as usize].symbol)
@@ -975,7 +978,7 @@ impl Builder<'_> {
     fn unwind_check(&mut self) {
         // Asked before the unwinding's way is made, from the scopes and
         // frames it releases.
-        let unowned = self.gives_unowned();
+        let unowned = self.gives_unowned() || self.undone_later();
         let unwind = self.unwind_target();
         let unwind = self.held_panic(unwind);
         let asked = self.new_local(Ty::BOOL);
@@ -988,6 +991,25 @@ impl Builder<'_> {
         let next = self.new_block();
         self.terminate(Terminator::Branch(Operand::local(asked), unwind, next));
         self.switch_to(next);
+    }
+
+    /// Whether the statement just made did what only a `defer` that the
+    /// code registers next undoes: an operation of an atomic that writes,
+    /// or one of `hir::UNDONE_LATER`. If it did not panic, it is done: a
+    /// panic of a task of the `recover` waits for the next check
+    /// (`UnwindingOwn`). A swap or an exchange that changed nothing takes
+    /// that panic itself, as a loop may wait with one for ever.
+    fn undone_later(&self) -> bool {
+        let Some(Statement::Assign(_, rvalue, _)) = self.blocks[self.current.0 as usize].0.last() else {
+            return false;
+        };
+        match &**rvalue {
+            Rvalue::TaskOp(hir::TaskOp::Atomic(op), ..) => *op != hir::AtomicOp::Load,
+            Rvalue::Call(hir::Callee::Std(hir::StdFn::Native(index)), _) => {
+                hir::UNDONE_LATER.contains(&hir::NATIVES[*index as usize].symbol)
+            }
+            _ => false,
+        }
     }
 
     /// Whether the statement just made gave a counted value to a local that

@@ -744,6 +744,8 @@ pub(crate) const RETHROWS: &[(&str, Rethrower)] = &[
     ("tondo_rt_group_settle", Rethrower::Task(hir::TaskOp::GroupSettle)),
     ("tondo_rt_group_take", Rethrower::Task(hir::TaskOp::GroupTake)),
     ("tondo_rt_select", Rethrower::Select),
+    ("tondo_rt_atomic_swap", Rethrower::Task(hir::TaskOp::Atomic(hir::AtomicOp::Swap))),
+    ("tondo_rt_atomic_exchange", Rethrower::Task(hir::TaskOp::Atomic(hir::AtomicOp::Exchange))),
     ("panics::start_noted", Rethrower::Waiting),
 ];
 

@@ -1009,7 +1009,22 @@ pub unsafe extern "C" fn tondo_rt_atomic_swap(object: *mut SyncObject, width: u8
         super::tasks::may_switch();
         super::race::wrote(object as usize, false);
     }
-    word!(object, width, |a| a.swap(value as _, Ordering::SeqCst))
+    let seen = word!(object, width, |a| a.swap(value as _, Ordering::SeqCst));
+    if seen == value {
+        changed_nothing();
+    }
+    seen
+}
+
+/// A swap for the value that was there, or an exchange that failed, is a
+/// turn of a loop that waits for another task to change it, whose panic is
+/// what ends that wait (language 15.9). It changed nothing for a `defer` to
+/// undo, so the panic goes on here: the check after the operation asks only
+/// whether the task unwinds.
+fn changed_nothing() {
+    if super::tasks::attended() {
+        super::panics::tondo_rt_unwinding();
+    }
 }
 
 /// Stores `desired` if the value is `expected`; returns the value seen.
@@ -1024,13 +1039,18 @@ pub unsafe extern "C" fn tondo_rt_atomic_exchange(
         super::tasks::may_switch();
         super::race::wrote(object as usize, true);
     }
-    word!(
-        object,
-        width,
-        |a| match a.compare_exchange(expected as _, desired as _, Ordering::SeqCst, Ordering::SeqCst) {
-            Ok(seen) | Err(seen) => seen,
-        }
-    )
+    let seen = word!(object, width, |a| match a.compare_exchange(
+        expected as _,
+        desired as _,
+        Ordering::SeqCst,
+        Ordering::SeqCst
+    ) {
+        Ok(seen) | Err(seen) => seen,
+    });
+    if seen != expected {
+        changed_nothing();
+    }
+    seen
 }
 
 /// `add(delta)` on an integer of `width` bytes, signed when `signed`;

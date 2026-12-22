@@ -1663,6 +1663,11 @@ pub const IN_ONE_INSTRUCTION: [&str; 8] = [
 /// text's characters a fifth of its time.
 pub const IN_PLACE: [&str; 2] = ["tondo_rt_text_scalar_at", "tondo_rt_text_byte_at"];
 
+/// The natives whose effect the code that calls them undoes in a `defer`
+/// it registers next, and which no value's release undoes: the labels
+/// `profile.withLabels` puts, and `ffi.allocate`'s memory.
+pub const UNDONE_LATER: [&str; 2] = ["tondo_rt_labels_push", "tondo_rt_memory_allocate"];
+
 pub const NATIVES: &[Native] = {
     use NativeTy::*;
     const fn f(name: &'static str, params: &'static [NativeTy], result: NativeTy, symbol: &'static str) -> Native {

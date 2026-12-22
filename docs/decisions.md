@@ -14047,3 +14047,36 @@ panic was delivered, since a task gives its places back only after that.
 within_grace_failed_join.to waits for the task that failed, which gave
 `sibling 0` before; within_grace_inner_recover.to no longer runs on past
 its task's panic.
+
+## What a defer undoes is not left between being done and its defer
+
+What counts itself in with an atomic and then registers the `defer` that
+counts it out could be left in between. Under a `recover`, a check for
+an unwinding follows each statement that may panic, and it also takes the
+panic of a task of that `recover` (15.9). A scalar atomic's operations
+had it too: with that panic there, the check after `compareExchange`
+unwound with the count made and no `defer` to undo it. A transaction of
+`std.sql` whose call was counted so waited for it for ever.
+
+The check after an operation that writes asks now only whether the task
+itself unwinds, as after an `add` that overflows, and leaves the panic of
+another task to the next check, as the one after a call that gave a value
+nobody owns yet does. A `load` keeps its check whole: it has nothing to
+undo.
+
+A loop may wait with nothing but such an operation, as a lock that spins
+does, and the task that would end its wait may be the one that panicked.
+So a `compareExchange` that fails, and a `swap` for the value that was
+there, which change nothing, take that panic themselves. A loop that waits
+only by adding and taking back, with nothing in it that asks, goes on, as
+it does when its task is cancelled.
+
+Two more operations of the library are undone by the `defer` that comes
+next and by no value's release, and their check asks the same: the labels
+`profile.withLabels` puts, which stayed on the task after its `recover`,
+and the memory of `ffi.allocate`, which was lost. A permit, a file or a
+connection goes back when its value is released, on every way out.
+
+A panic still stops the block as soon as it can, at the latest at its next
+wait or its end. recover_atomic_then_defer.to has the panic there at each
+of these operations, in the block and in a function it calls.
