@@ -3003,6 +3003,56 @@ fn a_debugger_holds_the_time_of_the_cleanups() {
     child.wait().unwrap();
 }
 
+const PAUSED: &str = r#"import std.time
+
+fn main() {
+    defer {
+        time.sleep(time.hours(1))
+    }
+    panic("the first")
+}
+"#;
+
+/// A pause where every task waits stops none, and so holds no program: the
+/// time of the cleanups goes by, and the program ends.
+#[test]
+fn a_pause_that_stops_no_task_holds_no_time() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-paused");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("paused.to"), PAUSED).unwrap();
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--json", "paused.to"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut commands = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let (heard, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || BufReader::new(output).lines().map_while(Result::ok).all(|l| heard.send(l).is_ok()));
+    let next = |ends: &[&str]| loop {
+        let line = lines.recv_timeout(common::CAP).unwrap_or_else(|_| panic!("none of {ends:?}"));
+        if ends.iter().any(|end| line.contains(end)) {
+            break line;
+        }
+    };
+    // It stops where it starts and at the panic.
+    std::io::Write::write_all(&mut commands, b"continue\ncontinue\n").unwrap();
+    next(&["the first"]);
+    // Ctrl-C pauses. One that finds the task still on its way to its wait
+    // stops it there, which holds the program: it goes on, to another.
+    while !next(&["\"running\"", "\"exited\""]).contains("exited") {
+        unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+        if next(&["\"stopped\"", "\"exited\""]).contains("exited") {
+            break;
+        }
+        std::io::Write::write_all(&mut commands, b"continue\n").unwrap();
+    }
+    child.wait().unwrap();
+}
+
 const INTO: &str = r#"fn twice(n: Int): Int {
     n * 2
 }

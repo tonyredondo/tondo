@@ -2318,6 +2318,7 @@ pub(super) fn hold(mut state: std::sync::MutexGuard<'static, State>, mut stop: S
         state.stopped = Some(stop.clone());
         state.mode = Mode::Run;
         HOLD.store(true, Ordering::Relaxed);
+        STOPPED.store(true, Ordering::Relaxed);
         // A replay forked from a checkpoint listens once it is there, so
         // that the debugger finds it stopped.
         if stop.why == CHECKPOINT {
@@ -2711,6 +2712,7 @@ pub(crate) fn deadlocked(headline: &str) {
     tell(&format!("{{\"stopped\":{{\"why\":{},\"task\":{task},\"at\":{}}}}}", quoted(headline), quoted(&at)));
     state.stopped = Some(stop);
     HOLD.store(true, Ordering::Relaxed);
+    STOPPED.store(true, Ordering::Relaxed);
     let resumed = state.resumed;
     while state.resumed == resumed {
         state = RESUMED.wait(state).unwrap_or_else(|e| e.into_inner());
@@ -2804,6 +2806,7 @@ pub(super) fn resume(mode: Mode) {
     state.selected = None;
     state.past = None;
     HOLD.store(false, Ordering::Relaxed);
+    STOPPED.store(false, Ordering::Relaxed);
     state.resumed += 1;
     RESUMED.notify_all();
 }
