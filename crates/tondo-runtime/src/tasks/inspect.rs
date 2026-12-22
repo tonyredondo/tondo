@@ -41,7 +41,7 @@ pub(crate) fn answer_where(pc: usize, fp: usize) {
     if !runner.asked.load(Ordering::Acquire) {
         return;
     }
-    runner.task.store(current(), Ordering::Relaxed);
+    runner.answers_for.store(current(), Ordering::Relaxed);
     let bounds = stack_bounds().unwrap_or((0, 0));
     let mut count = 0;
     // The place it runs at is kept one past it, as a return address is.
@@ -103,7 +103,7 @@ pub(super) fn ask_where(runners: &[&'static Runner]) -> Vec<(*mut Task, Vec<usiz
         }
         let count = runner.answered.load(Ordering::Relaxed);
         let stack = runner.answer[..count].iter().map(|a| a.load(Ordering::Relaxed)).collect();
-        out.push((runner.task.swap(std::ptr::null_mut(), Ordering::Relaxed), stack, *runner));
+        out.push((runner.answers_for.load(Ordering::Relaxed), stack, *runner));
     }
     out
 }

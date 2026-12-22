@@ -61,8 +61,10 @@ pub(crate) fn attend(more: bool) {
 pub(super) static RESUMED: Condvar = Condvar::new();
 pub(super) static RESUMED_LOCK: Mutex<()> = Mutex::new(());
 /// A thread that ever ran Tondo code: whether it runs it now, and while
-/// it stands still for a stop, its task and the frame it stopped in, for a
-/// dump.
+/// it stands still in the middle of a task, for a stop or a wait on its
+/// thread, that task and the frame it stands in: said before it leaves
+/// Tondo code and taken back once it is in again, so that whoever stopped
+/// the world finds the place of each task that did not switch out.
 pub(super) struct Runner {
     pub(super) running: AtomicBool,
     pub(super) task: std::sync::atomic::AtomicPtr<Task>,
@@ -72,6 +74,8 @@ pub(super) struct Runner {
     /// and on macOS, is another thread's once it ended (`runner_ended`).
     pub(super) thread: AtomicUsize,
     pub(super) asked: AtomicBool,
+    /// The task it answers for, apart from the one it stands in.
+    pub(super) answers_for: std::sync::atomic::AtomicPtr<Task>,
     pub(super) answer: [AtomicUsize; ANSWER],
     pub(super) answered: AtomicUsize,
     /// Whether it is a thread of C's, whose calls run on its own stack
@@ -80,6 +84,15 @@ pub(super) struct Runner {
     /// How many threads it served, which tells one's use of it from the
     /// next's, as a handle may be another thread's again.
     pub(super) uses: AtomicUsize,
+}
+
+impl Runner {
+    /// Says where this thread's task stands, before it leaves Tondo code:
+    /// the frame first, as the task is what a look finds it by.
+    fn stands_at(&self, frame: usize) {
+        self.frame.store(frame, Ordering::SeqCst);
+        self.task.store(current(), Ordering::SeqCst);
+    }
 }
 
 pub(super) const ANSWER: usize = 64;
@@ -109,6 +122,7 @@ fn first_running_here() -> &'static Runner {
             frame: AtomicUsize::new(0),
             thread: AtomicUsize::new(0),
             asked: AtomicBool::new(false),
+            answers_for: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
             answer: [const { AtomicUsize::new(0) }; ANSWER],
             answered: AtomicUsize::new(0),
             native: AtomicBool::new(false),
@@ -138,9 +152,16 @@ pub(super) fn runner_ended(kept: &Kept) {
 /// From now on this thread runs Tondo code, once no collection runs.
 pub(crate) fn enter_tondo() {
     let runner = running_here();
+    let mut said = false;
     loop {
         runner.running.store(true, Ordering::SeqCst);
         if !STOPPING.load(Ordering::SeqCst) {
+            // Only now, as the next stop waits for this thread: taken back
+            // before, a stop that began between found it out of Tondo code
+            // in the middle of a task, at no place.
+            if said {
+                runner.task.store(std::ptr::null_mut(), Ordering::SeqCst);
+            }
             return;
         }
         // The thread that stopped the world runs on, and stays out of what
@@ -149,15 +170,13 @@ pub(crate) fn enter_tondo() {
             runner.running.store(false, Ordering::SeqCst);
             return;
         }
-        runner.task.store(current(), Ordering::SeqCst);
-        runner.frame.store(crate::trace::frame_pointer(), Ordering::SeqCst);
+        runner.stands_at(crate::trace::frame_pointer());
+        said = true;
         runner.running.store(false, Ordering::SeqCst);
         let mut resumed = RESUMED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         while STOPPING.load(Ordering::SeqCst) {
             resumed = RESUMED.wait(resumed).unwrap_or_else(|e| e.into_inner());
         }
-        drop(resumed);
-        runner.task.store(std::ptr::null_mut(), Ordering::SeqCst);
     }
 }
 
@@ -166,32 +185,29 @@ pub(super) fn leave_tondo() {
 }
 
 /// Takes this thread out of Tondo code where it is, as when it waits for
-/// memory inside an allocation; whether it was in, to `enter_tondo` again.
-/// Allocates nothing.
+/// memory inside an allocation or for its debugger; whether it was in, to
+/// `go_on_here` again. Its task stands at `frame`, a frame of its that lives
+/// until then, and not where it last switched out: a dump, a profile and a
+/// stop of the debugger's find it there. Allocates nothing.
 #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
-pub(crate) fn pause_here() -> bool {
-    worker(|w| w.runner.get()).is_some_and(|runner| runner.running.swap(false, Ordering::SeqCst))
-}
-
-/// `pause_here` for a task that waits on its thread, at `frame`, a frame of
-/// its that lives while it waits: where it stands is kept, as a stop keeps
-/// it, so that a dump or a stop of the debugger's (`standing`) finds its
-/// frames, not those of its last switch. `go_on_here` takes it back.
-pub(crate) fn pause_standing(frame: usize) -> bool {
+pub(crate) fn pause_here(frame: usize) -> bool {
     let Some(runner) = worker(|w| w.runner.get()) else { return false };
-    runner.task.store(current(), Ordering::SeqCst);
-    runner.frame.store(frame, Ordering::SeqCst);
-    let paused = runner.running.swap(false, Ordering::SeqCst);
-    if !paused {
-        runner.task.store(std::ptr::null_mut(), Ordering::SeqCst);
+    // Only this thread writes it. One out already keeps the place it said.
+    if !runner.running.load(Ordering::SeqCst) {
+        return false;
     }
-    paused
+    runner.stands_at(frame);
+    runner.running.store(false, Ordering::SeqCst);
+    true
 }
 
-/// Back into Tondo code after `pause_standing`.
+/// Back into Tondo code after `pause_here`. The thread that stopped the
+/// world stays out, and its place said.
 pub(crate) fn go_on_here() {
     enter_tondo();
-    if let Some(runner) = worker(|w| w.runner.get()) {
+    if let Some(runner) = worker(|w| w.runner.get())
+        && runner.running.load(Ordering::SeqCst)
+    {
         runner.task.store(std::ptr::null_mut(), Ordering::SeqCst);
     }
 }
@@ -201,21 +217,18 @@ pub(crate) fn go_on_here() {
 /// its next line.
 pub(crate) fn stop_point() {
     if STOPPING.load(Ordering::Relaxed) {
-        leave_tondo();
-        enter_tondo();
+        pause_here(crate::trace::frame_pointer());
+        go_on_here();
     }
 }
 
 /// Where a running task lets a collection run: between two steps.
 pub(super) fn safe_point() {
-    if STOPPING.load(Ordering::Relaxed) {
-        leave_tondo();
-        enter_tondo();
-    }
+    stop_point();
     if cycles::owed() {
-        leave_tondo();
+        pause_here(crate::trace::frame_pointer());
         cycles::assist();
-        enter_tondo();
+        go_on_here();
     }
 }
 
@@ -553,6 +566,38 @@ mod tests {
         answered.send(()).unwrap();
         assert!(forked.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock), "{forked:?}");
         holder.join().unwrap();
+    }
+
+    /// A thread that pauses in the middle of its task says the task and the
+    /// frame, keeps them if it pauses again while it is out, and takes them
+    /// back as it goes on.
+    #[test]
+    fn a_pause_keeps_its_place_until_it_goes_on() {
+        let _one = super::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        std::thread::spawn(|| {
+            // Never read as a task: only its address is.
+            let task = std::ptr::without_provenance_mut::<super::Task>(0x1000);
+            super::super::kept();
+            super::enter_tondo();
+            super::worker(|w| w.current.set(task));
+            let runner = super::running_here();
+            let said = || (runner.task.load(Ordering::SeqCst), runner.frame.load(Ordering::SeqCst));
+            assert!(super::pause_here(0x10));
+            assert!(!super::pause_here(0x20), "a pause of one out already");
+            assert_eq!(said(), (task, 0x10));
+            // The thread that stopped the world stays out, at its place.
+            assert!(super::stop_world(Duration::from_secs(60)));
+            super::go_on_here();
+            assert!(!runner.running.load(Ordering::SeqCst));
+            assert_eq!(said(), (task, 0x10));
+            super::resume_world();
+            super::go_on_here();
+            assert!(runner.running.load(Ordering::SeqCst) && said().0.is_null());
+            super::worker(|w| w.current.set(std::ptr::null_mut()));
+            super::leave_tondo();
+        })
+        .join()
+        .unwrap();
     }
 
     /// A thread that ran Tondo code and called C, as a thread of C that

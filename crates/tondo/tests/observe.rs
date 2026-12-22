@@ -6466,6 +6466,46 @@ fn a_breakpoint_stops_one_task_of_a_release_build() {
     let _ = child.wait();
 }
 
+/// A dump of a program stopped at a breakpoint has its task at that line,
+/// where it stands, and not at no place or where it last switched out.
+#[test]
+fn a_dump_shows_a_task_where_a_breakpoint_holds_it() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stood-breakpoint");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = "import std.time\n\n\
+        fn work(n: Int): Int {\n    let twice = n * 2\n    time.sleep(time.milliseconds(1))\n    \
+        let more = twice + 1\n    more\n}\n\n\
+        fn main() {\n    var sum = 0\n    for {\n        sum = work(sum) % 1000\n    }\n}\n";
+    let source = dir.join("stood.to");
+    std::fs::write(&source, program).unwrap();
+    let tondo = |args: &[&str]| {
+        let output = common::command(env!("CARGO_BIN_EXE_tondo")).args(args).current_dir(&dir).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    tondo(&["build", "stood.to", "--debug", "--output", "stood"]);
+    let child = Started::new(
+        common::command(dir.join("stood")).env("TONDO_DIAGNOSTICS", "1").current_dir(&dir).spawn().unwrap(),
+    );
+    let mut adapter = Adapter::start();
+    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+    until("the program's answer", || listed(child.id()).then_some(()));
+    adapter.ask("attach", json!({ "processId": child.id(), "cwd": dir }));
+    let breakpoints = json!([{ "line": 6 }]);
+    adapter
+        .ask("setBreakpoints", json!({ "source": { "path": source.to_str().unwrap() }, "breakpoints": breakpoints }));
+    adapter.ask("configurationDone", json!({}));
+    let thread = adapter.until("stopped")["threadId"].clone();
+    tondo(&["dump", &child.id().to_string(), "--output", "stood.json"]);
+    let shown = tondo(&["dump", "read", "stood.json", "task", &thread.to_string()]);
+    assert!(shown.contains(" at stood.to:6 in work"), "{shown}");
+    adapter.ask("disconnect", json!({}));
+}
+
 /// A step asked for before the task that stopped waits to be told, held
 /// there (`stalls::Point::Told`), finds it standing: the program does not
 /// stop for the step while the task is held, which the editor is told with

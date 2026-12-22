@@ -2328,7 +2328,7 @@ pub(super) fn hold(mut state: std::sync::MutexGuard<'static, State>, mut stop: S
     }
     state.held.push(stop);
     // Out of Tondo code while it waits, so collections and dumps go on.
-    let paused = crate::tasks::pause_here();
+    let paused = crate::tasks::pause_here(crate::trace::frame_pointer());
     let resumed = state.resumed;
     let mut aside = false;
     // A frozen task stays while the others go on. What the debugger's thread
@@ -2347,11 +2347,11 @@ pub(super) fn hold(mut state: std::sync::MutexGuard<'static, State>, mut stop: S
         if let Some((_, work)) = work {
             drop(state);
             if paused {
-                crate::tasks::enter_tondo();
+                crate::tasks::go_on_here();
             }
             crate::indirect::run(work);
             if paused {
-                crate::tasks::pause_here();
+                crate::tasks::pause_here(crate::trace::frame_pointer());
             }
             *WORKED.lock().unwrap_or_else(|e| e.into_inner()) = true;
             WORK_DONE.notify_all();
@@ -2363,7 +2363,7 @@ pub(super) fn hold(mut state: std::sync::MutexGuard<'static, State>, mut stop: S
         if let Some((_, code, addresses)) = asked {
             drop(state);
             if paused {
-                crate::tasks::enter_tondo();
+                crate::tasks::go_on_here();
             }
             CALLING.store(task, Ordering::Relaxed);
             let made = unsafe { crate::compiled::evaluate(code, addresses.as_ptr() as u64) };
@@ -2371,7 +2371,7 @@ pub(super) fn hold(mut state: std::sync::MutexGuard<'static, State>, mut stop: S
             let text = (!made.is_null()).then(|| String::from_utf8_lossy(unsafe { str_bytes(&made) }).into_owned());
             unsafe { crate::tondo_rt_str_release(made) };
             if paused {
-                crate::tasks::pause_here();
+                crate::tasks::pause_here(crate::trace::frame_pointer());
             }
             *CALLED.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(text.ok_or_else(|| "the call panicked".to_string()));
@@ -2387,7 +2387,7 @@ pub(super) fn hold(mut state: std::sync::MutexGuard<'static, State>, mut stop: S
         crate::tasks::step_back();
     }
     if paused {
-        crate::tasks::enter_tondo();
+        crate::tasks::go_on_here();
     }
 }
 

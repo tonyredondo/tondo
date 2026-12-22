@@ -215,7 +215,7 @@ pub(crate) fn go(id: &str) -> String {
 /// of Tondo code, so that collections and dumps go on, and with another worker
 /// in its place, so that the other tasks go on when this was the only one.
 fn held(id: u64, seconds: u64) {
-    let paused = super::tasks::pause_here();
+    let paused = super::tasks::pause_here(super::trace::frame_pointer());
     super::tasks::step_aside();
     let going = GOING.lock().unwrap_or_else(|e| e.into_inner());
     let time = std::time::Duration::from_secs(seconds);
@@ -225,7 +225,7 @@ fn held(id: u64, seconds: u64) {
     drop(going);
     super::tasks::step_back();
     if paused {
-        super::tasks::enter_tondo();
+        super::tasks::go_on_here();
     }
 }
 
@@ -941,7 +941,7 @@ fn a_refused_step_leaves_the_task_held() {
     // This thread is in Tondo code and reaches no safe point meanwhile.
     super::tasks::enter_tondo();
     let refused = step(&format!("{id} next"), &client);
-    super::tasks::pause_here();
+    super::tasks::pause_here(super::trace::frame_pointer());
     let stood = HOLDING.lock().unwrap().as_ref().map(|held| held.id);
     let taken = step(&format!("{id} next"), &client);
     let left = HOLDING.lock().unwrap().take().is_some();

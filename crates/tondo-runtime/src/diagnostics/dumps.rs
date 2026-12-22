@@ -642,10 +642,10 @@ pub(crate) fn crash_dump(reason: &str, message: &str, here: Vec<usize>, stop: bo
 fn leave(reason: &str, message: &str, here: Vec<usize>, stop: bool) -> (String, Option<(PathBuf, bool)>) {
     let text = || {
         // This thread stands still too while the others stop.
-        let paused = crate::tasks::pause_here();
+        let paused = crate::tasks::pause_here(crate::trace::frame_pointer());
         let text = dump(reason, message, Some(here), stop.then_some(std::time::Duration::from_millis(100)));
         if paused {
-            crate::tasks::enter_tondo();
+            crate::tasks::go_on_here();
         }
         text
     };
@@ -713,7 +713,7 @@ pub(crate) fn dump_here(
     registers: &[usize; 32],
     floats: &[usize; 32],
 ) -> String {
-    let paused = crate::tasks::pause_here();
+    let paused = crate::tasks::pause_here(crate::trace::frame_pointer());
     let (pc, fp, bounds) = at;
     faulted_at(pc, fp, bounds);
     crate::debugger::site_registers(registers, floats, true);
@@ -721,7 +721,7 @@ pub(crate) fn dump_here(
     crate::debugger::site_registers(registers, floats, false);
     faulted_at(0, 0, (0, 0));
     if paused {
-        crate::tasks::enter_tondo();
+        crate::tasks::go_on_here();
     }
     text
 }

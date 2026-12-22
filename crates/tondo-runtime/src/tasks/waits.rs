@@ -284,7 +284,7 @@ impl Wait {
                 // waits for it, which a claimer short of memory may wait for.
                 // Its frames are kept for what looks at it meanwhile.
                 if !paused {
-                    paused = pause_standing(crate::trace::frame_pointer());
+                    paused = pause_here(crate::trace::frame_pointer());
                 }
                 std::thread::yield_now();
             }

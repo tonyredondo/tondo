@@ -621,7 +621,7 @@ pub extern "C" fn tondo_rt_profile_tasks() -> *mut super::native::NativeObject {
         super::trace::walk(super::trace::frame_pointer(), bounds).collect()
     };
     // This thread stands still too while the others stop.
-    let paused = super::tasks::pause_here();
+    let paused = super::tasks::pause_here(super::trace::frame_pointer());
     let shots = super::cycles::without_collections(|| {
         let stopped = super::tasks::stop_world(std::time::Duration::from_millis(100));
         let shots = super::tasks::snapshot(Some(here));
@@ -631,7 +631,7 @@ pub extern "C" fn tondo_rt_profile_tasks() -> *mut super::native::NativeObject {
         shots
     });
     if paused {
-        super::tasks::enter_tondo();
+        super::tasks::go_on_here();
     }
     let weighed: Vec<Weighed> = shots
         .into_iter()

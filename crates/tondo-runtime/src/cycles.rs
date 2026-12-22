@@ -480,7 +480,7 @@ pub(crate) fn collect_for_memory() -> bool {
     let _busy = Busy::enter();
     // The clock of this wait, and the thread, are not the program's.
     let _outside = super::replay::Outside::enter();
-    let paused = super::tasks::pause_here();
+    let paused = super::tasks::pause_here(super::trace::frame_pointer());
     let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
     let seen = *done;
     wake_collector();
@@ -495,7 +495,7 @@ pub(crate) fn collect_for_memory() -> bool {
     let collected = *done != seen;
     drop(done);
     if paused {
-        super::tasks::enter_tondo();
+        super::tasks::go_on_here();
     }
     collected
 }
