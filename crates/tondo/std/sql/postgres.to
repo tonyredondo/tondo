@@ -77,8 +77,8 @@ fn connectPostgres(url: String): Connection ! SqlError {
     Connection {
         run: (statement): Outcome ! SqlError { session.run(statement)? }
         close: () {
+            defer session.wire.close()
             _ = session.wire.send(framed('X', []))
-            session.wire.close()
         }
     }
 }

@@ -42,7 +42,7 @@ fn Session.retire(self): Bool {
 fn Session.answered(self) {
     match self.checkout.compareExchange(Checkout.Running, Checkout.Idle) {
         __sync.CompareExchange.Exchanged(_) => {}
-        __sync.CompareExchange.Mismatch(_) => (self.connection.close)()
+        __sync.CompareExchange.Mismatch(_) => self.connection.discard()
     }
 }
 
@@ -61,6 +61,12 @@ fn cleaned(work: fn()): Bool {
         ok(ok(_)) => true
         _ => false
     }
+}
+
+// Ends a connection the pool does not take back. A driver that says
+// goodbye to a silent server cannot hold the permit for longer.
+fn Connection.discard(self) {
+    _ = cleaned(self.close)
 }
 
 // The low bit closes admission. The other bits hold either a single

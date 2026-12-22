@@ -198,7 +198,7 @@ pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T
             defer {
                 if session.retire() {
                     if session.broken.load() {
-                        (entry.connection.close)()
+                        entry.connection.discard()
                     } else {
                         give(connections, entry)
                     }
@@ -313,7 +313,7 @@ fn Database.step(self, statement: Statement, layer: Int): Outcome ! SqlError {
                     known => known
                 }
                 if reply == Reply.Sent {
-                    (entry.connection.close)()
+                    entry.connection.discard()
                 } else {
                     give(connections, entry)
                 }
@@ -339,7 +339,7 @@ fn giveWhenBusy(connections: __sync.Mutex[Array[PoolEntry]], entry: PoolEntry) {
     let returned = __sync.Atomic(false)
     defer {
         if not returned.load() {
-            (entry.connection.close)()
+            entry.connection.discard()
         }
     }
     connections.update(

@@ -1,0 +1,58 @@
+// A discarded connection says goodbye with a deadline of its own, so a
+// silent server cannot hold the permit of the pool.
+import std.sql
+import std.sync
+import std.time
+
+fn main(): !sql.SqlError {
+    let calls = sync.Atomic(0)
+    let unbounded = sync.Atomic(false)
+    let done = sync.Atomic(false)
+    let stop = sync.Semaphore(1)
+    let held = stop.acquire()
+    let driver = sql.Driver {
+        system: "recording"
+        placeholder: _ => "?"
+        identifier: name => name
+        place: _ => ("recording", none)
+        connect: (_: String): sql.Connection ! sql.SqlError {
+            sql.Connection {
+                run: (st): sql.Outcome ! sql.SqlError {
+                    if st.operation == sql.Operation.Commit {
+                        fail sql.SqlError.of(sql.ErrorKind.Connection, "missing response")
+                    }
+                    sql.Outcome {
+                        columns: ["n"]
+                        rows: [[sql.Value.Int(1)]]
+                        affected: 0
+                        lastId: none
+                    }
+                }
+                close: () => if calls.add(1) == 1 {
+                    defer {
+                        done.store(true)
+                    }
+                    if time.remaining().isNone() {
+                        unbounded.store(true)
+                    } else {
+                        _ = stop.acquire()
+                        panic("the close waited")
+                    }
+                }
+            }
+        }
+    }
+    let db = sql.open("recording:", connections: 1, driver: driver)?
+    let result = db.transaction((_: sql.Database): !sql.SqlError {})
+    match result {
+        err(error) => assert(error.message == "missing response")
+        ok(_) => panic("unacknowledged commit")
+    }
+    assert(done.load() and not unbounded.load())
+    assert(db.queryOne[Int]("again")? == 1)
+    held.release()
+    db.close()
+    assert(calls.load() == 2)
+}
+
+// expect-exit: 0

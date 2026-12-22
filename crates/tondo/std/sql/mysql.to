@@ -146,9 +146,9 @@ fn connectMySql(url: String): Connection ! SqlError {
     Connection {
         run: (statement): Outcome ! SqlError { session.run(statement)? }
         close: () {
+            defer session.wire.close()
             // COM_QUIT.
             _ = session.command(1, [])
-            session.wire.close()
         }
     }
 }
