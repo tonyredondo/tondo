@@ -21,8 +21,8 @@ mod serving;
 mod tracing;
 pub(crate) use dumps::*;
 pub(crate) use serving::*;
-pub(crate) use tracing::program_base;
 use tracing::*;
+pub(crate) use tracing::{program_base, untraced};
 
 /// What allocations and the counts of objects do beyond their work, a bit
 /// each in one word that their fast path reads once: keep to a budget of

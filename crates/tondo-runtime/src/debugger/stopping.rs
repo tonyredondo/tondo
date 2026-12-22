@@ -1612,28 +1612,41 @@ pub(super) fn copied(site: usize, frame: usize, addresses: usize, alive: usize) 
 }
 
 /// A checkpoint, until a replay forked from it goes on from here, which
-/// returns. Only this thread is left: the debugger's connection and its
-/// settings were the parent's. Gives the process of the debugger that
-/// asked.
+/// returns. Only this thread is left: the tools' connections, and what they
+/// asked for, were the parent's, and are forgotten here. A descriptor's
+/// number above all: the first tool that connects to the copy gets the one
+/// the parent's debugger had. Gives the process of the debugger that asked.
 pub(super) fn kept(table: &Table) -> i32 {
     use std::io::Write;
     COMMANDING.store(false, Ordering::SeqCst);
     *CLIENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    tools::listen(tools::DEBUGGER, false);
+    CLIENT_FD.store(-1, Ordering::Relaxed);
+    tools::listen(tools::DEBUGGER | tools::FOLLOWING, false);
     {
         let mut state = state();
         state.breakpoints.clear();
         state.watches.clear();
+        state.frozen.clear();
         state.next_breakpoint = 1;
         remark(table, &state);
     }
     WATCHING.store(false, Ordering::Relaxed);
+    FREEZING.store(false, Ordering::Relaxed);
+    AIM.store(u64::MAX, Ordering::Relaxed);
+    SCANNING.store(false, Ordering::Relaxed);
+    *TRACKED.lock().unwrap_or_else(|e| e.into_inner()) = None;
     EVERY.store(0, Ordering::Relaxed);
     RECORDING.store(0, Ordering::Relaxed);
     HISTORY.lock().unwrap_or_else(|e| e.into_inner()).clear();
     CATCH.store(true, Ordering::Relaxed);
     CATCH_ERRORS.store(false, Ordering::Relaxed);
+    *CAUGHT.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+    STEPS_ALL.store(false, Ordering::Relaxed);
     STEPS_STD.store(false, Ordering::Relaxed);
+    FOLLOW.store(false, Ordering::Relaxed);
+    VALUES_ON.store(false, Ordering::Relaxed);
+    *LINE_VALUES.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    crate::diagnostics::untraced();
     // The replays it forks end without it waiting for them. What it has
     // open but its standard streams is its parent's: the sockets of the
     // tools, which would seem to listen once the parent ended.

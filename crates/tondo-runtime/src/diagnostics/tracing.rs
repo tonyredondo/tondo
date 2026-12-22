@@ -61,6 +61,12 @@ pub(super) fn push(session: &mut Option<Session>) {
     }
 }
 
+/// In a copy of the program, whose parent a tool traces: nobody does here.
+pub(crate) fn untraced() {
+    crate::recorder::stop();
+    *SESSION.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// Ends the trace: what is left goes to the tool, and then why it ended;
 /// as the program exits, with its memory, which is not there to ask for
 /// afterwards.

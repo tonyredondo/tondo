@@ -5625,6 +5625,84 @@ fn main() {
 }
 "#;
 
+/// A tool that comes and goes at a copy of a replay, before the debugger the
+/// copy was forked for, leaves it where it was taken. As the copy kept the
+/// number of the descriptor of its parent's debugger, it took that tool for
+/// it, and ran on.
+#[test]
+fn a_replays_copy_stays_as_other_tools_come_and_go() {
+    use std::os::unix::net::UnixStream;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-copy");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("changed.to"), CHANGED_ELSEWHERE).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let recorded =
+        common::command(tondo).args(["run", "--record", "run", "changed.to"]).current_dir(&dir).output().unwrap();
+    assert!(recorded.status.success(), "{}", String::from_utf8_lossy(&recorded.stderr));
+    // Its own directory of sockets, whose path has to be short.
+    let sockets = std::env::temp_dir().join(format!("tondo-copy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&sockets);
+    std::fs::create_dir_all(&sockets).unwrap();
+    let mut child = common::command(tondo)
+        .args(["debug", "--json", "--replay", "run"])
+        .current_dir(&dir)
+        .env("TMPDIR", &sockets)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut heard = |key: &str| loop {
+        let line = output.next().expect("the debugger ended").unwrap();
+        let value: Value = serde_json::from_str(&line).unwrap_or_default();
+        assert!(value.get("error").is_none(), "{line}");
+        if value.get(key).is_some() {
+            break value;
+        }
+    };
+    // The debugger keeps a copy where the program stops.
+    heard("stopped");
+    std::io::Write::write_all(&mut input, b"break changed.to:23\ncontinue\n").unwrap();
+    heard("breakpoint");
+    heard("stopped");
+    let user = sockets.join(format!("tondo-{}", unsafe { libc::geteuid() }));
+    let copy = common::until("the copy of the replay", || {
+        let mut found = std::fs::read_dir(&user).ok()?.flatten().map(|entry| entry.path());
+        UnixStream::connect(found.find(|path| path.extension().is_some_and(|e| e == "checkpoint"))?).ok()
+    });
+    // What it answers, or why it does not.
+    let ask = |mut stream: &UnixStream, line: &str| {
+        let mut answer = String::new();
+        let sent = std::io::Write::write_all(&mut stream, format!("{line}\n").as_bytes());
+        let read = sent.and_then(|()| BufReader::new(stream).read_line(&mut answer));
+        read.map_or_else(|e| e.to_string(), |_| answer)
+    };
+    let forked = ask(&copy, &format!("resume {} {}", u64::MAX, std::process::id()));
+    let (pid, tick) = forked.trim().split_once(' ').unwrap();
+    let replay = user.join(pid);
+    let first = common::until("the replay the copy forked", || UnixStream::connect(&replay).ok());
+    let mut tools = vec![first];
+    tools.extend((0..3).map(|_| UnixStream::connect(&replay).unwrap()));
+    tools.iter().for_each(|tool| assert!(ask(tool, "info").contains("\"pid\""), "info"));
+    drop(tools);
+    // It hears that they left before it answers one that came later.
+    let debugger = UnixStream::connect(&replay);
+    let asked = |line| debugger.as_ref().map_or_else(|e| e.to_string(), |debugger| ask(debugger, line));
+    let answers = ["debug", "tick", "snapshot"].map(asked);
+    unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
+    drop(input);
+    child.wait().unwrap();
+    let _ = std::fs::remove_dir_all(&sockets);
+    assert!(answers[0].contains("\"debugging\":true"), "{answers:?}");
+    assert_eq!(answers[1].trim(), format!("{{\"tick\":{tick}}}"), "{answers:?}");
+    assert!(answers[2].contains("\"snapshot\""), "{answers:?}");
+}
+
 #[test]
 fn debugger_finds_who_changed_a_value_in_a_replay() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
