@@ -134,6 +134,7 @@ pub(crate) fn own_code(code: &str) -> bool {
 }
 
 /// A panic as its report shows it.
+#[derive(Clone)]
 pub(crate) struct Panic {
     /// `P0001`, or the program's own code.
     pub code: String,
@@ -282,6 +283,7 @@ pub const FAIL_NOW: u32 = 2012;
 
 /// A panic on its way to a `recover`: what it says, and its stack as the
 /// report writes it and as JSON.
+#[derive(Clone)]
 pub(crate) struct Record {
     pub(crate) panic: Panic,
     /// The lines after the location: `stack:` and the frames.
@@ -290,9 +292,32 @@ pub(crate) struct Record {
     /// Not a panic: the deadline of the task's `within` of this index
     /// passed, and the task unwinds to it (11.17).
     pub(crate) deadline: Option<usize>,
+    /// The `recover` whose task ended with it, which alone stops it: those
+    /// inside that block unwind (language 15.9). `None` for one of the code
+    /// that runs, which the innermost stops.
+    owner: Option<Arc<Owner>>,
+    /// What a wait for that task gives once its `recover` has the panic:
+    /// the same one, told there, and not again as another.
+    copy: bool,
 }
 
 impl Record {
+    /// Whether it is `owner`'s.
+    fn is_of(&self, owner: &Arc<Owner>) -> bool {
+        self.owner.as_ref().is_some_and(|of| Arc::ptr_eq(of, owner))
+    }
+
+    /// Whether it is of a `recover` around the tasks of `owner`: theirs, or
+    /// one that theirs is inside of.
+    fn is_around(&self, owner: &Arc<Owner>) -> bool {
+        std::iter::successors(Some(owner.clone()), |owner| owner.around()).any(|owner| self.is_of(&owner))
+    }
+
+    /// One of the code that runs.
+    fn new(panic: Panic, frames: String, stack: String) -> Record {
+        Record { panic, stack, frames, deadline: None, owner: None, copy: false }
+    }
+
     fn report(&self) -> String {
         format!("{}{}{}", self.panic.headline(), self.panic.place(), self.stack)
     }
@@ -336,6 +361,9 @@ struct Stop {
     panic: Option<Box<Record>>,
     /// How many `within`s that task ran as it entered the `recover`.
     within: usize,
+    /// The `recover` around it, when that one has tasks, until this one ends:
+    /// of the task that runs it, or the one that task belongs to.
+    outer: Option<Arc<Owner>>,
 }
 
 /// A `recover` a task runs: the owner of the tasks started in it, made
@@ -359,11 +387,25 @@ impl Owner {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The `recover` it is inside of: the one its task belonged to is no
+    /// longer, once that task is detached.
+    fn around(&self) -> Option<Arc<Owner>> {
+        let state = self.state();
+        let outer = state.outer.clone()?;
+        // Under the lock: the task cannot leave the `recover` meanwhile.
+        let left = state.task.is_some_and(|at| {
+            let task = unsafe { &*(at as *const Task) };
+            !belongs(task) && task.owner.as_ref().is_some_and(|of| Arc::ptr_eq(of, &outer))
+        });
+        (!left).then_some(outer)
+    }
+
     /// The `recover` ends: what a task of it delivered and the running
     /// task has not taken.
     fn close(&self) -> Option<Box<Record>> {
         let mut state = self.state();
         state.task = None;
+        state.outer = None;
         state.panic.take()
     }
 }
@@ -373,26 +415,39 @@ impl Owner {
 pub(crate) fn owner_of_new() -> Option<Arc<Owner>> {
     let task = task()?;
     let at = task as *mut Task as usize;
-    match task.recovers.last_mut() {
-        Some(recovering) => {
-            let within = recovering.within;
-            let stop = || Arc::new(Owner(Mutex::new(Stop { task: Some(at), panic: None, within })));
-            Some(recovering.owner.get_or_insert_with(stop).clone())
-        }
-        None => task.owner.clone().filter(|_| belongs(task)),
-    }
+    let belongs = belongs(task);
+    let own = || task.owner.clone().filter(|_| belongs);
+    let Some((recovering, around)) = task.recovers.split_last_mut() else { return own() };
+    let within = recovering.within;
+    let make = || {
+        let outer = around.iter().rev().find_map(|recovering| recovering.owner.clone()).or_else(own);
+        Arc::new(Owner(Mutex::new(Stop { task: Some(at), panic: None, within, outer })))
+    };
+    Some(recovering.owner.get_or_insert_with(make).clone())
 }
 
 /// A task ended with `panic`: its `recover` takes it, while it runs, and
-/// stops; otherwise it waits in the task's `Join`.
-pub(crate) fn deliver(task: &Task, panic: Box<Record>) -> Option<Box<Record>> {
-    let Some(owner) = task.owner.as_ref().filter(|_| belongs(task)) else { return Some(panic) };
+/// stops. What the task's `Join` holds of it, and whether the `recover` has
+/// it: then only a wait finds it there, as it has no value to give.
+pub(crate) fn deliver(task: &Task, mut panic: Box<Record>) -> (Box<Record>, bool) {
+    let Some(owner) = task.owner.as_ref().filter(|_| belongs(task)) else { return (panic, false) };
+    // It waited for another task of the same `recover`, or of one around it,
+    // which has the panic.
+    if panic.copy && panic.is_around(owner) {
+        return (panic, true);
+    }
     let mut state = owner.state();
-    let Some(at) = state.task.filter(|_| state.panic.is_none()) else { return Some(panic) };
+    let Some(at) = state.task else { return (panic, false) };
+    panic.owner = Some(owner.clone());
+    if state.panic.is_some() {
+        return (panic, false);
+    }
+    panic.copy = false;
+    let copy = Box::new(Record { copy: true, ..(*panic).clone() });
     state.panic = Some(panic);
     // Under the lock: the task cannot leave the `recover` meanwhile.
     unsafe { crate::tasks::alarm(at as *mut Task, state.within) };
-    None
+    (copy, true)
 }
 
 /// The panic a task of one of its `recover`s delivered goes on in the
@@ -400,22 +455,23 @@ pub(crate) fn deliver(task: &Task, panic: Box<Record>) -> Option<Box<Record>> {
 fn take_alarm(task: &mut Task) {
     // In a cleanup, it waits in its `recover`: a wait that meets it takes
     // it (`delivered_in_cleanup`), or the `recover` reports it as it ends.
-    if !task.paused.is_empty() || !task.alarm.load(Ordering::Acquire) {
+    // One that unwinds goes on alone: it may stop before their `recover`.
+    if !task.paused.is_empty() || task.unwinding.is_some() || !task.alarm.load(Ordering::Acquire) {
         return;
     }
     // Under the grace of a `within`, the panics of the `recover`s around it
     // wait for it to end, as a cancellation does, whose deadline alone ends
     // its waits (11.15); those of one entered inside it go on (15.9).
+    // The innermost of them first: the others' wait in their `recover`s.
     let level = task.grace;
-    let delivered: Vec<Box<Record>> = task
+    let delivered = task
         .recovers
         .iter()
         .rev()
         .filter(|recovering| level.is_none_or(|level| !recovering.graced(level)))
-        .filter_map(|recovering| recovering.owner.as_ref()?.state().panic.take())
-        .collect();
+        .find_map(|recovering| recovering.owner.as_ref()?.state().panic.take());
     calm(task);
-    for panic in delivered {
+    if let Some(panic) = delivered {
         rethrow(panic, false);
     }
 }
@@ -433,12 +489,28 @@ pub(crate) fn alarmed_in_grace(task: &Task) -> bool {
             .any(|recovering| recovering.owner.as_ref().is_some_and(|owner| owner.state().panic.is_some()))
 }
 
-/// After a wait for a task whose panic went to a `recover` of the running
-/// task, in a cleanup or under the grace of a `within`, which would hold
-/// that panic: the wait has nothing to give, so the panic goes on here, as
-/// a wait's (`rethrow`), and ends the cleanup, or the `defer` the `within`
-/// is in. Elsewhere, the check after the wait takes it.
-pub(crate) fn delivered_in_cleanup() {
+/// After a wait for a task whose panic went to its `recover`: the wait has
+/// nothing to give, so the panic goes on here, as a wait's (`rethrow`).
+/// Where the running task runs that `recover`, which has not taken it, it
+/// is the one the `recover` holds; otherwise the wait's own `copy`, as in
+/// another task, or in a cleanup of the unwinding of that same panic.
+pub(crate) fn delivered(copy: Box<Record>) {
+    let Some(task) = task() else { return };
+    let held = task
+        .recovers
+        .iter()
+        .filter_map(|recovering| recovering.owner.as_ref())
+        .find(|owner| copy.is_of(owner))
+        .and_then(|owner| owner.state().panic.take());
+    calm(task);
+    rethrow(held.unwrap_or(copy), true);
+}
+
+/// After a wait that the panic of a task of a `recover` ended, in a
+/// cleanup, which would hold that panic: it goes on here, as a wait's
+/// (`rethrow`), and ends the cleanup. Elsewhere, the check after the wait
+/// takes it.
+fn delivered_in_cleanup() {
     let Some(task) = task() else { return };
     if task.paused.is_empty() && task.grace.is_none() {
         return;
@@ -491,8 +563,11 @@ pub(crate) unsafe fn record(code: u32, message: *const Str, location: *const Str
     crate::tasks::flight_step(|| crate::diagnostics::Did::Panicked(text.clone()));
     crate::debugger::recovering(&text);
     let record = match resumed {
-        Some(stack) => Record { panic, frames: frames_of(&stack), stack, deadline: None },
-        None => Record { panic, stack: crate::trace::report(), frames: crate::trace::report_json(), deadline: None },
+        Some(stack) => Record::new(panic, frames_of(&stack), stack),
+        None => {
+            let stack = crate::trace::report();
+            Record::new(panic, crate::trace::report_json(), stack)
+        }
     };
     if !task.paused.is_empty() {
         record.print(false, true);
@@ -573,16 +648,18 @@ pub(crate) fn taken() -> Option<String> {
 /// recorded when a `recover` there stops it, or the end of the program.
 /// One while another unwinds, or in a cleanup, is reported as suppressed;
 /// one a wait gives in a cleanup ends that cleanup too, as a panic of its
-/// own would, as the code after the wait would read zeros for a value.
+/// own would, as the code after the wait would read zeros for a value. A
+/// copy was told where its panic went, and is not reported as another.
 pub(crate) fn rethrow(record: Box<Record>, waited: bool) {
     let code = record.panic.code.strip_prefix('P').and_then(|c| c.parse().ok()).unwrap_or(8);
     let Some(task) = task() else { return };
-    if task.unwinding.is_some() {
+    if (task.unwinding.is_some() || !task.paused.is_empty()) && !record.copy {
         record.print(false, true);
+    }
+    if task.unwinding.is_some() {
         return;
     }
     if !task.paused.is_empty() {
-        record.print(false, true);
         if waited {
             task.unwinding = Some(record);
             crate::tasks::attend(true);
@@ -628,7 +705,8 @@ pub extern "C" fn tondo_rt_unwinding() -> u8 {
             let context = Vec::new();
             let panic = Panic { code, name: None, message, data: Vec::new(), given: false, location, context };
             let (stack, frames) = (String::new(), String::from("[]"));
-            task.unwinding = Some(Box::new(Record { panic, stack, frames, deadline: Some(owner) }));
+            let deadline = Record { deadline: Some(owner), ..Record::new(panic, frames, stack) };
+            task.unwinding = Some(Box::new(deadline));
             crate::tasks::attend(true);
         }
     }
@@ -822,21 +900,30 @@ pub extern "C" fn tondo_rt_recover_leave() {
 
 /// Where a `recover` stops a panic, after the cleanups of what it
 /// abandoned: 1 and the panic is the one the standard library reads; 0 for
-/// a deadline, which goes on to its `within` (11.17). Another panic that a
-/// task of it delivered meanwhile is reported as suppressed.
+/// a deadline, which goes on to its `within` (11.17), and for the panic of
+/// a task of a `recover` around it, which goes on to that one (15.9).
+/// Another panic that a task of it delivered meanwhile is reported as
+/// suppressed.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_recover_catch() -> u8 {
     let Some(task) = task() else { return 0 };
     settle(task);
-    let deadline = matches!(task.paused.last(), Some(Some(record)) if record.deadline.is_some());
-    if !deadline {
+    let stopped = task.recovers.pop();
+    // Around it are the `recover`s of the task, and the one it belongs to:
+    // the tasks of a block are inside it.
+    let around = |record: &Record| {
+        task.recovers.iter().filter_map(|recovering| recovering.owner.as_ref()).any(|owner| record.is_of(owner))
+            || task.owner.as_ref().is_some_and(|owner| belongs(task) && record.is_around(owner))
+    };
+    let passes = matches!(task.paused.last(), Some(Some(record)) if record.deadline.is_some() || around(record));
+    if !passes {
         task.caught = task.paused.pop().flatten();
     }
-    if let Some(other) = task.recovers.pop().and_then(|recovering| recovering.owner?.close()) {
+    if let Some(other) = stopped.and_then(|recovering| recovering.owner?.close()) {
         other.print(false, true);
     }
     calm(task);
-    u8::from(!deadline)
+    u8::from(!passes)
 }
 
 /// Where a `within` stops what unwinds to it: 1 for its own deadline; 0
@@ -977,7 +1064,7 @@ pub unsafe extern "C" fn tondo_rt_panic_report(
     let (name, context) = (number.map(crate::panic_name), crate::contexts::shown(false));
     let panic = Panic { code, name, message, data: staged.data, given: true, location, context };
     let frames = frames_of(&stack);
-    Record { panic, stack, frames, deadline: None }.print(true, false);
+    Record::new(panic, frames, stack).print(true, false);
 }
 
 /// The frames of a stack as the report writes it, as JSON (toolchain 7.5).
@@ -1379,5 +1466,34 @@ pub fn check_leaks() -> Option<usize> {
             return (live != 0).then_some(live);
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn owner(outer: Option<Arc<Owner>>) -> Arc<Owner> {
+        Arc::new(Owner(Mutex::new(Stop { task: None, panic: None, within: 0, outer })))
+    }
+
+    /// A `Join` keeps the copy of a panic, and with it the `recover` that has
+    /// the panic, for as long as the program keeps the `Join`: that `recover`
+    /// lets go of those around it as it ends, so the copy keeps none of them.
+    #[test]
+    fn a_recover_that_ended_keeps_none_around_it() {
+        let outer = owner(None);
+        let inner = owner(Some(outer.clone()));
+        let (code, message, location) = (String::new(), String::new(), String::new());
+        let (data, context) = (Vec::new(), Vec::new());
+        let panic = Panic { code, name: None, message, data, given: false, location, context };
+        let mut record = Record::new(panic, String::new(), String::new());
+        record.owner = Some(outer.clone());
+        assert!(record.is_around(&inner), "a task of the inner one is inside the outer one");
+        record.owner = Some(inner.clone());
+        assert!(!record.is_around(&outer), "and not the other way");
+        drop(inner.close());
+        drop(inner);
+        assert_eq!(Arc::strong_count(&outer), 1, "the copy keeps the outer one");
     }
 }

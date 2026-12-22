@@ -1,0 +1,327 @@
+// Whose a task's panic is (crates/tondo-runtime/src/panics.rs: deliver,
+// take_alarm, delivered, tondo_rt_recover_end, tondo_rt_recover_catch; take
+// in tasks/join.rs). A task runs a `recover` inside another. One started in
+// the outer block ends in a panic, while a second of that block holds its
+// `Join` and waits for it inside a `recover` of its own; one started in the
+// inner block may end in a panic too, so both `recover`s may hold one at once.
+// A step is what the code does with the `recover`'s lock held, or what one
+// task does alone. It assumes that a task's end stores its panic before
+// whoever waits for it hears, that a block ends only once its tasks have, and
+// that a `recover` knows which are around it, across tasks too. It leaves out
+// the cleanups, with the grace of a `within` and the wait that ends one
+// (11.15), a second panic in the tasks of one block, which its `Join` keeps,
+// and a `recover` run by a task of the outer block that has tasks itself.
+import std.model
+
+enum Job {
+    Runs
+    Panicked
+    Ended
+}
+
+// Whose panic the task that runs the `recover`s unwinds from.
+enum Whose {
+    None
+    OfOuter
+    OfInner
+}
+
+enum Runner {
+    Inner
+    // Its cleanups run, inside the inner `recover`.
+    UnwindsInner
+    Outer
+    UnwindsOuter
+    Over
+}
+
+enum Outcome {
+    None
+    Ok
+    Err
+}
+
+enum Waiter {
+    Waits
+    // It goes on with a value that is not there.
+    Zeros
+    Unwinds
+    // Past its own `recover`.
+    Passed
+    Ended
+}
+
+type State = {
+    job: Job
+    innerJob: Job
+    // What each `recover` holds and its task has not taken.
+    held: Bool
+    innerHeld: Bool
+    runner: Runner
+    panic: Whose
+    inner: Outcome
+    outer: Outcome
+    waiter: Waiter
+    // Whether the `recover` of the task that waits gave the panic.
+    waiterStopped: Bool
+    // How many times each block's panic was told: as what a `recover` gave,
+    // or as suppressed.
+    told: Int
+    innerTold: Int
+}
+
+// The faults the tests reintroduce: the innermost `recover` stops it; the
+// wait gives zeros, as if the task that waits ran the `recover`; the one the
+// waiter ends with goes to the `recover` as another; the `recover` of the
+// waiter stops it; and the outer block's goes on before the inner's, which is
+// left in its `recover`.
+enum Fault {
+    None
+    Innermost
+    Zeros
+    Again
+    Sibling
+    Left
+}
+
+fn runnerSteps(state: State, fault: Fault): Array[model.Step[State]] {
+    var next: Array[model.Step[State]] = []
+    match state.runner {
+        Runner.Inner => {
+            if state.innerHeld {
+                next.push(
+                    model.step(
+                        "take the inner's",
+                        state with {
+                            innerHeld: false
+                            panic: Whose.OfInner
+                            runner: Runner.UnwindsInner
+                        },
+                    ),
+                )
+            } else if state.held {
+                next.push(
+                    model.step(
+                        "take the outer's in the inner",
+                        state with {
+                            held: false
+                            panic: Whose.OfOuter
+                            runner: Runner.UnwindsInner
+                        },
+                    ),
+                )
+            }
+            if state.innerJob == Job.Ended {
+                next.push(
+                    model.step("inner ends", state with { inner: Outcome.Ok, runner: Runner.Outer }),
+                )
+            }
+        }
+        // The task of the block ends first, cancelled if it still ran.
+        Runner.UnwindsInner if state.innerJob != Job.Runs => next.push(
+            if state.panic == Whose.OfInner or fault == Fault.Innermost {
+                model.step(
+                    "inner stops it",
+                    state with {
+                        inner: Outcome.Err
+                        innerTold: state.innerTold +
+                            (if state.panic == Whose.OfInner { 1 } else { 0 })
+                        panic: Whose.None
+                        runner: Runner.Outer
+                    },
+                )
+            } else {
+                // What a task of it left meanwhile is told as suppressed.
+                let left = state.innerHeld and fault != Fault.Left
+                model.step(
+                    "inner passes it on",
+                    state with {
+                        innerHeld: false
+                        innerTold: state.innerTold + (if left { 1 } else { 0 })
+                        runner: Runner.UnwindsOuter
+                    },
+                )
+            },
+        )
+        Runner.Outer => {
+            if state.held {
+                next.push(
+                    model.step(
+                        "take in the outer",
+                        state with {
+                            held: false
+                            panic: Whose.OfOuter
+                            runner: Runner.UnwindsOuter
+                        },
+                    ),
+                )
+            }
+            // The block ends once its tasks have; one of them left it a panic.
+            if state.job != Job.Runs and state.waiter == Waiter.Ended {
+                next.push(
+                    model.step(
+                        "outer ends",
+                        state with {
+                            held: false
+                            outer: if state.held { Outcome.Err } else { Outcome.Ok }
+                            told: state.told + (if state.held { 1 } else { 0 })
+                            runner: Runner.Over
+                        },
+                    ),
+                )
+            }
+        }
+        // Its cleanups wait for the block's tasks; another panic that one
+        // of them left is told as suppressed.
+        Runner.UnwindsOuter if state.waiter == Waiter.Ended => next.push(
+            model.step(
+                "outer stops it",
+                state with {
+                    held: false
+                    outer: Outcome.Err
+                    panic: Whose.None
+                    told: state.told + 1 + (if state.held { 1 } else { 0 })
+                    runner: Runner.Over
+                },
+            ),
+        )
+        _ => {}
+    }
+    next
+}
+
+fn waiterSteps(state: State, fault: Fault): Array[model.Step[State]] {
+    var next: Array[model.Step[State]] = []
+    match state.waiter {
+        Waiter.Waits => {
+            if state.job != Job.Runs {
+                next.push(
+                    model.step(
+                        "the wait ends",
+                        state with {
+                            waiter: if fault == Fault.Zeros { Waiter.Zeros } else { Waiter.Unwinds }
+                        },
+                    ),
+                )
+            }
+            // The unwinding of the block cancels it.
+            if state.runner == Runner.UnwindsOuter {
+                next.push(model.step("cancelled", state with { waiter: Waiter.Ended }))
+            }
+        }
+        Waiter.Unwinds => next.push(
+            match fault {
+                Fault.Sibling => model.step(
+                    "its own recover stops it",
+                    state with { waiter: Waiter.Ended, waiterStopped: true },
+                )
+                _ => model.step(
+                    "its own recover passes it on",
+                    state with { waiter: Waiter.Passed },
+                )
+            },
+        )
+        Waiter.Passed => next.push(
+            match fault {
+                Fault.Again if not state.held => model.step(
+                    "deliver again",
+                    state with { held: true, waiter: Waiter.Ended },
+                )
+                _ => model.step("ends with a copy", state with { waiter: Waiter.Ended })
+            },
+        )
+        Waiter.Zeros => next.push(model.step("goes on", state with { waiter: Waiter.Ended }))
+        _ => {}
+    }
+    next
+}
+
+fn steps(state: State, fault: Fault): Array[model.Step[State]] {
+    var next: Array[model.Step[State]] = []
+    if state.job == Job.Runs {
+        next.push(model.step("deliver", state with { job: Job.Panicked, held: true }))
+    }
+    if state.innerJob == Job.Runs {
+        next.push(model.step("the inner's ends", state with { innerJob: Job.Ended }))
+        next.push(
+            model.step(
+                "deliver the inner's",
+                state with { innerJob: Job.Panicked, innerHeld: true },
+            ),
+        )
+    }
+    next.concat(runnerSteps(state, fault)).concat(waiterSteps(state, fault))
+}
+
+fn check(fault: Fault): model.Checked ! model.Violation {
+    let start = State {
+        job: Job.Runs
+        innerJob: Job.Runs
+        held: false
+        innerHeld: false
+        runner: Runner.Inner
+        panic: Whose.None
+        inner: Outcome.None
+        outer: Outcome.None
+        waiter: Waiter.Waits
+        waiterStopped: false
+        told: 0
+        innerTold: 0
+    }
+    let over = (state: State) { state.runner == Runner.Over and state.waiter == Waiter.Ended }
+    let owned = model.always(
+        (state: State) {
+            (state.inner != Outcome.Err or state.innerTold == 1) and
+                not state.waiterStopped and
+                (not over(state) or state.outer == Outcome.Err)
+        },
+        name: "Owned",
+    )
+    let noValue = model.always((state: State) { state.waiter != Waiter.Zeros }, name: "NoValue")
+    let once = model.always(
+        (state: State) {
+            let inner = if state.innerJob == Job.Panicked { 1 } else { 0 }
+            state.told <= 1 and
+                state.innerTold <= inner and
+                (not over(state) or state.told == 1 and state.innerTold == inner)
+        },
+        name: "Once",
+    )
+    model.check(
+        start,
+        state => steps(state, fault),
+        holds: [owned, noValue, once],
+        ends: some(over),
+    )
+}
+
+test aTasksPanicIsItsRecovers {
+    _ = model.expect(check(Fault.None))
+}
+
+fn finds(fault: Fault, property: String) {
+    match check(fault) {
+        ok(_) => panic("a fault went unseen: {property}")
+        err(broken) => assert(broken.property == property, "{broken}")
+    }
+}
+
+test anInnerRecoverThatStopsItIsSeen {
+    finds(Fault.Innermost, "Owned")
+}
+
+test aWaitThatGivesZerosIsSeen {
+    finds(Fault.Zeros, "NoValue")
+}
+
+test aPanicToldAgainIsSeen {
+    finds(Fault.Again, "Once")
+}
+
+test aSiblingsRecoverThatStopsItIsSeen {
+    finds(Fault.Sibling, "Owned")
+}
+
+test aPanicLeftInItsRecoverIsSeen {
+    finds(Fault.Left, "Once")
+}

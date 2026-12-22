@@ -1,0 +1,140 @@
+// The servers of the library stop the panics of what they serve, each at
+// its own edge (language 15.9). A task that a resolver of GraphQL, a tool of
+// MCP or a method of gRPC starts is its own, and its panic is that field's,
+// tool's or method's error. One that the handler of the route starts, or an
+// interceptor, is not, though it panics while the method runs: it is the
+// handler's 500, with its report, or the interceptor's status. The method
+// waits for what only the panic ends.
+import std.console
+import std.graphql
+import std.grpc
+import std.http
+import std.mcp
+import std.protobuf
+import std.sync
+
+// What a method waits for and none gives, and where it says that it runs.
+pub type Service = {
+    never: Receiver[Unit]
+    runs: sync.Barrier
+}
+
+/// Waits, as a task of whoever called it panics.
+pub fn Service.waits(self): String {
+    _ = self.runs.wait()
+    _ = self.never.receive()
+    "a value"
+}
+
+/// Starts the task that panics.
+pub fn Service.starts(self): String {
+    let _own = spawn fails()
+    _ = self.never.receive()
+    "a value"
+}
+
+fn fails() {
+    panic("the method's task failed")
+}
+
+fn audit(runs: sync.Barrier) {
+    _ = runs.wait()
+    panic("the audit failed")
+}
+
+pub type Text = {
+    @protobuf.Field(1)
+    value: String = ""
+}
+
+fn shown(name: String, reply: http.Response ! http.HttpError) {
+    match reply {
+        ok(response) => console.println("{name}: {response.text() ?? "no text"}")
+        // Without the port the server was given.
+        err(error) => console.println("{name}: {"{error}".split(" answered ").last() ?? ""}")
+    }
+}
+
+fn called(client: grpc.Channel, method: String) {
+    match client.unary[Text, Text](method, Text {}) {
+        ok(reply) => console.println("{method}: {reply.value}")
+        err(status) => console.println("{method}: {status}")
+    }
+}
+
+fn main(): !(http.HttpError | grpc.Status) {
+    let (stay, never) = channel[Unit](1)
+    let runs = sync.Barrier(2)
+    let service = Service { never, runs }
+    let schema = graphql.schema(service).handler()
+    let tools = mcp.handler(service)
+    let methods = [
+        grpc.Method {
+            name: "Waits"
+            handler: call =>
+                grpc.unary(call, (_: Text): Text ! grpc.Status { Text { value: service.waits() } })?
+        },
+        grpc.Method {
+            name: "Starts"
+            handler: call =>
+                grpc.unary(call, (_: Text): Text ! grpc.Status { Text { value: service.starts() } })?
+        },
+    ]
+    var app = http.App()
+    app.get("/own/graphql", schema)
+    app.get(
+        "/graphql",
+        (request) {
+            let _audit = spawn audit(runs)
+            schema(request)?
+        },
+    )
+    app.post("/own/mcp", tools)
+    app.post(
+        "/mcp",
+        (request) {
+            let _audit = spawn audit(runs)
+            tools(request)?
+        },
+    )
+    app.grpc(grpc.Service { name: "demo.Own", methods }.onCall((_, next) => next()?))
+    app.grpc(
+        grpc.Service { name: "demo.Audited", methods }.onCall(
+            (_, next) {
+                let _audit = spawn audit(runs)
+                next()?
+            },
+        ),
+    )
+    let server = app.start()?
+    let client = http.Client(baseUrl: server.url())
+    shown("graphql, its own task", client.get("/own/graphql?query=%7Bstarts%7D"))
+    shown("graphql, the handler's", client.get("/graphql?query=%7Bwaits%7D"))
+    let start =
+        r"""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"starts","arguments":{}}}"""
+    let wait =
+        r"""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"waits","arguments":{}}}"""
+    shown(
+        "mcp, its own task",
+        client.post("/own/mcp", body: http.Body.text(start, contentType: "application/json")),
+    )
+    shown(
+        "mcp, the handler's",
+        client.post("/mcp", body: http.Body.text(wait, contentType: "application/json")),
+    )
+    let methodsOf = grpc.connect(server.url())?
+    called(methodsOf, "/demo.Own/Starts")
+    called(methodsOf, "/demo.Audited/Waits")
+    server.stop()
+    stay.close()
+}
+
+// expect-stdout: graphql, its own task: {"data":null,"errors":[{"message":"`starts` panicked: the method's task failed","locations":[{"line":1,"column":2}],"path":["starts"]}]}
+// expect-stdout: graphql, the handler's: 500 Internal Server Error
+// expect-stdout: mcp, its own task: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"`starts` panicked: the method's task failed"}],"isError":true}}
+// expect-stdout: mcp, the handler's: 500 Internal Server Error
+// expect-stdout: /demo.Own/Starts: Internal: the method panicked: the method's task failed
+// expect-stdout: /demo.Audited/Waits: Internal: an interceptor panicked: the audit failed
+// expect-stderr: panic[P0008]: explicit-panic: the audit failed
+// expect-stderr:   path: /graphql
+// expect-stderr:   path: /mcp

@@ -1,0 +1,52 @@
+// A task of a block that runs a `recover` of its own is detached: it belongs
+// no more to the block, nor do the tasks of that `recover` (language 15.9).
+// One of them that waits for a task of the block which panics gets that panic,
+// as any other task that waits for it does, and its own `recover` gives it.
+// Before, it was taken for one of a task still inside the block, and that
+// `recover` gave `ok` with a task of its that had failed.
+import std.console
+import std.time
+
+fn boom(go: Receiver[Unit]): String {
+    _ = go.receive()
+    panic("of the block")
+}
+
+fn waits(job: Join[String]) {
+    console.println("not here: {job.wait()}")
+}
+
+fn apart(job: Join[String], ready: Sender[Unit], told: Sender[String]) {
+    let outcome =
+        recover {
+            let _waiter = spawn waits(job)
+            ready.send(())
+        }
+    match outcome {
+        ok(_) => told.send("nothing failed")
+        err(stopped) => told.send(stopped.message)
+    }
+}
+
+fn main() {
+    let (told, says) = channel[String](1)
+    let block =
+        recover {
+            let (go, gate) = channel[Unit](1)
+            let (ready, started) = channel[Unit](1)
+            let job = spawn boom(gate)
+            let task = spawn apart(job, ready, told)
+            _ = started.receive()
+            task.detach()
+            go.send(())
+            time.sleep(time.hours(1))
+        }
+    match block {
+        ok(_) => console.println("the block ended")
+        err(stopped) => console.println("the block stopped: {stopped.message}")
+    }
+    console.println("the task apart: {says.receive() ?? "nothing"}")
+}
+
+// expect-stdout: the block stopped: of the block
+// expect-stdout: the task apart: of the block

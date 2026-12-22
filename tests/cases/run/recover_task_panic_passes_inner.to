@@ -1,0 +1,104 @@
+// The panic of a task stops at the `recover` of the block it belongs to:
+// the ones inside that block unwind, each with its cleanups, and none gives
+// `err` with it (language 15.9), whether the task that runs them waits for
+// something else, for that very task, or in a function. A panic of the
+// inner block's own code, or of a task of it, still stops there, and with
+// one of each delivered, each `recover` gives its own.
+import std.console
+
+fn boom(name: String, go: Receiver[Unit]): String {
+    _ = go.receive()
+    panic(name)
+}
+
+fn told[T](name: String, outcome: T ! Panic) {
+    match outcome {
+        ok(_) => console.println("{name}: ok")
+        err(stopped) => console.println("{name}: {stopped.message}")
+    }
+}
+
+// Waits in a `recover` of its own for something that never comes.
+fn stuck(go: Sender[Unit], never: Receiver[Unit]) {
+    let inner =
+        recover {
+            defer console.println("the inner cleanup ran")
+            go.send(())
+            never.receive()
+        }
+    told("inner", inner)
+}
+
+fn main() {
+    let (stay, never) = channel[Unit](1)
+    told(
+        "waits for another",
+        recover {
+            let (go, gate) = channel[Unit](1)
+            let _job = spawn boom("the outer's", gate)
+            stuck(go, never)
+            console.println("the outer block went on")
+        },
+    )
+    told(
+        "waits for it",
+        recover {
+            let (go, gate) = channel[Unit](1)
+            let job = spawn boom("the outer's", gate)
+            go.send(())
+            told("inner", recover { job.wait() })
+            console.println("the outer block went on")
+        },
+    )
+    told(
+        "three deep",
+        recover {
+            let (go, gate) = channel[Unit](1)
+            let _job = spawn boom("the outer's", gate)
+            told("middle", recover { stuck(go, never) })
+            console.println("the outer block went on")
+        },
+    )
+    told(
+        "the inner's task",
+        recover {
+            let (go, gate) = channel[Unit](1)
+            told(
+                "inner",
+                recover {
+                    let job = spawn boom("the inner's", gate)
+                    go.send(())
+                    job.wait()
+                },
+            )
+        },
+    )
+    told(
+        "the inner's own",
+        recover {
+            told(
+                "inner",
+                recover {
+                    let gone: Array[Int] = []
+                    if gone.isEmpty() {
+                        panic("its own")
+                    }
+                },
+            )
+            match recover { panic("resumed") } {
+                err(stopped) => stopped.resume()
+            }
+        },
+    )
+    stay.close()
+}
+
+// expect-stdout: the inner cleanup ran
+// expect-stdout: waits for another: the outer's
+// expect-stdout: waits for it: the outer's
+// expect-stdout: the inner cleanup ran
+// expect-stdout: three deep: the outer's
+// expect-stdout: inner: the inner's
+// expect-stdout: the inner's task: ok
+// expect-stdout: inner: its own
+// expect-stdout: the inner's own: resumed

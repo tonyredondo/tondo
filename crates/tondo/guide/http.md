@@ -158,6 +158,9 @@ fn find(id: Int): User? {
   errors become 500s. Bad input to a typed handler is a 400 that says why.
 - A handler or middleware that panics answers 500; the panic is reported on
   standard error with the request's method and path, and the server goes on.
+  So does one whose task panics, whatever it calls meanwhile: a GraphQL
+  field, an MCP tool or a gRPC method gives an error of its own for a panic
+  of its code and of the tasks it starts, not for one of its caller's.
 - `app.accessLog()` writes a line on standard error for each request the app
   answers: method, path without the query, the status that went out and the
   time until the response was ready, `GET /files 200 480µs`. Bytes of the path
@@ -324,7 +327,8 @@ fn main(): !(http.HttpError | grpc.Status | time.TimedOut) {
   `metadata: [...]` too. `https://` connects with TLS, trusting `trust:`.
 - In a method, `grpc.call()` gives the metadata, the peer and the time left;
   `grpc.setHeader` and `grpc.setTrailer` answer with metadata. A panic
-  answers `Internal`, and so does another error, with
+  answers `Internal`, which the interceptors see as the method's status
+  unless it is of a task of theirs, and so does another error, with
   `result.mapErr(grpc.Status.from)?`; `details: [protobuf.pack(message)]`
   travel with a status.
 - `grpc.connect("http://a:50051,b:50051", balancing:

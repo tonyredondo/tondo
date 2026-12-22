@@ -658,10 +658,64 @@ rebuilding: broken
   What the block did until then stays done: one that must do nothing more
   once a task of its has failed waits for them first, or asks at a
   checkpoint ([Tasks](13-tasks.md#a-task-that-only-computes)).
+- A panic of the block's own code stops at the innermost `recover`. A task's
+  stops at the `recover` of the block that started it, and passes through the
+  ones inside that block, which give no `err` with it, also when one of them
+  waits for that task. The tasks of a block are inside it, so the same goes
+  for a `recover` in one of them that waits for another. A task of no such
+  block that waits for it gets the panic too, as there is no value to give.
 - Recover at the edge of a unit of work: a request, a job, a message. A
   panic is still a bug to fix, and `recover` around each call would only hide
   it. `std.http` already answers 500 for a handler that panics and goes on.
 - A deadlock and a crash below the language are not stopped.
+
+What must always run goes in a `defer`, not in the `err` arm of a `recover`
+that then resumes. That arm does not run when the block is left by the panic
+of an outer block's task, by a cancellation or by a deadline:
+
+```tondo
+import std.console
+
+fn audit() {
+    panic("the audit failed")
+}
+
+// Wrong: the arm does not run for the panic of the caller's task.
+fn undoesInTheArm(never: Receiver[Unit]) {
+    match recover { never.receive() } {
+        ok(_) => {}
+        err(crash) => {
+            console.println("undone in the arm")
+            crash.resume()
+        }
+    }
+}
+
+// Right: a `defer` runs however the function is left.
+fn undoesInADefer(never: Receiver[Unit]) {
+    defer console.println("undone in the defer")
+    _ = never.receive()
+}
+
+fn main() {
+    let (open, never) = channel[Unit](1)
+    for work in [undoesInTheArm, undoesInADefer] {
+        let outcome =
+            recover {
+                let _audit = spawn audit()
+                work(never)
+            }
+        console.println("stopped: {outcome.isErr()}")
+    }
+    open.close()
+}
+```
+
+```text output
+stopped: true
+undone in the defer
+stopped: true
+```
 
 ## Error or panic
 

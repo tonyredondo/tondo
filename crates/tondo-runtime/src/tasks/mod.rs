@@ -791,8 +791,9 @@ pub(crate) extern "C" fn trampoline() -> ! {
             // waits for it.
             if let Some(panic) = (*task).unwinding.take() {
                 attend(false);
-                (*join).panic = super::panics::deliver(&*task, panic);
-                (*join).delivered = (*join).panic.is_none();
+                let (panic, delivered) = super::panics::deliver(&*task, panic);
+                (*join).panic = Some(panic);
+                (*join).delivered = delivered;
             }
             if (*join).failed >= 0 {
                 join::note_failure(join, &*task);

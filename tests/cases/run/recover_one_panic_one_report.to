@@ -1,0 +1,107 @@
+// One panic is told once. A task of a block that waits for another of it,
+// which failed, gets its panic too (language 15.9), and ends with it, or in
+// the cleanup that waited: the block's `recover` gives that panic, and
+// nothing tells it again, as another failure or as suppressed. Nor does a
+// cleanup that waits for the task whose panic is on its way through it. The
+// program runs itself again to see that this one wrote no report.
+import std.console
+import std.env
+import std.process
+import std.sync
+
+fn boom(): String {
+    panic("the only one")
+}
+
+fn waits(job: Join[String]): Int {
+    job.wait().length()
+}
+
+fn passes(job: Join[Int]): Int {
+    job.wait()
+}
+
+fn waitsInCleanup(job: Join[String]) {
+    defer console.println("the other cleanup ran")
+    defer {
+        let text = job.wait()
+        console.println("a value of {text.length()}")
+    }
+}
+
+fn told[T](name: String, outcome: T ! Panic) {
+    match outcome {
+        ok(_) => console.println("{name}: ok")
+        err(stopped) => console.println("{name}: {stopped.message}")
+    }
+}
+
+fn main(): !process.ProcessError {
+    if env.get("PROBE_ROLE").isSome() {
+        blocks()
+        return
+    }
+    let run = process.command(env.executable()).env("PROBE_ROLE", "blocks").output()?
+    console.print(run.text()?)
+    console.println("{run.stderr.length()} bytes of reports")
+}
+
+fn blocks() {
+    let (stay, never) = channel[Unit](1)
+    for _ in 0..20 {
+        let one =
+            recover {
+                let waiter = spawn waits(spawn boom())
+                waiter.wait()
+            }
+        assert(one.isErr())
+    }
+    told(
+        "a waiter's waiter",
+        recover {
+            let _last = spawn passes(spawn waits(spawn boom()))
+            never.receive()
+        },
+    )
+    told(
+        "a cleanup",
+        recover {
+            let job = spawn boom()
+            defer console.println("the first cleanup ran")
+            defer {
+                console.println("a value of {job.wait().length()}")
+            }
+            never.receive()
+        },
+    )
+    told("an ordinary exit's cleanup", recover { waitsInCleanup(spawn boom()) })
+    // The `Join` in a `Mutex`, and in a closure called once.
+    told(
+        "a mutex",
+        recover {
+            let held = sync.Mutex([spawn boom()])
+            match held.update(kept => kept.pop()) {
+                some(job) => job.wait().length()
+                none => 0
+            }
+        },
+    )
+    told(
+        "a closure",
+        recover {
+            let job = spawn boom()
+            let wait = () => job.wait()
+            wait().length()
+        },
+    )
+    stay.close()
+}
+
+// expect-stdout: a waiter's waiter: the only one
+// expect-stdout: the first cleanup ran
+// expect-stdout: a cleanup: the only one
+// expect-stdout: the other cleanup ran
+// expect-stdout: an ordinary exit's cleanup: the only one
+// expect-stdout: a mutex: the only one
+// expect-stdout: a closure: the only one
+// expect-stdout: 0 bytes of reports

@@ -203,3 +203,52 @@ fn main() {
     }
 }
 ```
+
+A task's panic stops at the `recover` of the block that started it: a
+`recover` inside that block unwinds and gives no `err` with it. So what must
+always run goes in a `defer`, never in the `err` arm of a `recover` that
+then resumes: that arm does not run for a panic of an outer block's task,
+nor for a cancellation or a deadline.
+
+Another task that waits for one that panicked gets the panic too, as there
+is no value to give: it stops at that task's own `recover`, and without one,
+as in a `spawn detached`, it ends the program, though a `recover` already
+stopped it in the block that started the task.
+
+```tondo
+import std.console
+
+fn audit() {
+    panic("the audit failed")
+}
+
+// Wrong: the arm does not run for the panic of the caller's task.
+fn undoesInTheArm(never: Receiver[Unit]) {
+    match recover { never.receive() } {
+        ok(_) => {}
+        err(crash) => {
+            console.println("undone in the arm")
+            crash.resume()
+        }
+    }
+}
+
+// Right: a `defer` runs however the function is left.
+fn undoesInADefer(never: Receiver[Unit]) {
+    defer console.println("undone in the defer")
+    _ = never.receive()
+}
+
+fn main() {
+    let (open, never) = channel[Unit](1)
+    for work in [undoesInTheArm, undoesInADefer] {
+        let outcome =
+            recover {
+                let _audit = spawn audit()
+                work(never)
+            }
+        console.println("stopped: {outcome.isErr()}")
+    }
+    open.close()
+}
+```

@@ -5458,11 +5458,11 @@ Reglas:
   parámetro `mut` o `var` no, como tampoco otro cierre (16.5).
 - La expresión diferida debe ser infallible y devolver `Unit`.
 - Un cleanup puede esperar como cualquier llamada, pero no inicia tareas con
-  `spawn`. Una espera que encuentra el pánico de una tarea lo informa como
-  suprimido y termina ese cleanup, como un pánico propio; los demás se
-  ejecutan. La llamada no se inicia al registrar el defer: sus operandos y
-  ownership se reservan entonces y se invoca al abandonar el scope, en su
-  posición LIFO.
+  `spawn`. Una espera que encuentra el pánico de una tarea termina ese cleanup,
+  como un pánico propio, y los demás se ejecutan. Si queda suprimido, se informa
+  como tal una sola vez, aunque lo encuentre más de una tarea. La llamada no se
+  inicia al registrar el defer: sus operandos y ownership se reservan entonces y
+  se invoca al abandonar el scope, en su posición LIFO.
 - Una salida por `return`, `fail`, pánico o cancelación no cancela el cleanup que
   ella misma inicia.
 - Un bloque defer no puede registrar otro `defer` ni ejecutar `return`, `fail` o un `break`/`continue` cuyo destino quede fuera del propio bloque. Sus bucles internos sí pueden controlarse normalmente.
@@ -6429,9 +6429,17 @@ expresión; en otro sitio es un nombre.
   al desenrollarse, cancela las demás tareas del bloque, y el `recover` vale
   `err` con ese pánico. Si su `Join` salió del bloque y este ya terminó, el
   pánico sigue en quien la espera. Una tarea `detached` pertenece solo a los
-  `recover` que ella misma ejecuta.
-- Con varios `recover` anidados, el pánico se detiene en el más interno. Uno
-  que no está dentro de ninguno termina el programa (11.11).
+  `recover` que ella misma ejecuta. Otra tarea que la espera tampoco recibe un
+  valor: el pánico sigue también en ella.
+- Con varios `recover` anidados, un pánico del código del bloque se detiene en
+  el más interno. El de una tarea se detiene en el del bloque al que pertenece:
+  los `recover` que haya dentro de él se desenrollan como el resto del bloque y
+  ninguno vale `err` con ese pánico, tampoco el que rodea a la espera de esa
+  tarea. Las tareas de un bloque están dentro de él: un `recover` en una de
+  ellas, o entre ella y ese bloque, no detiene el pánico de otra tarea del
+  bloque por la que espera; se desenrolla, y el `recover` del bloque lo da una
+  sola vez. Un pánico que no está dentro de ningún `recover` termina el programa
+  (11.11).
 - `p.resume()` continúa el mismo pánico, con su código, su ubicación y su
   traza, hacia el siguiente `recover` o el final del programa. Su tipo es
   `Never`, así que cierra cualquier rama.

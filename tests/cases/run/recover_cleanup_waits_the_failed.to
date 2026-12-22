@@ -1,0 +1,88 @@
+// A cleanup that waits for the very task whose panic is unwinding: the wait
+// has no value to give, so that `defer` ends there, the others run, and the
+// `recover` gives the panic, told once (language 15.9). It read zeros for
+// the text, and crashed. So does the `defer` of an ordinary exit, whose wait
+// is where the panic is first met.
+import std.console
+
+fn text(): String {
+    panic("the task's")
+}
+
+fn list(): Array[Int] {
+    panic("the task's")
+}
+
+fn number(): Int {
+    panic("the task's")
+}
+
+fn told(name: String, outcome: !Panic) {
+    match outcome {
+        ok(_) => console.println("{name}: ok")
+        err(stopped) => console.println("{name}: {stopped.message}")
+    }
+}
+
+fn used(job: Join[String]) {
+    defer console.println("the other cleanup ran")
+    defer {
+        console.println("a text of {job.wait().length()}")
+    }
+}
+
+fn main() {
+    let (stay, never) = channel[Unit](1)
+    told(
+        "text",
+        recover {
+            let job = spawn text()
+            defer console.println("the other cleanup ran")
+            defer {
+                console.println("a text of {job.wait().length()}")
+            }
+            _ = never.receive()
+        },
+    )
+    told(
+        "list",
+        recover {
+            let job = spawn list()
+            defer {
+                console.println("a list of {job.wait().length()}")
+            }
+            _ = never.receive()
+        },
+    )
+    told(
+        "number",
+        recover {
+            let job = spawn number()
+            defer {
+                console.println("a number, {job.wait()}")
+            }
+            _ = never.receive()
+        },
+    )
+    told(
+        "group",
+        recover {
+            var group = Group[String]()
+            group.add(spawn text())
+            defer {
+                console.println("texts, {group.wait().length()}")
+            }
+            _ = never.receive()
+        },
+    )
+    told("ordinary exit", recover { used(spawn text()) })
+    stay.close()
+}
+
+// expect-stdout: the other cleanup ran
+// expect-stdout: text: the task's
+// expect-stdout: list: the task's
+// expect-stdout: number: the task's
+// expect-stdout: group: the task's
+// expect-stdout: the other cleanup ran
+// expect-stdout: ordinary exit: the task's

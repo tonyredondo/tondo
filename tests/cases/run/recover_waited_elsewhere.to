@@ -1,0 +1,158 @@
+// A task whose panic its `recover` already gave has no value for whoever
+// waits for it from another task, which holds its `Join`: the panic goes on
+// there too (language 15.9). Each wait that a task, an array, a tuple or a
+// group of them has is given one that failed so, with a text, an array and a
+// number for its result, and each is stopped by the `recover` around it. The
+// waits start once the first `recover` ended, so its panic is there.
+import std.console
+import std.time
+
+fn text(): String {
+    panic("the text's")
+}
+
+fn list(): Array[Int] {
+    panic("the list's")
+}
+
+fn number(): Int {
+    panic("the number's")
+}
+
+fn fallible(): Int ! String {
+    panic("the fallible's")
+}
+
+fn fine(): Int {
+    7
+}
+
+fn once[T](go: Receiver[Unit], task: fn(): T): T {
+    _ = go.receive()
+    task()
+}
+
+// Starts `task` in a `recover` that its panic ends, and gives its `Join`,
+// which leaves the block before the task may go on.
+fn failed[T](task: fn(): T): Join[T] {
+    let (jobs, taken) = channel[Join[T]](1)
+    let (stay, never) = channel[Unit](1)
+    let stopped =
+        recover {
+            let (go, gate) = channel[Unit](1)
+            jobs.send(spawn once(gate, task))
+            go.send(())
+            _ = never.receive()
+        }
+    stay.close()
+    assert(stopped.isErr())
+    match taken.receive() {
+        some(job) => job
+        none => panic("no job")
+    }
+}
+
+fn said[T](name: String, wait: fn(): T) {
+    match recover { wait() } {
+        ok(_) => console.println("{name}: a value")
+        err(stopped) => console.println("{name}: {stopped.message}")
+    }
+}
+
+fn waits() {
+    said("text", () => failed(text).wait().length())
+    said("list", () => failed(list).wait().length())
+    said("number", () => failed(number).wait())
+    said("fallible", () => failed(fallible).wait().isOk())
+    said("timeout", () => failed(text).wait(timeout: time.seconds(60)).isSome())
+    said("array", () => [failed(text), failed(text)].wait().length())
+    said("array or cancel", () => [failed(fallible)].waitOrCancel().isOk())
+    said(
+        "tuple",
+        () {
+            let (n, words) = (spawn fine(), failed(text)).wait()
+            n + words.length()
+        },
+    )
+    said(
+        "group",
+        () {
+            var group = Group[String]()
+            group.add(failed(text))
+            group.wait().length()
+        },
+    )
+    said(
+        "group or cancel",
+        () {
+            var group = Group[Int ! String]()
+            group.add(failed(fallible))
+            group.waitOrCancel().isOk()
+        },
+    )
+    said(
+        "next",
+        () {
+            var group = Group[Array[Int]]()
+            group.add(failed(list))
+            group.next().isSome()
+        },
+    )
+    said(
+        "select",
+        () {
+            let job = failed(text)
+            select {
+                let words = job.wait() => words.length()
+            }
+        },
+    )
+    said(
+        "select next",
+        () {
+            var group = Group[String]()
+            group.add(failed(text))
+            select {
+                let next = group.next() => next.isSome()
+            }
+        },
+    )
+}
+
+fn main() {
+    // From another task than the one whose `recover` it was.
+    let (jobs, taken) = channel[Join[String]](1)
+    let other = spawn waiter(taken)
+    jobs.send(failed(text))
+    other.wait()
+    waits()
+    // Let go of with no wait, it goes on nowhere.
+    _ = failed(text)
+    console.println("the end")
+}
+
+fn waiter(taken: Receiver[Join[String]]) {
+    match taken.receive() {
+        some(job) => match recover { job.wait().length() } {
+            ok(n) => console.println("another task: a value of {n}")
+            err(stopped) => console.println("another task: {stopped.message}")
+        }
+        none => {}
+    }
+}
+
+// expect-stdout: another task: the text's
+// expect-stdout: text: the text's
+// expect-stdout: list: the list's
+// expect-stdout: number: the number's
+// expect-stdout: fallible: the fallible's
+// expect-stdout: timeout: the text's
+// expect-stdout: array: the text's
+// expect-stdout: array or cancel: the fallible's
+// expect-stdout: tuple: the text's
+// expect-stdout: group: the text's
+// expect-stdout: group or cancel: the fallible's
+// expect-stdout: next: the list's
+// expect-stdout: select: the text's
+// expect-stdout: select next: the text's
+// expect-stdout: the end

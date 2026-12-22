@@ -59,8 +59,8 @@ pub struct JoinObject {
     pub(super) task: *mut Task,
     /// Let go with `detach()`: the task holds a reference until it ends.
     pub(super) detached: bool,
-    /// The task ended in a panic that went to a `recover` it belongs to,
-    /// rather than to `panic`.
+    /// The task ended in a panic that went to the `recover` it belongs to:
+    /// `panic` is a copy, for whoever waits for the task all the same.
     pub(super) delivered: bool,
     /// The task ended with no value: a cancellation ended it, or the end of
     /// the program. `result` holds zeros, which are no value of its type;
@@ -496,14 +496,19 @@ pub(super) enum Gave {
     /// Zeros, and the panic it ended with, taken out of the join so that it
     /// goes on once, in the task that waits (language 15.9).
     Panic(Box<crate::panics::Record>),
-    /// Zeros: its panic went to a `recover` of the task that waits, which
-    /// the check after the wait takes.
-    Delivered,
+    /// Zeros, and a copy of the panic, which went to the `recover` of the
+    /// task it ended: the one that waits may run it, or another.
+    Delivered(Box<crate::panics::Record>),
     /// Zeros: it ended with no value.
     Nothing,
 }
 
 impl Gave {
+    /// The panic a task's join holds, `delivered` when its `recover` has it.
+    pub(super) fn of(delivered: bool, panic: Box<crate::panics::Record>) -> Gave {
+        if delivered { Gave::Delivered(panic) } else { Gave::Panic(panic) }
+    }
+
     /// The panic goes on in the task that waited, once it holds no lock;
     /// in a cleanup, it ends that cleanup (`panics::rethrow`). The wait for
     /// a task that ended with no value ends as one a cancellation ended.
@@ -511,7 +516,7 @@ impl Gave {
         match self {
             Gave::Value => {}
             Gave::Panic(panic) => crate::panics::rethrow(panic, true),
-            Gave::Delivered => crate::panics::delivered_in_cleanup(),
+            Gave::Delivered(copy) => crate::panics::delivered(copy),
             Gave::Nothing => given_nothing(),
         }
     }
@@ -524,11 +529,7 @@ pub(super) unsafe fn take(join: *mut JoinObject, out: *mut u8) -> Gave {
         (*join).taken = true;
         if let Some(panic) = (*join).panic.take() {
             std::ptr::write_bytes(out, 0, (*join).size);
-            return Gave::Panic(panic);
-        }
-        if (*join).delivered {
-            std::ptr::write_bytes(out, 0, (*join).size);
-            return Gave::Delivered;
+            return Gave::of((*join).delivered, panic);
         }
         if (*join).empty {
             std::ptr::write_bytes(out, 0, (*join).size);
@@ -551,7 +552,7 @@ pub(super) unsafe fn take(join: *mut JoinObject, out: *mut u8) -> Gave {
 pub unsafe extern "C" fn tondo_rt_join_wait(join: *mut JoinObject, out: *mut u8) {
     unsafe {
         if !stops() && finish(join, false) {
-            if (*join).panic.is_none() {
+            if (*join).panic.is_none() || (*join).delivered {
                 tools::joined(join as usize);
             }
             take(join, out).go_on();
@@ -657,7 +658,10 @@ pub(super) unsafe fn free_join(join: *mut JoinObject) {
             cancel_join(join);
         }
         finish(join, true);
-        if let Some(panic) = (*join).panic.take() {
+        // One its `recover` has goes on nowhere else unless a wait asks.
+        if let Some(panic) = (*join).panic.take()
+            && !(*join).delivered
+        {
             crate::panics::rethrow(panic, false);
         }
         read(join);

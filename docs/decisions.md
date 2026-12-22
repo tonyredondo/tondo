@@ -14787,3 +14787,52 @@ was lost already, and one said of a server that works kills it as it stops.
   name it would judge nothing wrongly. But an input that waits for good
   would end the worker in `P0013`, which `tondo test` reports as a crash
   with no input, where the watch's `TIMEOUT` keeps the one that did it.
+
+## A task's panic stops at the recover of its own block
+
+The panic of a task stopped at the innermost `recover` its block's task
+was running. When that was one inside the block, it gave `err` with a
+panic that was none of its code's, and the block the task belonged to
+went on and gave `ok`. A server showed it as the wrong failure: a handler
+whose own task panicked while a GraphQL field was read answered `200`,
+with that panic told as the field's.
+
+The specification now says whose it is (15.9). A panic of the code of a
+block stops at the innermost `recover`; a task's stops at the one of the
+block that started it, and those inside that block unwind as the rest of
+it does, also around a wait for that very task. Each panic a `recover`
+receives keeps which one it is, and an inner one passes it on as it does
+a deadline (11.17). With one there for each of two nested blocks, the
+inner is given first, and the outer's waits for the next check, rather
+than being reported as suppressed and lost.
+
+A wait for a task whose panic its `recover` already has gives the panic
+too, a copy. The runtime took the task that waits to be the one that ran
+the `recover`, and left the panic to its next check. In another task, no
+check took any: the code went on with zeros, which for a `String` or an
+array is an address that is not there, and the program crashed. So it did
+in a cleanup that waited for the very task whose panic was unwinding.
+Groups counted no failure in such a task. A copy is told once: a task of
+the same block that ends with one adds nothing to its `recover`, and in a
+cleanup it ends that `defer` without being reported as suppressed.
+
+The tasks of a block are inside it, so a `recover` in one of them does not
+stop the panic of another that it waited for, nor does one between the
+two: it unwinds, and the block's gives it, once. Each `recover` that has
+tasks keeps the one around it for that, until it ends, so that a `Join`
+kept for later keeps no more than the `recover` that has its panic. A
+`detached` task belongs to no block, so what it kept of that one is not
+followed once it is let go.
+
+Two costs, accepted. A `detached` task that waits for such a task with no
+`recover` of its own ends the program, though the panic was recovered
+elsewhere: it asked for a value that does not exist, and the other choice,
+to leave it waiting for its block to cancel it, would leave a task outside
+that block waiting for ever. And the `err` arm of a `recover` that undoes
+something and calls `resume()` does not run for the panic of an outer
+block's task, as it never did for a cancellation or a deadline: what must
+always run goes in a `defer`. The guide and the manual say so with both
+forms, and `Database.transaction` rolls back in one.
+
+testing/models/tests/recover.to holds the rule, and finds each of the
+five faults when it is put back.
