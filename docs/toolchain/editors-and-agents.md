@@ -80,8 +80,17 @@ of the toolchain to the editor:
 - **Projects.** *Tondo: New Project* makes one, and *Tondo: Get Started*
   walks through installing, running, debugging and testing.
 
+In a folder you have not trusted, which VS Code opens in Restricted Mode,
+the extension runs nothing: files keep their colours, snippets and icons,
+and a shield in the status bar opens the page that trusts the folder. Then
+the rest starts, in the same window. `tondo` waits for that because it runs
+what a project holds, its generators and its tests among it.
+
 It finds `tondo` on `PATH`, in `~/.cargo/bin` or in `~/.local/bin`, and the
-setting `tondo.path` names another. An editor of the family that `tondo
+setting `tondo.path` names another, by its absolute path. That setting and
+`tondo.via` are read from your own settings and never from a folder's. For
+one project's own `tondo`, make a VS Code profile with its `tondo.path` and
+open the folder with it. An editor of the family that `tondo
 setup` did not find takes the extension with `<editor> --install-extension
 <file>`.
 
