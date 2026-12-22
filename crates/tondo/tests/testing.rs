@@ -2400,6 +2400,57 @@ in a task spawned at:
     assert!(stdout.contains("test app::unit::app::waitsForItsTasks ... ok"), "{stdout}");
 }
 
+/// The closures that infer what they fail with may write it instead, and
+/// then give the result they write, not that one inside another, whose
+/// success nothing had written.
+#[test]
+fn a_closure_that_writes_its_error_gives_it() {
+    let tests = "\
+import std.testing
+
+type Refused = { why: String }
+
+fn refuse(refused: Bool): !Refused {
+    if refused {
+        fail Refused { why: \"asked to\" }
+    }
+}
+
+test onAVirtualClock {
+    let done: !Refused = testing.withVirtualTime((_): !Refused {
+        refuse(false)?
+    })
+    let refused = testing.withVirtualTime((_): !Refused {
+        refuse(true)?
+    })
+    assert(done.isOk())
+    match refused {
+        ok(_) => panic(\"the error was lost\")
+        err(error) => assert(error.why == \"asked to\")
+    }
+}
+
+test measured {
+    let refused: !Refused = testing.bench(\"refuse\", (): !Refused {
+        refuse(true)?
+    })
+    assert(refused.isErr())
+}
+
+test tried {
+    testing.fuzz(\"refuse\", [1], (input: Int): !Refused {
+        refuse(input == 1)?
+    })?
+}
+";
+    let dir = project("closures-write-errors", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    for line in ["onAVirtualClock ... ok", "measured ... ok", "tried ... FAILED", "error: Refused"] {
+        assert!(stdout.contains(line), "{line}: {stdout}{stderr}");
+    }
+}
+
 #[test]
 fn dev_dependencies_are_for_tests() {
     let tests = "import helpers\n\ntest usesHelpers {\n    assert(helpers.twice(3) == 6)\n}\n";

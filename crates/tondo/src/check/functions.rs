@@ -869,9 +869,11 @@ impl<'a> Checker<'a> {
         // Declaring no result where no function type is expected, it
         // infers what it fails with, as `main` does (11.8).
         let infer_error = infer_error || (closure_result.is_none() && expected.is_none());
-        let declared = closure_result
-            .map(|t| self.resolve_type(t))
-            .or(expected.as_ref().map(|e| e.result).filter(|&r| r != Ty::ERROR));
+        let written = closure_result.map(|t| self.resolve_type(t));
+        // One that writes what it fails with infers nothing: its result is
+        // the one written, not that one inside another.
+        let infer_error = infer_error && !written.is_some_and(|t| matches!(self.types.kind(t), TyKind::Result(..)));
+        let declared = written.or(expected.as_ref().map(|e| e.result).filter(|&r| r != Ty::ERROR));
         // Expected to give an array of what is not known yet, it infers its
         // result, which must be an array (13.3).
         let array_body = closure_result.is_none()
