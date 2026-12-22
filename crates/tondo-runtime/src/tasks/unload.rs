@@ -81,8 +81,9 @@ pub(crate) fn stop_runtime() {
     // A thread that started as that was said is among those joined below.
     starts_settled();
     // Every worker leaves as a surplus one does.
-    queue().surplus = usize::MAX / 2;
-    wake_every_sleeper();
+    let mut every = queue();
+    every.surplus = usize::MAX / 2;
+    wake_every_sleeper(every);
     if let Some(poller) = crate::poll::poller() {
         poller.wake();
     }
@@ -117,7 +118,8 @@ pub(crate) fn stop_runtime() {
         queue.idle_in = [0; domains::MOST];
         queue.added_in = [0; domains::MOST];
         queue.waking = [false; domains::MOST];
-        queue.polling = false;
+        queue.called_in = [[0; 2]; domains::MOST];
+        (queue.polling, queue.poller_called) = (false, false);
         queue.poller_added = false;
         queue.ends.clear();
         queue.monitor_until = None;

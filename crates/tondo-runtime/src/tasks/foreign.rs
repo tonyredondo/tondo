@@ -192,7 +192,7 @@ pub extern "C" fn tondo_rt_foreign_leave() {
         let mut queue = queue();
         if state.replaced.swap(false, Ordering::SeqCst) {
             queue.surplus += 1;
-            wake_for_retirement(&queue);
+            wake_for_retirement(&mut queue);
         }
     }
 }
@@ -231,7 +231,7 @@ pub(crate) fn step_back() {
         let mut queue = queue();
         ASIDE.fetch_sub(1, Ordering::SeqCst);
         queue.surplus += 1;
-        wake_for_retirement(&queue);
+        wake_for_retirement(&mut queue);
     }
 }
 

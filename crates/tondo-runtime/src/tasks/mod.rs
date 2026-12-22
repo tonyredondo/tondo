@@ -397,6 +397,12 @@ struct Queue {
     /// looked at the queue yet: the first of the domain that looks takes
     /// over its `SEEKING`.
     waking: [bool; domains::MOST],
+    /// Of the workers asleep in each domain, given and added, how many a
+    /// wake was sent to that are not back, and whether one was sent to the
+    /// worker in the network's wait: only the checker reads them, to tell a
+    /// worker called and late from one nobody called.
+    called_in: [[usize; 2]; domains::MOST],
+    poller_called: bool,
     /// Waits for the network's events, which the watcher counts.
     polls: u64,
     /// Tasks taken from the queue, to look at the network now and then.
@@ -442,6 +448,8 @@ impl Queue {
             polling: false,
             poller_added: false,
             waking: [false; domains::MOST],
+            called_in: [[0; 2]; domains::MOST],
+            poller_called: false,
             polls: 0,
             picks: 0,
             surplus: 0,

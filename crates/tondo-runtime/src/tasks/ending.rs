@@ -81,8 +81,7 @@ pub(crate) fn end_all(status: i32) -> ! {
             // The thread of C that waits for the callback goes on.
             (*(*me).foreign).end();
             // Its thread may be working for it, and sleep.
-            drop(queue());
-            wake_every_sleeper();
+            wake_every_sleeper(queue());
         } else if !join.is_null() {
             // Its join completes without a result, so whoever waits for
             // it goes on and nothing releases what it never made.

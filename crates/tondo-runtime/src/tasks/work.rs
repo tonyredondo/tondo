@@ -244,7 +244,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     // counted this one as busy and slept for good. More owed
                     // wakes the workers that may pay it.
                     if queue.surplus > 0 {
-                        wake_for_retirement(&queue);
+                        wake_for_retirement(&mut queue);
                     }
                     wake_one(queue);
                     return None;
@@ -370,7 +370,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     && lets_one_go(next, &mut queue)
                 {
                     if !added {
-                        wake_for_retirement(&queue);
+                        wake_for_retirement(&mut queue);
                     }
                     continue;
                 }
@@ -523,6 +523,8 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 };
                 queue.idle -= 1;
                 queue.idle_in[sleeps_in] -= 1;
+                let called = &mut queue.called_in[sleeps_in][usize::from(added)];
+                *called = called.saturating_sub(1);
                 IDLE.fetch_sub(1, Ordering::SeqCst);
                 if added {
                     queue.added_in[sleeps_in] -= 1;
@@ -742,7 +744,7 @@ pub(super) fn run(task: *mut Task) {
         // what it lets go are woken now.
         let mut queue = queue();
         if lets_one_go(next, &mut queue) {
-            wake_for_retirement(&queue);
+            wake_for_retirement(&mut queue);
         }
     }
     // Given away at a checkpoint: behind the tasks that wait for a worker.
@@ -777,10 +779,7 @@ pub(super) fn run(task: *mut Task) {
             crate::clock::stopped(in_domain);
             if was_main {
                 MAIN_DONE.store(true, Ordering::SeqCst);
-                // Take the queue's lock so the main thread cannot miss
-                // the notification between its check and its wait.
-                drop(queue());
-                wake_every_sleeper();
+                wake_every_sleeper(queue());
                 if let Some(poller) = crate::poll::poller() {
                     poller.wake();
                 }

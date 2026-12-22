@@ -454,7 +454,7 @@ fn enqueue_owing(task: *mut Task) -> Owed {
     // wakes the next if it finds more.
     let woken = match domain_asleep(&queue, super::domains::here()) {
         Some(domain) => waking_in(&mut queue, domain),
-        None => waking_one(&queue),
+        None => waking_one(&mut queue),
     };
     Owed::Shared(woken)
 }
@@ -576,9 +576,11 @@ pub(super) fn look_again(queue: MutexGuard<'static, Queue>) {
 /// again. This wake neither takes nor sets `waking` and `SEEKING`, which
 /// are the tasks'. A worker that cannot pay wakes nobody for it on its way
 /// to sleep.
-pub(super) fn wake_for_retirement(queue: &Queue) {
-    for (ready, &added) in READY_ADDED.iter().zip(&queue.added_in).take(super::domains::count()) {
+pub(super) fn wake_for_retirement(queue: &mut Queue) {
+    for (domain, ready) in READY_ADDED.iter().enumerate().take(super::domains::count()) {
+        let added = queue.added_in[domain];
         if added > 0 {
+            queue.called_in[domain][1] = added;
             ready.notify_all();
         }
     }
@@ -586,6 +588,7 @@ pub(super) fn wake_for_retirement(queue: &Queue) {
         && queue.poller_added
         && let Some(poller) = crate::poll::poller()
     {
+        queue.poller_called = true;
         poller.wake();
     }
 }
@@ -595,7 +598,8 @@ pub(super) fn sleeps_on(domain: usize, added: bool) -> &'static Condvar {
     if added { &READY_ADDED[domain] } else { &READY[domain] }
 }
 
-/// Where to wake one worker asleep in `domain` for tasks: one the program
+/// Where to wake one worker asleep in `domain` for tasks, counted as called
+/// until it is back (`called_in`): one the program
 /// was given while the count says one sleeps there, else one the runtime
 /// added. A count that holds one woken already, not yet back under the
 /// lock, may send the wake where none waits while one sleeps in the other
@@ -603,8 +607,12 @@ pub(super) fn sleeps_on(domain: usize, added: bool) -> &'static Condvar {
 /// wake on while anything waits as it leaves the loop instead (`leaves`),
 /// or looks if anything waits when its RECHECK ended as the wake came
 /// (`work_loop`, testing/models/tests/wake.to).
-fn asleep_in(queue: &Queue, domain: usize) -> &'static Condvar {
-    sleeps_on(domain, queue.idle_in[domain] <= queue.added_in[domain])
+fn asleep_in(queue: &mut Queue, domain: usize) -> &'static Condvar {
+    let (all, added) = (queue.idle_in[domain], queue.added_in[domain]);
+    let wakes_added = all <= added;
+    let called = &mut queue.called_in[domain][usize::from(wakes_added)];
+    *called = (*called + 1).min(if wakes_added { added } else { all - added });
+    sleeps_on(domain, wakes_added)
 }
 
 /// Wakes every worker asleep, wherever it sleeps. Those its callers wait
@@ -612,8 +620,15 @@ fn asleep_in(queue: &Queue, domain: usize) -> &'static Condvar {
 /// stop (`unload`) every added worker was woken already for the retirement
 /// it owed, as every task ended first: the added ones are woken all the
 /// same, as a stop that waited on one would never end, for a wake that
-/// costs only the added workers at rest.
-pub(super) fn wake_every_sleeper() {
+/// costs only the added workers at rest. What they are woken to see was
+/// written before `queue` was locked, or under it, so that none misses the
+/// wake between its look and its wait.
+pub(super) fn wake_every_sleeper(mut queue: MutexGuard<'static, Queue>) {
+    for domain in 0..super::domains::count() {
+        let added = queue.added_in[domain];
+        queue.called_in[domain] = [queue.idle_in[domain] - added, added];
+    }
+    drop(queue);
     READY.iter().chain(&READY_ADDED).for_each(Condvar::notify_all);
 }
 
@@ -624,17 +639,18 @@ pub(crate) fn wake_worker() {
 
 /// Wakes a worker to look at the queue: one that sleeps, or the one that
 /// waits for the network's events if none sleeps.
-pub(super) fn wake_one(queue: MutexGuard<'static, Queue>) {
-    let woken = waking_one(&queue);
+pub(super) fn wake_one(mut queue: MutexGuard<'static, Queue>) {
+    let woken = waking_one(&mut queue);
     drop(queue);
     woken.wake();
 }
 
 /// `wake_one` under the queue's lock: the wake it then makes.
-fn waking_one(queue: &Queue) -> Woken {
+fn waking_one(queue: &mut Queue) -> Woken {
     if let Some(domain) = domain_asleep(queue, super::domains::here()) {
         Woken::Asleep(asleep_in(queue, domain))
     } else if queue.polling {
+        queue.poller_called = true;
         Woken::Polling
     } else if queue.idle == 0 {
         Woken::Busy
@@ -683,7 +699,7 @@ pub(super) fn poll(
     let events = unsafe { &mut *events };
     poller.wait(poll, deadline, events);
     let mut queue = queue();
-    queue.polling = false;
+    (queue.polling, queue.poller_called) = (false, false);
     let told = POLLER_TOLD.swap(false, Ordering::SeqCst);
     let alone = queue.runnable.is_empty();
     drop(queue);
@@ -731,7 +747,7 @@ pub(super) fn watch() {
         if stopping() {
             return;
         }
-        let queue = queue();
+        let mut queue = queue();
         let unattended = !queue.polling && queue.polls == seen && queue.idle > 0;
         seen = queue.polls;
         if queue.polling {
@@ -742,9 +758,9 @@ pub(super) fn watch() {
             }
             continue;
         }
-        let asleep = domain_asleep(&queue, 0).map(|domain| asleep_in(&queue, domain));
+        let asleep = domain_asleep(&queue, 0).filter(|_| unattended).map(|domain| asleep_in(&mut queue, domain));
         drop(queue);
-        if unattended && let Some(asleep) = asleep {
+        if let Some(asleep) = asleep {
             asleep.notify_one();
         }
     }

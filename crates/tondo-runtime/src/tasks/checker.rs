@@ -52,6 +52,9 @@ pub(super) enum Place {
 #[derive(Clone, Copy, Default, Debug)]
 pub(super) struct Slot {
     pub(super) alive: bool,
+    /// The program ended and its thread left the loop, as the main thread
+    /// does, which keeps the slot: it takes no task more.
+    pub(super) left: bool,
     pub(super) turns: u64,
     pub(super) held: bool,
     pub(super) beside: bool,
@@ -73,6 +76,13 @@ pub(super) struct Look {
     pub(super) ready: Vec<(usize, Place)>,
     /// The earliest timer, if it is due.
     pub(super) due: Option<Instant>,
+    /// Whether a worker at rest waits until an end no later than that
+    /// timer's (`Queue::ends`): its end passed, and it is not back.
+    pub(super) kept: bool,
+    /// The workers asleep a wake was sent to that are not back, and whether
+    /// the one in the network's wait is another such (`called_in`).
+    pub(super) called: usize,
+    pub(super) poller_called: bool,
     /// Workers asleep, and whether one was told to look or one looks.
     pub(super) idle: usize,
     pub(super) told: bool,
@@ -499,6 +509,9 @@ pub(super) fn looked() -> Look {
         let queue = queue();
         look.ready.extend(queue.runnable.iter().map(|&task| (task as usize, Place::Shared)));
         look.due = queue.timers.peek().map(|timer| timer.at).filter(|&at| at <= clock_now());
+        look.kept = look.due.is_some_and(|at| queue.ends.iter().any(|&end| end <= at));
+        look.called = queue.called_in.iter().flatten().sum();
+        look.poller_called = queue.poller_called;
         look.idle = queue.idle;
         look.polling = queue.polling;
         look.poller_told = super::workers::POLLER_TOLD.load(Ordering::SeqCst);
@@ -521,6 +534,7 @@ pub(super) fn looked() -> Look {
     look.monitor_asleep = MONITOR_ASLEEP.load(Ordering::SeqCst);
     look.monitor_looks = super::foreign::MONITOR_LOOKS.load(Ordering::Relaxed);
     look.sought = (0..super::domains::count()).filter(|&domain| SEEKING[domain].load(Ordering::SeqCst)).collect();
+    let ended = MAIN_DONE.load(Ordering::SeqCst);
     for (slot, next) in nexts().enumerate() {
         let task = next.task.load(Ordering::SeqCst);
         if !task.is_null() {
@@ -538,6 +552,7 @@ pub(super) fn looked() -> Look {
             .unwrap_or_else(|| (next.held.load(Ordering::SeqCst), next.free.load(Ordering::Relaxed)));
         look.slots.push(Slot {
             alive: next.alive.load(Ordering::Acquire),
+            left: ended && !next.alive.load(Ordering::Acquire) && !next.retired.load(Ordering::Acquire),
             turns: next.turns.load(Ordering::Relaxed),
             held,
             beside: next.beside.load(Ordering::Relaxed),
@@ -572,8 +587,12 @@ fn report(broken: &Broken, look: &Look) -> ! {
 /// scheduler at the look that broke it.
 fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> String {
     let mut report = format!("panic[P0020]: scheduler-rule: {}", broken.headline);
-    for (slot, state) in look.slots.iter().enumerate().filter(|(_, state)| state.alive) {
+    for (slot, state) in look.slots.iter().enumerate().filter(|(_, state)| state.alive || state.left) {
         let mut line = format!("\nworker {slot}: {} task{} started", state.turns, plural(state.turns));
+        if state.left {
+            report.push_str(&format!("{line}, left as the program ended"));
+            continue;
+        }
         line.push_str(match (state.held, state.free) {
             (true, false) => ", one beside it",
             (true, true) => ", marked held though it runs nothing",
@@ -592,7 +611,7 @@ fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> 
         report.push_str(&format!("\nready: {} {}", name(task), shown(place)));
     }
     report.push_str(&format!(
-        "\nworkers: {} started, {} asleep{}{}, {} added at rest, {} retirement{} owed, {} standing in, {} beside a held one",
+        "\nworkers: {} started, {} asleep{}{}{}, {} added at rest, {} retirement{} owed, {} standing in, {} beside a held one",
         look.workers,
         look.idle,
         match (look.polling, look.poller_told) {
@@ -601,6 +620,10 @@ fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> 
             (false, _) => "",
         },
         if look.told { ", one told to look" } else { ", none told to look" },
+        match look.called + usize::from(look.poller_called) {
+            0 => ", none called and not back".to_string(),
+            called => format!(", {called} called and not back"),
+        },
         look.added_at_rest(),
         look.surplus,
         plural(look.surplus as u64),
@@ -612,9 +635,10 @@ fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> 
         let domains: Vec<String> = look.sought.iter().map(usize::to_string).collect();
         report.push_str(&format!("\ndomains sought: {}", domains.join(", ")));
     }
-    report.push_str(match look.due {
-        Some(_) => "\ntimers: one due",
-        None => "\ntimers: none due",
+    report.push_str(match (look.due, look.kept) {
+        (Some(_), true) => "\ntimers: one due, which a worker at rest was to wake for",
+        (Some(_), false) => "\ntimers: one due, which no worker at rest wakes for",
+        (None, _) => "\ntimers: none due",
     });
     report
 }
@@ -893,7 +917,7 @@ mod tests {
             "worker 0: 3 tasks started",
             "worker 1: 0 tasks started",
             "ready: task 7 beside worker 0, woken by the task it runs",
-            "workers: 2 started, 1 asleep, none told to look, 0 added at rest, 0 retirements owed, 0 standing in, 0 beside a held one",
+            "workers: 2 started, 1 asleep, none told to look, none called and not back, 0 added at rest, 0 retirements owed, 0 standing in, 0 beside a held one",
             "monitor: watching",
             "timers: none due",
         ];
@@ -922,6 +946,33 @@ mod tests {
         assert!(report.contains("\nworker 1: 2 tasks started, marked held though it runs nothing\n"), "{report}");
         assert!(report.contains("\nworker 2: 1 task started, runs nothing, started beside a held one\n"), "{report}");
         assert!(report.contains("\nworker 3: 4 tasks started\n"), "{report}");
+    }
+
+    /// The report says who keeps a due timer, how many workers a wake was
+    /// sent to that are not back, and which thread left the workers.
+    #[test]
+    fn the_report_of_p0020_says_who_was_called_who_keeps_the_timer_and_who_left() {
+        let look = Look {
+            due: Some(Instant::now()),
+            idle: 1,
+            workers: 2,
+            slots: vec![Slot { left: true, ..Slot::default() }, busy(3), Slot::default()],
+            ..Look::default()
+        };
+        let broken = run(&look, 600, 2).expect("no rule broke");
+        let report = report_text(&broken, &look, &name);
+        let expected = [
+            "worker 0: 0 tasks started, left as the program ended",
+            "worker 1: 3 tasks started",
+            "workers: 2 started, 1 asleep, none told to look, none called and not back, 0 added at rest, 0 retirements owed, 0 standing in, 0 beside a held one",
+            "monitor: watching",
+            "timers: one due, which no worker at rest wakes for",
+        ];
+        assert_eq!(report.lines().skip(1).collect::<Vec<_>>(), expected);
+        let called = Look { kept: true, called: 1, polling: true, poller_called: true, ..look };
+        let report = report_text(&broken, &called, &name);
+        assert!(report.contains(", 2 called and not back,"), "{report}");
+        assert!(report.ends_with("\ntimers: one due, which a worker at rest was to wake for"), "{report}");
     }
 
     /// One worker left, one task started and one retirement owed are said
