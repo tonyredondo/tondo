@@ -21,12 +21,14 @@ fn postgres(): Driver {
 }
 
 /// A connection to PostgreSQL: its wire, its prepared statements by their
-/// text, and the state of its transaction, from the last `ReadyForQuery`.
+/// text, and the state of its transaction, from the last `ReadyForQuery`,
+/// with whether the last statement ended the one before.
 type Postgres = {
     wire: Wire
     prepared: __sync.Map[String, Prepared]
     freed: __sync.Mutex[Array[String]]
     idle: __sync.Mutex[Bool]
+    ended: __sync.Atomic[Bool]
 }
 
 /// A statement the server prepared: its name, the types of its parameters
@@ -66,6 +68,7 @@ fn connectPostgres(url: String): Connection ! SqlError {
         prepared: __sync.Map[String, Prepared]()
         freed: __sync.Mutex(names)
         idle: __sync.Mutex(true)
+        ended: __sync.Atomic(false)
     }
     match session.start(settings) {
         ok(_) => {}
@@ -80,6 +83,18 @@ fn connectPostgres(url: String): Connection ! SqlError {
             defer session.wire.close()
             _ = session.wire.send(framed('X', []))
         }
+        left: () => session.left()
+    }
+}
+
+/// What the last statement did to the transaction. The server says after
+/// each whether one is open, and its tags, whether it is the same one.
+fn Postgres.left(self): Int {
+    match (self.idle.get(), self.ended.load()) {
+        (false, false) => Whole
+        (false, true) => Replaced
+        (true, true) => Ended
+        (true, false) => Undone
     }
 }
 
@@ -228,6 +243,7 @@ fn Scram.verifies(self, proof: String): Bool {
 }
 
 fn Postgres.run(self, statement: Statement): Outcome ! SqlError {
+    self.ended.store(false)
     // Without parameters, a statement that writes may be several, as a
     // migration is: the simple protocol runs them.
     if statement.parameters.isEmpty() and not statement.operation.reads() {
@@ -284,12 +300,23 @@ fn Postgres.simple(self, statement: Statement): Outcome ! SqlError {
     self.wire.send(framed('Q', cstring(statement.text)))?
     var affected = 0
     var failure: SqlError? = none
+    // A ROLLBACK may be that of a savepoint. The BEGIN after it tells: a
+    // warning says before its tag that a transaction was already open.
+    var rolled = false
+    var warned = false
     for {
         let (kind, body) = self.next()?
         match kind {
+            'N' => warned = warned or postgresFields(body).get("C") == "25001"
             'C' => {
                 let tag = cstringOf(body)
                 affected += affectedBy(tag)
+                if tag == "COMMIT" or
+                    (rolled and not warned and (tag == "BEGIN" or tag == "START TRANSACTION")) {
+                    self.ended.store(true)
+                }
+                rolled = rolled or tag == "ROLLBACK"
+                warned = false
                 // The server answers so to the COMMIT of a transaction one
                 // of whose statements failed, and it is no error of its own.
                 if statement.operation == Operation.Commit and tag == "ROLLBACK" {
@@ -438,7 +465,13 @@ fn Postgres.bound(
                 }
                 rows.push(cells)
             }
-            'C' => affected = affectedBy(cstringOf(row))
+            'C' => {
+                let tag = cstringOf(row)
+                affected = affectedBy(tag)
+                if tag == "COMMIT" {
+                    self.ended.store(true)
+                }
+            }
             'E' => if failure.isNone() {
                 // BindComplete precedes execution. An error in the user's
                 // function may have the same SQLSTATE after side effects.

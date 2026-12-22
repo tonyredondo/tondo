@@ -75,7 +75,7 @@ fn main(): !(net.NetError | sql.SqlError) {
     _ = db.execute("AGAIN")?
     db.close()
     let got = server.wait()?
-    assert(got == ["BEGIN", "COMMIT", "ROLLBACK", "AGAIN"], "{got}")
+    assert(got == ["BEGIN", "COMMIT", "AGAIN"], "{got}")
     listener.close()
 }
 

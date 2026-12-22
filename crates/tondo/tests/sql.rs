@@ -215,6 +215,137 @@ true 2 ada
 210
 ";
 
+/// What a real server does to the transaction of a callback: each text that
+/// ends it, and what stays of the rows before it, then the migrations that
+/// end theirs.
+const ENDS: &str = r#"
+import std.env
+import std.fs
+import std.sql
+
+fn over[T](result: T ! sql.SqlError, cause: String) {
+    match result {
+        ok(_) => panic("went on without a transaction after {cause}")
+        err(error) => {
+            assert(error.kind == sql.ErrorKind.Other, "{error}")
+            assert(error.message.contains("already ended the transaction, in `{cause}`"), "{error}")
+        }
+    }
+}
+
+fn values(db: sql.Database): Array[Int] ! sql.SqlError {
+    db.query[Int]("SELECT v FROM ends ORDER BY v")?
+}
+
+fn ends(db: sql.Database, text: String, stays: Array[Int]): !sql.SqlError {
+    for goesOn in [false, true] {
+        _ = db.execute("DELETE FROM ends")?
+        let result = db.transaction((tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO ends VALUES (1)")?
+            _ = tx.execute(sql.raw(text))
+            if goesOn {
+                over(tx.execute("INSERT INTO ends VALUES (9)"), text)
+            }
+        })
+        over(result, text)
+        assert(values(db)? == stays, "{text}: {values(db)?}")
+        db.transaction((tx): !sql.SqlError { _ = tx.execute("INSERT INTO ends VALUES (5)")? })?
+        assert(values(db)?.contains(5))
+    }
+}
+
+// Each holds a row and asks for the other's. The server undoes one of them.
+fn crosses(db: sql.Database, mine: Int, other: Int, holds: Sender[Unit], held: Receiver[Unit]): Bool {
+    let result = db.transaction((tx): !sql.SqlError {
+        _ = tx.execute("UPDATE ends SET w = {mine} WHERE v = {mine}")?
+        holds.close()
+        _ = held.receive()
+        let failed = tx.execute("UPDATE ends SET w = {mine} WHERE v = {other}").isErr()
+        let after = tx.execute("INSERT INTO ends VALUES ({mine + 100}, 0)")
+        assert(failed == after.isErr())
+    })
+    match result {
+        ok(_) => true
+        err(error) => {
+            assert(error.message.contains("already ended the transaction, in `UPDATE ends"), "{error}")
+            assert(not error.message.contains("run it outside"), "{error}")
+            false
+        }
+    }
+}
+
+fn deadlock(db: sql.Database): !sql.SqlError {
+    _ = db.execute("DROP TABLE ends; CREATE TABLE ends (v INT PRIMARY KEY, w INT)")?
+    _ = db.execute("INSERT INTO ends VALUES (1, 0), (2, 0)")?
+    let (firstHolds, firstHeld) = channel[Unit](1)
+    let (secondHolds, secondHeld) = channel[Unit](1)
+    let first = spawn crosses(db, 1, 2, firstHolds, secondHeld)
+    let second = crosses(db, 2, 1, secondHolds, firstHeld)
+    let won = first.wait()
+    assert(won != second)
+    assert(values(db)? == [1, 2, if won { 101 } else { 102 }])
+}
+
+fn main(): !sql.SqlError {
+    let url = env.get("DATABASE_URL") ?? ""
+    let postgres = url.startsWith("postgres")
+    let db = sql.open(url, connections: 2)?
+    _ = db.execute("DROP TABLE IF EXISTS ends, defs, more, tondo_migrations")?
+    _ = db.execute("CREATE TABLE ends (v INT PRIMARY KEY)")?
+    ends(db, "COMMIT", [1])?
+    ends(db, "ROLLBACK", [])?
+    ends(db, "COMMIT; BEGIN", [1])?
+    ends(db, "ROLLBACK; START TRANSACTION", [])?
+    ends(db, "COMMIT; INSERT INTO ends VALUES (1)", [1])?
+    if postgres {
+        ends(db, "COMMIT AND CHAIN", [1])?
+    } else {
+        ends(db, "CREATE TABLE IF NOT EXISTS defs (v INT)", [1])?
+        ends(db, "CREATE TABLE ends (v INT)", [1])?
+        _ = db.execute("DROP TABLE defs")?
+    }
+    _ = db.execute("DELETE FROM ends")?
+    db.transaction((tx): !sql.SqlError {
+        _ = tx.execute("INSERT INTO ends VALUES (1) /* COMMIT; BEGIN */")?
+        assert(tx.queryOne[String]("SELECT 'COMMIT; BEGIN'")? == "COMMIT; BEGIN")
+        _ = tx.execute("SAVEPOINT mine; INSERT INTO ends VALUES (2); ROLLBACK TO SAVEPOINT mine")?
+        if postgres {
+            // A BEGIN that begins nothing, after the rollback of a savepoint.
+            _ = tx.execute("ROLLBACK TO SAVEPOINT mine; BEGIN")?
+        } else {
+            assert(tx.execute("INSERT INTO ends VALUES (1)").isErr())
+        }
+        _ = tx.execute("INSERT INTO ends VALUES (3)")?
+    })?
+    assert(values(db)? == [1, 3])
+
+    let files = fs.memory()
+    if postgres {
+        _ = files.writeText("1.sql", "CREATE TABLE defs (v INT);\nCOMMIT;")
+        _ = files.writeText("2.sql", "COMMIT;\nBEGIN;\nINSERT INTO defs VALUES (1);")
+        _ = files.writeText("3.sql", "INSERT INTO defs VALUES (2);\nCOMMIT;\nSELECT 1 / 0;")
+    } else {
+        _ = files.writeText("1.sql", "CREATE TABLE defs (v INT);\nINSERT INTO defs VALUES (0);")
+        _ = files.writeText("2.sql", "DELETE FROM defs;\nINSERT INTO defs VALUES (1);")
+        _ = files.writeText("3.sql", "INSERT INTO defs VALUES (2);\nCREATE TABLE more (v INT);\nSELEC 1;")
+    }
+    _ = files.writeText("4.sql", "INSERT INTO defs VALUES (4);")
+    match db.migrate(files) {
+        ok(_) => panic("a file that failed was applied")
+        err(error) => {
+            assert(error.message.startsWith("the migration `3.sql`: "), "{error}")
+            assert(error.message.contains("so part of it stays done"), "{error}")
+        }
+    }
+    assert(db.query[String]("SELECT name FROM tondo_migrations ORDER BY name")? == ["1.sql", "2.sql"])
+    assert(db.query[Int]("SELECT v FROM defs ORDER BY v")? == [1, 2])
+    if not postgres {
+        deadlock(db)?
+    }
+    db.close()
+}
+"#;
+
 /// The waits of a rollback, with a clock that moves only when told. Once
 /// `settle` returns, every task waits: a cancellation, or a second, comes
 /// after the rollback started to wait for its answer.
@@ -604,13 +735,13 @@ fn reachable(url: &str) {
     common::until(&format!("a server at {address}"), || std::net::TcpStream::connect(address).ok());
 }
 
-fn check(name: &str, variable: &str) {
+fn check(name: &str, variable: &str, program: &str, expected: &str) {
     let Ok(url) = std::env::var(variable) else { return };
     reachable(&url);
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("main.to"), PROGRAM).unwrap();
+    std::fs::write(dir.join("main.to"), program).unwrap();
     // A server that just started may still refuse its first connections.
     let output = common::until("a run the database does not refuse", || {
         let output = common::command(env!("CARGO_BIN_EXE_tondo"))
@@ -625,16 +756,17 @@ fn check(name: &str, variable: &str) {
         (output.status.success() || !refused).then_some(output)
     });
     let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    assert_eq!(stdout, EXPECTED, "{stderr}");
+    assert_eq!(stdout, expected, "{stderr}");
     assert!(output.status.success(), "{stderr}");
 }
 
 #[test]
 fn postgres() {
-    check("postgres", "TONDO_TEST_POSTGRES");
+    check("postgres", "TONDO_TEST_POSTGRES", PROGRAM, EXPECTED);
+    check("postgres-ends", "TONDO_TEST_POSTGRES", ENDS, "");
 }
 
 #[test]
 fn mysql() {
-    check("mysql", "TONDO_TEST_MYSQL");
+    check("mysql", "TONDO_TEST_MYSQL", PROGRAM, EXPECTED);
 }
