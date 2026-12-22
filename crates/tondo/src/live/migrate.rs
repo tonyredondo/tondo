@@ -421,10 +421,22 @@ impl Plan<'_> {
     fn record_fields(&mut self, name: &str, from: &[Field], to: &[Field], record: Option<Ty>) -> Result<(), String> {
         let found = sources(from, to, &mut |a, b| self.fits(a, b));
         for (index, (field, source)) in to.iter().zip(&found).enumerate() {
-            let defaulted = record.is_some_and(|record| self.defaults.has(self.types, record, index));
-            let empty = match defaulted {
-                true => Some("its default".to_string()),
-                false => empty_text(self.types, field.ty),
+            let default = record.and_then(|record| self.defaults.given(self.types, record, index));
+            let kept = source.is_some_and(|i| self.fits(from[i].ty, field.ty));
+            if !kept && default.is_some_and(|default| crate::hir::holds_function(&mut default.clone())) {
+                let change = if source.is_some() { "has another type" } else { "is new" };
+                let instead = match empty_text(self.types, field.ty) {
+                    Some(empty) => format!(", or leave out its default, and they get {empty}"),
+                    None => String::new(),
+                };
+                return Err(format!(
+                    "`{name}.{}` {change} and its default holds a function, which the values alive cannot be given: start the program again{instead}",
+                    field.name
+                ));
+            }
+            let empty = match default {
+                Some(_) => Some("its default".to_string()),
+                None => empty_text(self.types, field.ty),
             };
             match source.map(|i| &from[i]) {
                 Some(old) if old.name != field.name => {

@@ -15488,6 +15488,8 @@ A constant of a newtype or a `Byte` keeps its type wherever it is used.
 
 A live build does not give a new field of a value alive a default that
 holds a function: the function's number is another in the compiled program.
+`reload` says so and leaves the frames on the old code, rather than give
+the field `none` or `[]`, which is not its default.
 
 ## Two keys of a literal are the same when their values are
 

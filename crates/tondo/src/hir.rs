@@ -57,13 +57,14 @@ pub struct FieldDefaults {
 }
 
 impl FieldDefaults {
-    /// Whether the field at `index` of the record type `ty` has a default.
-    pub fn has(&self, types: &Types, ty: Ty, index: usize) -> bool {
+    /// The default of the field at `index` of the record type `ty`, as it is
+    /// declared.
+    pub fn given(&self, types: &Types, ty: Ty, index: usize) -> Option<&Expr> {
         let defaults = match self.records.get(&ty) {
             Some(defaults) => Some(defaults),
             None => types.instance_of(ty).and_then(|(template, _)| self.templates.get(&template)),
         };
-        defaults.and_then(|defaults| defaults.get(index)).is_some_and(Option::is_some)
+        defaults?.get(index)?.as_ref()
     }
 
     /// The defaults of the fields of the record type `ty`.
@@ -97,6 +98,13 @@ pub fn constant_parts(value: &mut Expr) -> Option<Vec<&mut Expr>> {
         K::Map(entries) => entries.iter_mut().flat_map(|(k, v)| [k, v]).collect(),
         _ => return None,
     })
+}
+
+/// Whether a constant holds a function. Each is another instance in the
+/// program compiled, which only what the program calls names.
+pub fn holds_function(value: &mut Expr) -> bool {
+    matches!(value.kind, ExprKind::FnValue(..))
+        || constant_parts(value).is_some_and(|parts| parts.into_iter().any(holds_function))
 }
 
 /// A constant copied into a body belongs at its use, including the
