@@ -14158,9 +14158,24 @@ next and by no value's release, and their check asks the same: the labels
 and the memory of `ffi.allocate`, which was lost. A permit, a file or a
 connection goes back when its value is released, on every way out.
 
+The release of a value that may hold a task has a check as well, for the
+panic that task may have ended with. A function value may hold one as soon
+as some closure of the program captures one, so a call counted through a
+handle taken out of an option was left when the option's copy was let go
+of, before the caller's `defer`. After the release of a counted copy the
+check asks the same now. Most often what it was copied from still holds the
+value; when it does not, the release gives the panic of the task that goes
+with it, and the check sees it, but for one that a `recover` of the task
+already has, which waits for the next. After any other release the check
+stays whole: `spawn` has none, so in a loop that only starts tasks and
+lets them go it is the only one. A loop that lets go of copies alone
+asks no longer, as it never did in a program without such a closure.
+
 A panic still stops the block as soon as it can, at the latest at its next
 wait or its end. recover_atomic_then_defer.to has the panic there at each
-of these operations, in the block and in a function it calls.
+of these operations, in the block and in a function it calls, and
+recover_count_then_release.to at the release, with the loops that must
+still stop.
 
 ## A library's end closes the runtime of HTTP to the threads that use it
 

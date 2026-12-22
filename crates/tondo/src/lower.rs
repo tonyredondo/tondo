@@ -31,7 +31,7 @@ struct RegionCopy {
 }
 use crate::source::Span;
 use crate::types::{CursorKind, ERR, NONE, OK, SOME, Ty, TyKind, Types};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<&crate::live::CatchUps>) -> Vec<Body> {
@@ -689,6 +689,11 @@ struct Builder<'a> {
     /// What of the program's function values and reflected values may hold
     /// a task, whose release may then give a panic the task ended with.
     held: crate::verify::Holders,
+    /// The locals given a counted copy of what something else holds, and
+    /// those given a value of their own, or that may be: each `var`
+    /// (`lets_go_of_a_copy`).
+    copies: HashSet<Local>,
+    owners: HashSet<Local>,
     /// The values on their way out of a frame or a scope, given to a local
     /// that nothing owns yet while what the frame or the scope holds is let
     /// go of, as a `return`'s or a branch's value: a panic that comes
@@ -753,6 +758,8 @@ fn lower_function(
         moving: None,
         recovering: unwinding.is_some(),
         held: unwinding.unwrap_or_default(),
+        copies: HashSet::new(),
+        owners: HashSet::new(),
         in_hand: Vec::new(),
         recovers: Vec::new(),
         unwinds: HashMap::new(),
@@ -922,6 +929,10 @@ impl Builder<'_> {
             self.names[local.0 as usize] = Some(declared.name.clone());
             self.origins[local.0 as usize] = Origin::Named(declared.name.clone());
         }
+        // A `var` may be given a value of its own in more ways than a store.
+        if declared.mutable {
+            self.owners.insert(local);
+        }
         self.hir_locals[id.0 as usize] = Some(local);
         local
     }
@@ -978,7 +989,7 @@ impl Builder<'_> {
     fn unwind_check(&mut self) {
         // Asked before the unwinding's way is made, from the scopes and
         // frames it releases.
-        let unowned = self.gives_unowned() || self.undone_later();
+        let unowned = self.gives_unowned() || self.undone_later() || self.lets_go_of_a_copy();
         let unwind = self.unwind_target();
         let unwind = self.held_panic(unwind);
         let asked = self.new_local(Ty::BOOL);
@@ -1010,6 +1021,21 @@ impl Builder<'_> {
             }
             _ => false,
         }
+    }
+
+    /// Whether the statement just made let go of a counted copy, as of a
+    /// binding of a pattern. The check after it is there for a function value
+    /// that may hold a task, as some closure of the program does. Most often
+    /// what it was copied from still holds the value and no task goes with
+    /// it; when it does not, the release makes the panic of the one that goes
+    /// the running task's own, which `UnwindingOwn` sees. With a full check,
+    /// what the code did before, for a `defer` registered next to undo, would
+    /// be left when a task of the `recover` panics. A loop that starts tasks
+    /// and keeps them in function values lets go of a value of its own too,
+    /// whose check is full.
+    fn lets_go_of_a_copy(&self) -> bool {
+        matches!(self.blocks[self.current.0 as usize].0.last(), Some(Statement::Release(place))
+            if place.path.is_empty() && self.copies.contains(&place.local) && !self.owners.contains(&place.local))
     }
 
     /// Whether the statement just made gave a counted value to a local that
@@ -1435,8 +1461,18 @@ impl Builder<'_> {
         let copied = matches!(value, Operand::Copy(_));
         self.assign(dst.clone(), Rvalue::Use(value), span);
         if counted && copied && !moved {
-            self.push(Statement::Retain(dst));
+            self.retain(dst);
+        } else if moved {
+            self.owners.insert(dst.local);
         }
+    }
+
+    /// Counts the copy just made at `place`.
+    fn retain(&mut self, place: Place) {
+        if place.path.is_empty() {
+            self.copies.insert(place.local);
+        }
+        self.push(Statement::Retain(place));
     }
 
     /// Builds an aggregate into a new owned temporary. Each component is
@@ -2172,7 +2208,7 @@ impl Builder<'_> {
         let local = self.new_local(ty);
         self.assign(Place::local(local), Rvalue::Use(value), span);
         if self.needs_drop(ty) {
-            self.push(Statement::Retain(Place::local(local)));
+            self.retain(Place::local(local));
             self.own(local);
         }
         Operand::local(local)
@@ -2349,7 +2385,7 @@ impl Builder<'_> {
             let copy = self.new_local(block.ty);
             self.assign(Place::local(copy), Rvalue::Use(value), Span::default());
             if self.needs_drop(block.ty) {
-                self.push(Statement::Retain(Place::local(copy)));
+                self.retain(Place::local(copy));
                 self.frames.last_mut().unwrap().push(copy);
             }
             value = Operand::local(copy);

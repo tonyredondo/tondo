@@ -1,0 +1,187 @@
+// A function counts a call through a handle it took out of an option, and its
+// caller registers the `defer` that counts back. The handle's copy is let go
+// of in between. When a function value of the program may hold a task, as
+// `lengths` here, letting go of the copy may give a panic, but only one that
+// such a task ended with: the panic of a task of the `recover` waits until
+// the `defer` is there (language 15.9). It arrives inside the read of a pipe,
+// which another task closes only once the task that panics has ended. A loop
+// that starts tasks and lets go of them, by themselves or in a function
+// value, still stops at it.
+import std.console
+import std.fs
+import std.process
+import std.sync
+import std.tasks
+import std.time
+
+const Pipe = "recover-count-then-release"
+
+type Turnstile = {
+    calls: sync.Atomic[Int]
+    closed: fn()
+}
+
+type Connection = {
+    turnstile: Turnstile?
+}
+
+fn Connection.enter(self) {
+    match self.turnstile {
+        some(turnstile) => {
+            _ = turnstile.calls.add(1)
+        }
+        none => {}
+    }
+}
+
+fn Connection.leave(self) {
+    match self.turnstile {
+        some(turnstile) => {
+            _ = turnstile.calls.add(-1)
+        }
+        none => {}
+    }
+}
+
+fn nothing() {}
+
+fn crash(inside: sync.Atomic[Int]): Int {
+    for inside.load() == 0 {
+        time.sleep(time.milliseconds(1))
+    }
+    panic("of the block")
+}
+
+// The open waits for the other side to open the pipe too; the close, which
+// ends the read, comes once `first` has ended.
+fn written(inside: sync.Atomic[Int], first: Join[Int]) {
+    match fs.open(Pipe, fs.OpenMode.Append) {
+        ok(opened) => {
+            var file = opened
+            inside.store(1)
+            _ = recover { first.wait() }
+            _ = file.close()
+        }
+        err(problem) => panic("{problem}")
+    }
+}
+
+fn trial(name: String, work: fn(Connection)) {
+    let calls = sync.Atomic(0)
+    let connection = Connection { turnstile: Turnstile { calls, closed: nothing } }
+    let outcome =
+        recover {
+            let inside = sync.Atomic(0)
+            let first = spawn crash(inside)
+            let _writer = spawn written(inside, first)
+            work(connection)
+        }
+    match outcome {
+        ok(_) => console.println("{name}: went on")
+        err(stopped) => console.println("{name}: {calls.load()} left, {stopped.message}")
+    }
+}
+
+fn read(length: fn(): Int) {
+    _ = length()
+}
+
+// A function value that alone holds a task that ran `work`.
+fn holding(work: fn()): fn(): Int {
+    let started = [spawn work()]
+    () => started.length()
+}
+
+fn failsLater(go: sync.Atomic[Bool]) {
+    for not go.load() {
+        time.sleep(time.milliseconds(1))
+    }
+    panic("of a task whose recover ended")
+}
+
+// The option lets go of its function first, so the arm's copy is the last to
+// hold the task, and gives the panic that no `recover` has.
+fn lastCopy() {
+    let go = sync.Atomic(false)
+    var held: (fn(): Int)? = none
+    match recover { holding(() => failsLater(go)) } {
+        ok(length) => {
+            held = length
+        }
+        err(stopped) => stopped.resume()
+    }
+    let outcome =
+        recover {
+            match held {
+                some(length) => {
+                    held = none
+                    read(length)
+                    go.store(true)
+                }
+                none => {}
+            }
+            console.println("the last copy: went past it")
+        }
+    match outcome {
+        ok(_) => console.println("the last copy: went on")
+        err(stopped) => console.println("the last copy: {stopped.message}")
+    }
+}
+
+fn main() {
+    _ = fs.remove(Pipe)
+    _ = process.command("mkfifo", Pipe).output()
+    let jobs = [spawn nothing()]
+    let lengths: Array[fn(): Int] = [() => jobs.length()]
+    trial(
+        "counted",
+        (connection) {
+            let _text = fs.readText(Pipe) ?? ""
+            connection.enter()
+            defer connection.leave()
+            tasks.checkpoint()
+        },
+    )
+    trial(
+        "a loop of tasks",
+        (_) {
+            let _text = fs.readText(Pipe) ?? ""
+            for {
+                let _job = spawn nothing()
+            }
+        },
+    )
+    trial(
+        "a loop of tasks in functions",
+        (_) {
+            let _text = fs.readText(Pipe) ?? ""
+            for {
+                read(holding(nothing))
+            }
+        },
+    )
+    trial(
+        "a loop that changes a copy",
+        (_) {
+            let zero: fn(): Int = () => 0
+            let _text = fs.readText(Pipe) ?? ""
+            for {
+                var kept = zero
+                kept = holding(nothing)
+                read(kept)
+            }
+        },
+    )
+    lastCopy()
+    console.println("{lengths.length()}")
+    _ = fs.remove(Pipe)
+}
+
+// expect-no-schedule: one worker runs the tasks, which the call blocked in C keeps from the task that writes the pipe
+// expect-no-replay: a recorded run has one worker, which the call blocked in C keeps from the task that writes the pipe
+// expect-stdout: counted: 0 left, of the block
+// expect-stdout: a loop of tasks: 0 left, of the block
+// expect-stdout: a loop of tasks in functions: 0 left, of the block
+// expect-stdout: a loop that changes a copy: 0 left, of the block
+// expect-stdout: the last copy: of a task whose recover ended
+// expect-stdout: 1
