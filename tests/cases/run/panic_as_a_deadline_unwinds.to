@@ -1,0 +1,34 @@
+// A panic in a `defer`, as the deadline of a `within` unwinds, ends the
+// program, and the cleanups after it run as those of any panic that nothing
+// recovers: a task that one starts is waited for (language 11.11, 13.7).
+// Before, they still ran as cleanups of that deadline's unwinding, which
+// cancelled the task.
+import std.console
+import std.time
+
+fn part() {
+    // Time is what is under test: a wait that a cancellation would end.
+    time.sleep(time.milliseconds(400))
+    console.println("the task of the cleanup ended its work")
+}
+
+fn fails() {
+    panic("as the deadline unwinds")
+}
+
+fn main() {
+    defer console.println("last")
+    defer {
+        let _job = spawn part()
+    }
+    _ =
+        within time.milliseconds(50) {
+            defer fails()
+            time.sleep(time.hours(1))
+        }
+}
+
+// expect-panic: P0008
+// expect-stdout: the task of the cleanup ended its work
+// expect-stdout: last
+// expect-stderr: panic[P0008]: explicit-panic: as the deadline unwinds

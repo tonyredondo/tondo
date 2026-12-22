@@ -15022,10 +15022,17 @@ whoever waits for that task (15.9), whether it came before the end or after
 it: a cleanup may recover it, or end with it, and then it is told. With
 nobody waiting it is lost, as it was.
 
+What those frames unwound from is over as well. When a `defer` panicked as
+a deadline unwound, the cleanups after it still ran as those of that
+unwinding, and a task that one started was cancelled. A panic on its way to
+a `recover`, in a cleanup of which `testing.failNow` ends the test, is told
+as suppressed, as that `recover` never has it.
+
 panic_leaves_the_within_of_a_cleanup.to,
 panic_leaves_the_within_of_the_body.to, cleanup_is_cut_after_a_panic.to,
-panic_as_the_program_ends.to, panic_second_runs_its_cleanups.to and
-recover_elsewhere_runs_the_cleanups.to hold it, and for tests
-`a_skip_hides_no_panic_of_a_cleanup`,
-`a_panic_is_not_told_for_whoever_waits_for_it` and
-`a_skip_treats_the_panic_of_a_job_the_same_before_and_after`.
+panic_as_the_program_ends.to, panic_second_runs_its_cleanups.to,
+panic_as_a_deadline_unwinds.to and recover_elsewhere_runs_the_cleanups.to
+hold it, and for tests `a_skip_hides_no_panic_of_a_cleanup`,
+`a_panic_is_not_told_for_whoever_waits_for_it`,
+`a_skip_treats_the_panic_of_a_job_the_same_before_and_after` and
+`fail_now_in_a_cleanup_tells_the_panic_it_ends`.

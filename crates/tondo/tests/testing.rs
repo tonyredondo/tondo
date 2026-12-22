@@ -525,6 +525,49 @@ test goesOnAfter {
     assert_eq!(told, 2, "one of each that fails, in {stdout}");
 }
 
+/// `testing.failNow` in a cleanup of a panic that a `recover` was to stop
+/// ends the test, and that `recover` never has the panic: both are told, and
+/// the cleanups that are left run as those of any panic that ends a program,
+/// so a task that one starts is waited for.
+#[test]
+fn fail_now_in_a_cleanup_tells_the_panic_it_ends() {
+    let tests = "\
+import std.console
+import std.testing
+import std.time
+
+fn part() {
+    // Time is what is under test: a wait that a cancellation would end.
+    time.sleep(time.milliseconds(200))
+    console.println(\"the task of the cleanup ended its work\")
+}
+
+fn givesUp() {
+    testing.failNow(\"given up\")
+}
+
+test failsNow {
+    defer { let _job = spawn part() }
+    _ =
+        recover {
+            defer givesUp()
+            panic(\"the first\")
+        }
+}
+";
+    let dir = project("fail-now-cleanup", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_eq!(status, 1, "{stderr}");
+    for part in [
+        "app::unit::app::failsNow ... FAILED",
+        "panic[P0007]: assertion-failed: given up",
+        "suppressed while unwinding: panic[P0008]: explicit-panic: the first",
+        "the task of the cleanup ended its work",
+    ] {
+        assert!(stdout.contains(part), "missing {part:?} in {stdout}");
+    }
+}
+
 #[test]
 fn rejects_wrong_tests() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("testing-errors");

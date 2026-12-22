@@ -959,9 +959,21 @@ pub(crate) fn cancel_returns(task: &mut Task) {
 /// to stops nothing more of it: a panic of those cleanups ends each as one
 /// outside any `recover`, which is told. That of a task of those `recover`s
 /// goes on in whoever waits for the task, as a cleanup may do and recover it,
-/// whether it came before or comes now.
+/// whether it came before or comes now. What the frames unwound from is over
+/// too: no cleanup after them runs as one of that unwinding, which would
+/// cancel the tasks it starts. A panic on its way to a `recover` is told here,
+/// as that one never has it.
 fn frames_left() {
     let Some(task) = task() else { return };
+    let unwinding = task.unwinding.take();
+    if unwinding.is_some() {
+        crate::tasks::attend(false);
+    }
+    // One after the first was told as it came (`record`).
+    let first = std::mem::take(&mut task.paused).into_iter().chain([unwinding]).next().flatten();
+    if let Some(panic) = first.filter(|panic| !panic.copy && panic.deadline.is_none()) {
+        panic.tell(true);
+    }
     task.free.store(true, Ordering::Release);
     for owner in std::mem::take(&mut task.recovers).into_iter().filter_map(|recovering| recovering.owner) {
         owner.leave();
