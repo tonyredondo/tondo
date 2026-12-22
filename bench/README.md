@@ -21,8 +21,9 @@ the `go` it finds, then `/usr/bin` and `/bin`, then those of `dotnet` and
 `perf` where they lie elsewhere; `TONDO`, the `tondo` it measures; and
 `TABLE_01` on, each `abcdefghijklmnopqrstuvwxyz0123`. The rows that start
 a program move with their number and with the directories of `PATH`: Go
-copies the environment at each start, and Tondo gives a child its
-program's copy once the program has changed its environment. Go runs each
+copies the environment at each start, and Tondo compares the system's with
+its program's copy, some 63 instructions a variable, and gives a child the
+copy once the two differ. Go runs each
 row five times, as its time moves more than Tondo's from one run to the
 next where a row allocates much: the table gives their median, and the
 fastest and the slowest beside a row whose runs spread past a tenth.
