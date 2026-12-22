@@ -430,6 +430,13 @@ fn read_after_move(body: &Body, block: usize, from: usize, moved: &Place) -> Opt
                     done = true;
                     break;
                 }
+                // A `select` writes a case's local when the case completes, and
+                // only then does the case's arm read it.
+                Statement::Assign(_, value, _) if matches!(&**value, Rvalue::Select(cases, ..) if cases.iter().any(|case| case.out == place.local)) =>
+                {
+                    done = true;
+                    break;
+                }
                 // Emptied whole, which gives it a value of its own again.
                 Statement::Assign(_, value, _)
                     if matches!(&**value, Rvalue::Mutate(crate::hir::Mutation::Empty, target, ..)
@@ -1195,10 +1202,14 @@ fn cleanups(body: &Body) -> Vec<Option<Way>> {
             }
             _ => None,
         });
+        // A `recover` whose end finds a panic is left by its catch, on that way.
+        let caught = matches!(data.stmts.last(), Some(Statement::Assign(_, rvalue, _))
+            if matches!(&**rvalue, Rvalue::Call(crate::hir::Callee::Std(crate::hir::StdFn::RecoverEnd), _)));
         for to in successors(&data.terminator) {
             let given = match unwound {
                 Some(unwind) if unwind.0 as usize == to => match way {
                     Way::Normal(_) => Way::Cleanup(0),
+                    Way::Cleanup(inside) if caught => Way::Cleanup(inside + 1),
                     cleanup => cleanup,
                 },
                 _ => way,

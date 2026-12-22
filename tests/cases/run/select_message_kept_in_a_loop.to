@@ -1,0 +1,31 @@
+// The arm of a `select` puts the message it was given in a value of its own,
+// turn after turn. Each turn's `select` gives its case a message again, so
+// the arm reads that one, not the one a turn before gave away: the check a
+// debug compiler makes of its own code took it for that one and refused the
+// program.
+import std.console
+
+enum Event {
+    Message(String?)
+    Idle
+}
+
+fn main() {
+    let (outbox, inbox) = channel[String](1)
+    var total = 0
+    for n in 0..100 {
+        outbox.send("the message number {1000 + n}")
+        let event = select {
+            let message = inbox.receive() => Event.Message(message)
+            else => Event.Idle
+        }
+        match event {
+            Event.Message(some(text)) => total += text.length()
+            Event.Message(none) => total += 100_000
+            Event.Idle => total += 100_000
+        }
+    }
+    console.println("{total}")
+}
+
+// expect-stdout: 2300

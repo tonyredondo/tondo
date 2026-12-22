@@ -1,0 +1,37 @@
+// A `defer` that runs as its task is cancelled calls a function with a
+// `recover` of its own, and another `defer` runs after it: the code after that
+// `recover` is still the cleanup's, so it asks for no panic. The check a debug
+// compiler makes of its own code took it for code that goes on, once the
+// function was inlined, and refused the program.
+import std.console
+
+fn said(text: String) {
+    _ = recover { console.println(text) }
+}
+
+fn waiting(started: Sender[Bool], never: Receiver[Bool]) {
+    _ =
+        recover {
+            defer {
+                said("second")
+            }
+            defer {
+                said("first")
+            }
+            started.send(true)
+            _ = never.receive()
+        }
+}
+
+fn main() {
+    let (started, starts) = channel[Bool](1)
+    let (_held, never) = channel[Bool]()
+    let job = spawn waiting(started, never)
+    _ = starts.receive()
+    job.cancel()
+    console.println("cancelled")
+}
+
+// expect-stdout: first
+// expect-stdout: second
+// expect-stdout: cancelled
