@@ -665,11 +665,11 @@ pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options:
         Some(main) => {
             let main = main.0 as usize;
             let entry =
-                cg.entry_point(main, bodies[main].result, &program.tests, trace, &mut context, &mut builder_context)?;
+                cg.entry_point(main, bodies[main].result, &program.tests, &mut context, &mut builder_context)?;
             job(entry, &mut context, None, (Vec::new(), Latent::default()), None, 0, 0);
             cg.module.clear_context(&mut context);
             let start =
-                cg.process_main(entry, !program.exports.is_empty(), bodies, &mut context, &mut builder_context)?;
+                cg.process_main(entry, !program.exports.is_empty(), bodies, trace, &mut context, &mut builder_context)?;
             job(start, &mut context, None, (Vec::new(), Latent::default()), None, 0, 0);
         }
         None => {

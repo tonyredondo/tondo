@@ -7979,6 +7979,56 @@ fn a_signal_before_main_asks_for_a_dump() {
     assert!(summary["summary"].as_str().unwrap().contains("dumped on a signal"), "{summary}");
 }
 
+/// A program answers its tools before its `main` starts, and then has its
+/// places already: a logpoint asked for in between is taken, and met.
+#[test]
+fn a_logpoint_asked_for_before_main_is_taken() {
+    // Only Linux lets a program change its code.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("logpoint-early");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = "import std.console\n\nfn main() {\n    let line = console.readLine() ?? \"\"\n    \
+        console.println(\"ran {line}\")\n}\n";
+    std::fs::write(dir.join("early.to"), program).unwrap();
+    let tondo_bin = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo_bin).args(["build", "early.to", "--output", "early"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    // Traced from its start, it waits a while for a tool before `main`.
+    let mut child = Started::new(
+        common::command(dir.join("early"))
+            .env("TONDO_TRACE", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let pid = child.id().to_string();
+    let socket = std::env::temp_dir().join(format!("tondo-{}", unsafe { libc::geteuid() })).join(&pid);
+    let mut tracer = until("the program's socket", || std::os::unix::net::UnixStream::connect(&socket).ok());
+    let mut tool = Started::new(
+        common::command(tondo_bin)
+            .args(["logpoint", &pid, "early.to:5", "met {line}", "--max", "1", "--for", "300"])
+            .current_dir(&dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut said = String::new();
+    BufReader::new(tool.stderr.take().unwrap()).read_line(&mut said).unwrap();
+    assert!(said.contains("a logpoint on early.to:5"), "{said}");
+    // The tool it waits for, so that it goes on now.
+    let _ = tracer.write_all(b"trace\n");
+    child.stdin.as_mut().unwrap().write_all(b"now\n").unwrap();
+    let mut met = String::new();
+    std::io::Read::read_to_string(&mut tool.stdout.take().unwrap(), &mut met).unwrap();
+    assert!(met.contains("met \"now\""), "{met}");
+}
+
 #[test]
 fn a_dump_of_a_server_has_its_requests_in_flight() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {

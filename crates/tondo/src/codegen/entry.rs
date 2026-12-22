@@ -225,6 +225,7 @@ impl Codegen<'_> {
         entry: FuncId,
         exports: bool,
         bodies: &[Body],
+        trace: DataId,
         context: &mut cranelift_codegen::Context,
         fbc: &mut FunctionBuilderContext,
     ) -> Result<FuncId, String> {
@@ -240,8 +241,11 @@ impl Codegen<'_> {
         e.fb.append_block_params_for_function_params(block);
         e.fb.switch_to_block(block);
         e.check_cpu();
-        // A live build's tables, and then a debug build's, before a
-        // debugger can ask for them.
+        // Where each function lies, a live build's tables, and then a debug
+        // build's, before a tool can ask for them.
+        let trace = e.cg.module.declare_data_in_func(trace, e.fb.func);
+        let trace = e.fb.ins().symbol_value(POINTER, trace);
+        e.call_rt(Rt::Trace, &[trace]);
         if let Some(info) = e.cg.live.as_ref().map(|live| live.info) {
             let info = e.cg.module.declare_data_in_func(info, e.fb.func);
             let info = e.fb.ins().symbol_value(POINTER, info);
@@ -287,7 +291,6 @@ impl Codegen<'_> {
         main: usize,
         result: Ty,
         tests: &[crate::hir::TestNodeInfo],
-        trace: DataId,
         context: &mut cranelift_codegen::Context,
         fbc: &mut FunctionBuilderContext,
     ) -> Result<FuncId, String> {
@@ -302,9 +305,6 @@ impl Codegen<'_> {
             let mut e = Emit::new(self, fb);
             let block = e.fb.create_block();
             e.fb.switch_to_block(block);
-            let trace = e.cg.module.declare_data_in_func(trace, e.fb.func);
-            let trace = e.fb.ins().symbol_value(POINTER, trace);
-            e.call_rt(Rt::Trace, &[trace]);
             e.register_contexts();
             // A test build hands the runner its tree before `main` runs it.
             if let Some(table) = table {

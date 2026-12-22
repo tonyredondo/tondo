@@ -53,7 +53,7 @@ const PATCHES: usize = 4096;
 static PATCHED: [AtomicPtr<Table>; PATCHES] = [const { AtomicPtr::new(std::ptr::null_mut()) }; PATCHES];
 static PATCHED_COUNT: AtomicUsize = AtomicUsize::new(0);
 
-/// Registers the program's table; the first thing `main` does.
+/// Registers the program's table, before the program answers its tools.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_trace(table: *const Table) {
     TABLE.store(table as *mut Table, Ordering::Release);
