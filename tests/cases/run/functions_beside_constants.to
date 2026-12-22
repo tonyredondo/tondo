@@ -1,0 +1,82 @@
+// A context has functions as any type has (11.5, 11.16), and a call takes the
+// function of a type before a constant or a context's field of its name: what
+// is not called is the constant or the field (6.5).
+import std.console
+
+type Point = {
+    x: Int
+}
+
+fn half(value: Int): Int {
+    value / 2
+}
+
+const Point.Size: Int = 4
+
+// tondo: allow W1004: the name of the constant
+fn Point.Size(value: Int): Int {
+    value + 100
+}
+
+const Point.Make: fn(Int): Int = half
+
+// tondo: allow W1004: the name of the constant
+fn Point.Make(value: Int): Int {
+    value + 100
+}
+
+context Limits = {
+    size: Int = 3
+    step: fn(Int): Int = half
+    names: Array[String] = ["a", "b"]
+}
+
+fn Limits.size(): Int {
+    100
+}
+
+fn Limits.twice(): Int {
+    Limits.size * 2
+}
+
+fn Limits.plus(value: Int): Int {
+    Limits.size + value
+}
+
+fn Limits.of(size: Int): Limits {
+    Limits { size, step: half, names: [] }
+}
+
+fn Limits.show(self): String {
+    "of {self.size}"
+}
+
+fn Limits.pair[T](value: T): (T, Int) {
+    (value, Limits.size)
+}
+
+fn Limits.check(value: Int): Int ! String {
+    if value > Limits.size {
+        fail "{value} is over {Limits.size}"
+    }
+    value
+}
+
+fn main() {
+    console.println("{Point.Size(10)} {Point.Size} {Point.Make(10)}")
+    console.println("{Limits.size()} {Limits.size} {Limits.twice()} {Limits.step(8)}")
+    let all = [Limits.of(1), Limits.of(2)]
+    console.println("{all.map(Limits.show)} {Limits.show(all[0])} {[1, 2].map(Limits.plus)}")
+    let plus = Limits.plus
+    let task = spawn Limits.pair("task")
+    let (named, size) = task.wait()
+    console.println("{plus(5)} {named} {size} {Limits.pair(6).0} {Limits.check(9) ?? 0}")
+    with Limits { size: 7 }
+    console.println("{Limits.twice()} {Limits.size()} {Limits.check(5) ?? 0}")
+}
+
+// expect-stdout: 110 4 110
+// expect-stdout: 100 3 6 4
+// expect-stdout: [of 1, of 2] of 1 [4, 5]
+// expect-stdout: 8 task 3 6 0
+// expect-stdout: 14 100 5

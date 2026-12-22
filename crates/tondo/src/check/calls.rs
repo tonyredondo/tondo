@@ -3142,24 +3142,40 @@ impl<'a> Checker<'a> {
     /// How many of the first names of a path are those of a constant (6.5) or
     /// of a context's field (11.16): one of `Name`, two of `Type.Name` and
     /// `Request.user`, and three of `io.IoLimits.Default`, a constant of a type
-    /// of the module's companion.
-    fn value_named(&self, cx: &FnCx, segments: &[ast::Ident]) -> Option<usize> {
+    /// of the module's companion. None when the whole path names a function of
+    /// the type, which a call takes before a constant or a field of its name.
+    fn value_named(&mut self, cx: &FnCx, segments: &[ast::Ident]) -> Option<usize> {
         let [first, rest @ ..] = segments else { return None };
         if self.lookup(cx, &first.name).is_some() || self.visible_capture(cx, &first.name) {
             return None;
         }
         let constant = |name: &str| matches!(self.names.get(name), Some(ModuleName::Const(_)));
-        match (self.names.get(&first.name), rest) {
-            (Some(ModuleName::Const(_)), _) => Some(1),
-            (_, [name, ..]) if constant(&format!("{}.{}", first.name, name.name)) || self.is_context(&first.name) => {
-                Some(2)
+        let named = match (self.names.get(&first.name), rest) {
+            (Some(ModuleName::Const(_)), _) => return Some(1),
+            (_, [name, ..]) if constant(&format!("{}.{}", first.name, name.name)) || self.is_context(&first.name) => 2,
+            (Some(&ModuleName::Module(hosted)), [owner, name, ..])
+                if Self::companions(hosted)
+                    .iter()
+                    .any(|companion| constant(&format!("{companion}.{}.{}", owner.name, name.name))) =>
+            {
+                3
             }
-            (Some(&ModuleName::Module(hosted)), [owner, name, ..]) => Self::companions(hosted)
-                .iter()
-                .any(|companion| constant(&format!("{companion}.{}.{}", owner.name, name.name)))
-                .then_some(3),
-            _ => None,
-        }
+            _ => return None,
+        };
+        (named < segments.len() || self.function_named(segments).is_none()).then_some(named)
+    }
+
+    /// The function a path names: `Type.name`, or `io.IoLimits.name` of a
+    /// type of the module's companion.
+    pub(super) fn function_named(&mut self, segments: &[ast::Ident]) -> Option<FnId> {
+        let (name, owner) = segments.split_last()?;
+        let owner = match owner {
+            [owner] => self.type_named(&owner.name)?,
+            [module, owner] => self.module_type(&module.name, &owner.name)?,
+            _ => return None,
+        };
+        let owner = self.owner_key(owner);
+        self.methods.get(&(owner, name.name.clone())).copied()
     }
 
     /// What a name is as a function value, where a function is expected

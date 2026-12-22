@@ -1207,6 +1207,7 @@ impl<'a> Checker<'a> {
         }
         // `Context.field`: its value where the code runs (11.16).
         if let [name, field, rest @ ..] = segments
+            && !self.context_function(segments)
             && let Some((ty, context)) = self.context_named(std::slice::from_ref(name))
         {
             let reference = self.types.handle(Handle::Ref, ty);

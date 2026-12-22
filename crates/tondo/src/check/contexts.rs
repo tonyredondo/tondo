@@ -8,6 +8,17 @@ impl<'a> Checker<'a> {
         matches!(self.type_names.get(name), Some(TypeName::Nominal(ty)) if self.context_of.contains_key(ty))
     }
 
+    /// Whether a path names a function of a context, and none of its fields.
+    pub(super) fn context_function(&mut self, path: &[ast::Ident]) -> bool {
+        let [name, member] = path else { return false };
+        self.is_context(&name.name)
+            && self.function_named(path).is_some()
+            && self
+                .type_named(&name.name)
+                .and_then(|ty| self.record_fields(ty, member.span))
+                .is_some_and(|fields| fields.iter().all(|(field, _)| *field != member.name))
+    }
+
     /// The context a path names, and its index (11.16).
     pub(super) fn context_named(&mut self, path: &[ast::Ident]) -> Option<(Ty, u32)> {
         let [name] = path else { return None };
