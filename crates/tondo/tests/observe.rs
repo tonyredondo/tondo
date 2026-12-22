@@ -3053,6 +3053,54 @@ fn a_pause_that_stops_no_task_holds_no_time() {
     child.wait().unwrap();
 }
 
+/// A program built from `source`, that runs with its output in a pipe.
+fn piped(name: &str, source: &str) -> std::process::Child {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("piped.to"), source).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "piped.to", "--output", "piped"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    common::command(dir.join("piped")).current_dir(&dir).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+}
+
+/// A cleanup that writes where nobody reads waits with the output held, and
+/// does not keep a program whose panic ends it past its time.
+#[test]
+fn a_cleanup_that_nobody_reads_does_not_keep_the_program() {
+    let source = "import std.console\n\nfn main() {\n    defer {\n        for n in 0..200_000 {\n            \
+                  console.println(\"a line of the cleanup {n}\")\n        }\n    }\n    panic(\"the first\")\n}\n";
+    let mut child = piped("unread", source);
+    let unread = child.stdout.take();
+    let ended = common::ended(child, "a program whose output nobody reads");
+    assert_eq!(ended.status.code(), Some(101), "{}", String::from_utf8_lossy(&ended.stderr));
+    drop(unread);
+}
+
+/// Once the cleanups have run, the output that is left waits for its reader as
+/// in any program, however long after the panic it reads, as in a pager.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_output_left_after_a_panic_waits_for_its_reader() {
+    // A pipe holds 64 KiB: the first part fits, the end of the program waits
+    // to write the second.
+    let source = "import std.console\n\nfn lines() {\n    for _ in 0..1000 {\n        \
+                  console.println(\"0123456789012345678901234567890123456789\")\n    }\n}\n\nfn main() {\n    \
+                  defer {\n        lines()\n        _ = console.flush()\n        lines()\n    }\n    \
+                  panic(\"the first\")\n}\n";
+    let mut child = piped("read-late", source);
+    let mut report = BufReader::new(child.stderr.take().unwrap()).lines().map_while(Result::ok);
+    assert!(report.any(|line| line.contains("the first")));
+    // Time is what is under test: past that of the cleanups.
+    std::thread::sleep(Duration::from_secs(8));
+    let ended = common::ended(child, "a program whose output is read late");
+    assert_eq!(ended.stdout.len(), 2 * 1000 * 41);
+    assert_eq!(ended.status.code(), Some(101));
+}
+
 const INTO: &str = r#"fn twice(n: Int): Int {
     n * 2
 }

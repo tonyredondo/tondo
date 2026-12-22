@@ -15083,6 +15083,11 @@ waiting stops none, and the clock runs on.
 With no thread to be had for the clock, the cleanups of the task that
 panicked run without one, and the end of the program asks again, as it did.
 
+A cleanup may hold the output, as it writes where nobody reads: the thread
+that ends the program waits a second for it, where it waited for good. Once
+every task has cleaned up, the output that is left waits for its reader, as
+at the end of any program.
+
 Two ends stay as they were. `testing.skip` runs the cleanups of its task
 with no limit but that of the test, which `tondo test` holds. And in a live
 build, which holds a panic for a patch, the time counts from where the task
@@ -15092,6 +15097,8 @@ panic_cleanup_that_never_ends.to, panic_cleanups_share_their_time.to,
 panic_of_a_job_whose_waiter_never_ends.to, panic_cleanup_has_its_within.to,
 panic_cleanup_shares_its_work_out.to, panic_ends_a_program_that_goes_on.to,
 panic_cleanup_waits_for_another_s.to, panic_others_clean_after_its_time.to,
-panic_no_cleanup_ends.to and panic_cleanup_deadlock.to hold it, and for the
-debugger `a_debugger_holds_the_time_of_the_cleanups` and
-`a_pause_that_stops_no_task_holds_no_time`.
+panic_no_cleanup_ends.to and panic_cleanup_deadlock.to hold it. For the
+debugger, `a_debugger_holds_the_time_of_the_cleanups` and
+`a_pause_that_stops_no_task_holds_no_time` do, and for the output
+`a_cleanup_that_nobody_reads_does_not_keep_the_program` and
+`the_output_left_after_a_panic_waits_for_its_reader`.

@@ -30,6 +30,10 @@ static ENDED_BY: AtomicU64 = AtomicU64::new(0);
 /// `EPOCH`, or 0.
 static CANCELLED_AT: AtomicU64 = AtomicU64::new(0);
 
+/// Every task ran its cleanups. What is left is the end of any program, which
+/// waits for whoever reads its output, and which nothing cuts.
+static CLEANED: AtomicBool = AtomicBool::new(false);
+
 /// Whether what follows a `within` of the task is what a program that ends
 /// waits for: its tasks are cancelled, or its panic ends it.
 pub(super) fn ends_with(task: &Task) -> bool {
@@ -70,6 +74,7 @@ pub(crate) fn end_all(status: i32) -> ! {
     abandon(status);
     let me = current();
     if me.is_null() {
+        CLEANED.store(true, Ordering::SeqCst);
         flush_stdout();
         crate::terminal::give_back();
         crate::process::cancel_live();
@@ -163,12 +168,31 @@ fn watch(status: i32, ended_by: u64, own: Option<&'static AtomicU64>, from: Inst
         }
     }
     let others = || tasks().iter().any(|&task| unsafe { (*(task as *mut Task)).id } != ended_by);
-    wait_until(&mut held, PACE, || cleaned_by(from), || over && !others());
-    flush_stdout();
+    let done = || CLEANED.load(Ordering::SeqCst) || (over && !others());
+    wait_until(&mut held, PACE, || cleaned_by(from), done);
+    if CLEANED.load(Ordering::SeqCst) {
+        return;
+    }
+    flush_what_goes();
     crate::terminal::give_back();
     crate::process::cancel_live();
     let ending = ENDING.load(Ordering::SeqCst);
     std::process::exit(if ending == usize::MAX { status } else { ending as i32 })
+}
+
+/// Delivers the output that is left, for no longer than `LEAST`: a cleanup may
+/// hold it as it writes where nobody reads, which a write here would wait for
+/// too.
+fn flush_what_goes() {
+    static FLUSHED: AtomicBool = AtomicBool::new(false);
+    let flush = || {
+        flush_stdout();
+        FLUSHED.store(true, Ordering::SeqCst);
+    };
+    if try_spawn_thread(Some(64 * 1024), flush).is_ok() {
+        let by = Instant::now() + LEAST;
+        wait_until(&mut Duration::default(), Duration::from_millis(1), || by, || FLUSHED.load(Ordering::SeqCst));
+    }
 }
 
 /// The program cancels its tasks now, if it had not.
@@ -226,8 +250,11 @@ pub(crate) fn ending() -> Option<i32> {
     }
     // How long this takes is no part of a recording.
     let _outside = crate::replay::Outside::enter();
-    let from = Instant::now();
-    wait_until(&mut Duration::default(), Duration::from_millis(1), || cleaned_by(from), || live_tasks() == 0);
+    let (from, cleaned) = (Instant::now(), || live_tasks() == 0);
+    wait_until(&mut Duration::default(), Duration::from_millis(1), || cleaned_by(from), cleaned);
+    if cleaned() {
+        CLEANED.store(true, Ordering::SeqCst);
+    }
     Some(status as i32)
 }
 
