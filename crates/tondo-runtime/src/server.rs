@@ -2063,14 +2063,63 @@ fn respond_entity(r: &Request, mut extra: Vec<String>, entity: Entity, body: imp
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_http_save_body(object: *mut NativeObject, path: *const Str, offset: i64) -> i64 {
     let r = request(object);
-    let (path, body, answering) = (text(path), r.take_body(), r.answering.clone());
+    save(r, text(path), offset, r.take_body())
+}
+
+/// Writes the bytes that a middleware gave on for the body, as
+/// `tondo_rt_http_save_body` writes what arrives. They are whole already,
+/// so those of a whole file, from offset 0, replace it at once, as
+/// `fs.writeBytes` does. The body's limit is on what arrives: these are the
+/// program's own, and have none.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_http_save_given(
+    object: *mut NativeObject,
+    path: *const Str,
+    offset: i64,
+    data: *mut ArrayHeader,
+) -> i64 {
+    let r = request(object);
+    let given = Bytes::copy_from_slice(unsafe { array_items::<u8>(data) });
+    let path = text(path);
+    if offset > 0 {
+        let body = http_body_util::Full::new(given).map_err(|never| match never {});
+        return save(r, path, offset, Some(body));
+    }
+    let replaced = wait(blocking(false, move || {
+        make_folders(&path)?;
+        super::fs::replace(&path, &given).map(|()| given.len() as u64)
+    }));
+    saved_as(r, replaced.map(|replaced| replaced.flatten()))
+}
+
+/// Makes the folders the file at `path` is in.
+fn make_folders(path: &str) -> std::io::Result<()> {
+    std::path::Path::new(path).parent().map_or(Ok(()), std::fs::create_dir_all)
+}
+
+/// What a write of a body to a file gives: the file's length, or -1 with the
+/// failure recorded; none, when the task was cancelled.
+fn saved_as(r: &Request, saved: Option<std::io::Result<u64>>) -> i64 {
+    let message = match saved {
+        Some(Ok(length)) => return length as i64,
+        Some(Err(error)) => error.to_string(),
+        None => "the task was cancelled".into(),
+    };
+    *lock(&r.failure) = Some(("body", message));
+    -1
+}
+
+/// Writes a body to a file from `offset` on, for the two above.
+fn save<B>(r: &Request, path: String, offset: i64, body: Option<B>) -> i64
+where
+    B: hyper::body::Body<Data = Bytes, Error = Box<dyn std::error::Error + Send + Sync>> + Send + Unpin + 'static,
+{
+    let answering = r.answering.clone();
     let saved = wait(async move {
         let offset = u64::try_from(offset).unwrap_or(0);
         let opened = blocking(false, move || -> std::io::Result<_> {
             use std::io::Seek;
-            if let Some(parent) = std::path::Path::new(&path).parent() {
-                std::fs::create_dir_all(parent)?;
-            }
+            make_folders(&path)?;
             let mut file = std::fs::OpenOptions::new().create(true).write(true).truncate(offset == 0).open(&path)?;
             let length = file.metadata()?.len();
             if offset > length {
@@ -2097,17 +2146,7 @@ pub unsafe extern "C" fn tondo_rt_http_save_body(object: *mut NativeObject, path
         }
         file.run(|file| Ok(file.metadata()?.len())).await
     });
-    match saved {
-        Some(Ok(length)) => length as i64,
-        outcome => {
-            let message = match outcome {
-                Some(Err(error)) => error.to_string(),
-                _ => "the task was cancelled".into(),
-            };
-            *lock(&r.failure) = Some(("body", message));
-            -1
-        }
-    }
+    saved_as(r, saved)
 }
 
 // ---------------------------------------------------------------------------

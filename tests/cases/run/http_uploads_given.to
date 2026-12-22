@@ -1,0 +1,76 @@
+// `App.uploads` writes the body that a middleware gives on with
+// `withBody`, whether it read the request's own or not, from the byte that
+// `Content-Range` says; the request's limit is on what arrives, not on
+// those bytes. A body read already and not given on is a panic that says
+// so, answered with 500, and the file that was there keeps its content, as
+// it does when the offset is past its end.
+
+import std.console
+import std.fs
+import std.http
+import std.path
+
+fn main(): !(http.HttpError | fs.FsError) {
+    let directory = fs.createTemporaryDirectory()?
+    var app = http.App()
+    app.use(
+        (request, next) => match request.query("how") ?? "" {
+            "replaced" => next(request.withBody("given".bytes()))?
+            "read" => {
+                let bytes = request.bytes()?
+                next(request.withBody("{bytes.length()} bytes given".bytes()))?
+            }
+            "taken" => {
+                _ = request.bytes()?
+                next(request)?
+            }
+            "limited" => next(request.limitBody(4))?
+            "limited-replaced" => next(request.limitBody(4).withBody("given".bytes()))?
+            _ => next(request)?
+        },
+    )
+    app.uploads("/files", directory)
+    let client = app.client()
+    // The file's name, what the middleware does, and the range.
+    for (name, how, range) in [
+        ("plain", "", ""),
+        ("replaced", "replaced", ""),
+        ("read", "read", ""),
+        ("folder/new", "read", ""),
+        ("there", "read", ""),
+        ("there-taken", "taken", ""),
+        ("there-resumed", "read", "bytes 7-19/20"),
+        ("there-past", "replaced", "bytes 30-34/35"),
+        ("over", "limited", ""),
+        ("over-given", "limited-replaced", ""),
+    ] {
+        let file = path.join(directory, name)
+        if name.startsWith("there") {
+            fs.writeText(file, "before and after")?
+        }
+        let headers: Map[String, String] = if range.isEmpty() {
+            [:]
+        } else {
+            ["Content-Range": range]
+        }
+        let body = http.Body.text("arrived")
+        let answer = match client.put("/files/{name}?how={how}", body: body, headers: headers) {
+            ok(response) => "{response.status()} {response.text()?}"
+            err(http.HttpError.Status(response)) => "{response.status()} {response.text()?}"
+            err(error) => "{error}"
+        }
+        console.println("{answer.trim()}, [{fs.readText(file)?}]")
+    }
+}
+
+// expect-stdout: 201 [{"path":"plain","size":7}], [arrived]
+// expect-stdout: 201 [{"path":"replaced","size":5}], [given]
+// expect-stdout: 201 [{"path":"read","size":13}], [7 bytes given]
+// expect-stdout: 201 [{"path":"folder/new","size":13}], [7 bytes given]
+// expect-stdout: 201 [{"path":"there","size":13}], [7 bytes given]
+// expect-stdout: 500 {"status":500,"detail":"internal server error"}, [before and after]
+// expect-stdout: 200 [{"path":"there-resumed","size":20}], [before 7 bytes given]
+// expect-stdout: 409 {"status":409,"detail":"the file has 16 bytes, fewer than the offset 30"}, [before and after]
+// expect-stdout: 409 {"status":409,"detail":"length limit exceeded"}, []
+// expect-stdout: 201 [{"path":"over-given","size":5}], [given]
+// expect-stderr: panic[P0008]: explicit-panic: the body of this request was read already: a middleware that reads it gives it on with `next(request.withBody(bytes))`

@@ -1,0 +1,36 @@
+// A body that a middleware gives on with `withBody` is whole before it is
+// written, so a file that it writes from its start is replaced at once, as
+// `fs.writeBytes` replaces one: who has the old file open reads it to its
+// end, the new one keeps its permissions, and a path that cannot be
+// replaced, as a folder's, stays as it was, with no temporary file left.
+
+import std.console
+import std.fs
+import std.http
+import std.path
+
+fn main(): !(http.HttpError | fs.FsError) {
+    let directory = fs.createTemporaryDirectory()?
+    let (file, folder) = (path.join(directory, "file"), path.join(directory, "folder"))
+    fs.createDirectory(folder)?
+    fs.writeText(path.join(folder, "kept"), "")?
+    var app = http.App()
+    app.use((request, next) => next(request.withBody("given".bytes()))?)
+    app.uploads("/files", directory)
+    let client = app.client()
+    for route in ["/files"] {
+        fs.writeText(file, "before and after")?
+        fs.setPermissions(file, 0o640)?
+        var held = fs.open(file, fs.OpenMode.Read)?
+        _ = client.put("{route}/file", body: http.Body.text("arrived"))?
+        let kept = fs.metadata(file)?.permissions == 0o640
+        console.println(
+            "{route}: held [{held.readText()?}], now [{fs.readText(file)?}], mode kept {kept}",
+        )
+        let refused = client.put("{route}/folder", body: http.Body.text("arrived")).isErr()
+        console.println("{route}: refused {refused}, {fs.list(directory)?} {fs.list(folder)?}")
+    }
+}
+
+// expect-stdout: /files: held [before and after], now [given], mode kept true
+// expect-stdout: /files: refused true, [file, folder] [kept]

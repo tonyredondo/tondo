@@ -1584,7 +1584,8 @@ pub fn Request.withBody(self, body: Array[Byte]): Request
 
 The request with `body` for its body: what a middleware that read the
 body gives on, as `next(request.withBody(bytes))`, for the handler to
-read again.
+read again. `ServerLimits.maxBodyBytes` and `limitBody` limit what
+arrives, not these bytes.
 
 #### Request.bytes
 

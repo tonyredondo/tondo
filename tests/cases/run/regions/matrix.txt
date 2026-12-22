@@ -103,6 +103,7 @@ native tondo_rt_http_respond_file         cases/run/regions/natives_net.to cases
 native tondo_rt_http_respond_stream       cases/run/regions/natives_net.to
 native tondo_rt_http_respond_text         cases/run/regions/natives_net.to cases/run/regions/natives_http.to
 native tondo_rt_http_respond_trailed      cases/run/regions/natives_net.to
+native tondo_rt_http_save_given           cases/run/http_uploads_given.to
 native tondo_rt_http_send                 cases/run/regions/natives_net.to cases/run/regions/natives_http.to
 native tondo_rt_http_windows_1252         cases/run/regions/natives_net.to
 native tondo_rt_http_ws_connect           cases/run/regions/natives_net.to cases/run/regions/natives_http.to
