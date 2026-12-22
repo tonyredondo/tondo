@@ -896,6 +896,7 @@ impl<'a> Checker<'a> {
             mutates: false,
             once: false,
             is_unsafe,
+            named: false,
         };
         self.types.declare_closure(template, info);
 
@@ -1138,6 +1139,7 @@ impl<'a> Checker<'a> {
             mutates: false,
             once: false,
             is_unsafe: false,
+            named: false,
         };
         self.types.declare_closure(template, info);
         let env = Self::mk(hir::ExprKind::Local(LocalId(0)), env_ty, span);

@@ -568,7 +568,13 @@ impl<'a> Checker<'a> {
                     && self.wants_function(expected)
                     && let Some(form) = self.function_form(cx, e, expected) =>
             {
-                self.expr_kind(cx, &form, Some(expected))
+                let value = self.expr_kind(cx, &form, Some(expected));
+                if self.types.is_closure(value.ty)
+                    && let Some((template, _)) = self.types.instance_of(value.ty)
+                {
+                    self.types.closure_info_mut(template).named = true;
+                }
+                value
             }
             ast::ExprKind::Path(segments) => self.path(cx, segments, expected, span),
             ast::ExprKind::Call { callee, args } => {

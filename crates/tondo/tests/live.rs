@@ -526,7 +526,7 @@ fn values_kept_in_a_ref_convert_in_place() {
     let (done, said) = reload(&dir, &server.pid());
     let refused = "`State.run` is new and its default holds a function, which the values alive cannot be given: start the program again";
     assert!(done && said.contains(&format!("{refused}\n")), "{said}");
-    edit(&file, "run: fn(Int): Int = half }", "run: Array[fn(Int): Int] = [half] }");
+    edit(&file, "run: fn(Int): Int = half }", "run: Array[fn(Int): Int] = [half, Int.abs] }");
     let (done, said) = reload(&dir, &server.pid());
     assert!(done && said.contains(&format!("{refused}, or leave out its default, and they get []")), "{said}");
     server.stop();

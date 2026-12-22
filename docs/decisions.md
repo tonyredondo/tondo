@@ -15480,9 +15480,11 @@ can be. A named function with its type arguments is a value, and naming it
 does not run it. The maintainer allowed one as the default of a parameter
 and of a field too (decision 444). A generic one needs every type parameter
 known, written or said by the type expected, and the error writes the
-missing ones out. A closure is no constant. One without captures passed for
-one, an empty record in the checker, and calling it ran the body of
-another function (`constant_unsupported`).
+missing ones out. A method, a variant with data or a newtype named where a
+function is expected, as `String.toUpper` (11.7), is a constant as well:
+the closure it stands for captures nothing. A closure written out is not.
+One without captures passed for one, an empty record in the checker, and
+calling it ran the body of another function (`constant_unsupported`).
 
 A constant of a newtype or a `Byte` keeps its type wherever it is used.
 

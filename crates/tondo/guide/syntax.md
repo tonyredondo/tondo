@@ -41,8 +41,9 @@ fn main() {
 - A public constant states its type: `pub const Max: Int = 10`.
 - A constant is evaluated when the program compiles: literals, other
   constants, their operators and conversions, tuples, records, variants and
-  collections of them, and named functions. A call is `E1901`, and an
-  operation that would panic, `E1903`.
+  collections of them, named functions and names as `String.toUpper` where
+  a function is expected. A call or a closure is `E1901`, and an operation
+  that would panic, `E1903`.
 - Arguments run in the order they are written, named ones too, and the
   default of one left out runs after all of them. A place lent with `mut` or
   `var`, as `mut xs[i]`, is reached at its turn, so a later argument cannot

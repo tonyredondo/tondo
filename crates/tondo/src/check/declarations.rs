@@ -1008,6 +1008,7 @@ impl<'a> Checker<'a> {
         self.enter_generics(&decl.generics, &params);
         let fields = self.record_fields(ty, decl.span).unwrap_or_default();
         let mut cx = self.new_cx(Ty::UNIT);
+        let naming = std::mem::replace(&mut self.naming, decl.name.name.clone());
         let mut defaults = Vec::new();
         for (field, (_, field_ty)) in declared.iter().zip(fields) {
             let default = field.default.as_ref().map(|default| {
@@ -1024,6 +1025,7 @@ impl<'a> Checker<'a> {
         self.field_defaults.insert(key, defaults);
         self.leave_generics(&decl.generics);
         self.module = module;
+        self.naming = naming;
     }
 
     /// The field defaults of a record type, its generic ones instantiated.
@@ -1185,6 +1187,8 @@ impl<'a> Checker<'a> {
         let scope = &self.fn_scopes[id.0 as usize];
         let outer_types = std::mem::replace(&mut self.type_params, scope.types.clone());
         let outer_self = std::mem::replace(&mut self.self_type, scope.self_type);
+        let naming = self.traced_name(f, id);
+        let naming = std::mem::replace(&mut self.naming, naming);
         let mut defaults = Vec::new();
         for (index, param) in f.params.iter().enumerate() {
             let Some(default) = &param.default else {
@@ -1214,6 +1218,7 @@ impl<'a> Checker<'a> {
         self.type_params = outer_types;
         self.self_type = outer_self;
         self.module = module;
+        self.naming = naming;
         self.signatures[id.0 as usize].defaults = defaults;
     }
 

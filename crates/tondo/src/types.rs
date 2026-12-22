@@ -503,6 +503,9 @@ pub struct ClosureInfo {
     pub once: bool,
     /// `unsafe (...) { ... }`: calls need an `unsafe` region (16.12).
     pub is_unsafe: bool,
+    /// Whether it is what a function's name stands for where a function is
+    /// expected, as `String.toUpper` (11.7), which a constant can hold.
+    pub named: bool,
 }
 
 /// What an intrinsic cursor of a map or set yields (10.17): such cursors
@@ -1125,6 +1128,11 @@ impl Types {
     pub fn closure_calls(&self, ty: Ty) -> Option<(bool, bool)> {
         let (template, _) = self.instance_of(ty)?;
         self.closures.get(&template).map(|info| (info.mutates, info.once))
+    }
+
+    /// Whether a type is that of the closure a function's name stands for.
+    pub fn names_function(&self, ty: Ty) -> bool {
+        self.instance_of(ty).and_then(|(template, _)| self.closures.get(&template)).is_some_and(|info| info.named)
     }
 
     pub fn is_closure(&self, ty: Ty) -> bool {

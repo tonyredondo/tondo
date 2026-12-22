@@ -91,7 +91,9 @@ pub fn constant_parts(value: &mut Expr) -> Option<Vec<&mut Expr>> {
         K::Int(_) | K::Float(_) | K::Char(_) | K::Bool(_) | K::Str(_) | K::Bytes(_) | K::Unit | K::FnValue(..) => {
             Vec::new()
         }
-        K::Unary(_, inner) | K::Retype(inner) | K::Convert(inner) | K::Fixed(inner) => vec![inner],
+        K::Unary(_, inner) | K::Retype(inner) | K::Convert(inner) | K::Fixed(inner) | K::Erase(inner, _) => {
+            vec![inner]
+        }
         K::Binary(_, left, right) => vec![left, right],
         K::Aggregate(items) | K::Array(items) | K::Set(items) => items.iter_mut().collect(),
         K::Record(fields) | K::Variant(_, fields) => fields.iter_mut().map(|(_, v)| v).collect(),
@@ -103,7 +105,7 @@ pub fn constant_parts(value: &mut Expr) -> Option<Vec<&mut Expr>> {
 /// Whether a constant holds a function. Each is another instance in the
 /// program compiled, which only what the program calls names.
 pub fn holds_function(value: &mut Expr) -> bool {
-    matches!(value.kind, ExprKind::FnValue(..))
+    matches!(value.kind, ExprKind::FnValue(..) | ExprKind::Erase(..))
         || constant_parts(value).is_some_and(|parts| parts.into_iter().any(holds_function))
 }
 

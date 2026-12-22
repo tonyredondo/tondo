@@ -36,8 +36,9 @@ fn unsupported(types: &Types, value: &mut hir::Expr) -> Option<Span> {
     if let K::Error = value.kind {
         return None;
     }
-    // A closure without captures is an empty record here.
-    if types.is_closure(value.ty) {
+    // A closure is a record of its captures here, and a constant only when it
+    // is what a function's name stands for, as `String.toUpper` (11.7).
+    if types.is_closure(value.ty) && !types.names_function(value.ty) {
         return Some(span);
     }
     match constant_parts(value) {

@@ -1112,6 +1112,8 @@ impl<'a> Checker<'a> {
             && value.ty != Ty::ERROR
             && value.ty != Ty::NEVER
             && self.inferring == 0
+            // `some` named as a function (11.7) has no value to write alone.
+            && written.span != span
             && self.typed_alone(&value)
         {
             self.needless_some(written, value.ty, span);

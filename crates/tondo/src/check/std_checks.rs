@@ -741,6 +741,7 @@ impl<'a> Checker<'a> {
         }
         self.consts[id].resolving = true;
         let module = std::mem::replace(&mut self.module, decl.module);
+        let naming = std::mem::replace(&mut self.naming, decl.name.name.clone());
         let outer_types = std::mem::take(&mut self.type_params);
         let outer_self = self.self_type.take();
         let ty = decl.ty.as_ref().map(|t| self.resolve_type(t));
@@ -764,6 +765,7 @@ impl<'a> Checker<'a> {
             self.evaluated(&mut value, "E1901", message);
         }
         self.module = module;
+        self.naming = naming;
         self.type_params = outer_types;
         self.self_type = outer_self;
         self.consts[id].value = Some(value.clone());

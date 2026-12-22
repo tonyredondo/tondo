@@ -1,0 +1,75 @@
+// A method, a variant, a newtype or `some` named where a function is expected
+// (11.7) is a constant, and so a default (6.5, 9.2, 11.3).
+import std.console
+
+type Code = Int
+
+enum Reply {
+    Text(String)
+    Nothing
+}
+
+type Point = {
+    x: Int
+}
+
+fn Point.show(self): String {
+    "at {self.x}"
+}
+
+const Reply.Make: fn(String): Reply = Reply.Text
+
+const Upper: fn(String): String = String.toUpper
+
+const Show: fn(Point): String = Point.show
+
+const Codes: fn(Int): Code = Code
+
+const Maybe: (fn(Int): Int?)? = some
+
+// Not used: its body is compiled no less.
+const Lower: fn(String): String = String.toLower
+
+type Style = {
+    text: fn(String): String = String.toUpper
+    all: Array[fn(String): String] = [String.toLower, Upper]
+}
+
+type Box[T] = {
+    wrap: fn(T): T? = some
+}
+
+fn shown(point: Point, show: fn(Point): String = Point.show): String {
+    show(point)
+}
+
+fn wrapped[T](value: T, wrap: fn(T): T? = some): T? {
+    wrap(value)
+}
+
+context Printer = {
+    text: fn(String): String = String.toUpper
+}
+
+fn main() {
+    let reply = match Reply.Make("yes") {
+        Text(text) => text
+        Nothing => "none"
+    }
+    console.println("{reply} {Upper("up")} {Show(Point { x: 1 })} {Codes(8).value}")
+    let style = Style {}
+    console.println("{(style.text)("one")} {(style.all[0])("TWO")} {(style.all[1])("three")}")
+    console.println("{shown(Point { x: 2 })} {wrapped(3) ?? 0} {wrapped("four") ?? ""}")
+    let box = Box[Int] {}
+    console.println("{(box.wrap)(5) ?? 0} {(Printer.text)("six")}")
+    match Maybe {
+        some(form) => console.println("{form(7) ?? 0}")
+        none => console.println("none")
+    }
+}
+
+// expect-stdout: yes UP at 1 8
+// expect-stdout: ONE two THREE
+// expect-stdout: at 2 3 four
+// expect-stdout: 5 SIX
+// expect-stdout: 7
