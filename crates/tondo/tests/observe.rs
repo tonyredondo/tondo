@@ -7636,30 +7636,41 @@ fn a_signal_asks_for_a_dump_and_dumps_show_what_grows() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("dumps")).unwrap();
     std::fs::create_dir_all(dir.join("small")).unwrap();
-    let program = "import std.console\nimport std.time\n\nfn main() {\n    var kept: Array[String] = []\n    \
-        for round in 0..300 {\n        for i in 0..400 {\n            \
+    // It grows until the file `enough` is there; its rounds only bound a hang.
+    let program = "import std.console\nimport std.fs\nimport std.time\n\nfn main() {\n    \
+        var kept: Array[String] = []\n    \
+        for round in 0..12000 {\n        for i in 0..400 {\n            \
         kept.push(\"value {round} {i} with more text in it, as a cache that never lets go of what it holds\")\n        \
-        }\n        time.sleep(time.milliseconds(10))\n    }\n    console.println(\"{kept.length()}\")\n}\n";
+        }\n        if fs.exists(\"enough\") {\n            break\n        }\n        \
+        time.sleep(time.milliseconds(10))\n    }\n    console.println(\"{kept.length()}\")\n}\n";
     std::fs::write(dir.join("leaks.to"), program).unwrap();
     let tondo_bin = env!("CARGO_BIN_EXE_tondo");
     let built =
         common::command(tondo_bin).args(["build", "leaks.to", "--output", "leaks"]).current_dir(&dir).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    let child = common::command(dir.join("leaks"))
-        .env("TONDO_DUMP", dir.join("dumps"))
-        .env("TONDO_DUMP_WHEN", "every=200ms,keep=100")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let leaks = |dumps: &str, when: &str| {
+        let mut leaks = common::command(dir.join("leaks"));
+        leaks.current_dir(&dir).env("TONDO_DUMP", dir.join(dumps)).env("TONDO_DUMP_WHEN", when);
+        Started::new(leaks.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap())
+    };
+    let child = leaks("dumps", "every=200ms,keep=100");
     // The first dump says it is well under way.
     until("the first dump", || (!dumps_in(&dir.join("dumps")).is_empty()).then_some(()));
     let pid = child.id().to_string();
     assert!(common::command("kill").args(["-QUIT", &pid]).status().unwrap().success());
-    let output = child.wait_with_output().unwrap();
-    // It went on to its end.
+    // It goes on, until there are the dump it was asked for and, of those it
+    // takes by itself, the three a trend takes and one more, as the first may
+    // come before `main`: a slow machine takes seconds for each.
+    until("the dump asked for and four more", || {
+        let dumps = dumps_in(&dir.join("dumps"));
+        let asked = dumps.iter().filter(|d| d.to_string_lossy().contains("-quit-")).count();
+        (asked == 1 && dumps.len() >= 5).then_some(())
+    });
+    std::fs::write(dir.join("enough"), "").unwrap();
+    let output = child.take().wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "120000\n");
+    let kept: usize = String::from_utf8_lossy(&output.stdout).trim().parse().unwrap();
+    assert!(kept > 0 && kept % 400 == 0, "{output:?}");
     let dumps = dumps_in(&dir.join("dumps"));
     let asked = dumps.iter().find(|d| d.to_string_lossy().contains("-quit-1.dump.json.gz"));
     let asked = asked.unwrap_or_else(|| panic!("{dumps:?}"));
@@ -7687,7 +7698,7 @@ fn a_signal_asks_for_a_dump_and_dumps_show_what_grows() {
     };
     assert!(dumps.iter().any(says_regions), "{dumps:?}");
     let first = trend["memory"][0]["place"].as_str().unwrap_or_else(|| panic!("{trend}"));
-    assert!(first.contains("leaks.to:8"), "{trend}");
+    assert!(first.contains("leaks.to:9"), "{trend}");
     // Tasks left behind pile up in one place too.
     let piling = "import std.console\nimport std.time\n\nfn forgotten() {\n    time.sleep(time.seconds(60))\n}\n\n\
         fn pile() {\n    for true {\n        spawn detached forgotten()\n        \
@@ -7754,11 +7765,15 @@ fn a_signal_asks_for_a_dump_and_dumps_show_what_grows() {
     assert!(text.contains("memory held: 0 B to 0 B, up ") && !text.contains("memory regions"), "{text}");
     assert_eq!(trend["tasks"]["rising"], false, "{trend}");
     // Fewer dumps than `keep` fit in the room they are given.
-    let ran = common::command(dir.join("leaks"))
-        .env("TONDO_DUMP", dir.join("small"))
-        .env("TONDO_DUMP_WHEN", "every=200ms,size=1k")
-        .output()
-        .unwrap();
+    std::fs::remove_file(dir.join("enough")).unwrap();
+    let child = leaks("small", "every=200ms,size=1k");
+    until("the first dump to go", || {
+        let dumps = dumps_in(&dir.join("small"));
+        let first = |dump: &std::path::PathBuf| dump.to_string_lossy().ends_with("-1.dump.json.gz");
+        (!dumps.is_empty() && !dumps.iter().any(first)).then_some(())
+    });
+    std::fs::write(dir.join("enough"), "").unwrap();
+    let ran = child.take().wait_with_output().unwrap();
     assert!(ran.status.success(), "{ran:?}");
     assert_eq!(std::fs::read_dir(dir.join("small")).unwrap().count(), 1);
 }

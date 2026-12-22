@@ -15,7 +15,7 @@ fn remember(seen: var Array[String], round: Int) {
 
 fn main() {
     var seen: Array[String] = []
-    for round in 0..300 {
+    for round in 0..6000 {
         remember(var seen, round)
         time.sleep(time.milliseconds(10))
     }
@@ -26,8 +26,13 @@ fn main() {
 ```sh
 tondo build keeps.to --output keeps
 mkdir dumps
-TONDO_DUMP=dumps TONDO_DUMP_WHEN=every=200ms,keep=100 ./keeps
+TONDO_DUMP=dumps TONDO_DUMP_WHEN=every=200ms,keep=100 ./keeps &
+while kill -0 $! && [ "$(ls dumps | wc -l)" -lt 4 ]; do sleep 0.1; done
+kill $!
 ```
+
+A trend takes three dumps of a program that runs, and the first may come before
+`main` starts: let it run until there are four.
 
 `dump_trend` compares them: what keeps growing, by the line that made it, how
 fast, and which requests grow slower and where tasks pile up. `held` is the
