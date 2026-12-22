@@ -604,8 +604,8 @@ fn allocator(name: &str) -> bool {
 
 /// Where a profile of the tasks shows one: where it is, or where it was
 /// spawned for one ready that has not run yet, which has no stack, so that
-/// a backlog of tasks ready to run shows. One that runs and did not stop
-/// has none either, and is not there.
+/// a backlog of tasks ready to run shows. One that runs where the world did
+/// not stop may have none either, and is not there.
 fn shown_at(shot: &super::tasks::Shot) -> Vec<usize> {
     match shot.state == "ready" && shot.stack.is_empty() {
         true => shot.spawned.clone(),
@@ -768,6 +768,7 @@ mod tests {
             state,
             runner: 0,
             stack,
+            unseen: None,
             spawned: vec![0x20],
             locks: Vec::new(),
             cancelled: false,

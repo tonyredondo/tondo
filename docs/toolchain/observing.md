@@ -224,9 +224,10 @@ workers: 2 started, 0 asleep, none told to look; monitor watching
 
 A ready task is in one of three places: beside a worker, when the task
 that worker runs woke it; in a worker's queue, when a task of that worker
-started it; or in the queue every worker takes from. `blocked` gives a line
-to each that has been in its place for a second or more, with how long, and
-counts the others by place. For a worker's queue the time is how long no
+started it; or in the queue every worker takes from. It is in none while a
+worker has just taken it and not run it yet. `blocked` gives a line to each
+that has been in its place for a second or more, with how long, and counts
+the others by place. For a worker's queue the time is how long no
 other worker has taken from it, which is what a task waiting there wants to
 know. The last line is of the workers and of the monitor that watches them,
 and `--json` has each worker with the task it runs.

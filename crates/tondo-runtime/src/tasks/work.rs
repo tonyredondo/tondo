@@ -713,6 +713,8 @@ pub(super) fn run(task: *mut Task) {
         }
     });
     let traced = tools::running(task);
+    // Before the task gets its stack, which whoever stopped the world reads.
+    enter_tondo();
     unsafe {
         if (*task).stack.is_none() {
             let stack = task_stack();
@@ -720,10 +722,10 @@ pub(super) fn run(task: *mut Task) {
             (*task).stack = Some(stack);
         }
     }
-    enter_tondo();
     unsafe { switch(home(), (*task).sp) };
     none_undelivered("a task switches out");
     crate::shared::none_pinned("a task switches out");
+    none_paused();
     leave_tondo();
     // A worker the monitor started another beside lets one go as its task
     // leaves it.

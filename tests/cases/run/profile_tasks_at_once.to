@@ -1,0 +1,27 @@
+// Tasks that take a profile of the tasks at once: each stands still in its
+// own while another's stops the world, and is shown in the line that asked.
+import std.console
+import std.profile
+
+fn taker(): Int {
+    var nowhere = 0
+    for _ in 0..50 {
+        for line in profile.tasks().folded().lines() {
+            if line.startsWith(" ") {
+                nowhere += 1
+            }
+        }
+    }
+    nowhere
+}
+
+fn main() {
+    var nowhere = 0
+    let takers = [spawn taker(), spawn taker(), spawn taker()]
+    for each in takers {
+        nowhere += each.wait()
+    }
+    console.println("tasks shown nowhere: {nowhere}")
+}
+
+// expect-stdout: tasks shown nowhere: 0

@@ -5,6 +5,7 @@
 //! other tables. A live program listens for the tools whatever its
 //! environment says.
 
+use super::tasks::Unseen;
 use super::{Release, Str, str_bytes};
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -227,6 +228,18 @@ pub(crate) fn patch(request: &str) -> String {
     }
     let mut alive = Vec::new();
     for shot in super::tasks::snapshot(None) {
+        // It may be in a function whose frames hold values of the old shape.
+        if let Some(unseen) = shot.unseen {
+            super::tasks::resume_world();
+            return error(match unseen {
+                Unseen::Bounds => {
+                    "a call from a thread of C runs on a stack whose bounds the system did not tell, so what it may hold is not known: reload again once it returns"
+                }
+                Unseen::Threads => {
+                    "the threads of C that call the program were not looked at in time, so what their calls may hold is not known: reload again"
+                }
+            });
+        }
         for &address in &shot.stack {
             let Some(frame) = super::trace::describe(address) else { continue };
             if guarded.contains(&frame.function) {

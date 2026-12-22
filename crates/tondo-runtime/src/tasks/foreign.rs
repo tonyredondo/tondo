@@ -16,13 +16,26 @@ pub(super) struct InC {
     pub(super) returns: [AtomicUsize; 8],
     /// When each call started, while a tool traces the program.
     pub(super) started: [AtomicU64; 8],
-    /// The task that made the calls.
-    pub(super) task: std::sync::atomic::AtomicPtr<Task>,
     /// Whether another worker took this one's place during the current call.
     pub(super) replaced: AtomicBool,
     /// Whether the thread is one of C's, not a worker, whose calls of C hold
     /// no worker: the monitor starts none in its place (`Task::native`).
     pub(super) native: AtomicBool,
+}
+
+impl InC {
+    /// The innermost call in progress: the frame of the code that called C,
+    /// and where in it it called.
+    pub(super) fn call(&self) -> Option<(usize, usize)> {
+        let deepest = (self.depth.load(Ordering::SeqCst).checked_sub(1)?).min(self.frames.len() - 1);
+        Some((self.frames[deepest].load(Ordering::Relaxed), self.returns[deepest].load(Ordering::Relaxed)))
+    }
+
+    /// That call, when the task whose stack has these bounds made it: the
+    /// frame says whose it is, so no call pays to say it.
+    pub(super) fn call_on(&self, bounds: (usize, usize)) -> Option<(usize, usize)> {
+        self.call().filter(|&(frame, _)| within(frame, bounds))
+    }
 }
 
 /// Every worker that has called C, which the monitor watches.
@@ -70,7 +83,6 @@ pub(super) fn in_c() -> &'static InC {
             frames: Default::default(),
             returns: Default::default(),
             started: Default::default(),
-            task: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
             replaced: AtomicBool::new(false),
             native: AtomicBool::new(false),
         }))
@@ -92,7 +104,6 @@ pub(super) fn in_c_ended(kept: &Kept) {
     CALLERS.lock().unwrap_or_else(|e| e.into_inner()).retain(|&other| !std::ptr::eq(other, state));
     // `calls` counts entries and exits, all made.
     ENDED_C_CALLS.fetch_add(state.calls.swap(0, Ordering::SeqCst) / 2, Ordering::SeqCst);
-    state.task.store(std::ptr::null_mut(), Ordering::SeqCst);
     state.replaced.store(false, Ordering::SeqCst);
     SPARE_CALLERS.lock().unwrap_or_else(|e| e.into_inner()).push(state);
 }
@@ -103,14 +114,9 @@ pub(super) fn in_c_ended(kept: &Kept) {
 pub extern "C" fn tondo_rt_foreign_enter() {
     REACHED_OUTSIDE.store(true, Ordering::Relaxed);
     touch(OUTSIDE);
-    // C follows no references of Tondo values.
-    leave_tondo();
     let state = in_c();
     state.calls.fetch_add(1, Ordering::SeqCst);
-    if crate::diagnostics::enabled() {
-        state.task.store(current(), Ordering::Relaxed);
-    }
-    let depth = state.depth.fetch_add(1, Ordering::SeqCst);
+    let depth = state.depth.load(Ordering::Relaxed);
     if let (Some(frame), Some(returns)) = (state.frames.get(depth), state.returns.get(depth)) {
         // The caller's frame lives while C runs; this function's own is gone
         // once it returns, and C may write over it.
@@ -120,6 +126,11 @@ pub extern "C" fn tondo_rt_foreign_enter() {
         returns.store(address, Ordering::Relaxed);
         state.started[depth].store(if recorder::on() { recorder::now() } else { 0 }, Ordering::Relaxed);
     }
+    state.depth.fetch_add(1, Ordering::SeqCst);
+    // C follows no references of Tondo values. Only now, with the call
+    // written: whoever stopped the world finds a task out of Tondo code
+    // either in its call or switched out.
+    leave_tondo();
     // One worker, exploring orders, starts no other in its place.
     if exploring().is_some() {
         crate::replay::calls_c();

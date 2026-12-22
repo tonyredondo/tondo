@@ -62,7 +62,7 @@ impl Running {
     }
 
     /// With variables in its environment.
-    fn with(dir: &Path, args: &[&str], variables: &[(&str, &std::ffi::OsStr)]) -> Running {
+    fn with(dir: &Path, args: &[&str], variables: &[(&str, &str)]) -> Running {
         let mut group = common::Group::start(
             common::command(env!("CARGO_BIN_EXE_tondo"))
                 .args(args)
@@ -371,9 +371,9 @@ fn a_program_that_does_not_stop_for_a_patch_says_why() {
     std::fs::write(&file, HELD).unwrap();
     // The hold comes with the scheduler's checker.
     let held = [
-        ("TONDO_CHECK_SCHEDULER", "1".as_ref()),
-        ("TONDO_RT_STALLS_HOLD", "place 1".as_ref()),
-        ("TONDO_RT_STALLS_NOTE", notes.as_os_str()),
+        ("TONDO_CHECK_SCHEDULER", "1"),
+        ("TONDO_RT_STALLS_HOLD", "place 1"),
+        ("TONDO_RT_STALLS_NOTE", notes.to_str().unwrap()),
     ];
     let mut server = Running::with(&dir, &["run", "held.to", "--live"], &held);
     assert_eq!(server.answer("a"), "v1 a");
@@ -892,6 +892,67 @@ fn a_value_a_ref_lends_does_not_convert() {
     let (done, said) = reload(&dir, &server.pid());
     assert!(!done && said.contains("a task is in a call at `main` (lent.to:15) whose statement may use"), "{said}");
     assert_eq!(server.answer("b"), "v1 b 7");
+    server.stop();
+}
+
+const KEPT: &str = r#"import std.time
+
+type State = { count: Int }
+
+fn made(): State {
+    State { count: 7 }
+}
+
+fn sleeper(other: Join[State]) {
+    for {
+        time.sleep(time.milliseconds(1))
+        if time.unixTime().seconds() < 0 {
+            _ = other.wait().count
+            return
+        }
+    }
+}
+
+fn launch(): Join[Unit] {
+    spawn sleeper(spawn made())
+}
+
+fn main() {
+    _ = launch()
+    var turns = 0
+    for {
+        turns = (turns + 1) % 1000
+    }
+}
+"#;
+
+/// A reload that changes the shape of what a task's frame keeps, and cannot
+/// convert it there, is refused though a worker has just taken the task to
+/// run it: held there (`stalls::Point::Take`), it stands where it slept.
+#[test]
+fn a_task_taken_and_not_run_keeps_a_type_as_it_is() {
+    let dir = dir("live_taken");
+    let file = dir.join("kept.to");
+    std::fs::write(&file, KEPT).unwrap();
+    let notes = dir.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let environment = [
+        ("TONDO_CHECK_SCHEDULER", "1"),
+        ("TONDO_RT_STALLS_HOLD", "take 20"),
+        ("TONDO_RT_STALLS_NOTE", notes.to_str().unwrap()),
+        ("TONDO_WORKERS", "2"),
+    ];
+    let server = Running::with(&dir, &["run", "kept.to", "--live"], &environment);
+    let held = notes.join("take");
+    common::until("the hold", || held.exists().then_some(()));
+    edit(&file, "type State = { count: Int }", "type State = { more: Bool, count: Int }");
+    edit(&file, "State { count: 7 }", "State { more: true, count: 7 }");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(
+        !done && said.contains("`sleeper` (kept.to:11)") && said.contains("may keep values of the old shape"),
+        "{said}"
+    );
+    assert!(held.exists(), "the hold ended before the reload did");
     server.stop();
 }
 

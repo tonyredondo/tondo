@@ -42,9 +42,7 @@ pub(crate) fn settled() -> bool {
     let callers: Vec<&InC> = CALLERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let ready: std::collections::HashSet<usize> =
         queue().runnable.iter().copied().chain(waiting_next()).chain(waiting_local()).map(|t| t as usize).collect();
-    let in_c = |task: *mut Task| {
-        callers.iter().any(|c| c.depth.load(Ordering::SeqCst) > 0 && c.task.load(Ordering::SeqCst) == task)
-    };
+    let in_c = |task: *mut Task| matches!(bounds_of(task), Ok(Some(bounds)) if callers.iter().any(|c| c.call_on(bounds).is_some()));
     tasks().iter().all(|&t| unsafe {
         let task = &*(t as *mut Task);
         task.finished || !ready.contains(&t) && (task.state.load(Ordering::Acquire) == PARKED || in_c(t as *mut Task))

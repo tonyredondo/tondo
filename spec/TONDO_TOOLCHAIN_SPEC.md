@@ -1202,17 +1202,19 @@ toman todos. Junto a un worker lleva cuánto hace que la pusieron ahí
 de ella (`untaken_ms`), un tiempo que se apunta cuando la cola se llena estando
 vacía y cuando otro worker toma de ella, no cuando su propio worker toma la
 primera, y que por eso no dice que la cola esté quieta; en la cola compartida,
-ninguno. El volcado que pide un depurador no los lleva, porque corrieron con el
-programa parado. `scheduler` da lo que mira `TONDO_CHECK_SCHEDULER` (7.17): cada
-worker vivo con la tarea que corre, las que empezó (`turns`), si tiene otro
-puesto a su lado (`held`), si lo pusieron al lado de uno retenido (`beside`), si
-no corre ninguna tarea porque duerme, espera los eventos de la red o se retiró
-(`free`), si está en una llamada de C (`in_c`) y si otro ocupa su lugar en ella
-(`replaced`); cuántos duermen (`asleep`), si uno espera los eventos de la red
-(`polling`), si alguno fue avisado para mirar (`told`), las retiradas que se
-deben (`retiring`), los workers con otro puesto a su lado, vivos o ya retirados
-(`marked`), los que suplen a otro (`standing_in`), si el monitor vigila o duerme (`monitor`), los dominios
-buscados (`sought`) y si hay un timer vencido (`timer_due`).
+ninguno. Una que un worker acaba de tomar y aún no corre no está en ninguna cola
+y no lleva `ready`. El volcado que pide un depurador no los lleva, porque
+corrieron con el programa parado. `scheduler` da lo que mira
+`TONDO_CHECK_SCHEDULER` (7.17): cada worker vivo con la tarea que corre, las que
+empezó (`turns`), si tiene otro puesto a su lado (`held`), si lo pusieron al
+lado de uno retenido (`beside`), si no corre ninguna tarea porque duerme, espera
+los eventos de la red o se retiró (`free`), si está en una llamada de C (`in_c`)
+y si otro ocupa su lugar en ella (`replaced`); cuántos duermen (`asleep`), si
+uno espera los eventos de la red (`polling`), si alguno fue avisado para mirar
+(`told`), las retiradas que se deben (`retiring`), los workers con otro puesto a
+su lado, vivos o ya retirados (`marked`), los que suplen a otro (`standing_in`),
+si el monitor vigila o duerme (`monitor`), los dominios buscados (`sought`) y si
+hay un timer vencido (`timer_due`).
 
 Un volcado pedido, con `tondo dump`, `kill -QUIT` o `TONDO_DUMP_WHEN`, mira el
 planificador hasta cien veces, a un milisegundo, antes de parar el programa, y

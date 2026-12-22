@@ -188,7 +188,8 @@ pub(super) fn leave_tondo() {
 /// memory inside an allocation or for its debugger; whether it was in, to
 /// `go_on_here` again. Its task stands at `frame`, a frame of its that lives
 /// until then, and not where it last switched out: a dump, a profile and a
-/// stop of the debugger's find it there. Allocates nothing.
+/// stop of the debugger's find it there. Allocates nothing. The task does not
+/// switch out until then (`none_paused`).
 #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
 pub(crate) fn pause_here(frame: usize) -> bool {
     let Some(runner) = worker(|w| w.runner.get()) else { return false };
@@ -199,6 +200,21 @@ pub(crate) fn pause_here(frame: usize) -> bool {
     runner.stands_at(frame);
     runner.running.store(false, Ordering::SeqCst);
     true
+}
+
+/// Where a task has switched out: its thread would keep the place of one that
+/// did so in a pause, while the task goes on on another. None does, as a pause
+/// runs no code of the program: what a dump shows of the contexts and of the
+/// errors nobody read is their structure, a value's `debug.View` runs in the
+/// dump's copy, and a task the debugger stopped is back in Tondo code for what
+/// it is asked to run. A runtime fault in debug builds and with the heap's
+/// checks; nothing in a release.
+#[inline(always)]
+pub(super) fn none_paused() {
+    #[cfg(any(debug_assertions, feature = "heap-checks"))]
+    if !running_here().task.load(Ordering::SeqCst).is_null() {
+        runtime_fault("a task switches out in a pause of its thread");
+    }
 }
 
 /// Back into Tondo code after `pause_here`. The thread that stopped the
@@ -334,6 +350,12 @@ pub(crate) fn stop_world(timeout: Duration) -> bool {
         }
         std::thread::yield_now();
     }
+}
+
+/// Whether this thread stopped the world, which stands still until it lets
+/// it go on.
+pub(super) fn stopped_here() -> bool {
+    STOPPING.load(Ordering::SeqCst) && STOPPED_BY.load(Ordering::SeqCst) == this_thread()
 }
 
 /// A lock if it comes soon: another thread may be in what it guards, and

@@ -650,6 +650,124 @@ fn a_spawner_woken_for_its_place_and_cancelled_passes_the_wake_on() {
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "ran 0, continued 0, next admitted", "{stderr}");
 }
 
+/// A task that a worker took and has not run is where it switched out, or
+/// where it was spawned if it never ran, however late its worker comes: the
+/// worker is held there (`stalls::Point::Take`) for as long as `main`, which
+/// waits for nothing, takes a profile of the tasks.
+const TAKEN: &str = "import std.console
+import std.env
+import std.ffi
+import std.profile
+import std.time
+
+extern fn access(path: ffi.CString, mode: ffi.CInt): ffi.CInt
+extern fn unlink(path: ffi.CString): ffi.CInt
+
+fn first(stop: Receiver[Unit]) {
+    for not stop.isClosed() {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+fn main() {
+    let note = ffi.toCString(env.args()[0])
+    let (tell, stop) = channel[Unit](1)
+    let job = spawn first(stop)
+    let start = time.now()
+    for unsafe { access(note, 0) } != 0 and start.elapsed() < time.seconds(30) {
+    }
+    let tasks = profile.tasks().folded()
+    let held = unsafe { unlink(note) } == 0
+    tell.close()
+    job.wait()
+    console.println(\"held {held}\")
+    console.print(tasks)
+}
+";
+
+#[test]
+fn a_task_taken_and_not_run_is_shown_where_it_is() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-taken");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("taken.to"), TAKEN).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "taken.to", "--output", "taken"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    // The first task taken never ran; the twentieth slept meanwhile, as no
+    // other is ever taken.
+    for (pass, stands) in [("take 1", ";main 1"), ("take 20", ";first;tondo_rt_sleep")] {
+        let notes = dir.join(pass);
+        std::fs::create_dir_all(&notes).unwrap();
+        let run = common::command(dir.join("taken"))
+            .arg(notes.join("take"))
+            .env("TONDO_CHECK_SCHEDULER", "1")
+            .env("TONDO_RT_STALLS_HOLD", pass)
+            .env("TONDO_RT_STALLS_NOTE", &notes)
+            .env("TONDO_WORKERS", "2")
+            .env("TONDO_DUMP", "off")
+            .output()
+            .unwrap();
+        let said = format!("{pass}: {}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        assert!(run.status.success(), "{said}");
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert!(lines.len() == 3 && lines[0] == "held true", "{said}");
+        let shown = |place: &str| lines[1..].iter().any(|line| line.contains(place));
+        assert!(shown(stands) && shown(";main;profile.tasks 1"), "{said}");
+    }
+}
+
+/// A task inside a function of C is where it called it in a program that no
+/// tool watches: the frame of its call says whose it is. The cases' runner
+/// serves the tools, so it is no case.
+const IN_C: &str = "import std.console
+import std.ffi
+import std.profile
+import std.time
+
+extern fn usleep(micros: ffi.CInt): ffi.CInt
+
+fn held(stop: Receiver[Unit]) {
+    for not stop.isClosed() {
+        _ = unsafe { usleep(20000) }
+    }
+}
+
+fn main() {
+    let (tell, stop) = channel[Unit](1)
+    let job = spawn held(stop)
+    let start = time.now()
+    var found = false
+    for not found and start.elapsed() < time.seconds(10) {
+        time.sleep(time.milliseconds(1))
+        found = profile.tasks().folded().lines().any(line => line.endsWith(\";held 1\"))
+    }
+    tell.close()
+    job.wait()
+    console.println(\"in the function that called C: {found}\")
+}
+";
+
+#[test]
+fn a_task_in_c_is_shown_where_it_called_with_no_tool() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-in-c");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("called.to"), IN_C).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "called.to", "--output", "called"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let run =
+        common::command(dir.join("called")).env_remove("TONDO_DIAGNOSTICS").env_remove("TONDO_DUMP").output().unwrap();
+    let said = String::from_utf8_lossy(&run.stdout).into_owned() + &String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success() && said == "in the function that called C: true\n", "{said}");
+}
+
 /// A worker held while `main` waits beside it, which ends its task and
 /// sleeps while the monitor, which judged it held, stops between that look
 /// and its mark (`stalls::Point::Mark`): under the lock the monitor finds

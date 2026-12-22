@@ -122,6 +122,18 @@ fn calls_on_their_stacks() -> bool {
     every.iter().any(|&kept| unsafe { &*(kept as *const Kept) }.calling.load(Ordering::Acquire))
 }
 
+/// The bounds of the stack of C's thread that `task`, a call of its
+/// (`Task::native`), runs on, unless the system did not tell them or
+/// another thread keeps the list, which a crash does not wait for.
+pub(super) fn call_stack(task: *mut Task) -> Result<(usize, usize), Unseen> {
+    let every = soon(&EVERY_KEPT).ok_or(Unseen::Threads)?;
+    let mut kept = every.iter().map(|&kept| unsafe { &*(kept as *const Kept) });
+    kept.find(|kept| kept.call.get() as *mut Task == task)
+        .map(|kept| kept.own_stack.get())
+        .filter(|bounds| bounds.1 != 0)
+        .ok_or(Unseen::Bounds)
+}
+
 /// The next thread's shard of the registry.
 static SHARD_TURN: AtomicUsize = AtomicUsize::new(0);
 

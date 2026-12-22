@@ -16,6 +16,8 @@ pub(crate) struct Shot {
     /// Where it is, innermost first: empty for one that runs and did not
     /// stop.
     pub stack: Vec<usize>,
+    /// Why frames of its may be missing from `stack` in a stopped world.
+    pub unseen: Option<Unseen>,
     /// Where it was spawned.
     pub spawned: Vec<usize>,
     /// Where it took each `std.sync` lock it holds.
@@ -108,27 +110,116 @@ pub(super) fn ask_where(runners: &[&'static Runner]) -> Vec<(*mut Task, Vec<usiz
     out
 }
 
+/// Why a stopped world does not say every frame of a task.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Unseen {
+    /// It is a call from a thread of C, whose stack's bounds the system did
+    /// not tell.
+    Bounds,
+    /// It is one too, and another thread kept the list that says them.
+    Threads,
+}
+
+/// The bounds of the stack a task runs on, above its guard: the thread's own
+/// for a call of C's that runs there. None for one that never ran.
+pub(super) fn bounds_of(task: *mut Task) -> Result<Option<(usize, usize)>, Unseen> {
+    let shown = unsafe { &*task };
+    match &shown.stack {
+        _ if shown.native => call_stack(task).map(Some),
+        Some(stack) => Ok(Some((stack.base as usize + GUARD, stack.top() as usize))),
+        None => Ok(None),
+    }
+}
+
+/// Whether the frame at `frame` lies on the stack of those bounds.
+pub(super) fn within(frame: usize, (low, high): (usize, usize)) -> bool {
+    (low..high).contains(&frame)
+}
+
+/// The tasks that have not ended, by their numbers. One that ended is freed
+/// by its worker, in a stopped world too, as it left Tondo code by then: it
+/// is told apart while the set is locked, before it leaves it.
+fn living() -> Vec<*mut Task> {
+    let mut all: Vec<*mut Task> =
+        tasks().iter().map(|&t| t as *mut Task).filter(|&t| unsafe { !(*t).finished }).collect();
+    all.sort_by_key(|&t| unsafe { (*t).id });
+    all
+}
+
+/// What says where a task is that did not switch out: the threads that
+/// stand still in the middle of one, the calls of C in progress, and the
+/// tasks that wait on their thread, each with its frame.
+struct Places {
+    runners: Vec<&'static Runner>,
+    callers: Vec<&'static InC>,
+    pinned: Vec<(*mut Task, usize)>,
+    /// Whether this thread stopped the world. Then the places are all there
+    /// are, and a task at none of them has switched out: a thread says its
+    /// task's place before it leaves Tondo code (`Runner::task`,
+    /// `tondo_rt_foreign_enter`, `wait_pinned`).
+    stopped: bool,
+}
+
+/// Where a task is that did not switch out.
+enum Place {
+    /// Its thread stands still in it, at this frame.
+    Stands(usize),
+    /// In a call of C made in this frame, from this place of its.
+    InC(usize, usize),
+    /// Waiting on its thread, at this frame.
+    Waits(usize),
+}
+
+impl Places {
+    fn now() -> Places {
+        // One lock at a time: the queue's holders take the lists.
+        let runners = IN_TONDO.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let callers = CALLERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let pinned = queue().pinned.clone();
+        Places { runners, callers, pinned, stopped: stopped_here() }
+    }
+
+    /// The thread that stands still with `task`: in the middle of it, or as
+    /// it was about to run it, on its own stack.
+    fn runner(&self, task: *mut Task) -> Option<&'static Runner> {
+        let stands = |r: &&Runner| self.stopped || !r.running.load(Ordering::SeqCst);
+        self.runners.iter().copied().find(|r| r.task.load(Ordering::SeqCst) == task && stands(r))
+    }
+
+    fn of(&self, task: *mut Task, bounds: (usize, usize)) -> Option<Place> {
+        if let Some(runner) = self.runner(task) {
+            let frame = runner.frame.load(Ordering::SeqCst);
+            return within(frame, bounds).then_some(Place::Stands(frame));
+        }
+        if let Some((frame, from)) = self.callers.iter().find_map(|caller| caller.call_on(bounds)) {
+            return Some(Place::InC(frame, from));
+        }
+        let waits = |&&(pinned, _): &&(*mut Task, usize)| {
+            pinned == task && (self.stopped || unsafe { (*task).state.load(Ordering::Acquire) } == PINNED)
+        };
+        self.pinned.iter().find(waits).map(|&(_, frame)| Place::Waits(frame))
+    }
+}
+
 /// Every task and where it is, for a dump: best while the world stands
-/// still, when the running ones are stopped at a known frame; one that
-/// runs on is asked with a signal. The running task of this thread, if
-/// any, is where `here` says.
+/// still, when each is at a known place; one that runs on is asked with a
+/// signal. The running task of this thread, if any, is where `here` says.
 pub(crate) fn snapshot(here: Option<Vec<usize>>) -> Vec<Shot> {
-    // A task a worker took off the queue and has not yet run, or one that
-    // is parking, is where no runner, queue or wait says: it would show no
-    // stack, and a profile of the tasks would leave it out. A worker is out
-    // of that in microseconds, or stops where it is when the world stands
-    // still, unless a busy machine leaves it unrun a while; so the snapshot
-    // is taken again until no other task is so, a thousand times at most,
-    // about as long as a stop of the world waits for its workers. Counted in
-    // tries, not by the clock: a process the system stops meanwhile loses no
-    // try, where it would lose the time.
+    // While the others run, a task a worker took off the queue and has not
+    // yet run, or one that is parking, is where no runner, queue or wait
+    // says, for microseconds unless a busy machine leaves the worker unrun:
+    // the snapshot is taken again until no other task is so, a thousand
+    // times at most. Counted in tries, not by the clock: a process the
+    // system stops meanwhile loses no try, where it would lose the time. In
+    // a world this thread stopped no task is so (`Places::stopped`), however
+    // late its worker comes.
     let me = unsafe { current().as_ref() }.map(|task| task.id);
     let mut tries = 0;
     loop {
         let shots = snapshot_once(here.clone());
         let between = shots.iter().any(|shot| shot.state == "runs" && shot.stack.is_empty() && Some(shot.id) != me);
         tries += 1;
-        if !between || tries >= 1000 {
+        if !between || tries >= 1000 || stopped_here() {
             return shots;
         }
         std::thread::sleep(std::time::Duration::from_micros(100));
@@ -137,69 +228,77 @@ pub(crate) fn snapshot(here: Option<Vec<usize>>) -> Vec<Shot> {
 
 /// Every task and where it is, once.
 fn snapshot_once(here: Option<Vec<usize>>) -> Vec<Shot> {
-    let runners: Vec<&Runner> = IN_TONDO.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let places = Places::now();
     let me_runner = worker(|w| w.runner.get());
-    let others: Vec<&Runner> = runners
+    // In a stopped world none runs to be asked.
+    let others: Vec<&Runner> = places
+        .runners
         .iter()
         .copied()
-        .filter(|r| Some(*r).map(|r| r as *const Runner) != me_runner.map(|r| r as *const Runner))
+        .filter(|r| !places.stopped && Some(*r).map(|r| r as *const Runner) != me_runner.map(|r| r as *const Runner))
         .collect();
     let answers = ask_where(&others);
-    let callers: Vec<&InC> = CALLERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let ready: std::collections::HashSet<usize> =
         queue().runnable.iter().copied().chain(waiting_next()).chain(waiting_local()).map(|t| t as usize).collect();
-    let mut all: Vec<*mut Task> = tasks().iter().map(|&t| t as *mut Task).collect();
-    all.sort_by_key(|&t| unsafe { (*t).id });
     let me = current();
     let mut here = here;
-    all.into_iter()
-        .map(|task| unsafe {
+    living()
+        .into_iter()
+        .filter_map(|task| unsafe {
+            let known = bounds_of(task);
+            let bounds = known.ok().flatten().unwrap_or((0, 0));
+            let place = places.of(task, bounds);
+            // A call of C's on its thread's stack that is nowhere there has
+            // not begun, or has ended and is being freed.
+            if places.stopped && place.is_none() && (*task).native && known.is_ok() && task != me {
+                return None;
+            }
             let shown = &*task;
-            let bounds = shown.stack.as_ref().map_or((0, 0), |s| (s.base as usize + GUARD, s.top() as usize));
-            // A worker the stop holds, which knows the frame it stopped at:
-            // what it answers a signal with is where it waits for the stop's
-            // end, in the system's code.
-            let paused =
-                runners.iter().find(|r| r.task.load(Ordering::SeqCst) == task && !r.running.load(Ordering::SeqCst));
-            let in_c =
-                callers.iter().find(|c| c.depth.load(Ordering::SeqCst) > 0 && c.task.load(Ordering::SeqCst) == task);
             let answered = answers.iter().find(|(t, ..)| *t == task);
             let runner = match task == me {
                 true => worker(|w| w.runner.get()),
-                false => paused.or(answered.map(|(_, _, runner)| runner)).copied(),
+                false => places.runner(task).or(answered.map(|&(_, _, runner)| runner)),
             };
+            let taken = task != me && runner.is_some() && answered.is_none();
             let runner = runner.map_or(0, |runner| runner as *const Runner as usize);
             let (state, stack): (&str, Vec<usize>) = if task == me {
                 ("runs", here.take().unwrap_or_default())
-            } else if let Some(runner) = paused {
-                // A worker that stopped as it was about to run the task, still
-                // on its own stack: the task is where it switched out.
-                let stack: Vec<usize> = crate::trace::walk(runner.frame.load(Ordering::SeqCst), bounds).collect();
-                ("runs", if stack.is_empty() { parked_walk(task).collect() } else { stack })
+            } else if let Some(Place::Stands(frame)) = place {
+                ("runs", crate::trace::walk(frame, bounds).collect())
             } else if let Some((_, stack, _)) = answered {
                 ("runs", stack.clone())
-            } else if let Some(caller) = in_c {
-                let depth = (caller.depth.load(Ordering::SeqCst) - 1).min(caller.frames.len() - 1);
-                let (frame, from) =
-                    (caller.frames[depth].load(Ordering::Relaxed), caller.returns[depth].load(Ordering::Relaxed));
+            } else if let Some(Place::InC(frame, from)) = place {
                 ("in C", std::iter::once(from).chain(crate::trace::walk(frame, bounds)).collect())
-            } else if shown.state.load(Ordering::Acquire) == PARKED {
-                ("waits", parked_walk(task).collect())
-            } else if ready.contains(&(task as usize)) {
-                ("ready", parked_walk(task).collect())
+            } else if let Some(Place::Waits(frame)) = place {
+                ("waits", crate::trace::walk(frame, bounds).collect())
             } else {
-                ("runs", Vec::new())
+                match shown.state.load(Ordering::Acquire) {
+                    // A call of C's whose stack's bounds the system did not
+                    // tell.
+                    _ if shown.native => ("runs", Vec::new()),
+                    PARKED => ("waits", parked_walk(task).collect()),
+                    // Its worker has not said yet that it waits.
+                    PARKING if places.stopped => ("waits", parked_walk(task).collect()),
+                    // Where it switched out, or nowhere yet if it never ran:
+                    // in a queue, or taken from one by a worker that has not
+                    // run it yet.
+                    _ if places.stopped || taken || ready.contains(&(task as usize)) => {
+                        ("ready", parked_walk(task).collect())
+                    }
+                    _ => ("runs", Vec::new()),
+                }
             };
             let locks = crate::sync::locks_of(shown)
                 .iter()
                 .map(|&(_, _, at)| String::from_utf8_lossy(crate::str_bytes(&at)).into_owned())
                 .collect();
-            Shot {
+            Some(Shot {
                 id: shown.id,
                 main: shown.main,
                 state,
                 runner,
                 stack,
+                unseen: known.err(),
                 spawned: shown.origin.map(|o| o.frames().to_vec()).unwrap_or_default(),
                 locks,
                 cancelled: shown.cancelled.load(Ordering::Relaxed),
@@ -208,7 +307,7 @@ fn snapshot_once(here: Option<Vec<usize>>) -> Vec<Shot> {
                     .map(|(text, on)| (text, on, shown.blocked.load(Ordering::Relaxed), blocked_for(shown.id))),
                 woken: woken(shown),
                 wakes: if tools::listens(tools::WAKES) { super::wakes::of(shown.id) } else { Vec::new() },
-            }
+            })
         })
         .collect()
 }
@@ -235,9 +334,8 @@ fn woken(task: &Task) -> Option<bool> {
 /// looks for the objects it points to: from where a task that switched
 /// out saved its registers, or all of it for one that runs.
 pub(crate) fn stacks() -> Vec<(u64, usize, usize)> {
-    let all: Vec<*mut Task> = tasks().iter().map(|&t| t as *mut Task).collect();
     let mut out = Vec::new();
-    for task in all {
+    for task in living() {
         unsafe {
             let Some(stack) = (*task).stack.as_ref() else { continue };
             let (low, high) = (stack.base as usize + GUARD, stack.top() as usize);
@@ -302,31 +400,20 @@ pub(crate) type Standing = (u64, usize, (usize, usize), Option<crate::unwinding:
 /// its id, the frame pointer of the place it stopped in, its stack, and
 /// for one switched out, its registers and where it goes on.
 pub(crate) fn standing() -> Vec<Standing> {
-    let runners: Vec<&Runner> = IN_TONDO.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let callers: Vec<&InC> = CALLERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let all: Vec<*mut Task> = tasks().iter().map(|&t| t as *mut Task).collect();
+    let places = Places::now();
     let me = current();
     let mut out = Vec::new();
-    for task in all.into_iter().filter(|&task| task != me) {
-        let shown = unsafe { &*task };
-        let Some(stack) = shown.stack.as_ref() else { continue };
-        let bounds = (stack.base as usize + GUARD, stack.top() as usize);
-        let paused = runners.iter().find(|r| r.task.load(Ordering::SeqCst) == task);
-        let in_c = callers.iter().find(|c| c.depth.load(Ordering::SeqCst) > 0 && c.task.load(Ordering::SeqCst) == task);
-        let (frame, saved) = if let Some(caller) = in_c {
-            let depth = (caller.depth.load(Ordering::SeqCst) - 1).min(caller.frames.len() - 1);
-            (caller.frames[depth].load(Ordering::Relaxed), None)
-        } else if let Some(runner) = paused {
-            (runner.frame.load(Ordering::SeqCst), None)
-        } else {
-            match unsafe { switched_out(task) } {
+    for task in living().into_iter().filter(|&task| task != me && unsafe { !(*task).native }) {
+        let Ok(Some(bounds)) = bounds_of(task) else { continue };
+        let (frame, saved) = match places.of(task, bounds) {
+            Some(Place::Stands(frame) | Place::InC(frame, _) | Place::Waits(frame)) => (frame, None),
+            None => match unsafe { switched_out(task) } {
                 Some((frame, _)) => (frame, Some(unsafe { switched_registers(task) })),
                 None => continue,
-            }
+            },
         };
-        out.push((shown.id, frame, bounds, saved));
+        out.push((unsafe { (*task).id }, frame, bounds, saved));
     }
-    out.sort_by_key(|&(id, ..)| id);
     out
 }
 
@@ -430,21 +517,15 @@ pub(crate) fn channel_fill(object: usize) -> (usize, Option<usize>) {
 /// each is.
 pub(crate) fn calling_c() -> Vec<(u64, usize, usize, (usize, usize))> {
     let callers: Vec<&InC> = CALLERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    // While the set is locked no task in it is freed.
     let all = tasks();
     let mut out = Vec::new();
-    for caller in callers {
-        let depth = caller.depth.load(Ordering::SeqCst);
-        let task = caller.task.load(Ordering::SeqCst);
-        if depth == 0 || task.is_null() || !all.iter().any(|&t| t as *mut Task == task) {
-            continue;
+    for task in all.iter().map(|&t| unsafe { &*(t as *mut Task) }) {
+        let Some(stack) = task.stack.as_ref() else { continue };
+        let bounds = (stack.base as usize + GUARD, stack.top() as usize);
+        if let Some((frame, called)) = callers.iter().find_map(|caller| caller.call_on(bounds)) {
+            out.push((task.id, frame, called, bounds));
         }
-        // While the set is locked no task in it is freed.
-        let shown = unsafe { &*task };
-        let Some(stack) = shown.stack.as_ref() else { continue };
-        let deepest = (depth - 1).min(caller.frames.len() - 1);
-        let (frame, called) =
-            (caller.frames[deepest].load(Ordering::Relaxed), caller.returns[deepest].load(Ordering::Relaxed));
-        out.push((shown.id, frame, called, (stack.base as usize + GUARD, stack.top() as usize)));
     }
     out.sort_by_key(|(id, ..)| *id);
     out
@@ -473,8 +554,7 @@ pub(crate) fn waiting() -> Vec<(u64, &'static str, usize, (usize, usize))> {
 }
 
 /// The runtime's lock at `address`, of those a copy of the process may wait
-/// for (`crate::debugger::copy`): those `copy_locks` takes, and the
-/// scheduler's queue.
+/// for (`crate::debugger::copy`): those `copy_locks` takes.
 pub(crate) fn lock_named(address: usize) -> Option<String> {
     fn at<T>(lock: &'static T, address: usize) -> bool {
         let start = lock as *const T as usize;
@@ -504,10 +584,10 @@ pub(crate) fn lock_named(address: usize) -> Option<String> {
 
 /// The locks the copy that reads a dump's values may take, held across
 /// its making so that it finds them free, as `fork_copy` holds its own:
-/// the lists `standing` takes before the copy's first line, and what a
-/// free or an allocation of the copy takes, the positions of long texts,
-/// the objects a debug build follows and the chunks the threads share for
-/// regions. Each is let go on both sides. All come within one wait,
+/// the lists and the scheduler's queue, which `standing` takes before the
+/// copy's first line, and what a free or an allocation of the copy takes,
+/// the positions of long texts, the objects a debug build follows and the
+/// chunks the threads share for regions. Each is let go on both sides. All come within one wait,
 /// `within`, as nothing on a crash's path waits for a lock without a
 /// deadline; one that another thread keeps past it makes no copy, which
 /// would wait for it forever, and its address says which, to be named
@@ -516,15 +596,15 @@ pub(crate) fn lock_named(address: usize) -> Option<String> {
 /// In the order the runtime takes them elsewhere, so that holding some
 /// while waiting for the next closes no ring with another thread: the
 /// tasks' shards first, which `cancel_by_id` and `abandon` hold as they
-/// take the scheduler's queue; then the lists of the threads that run
-/// Tondo code and of those in calls of C, which the queue's holders take
-/// (`fork_copy`, the checker's look), and whose own holders take neither a
-/// shard nor the queue; then what a free or an allocation takes, which a
+/// take the scheduler's queue; then the queue; then the lists of the threads
+/// that run Tondo code and of those in calls of C, which the queue's holders
+/// take (`fork_copy`, the checker's look), and whose own holders take neither
+/// a shard nor the queue; then what a free or an allocation takes, which a
 /// holder of any of those may do. In arrays, as an allocation while a
 /// shard of the objects is held could want to track itself in it.
 ///
-/// The lists only with `lists`: a logpoint's copy shows its own frame
-/// alone, and takes what a free or an allocation takes, not the lists.
+/// The lists and the queue only with `lists`: a logpoint's copy shows its own
+/// frame alone, and takes what a free or an allocation takes, not those.
 pub(crate) fn copy_locks(within: Duration, lists: bool) -> Result<impl Sized, usize> {
     fn held<T>(lock: &'static Mutex<T>, waiting: Waiting) -> Result<MutexGuard<'static, T>, usize> {
         held_within(lock, waiting).ok_or(lock as *const Mutex<T> as usize)
@@ -538,11 +618,12 @@ pub(crate) fn copy_locks(within: Duration, lists: bool) -> Result<impl Sized, us
     let _quiet = crate::heap::Quiet::enter();
     let waiting = Waiting::Until(Instant::now() + within);
     let mut shards: [Option<MutexGuard<'static, Tasks>>; SHARDS] = [const { None }; SHARDS];
-    let (mut in_tondo, mut callers) = (None, None);
+    let (mut queue, mut in_tondo, mut callers) = (None, None, None);
     if lists {
         for (slot, shard) in shards.iter_mut().zip(&TASKS) {
             *slot = Some(held(&shard.0, waiting)?);
         }
+        queue = Some(held(&QUEUE, waiting)?);
         in_tondo = Some(held(&IN_TONDO, waiting)?);
         callers = Some(held(&CALLERS, waiting)?);
     }
@@ -552,7 +633,7 @@ pub(crate) fn copy_locks(within: Duration, lists: bool) -> Result<impl Sized, us
         false => None,
     };
     let chunks = crate::regions::shared_held(waiting)?;
-    Ok((shards, in_tondo, callers, positions, objects, chunks))
+    Ok((shards, queue, in_tondo, callers, positions, objects, chunks))
 }
 
 #[cfg(test)]
@@ -653,12 +734,14 @@ mod tests {
         let named = format!("slot {last} of the positions of long texts (POSITIONS)");
         let copy = || copy_locks(Duration::from_millis(50), true).map(drop).map_err(lock_named);
         let positions = &crate::strings::POSITIONS[..last];
-        let earlier = [names(&TASKS), names([&IN_TONDO]), names([&CALLERS]), names(positions)].concat();
+        let earlier =
+            [names(&TASKS), names([&QUEUE]), names([&IN_TONDO]), names([&CALLERS]), names(positions)].concat();
         assert_eq!(named_while_kept(copy, &earlier), Err(Some(named.clone())));
         let waiting = Waiting::Until(Instant::now() + Duration::from_secs(10));
         for shard in &TASKS {
             assert!(held_within(&shard.0, waiting).is_some(), "a shard of the tasks stayed held");
         }
+        assert!(held_within(&QUEUE, waiting).is_some(), "QUEUE stayed held");
         assert!(held_within(&IN_TONDO, waiting).is_some(), "IN_TONDO stayed held");
         assert!(held_within(&CALLERS, waiting).is_some(), "CALLERS stayed held");
         for slot in &crate::strings::POSITIONS[..crate::strings::POSITION_SLOTS - 1] {
@@ -666,6 +749,38 @@ mod tests {
         }
         go.0.send(()).unwrap();
         holder.join().unwrap();
+    }
+
+    /// `standing` takes the scheduler's queue in a dump's copy, as programs
+    /// hold it at every moment: held by another thread as the copy is made, it
+    /// would stay so in the copy, with nobody to let it go.
+    #[test]
+    fn a_dumps_copy_holds_the_scheduler_s_queue() {
+        let _one = super::super::stop::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (taken, go) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+        let holder = std::thread::spawn(move || {
+            let _held = queue();
+            taken.0.send(()).unwrap();
+            let _ = go.1.recv();
+        });
+        taken.1.recv().unwrap();
+        let copy = || copy_locks(Duration::from_millis(50), true).map(drop).map_err(lock_named);
+        let named = named_while_kept(copy, &names(&TASKS));
+        go.0.send(()).unwrap();
+        holder.join().unwrap();
+        assert_eq!(named, Err(Some("the scheduler's queue (QUEUE)".to_string())));
+    }
+
+    /// A call of a thread of C whose stack is not known says why: the system
+    /// did not tell, or another thread kept the list, which is over soon.
+    #[test]
+    fn a_stack_not_known_says_why() {
+        let _one = super::super::stop::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        // Never read as a task: only its address is.
+        let call = std::ptr::without_provenance_mut::<Task>(0x1000);
+        assert_eq!(call_stack(call), Err(Unseen::Bounds));
+        let _held = super::super::threads::EVERY_KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(call_stack(call), Err(Unseen::Threads));
     }
 
     /// A logpoint's copy takes none of the lists, which another thread may

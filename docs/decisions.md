@@ -9393,9 +9393,10 @@ of the tasks takes itself again while a task is between the queue and the
 worker about to run it, and gave up after 100 ms by the clock; a worker
 stopped there, with a stop of the whole process during the snapshot's
 retries, used the time up with no try made, and profile_tasks_sleeping.to
-saw a task shown nowhere once in five runs. The snapshot now makes a
+saw a task shown nowhere once in five runs. The snapshot then made a
 thousand tries, about as long when the process runs and none lost when it
-stands.
+stands, and since 2026-12-22 waits for no worker once it stopped the world
+([below](#in-a-stopped-world-every-task-has-a-place)).
 
 It does not reach the retirement of a worker put beside when the one it
 stood by goes idle still marked, which the mutation run left without a
@@ -11601,8 +11602,9 @@ lets them go before `standing()` takes the lists again. They come in the
 order the runtime takes them elsewhere, so that holding some while
 waiting for the next closes no ring with another thread: the tasks'
 shards first, which `cancel_by_id` and `abandon` hold as they take the
-scheduler's queue; then IN_TONDO and CALLERS, which the queue's holders
-take, and whose own holders take neither a shard nor the queue; then what
+scheduler's queue; then the queue (QUEUE), which `standing()` reads too
+since 2026-12-22, for the tasks that wait on their thread; then IN_TONDO and
+CALLERS, which the queue's holders take, and whose own holders take neither a shard nor the queue; then what
 a free takes, which a holder of any of those may do. The guards are kept
 in arrays, as an allocation while a shard of the objects is held could
 track itself in it. The wait is shared because nothing on the crash path
@@ -11630,15 +11632,14 @@ field says only that the copy was ended.
 
 What a cut copy can still be found waiting for is of three kinds. Held
 across its making, so that it finds them free: for a dump's copy the
-shards of the tasks, IN_TONDO and CALLERS, and for a dump's and a
+shards of the tasks, QUEUE, IN_TONDO and CALLERS, and for a dump's and a
 logpoint's the slots of the positions of long texts, the objects' shards
 where a debug build follows them, and the chunks' lock of regions; and
 the thread makes its block of diagnostics before, so that the copy's
 first allocation does not take the spare blocks' lock to make it there.
-Named and not held: the scheduler's queue (QUEUE), which the copy takes
-only when a value's `debug.View` starts or wakes a task, as a value shows
-its structure and no `Display` of the program runs there; and the lists,
-in a logpoint's copy, where a `debug.View` may read them. Neither held
+Named and not held: the lists and the queue in a logpoint's copy, where a
+`debug.View` may read them, or start or wake a task, as a value shows its
+structure and no `Display` of the program runs there. Neither held
 nor named, so that a cut copy says only the address its call waits on:
 the locks inside the allocators, mimalloc's and the system's, the
 collector's, which an allocation that finds no memory waits for, and
@@ -15782,3 +15783,50 @@ does not run it.
   it would leave one dump for each time a debugger goes back, which runs
   the replay again, and read the values of the program in a copy, which a
   replay with threads of C cannot make.
+
+## In a stopped world every task has a place
+
+A reload, a dump, the debugger and a profile of the tasks stop the world and
+ask where each task is. A task that a worker took off a queue and had not
+run was in no queue, on no thread and in no wait, so the snapshot asked
+again, a thousand times 100 µs apart, and then gave it no frame. A machine
+that leaves the worker unrun for longer gets that answer, and with the
+worker held there it comes every time, after 155 ms:
+
+- A reload that changes the shape of a type looks for the frames that keep
+  values it cannot convert, and refuses while there is one. It did not see
+  those of the task just taken, and patched the program over them, where a
+  value of one shape may reach code made for the other.
+- A profile had a task with no frame, which `profile_tasks_sleeping.to` met
+  five times in a month, four of them in CI.
+
+There is nothing to wait for. A stop of the world ends once no thread is in
+Tondo code, and a thread leaves it in the middle of a task only where it
+stands still, calls C or waits for a call of C's own. Each of those now says
+the task's place before it leaves. So in a stopped world a task at none of
+them has switched out, and its place is its last switch, however late its
+worker comes: it is `ready` there, or where it was spawned if it never ran.
+The snapshot of a stopped world is taken once and waits for no worker.
+
+- **What a pause says.** A thread that paused in the middle of a task, for a
+  profile of its own, a dump, a stop of the debugger's or a logpoint's hold,
+  did not say where, and was shown nowhere, or at its last switch with the
+  registers of then: 150 profiles that three tasks took at once had 149
+  tasks with no frame. It says its task and frame now, and takes them back
+  once it is in Tondo code again and not before.
+- **Whose call of C.** The task in a call of C was written only while a tool
+  watched the program, as it cost each call: with none, a profile the
+  program took of itself showed that task nowhere. The call already leaves
+  the frame that made it, which lies on its task's stack: that says whose it
+  is, and no call writes it.
+- **What a reload still refuses.** A call from a thread of C whose stack's
+  bounds the system does not tell, or whose thread was not found in time as
+  another kept the list. The reload refuses each saying which, and `tondo run --watch` starts the program again as on
+  any refusal, rather than leave it on the old code.
+- **With the world not stopped**, as when a task computes with no point to
+  stop at, the thousand tries stay, and a task may still be shown as running
+  with no frame: nothing then says that its worker did not run it meanwhile.
+
+Refused: a word for a task taken and not run. The snapshot would tell it
+from one ready only by a store at each switch, which every program would pay
+for a moment only a tool sees.
