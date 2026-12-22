@@ -47,6 +47,7 @@ Rvalue::TestMembers           - gives the runner a suite's functions, which hold
 Rvalue::TaskOp                cases/run/regions/tasks.to cases/run/regions/texts.to cases/run/regions/runtime_texts.to cases/run/regions/runtime_texts_io.to cases/run/regions/runtime_texts_formats.to cases/run/regions/runtime_texts_system.to cases/run/regions/runtime_texts_library.to cases/run/regions/runtime_arrays.to cases/run/regions/runtime_arrays_natives.to
 Rvalue::Select                cases/run/regions/tasks.to
 Rvalue::Cancelled             - gives a Bool
+Rvalue::Started               - gives a Bool
 Rvalue::Unwinding             - gives a Bool
 Rvalue::UnwindingOwn          - gives a Bool
 Rvalue::Restart               - live builds only, which have no regions
