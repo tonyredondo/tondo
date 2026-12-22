@@ -414,6 +414,100 @@ test theLastCallLetsTheOwnerCommit {
 }
 "#;
 
+/// An owner cancelled while it waits for a call drains again in the
+/// cleanup, and the rollback goes only after the call. Nothing else keeps
+/// the call out of the next transaction of the same connection.
+const DRAIN: &str = r#"
+import std.sql
+import std.sync
+import std.testing
+
+type Server = {
+    ran: sync.Mutex[Array[String]]
+    closed: sync.Atomic[Int]
+}
+
+fn driver(server: Server): sql.Driver {
+    sql.Driver {
+        system: "recording"
+        placeholder: _ => "?"
+        identifier: name => name
+        place: _ => ("recording", none)
+        connect: (_: String): sql.Connection ! sql.SqlError {
+            sql.Connection {
+                run: (statement): sql.Outcome ! sql.SqlError {
+                    server.ran.update(ran => ran.push(statement.text))
+                    sql.Outcome { columns: [], rows: [], affected: 0, lastId: none }
+                }
+                close: () {
+                    _ = server.closed.add(1)
+                }
+            }
+        }
+    }
+}
+
+// The call is not the owner's child, so that no cancellation reaches it.
+fn call(given: Receiver[sql.Database]) {
+    let tx = given.receive() ?? panic("no transaction")
+    _ = tx.execute("late")
+}
+
+fn work(db: sql.Database, give: Sender[sql.Database], entered: Receiver[Unit]) {
+    _ = db.transaction(
+        (tx): !sql.SqlError {
+            give.send(tx)
+            _ = entered.receive()
+        },
+    )
+}
+
+fn stop(job: Join[Unit]) {
+    job.cancel()
+}
+
+test cancelledWhileItDrains {
+    let result = testing.withVirtualTime(
+        (clock): !sql.SqlError {
+            let server = Server { ran: sync.Mutex([]), closed: sync.Atomic(0) }
+            let gate = sync.Semaphore(1)
+            let held = gate.acquire()
+            let (inside, entered) = channel[Unit](1)
+            var db = sql.open("recording:", connections: 1, driver: driver(server))?
+            db.use(
+                (statement, next) {
+                    if statement.text == "late" {
+                        inside.send(())
+                        gate.acquire().release()
+                    }
+                    next(statement)?
+                },
+            )
+            let (give, given) = channel[sql.Database](1)
+            let late = spawn call(given)
+            let job = spawn work(db, give, entered)
+            clock.settle()
+            let stopping = spawn stop(job)
+            clock.settle()
+            assert(server.ran.get() == ["BEGIN"], "the rollback did not wait for the call")
+            assert(server.closed.load() == 0)
+            held.release()
+            stopping.wait()
+            late.wait()
+            assert(server.ran.get() == ["BEGIN", "late", "ROLLBACK"])
+            db.transaction(
+                (tx): !sql.SqlError {
+                    _ = tx.execute("after")?
+                },
+            )?
+            assert(server.ran.get() == ["BEGIN", "late", "ROLLBACK", "BEGIN", "after", "COMMIT"])
+            assert(server.closed.load() == 0, "the connection was not kept")
+        },
+    )
+    assert(result.isOk())
+}
+"#;
+
 /// Runs the tests of a package, each of which has to pass.
 fn passes(name: &str, program: &str, options: &[&str], tests: &[&str]) {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -447,6 +541,11 @@ fn a_boundary_never_sent_leaves_the_connection() {
 #[test]
 fn the_last_call_wakes_the_owner() {
     passes("sql-departure", DEPARTURE, &["--schedules", "all:200"], &["theLastCallLetsTheOwnerCommit"]);
+}
+
+#[test]
+fn a_cancelled_drain_waits_again() {
+    passes("sql-drain", DRAIN, &[], &["cancelledWhileItDrains"]);
 }
 
 /// Waits for the server of a URL to take connections, as a container that
