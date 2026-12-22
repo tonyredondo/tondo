@@ -59,7 +59,8 @@
 //! build counts the lines it runs, the standard library's too, and each case
 //! leaves in a directory of its own what its counters count and their counts
 //! (docs/refactor.md, 0.1). With `TONDO_CASES_SHARD=k/n`, only the k-th of
-//! n shares of the cases runs, so that jobs of CI split a mode between them.
+//! n shares of the cases runs, in a directory of its own, so that jobs of CI
+//! split a mode between them and `tests.sh` runs two shares side by side.
 //! With `TONDO_CASES_TWICE`, each case is only built, with the body of its
 //! `main` run twice, each turn under a `recover`: a statement then runs again
 //! after a panic left it halfway, and the check of the MIR that a debug
@@ -1047,25 +1048,28 @@ fn run_all(mut paths: Vec<PathBuf>, name: &str, extra: &[String]) {
     );
     if let Some(only) = std::env::var("TONDO_CASES_ONLY").ok().filter(|only| !only.is_empty()) {
         paths.retain(|path| path.to_string_lossy().contains(&only));
-        if paths.is_empty() {
-            return;
-        }
     }
     // Empty, as a workflow gives a value its job does not have, it shares
     // nothing out.
+    let mut name = name.to_string();
     if let Some(shard) = std::env::var("TONDO_CASES_SHARD").ok().filter(|shard| !shard.is_empty()) {
         let parsed = shard.split_once('/').and_then(|(k, n)| Some((k.parse().ok()?, n.parse().ok()?)));
         let Some((k, n)) = parsed.filter(|&(k, n)| (1..=n).contains(&k)) else {
             panic!("TONDO_CASES_SHARD is k/n, with k from 1 to n, not {shard}")
         };
         paths = share(paths, k, n);
+        name = format!("{name}-{k}of{n}");
+    }
+    // None holds the text asked for, or none of those is of this share.
+    if paths.is_empty() {
+        return;
     }
     // How many ran, even when they pass, to compare one way of running them
     // with another.
     use std::io::Write;
     let _ = writeln!(std::io::stderr(), "{name}: {} to run", paths.len());
 
-    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join(&name);
     let _held = hold(&scratch);
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();

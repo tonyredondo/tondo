@@ -4,30 +4,57 @@
 # package's directory, as cargo runs it, the longest first; each says when
 # it starts, so that one that hangs shows, and its output comes whole once
 # it ends. A binary is one process, as under cargo, which the tests that
-# take ports and directories by process rely on.
+# take ports and directories by process rely on, but the cases': theirs is
+# two, each with half of the cases (`TONDO_CASES_SHARD`), in a directory of
+# its own and under a watch of its own.
 set -u
 at_once=${1:-2}
+if [ -n "${TONDO_CASES_SHARD:-}" ]; then
+    echo "tests.sh shares the cases out by itself: run it without TONDO_CASES_SHARD=$TONDO_CASES_SHARD," \
+        "or that share alone with cargo test --workspace --test cases" >&2
+    exit 1
+fi
+# The tests of the cases' binary that share out what they run: the first
+# half's process runs every test, the second one these alone. `workflows.rs`
+# holds the list to the tests that do.
+shared="cases projects vectors_at_the_level_of_avx2"
 work=$(mktemp -d)
 cargo test --workspace --no-run --message-format=json-render-diagnostics > "$work/built" || exit 1
 jq -r 'select(.profile.test == true and .executable != null)
     | (.manifest_path | rtrimstr("Cargo.toml")) + " " + .executable' "$work/built" > "$work/all" || exit 1
+# Each line is the share it runs, or whole, its directory and the binary.
 # The longest of x86's: the cases, then the tests of `tondo test` and of
 # the tools that observe a program.
 {
-    grep -E '/(cases|testing|observe)-[0-9a-f]+$' "$work/all"
-    grep -vE '/(cases|testing|observe)-[0-9a-f]+$' "$work/all"
+    for half in 1/2 2/2; do grep -E '/cases-[0-9a-f]+$' "$work/all" | sed "s|^|$half |"; done
+    grep -E '/(testing|observe)-[0-9a-f]+$' "$work/all" | sed 's/^/whole /'
+    grep -vE '/(cases|testing|observe)-[0-9a-f]+$' "$work/all" | sed 's/^/whole /'
 } > "$work/order"
-# How long a binary may run, in seconds. A test that hangs ends by a limit of
-# its own, so this only catches a binary that stands as a whole, and it is
-# half as much again as the longest take on a slow runner. The musl job of
-# x86-64, in four runs of December 2026: the cases took 1,284, 1,603, 1,549
-# and over 1,800 s, where the bound was 1,800 and cut them while they still
-# built one case after another, and the tests of `tondo test` 1,620, 1,626,
-# 1,362 and 1,762. They grow with the suite, so one that passes two thirds of
-# it is a warning of the run: the time to split it, before it is red. A job
-# that runs this has a timeout-minutes that leaves the last binary to start
-# its whole bound, or the watchdog could not say what hung. TESTS_CAP sets
-# another, to try the watchdog.
+# The name a line of these goes by: the binary's, and which half.
+name_of() {
+    case ${1%% *} in
+        whole) basename "${1##* }" ;;
+        *) echo "$(basename "${1##* }")-$(echo "${1%% *}" | sed 's|/|of|')" ;;
+    esac
+}
+# The command that runs alone what a line of these ran.
+alone() {
+    case ${1%% *} in
+        1/2) echo "TONDO_CASES_SHARD=1/2 cargo test --workspace --test cases" ;;
+        2/2) echo "TONDO_CASES_SHARD=2/2 cargo test --workspace --test cases -- --exact $shared" ;;
+    esac
+}
+# How long a binary may run, in seconds. A test that hangs ends by a limit
+# of its own, so this only catches a binary that stands as a whole, and it
+# is half as much again as the longest take on a slow runner. The musl job
+# of x86-64, in four runs of December 2026: the cases, one process then,
+# took 1,284, 1,603, 1,549 and over 1,800 s, where the bound was 1,800 and
+# cut them while they still built one case after another, and the tests of
+# `tondo test` 1,620, 1,626, 1,362 and 1,762. They grow with the suite, so
+# one that passes two thirds of it is a warning of the run: the time to
+# split it, before it is red. A job that runs this has a timeout-minutes
+# that leaves the last binary to start its whole bound, or the watchdog
+# could not say what hung. TESTS_CAP sets another, to try the watchdog.
 cap=${TESTS_CAP:-2700}
 # On Linux a watchdog ends a binary, in a process group of its own, that
 # runs past that bound or holds past its share of the machine's memory,
@@ -39,13 +66,22 @@ share=
 if [ -r /proc/meminfo ] && command -v setsid > /dev/null; then
     share=$(awk -v at_once="$at_once" '/MemTotal/ { print int($2 * 0.6 / at_once) }' /proc/meminfo)
 fi
-export work share cap
-tr '\n' '\0' < "$work/order" | xargs -0 -n 1 -P "$at_once" sh -c '
-    dir=${1% *} test=${1##* } name=$(basename "${1##* }")
+export work share cap shared
+while read -r line; do printf '%s %s\0' "$(name_of "$line")" "$line"; done < "$work/order" |
+    xargs -0 -n 1 -P "$at_once" sh -c '
+    name=${1%% *} line=${1#* }
+    half=${line%% *} line=${line#* }
+    dir=${line% *} test=${line##* }
+    set --
+    if [ "$half" != whole ]; then
+        export TONDO_CASES_SHARD="$half"
+        # The names of tests, one word each.
+        [ "$half" = 1/2 ] || set -- --exact $shared
+    fi
     echo "started $name"
     start=$(date +%s)
     if [ -n "$share" ]; then
-        (cd "$dir" && exec setsid "$test") >> "$work/$name.log" 2>&1 &
+        (cd "$dir" && exec setsid "$test" "$@") >> "$work/$name.log" 2>&1 &
         pid=$!
         page=$(($(getconf PAGESIZE) / 1024))
         # The processes of its group: the id, parent, state and KiB held of
@@ -151,7 +187,7 @@ tr '\n' '\0' < "$work/order" | xargs -0 -n 1 -P "$at_once" sh -c '
         done
         wait "$pid"
     else
-        (cd "$dir" && "$test") > "$work/$name.log" 2>&1
+        (cd "$dir" && "$test" "$@") > "$work/$name.log" 2>&1
     fi
     code=$?
     echo $code > "$work/$name.code"
@@ -167,10 +203,12 @@ tr '\n' '\0' < "$work/order" | xargs -0 -n 1 -P "$at_once" sh -c '
 ' tests
 status=0
 while read -r line; do
-    name=$(basename "${line##* }")
+    name=$(name_of "$line")
     code=$(cat "$work/$name.code" 2>/dev/null || echo missing)
     if [ "$code" != 0 ]; then
         echo "failed: $name ($code)"
+        again=$(alone "$line")
+        [ -z "$again" ] || echo "that half alone: $again"
         grep -E '^test .* FAILED$|panicked at' "$work/$name.log" | head -20
         status=1
     fi

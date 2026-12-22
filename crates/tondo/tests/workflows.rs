@@ -238,3 +238,46 @@ fn a_secret_elsewhere_and_a_token_that_writes_are_refused() {
         assert!(!only_reads(&signs.replace(from, to)), "{to}");
     }
 }
+
+/// The functions of a source that call `callee`, but itself, by the lines
+/// at which one starts, in order.
+fn callers(source: &str, callee: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut within = "";
+    for line in source.lines().filter(|line| !line.trim_start().starts_with("//")) {
+        if let Some(signature) = line.strip_prefix("fn ") {
+            within = signature.split(['(', '<']).next().unwrap();
+        }
+        if within != callee && line.contains(&format!("{callee}(")) && found.last().is_none_or(|last| last != within) {
+            found.push(within.to_string());
+        }
+    }
+    found
+}
+
+/// `tests.sh` runs the cases' binary as two processes, each with half of
+/// the cases, and the second runs only the tests that share out what they
+/// run. One that did and was not of its list would run its first half alone,
+/// and nothing would say that the other never ran.
+#[test]
+fn the_second_half_of_the_cases_runs_every_test_that_shares() {
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut shares = callers(&std::fs::read_to_string(tests.join("cases.rs")).unwrap(), "run_all");
+    let script = tests.join("../../../.github/scripts/tests.sh");
+    let script = std::fs::read_to_string(script).unwrap();
+    let list = script.lines().find_map(|line| line.strip_prefix("shared=\"")?.strip_suffix('"')).unwrap();
+    let mut listed: Vec<&str> = list.split(' ').collect();
+    shares.sort();
+    listed.sort();
+    assert_eq!(
+        shares, listed,
+        "the tests of cases.rs that call `run_all`, and the list `shared` of .github/scripts/tests.sh, which names them"
+    );
+}
+
+#[test]
+fn a_function_calls_what_its_lines_name() {
+    let source = "fn all(paths: u8) {\n}\n\n#[test]\nfn one() {\n    all(1);\n    all(2);\n}\n\n\
+                  fn two() {\n    // all(1)\n}\n\nfn three() {\n    if x { all(3) }\n}\n";
+    assert_eq!(callers(source, "all"), ["one", "three"]);
+}
