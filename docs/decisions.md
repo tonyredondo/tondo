@@ -5280,8 +5280,13 @@ write is not enough, as another writer of the same pipe may fill it in between; 
 the output's own flag change, which every process that has it shares. So a socket is
 told not to wait at each write, and a pipe or a terminal is opened again with a flag of
 its own, or the write alone is told so where it may not be opened. Where neither is
-allowed, as with the terminal of another user, the output waits for the next delivery,
-as it did.
+allowed, as with the terminal of another user, or a pipe or a socket on macOS, whose
+`send` takes the flag and waits all the same, the output waits for the next delivery, as
+it did. A debug build and a live one deliver at each line, and at
+a stop what `print` left without its end, the same way. A stop delivers nothing in a run
+that is recorded or replayed: each write of the program is in the recording with its
+length, and a stop that took bytes from the next one, in one run and not in the other,
+would end the replay there. What `print` left shows with its line then.
 
 ## A request is followed by inheritance
 

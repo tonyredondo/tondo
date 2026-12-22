@@ -5145,6 +5145,79 @@ fn a_replay_names_the_recordings_of_children() {
     assert!(output.contains("child.to:5") && output.contains("child got [hi]"), "{output}");
 }
 
+/// A stop in the middle of a line the program prints takes nothing from its
+/// recording nor from its replay (decision 464): a run stopped there while
+/// it was recorded replays to its end, and so does one stopped there as it
+/// is replayed, back over the line and on again, with each part shown once.
+#[test]
+fn a_stop_in_the_middle_of_a_line_replays_whole() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-line");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = "import std.console\n\nfn main() {\n    console.eprintln(\"ready\")\n    \
+        var n = console.readLine().map(line => line.length()) ?? 0\n    console.print(\"half {n}\")\n    n += 1\n    \
+        console.println(\", rest {n}\")\n    console.println(\"end {n + 1}\")\n}\n";
+    std::fs::write(dir.join("line.to"), program).unwrap();
+    let printed = "half 2, rest 3\nend 4\n";
+    for stopped in [false, true] {
+        let mut recorder = Started::new(
+            common::command(env!("CARGO_BIN_EXE_tondo"))
+                .args(["run", "--record", "run", "line.to"])
+                .current_dir(&dir)
+                .env("TONDO_DIAGNOSTICS", "1")
+                .stdin(Stdio::piped())
+                .stdout(std::fs::File::create(dir.join("printed")).unwrap())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut errors = BufReader::new(recorder.stderr.take().unwrap());
+        let mut said = String::new();
+        while !said.ends_with("ready\n") {
+            assert!(errors.read_line(&mut said).unwrap() > 0, "{said}");
+        }
+        let adapter = stopped.then(|| {
+            let program = *children(recorder.id()).first().expect("the recorded program");
+            let mut adapter = Adapter::start();
+            adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+            adapter.ask("attach", json!({ "processId": program, "cwd": dir }));
+            let source = json!({ "path": dir.join("line.to") });
+            adapter.ask("setBreakpoints", json!({ "source": source, "breakpoints": [{ "line": 7 }] }));
+            adapter.ask("configurationDone", json!({}));
+            adapter
+        });
+        recorder.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+        if let Some(mut adapter) = adapter {
+            let stop = adapter.until("stopped");
+            assert_eq!(stop["reason"], "breakpoint", "{stop}");
+            adapter.ask("continue", json!({ "threadId": stop["threadId"] }));
+            adapter.until("terminated");
+        }
+        assert!(recorder.wait().unwrap().success());
+        assert_eq!(std::fs::read_to_string(dir.join("printed")).unwrap(), printed);
+        for script in ["continue\n", "break line.to:7\ncontinue\nback 1\nnext\nnext\ncontinue\n"] {
+            let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"))
+                .args(["debug", "--replay", "run"])
+                .current_dir(&dir)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            debugger.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+            let said = common::ended(debugger, "the replay's debugger");
+            let said = String::from_utf8_lossy(&said.stdout) + String::from_utf8_lossy(&said.stderr);
+            assert!(!said.contains("the replay ends here"), "stopped {stopped}, {script:?}: {said}");
+            for part in ["half 2", ", rest 3\n", "end 4\n"] {
+                assert_eq!(said.matches(part).count(), 1, "stopped {stopped}, {script:?}, {part:?}: {said}");
+            }
+        }
+    }
+}
+
 /// In a replay, `reverse`, `back` and `why` go back by running the
 /// recording again, from a checkpoint where the program stopped before, to
 /// the program as it was there, every value of it.
@@ -8539,6 +8612,57 @@ fn what_was_printed_before_a_stop_is_out_when_its_tool_hears_of_it() {
                 let mut stops = StopHere::start(dir, workers, output.into());
                 let _tool = stops.stopped();
                 assert_eq!(std::fs::read_to_string(&printed).unwrap(), "before the stop", "{workers} workers");
+            });
+        }
+    });
+}
+
+/// The same in a debug build and a live one, whose output is delivered at
+/// each line: the part of a line before the breakpoint is out too.
+#[test]
+fn what_was_printed_before_a_stop_is_out_in_a_debug_build_and_a_live_one() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let program = "import std.console\nimport std.tasks\n\n\
+        fn works() {\n    for true {\n        tasks.checkpoint()\n    }\n}\n\n\
+        fn main() {\n    console.eprintln(\"ready\")\n    let _ = console.readLine()\n    spawn detached works()\n    \
+        console.print(\"before the stop\")\n    console.println(\", after it\")\n}\n";
+    std::thread::scope(|scope| {
+        for how in ["--debug", "--live"] {
+            scope.spawn(move || {
+                let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("stop-printed{how}"));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("stops.to"), program).unwrap();
+                let printed = dir.join("printed");
+                // `tondo run` becomes the program it runs.
+                let mut running = Started::new(
+                    common::command(env!("CARGO_BIN_EXE_tondo"))
+                        .args(["run", how, "stops.to"])
+                        .current_dir(&dir)
+                        .env("TONDO_DIAGNOSTICS", "1")
+                        .stdin(Stdio::piped())
+                        .stdout(std::fs::File::create(&printed).unwrap())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                        .unwrap(),
+                );
+                let mut errors = BufReader::new(running.stderr.take().unwrap());
+                let mut said = String::new();
+                while !said.ends_with("ready\n") {
+                    assert!(errors.read_line(&mut said).unwrap() > 0, "{how}: {said}");
+                }
+                let mut adapter = Adapter::start();
+                adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+                adapter.ask("attach", json!({ "processId": running.id(), "cwd": dir }));
+                let source = json!({ "path": dir.join("stops.to") });
+                adapter.ask("setBreakpoints", json!({ "source": source, "breakpoints": [{ "line": 15 }] }));
+                adapter.ask("configurationDone", json!({}));
+                running.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+                let stop = adapter.until("stopped");
+                assert_eq!(stop["reason"], "breakpoint", "{how}: {stop}");
+                assert_eq!(std::fs::read_to_string(&printed).unwrap(), "before the stop", "{how}");
             });
         }
     });

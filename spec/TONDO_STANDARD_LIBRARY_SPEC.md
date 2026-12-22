@@ -8504,8 +8504,9 @@ let captured = buffer.text()?
   llena, en cada línea si es una terminal o el programa es un build de
   depuración o vivo, cuando el programa se queda sin nada que hacer, antes de
   leer la entrada, al terminar el programa y antes de que una tarea se pare en
-  un breakpoint, en cuanto la salida lo admita sin esperar; un programa nunca
-  necesita llamar a `flush`. La salida
+  un breakpoint, en cuanto la salida lo admita sin esperar (no en una
+  ejecución que se graba o se reproduce); un programa nunca necesita llamar a
+  `flush`. La salida
   de error no se acumula. `flush` entrega lo pendiente de la salida actual y
   devuelve el primer fallo de entrega ocurrido desde el anterior `flush`.
 - Un fallo de entrega que el programa no observe se reporta al terminar en

@@ -2314,6 +2314,7 @@ pub(super) fn hold(mut state: std::sync::MutexGuard<'static, State>, mut stop: S
     state.code.extend(code.map(|(_, address)| (task, address)));
     if let Some(why) = why {
         stop.why = why;
+        crate::console::flush_stdout_ready();
         tell(&stopped_event(&stop));
         state.stopped = Some(stop.clone());
         state.mode = Mode::Run;

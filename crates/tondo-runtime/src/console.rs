@@ -62,7 +62,6 @@ impl Output {
     /// Delivers to `fd`, the standard output, what it takes without waiting
     /// for its reader. The rest stays, first in order, for the next
     /// delivery, which also meets the failure if there is one.
-    #[cfg(target_os = "linux")]
     fn deliver_ready(&mut self, fd: i32) {
         if self.failed.is_some() || (self.buffer.is_empty() && self.late.is_empty()) {
             return;
@@ -304,9 +303,13 @@ pub fn flush_stdout() {
 
 /// Delivers what the program printed before a task of it stops at a
 /// breakpoint, as far as the output takes it without waiting for its reader:
-/// that may be the tool that waits for the stop.
-#[cfg(target_os = "linux")]
+/// that may be the tool that waits for the stop. Nothing in a run that is
+/// recorded or replayed: the program's own next write would then have fewer
+/// bytes than in the other, where no stop came there.
 pub(crate) fn flush_stdout_ready() {
+    if super::replay::on() {
+        return;
+    }
     if let Some(mut out) = stdout_unless_full(libc::STDOUT_FILENO) {
         out.deliver_ready(libc::STDOUT_FILENO);
     }
@@ -317,7 +320,6 @@ pub(crate) fn flush_stdout_ready() {
 /// when the output takes no more. What it holds then goes before the rest,
 /// and the rest with the next delivery. Nothing wakes this wait, so it asks
 /// at a pace; its cap bounds a holder that waits for something else.
-#[cfg(target_os = "linux")]
 fn stdout_unless_full(fd: i32) -> Option<std::sync::MutexGuard<'static, Output>> {
     const CAP: std::time::Duration = std::time::Duration::from_secs(1);
     let asked = std::time::Instant::now();
@@ -339,34 +341,25 @@ fn stdout_unless_full(fd: i32) -> Option<std::sync::MutexGuard<'static, Output>>
 /// flag of `fd` itself, which every process with that output shares: a pipe
 /// or a terminal is opened again, for a flag of its own, or, where it may not
 /// be, as one another user made, the write alone is told not to wait. What
-/// allows neither takes nothing here. A file has no reader to wait for.
-#[cfg(target_os = "linux")]
+/// allows neither, as a pipe or a socket on macOS, takes nothing here. A file has no
+/// reader to wait for.
 fn write_ready(fd: i32, bytes: &[u8]) -> usize {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::AsRawFd;
     let mut about: libc::stat = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstat(fd, &mut about) } != 0 {
         return 0;
     }
     let kind = about.st_mode & libc::S_IFMT;
-    let own = (kind == libc::S_IFIFO || kind == libc::S_IFCHR).then(|| {
-        let path = std::ffi::CString::new(format!("/proc/self/fd/{fd}")).unwrap();
-        let flags = libc::O_WRONLY | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
-        let own = unsafe { libc::open(path.as_ptr(), flags) };
-        (own >= 0).then(|| unsafe { OwnedFd::from_raw_fd(own) })
-    });
+    let own = (kind == libc::S_IFIFO || kind == libc::S_IFCHR).then(|| opened_again(fd));
     let mut written = 0;
     while written < bytes.len() {
-        let (at, left) = (bytes[written..].as_ptr().cast_mut().cast::<libc::c_void>(), bytes.len() - written);
+        let left = &bytes[written..];
+        let (at, length) = (left.as_ptr().cast::<libc::c_void>(), left.len());
         let count = match &own {
-            Some(Some(own)) => unsafe { libc::write(own.as_raw_fd(), at, left) },
-            Some(None) => unsafe {
-                let part = libc::iovec { iov_base: at, iov_len: left };
-                libc::syscall(libc::SYS_pwritev2, fd, &part, 1, -1_i64, -1_i64, libc::RWF_NOWAIT) as isize
-            },
-            None if kind == libc::S_IFSOCK => unsafe {
-                libc::send(fd, at, left, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL)
-            },
-            None => unsafe { libc::write(fd, at, left) },
+            Some(Some(own)) => unsafe { libc::write(own.as_raw_fd(), at, length) },
+            Some(None) => write_alone_ready(fd, left),
+            None if kind == libc::S_IFSOCK => send_ready(fd, left),
+            None => unsafe { libc::write(fd, at, length) },
         };
         match count {
             1.. => written += count as usize,
@@ -376,6 +369,53 @@ fn write_ready(fd: i32, bytes: &[u8]) -> usize {
         }
     }
     written
+}
+
+/// One send to the socket `fd` that does not wait, where the system has it:
+/// macOS takes `MSG_DONTWAIT` and waits for the reader all the same.
+#[cfg(target_os = "linux")]
+fn send_ready(fd: i32, bytes: &[u8]) -> isize {
+    unsafe { libc::send(fd, bytes.as_ptr().cast(), bytes.len(), libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn send_ready(fd: i32, bytes: &[u8]) -> isize {
+    write_alone_ready(fd, bytes)
+}
+
+/// The pipe or terminal of `fd` opened again, with a flag of its own not to
+/// wait: by its descriptor's path on Linux, and elsewhere, where that path
+/// gives the same opening, a terminal by its name.
+fn opened_again(fd: i32) -> Option<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    #[cfg(target_os = "linux")]
+    let path = std::ffi::CString::new(format!("/proc/self/fd/{fd}")).ok()?;
+    #[cfg(not(target_os = "linux"))]
+    let path = {
+        let mut name = [0; 256];
+        if unsafe { libc::ttyname_r(fd, name.as_mut_ptr(), name.len()) } != 0 {
+            return None;
+        }
+        unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }.to_owned()
+    };
+    let flags = libc::O_WRONLY | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
+    let own = unsafe { libc::open(path.as_ptr(), flags) };
+    (own >= 0).then(|| unsafe { std::os::fd::OwnedFd::from_raw_fd(own) })
+}
+
+/// One write to `fd` that does not wait, where the system has it: -1 where
+/// it does not.
+#[cfg(target_os = "linux")]
+fn write_alone_ready(fd: i32, bytes: &[u8]) -> isize {
+    let part = libc::iovec { iov_base: bytes.as_ptr().cast_mut().cast(), iov_len: bytes.len() };
+    unsafe { libc::syscall(libc::SYS_pwritev2, fd, &part, 1, -1_i64, -1_i64, libc::RWF_NOWAIT) as isize }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn write_alone_ready(_: i32, _: &[u8]) -> isize {
+    // Not a signal's end of a call, which would be tried again.
+    unsafe { *libc::__error() = libc::ENOTSUP };
+    -1
 }
 
 /// The first failure to deliver standard output since the last call.
@@ -399,7 +439,7 @@ pub fn finish_stdout() -> Option<i32> {
     Some(1)
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Read;
@@ -424,14 +464,18 @@ mod tests {
     fn outputs() -> Vec<(&'static str, std::fs::File, OwnedFd)> {
         let (mut pipe, mut closed, mut socket, mut terminal) = ([0; 2], [0; 2], [0; 2], [0; 2]);
         unsafe {
-            assert_eq!(libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC), 0);
-            assert_eq!(libc::pipe2(closed.as_mut_ptr(), libc::O_CLOEXEC), 0);
+            assert_eq!(libc::pipe(pipe.as_mut_ptr()), 0);
+            assert_eq!(libc::pipe(closed.as_mut_ptr()), 0);
+            // macOS has no such pipe: there, none may be opened again.
+            #[cfg(target_os = "linux")]
             assert_eq!(libc::fchmod(closed[1], 0), 0);
             assert_eq!(libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, socket.as_mut_ptr()), 0);
             let mut raw: libc::termios = std::mem::zeroed();
             libc::cfmakeraw(&mut raw);
             let [reader, writer] = &mut terminal;
-            assert_eq!(libc::openpty(reader, writer, std::ptr::null_mut(), &raw, std::ptr::null()), 0);
+            // Linux takes it to read, macOS to write.
+            let raw = std::ptr::from_mut(&mut raw);
+            assert_eq!(libc::openpty(reader, writer, std::ptr::null_mut(), raw, std::ptr::null_mut()), 0);
         }
         let named = [("a pipe", pipe), (CLOSED, closed), ("a socket", socket), ("a terminal", terminal)];
         let owned =
@@ -455,9 +499,10 @@ mod tests {
             let mut out = Output::new();
             out.buffer.extend_from_slice(&printed);
             out.deliver_ready(fd);
-            if name == CLOSED && out.buffer == printed {
-                // A system whose pipes have no write that does not wait,
-                // as Linux before 6.5: it takes nothing.
+            let no_way = name == CLOSED || (cfg!(target_os = "macos") && name != "a terminal");
+            if no_way && out.buffer == printed {
+                // A system with no write that does not wait there, as macOS,
+                // and Linux before 6.5 for its pipes: it takes nothing.
                 continue;
             }
             assert!(!out.buffer.is_empty() && out.buffer.len() < printed.len(), "{name}: {} left", out.buffer.len());
@@ -509,7 +554,7 @@ mod tests {
     /// not wait for it, and one that holds it for a moment it waits for.
     #[test]
     fn an_output_held_by_a_write_that_waits_is_left() {
-        let (_, mut reader, writer) = outputs().remove(0);
+        let (_, mut reader, writer) = outputs().remove(2);
         let fd = writer.as_raw_fd();
         let (held, holds) = std::sync::mpsc::channel();
         let (go, goes) = std::sync::mpsc::channel::<()>();
@@ -520,7 +565,9 @@ mod tests {
             drop(out);
         });
         holds.recv().unwrap();
-        while write_ready(fd, &[b'x'; 4096]) > 0 {}
+        // Full, by a flag that the wait does not look at.
+        unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) };
+        while unsafe { libc::write(fd, [b'x'; 4096].as_ptr().cast(), 4096) } > 0 {}
         assert!(stdout_unless_full(fd).is_none(), "a full output is not waited for");
         there(&mut reader);
         go.send(()).unwrap();
