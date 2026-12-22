@@ -66,7 +66,10 @@ fn zoned(zones: var Array[time.Zone]): String ! time.TimeError {
 fn opened(dir: String, dbs: var Array[sql.Database]): String ! sql.SqlError {
     var lines: Array[String] = []
     for i in 0..2 {
-        var db = sql.open("sqlite:{dir}/d{i}.db")?
+        // Nothing here outlives a crash of the system, so no commit waits for
+        // the disk, nor does a second connection of the pool.
+        var db = sql.open("sqlite:{dir}/d{i}.db", connections: 1)?
+        _ = db.execute(sql.raw("PRAGMA synchronous = OFF"))?
         _ = db.execute(sql.raw("CREATE TABLE t{i} (x INTEGER)"))?
         _ = db.execute("INSERT INTO {sql.identifier("t{i}")} (x) VALUES ({i * 10})")?
         lines.push("d{i}")

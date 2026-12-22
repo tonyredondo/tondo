@@ -40,6 +40,7 @@ fn insert(db: sql.Database, inside: Bool, held: Receiver[Unit]) {
 // A write to the file that waits for a reader already refuses new ones,
 // which says that SQLite runs it.
 fn writing(url: String): !sql.SqlError {
+    // It only reads, so it syncs nothing.
     let probe = sql.open(url, connections: 1)?
     _ = probe.execute("PRAGMA busy_timeout=0")?
     for probe.queryOne[Int]("SELECT count(*) FROM t").isOk() {
@@ -58,12 +59,16 @@ fn check(inside: Bool, fits: Bool, expected: Int): !sql.SqlError {
     }
     let url = "sqlite:{dir}/test.db"
     let db = sql.open(url, connections: 1)?
+    // The locks are what is tested, not what outlives a crash of the system:
+    // no commit waits for the disk.
+    _ = db.execute("PRAGMA synchronous = OFF")?
     _ = db.execute("PRAGMA busy_timeout=60000")?
     if not fits {
         _ = db.execute("PRAGMA cache_size=1")?
     }
     _ = db.execute("CREATE TABLE t(v BLOB)")?
     _ = db.execute("CREATE TEMP TABLE mine(v INTEGER)")?
+    // It only reads, so it syncs nothing.
     let other = sql.open(url, connections: 1)?
     let (ready, held) = channel[Unit](1)
     var both = Group[Unit]()

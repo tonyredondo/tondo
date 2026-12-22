@@ -10,13 +10,25 @@ use std::path::{Path, PathBuf};
 /// What a comment above a sleep starts with.
 const UNDER_TEST: &str = "// Time is what is under test";
 
-/// The files of a directory and those below it.
+/// What a comment of a case starts with whose database waits for the disk.
+const SURVIVES: &str = "// What survives is under test";
+
+/// What a comment above the open of a connection that writes nothing starts
+/// with. Told not to sync, it would first wait for whoever writes the file.
+const READS: &str = "// It only reads";
+
+/// The files of Rust of a directory and those below it.
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
+    files_of(dir, "rs", out);
+}
+
+/// The files of a directory and those below it that end in `.{kind}`.
+fn files_of(dir: &Path, kind: &str, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         match path.is_dir() {
-            true => files(&path, out),
-            false if path.extension().is_some_and(|extension| extension == "rs") => out.push(path),
+            true => files_of(&path, kind, out),
+            false if path.extension().is_some_and(|extension| extension == kind) => out.push(path),
             false => {}
         }
     }
@@ -127,6 +139,64 @@ fn the_tests_start_programs_only_through_common() {
         }
     }
     assert!(found.is_empty(), "start these through `common::command`: {found:#?}");
+}
+
+/// How many connections of a case may wait for the disk: a database of
+/// SQLite in a file syncs it some four times for each commit, unless the
+/// connection says that it does not or only reads.
+fn synced(case: &str) -> usize {
+    let lines: Vec<&str> = case.lines().map(str::trim_start).collect();
+    let code = || lines.iter().filter(|line| !line.starts_with("//"));
+    let in_file = |line: &&str| {
+        line.match_indices("sqlite:").any(|(at, _)| {
+            let place = line[at + "sqlite:".len()..].split('"').next().unwrap();
+            !place.is_empty() && !place.contains(":memory:") && !place.contains("mode=memory")
+        })
+    };
+    if !code().any(in_file) || lines.iter().any(|line| line.starts_with(SURVIVES)) {
+        return 0;
+    }
+    let count = |text: &str| code().filter(|line| line.contains(text)).count();
+    let reads = lines.windows(2).filter(|two| two[0].starts_with(READS) && two[1].contains("sql.open(")).count();
+    count("sql.open(").saturating_sub(reads + count("PRAGMA synchronous = OFF"))
+}
+
+#[test]
+fn a_connection_to_a_file_is_told_not_to_sync() {
+    let open = "    let db = sql.open(\"sqlite:{dir}/a.db\")?\n";
+    let off = "    _ = db.execute(\"PRAGMA synchronous = OFF\")?\n";
+    assert_eq!(synced(open), 1);
+    assert_eq!(synced(&[open, off].concat()), 0);
+    assert_eq!(synced(&[open, off, open].concat()), 1);
+    assert_eq!(synced(&format!("{open}{off}    {READS}.\n{open}")), 0);
+    assert_eq!(synced(&format!("    {SURVIVES}: a commit.\n{open}")), 0);
+    for memory in ["sqlite::memory:", "sqlite:file::memory:?cache=private", "sqlite:file:db?mode=memory"] {
+        assert_eq!(synced(&open.replace("sqlite:{dir}/a.db", memory)), 0, "{memory}");
+    }
+}
+
+/// No case waits for the disk: one sync takes seconds where other programs
+/// write much, and a case with 16 of them ran past its minute there.
+#[test]
+fn no_case_waits_for_the_disk() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests");
+    let mut cases = Vec::new();
+    files_of(&root, "to", &mut cases);
+    let mut found = Vec::new();
+    for path in cases {
+        let count = synced(&std::fs::read_to_string(&path).unwrap());
+        if count > 0 {
+            found.push(format!("{}: {count}", path.strip_prefix(&root).unwrap().display()));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "these cases open a database of SQLite in a file whose commits wait for the disk, with how many such \
+         connections: {found:?}. After each `sql.open` write `_ = db.execute(\"PRAGMA synchronous = OFF\")?`, with \
+         `connections: 1`, as each connection of a pool has its own. One that writes nothing has {READS:?} above its \
+         `sql.open` instead. A case of what outlives a crash of the system has a comment that starts with \
+         {SURVIVES:?} and says why"
+    );
 }
 
 /// A native whose interrupted wait would give a counted value starts the
