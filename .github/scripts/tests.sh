@@ -17,8 +17,20 @@ jq -r 'select(.profile.test == true and .executable != null)
     grep -E '/(cases|testing|observe)-[0-9a-f]+$' "$work/all"
     grep -vE '/(cases|testing|observe)-[0-9a-f]+$' "$work/all"
 } > "$work/order"
+# How long a binary may run, in seconds. A test that hangs ends by a limit of
+# its own, so this only catches a binary that stands as a whole, and it is
+# half as much again as the longest take on a slow runner. The musl job of
+# x86-64, in four runs of December 2026: the cases took 1,284, 1,603, 1,549
+# and over 1,800 s, where the bound was 1,800 and cut them while they still
+# built one case after another, and the tests of `tondo test` 1,620, 1,626,
+# 1,362 and 1,762. They grow with the suite, so one that passes two thirds of
+# it is a warning of the run: the time to split it, before it is red. A job
+# that runs this has a timeout-minutes that leaves the last binary to start
+# its whole bound, or the watchdog could not say what hung. TESTS_CAP sets
+# another, to try the watchdog.
+cap=${TESTS_CAP:-2700}
 # On Linux a watchdog ends a binary, in a process group of its own, that
-# runs past half an hour or holds past its share of the machine's memory,
+# runs past that bound or holds past its share of the machine's memory,
 # with what each of its processes held, where its threads were then and,
 # for one that ran too long, a minute before, and a QUIT first, at which a
 # Tondo program says where each task is: a runaway test then fails with its
@@ -27,7 +39,7 @@ share=
 if [ -r /proc/meminfo ] && command -v setsid > /dev/null; then
     share=$(awk -v at_once="$at_once" '/MemTotal/ { print int($2 * 0.6 / at_once) }' /proc/meminfo)
 fi
-export work share
+export work share cap
 tr '\n' '\0' < "$work/order" | xargs -0 -n 1 -P "$at_once" sh -c '
     dir=${1% *} test=${1##* } name=$(basename "${1##* }")
     echo "started $name"
@@ -109,7 +121,7 @@ tr '\n' '\0' < "$work/order" | xargs -0 -n 1 -P "$at_once" sh -c '
             echo "locks:"
             cat /proc/locks 2> /dev/null
         }
-        cap=1800 early=
+        early=
         while kill -0 "$pid" 2> /dev/null; do
             held=0
             for kib in $(group); do held=$((held + kib)); done
@@ -143,8 +155,12 @@ tr '\n' '\0' < "$work/order" | xargs -0 -n 1 -P "$at_once" sh -c '
     fi
     code=$?
     echo $code > "$work/$name.code"
+    ran=$(($(date +%s) - start))
     until mkdir "$work/lock" 2>/dev/null; do sleep 1; done
-    echo "::group::$name: exit $code in $(($(date +%s) - start)) s"
+    if [ -n "$share" ] && [ "$ran" -gt $((cap * 2 / 3)) ]; then
+        echo "::warning::$name ran $ran s, past two thirds of the $cap s at which tests.sh ends it"
+    fi
+    echo "::group::$name: exit $code in $ran s"
     cat "$work/$name.log"
     echo "::endgroup::"
     rmdir "$work/lock"

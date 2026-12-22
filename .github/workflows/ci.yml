@@ -329,8 +329,10 @@ jobs:
           - { os: ubuntu-24.04-arm, target: aarch64-linux-musl, run: workspace }
           - { os: ubuntu-24.04-arm, target: aarch64-linux-musl, run: static no-cc }
     runs-on: ${{ matrix.os }}
-    # A hang fails the job instead of holding it for hours.
-    timeout-minutes: 90
+    # A hang fails the job instead of holding it for hours: tests.sh ends the
+    # binary that hangs, at 45 minutes of its own, and the last ones start
+    # past the job's first hour on a slow runner.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install the pinned toolchain

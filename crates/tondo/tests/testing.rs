@@ -4655,7 +4655,7 @@ Event.Kick(hard) => if hard and gate.turns == 2 { panic(\"broken\") } else { gat
 /// All of them run here without the check of lifetimes, which makes the end
 /// of a region calls to the system: the models end some 25 million, and with
 /// it took 160 s of the system's time where they take 4, which on CI's
-/// runners put this binary past its half an hour. One of them runs with it
+/// runners put this binary past the half an hour it had. One of them runs with it
 /// below, and all of them do in the Nightly, which
 /// `the_nightly_checks_the_lifetimes_of_every_model` holds.
 #[test]
