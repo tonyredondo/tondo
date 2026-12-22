@@ -15574,3 +15574,27 @@ as any other number (18.7). A binding made from a constant is a variable.
 
 A constant of a newtype or a `Byte` keeps its type, since what they say is
 that the number is not any number.
+
+## The scheduler says when a test left tasks
+
+Decision 472. A test's end gave the tasks it left a hundred looks, one
+each millisecond, to end, and failed the test if one was still there. That
+counts the machine's time and not the task's: one woken by the test's last
+line, which only had to run to end, failed the test on a machine that did
+not run it in time.
+
+The end now asks what the scheduler asks to tell a deadlock, with the task
+that asks and its worker left out: whether anything can still change what
+the others do. While a task can run, it and those that wait for it are
+waited for; once nothing can, those left stay there, and the test fails at
+once, with no margin. A timer is time that the program asked for, so only
+one due within 100 ms is waited for: a task that sleeps longer is one that
+the test left.
+
+A wait for the network or the system may end at any moment, and nothing in
+the program says when, so while there is one, in any task of the program,
+the end cannot say that the others stay. It waits until a cap, a sixth of
+`--timeout` and ten seconds at most, which only bounds a hang and leaves the
+test most of its time: at the timeout itself the worker is ended from
+outside, and no task would be told. A task that never stops running is told
+at the cap too, now with where it runs.

@@ -19,6 +19,22 @@ pub(super) const RECHECK: Duration = Duration::from_millis(100);
 /// is due and no host work runs. That is a deadlock unless a thread the
 /// runtime did not start exists, which C could use to call back.
 pub(super) fn stalled(queue: &Queue) -> Stalled {
+    stands(queue, 0, queue.timers.peek().is_some())
+}
+
+/// Whether nothing can change what the other tasks do before `until`, asked
+/// by a task that runs: each waits, for one that waits too or for a later
+/// time, as sure as a deadlock is (`stalled`) with this task and its worker
+/// left out. Work on the host may end at any time, so with any it is false.
+pub(crate) fn stand_still(until: Instant) -> bool {
+    let queue = queue();
+    let due = queue.timers.peek().is_some_and(|timer| timer.at < until);
+    matches!(stands(&queue, 1, due), Stalled::Deadlock)
+}
+
+/// `stalled`, with `running` workers known to run and left out, and whether
+/// a timer counts as `due`.
+fn stands(queue: &Queue, running: usize, due: bool) -> Stalled {
     // Workers that wait with their task pinned to them count as idle ones:
     // a task notified and about to wake on its thread is running, and one
     // pinned to the thread of C that called (`native`) waits on no worker,
@@ -28,8 +44,8 @@ pub(super) fn stalled(queue: &Queue) -> Stalled {
         .iter()
         .filter(|&&(task, _)| unsafe { !(*task).native && (*task).state.load(Ordering::Acquire) == PINNED });
     if !queue.runnable.is_empty()
-        || queue.timers.peek().is_some()
-        || queue.idle + pinned.count() + usize::from(queue.polling) < queue.workers
+        || due
+        || queue.idle + pinned.count() + usize::from(queue.polling) + running < queue.workers
         // A future of the host listed for a worker's turn, whose wake may
         // still wait for this lock: its turn may wake a task.
         || host_waits()

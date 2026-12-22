@@ -242,12 +242,19 @@ pub extern "C" fn tondo_rt_task_service() {
     }
 }
 
-/// The tasks alive now that were not in `before`: where each waits, or
-/// that it still runs, and where it was started.
+/// The tasks alive now that were not in `before`: where each waits or
+/// runs, and where it was started. Never inlined, as `alive`: it makes sets
+/// after a wait of its caller's.
+#[inline(never)]
 pub(crate) fn leaked(before: &std::collections::HashSet<usize>) -> Vec<String> {
+    let left = |task: usize| !before.contains(&task) && !serves(task);
+    let moving = |task: usize| unsafe { (*(task as *mut Task)).state.load(Ordering::Acquire) } != PARKED;
+    // Asked first, as asking takes the set's lock.
+    let running = tasks().iter().any(|&task| left(task) && moving(task));
+    let shots = if running { snapshot(None) } else { Vec::new() };
     // While the set is locked no task in it is freed.
     let alive = tasks();
-    let mut found: Vec<usize> = alive.iter().copied().filter(|&t| !before.contains(&t) && !serves(t)).collect();
+    let mut found: Vec<usize> = alive.iter().copied().filter(|&t| left(t)).collect();
     found.sort_unstable();
     found
         .into_iter()
@@ -257,7 +264,12 @@ pub(crate) fn leaked(before: &std::collections::HashSet<usize>) -> Vec<String> {
             match (*task).state.load(Ordering::Acquire) {
                 PARKED => waiting_at(task).replacen("TITLE", "a task waits at", 1),
                 PINNED => format!("\na task waits in a call to C{}", origin()),
-                _ => format!("\na task still runs{}", origin()),
+                _ => shots
+                    .iter()
+                    .find(|shot| shot.id == (*task).id)
+                    .map(|shot| crate::trace::running(&shot.stack, (*task).origin, "a task still runs at"))
+                    .filter(|text| text.starts_with("\na task still runs at"))
+                    .unwrap_or_else(|| format!("\na task still runs{}", origin())),
             }
         })
         .collect()

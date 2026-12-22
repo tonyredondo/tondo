@@ -85,7 +85,7 @@ tell the story.
   also when it passes.
 - `--timeout <seconds>` fails a test that runs longer.
 - A test that ends with tasks still running fails, with where each waits
-  and where it was spawned.
+  or runs and where it was spawned. One about to end is waited for.
 - `--heap-check` runs the tests under the heap's check: a test that
   touches memory after it was freed, in the runtime or in C code it calls,
   fails at that touch, with the stack that freed it

@@ -700,10 +700,10 @@ const RECENT: usize = 8;
 
 /// The runs of the same frame of compiled code in a stack, innermost
 /// first, as in a recursion: each frame and how many times it repeats.
-fn runs(addresses: impl Iterator<Item = usize>) -> impl Iterator<Item = (Frame, usize)> {
+fn runs(frames: impl Iterator<Item = Frame>) -> impl Iterator<Item = (Frame, usize)> {
     // The body of `spawn call()` only makes the call, and a trace shows the
     // spawn as the task's origin instead.
-    let mut frames = addresses.flat_map(frames).filter(|f| !spawn_body(f.function)).peekable();
+    let mut frames = frames.filter(|f| !spawn_body(f.function)).peekable();
     // A test's trace ends at the test, or the suite whose setup it is in,
     // without the suites and the runner around it.
     let mut ended = false;
@@ -735,14 +735,14 @@ const TAIL: usize = 20;
 
 /// Writes the lines of a trace under `title`, each on a new line, if it
 /// has frames of compiled code; a long one without its middle.
-fn write_lines<I: Iterator<Item = usize>>(out: &mut dyn Write, title: &str, addresses: impl Fn() -> I) {
-    let (lines, width) = runs(addresses()).fold((0, 0), |(n, w), (f, _)| (n + 1, w.max(f.function.len())));
+fn write_lines<I: Iterator<Item = Frame>>(out: &mut dyn Write, title: &str, frames: impl Fn() -> I) {
+    let (lines, width) = runs(frames()).fold((0, 0), |(n, w), (f, _)| (n + 1, w.max(f.function.len())));
     if lines == 0 {
         return;
     }
     let _ = write!(out, "\n{title}:");
     let mut hidden = 0;
-    for (index, (frame, times)) in runs(addresses()).enumerate() {
+    for (index, (frame, times)) in runs(frames()).enumerate() {
         if lines > HEAD + TAIL && (HEAD..lines - TAIL).contains(&index) {
             hidden += times;
             if index == lines - TAIL - 1 {
@@ -750,7 +750,10 @@ fn write_lines<I: Iterator<Item = usize>>(out: &mut dyn Write, title: &str, addr
             }
             continue;
         }
-        let _ = write!(out, "\n  {:width$}  {}:{}:{}", frame.function, frame.file, frame.line, frame.column);
+        let _ = write!(out, "\n  {:width$}  {}:{}", frame.function, frame.file, frame.line);
+        if frame.column > 0 {
+            let _ = write!(out, ":{}", frame.column);
+        }
         if times > 1 {
             let _ = write!(out, "  ({times} times)");
         }
@@ -764,12 +767,16 @@ pub(crate) fn write_stack<I: Iterator<Item = usize>>(
     addresses: impl Fn() -> I,
     origin: Option<&Origin>,
 ) {
-    write_lines(out, title, addresses);
-    let mut origin = origin;
+    write_lines(out, title, || addresses().flat_map(frames));
+    write_origins(out, origin);
+}
+
+/// Where a task was started, and the tasks that started it.
+fn write_origins(out: &mut dyn Write, mut origin: Option<&Origin>) {
     while let Some(found) = origin {
         match found {
             Origin::Spawned { addresses, count, parent, depth } => {
-                write_lines(out, "in a task spawned at", || addresses[..*count].iter().copied());
+                write_lines(out, "in a task spawned at", || addresses[..*count].iter().copied().flat_map(frames));
                 if parent.is_none() && *depth >= ORIGINS {
                     let _ = write!(out, "\n(and {ORIGINS} or more tasks before it)");
                 }
@@ -829,7 +836,7 @@ pub(crate) fn write_quoted(out: &mut dyn Write, text: &str) {
 fn write_frames_json(out: &mut dyn Write, addresses: impl Iterator<Item = usize>, origin: Option<&Origin>) {
     let mut first = true;
     let mut push = |out: &mut dyn Write, task: usize, addresses: &mut dyn Iterator<Item = usize>| {
-        for (frame, times) in runs(addresses) {
+        for (frame, times) in runs(addresses.flat_map(frames)) {
             let _ = out.write_str(if first { "{\"function\":" } else { ",{\"function\":" });
             first = false;
             write_quoted(out, frame.function);
@@ -849,6 +856,27 @@ fn write_frames_json(out: &mut dyn Write, addresses: impl Iterator<Item = usize>
         origin = *parent;
     }
     let _ = out.write_char(']');
+}
+
+/// The stack of a task that runs, under `title`, and the origins of the
+/// task: its first address is where a signal found it, at any instruction,
+/// which has a line and no column, and not only at a call.
+pub(crate) fn running(stack: &[usize], origin: Option<&Origin>, title: &str) -> String {
+    let mut out = String::new();
+    let Some((&first, callers)) = stack.split_first() else { return out };
+    let at = || {
+        let found = if call(first).is_none() { located(first - 1) } else { None };
+        let (frame, outer) = match found {
+            Some((file, line, function, outer)) => (Some(Frame { function, file, line, column: 0, ty: None }), outer),
+            None => (None, Inlined { of: None, record: u32::MAX }),
+        };
+        let outer = outer.map(|(function, file, line, column)| Frame { function, file, line, column, ty: None });
+        frame.into_iter().chain(outer)
+    };
+    let called = if at().next().is_some() { callers } else { stack };
+    write_lines(&mut out, title, || at().chain(called.iter().copied().flat_map(frames)));
+    write_origins(&mut out, origin);
+    out
 }
 
 /// A stack and the origins of its task, under `title`.

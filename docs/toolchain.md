@@ -163,7 +163,7 @@ coverage:
 ```
 
 A test that ends with tasks still running fails, and says where each one
-waits and where it was spawned. `testing.withVirtualTime` runs code that
+waits or runs and where it was spawned. `testing.withVirtualTime` runs code that
 sleeps without waiting for the clock.
 
 ## Every order of a test's tasks

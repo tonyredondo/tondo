@@ -952,11 +952,16 @@ tras otra como llamadas ordinarias, entrando en sus suites y saliendo de ellas:
 - Un timeout o un crash (una señal del sistema, por ejemplo desde código de C)
   termina el trabajador desde fuera, y la ejecución continúa igual.
 - Entre hojas el runner restaura el directorio de trabajo y el entorno.
-- Una hoja que termina dejando tareas vivas, más allá de una espera breve a
-  que acaben, falla si no había fallado ya: una tarea colgada suele ser un
-  error, y haría inestables las hojas siguientes. El mensaje dice, de cada
-  tarea, dónde espera o que sigue ejecutándose, y dónde se lanzó; la hoja
-  siguiente comienza en un trabajador nuevo.
+- Una hoja que termina dejando tareas vivas falla si no había fallado ya: una
+  tarea colgada suele ser un error, y haría inestables las hojas siguientes.
+  Antes el runner espera a las que pueden ejecutarse, a las que esperan a una
+  de ellas y a las que un temporizador despierta en menos de 100 ms, como mucho
+  la sexta parte de `--timeout` y nunca más de diez segundos. Si alguna tarea
+  del programa, también una del setup de una suite, espera a la red o al
+  sistema, que pueden responder en cualquier momento, espera también hasta ese
+  máximo; si no, lo dice en cuanto nada más se ejecuta. El mensaje dice, de cada
+  tarea, dónde espera o dónde se ejecuta, y dónde se lanzó; la hoja siguiente
+  comienza en un trabajador nuevo.
 
 No existen globals mutables Tondo, así que ningún valor Tondo pasa de una hoja a
 otra. Lo que una librería de C guarde en sus globales sí persiste entre hojas de

@@ -18,6 +18,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// A node of the tree, as the compiler lays it out.
 #[repr(C)]
@@ -45,6 +46,8 @@ struct Runner {
     suites: Vec<bool>,
     /// The tests still to run.
     plan: VecDeque<u32>,
+    /// How long a test's end waits at most for the tasks it left (`left`).
+    cap: Duration,
     nonce: String,
     sequence: u64,
     /// The suites entered and the test that runs, innermost last.
@@ -113,15 +116,16 @@ pub unsafe extern "C" fn tondo_rt_test_start(table: *const Node, count: usize) {
     let parents: Vec<u32> = nodes.iter().map(|n| n.parent as u32).collect();
     let suites: Vec<bool> = nodes.iter().map(|n| n.suite != 0).collect();
     // The plan, or every test when the executable runs on its own.
-    let plan = match &config().test_plan {
-        Some(path) => std::fs::read_to_string(path)
-            .unwrap_or_default()
-            .split_whitespace()
-            .filter_map(|n| n.parse().ok())
-            .filter(|&n: &u32| (n as usize) < count)
-            .collect(),
+    let text = config().test_plan.as_ref().map(|path| std::fs::read_to_string(path).unwrap_or_default());
+    let plan = match &text {
+        Some(text) => {
+            text.split_whitespace().filter_map(|n| n.parse().ok()).filter(|&n: &u32| (n as usize) < count).collect()
+        }
         None => (1..count as u32).filter(|&n| !suites[n as usize]).collect(),
     };
+    // The plan of `tondo test` says how long a test may take.
+    let timeout = text.iter().flat_map(|text| text.split_whitespace()).find_map(|word| word.strip_prefix("timeout="));
+    let timeout = timeout.and_then(|limit| limit.parse().ok()).map(Duration::from_millis);
     let nonce = config().test_nonce.clone().unwrap_or_else(|| "tondo".into());
     let ids = nodes.iter().map(|n| String::from_utf8_lossy(unsafe { str_bytes(&n.id) }).into_owned()).collect();
     let snapshots = config().test_snapshots.as_ref().map(|p| read_store(p)).unwrap_or_default();
@@ -135,6 +139,7 @@ pub unsafe extern "C" fn tondo_rt_test_start(table: *const Node, count: usize) {
         parents,
         suites,
         plan,
+        cap: timeout.map_or(LONGEST, |limit| (limit / 6).min(LONGEST)),
         nonce,
         sequence: 0,
         running: Vec::new(),
@@ -328,18 +333,43 @@ impl State {
                 unsafe { std::env::set_var(name, value) };
             }
         }
-        // A finished task is freed just after it ends. The test's task
-        // sleeps meanwhile, not its thread: a task it woke may wait to run
-        // there next.
-        for _ in 0..100 {
-            if crate::tasks::alive().iter().all(|task| self.tasks.contains(task)) {
-                return Vec::new();
-            }
-            crate::tasks::tondo_rt_sleep(1_000_000);
-        }
-        crate::tasks::leaked(&self.tasks)
+        left(&self.tasks)
     }
 }
+
+/// The tasks the test left. One that ended is freed just after, and one
+/// woken by the test's end is about to end, whenever the machine runs
+/// it: a task that can run is waited for, and one that waits for it too.
+/// What is left once the others stand still stays there.
+fn left(before: &HashSet<usize>) -> Vec<String> {
+    let mut ends = None;
+    loop {
+        if crate::tasks::alive().iter().all(|task| before.contains(task)) {
+            return Vec::new();
+        }
+        if let Some((soon, cap)) = ends
+            && (crate::tasks::stand_still(soon) || crate::tasks::clock_now() >= cap)
+        {
+            return crate::tasks::leaked(before);
+        }
+        // The test's task sleeps, not its thread: a task it woke may
+        // wait to run there next.
+        crate::tasks::tondo_rt_sleep(1_000_000);
+        ends.get_or_insert_with(|| {
+            let now = crate::tasks::clock_now();
+            (now + SOON, now + with(|runner| runner.cap).unwrap_or(LONGEST))
+        });
+    }
+}
+
+/// A timer due this soon after a test's end is waited for. It is time the
+/// program asked for, so one due later is a wait that stays.
+const SOON: Duration = Duration::from_millis(100);
+
+/// The longest a test's end waits for tasks that run or that wait for the
+/// host, which a sixth of `--timeout` shortens: it only bounds a hang, and
+/// leaves most of the test's time, whose end would report no task left.
+const LONGEST: Duration = Duration::from_secs(10);
 
 /// The error a test or a setup returned, as `main` reports it: its type,
 /// its description and where it left, separated by NUL.

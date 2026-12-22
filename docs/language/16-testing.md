@@ -335,7 +335,7 @@ note: 1 test that starts tasks passed in every order of them that differs
 There is nothing to write for this. A test of concurrent code should be
 small, start the tasks that share something, and assert what must hold at
 the end; the runner supplies the orders. A test also fails if it ends with
-tasks still running, and says where each one waits.
+tasks still running, and says where each one waits or runs.
 
 ## Benchmarks
 

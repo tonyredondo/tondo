@@ -194,10 +194,12 @@ fn worker(
             std::env::temp_dir().join(format!("tondo-plan-{}-{:?}", std::process::id(), std::thread::current().id()))
         }
     };
-    let text: Vec<String> = match &recorded {
+    let mut text: Vec<String> = match &recorded {
         Some((_, test)) => vec![test.to_string()],
         None => remaining.iter().map(|t| t.to_string()).collect(),
     };
+    // How long a test may take, which bounds the wait for the tasks it left.
+    text.push(format!("timeout={}", timeout.as_millis()));
     std::fs::write(&plan, text.join("\n")).map_err(|e| format!("cannot write {}: {e}", plan.display()))?;
     let nonce = crate::driver::fingerprint(&[
         &std::process::id().to_le_bytes(),

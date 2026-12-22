@@ -2451,6 +2451,132 @@ test tried {
     }
 }
 
+/// A task that stays is told whatever it does: one that waits for time or
+/// for another task that waits too, one that waits for the host, and one
+/// that runs for ever, with where it runs. The last two are told at a sixth
+/// of the timeout, long before the test would time out.
+#[test]
+fn a_task_left_is_told_whatever_it_does() {
+    let tests = "\
+import std.net
+import std.time
+
+fn sleeper() {
+    time.sleep(time.hours(1))
+}
+
+fn joiner(job: Join[Unit]) {
+    job.wait()
+}
+
+fn listener(server: net.Listener) {
+    _ = server.accept()
+}
+
+fn spinner(): Int {
+    var turns = 0
+    for {
+        turns = (turns + 1) % 1000
+        if turns < 0 {
+            return turns
+        }
+    }
+}
+
+test sleeps {
+    let job = spawn sleeper()
+    spawn detached joiner(job)
+}
+
+test listens {
+    let server = net.listen(\"127.0.0.1\", 0)?
+    spawn detached listener(server)
+}
+
+test spins {
+    spawn detached spinner()
+}
+";
+    let dir = project("leaves-each-kind", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--timeout", "12"]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    let told = |test: &str, lines: &[&str]| {
+        let report = stdout.split("--- ").find(|part| part.starts_with(&format!("app::unit::app::{test}\n")));
+        let report = report.unwrap_or_else(|| panic!("{test}: {stdout}"));
+        for line in lines {
+            assert!(report.contains(line), "{test}, {line}: {stdout}");
+        }
+    };
+    let (waits, runs) = ("a task waits at:\n", "a task still runs at:\n");
+    told(
+        "sleeps",
+        &["the test left 2 tasks running", waits, "  sleeper  src/main_test.to:5:", "  joiner  src/main_test.to:9:"],
+    );
+    told("listens", &["the test left 1 task running", waits, "  listener             src/main_test.to:13:"]);
+    told("spins", &["the test left 1 task running", runs, "  spinner  src/main_test.to:"]);
+}
+
+/// A task about to end as its test does is no task left, however long the
+/// machine takes to run it, nor is one that waits for it. A worker stands
+/// still with the task it took (`TONDO_RT_STALLS_HOLD`), at each of the
+/// first takes of a run, as which of them has it differs.
+#[test]
+fn a_task_the_machine_runs_late_is_not_left() {
+    let tests = "\
+fn last(gate: Receiver[Unit]) {
+    _ = gate.receive()
+}
+
+fn joiner(job: Join[Unit]) {
+    job.wait()
+}
+
+test endsAsItsTasksDo {
+    let (open, gate) = channel[Unit]()
+    let job = spawn last(gate)
+    spawn detached joiner(job)
+    open.close()
+}
+";
+    let dir = project("late-tasks", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    let held = |pass: usize| {
+        let notes = dir.join(format!("notes-{pass}"));
+        std::fs::create_dir_all(&notes).unwrap();
+        let file = notes.join("take");
+        let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .arg("test")
+            .current_dir(&dir)
+            .env("TONDO_CHECK_SCHEDULER", "1")
+            .env("TONDO_RT_STALLS_HOLD", format!("take {pass}"))
+            .env("TONDO_RT_STALLS_NOTE", &notes)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stood = common::until("a worker held, or the run's end", || {
+            file.exists().then_some(true).or_else(|| child.try_wait().unwrap().map(|_| false))
+        });
+        if stood {
+            // Time is what is under test: the test ended meanwhile, and its
+            // tasks are late by more than any short wait allows.
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let _ = std::fs::remove_file(&file);
+        }
+        let output = common::ended(child, "a run of the test");
+        let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success(), "held at take {pass}: {stdout}{stderr}");
+        stood
+    };
+    let stood = std::thread::scope(|scope| {
+        let held = &held;
+        let runs: Vec<_> = (1..=8).map(|pass| scope.spawn(move || held(pass))).collect();
+        runs.into_iter().map(|run| run.join().unwrap()).filter(|&stood| stood).count()
+    });
+    assert!(stood > 0, "no run stood still");
+}
+
 #[test]
 fn dev_dependencies_are_for_tests() {
     let tests = "import helpers\n\ntest usesHelpers {\n    assert(helpers.twice(3) == 6)\n}\n";

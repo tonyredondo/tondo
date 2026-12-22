@@ -125,8 +125,9 @@ suite api {
   where a test fails, in a worktree of its own, with the tests as they are here: one
   written today, as `tondo dump test` writes, finds when the bug came.
 - A test that calls `testing.bench` in its body is a benchmark (below).
-- A test that ends with tasks still running fails, with where each waits and
-  where it was spawned: wait for them, cancel them, or close what they wait on.
+- A test that ends with tasks still running fails, with where each waits or
+  runs and where it was spawned: wait for them, cancel them, or close what they
+  wait on. One about to end is waited for, so a test needs no sleep at its end.
 - `tondo test --schedules 50` runs each test with its tasks in 50 orders, to
   find one that depends on which task runs first; a failure prints the
   command that runs that order again, `--schedules 1 --seed hex`, and the
