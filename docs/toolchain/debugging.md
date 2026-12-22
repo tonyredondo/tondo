@@ -209,6 +209,9 @@ server whose failure comes after hours, and `tondo debug --compare a.rec
 b.rec` takes two recordings of the same build, as one that passed and one
 that failed, and says where they part.
 
+The replay of a run that ended in a panic or a deadlock says where the run
+left its dump, and leaves no other.
+
 In a session that is not a replay, `record` starts keeping each line the
 tasks run, with its bindings, and `back` and `forward` go through them
 while the program is stopped.

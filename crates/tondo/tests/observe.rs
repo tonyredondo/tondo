@@ -4799,6 +4799,54 @@ fn a_replay_is_whole_whether_the_order_of_locks_is_watched_or_not() {
     assert!(!shown.contains("the replay ends here"), "{shown}");
 }
 
+/// The dump of a panic nothing recovers, or of a deadlock, is another in
+/// each run, and how long it is too: a replay goes on past it to the end of
+/// the program, says what the run said of the dump and leaves none, whatever
+/// `TONDO_DUMP` says where it is recorded and where it is replayed.
+#[test]
+fn a_replay_goes_on_past_the_dump_of_a_crash() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-dumps");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let panics = "import std.console\n\nfn double(value: Int): Int {\n    value * 2\n}\n\nfn main() {\n    \
+                  defer {\n        console.println(\"cleaned\")\n    }\n    let doubled = spawn double(2)\n    \
+                  panic(\"the double is {doubled.wait()}\")\n}\n";
+    std::fs::write(dir.join("panics.to"), panics).unwrap();
+    let waits = "fn main() {\n    let (kept, never) = channel[Int](1)\n    _ = never.receive()\n    kept.send(1)\n}\n";
+    std::fs::write(dir.join("waits.to"), waits).unwrap();
+    // The cache, a directory, the error output and none.
+    let places = [None, Some("dumps"), Some("stderr"), Some("off")];
+    for (program, last) in [("panics", "the double is 4"), ("waits", "panic[P0013]: deadlock")] {
+        for recorded in places {
+            let name = format!("{program}-{}", recorded.unwrap_or("cache"));
+            let (_, said) = with_dumps_in(&dir, recorded, &["run", "--record", &name, &format!("{program}.to")]);
+            assert!(said.contains(last), "{name}: {said}");
+            let of_dump: Vec<&str> = said.lines().filter(|line| line.contains("a dump of the program")).collect();
+            assert_eq!(of_dump.len(), usize::from(recorded != Some("off")), "{name}: {said}");
+            let file = of_dump.iter().find_map(|line| Some(dir.join(line.split_once(" is in ")?.1)));
+            assert_eq!(file.is_some(), matches!(recorded, None | Some("dumps")), "{name}: {said}");
+            if let Some(file) = &file {
+                std::fs::remove_file(file).unwrap();
+            }
+            for replayed in places {
+                let (out, err) = with_dumps_in(&dir, replayed, &["debug", "--replay", &name]);
+                let shown = format!("{name}, replayed with {replayed:?}:\n{out}{err}");
+                assert!(!shown.contains("the replay ends here"), "{shown}");
+                assert!(shown.contains(last), "{shown}");
+                assert!(program != "panics" || shown.contains("cleaned"), "{shown}");
+                let again: Vec<&str> = shown.lines().filter(|line| line.contains("a dump of the program")).collect();
+                assert_eq!(again, of_dump, "{shown}");
+                assert!(file.as_ref().is_none_or(|file| !file.exists()), "{shown}");
+                let left = std::fs::read_dir(dir.join("dumps")).map_or(0, |entries| entries.count());
+                assert_eq!(left, 0, "{shown}");
+            }
+        }
+    }
+}
+
 /// A replay whose program reads into less room than the recording says the
 /// call filled ends there, saying so, before it copies the recorded bytes
 /// past the program's buffer: a recording may come from another program,

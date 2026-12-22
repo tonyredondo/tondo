@@ -538,9 +538,9 @@ pub(crate) fn begin() {
 
 /// What the runtime gives the program of what a recording cannot follow,
 /// as a profile, made of where the run's code and allocations were and of
-/// samples a signal takes, or decides by what it cannot follow either, as
-/// which threads began: a recorded run keeps the bytes `make` gives, and its
-/// replay gives them back without making them.
+/// samples a signal takes, or says of it, as where the dump of a crash is,
+/// or decides by it, as which threads began: a recorded run keeps the bytes
+/// `make` gives, and its replay gives them back without making them.
 pub(crate) fn kept(make: impl FnOnce() -> Vec<u8>) -> Vec<u8> {
     #[cfg(all(tondo_staticlib, any(target_os = "linux", target_os = "macos")))]
     return calls::kept(make);

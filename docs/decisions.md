@@ -15749,3 +15749,30 @@ it did, 1,112 seconds of processor against 1,185.
   out for now: the time went to the digest, not to the reading.
 - The key of the runtime's build in `build.rs` stays a 64-bit FNV. It
   names a directory of this machine and is not a digest of SHA-256.
+
+## A replay does not make the dump of a crash again
+
+A recorded run that ended in a panic or a deadlock stopped, in its replay,
+at the dump: "the program calls `write` where the recording has `close`".
+The run and the replay each made the dump as the program's work, and its
+text holds addresses, samples of the memory and the state of the
+scheduler, which are others every time. Its length was another too, and
+the replayed `write` gave back the recorded one. The cases record with
+`TONDO_DUMP=off`, which makes none, and a memory fault's dump was apart
+from the recording already, so nothing showed it.
+
+The recorded run makes the dump apart, and the recording keeps what the
+run says of it in the error output, as it keeps a profile: where the dump
+is, why there is none, or the dump itself with `TONDO_DUMP=stderr`. The
+replay says the same, leaves no dump and does not run
+`TONDO_DUMP_COMMAND`. What it says is kept even with `off`, as nothing, so
+a recording replays under any `TONDO_DUMP`, which `tondo debug` takes from
+its own environment and not from the recorded one.
+
+- Leaving the dump out of the recording, and out of the replay with what
+  is said of it, would have been smaller, and the replay would then not
+  show all that the run wrote.
+- Making the dump again in the replay, apart as in the run, was not taken:
+  it would leave one dump for each time a debugger goes back, which runs
+  the replay again, and read the values of the program in a copy, which a
+  replay with threads of C cannot make.

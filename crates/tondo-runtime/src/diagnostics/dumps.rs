@@ -480,9 +480,14 @@ pub(crate) fn to_log() -> bool {
     config().dump.as_deref().is_some_and(|dir| dir == "stderr")
 }
 
-/// A dump written to the error output whole, in one write: compressed, in
-/// base64, between marks `tondo dump read` finds in a log.
+/// A dump written to the error output whole, in one write.
 pub(super) fn logged(text: &str) {
+    let _ = std::io::stderr().write_all(for_a_log(text).as_bytes());
+}
+
+/// A dump as a log holds it: compressed, in base64, between marks `tondo
+/// dump read` finds there.
+fn for_a_log(text: &str) -> String {
     let encoded = crate::codec::base64_encode(&compressed(text), false);
     let mut out =
         String::from("tondo runtime: a dump of the program follows; `tondo dump read <log>` reads it from the log\n");
@@ -492,7 +497,7 @@ pub(super) fn logged(text: &str) {
         out.push('\n');
     }
     out.push_str("-----END TONDO DUMP-----\n");
-    let _ = std::io::stderr().write_all(out.as_bytes());
+    out
 }
 
 /// Whether the program runs in a container, whose files go with it: as
@@ -502,9 +507,9 @@ fn contained() -> bool {
         || std::env::var_os("KUBERNETES_SERVICE_HOST").is_some()
 }
 
-/// Says where a dump is, and in a container how it leaves it: `docker cp`
-/// does not reach a tmpfs, which goes with the container.
-fn announced(path: &std::path::Path) {
+/// What says where a dump is, and in a container how it leaves it: `docker
+/// cp` does not reach a tmpfs, which goes with the container.
+fn announced(path: &std::path::Path) -> String {
     let mut said = format!("tondo runtime: a dump of the program is in {}\n", path.display());
     if contained() && on_tmpfs(path) {
         said.push_str(
@@ -518,7 +523,7 @@ fn announced(path: &std::path::Path) {
             path.display()
         ));
     }
-    let _ = std::io::stderr().write_all(said.as_bytes());
+    said
 }
 
 /// Whether a file is on a tmpfs, a file system in memory.
@@ -548,17 +553,18 @@ pub(super) const KEPT_DUMPS: usize = 20;
 
 /// Where a crash leaves its dump: where `TONDO_DUMP` says, or, unless it is
 /// `off`, in the user's cache of Tondo, which only the user can read, as a
-/// dump holds the program's values; and whether it is that cache.
-pub(super) fn crash_dir() -> Option<(PathBuf, bool)> {
+/// dump holds the program's values; and whether it is that cache. Or why
+/// there is no such place.
+fn crash_dir() -> Result<Option<(PathBuf, bool)>, String> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     if let Some(dir) = asked_dump().filter(|_| !to_log()) {
         // Made when it is missing, as the cache is, as only its user reads.
         let dir = PathBuf::from(dir);
         let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir);
-        return Some((dir, false));
+        return Ok(Some((dir, false)));
     }
     if config().dump.is_some() {
-        return None;
+        return Ok(None);
     }
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
@@ -581,9 +587,9 @@ pub(super) fn crash_dir() -> Option<(PathBuf, bool)> {
                 dir.display()
             ),
         };
-        let _ = writeln!(std::io::stderr(), "tondo runtime: {why}");
+        return Err(format!("tondo runtime: {why}\n"));
     }
-    private.then_some((dir, true))
+    Ok(Some((dir, true)))
 }
 
 /// The latest dumps of the cache, and no more.
@@ -613,35 +619,52 @@ pub(crate) fn crash_dump(reason: &str, message: &str, here: Vec<usize>, stop: bo
     if crate::debugger::rendering() {
         return;
     }
-    if to_log() {
+    // What a dump reads, and so its length, is another in every run. A
+    // recorded run makes it apart and keeps what it says of it, which its
+    // replay says too, with no dump of its own.
+    let mut left = None;
+    let said = crate::replay::kept(|| {
+        let (said, dump) = leave(reason, message, here, stop);
+        left = dump;
+        said.into_bytes()
+    });
+    let _ = std::io::stderr().write_all(&said);
+    let Some((path, cache)) = left else { return };
+    let _outside = crate::replay::Outside::enter();
+    if cache && let Some(dir) = path.parent() {
+        in_a_copy(|| prune_dumps(dir), crate::debugger::DUMPING);
+    }
+    dumped(&path);
+}
+
+/// Leaves the dump of a crash: what to say of it in the error output, and,
+/// when it goes to a file, which one and whether it is in the cache.
+fn leave(reason: &str, message: &str, here: Vec<usize>, stop: bool) -> (String, Option<(PathBuf, bool)>) {
+    let text = || {
+        // This thread stands still too while the others stop.
         let paused = crate::tasks::pause_here();
         let text = dump(reason, message, Some(here), stop.then_some(std::time::Duration::from_millis(100)));
         if paused {
             crate::tasks::enter_tondo();
         }
-        logged(&text);
-        return;
+        text
+    };
+    if to_log() {
+        return (for_a_log(&text()), None);
     }
-    let Some((dir, cache)) = crash_dir() else { return };
+    let (dir, cache) = match crash_dir() {
+        Ok(Some(place)) => place,
+        Ok(None) => return (String::new(), None),
+        Err(why) => return (why, None),
+    };
     let program = std::env::current_exe().ok().and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()));
     let name = format!("{}-{}.dump.json", program.unwrap_or_else(|| "tondo".into()), std::process::id());
     let path = dir.join(name);
-    // This thread stands still too while the others stop.
-    let paused = crate::tasks::pause_here();
-    let text = dump(reason, message, Some(here), stop.then_some(std::time::Duration::from_millis(100)));
-    if paused {
-        crate::tasks::enter_tondo();
-    }
-    match std::fs::write(&path, text) {
+    let said = match std::fs::write(&path, text()) {
         Ok(()) => announced(&path),
-        Err(e) => {
-            let _ = writeln!(std::io::stderr(), "tondo runtime: cannot write a dump to {}: {e}", path.display());
-        }
-    }
-    if cache {
-        in_a_copy(|| prune_dumps(&dir), crate::debugger::DUMPING);
-    }
-    dumped(&path);
+        Err(e) => format!("tondo runtime: cannot write a dump to {}: {e}\n", path.display()),
+    };
+    (said, Some((path, cache)))
 }
 
 /// Runs `work` in a copy of the process (`crate::debugger::copy`), and
@@ -931,7 +954,7 @@ pub(crate) fn dump_on_signal() {
         if to_log() {
             logged(&text);
         } else if write_whole(&path, &compressed(&text)).is_ok() {
-            announced(&path);
+            let _ = std::io::stderr().write_all(announced(&path).as_bytes());
             dumped(&path);
         }
     });
