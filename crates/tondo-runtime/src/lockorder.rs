@@ -60,6 +60,9 @@ pub(crate) fn taking(
     location: *const Str,
     held: &[(usize, bool, *const Str)],
 ) -> Option<String> {
+    // Whether it looks is of each run, as its replay looks whenever a
+    // debugger runs it: a recording does not hold what it says.
+    let _outside = super::replay::Outside::enter();
     let mut graph = GRAPH.lock().unwrap_or_else(|e| e.into_inner());
     let graph = graph.get_or_insert_with(Graph::default);
     let mut found = None;

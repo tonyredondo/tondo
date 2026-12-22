@@ -4708,6 +4708,20 @@ fn a_replay_of_a_shorter_write_ends_there() {
     assert!(!said.contains("panicked"), "{said}");
 }
 
+/// What `tondo` prints and what it says in its error output, started in
+/// `dir` with its dumps in `place` and told to go on from each stop.
+fn with_dumps_in(dir: &Path, place: Option<&str>, args: &[&str]) -> (String, String) {
+    let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+    command.args(args).current_dir(dir).env_remove("TONDO_DUMP").envs(place.map(|place| ("TONDO_DUMP", place)));
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    // A program that ended reads none of it.
+    let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"continue\ncontinue\ncontinue\n");
+    let output = child.wait_with_output().unwrap();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (text(&output.stdout), text(&output.stderr))
+}
+
 /// Builds `source` as `name` in `dir`, and records and replays it with its
 /// dumps off and in a directory, which has the tools watch it, in each of
 /// the two: every replay goes to the end, where the program prints `last`.
@@ -4758,6 +4772,31 @@ fn a_replay_is_whole_whether_the_tools_watch_or_not() {
     let sampled = "import std.console\nimport std.profile\n\nfn main() {\n    profile.startMemory(every: 1)\n    \
                    console.println(\"none sampled: {profile.memory().folded().isEmpty()}\")\n}\n";
     replays_watched_or_not(&dir, "sampled", sampled, "none sampled: false");
+}
+
+/// A debugger looks at the order in which a program takes its locks, and
+/// so do the dumps, and a run without them does not: what it says of an
+/// order that can deadlock is of each run, and no recording holds it.
+#[test]
+fn a_replay_is_whole_whether_the_order_of_locks_is_watched_or_not() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-locks");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let locks = "import std.console\nimport std.sync\n\nfn main() {\n    let a = sync.Mutex(0)\n    \
+                 let b = sync.Mutex(0)\n    a.update((x) {\n        b.update((y) { y += 1 })\n        x += 1\n    })\n    \
+                 b.update((x) {\n        a.update((y) { y += 1 })\n        x += 1\n    })\n    \
+                 console.println(\"both orders\")\n}\n";
+    replays_watched_or_not(&dir, "locks", locks, "both orders");
+    // As a user records it, with no dump asked for, and debugs it.
+    let (out, err) = with_dumps_in(&dir, None, &["run", "--record", "run", "locks.to"]);
+    assert!(out.contains("both orders") && !err.contains("can deadlock"), "{out}{err}");
+    let (out, err) = with_dumps_in(&dir, None, &["debug", "--replay", "run"]);
+    let shown = format!("{out}{err}");
+    assert!(shown.contains("both orders") && shown.contains("locks taken in orders that can deadlock"), "{shown}");
+    assert!(!shown.contains("the replay ends here"), "{shown}");
 }
 
 /// A replay whose program reads into less room than the recording says the
