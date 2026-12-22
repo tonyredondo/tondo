@@ -59,9 +59,12 @@ alone() {
 # of x86-64, in four runs of December 2026: the cases, one process then,
 # took 1,284, 1,603, 1,549 and over 1,800 s, where the bound was 1,800 and
 # cut them while they still built one case after another, and the tests of
-# `tondo test` 1,620, 1,626, 1,362 and 1,762. They grow with the suite, so
-# one that passes two thirds of it is a warning of the run: the time to
-# split it, before it is red. A job that runs this has a timeout-minutes
+# `tondo test` 1,620, 1,626, 1,362 and 1,762. One runner is that much slower
+# than another: in two runs of one day the tests of `tondo test` took 1,032
+# and 1,704 s, and the cases, still one process, 1,689 s and then over 2,700,
+# which cut them near their end with nothing hung. They grow with the suite
+# too, so one that passes two thirds of it is a warning of the run: the time
+# to split it, before it is red. A job that runs this has a timeout-minutes
 # that leaves the last binary to start its whole bound, or the watchdog
 # could not say what hung. TESTS_CAP sets another, to try the watchdog.
 cap=${TESTS_CAP:-2700}
