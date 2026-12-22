@@ -690,9 +690,23 @@ fn optimized(path: &Path, scratch: &Path, expected: &[(String, bool)]) -> Result
     Ok(())
 }
 
+/// What the programs of this machine waited for of late, as Linux counts it
+/// and in its words: a case past its time on a busy disk shows it so.
+fn pressure() -> String {
+    let mut told = String::new();
+    for what in ["io", "cpu", "memory"] {
+        if let Ok(said) = std::fs::read_to_string(format!("/proc/pressure/{what}")) {
+            told += &format!("\n--- pressure of {what}\n{}", said.trim_end());
+        }
+    }
+    told
+}
+
 /// What a program that does not end says of itself, by the tools every user
-/// has: a dump, why it stands still and where its tasks are. CI keeps the dump.
+/// has: a dump, why it stands still and where its tasks are, after what the
+/// machine was busy with. CI keeps the dump.
 fn why_it_hangs(pid: u32) -> String {
+    let pressure = pressure();
     let dir = std::env::var_os("TONDO_CI_DUMPS").map_or(std::env::temp_dir(), PathBuf::from);
     let _ = std::fs::create_dir_all(&dir);
     let dump = dir.join(format!("hung-{pid}.dump.json"));
@@ -701,14 +715,14 @@ fn why_it_hangs(pid: u32) -> String {
     match &dumped {
         Ok(output) if output.status.success() => {}
         // What kept the dump from coming, said rather than left out.
-        Ok(output) => return format!("\n--- no dump: {}", String::from_utf8_lossy(&output.stderr).trim()),
-        Err(error) => return format!("\n--- no dump: tondo dump did not start: {error}"),
+        Ok(output) => return format!("{pressure}\n--- no dump: {}", String::from_utf8_lossy(&output.stderr).trim()),
+        Err(error) => return format!("{pressure}\n--- no dump: tondo dump did not start: {error}"),
     }
     let read = |view: &str| {
         let shown = common::command(tondo).args(["dump", "read"]).arg(&dump).arg(view).output();
         shown.map_or(String::new(), |output| String::from_utf8_lossy(&output.stdout).trim().to_string())
     };
-    format!("\n--- why\n{}\n--- tasks\n{}\n--- dump: {}", read("why"), read("tasks"), dump.display())
+    format!("{pressure}\n--- why\n{}\n--- tasks\n{}\n--- dump: {}", read("why"), read("tasks"), dump.display())
 }
 
 /// A program that does not end says why in the failure of its case. It is
@@ -741,6 +755,8 @@ fn a_case_that_hangs_says_why() {
     let _ = program.kill();
     let _ = program.wait();
     assert!(why.contains("hangs.to:6 in main"), "{why}");
+    let counted = std::fs::read_to_string("/proc/pressure/io").is_ok();
+    assert_eq!(why.contains("--- pressure of io\nsome avg10="), counted, "{why}");
 }
 
 /// Runs a program, failing the case when it has not finished in time, and
