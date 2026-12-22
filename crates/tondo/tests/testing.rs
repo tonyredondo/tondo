@@ -1105,7 +1105,8 @@ test deepens {
 /// before it fails: one that then ends in time, as after a stop of a busy
 /// machine, is counted apart and the search goes on with the time left,
 /// where it still finds what fails; the same while a timeout is reduced
-/// (testing 10.6). The stops are held by files, not by the clock.
+/// (testing 10.6). The stops are held by files, not by the clock, and so is
+/// the end of a search, but for the one whose end by the clock is under test.
 #[test]
 fn fuzz_search_runs_an_input_past_its_timeout_again_alone() {
     let code = "\
@@ -1126,7 +1127,7 @@ pub fn check(n: Int): Int {
 pub fn stallOnce(n: Int) {
     if n != 1 and n != 4242 and not fs.exists(\"stalled\") {
         _ = fs.writeText(\"stalled\", \"\")
-        time.sleep(time.seconds(3))
+        time.sleep(time.hours(1))
     }
 }
 
@@ -1150,6 +1151,7 @@ pub fn hangs(n: Int): Int {
 fn main() {}
 ";
     let tests = "\
+import std.fs
 import std.testing
 
 test stalls {
@@ -1167,8 +1169,9 @@ test hangsPastHundred {
     testing.fuzz(\"hang\", [1], (n: Int) { _ = hangs(n) })
 }
 
+// Searches until the runner said that the other call waits.
 test steady {
-    testing.fuzz(\"steady\", [1], (n: Int) {})
+    testing.fuzz(\"steady\", [1], (_: Int) { assert(not fs.exists(\"told\")) })
 }
 ";
     let dir = project("fuzz-again", tests);
@@ -1194,11 +1197,8 @@ test steady {
     // With nothing to find, the search goes on until its time is up: the
     // eight seconds of `--fuzz-time` are one end, fixed as fuzzing begins,
     // which every round searches until, so the run can end before them
-    // only if the search stopped early. How much of them was searching
-    // depends on the machine: `elapsed_ms` counts each worker's search
-    // alone, not the stalled input's timeout, its run alone nor the start of
-    // the second round's worker, about 2.3 s on the slowest runner, so the
-    // eight leave the second round time to search.
+    // only if the search stopped early. Whether they leave time to search
+    // again depends on the machine, so it is not asked here.
     let started = std::time::Instant::now();
     let (attempt, status) = run("quiet", "8");
     let took = started.elapsed();
@@ -1207,7 +1207,6 @@ test steady {
     let call = &attempt["fuzz"][0];
     assert_eq!(call["input"], serde_json::Value::Null, "{attempt}");
     assert!(call["search"]["timeouts_not_repeated"].as_u64().unwrap() >= 1, "{attempt}");
-    assert!(call["search"]["searched_again"].as_u64().unwrap() >= 1, "{attempt}");
     assert!(call["search"]["elapsed_ms"].as_u64().unwrap() > 0, "{attempt}");
     // An input that hangs fails with the timeout; while it is reduced, the
     // one that stopped once is run again and left out.
@@ -1217,34 +1216,37 @@ test steady {
     let call = &attempt["fuzz"][0];
     assert!(call["input"]["json"].as_str().unwrap().parse::<i64>().unwrap() > 100, "{attempt}");
     assert!(call["search"]["timeouts_not_repeated"].as_u64().unwrap() >= 1, "{attempt}");
-    // The human report says both.
-    for marker in ["stalled", "found"] {
-        let _ = std::fs::remove_file(dir.join(marker));
-    }
-    let args = [
-        "test",
-        "--fuzz",
-        "--fuzz-time",
-        "4",
-        "--fuzz-timeout",
-        "1",
-        "--jobs",
-        "1",
-        "--exact",
-        "app::unit::app::quiet",
-    ];
-    let (stdout, _, status) = tondo(&dir, &args);
-    assert_eq!(status, 0, "{stdout}");
+    // The human report says both, of a search that ends at the input that
+    // fails, found only once it searched again.
+    let _ = std::fs::remove_file(dir.join("stalled"));
+    let fuzz = ["test", "--fuzz", "--fuzz-time", "120"];
+    let stalls = "app::unit::app::stalls";
+    let (stdout, _, status) =
+        tondo(&dir, &[&fuzz[..], &["--fuzz-timeout", "1", "--jobs", "1", "--exact", stalls]].concat());
+    assert_eq!(status, 1, "{stdout}");
     assert!(stdout.contains("past --fuzz-timeout ran in time alone, searched again "), "{stdout}");
     // Beside a call that searches on, the one whose only worker ended at
-    // the stop waits for the round's end, and the search says so.
+    // the stop waits for the round's end, and the search says so: the other
+    // call goes on until it did, and fails then.
     let _ = std::fs::remove_file(dir.join("stalled"));
-    let both = ["test", "--fuzz", "--fuzz-time", "4", "--fuzz-timeout", "1", "--jobs", "2"];
-    let (stdout, _, status) =
-        tondo(&dir, &[&both[..], &["--exact", "app::unit::app::quiet", "--exact", "app::unit::app::steady"]].concat());
-    assert_eq!(status, 0, "{stdout}");
-    let waits = "quiet \u{203a} quiet: an input past --fuzz-timeout ran in time alone; its search starts again when the others end\n";
-    assert!(stdout.contains(waits), "{stdout}");
+    let output = dir.join("both.txt");
+    let child = common::Started::new(
+        common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(fuzz)
+            .args(["--fuzz-timeout", "5", "--jobs", "2", "--exact", stalls, "--exact", "app::unit::app::steady"])
+            .current_dir(&dir)
+            .stdout(std::fs::File::create(&output).unwrap())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let said = || std::fs::read_to_string(&output).unwrap();
+    let waits = "stalls \u{203a} stall: an input past --fuzz-timeout ran in time alone; its search starts again when the others end\n";
+    common::until_showing("the line of a call that waits", || said().contains(waits).then_some(()), said);
+    std::fs::write(dir.join("told"), "").unwrap();
+    let ended = common::ended(child.take(), "the search of both calls");
+    assert_eq!(ended.status.code(), Some(1), "{}{}", said(), String::from_utf8_lossy(&ended.stderr));
+    assert!(said().contains("ran in time alone, searched again "), "{}", said());
 }
 
 /// A project in the target directory, a repository of its own, with the
