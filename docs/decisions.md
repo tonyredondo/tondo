@@ -13682,8 +13682,10 @@ under the call would race with it, and waiting would hold the permit for
 as long as the server is silent. The owner marks the checkout as retired
 and leaves. The call closes the connection when it returns. SQLite's
 connection closes explicitly, because an expired handle can keep the
-native object, its transaction and its file lock alive. Saying goodbye to
-a server that does not listen has the same bound.
+native object, its transaction and its file lock alive. Waiting for the
+calls of a refused boundary, rolling back and saying goodbye have five
+seconds each, so a silent server can hold a failed transaction, and its
+permit, for about fifteen.
 
 Cancellation cannot interrupt SQLite's own calls. The task sees it only
 once the call returned, so the connection keeps the last answer for the

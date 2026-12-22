@@ -4185,6 +4185,8 @@ pub enum Operation {
     Execute
     Begin
     Commit
+    /// Every statement that undoes a transaction or a savepoint, also the
+    /// `RELEASE` that follows a `ROLLBACK TO`.
     Rollback
 }
 pub enum Value {
