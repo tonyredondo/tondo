@@ -1055,6 +1055,48 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A file written whole, by `fs` or below a root, changes at once: its
+    /// rename is all that the system tells of its name, whether it was
+    /// there before or not, and nothing comes after it that would make a
+    /// batch of its own. A write that fails leaves what was there, and no
+    /// file beside it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_written_whole_changes_once() {
+        let dir = directory("whole", &["old.txt"]);
+        let root = crate::confined::Root::open(&dir).unwrap();
+        let whole = |name: &str| {
+            let (path, text) = (crate::str_new(dir.join(name).to_str().unwrap().as_bytes()), crate::str_new(b"whole"));
+            let failure = unsafe { crate::fs::tondo_rt_fs_write_text(path, text) };
+            unsafe { (crate::tondo_rt_str_release(path), crate::tondo_rt_str_release(text)) };
+            failure == 0
+        };
+        let below = |name: &str| root.write_atomically(name, b"below").is_ok();
+        let (send, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut watcher = watcher(send).unwrap();
+        watch(&mut watcher, &dir).unwrap();
+        assert!(whole("old.txt") && whole("new.txt") && below("old.txt") && below("newer.txt"));
+        // The last event, which says that every one before it came.
+        std::fs::create_dir(dir.join("held")).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let mut told = Vec::new();
+        while told.last() != Some(&(dir.join("held"), false)) {
+            // The cap only bounds a hang.
+            let next = async { tokio::time::timeout(std::time::Duration::from_secs(120), receiver.recv()).await };
+            told.push(runtime.block_on(next).expect("an event").expect("the watch goes on"));
+        }
+        told.retain(|(path, _)| !crate::confined::temporary(path));
+        let renamed = ["old.txt", "new.txt", "old.txt", "newer.txt", "held"].map(|name| (dir.join(name), false));
+        assert_eq!(told, renamed);
+        // A directory gives its place to no file.
+        assert!(!whole("held") && !below("held"));
+        let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["held", "new.txt", "newer.txt", "old.txt"]);
+        drop(watcher);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The changes that come one after another are one batch; one that
     /// comes after the batch is the next one's.
     #[test]

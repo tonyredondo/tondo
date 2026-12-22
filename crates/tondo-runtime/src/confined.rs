@@ -168,6 +168,9 @@ pub fn write_beside(directory: &Dir, name: &OsStr, data: &[u8], permissions: Opt
         }
         io::Write::write_all(&mut file, data)?;
         io::Write::flush(&mut file)?;
+        // Closed before it takes the name: inotify tells a close under the
+        // name the file has then, as one more change of it.
+        drop(file);
         directory.rename(&temporary, directory, name)
     })();
     if written.is_err() {

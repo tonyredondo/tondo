@@ -140,6 +140,8 @@ fn write_atomically(path: &str, data: &[u8]) -> Outcome<()> {
         }
         file.write_all(data)?;
         file.flush()?;
+        // Closed before the rename, as `confined::write_beside` does.
+        drop(file);
         std::fs::rename(&temporary, target)
     })();
     if written.is_err() {
