@@ -603,6 +603,14 @@ pub(crate) fn cleaning() -> bool {
     task().is_some_and(|task| !task.paused.is_empty())
 }
 
+/// The `within` at `level` ended: the task no longer unwinds to it.
+pub(crate) fn deadline_gone(task: &mut Task, level: usize) {
+    if task.unwinding.as_ref().is_some_and(|record| record.deadline == Some(level)) {
+        task.unwinding = None;
+        crate::tasks::attend(false);
+    }
+}
+
 /// Whether the running task unwinds from a panic: compiled code asks after
 /// a call that may panic.
 #[unsafe(no_mangle)]

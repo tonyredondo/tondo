@@ -1,0 +1,53 @@
+// A `within` whose block a cancellation leaves holds a `defer` with a `within`
+// of its own, whose waits end with the deadline of the one around it, the
+// nearer. That deadline goes no further than its block: the cancellation goes
+// on as one, not as a `TimedOut` (language 11.17), for whoever waits for the
+// task, inside a `recover` and a `within` of its own, and for a detached task
+// as `main` ends. Before, it left the task as a panic with no code or text: it
+// ended the program with 101, or gave `err(TimedOut)` to a `within` of the task
+// that cancelled whose time had not passed. A slow machine that passes the
+// deadline before the cancellation prints the same.
+import std.console
+import std.time
+
+fn cleans() {
+    _ = within time.minutes(1) { time.sleep(time.hours(1)) }
+    console.println("not here: the cleanup went on")
+}
+
+fn work(name: String, ready: Sender[Unit]) {
+    defer console.println("{name}: cleaned up")
+    _ =
+        within time.milliseconds(300) {
+            defer cleans()
+            ready.send(())
+            time.sleep(time.hours(1))
+        }
+}
+
+fn cancels(name: String) {
+    let (ready, started) = channel[Unit](1)
+    let job = spawn work(name, ready)
+    _ = started.receive()
+    job.cancel()
+}
+
+fn main() {
+    cancels("waited for")
+    let ended =
+        within time.minutes(1) {
+            let stopped = recover { cancels("in a recover") }
+            "a panic {stopped.isErr()}"
+        }
+    console.println("in a within: {ended ?? "out of time"}")
+    let (ready, started) = channel[Unit](1)
+    spawn detached work("detached", ready)
+    _ = started.receive()
+    console.println("main ends")
+}
+
+// expect-stdout: waited for: cleaned up
+// expect-stdout: in a recover: cleaned up
+// expect-stdout: in a within: a panic false
+// expect-stdout: main ends
+// expect-stdout: detached: cleaned up

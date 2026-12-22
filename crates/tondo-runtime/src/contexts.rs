@@ -555,7 +555,9 @@ pub extern "C" fn tondo_rt_sql_cleanup_deadline(limit: i64) {
 }
 
 /// The block of a `within` ends: a deadline of its that passed with no
-/// check after it is gone with it.
+/// check after it is gone with it, also one that a wait took in a `defer`
+/// of a cancelled task, whose way out asks nothing after it: a cancellation
+/// goes on as one, and no `within` or `recover` further out may take it.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_within_leave() {
     let Some(task) = (unsafe { crate::tasks::current().as_mut() }) else { return };
@@ -565,6 +567,7 @@ pub extern "C" fn tondo_rt_within_leave() {
         task.expired = false;
         crate::tasks::attend(false);
     }
+    crate::panics::deadline_gone(task, level);
 }
 
 /// How long until the running task's deadline, in nanoseconds: zero once it
