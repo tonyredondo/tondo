@@ -1,0 +1,71 @@
+// What a closure captures is followed as a binding of its own: a call that
+// lends it and takes it is refused as in a function (8.10), in any order,
+// a part of it cannot leave it, and each message names it as it is written.
+
+type Pair = { out: Sender[Int], n: Int }
+
+fn both(seen: ref Sender[Int], taken: Sender[Int]) {
+    seen.send(1)
+    taken.send(2)
+}
+
+fn take(sender: Sender[Int]): Int {
+    sender.send(1)
+    0
+}
+
+fn lent() {
+    let (sender, _inbox) = channel[Int](4)
+    let f = () { both(ref sender, sender) }
+    f()
+}
+
+fn lentByName() {
+    let (sender, _inbox) = channel[Int](4)
+    let f = () { both(taken: sender, seen: ref sender) }
+    f()
+}
+
+fn beside() {
+    let (one, _first) = channel[Int](4)
+    let (two, _second) = channel[Int](4)
+    let f = () { both(ref one, two) }
+    f()
+}
+
+fn part() {
+    let (sender, inbox) = channel[Int](4)
+    let pair = Pair { out: sender, n: 1 }
+    let f = () {
+        _ = take(pair.out)
+        _ = inbox.receive()
+        pair.n
+    }
+    _ = f()
+}
+
+fn late() {
+    let (sender, _inbox) = channel[Int](4)
+    let pair = Pair { out: sender, n: 1 }
+    var results = [0, 0]
+    results[consume(pair)] = pair.n
+    _ = results
+}
+
+fn consume(pair: Pair): Int {
+    take(pair.out.copy())
+}
+
+fn kept() {
+    let refs = [Ref(1)]
+    let f = () { refs[0].value = 5 }
+    f()
+}
+
+fn main() {}
+
+// expect-error: E1406 `sender` moves into this call, which also lends it and would use it after the move: pass `sender.copy()` instead
+// expect-error: E1406 `sender` moves into this call, which also lends it and would use it after the move: pass `sender.copy()` instead
+// expect-error: E1406 moving a part of type `Sender[Int]` out of `pair` would leave it incomplete
+// expect-error: E1401 `pair` was moved before this use
+// expect-error: E1411 the value of a `Ref` never changes: make a new `Ref`

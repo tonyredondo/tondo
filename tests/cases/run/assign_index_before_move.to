@@ -1,0 +1,39 @@
+import std.console
+
+// An assignment evaluates its place before its value (13.8), so an index
+// may read a value that is not `Copy` and that the value then takes, in a
+// place with steps, in a slice and in a closure.
+
+type Job = { index: Int, out: Sender[Int] }
+
+fn finish(job: Job): Int {
+    job.out.send(job.index)
+    7
+}
+
+fn finishAll(job: Job): Array[Int] {
+    [finish(job)]
+}
+
+fn main() {
+    let (out, inbox) = channel[Int](4)
+    var results = [0, 0, 0]
+    let first = Job { index: 1, out: out.copy() }
+    results[first.index] = finish(first)
+    let second = Job { index: 2, out: out.copy() }
+    results[second.index:] = finishAll(second)
+    let third = Job { index: 0, out }
+    let once = () {
+        results[third.index] = finish(third)
+        console.println("{results}")
+    }
+    once()
+    for index in inbox {
+        console.println("{index}")
+    }
+}
+
+// expect-stdout: [7, 7, 7]
+// expect-stdout: 1
+// expect-stdout: 2
+// expect-stdout: 0

@@ -26,32 +26,40 @@ enum Moved {
     Maybe,
 }
 
-/// The owned bindings that do not hold their value; absent ones do. In a
-/// closure body, also the captures it gave away, by their index.
+/// What holds a value: a binding, or in a closure body one of its captures,
+/// which are fields of the closure, its first parameter.
+#[derive(Copy, Clone, PartialEq, Eq, Hash)]
+struct Origin {
+    local: LocalId,
+    capture: Option<u32>,
+}
+
+impl From<LocalId> for Origin {
+    fn from(local: LocalId) -> Origin {
+        Origin { local, capture: None }
+    }
+}
+
+/// The origins that do not hold their value; absent ones do.
 #[derive(Clone, Default, PartialEq)]
 struct Flow {
-    moved: HashMap<LocalId, Moved>,
-    captures: HashMap<u32, Moved>,
+    moved: HashMap<Origin, Moved>,
 }
 
 /// The state after two paths join; `None` is a path that does not continue.
 fn merge(a: Option<Flow>, b: Option<Flow>) -> Option<Flow> {
-    fn join<K: Copy + Eq + std::hash::Hash>(a: &mut HashMap<K, Moved>, b: HashMap<K, Moved>) {
-        for state in a.iter_mut().filter(|(k, _)| !b.contains_key(*k)).map(|(_, s)| s) {
-            *state = Moved::Maybe;
-        }
-        for (key, state) in b {
-            let joined = match a.get(&key) {
-                Some(Moved::Surely) if state == Moved::Surely => Moved::Surely,
-                _ => Moved::Maybe,
-            };
-            a.insert(key, joined);
-        }
-    }
     match (a, b) {
         (Some(mut a), Some(b)) => {
-            join(&mut a.moved, b.moved);
-            join(&mut a.captures, b.captures);
+            for state in a.moved.iter_mut().filter(|(k, _)| !b.moved.contains_key(*k)).map(|(_, s)| s) {
+                *state = Moved::Maybe;
+            }
+            for (key, state) in b.moved {
+                let joined = match a.moved.get(&key) {
+                    Some(Moved::Surely) if state == Moved::Surely => Moved::Surely,
+                    _ => Moved::Maybe,
+                };
+                a.moved.insert(key, joined);
+            }
             Some(a)
         }
         (a, None) => a,
@@ -118,10 +126,10 @@ struct Checker<'a> {
     /// What was reported, as `(code, position)`: loops are checked twice.
     reported: HashSet<(&'static str, u32)>,
     /// An earlier operand may lend a place that a later one moves.
-    argument_roots: HashMap<LocalId, LocalId>,
-    /// The bindings the saved operands of a call written in another order
+    argument_roots: HashMap<LocalId, Origin>,
+    /// The origins the saved operands of a call written in another order
     /// than its parameters moved, with where, for the call that follows.
-    saved_moves: Vec<(LocalId, Span)>,
+    saved_moves: Vec<(Origin, Span)>,
     moves: HashSet<(LocalId, Span)>,
     /// Inside the operations of a `select`, which take their values only in
     /// the arm that wins: such moves are not recorded for lowering.
@@ -159,7 +167,7 @@ impl Checker<'_> {
 
     /// A binding takes a new value. Hidden bindings only pass values along.
     fn declare(&mut self, local: LocalId, flow: &mut Flow) {
-        flow.moved.remove(&local);
+        flow.moved.remove(&local.into());
     }
 
     fn stmt(&mut self, stmt: &Stmt, flow: Flow) -> Option<Flow> {
@@ -167,7 +175,7 @@ impl Checker<'_> {
             Stmt::Let(local, value) | Stmt::Observe(local, value) => {
                 let mut flow = if matches!(stmt, Stmt::Observe(..)) {
                     // The saved read keeps its source lent until the call.
-                    if let Some(root) = Self::root(value) {
+                    if let Some(root) = self.root(value) {
                         self.argument_roots.insert(*local, root);
                     }
                     self.observe(value, flow)?
@@ -182,37 +190,38 @@ impl Checker<'_> {
                 self.bind(pattern, &mut flow);
                 Some(flow)
             }
+            // The place is evaluated before the value (13.8).
             Stmt::Assign { local, path, op, value, span } => {
+                let flow = self.indices(path, flow)?;
                 let mut flow = self.consume(value, flow)?;
-                flow = self.indices(path, flow)?;
-                let whole = path.is_empty() && op.is_none();
-                if !whole {
-                    self.use_local(*local, *span, &flow);
-                }
-                // A complete assignment gives a moved binding its value back.
-                if whole {
-                    flow.moved.remove(local);
+                let origin = self.place_origin(*local, path);
+                // A complete assignment gives a moved origin its value back.
+                if op.is_none() && path.len() == usize::from(origin.capture.is_some()) {
+                    flow.moved.remove(&origin);
+                } else {
+                    self.use_origin(origin, *span, &flow);
                 }
                 Some(flow)
             }
             Stmt::AssignSlice { local, path, bounds, value, span, .. } => {
-                let mut flow = self.consume(value, flow)?;
-                flow = self.indices(path, flow)?;
+                let mut flow = self.indices(path, flow)?;
                 for bound in bounds.iter().flatten() {
                     flow = self.consume(bound, flow)?;
                 }
-                self.use_local(*local, *span, &flow);
+                let flow = self.consume(value, flow)?;
+                self.use_origin(self.place_origin(*local, path), *span, &flow);
                 Some(flow)
             }
             // The cleanup takes what it uses now and consumes it at the end
             // of the scope.
             Stmt::Defer { closure, .. } => self.consume(closure, flow),
             Stmt::Lend { local, place, argument, .. } => {
+                let origin = self.place_origin(place.local, &place.path);
                 if argument.is_some() {
-                    self.argument_roots.insert(*local, place.local);
+                    self.argument_roots.insert(*local, origin);
                 }
                 let flow = self.indices(&place.path, flow)?;
-                self.use_local(place.local, argument.unwrap_or_default(), &flow);
+                self.use_origin(origin, argument.unwrap_or_default(), &flow);
                 Some(flow)
             }
             // The state stays in the shared cell; `inner` is a loan of it.
@@ -358,57 +367,87 @@ impl Checker<'_> {
         if params.iter().any(|&p| !self.types.is_copy(p)) { ", or remove `~Copy` from its type parameter" } else { "" }
     }
 
-    fn use_local(&mut self, local: LocalId, span: Span, flow: &Flow) {
-        let local = self.argument_roots.get(&local).copied().unwrap_or(local);
-        if let Some(state) = flow.moved.get(&local) {
-            let local = self.local(local);
-            let when = if *state == Moved::Maybe { " on some paths" } else { "" };
-            let hint = match self.types.kind(local.ty) {
-                TyKind::Handle(Handle::Sender, _) => format!(", or pass `{}.copy()` to keep sending here", local.name),
-                _ => self.copy_hint(local.ty).into(),
+    /// A read of an origin whose value moved is an error.
+    fn use_origin(&mut self, origin: Origin, span: Span, flow: &Flow) {
+        let origin = self.source(origin);
+        let Some(state) = flow.moved.get(&origin) else { return };
+        let when = if *state == Moved::Maybe { " on some paths" } else { "" };
+        let name = self.name(origin);
+        let message = if origin.capture.is_some() {
+            format!("the closure gave its capture `{name}` away{when} before this use; use it before passing it on")
+        } else {
+            let ty = self.local(origin.local).ty;
+            let hint = match self.types.kind(ty) {
+                TyKind::Handle(Handle::Sender, _) => format!(", or pass `{name}.copy()` to keep sending here"),
+                _ => self.copy_hint(ty).into(),
             };
-            let message = format!(
-                "`{}` was moved{when} before this use, since its type {} is not `Copy`; use it before passing it on{hint}",
-                local.name,
-                self.display(local.ty),
-            );
-            self.error("E1401", span, message);
-        }
+            format!(
+                "`{name}` was moved{when} before this use, since its type {} is not `Copy`; use it before passing it on{hint}",
+                self.display(ty),
+            )
+        };
+        self.error("E1401", span, message);
     }
 
-    /// A read of a capture the closure gave away is a use after a move.
-    fn use_capture(&mut self, base: &Expr, index: u32, span: Span, flow: &Flow) {
-        if let Some(state) = flow.captures.get(&index)
-            && let Some(capture) = self.capture_name(base, index)
-        {
-            let when = if *state == Moved::Maybe { " on some paths" } else { "" };
-            let message = format!(
-                "the closure gave its capture `{capture}` away{when} before this use; use it before passing it on"
-            );
-            self.error("E1401", span, message);
-        }
+    /// What a saved operand of a call lends; any other origin is its own.
+    fn source(&self, origin: Origin) -> Origin {
+        self.argument_roots.get(&origin.local).copied().unwrap_or(origin)
     }
 
-    /// The name of the capture that `base.field` reads in a closure body,
-    /// whose first parameter is the closure itself.
-    fn capture_name(&self, base: &Expr, index: u32) -> Option<String> {
-        let ExprKind::Local(local) = base.kind else { return None };
-        if self.function.params.first() != Some(&local) || !self.types.is_closure(base.ty) {
+    /// The captures of a closure body, whose first parameter is the closure
+    /// itself, when `local` is that one.
+    fn captures(&self, local: LocalId) -> Option<&[crate::types::Field]> {
+        let ty = self.local(local).ty;
+        if self.function.params.first() != Some(&local) || !self.types.is_closure(ty) {
             return None;
         }
-        let TyKind::Adt(id) = self.types.kind(base.ty) else { return None };
+        let TyKind::Adt(id) = self.types.kind(ty) else { return None };
         match &self.types.adt(*id).kind {
-            crate::types::AdtKind::Record(fields) => Some(fields[index as usize].name.clone()),
+            crate::types::AdtKind::Record(fields) => Some(fields),
             _ => None,
         }
     }
 
-    /// The binding a place expression reads.
-    fn root(expr: &Expr) -> Option<LocalId> {
+    /// The capture that `base.field` reads in a closure body.
+    fn capture(&self, base: &Expr, index: u32) -> Option<Origin> {
+        let ExprKind::Local(local) = base.kind else { return None };
+        self.captures(local).map(|_| Origin { local, capture: Some(index) })
+    }
+
+    fn name(&self, origin: Origin) -> String {
+        match (origin.capture, self.captures(origin.local)) {
+            (Some(index), Some(captures)) => captures[index as usize].name.clone(),
+            _ => self.local(origin.local).name.clone(),
+        }
+    }
+
+    fn origin_ty(&self, origin: Origin) -> Ty {
+        match (origin.capture, self.captures(origin.local)) {
+            (Some(index), Some(captures)) => captures[index as usize].ty,
+            _ => self.local(origin.local).ty,
+        }
+    }
+
+    /// Whether an origin is a parameter or a binding that borrows.
+    fn is_loan(&self, origin: Origin) -> bool {
+        origin.capture.is_none() && self.params[origin.local.0 as usize].is_some_and(|m| m != Mode::Value)
+    }
+
+    /// What holds the value a place expression reads.
+    fn root(&self, expr: &Expr) -> Option<Origin> {
         match &expr.kind {
-            ExprKind::Local(local) => Some(*local),
-            ExprKind::Field(base, _) | ExprKind::Retype(base) | ExprKind::Index(base, _) => Self::root(base),
+            ExprKind::Local(local) => Some((*local).into()),
+            ExprKind::Field(base, index) => self.capture(base, *index).or_else(|| self.root(base)),
+            ExprKind::Retype(base) | ExprKind::Index(base, _) => self.root(base),
             _ => None,
+        }
+    }
+
+    /// What holds the value of a place.
+    fn place_origin(&self, local: LocalId, path: &[PlaceStep]) -> Origin {
+        match path.first() {
+            Some(PlaceStep::Field(index)) if self.captures(local).is_some() => Origin { local, capture: Some(*index) },
+            _ => local.into(),
         }
     }
 
@@ -416,13 +455,16 @@ impl Checker<'_> {
     fn observe(&mut self, expr: &Expr, flow: Flow) -> Option<Flow> {
         match &expr.kind {
             ExprKind::Local(local) => {
-                self.use_local(*local, expr.span, &flow);
+                self.use_origin((*local).into(), expr.span, &flow);
                 Some(flow)
             }
-            ExprKind::Field(base, index) => {
-                self.use_capture(base, *index, expr.span, &flow);
-                self.observe(base, flow)
-            }
+            ExprKind::Field(base, index) => match self.capture(base, *index) {
+                Some(capture) => {
+                    self.use_origin(capture, expr.span, &flow);
+                    Some(flow)
+                }
+                None => self.observe(base, flow),
+            },
             ExprKind::Retype(base) | ExprKind::RefValue(base) => self.observe(base, flow),
             ExprKind::Index(base, index) => {
                 let flow = self.observe(base, flow)?;
@@ -443,13 +485,13 @@ impl Checker<'_> {
     /// Reads a collection place whose values the expression copies out:
     /// they must be `Copy`, since the place keeps them.
     fn copy_out(&mut self, expr: &Expr, collection: &Expr, flow: Flow) -> Option<Flow> {
-        if let Some(root) = Self::root(collection)
+        if let Some(root) = self.root(collection)
             && !self.types.is_copy(expr.ty)
         {
             let message = format!(
                 "this copies a value of type {} out of `{}`, but it is not `Copy`; take values out with `pop()`, `removeAt()` or a `for` loop{}",
                 self.display(expr.ty),
-                self.local(root).name,
+                self.name(root),
                 self.copy_hint(expr.ty)
             );
             self.error("E1406", expr.span, message);
@@ -460,9 +502,9 @@ impl Checker<'_> {
     }
 
     /// After a rejected move of a part, the binding counts as moved so that
-    /// it is not reported again.
-    fn forget(&self, root: LocalId, mut flow: Flow) -> Flow {
-        if self.params[root.0 as usize].is_none_or(|m| m == Mode::Value) {
+    /// it is not reported again; a closure still has its captures.
+    fn forget(&self, root: Origin, mut flow: Flow) -> Flow {
+        if root.capture.is_none() && !self.is_loan(root) {
             flow.moved.insert(root, Moved::Surely);
         }
         flow
@@ -474,10 +516,10 @@ impl Checker<'_> {
         let copy = self.types.is_copy(expr.ty);
         let flow = match &expr.kind {
             ExprKind::Local(local) => {
-                self.use_local(*local, expr.span, &flow);
+                self.use_origin((*local).into(), expr.span, &flow);
                 let mut flow = flow;
                 if !copy {
-                    if self.params[local.0 as usize].is_some_and(|m| m != Mode::Value) {
+                    if self.is_loan((*local).into()) {
                         let message = format!(
                             "`{}` is a loan, so its value of type {} cannot be moved out of it",
                             self.local(*local).name,
@@ -485,7 +527,7 @@ impl Checker<'_> {
                         );
                         self.error("E1406", expr.span, message);
                     } else {
-                        flow.moved.insert(*local, Moved::Surely);
+                        flow.moved.insert((*local).into(), Moved::Surely);
                         if !self.quiet {
                             self.moves.insert((*local, expr.span));
                         }
@@ -495,26 +537,25 @@ impl Checker<'_> {
             }
             // The closure gives a capture away, so a call consumes it; the
             // capture still holds its reference until the closure goes.
-            ExprKind::Field(base, index) if !copy && self.capture_name(base, *index).is_some() => {
-                self.use_capture(base, *index, expr.span, &flow);
+            ExprKind::Field(base, index) if !copy && let Some(capture) = self.capture(base, *index) => {
+                self.use_origin(capture, expr.span, &flow);
                 let mut flow = flow;
-                flow.captures.insert(*index, Moved::Surely);
+                flow.moved.insert(capture, Moved::Surely);
                 self.gives = true;
                 Some(flow)
             }
-            ExprKind::Field(base, index) if !copy && Self::root(base).is_some() => {
-                let root = Self::root(base).expect("checked above");
-                let message = if self.params[root.0 as usize].is_some_and(|m| m != Mode::Value) {
+            ExprKind::Field(base, _) if !copy && let Some(root) = self.root(base) => {
+                let message = if self.is_loan(root) {
                     format!(
                         "`{}` is a loan, so its part of type {} cannot be moved out of it",
-                        self.local(root).name,
+                        self.name(root),
                         self.display(expr.ty)
                     )
                 } else {
                     format!(
                         "moving a part of type {} out of `{}` would leave it incomplete; destructure the whole value with `let`{}",
                         self.display(expr.ty),
-                        self.local(root).name,
+                        self.name(root),
                         self.copy_hint(expr.ty)
                     )
                 };
@@ -617,7 +658,7 @@ impl Checker<'_> {
             ExprKind::Match(scrutinee, arms) => {
                 // A place keeps its value unless an arm binds a part that
                 // is not `Copy`; then, like a temporary, it is consumed.
-                let place = Self::root(scrutinee).is_some();
+                let place = self.root(scrutinee).is_some();
                 let takes = !place || arms.iter().any(|a| self.takes(&a.pattern));
                 let flow = if takes { self.consume(scrutinee, flow)? } else { self.observe(scrutinee, flow)? };
                 let mut out = None;
@@ -665,7 +706,7 @@ impl Checker<'_> {
             }
             ExprKind::Loan(place) | ExprKind::CursorNext(place, _) | ExprKind::PlaceValue(place) => {
                 let flow = self.indices(&place.path, flow)?;
-                self.use_local(place.local, expr.span, &flow);
+                self.use_origin(self.place_origin(place.local, &place.path), expr.span, &flow);
                 Some(flow)
             }
             ExprKind::Region(place, bounds) | ExprKind::SharedRegion(place, bounds) => {
@@ -673,12 +714,12 @@ impl Checker<'_> {
                 for bound in bounds.iter().flatten() {
                     flow = self.consume(bound, flow)?;
                 }
-                self.use_local(place.local, expr.span, &flow);
+                self.use_origin(self.place_origin(place.local, &place.path), expr.span, &flow);
                 Some(flow)
             }
             ExprKind::Mutate(mutation, place, values) => {
                 let mut flow = self.indices(&place.path, flow)?;
-                self.use_local(place.local, expr.span, &flow);
+                self.use_origin(self.place_origin(place.local, &place.path), expr.span, &flow);
                 for (value, moves) in values.iter().zip(mutation.moves(values.len())) {
                     flow = if moves { self.consume(value, flow)? } else { self.observe(value, flow)? };
                 }
@@ -786,18 +827,18 @@ impl Checker<'_> {
     fn call_once(&mut self, callee: &Expr, mut flow: Flow) -> Flow {
         // A capture called this way is given away, so this closure runs once too.
         if let ExprKind::Field(base, index) = &callee.kind
-            && self.capture_name(base, *index).is_some()
+            && let Some(capture) = self.capture(base, *index)
         {
-            flow.captures.insert(*index, Moved::Surely);
+            flow.moved.insert(capture, Moved::Surely);
             self.gives = true;
             return flow;
         }
-        let Some(root) = Self::root(callee) else { return flow };
-        if self.params[root.0 as usize].is_some_and(|m| m != Mode::Value) {
-            let message =
-                format!("`{}` is a loan, and calling it would consume it: take it by value", self.local(root).name);
+        let Some(root) = self.root(callee) else { return flow };
+        if self.is_loan(root) {
+            let message = format!("`{}` is a loan, and calling it would consume it: take it by value", self.name(root));
             self.error("E1407", callee.span, message);
         } else {
+            self.gives |= root.capture.is_some();
             flow.moved.insert(root, Moved::Surely);
         }
         flow
@@ -810,27 +851,28 @@ impl Checker<'_> {
         let Some(tail) = &block.tail else { return self.block(block, flow) };
         // The saved values the call lends, as a `ref` of a `Copy` value.
         let operands = self.call_takes(tail);
-        let lent: Vec<LocalId> =
-            operands.into_iter().filter(|&(_, take)| !take).filter_map(|(operand, _)| Self::root(operand)).collect();
+        let lent: Vec<Origin> =
+            operands.into_iter().filter(|&(_, take)| !take).filter_map(|(operand, _)| self.root(operand)).collect();
         let mut flow = flow;
         let mut taken = Vec::new();
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Let(local, value)
-                    if lent.contains(local)
-                        && let Some(root) = Self::root(value) =>
+                    if lent.contains(&(*local).into())
+                        && let Some(root) = self.root(value) =>
                 {
                     flow = self.lent_after(&taken, root, flow, |this, flow| this.stmt(stmt, flow))?
                 }
                 Stmt::Let(_, value) => {
-                    let moved = Self::root(value).filter(|local| !flow.moved.contains_key(local));
+                    let moved = self.root(value).filter(|local| !flow.moved.contains_key(local));
                     flow = self.stmt(stmt, flow)?;
                     taken.extend(moved.filter(|local| flow.moved.contains_key(local)).map(|local| (local, value.span)));
                 }
                 Stmt::Lend { place, .. } => {
-                    flow = self.lent_after(&taken, place.local, flow, |this, flow| this.stmt(stmt, flow))?
+                    let origin = self.place_origin(place.local, &place.path);
+                    flow = self.lent_after(&taken, origin, flow, |this, flow| this.stmt(stmt, flow))?
                 }
-                Stmt::Observe(_, value) if let Some(root) = Self::root(value) => {
+                Stmt::Observe(_, value) if let Some(root) = self.root(value) => {
                     flow = self.lent_after(&taken, root, flow, |this, flow| this.stmt(stmt, flow))?
                 }
                 _ => flow = self.stmt(stmt, flow)?,
@@ -868,13 +910,13 @@ impl Checker<'_> {
     /// it as if it had not moved.
     fn lent_after(
         &mut self,
-        taken: &[(LocalId, Span)],
-        root: LocalId,
+        taken: &[(Origin, Span)],
+        root: Origin,
         mut flow: Flow,
         lend: impl FnOnce(&mut Self, Flow) -> Option<Flow>,
     ) -> Option<Flow> {
-        let root = self.argument_roots.get(&root).copied().unwrap_or(root);
-        let Some(&(_, span)) = taken.iter().find(|&&(local, _)| local == root) else { return lend(self, flow) };
+        let root = self.source(root);
+        let Some(&(_, span)) = taken.iter().find(|&&(origin, _)| origin == root) else { return lend(self, flow) };
         let Some(state) = flow.moved.remove(&root) else { return lend(self, flow) };
         self.moved_and_lent(root, span);
         let mut flow = lend(self, flow)?;
@@ -882,17 +924,17 @@ impl Checker<'_> {
         Some(flow)
     }
 
-    /// `local` moves into a call at `span` that also lends it: the call
+    /// `origin` moves into a call at `span` that also lends it: the call
     /// reads the loan when it runs, after the move, whichever is written
     /// first.
-    fn moved_and_lent(&mut self, local: LocalId, span: Span) {
-        let local = self.local(local);
-        let hint = match self.types.kind(local.ty) {
-            TyKind::Handle(Handle::Sender, _) => format!(": pass `{}.copy()` instead", local.name),
-            _ => self.copy_hint(local.ty).into(),
+    fn moved_and_lent(&mut self, origin: Origin, span: Span) {
+        let (name, ty) = (self.name(origin), self.origin_ty(origin));
+        let hint = match self.types.kind(ty) {
+            TyKind::Handle(Handle::Sender, _) => format!(": pass `{name}.copy()` instead"),
+            _ => self.copy_hint(ty).into(),
         };
         let message =
-            format!("`{}` moves into this call, which also lends it and would use it after the move{hint}", local.name);
+            format!("`{name}` moves into this call, which also lends it and would use it after the move{hint}");
         self.error("E1406", span, message);
     }
 
@@ -901,13 +943,13 @@ impl Checker<'_> {
     /// comes first: the call reads the loan when it runs, after the move.
     fn call_operands<'e>(&mut self, operands: impl IntoIterator<Item = (&'e Expr, bool)>, flow: Flow) -> Option<Flow> {
         let mut flow = flow;
-        let mut lent: Vec<LocalId> = Vec::new();
+        let mut lent: Vec<Origin> = Vec::new();
         let mut taken = std::mem::take(&mut self.saved_moves);
         for (operand, take) in operands {
             if !take {
-                match Self::root(operand) {
+                match self.root(operand) {
                     Some(root) => {
-                        lent.push(self.argument_roots.get(&root).copied().unwrap_or(root));
+                        lent.push(self.source(root));
                         flow = self.lent_after(&taken, root, flow, |this, flow| this.observe(operand, flow))?;
                     }
                     None => flow = self.observe(operand, flow)?,
@@ -915,7 +957,7 @@ impl Checker<'_> {
                 continue;
             }
             let before: Vec<bool> = lent.iter().map(|local| flow.moved.contains_key(local)).collect();
-            let moved = Self::root(operand).filter(|local| !flow.moved.contains_key(local));
+            let moved = self.root(operand).filter(|local| !flow.moved.contains_key(local));
             flow = self.consume(operand, flow)?;
             taken.extend(moved.filter(|local| flow.moved.contains_key(local)).map(|local| (local, operand.span)));
             let moved = lent.iter().zip(before).find(|&(local, was)| !was && flow.moved.contains_key(local));

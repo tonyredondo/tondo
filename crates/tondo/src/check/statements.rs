@@ -1153,8 +1153,10 @@ impl<'a> Checker<'a> {
     pub(super) fn target_type(&self, cx: &FnCx, target: &ast::Expr) -> Option<Ty> {
         let ty = match &target.kind {
             ast::ExprKind::Path(segments) => {
-                let local = self.lookup(cx, &segments[0].name)?;
-                let mut ty = cx.locals[local.0 as usize].ty;
+                let mut ty = match self.lookup(cx, &segments[0].name) {
+                    Some(local) => cx.locals[local.0 as usize].ty,
+                    None => self.captured_type(cx, &segments[0].name)?,
+                };
                 for segment in &segments[1..] {
                     ty = self.field_type(ty, &segment.name)?;
                 }
