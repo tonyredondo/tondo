@@ -569,8 +569,12 @@ pub type Connection = {
     /// What the driver answered to a call whose task was cancelled before
     /// it saw the answer. Without it, such a call has no known answer.
     priv interrupted: (fn(): Int)? = none
-    /// Whether the connection is in no transaction, where it can tell.
-    priv ended: (fn(): Bool)? = none
+    /// What the last statement did to the transaction, where it can tell.
+    priv left: (fn(): Int)? = none
+    /// Asks the server what a failed statement did to it.
+    priv asked: (fn(): Int ! SqlError)? = none
+    /// What to do about a statement that ends the transaction.
+    priv advice: String = ""
 }
 
 /// What speaks to a kind of database, as a package gives one for another:

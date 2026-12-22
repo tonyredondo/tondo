@@ -32,11 +32,27 @@ type SessionState = {
     checkout: __sync.Atomic[Int]
     serial: __sync.Semaphore
     broken: __sync.Atomic[Bool]
-    // Whether the database ended the transaction itself, and with which
-    // statement. The statement is written first and read only after.
-    over: __sync.Atomic[Bool]
-    ended: __sync.Once[String]
+    // What became of the transaction, and in which statement. Only the task
+    // that holds the connection writes them, the statement first, and it is
+    // read once the transaction is over, when nobody writes it any more.
+    fate: __sync.Atomic[Int]
+    ended: __sync.Mutex[String]
 }
+
+// What a driver says of the transaction after a statement. It is open.
+const Whole: Int = 0
+
+// The statement ended it, and no other is open.
+const Ended: Int = 1
+
+// The statement ended it and began another, as `COMMIT; BEGIN` does.
+const Replaced: Int = 2
+
+// It ended with an error that undid all of it.
+const Undone: Int = 3
+
+// The statement failed, and the server did not say what it left.
+const Doubtful: Int = 4
 
 fn Session.of(connection: Connection): Session {
     Session {
@@ -47,8 +63,8 @@ fn Session.of(connection: Connection): Session {
                 checkout: __sync.Atomic(Idle)
                 serial: __sync.Semaphore(1)
                 broken: __sync.Atomic(false)
-                over: __sync.Atomic(false)
-                ended: __sync.Once[String]()
+                fate: __sync.Atomic(Whole)
+                ended: __sync.Mutex("")
             },
         )
     }
@@ -58,12 +74,74 @@ fn Session.intact(self): !SqlError {
     if self.state.value.broken.load() {
         fail uncertain()
     }
-    if self.state.value.over.load() {
+    if self.over() {
+        // One that failed and undid it all, as a deadlock, was no mistake.
+        let state = self.state.value
+        let advice = if state.fate.load() == Undone { "" } else { state.connection.advice }
         fail SqlError.of(
             ErrorKind.Other,
-            "the database already ended the transaction, in `{self.state.value.ended.get() ?? ""}`",
+            "the database already ended the transaction, in `{self.state.value.ended.get()}`{advice}",
         )
     }
+}
+
+fn Session.over(self): Bool {
+    let fate = self.state.value.fate.load()
+    fate != Whole and fate != Doubtful
+}
+
+// Keeps what a statement did to the transaction.
+fn Session.decide(self, fate: Int, statement: String) {
+    if fate == Whole {
+        return
+    }
+    // Nobody reads it before the fate below says so.
+    _ = self.state.value.ended.tryUpdate(
+        (text) {
+            text = brief(statement)
+        },
+    )
+    self.state.value.fate.store(fate)
+}
+
+// Asks the server what a failed statement left, before what depends on it:
+// a failure that is passed on never asks. For who holds `serial`.
+fn Session.settle(self): !SqlError {
+    self.intact()?
+    if self.state.value.fate.load() != Doubtful {
+        return
+    }
+    match self.state.value.checkout.compareExchange(Idle, Running) {
+        __sync.CompareExchange.Exchanged(_) => {}
+        __sync.CompareExchange.Mismatch(_) => fail expired()
+    }
+    defer self.rested()
+    // An answer nobody waited for would be taken for the next statement's.
+    let answered = __sync.Atomic(false)
+    defer {
+        if not answered.load() {
+            self.state.value.broken.store(true)
+        }
+    }
+    let fate = match self.state.value.connection.asked {
+        some(asked) => asked()?
+        none => Whole
+    }
+    self.state.value.fate.store(fate)
+    answered.store(true)
+    self.intact()?
+}
+
+// The same, for the owner of the transaction.
+fn Session.settled(self): !SqlError {
+    if self.state.value.fate.load() == Doubtful {
+        let permit = self.state.value.serial.acquire()
+        defer {
+            permit.release()
+        }
+        self.settle()?
+    }
+    self.intact()?
 }
 
 // Whether the connection is the owner's to return or close.
@@ -71,12 +149,9 @@ fn Session.retire(self): Bool {
     self.state.value.checkout.swap(Retired) == Idle
 }
 
-// The session for who takes the connection next. What tells that the
-// database ended a transaction cannot be cleared.
+// The session for who takes the connection next.
 fn Session.renewed(self): Session {
-    if self.state.value.over.load() {
-        return Session.of(self.state.value.connection)
-    }
+    self.state.value.fate.store(Whole)
     self.state.value.checkout.store(Idle)
     self
 }
@@ -150,11 +225,11 @@ fn Connection.unwound(self): Int {
     }
 }
 
-// Whether no transaction is open, for a driver that can tell.
-fn Connection.over(self): Bool {
-    match self.ended {
-        some(ended) => ended()
-        none => false
+// What the last statement did to the transaction, for a driver that can tell.
+fn Connection.fate(self): Int {
+    match self.left {
+        some(left) => left()
+        none => Whole
     }
 }
 
@@ -319,7 +394,13 @@ fn Session.run(self, statement: Statement, control: __sync.Atomic[Int]? = none):
     defer {
         permit.release()
     }
-    self.intact()?
+    // A rollback is right whatever the last failure left. That of a
+    // savepoint asked before it.
+    if control.isSome() and statement.operation == Operation.Rollback {
+        self.intact()?
+    } else {
+        self.settle()?
+    }
     match self.state.value.checkout.compareExchange(Idle, Running) {
         __sync.CompareExchange.Exchanged(_) => {}
         __sync.CompareExchange.Mismatch(_) => fail expired()
@@ -346,9 +427,8 @@ fn Session.run(self, statement: Statement, control: __sync.Atomic[Int]? = none):
         }
         // Only a boundary that was accepted ends it on purpose.
         let meant = control.isSome() and answer == Accepted
-        if not meant and self.state.value.connection.over() {
-            _ = self.state.value.ended.getOrInit(() => brief(statement.text))
-            self.state.value.over.store(true)
+        if not meant {
+            self.decide(self.state.value.connection.fate(), statement.text)
         }
     }
     let result = (self.state.value.connection.run)(statement)
@@ -451,15 +531,27 @@ const Finished: Int = 3
 
 fn Database.undo(self, lease: Lease): !SqlError {
     lease.drain()
-    if lease.state.value.session.state.value.over.load() {
-        return
+    let session = lease.state.value.session
+    if session.over() {
+        if session.state.value.fate.load() != Replaced or lease.state.value.depth != 0 {
+            return
+        }
+        // The transaction a statement began in place of ours is undone as
+        // ours would be, now that no call is left to use it.
+        session.state.value.fate.store(Whole)
     }
     if lease.state.value.depth == 0 {
-        self.control(lease.state.value.session, Operation.Rollback, "ROLLBACK")?
+        self.control(session, Operation.Rollback, "ROLLBACK")?
     } else {
+        // There is no savepoint to go back to if the transaction is over.
+        let asked = session.settled()
+        if session.over() {
+            return
+        }
+        asked?
         let point = "tondo_{lease.state.value.depth}"
-        self.control(lease.state.value.session, Operation.Rollback, "ROLLBACK TO SAVEPOINT {point}")?
-        self.control(lease.state.value.session, Operation.Rollback, "RELEASE SAVEPOINT {point}")?
+        self.control(session, Operation.Rollback, "ROLLBACK TO SAVEPOINT {point}")?
+        self.control(session, Operation.Rollback, "RELEASE SAVEPOINT {point}")?
     }
 }
 
@@ -496,7 +588,7 @@ fn Database.scoped[T: ~Copy](
     let inner = self with { pinned: lease }
     let value = work(inner)?
     lease.drain()
-    session.intact()?
+    session.settled()?
     let commit = if depth == 0 { "COMMIT" } else { "RELEASE SAVEPOINT tondo_{depth}" }
     phase.store(Committing)
     self.control(session, Operation.Commit, commit, phase)?

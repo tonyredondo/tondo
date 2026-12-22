@@ -46,7 +46,7 @@ fn connectSqlite(url: String): Connection ! SqlError {
                 _ => Sent
             }
         }
-        ended: () => sqlNative.ended(opened)
+        left: () => sqlNative.left(opened)
     }
 }
 

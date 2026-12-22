@@ -1,0 +1,91 @@
+// A migration that ends its own transaction goes on being applied, and is
+// recorded: in the transaction it leaves open, or in another. One that fails
+// after that says that part of it stays, is not recorded, and stops the
+// ones after it.
+import std.fs
+import std.sql
+
+const Rebuild: String = """
+    CREATE TABLE items (price INTEGER);
+    INSERT INTO items VALUES (3);
+    COMMIT;
+    PRAGMA foreign_keys = OFF;
+    BEGIN;
+    CREATE TABLE fresh (price INTEGER NOT NULL);
+    INSERT INTO fresh SELECT price + 1 FROM items;
+    DROP TABLE items;
+    ALTER TABLE fresh RENAME TO items;
+    COMMIT;
+    PRAGMA foreign_keys = ON;
+    BEGIN;
+    INSERT INTO items VALUES (5);
+    """
+
+fn ledger(db: sql.Database): Array[String] ! sql.SqlError {
+    db.query[String]("SELECT name FROM tondo_migrations ORDER BY name")?
+}
+
+fn prices(db: sql.Database): Array[Int] ! sql.SqlError {
+    db.query[Int]("SELECT price FROM items ORDER BY price")?
+}
+
+// Applies one file twice, the second time as one already applied.
+fn applies(text: String, stays: Array[Int]): !sql.SqlError {
+    let db = sql.open("sqlite::memory:")?
+    let files = fs.memory()
+    _ = files.writeText("1.sql", text)
+    db.migrate(files)?
+    db.migrate(files)?
+    assert(ledger(db)? == ["1.sql"])
+    assert(prices(db)? == stays, "{prices(db)?}")
+    db.close()
+}
+
+fn main(): !sql.SqlError {
+    applies(Rebuild, [4, 5])?
+    applies("CREATE TABLE items (price INTEGER);\nINSERT INTO items VALUES (3);\nCOMMIT;\n", [3])?
+    applies("COMMIT;\nCREATE TABLE items (price INTEGER);\n", [])?
+    // One that ends in a ROLLBACK ran whole, as it is written.
+    applies(
+        "CREATE TABLE items (price INTEGER);\nCOMMIT;\nBEGIN;\nINSERT INTO items VALUES (3);\nROLLBACK;\n",
+        [],
+    )?
+
+    let db = sql.open("sqlite::memory:")?
+    let files = fs.memory()
+    _ = files.writeText("1.sql", "CREATE TABLE items (price INTEGER);")
+    _ = files.writeText(
+        "2.sql",
+        "INSERT INTO items VALUES (1);\nCOMMIT;\nINSERT INTO items VALUES (2);\nSELEC 1;",
+    )
+    _ = files.writeText("3.sql", "INSERT INTO items VALUES (3);")
+    match db.migrate(files) {
+        ok(_) => panic("a file that failed was applied")
+        err(error) => {
+            assert(error.kind == sql.ErrorKind.Syntax, "{error}")
+            assert(error.message.startsWith("the migration `2.sql`: "), "{error}")
+            assert(error.message.contains("so part of it stays done"), "{error}")
+        }
+    }
+    assert(ledger(db)? == ["1.sql"])
+    assert(prices(db)? == [1, 2])
+
+    // Nothing stays of one that fails in the transaction it was given.
+    _ = files.writeText("2.sql", "INSERT INTO items VALUES (7);\nSELEC 1;")
+    match db.migrate(files) {
+        ok(_) => panic("a file that failed was applied")
+        err(error) => assert(not error.message.contains("stays"), "{error}")
+    }
+    assert(prices(db)? == [1, 2])
+
+    // Inside another transaction, which the file ended too, it cannot go on.
+    _ = files.writeText("2.sql", "COMMIT;")
+    let result = db.transaction((tx): !sql.SqlError { tx.migrate(files)? })
+    assert(result.isErr())
+    assert(ledger(db)? == ["1.sql"])
+    db.migrate(files)?
+    assert(ledger(db)? == ["1.sql", "2.sql", "3.sql"])
+    db.close()
+}
+
+// expect-exit: 0

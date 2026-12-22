@@ -548,6 +548,55 @@ fn a_cancelled_drain_waits_again() {
     passes("sql-drain", DRAIN, &[], &["cancelledWhileItDrains"]);
 }
 
+/// A file that ends the process between a migration and its row.
+const CUT: &str = r#"
+import std.env
+import std.fs
+import std.process
+import std.sql
+
+fn main(): !sql.SqlError {
+    let db = sql.open("sqlite:app.db")?
+    let files = fs.memory()
+    _ = files.writeText("1.sql", "CREATE TABLE plain (v INTEGER);")
+    // What it does after its BEGIN is one with its row.
+    _ = files.writeText("2.sql", "COMMIT; PRAGMA foreign_keys = OFF; BEGIN; CREATE TABLE own (v INTEGER);")
+    let cut = env.get("CUT") ?? ""
+    var watched = db
+    watched.use((statement, next) {
+        if statement.parameters.contains(sql.Value.Text(cut)) and statement.operation == sql.Operation.Execute {
+            process.exit(7)
+        }
+        next(statement)?
+    })
+    let done = db.queryOne[Int]("SELECT count(*) FROM sqlite_master WHERE name IN ('plain', 'own')")?
+    let rows = if db.queryOne[Int]("SELECT count(*) FROM sqlite_master WHERE name = 'tondo_migrations'")? == 1 {
+        db.queryOne[Int]("SELECT count(*) FROM tondo_migrations")?
+    } else {
+        0
+    }
+    assert(done == rows, "{done} done, {rows} recorded")
+    watched.migrate(files)?
+    assert(db.queryOne[Int]("SELECT count(*) FROM tondo_migrations")? == 2)
+    db.close()
+}
+"#;
+
+/// A process that ends between a migration and its row leaves both or
+/// neither: the next one goes on from there.
+#[test]
+fn a_migration_and_its_row_are_one() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sql-cut");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.to"), CUT).unwrap();
+    for (cut, status) in [("1.sql", 7), ("2.sql", 7), ("", 0), ("", 0)] {
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+        let output = command.args(["run", "main.to"]).current_dir(&dir).env("CUT", cut).output().unwrap();
+        assert_eq!(output.status.code(), Some(status), "{cut}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+}
+
 /// Waits for the server of a URL to take connections, as a container that
 /// starts with the tests does.
 fn reachable(url: &str) {

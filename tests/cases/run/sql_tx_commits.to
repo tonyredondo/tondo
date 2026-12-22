@@ -1,0 +1,103 @@
+// A callback can end its own transaction, with a COMMIT or a ROLLBACK, also
+// one that begins another in the same text. What it tries next fails with
+// the statement that ended it, and so does the transaction. What it left
+// open is undone, and the connection goes on, as that of a database in
+// memory must. Outside a callback a text ends what it likes.
+import std.sql
+
+fn over[T](result: T ! sql.SqlError, cause: String) {
+    match result {
+        ok(_) => panic("went on without a transaction after {cause}")
+        err(error) => {
+            assert(error.kind == sql.ErrorKind.Other, "{error}")
+            assert(error.message.endsWith("already ended the transaction, in `{cause}`"), "{error}")
+        }
+    }
+}
+
+fn fresh(): sql.Database ! sql.SqlError {
+    let db = sql.open("sqlite::memory:")?
+    _ = db.execute("CREATE TABLE t(v INTEGER UNIQUE)")?
+    db
+}
+
+// What stays of a callback that writes 1, runs a text, and writes 9.
+fn ends(text: String, stays: Array[Int]): !sql.SqlError {
+    for nested in [false, true] {
+        for goesOn in [false, true] {
+            let db = fresh()?
+            let work = (tx: sql.Database): !sql.SqlError {
+                _ = tx.execute(sql.raw(text))
+                if goesOn {
+                    over(tx.execute("INSERT INTO t VALUES (9)"), text)
+                    over(tx.query[Int]("SELECT v FROM t"), text)
+                    over(tx.transaction((_: sql.Database): !sql.SqlError {}), text)
+                }
+            }
+            let result = db.transaction(
+                (tx): !sql.SqlError {
+                    _ = tx.execute("INSERT INTO t VALUES (1)")?
+                    if nested {
+                        over(tx.transaction(work), text)
+                        over(tx.execute("INSERT INTO t VALUES (8)"), text)
+                    } else {
+                        work(tx)?
+                    }
+                },
+            )
+            over(result, text)
+            let found = db.query[Int]("SELECT v FROM t ORDER BY v")?
+            assert(found == stays, "{text}: {found}")
+            // The connection is as good as before.
+            db.transaction(
+                (tx): !sql.SqlError {
+                    _ = tx.execute("INSERT INTO t VALUES (5)")?
+                },
+            )?
+            assert(db.query[Int]("SELECT v FROM t WHERE v = 5")? == [5])
+            db.close()
+        }
+    }
+}
+
+fn main(): !sql.SqlError {
+    ends("COMMIT", [1])?
+    ends("ROLLBACK", [])?
+    ends("COMMIT; BEGIN", [1])?
+    ends("ROLLBACK; BEGIN", [])?
+    ends("COMMIT; BEGIN; INSERT INTO t VALUES (2)", [1])?
+    ends("COMMIT; INSERT INTO t VALUES (2)", [1, 2])?
+    // The text fails after it ended the transaction.
+    ends("COMMIT; INSERT INTO t VALUES (1)", [1])?
+    ends("COMMIT; BEGIN; INSERT INTO t VALUES (1)", [1])?
+
+    // Nothing here ends one.
+    let db = fresh()?
+    db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO t VALUES (1); -- COMMIT; BEGIN\nINSERT INTO t VALUES (2)")?
+            _ = tx.execute("CREATE TABLE u(s TEXT DEFAULT 'COMMIT; BEGIN')")?
+            _ =
+                tx.execute(
+                    "SAVEPOINT mine; INSERT INTO t VALUES (3); ROLLBACK TO mine; RELEASE mine",
+                )?
+            assert(tx.execute("INSERT INTO t VALUES (1)").isErr())
+            _ = tx.execute("INSERT INTO t VALUES (4)")?
+        },
+    )?
+    assert(db.query[Int]("SELECT v FROM t ORDER BY v")? == [1, 2, 4])
+
+    // Nor is a text refused outside a callback.
+    _ = db.execute("BEGIN; INSERT INTO t VALUES (5); COMMIT")?
+    _ = db.execute("BEGIN; INSERT INTO t VALUES (6); COMMIT; BEGIN; ROLLBACK")?
+    _ = db.execute("INSERT INTO t VALUES (7)")?
+    assert(db.queryOne[Int]("SELECT count(*) FROM t")? == 6)
+    db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO t VALUES (8)")?
+        },
+    )?
+    db.close()
+}
+
+// expect-exit: 0

@@ -245,13 +245,52 @@ pub fn Database.migrate(self, files: __fs.FileSystem): !SqlError {
         self
             .transaction(
                 (db): !SqlError {
-                    _ = db.execute(raw(text))?
+                    _ = db.execute(raw(text)).mapErr(error => db.partly(error))?
+                    db.resume()?
                     let applied: Query =
                         "INSERT INTO tondo_migrations (name, digest, applied) VALUES ({name}, {digest}, {now})"
                     _ = db.execute(applied)?
                 },
             )
             .mapErr(error => error with { message: "the migration `{name}`: {error.message}" })?
+    }
+}
+
+// The error of a migration, which says so when the file committed part of
+// itself before it failed.
+fn Database.partly(self, error: SqlError): SqlError {
+    let session = match self.pinned {
+        some(lease) => lease.state.value.session
+        none => return error
+    }
+    _ = session.settled()
+    let fate = session.state.value.fate.load()
+    if fate != Ended and fate != Replaced {
+        return error
+    }
+    error with {
+        message: "{error.message}. The file ended its own transaction, so part of it stays done: undo that part, or make the file one that can run again"
+    }
+}
+
+// Goes on after a migration that ended its transaction and did all it was
+// asked, so that its row is written: in the transaction it left open, as
+// both then stay or neither, or in another. A savepoint cannot go on, as the
+// transaction around it is over too.
+fn Database.resume(self): !SqlError {
+    match self.pinned {
+        some(lease) if lease.state.value.depth == 0 => {
+            let session = lease.state.value.session
+            if not session.over() {
+                return
+            }
+            let replaced = session.state.value.fate.load() == Replaced
+            session.state.value.fate.store(Whole)
+            if not replaced {
+                self.control(session, Operation.Begin, "BEGIN", __sync.Atomic(Starting))?
+            }
+        }
+        _ => {}
     }
 }
 

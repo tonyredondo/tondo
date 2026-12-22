@@ -112,6 +112,10 @@ struct Connection {
     /// The number of the last run, and whether it did what it was asked,
     /// once it ended.
     answer: (i64, Option<bool>),
+    /// Whether, after a statement of the last text that did what it was
+    /// asked, no transaction was open. A `BEGIN` later in the text does not
+    /// clear it.
+    ended: std::cell::Cell<bool>,
 }
 
 impl Connection {
@@ -131,7 +135,7 @@ impl Connection {
                 current.latest.inserted(db, table, id);
             }
         }))?;
-        Ok(Self { db, evidence, writes: Default::default(), answer: (0, None) })
+        Ok(Self { db, evidence, writes: Default::default(), answer: (0, None), ended: Default::default() })
     }
 
     fn current(&self) -> std::sync::MutexGuard<'_, Observations> {
@@ -148,6 +152,10 @@ impl Connection {
             // Resetting a cursor on drop would hide that error.
             let mut rows = statement.raw_query();
             while rows.next()?.is_some() {}
+            drop(rows);
+            if self.db.is_autocommit() {
+                self.ended.set(true);
+            }
             last = self.current().latest.done(&self.db);
         }
     }
@@ -208,6 +216,7 @@ pub unsafe extern "C" fn tondo_rt_sqlite_run(
         let mut connection = connection.lock().unwrap_or_else(|e| e.into_inner());
         let Some(connection) = connection.as_mut() else { return failed(CONNECTION, "the database is closed", "", "") };
         connection.answer = (number, None);
+        connection.ended.set(false);
         let done = match batch != 0 {
             true => connection.batch(&sql).map(|done| outcome(done, &[], 0, Vec::new())),
             false => run(connection, &sql, &parameters, first_only != 0),
@@ -232,14 +241,21 @@ pub extern "C" fn tondo_rt_sqlite_answer(object: *mut NativeObject, number: i64)
     }
 }
 
-/// Whether the connection is in no transaction, as after one that a
-/// conflict or a trigger rolled back.
+/// What the last run did to the transaction it was in, as `transactions.to`
+/// names it: 0, it is open; 1, the run ended it; 2, it ended it and began
+/// another; 3, a conflict or a trigger rolled it back.
 #[unsafe(no_mangle)]
-pub extern "C" fn tondo_rt_sqlite_ended(object: *mut NativeObject) -> u8 {
+pub extern "C" fn tondo_rt_sqlite_left(object: *mut NativeObject) -> i64 {
     crate::tasks::stalls::here(crate::tasks::stalls::Point::Ended);
     let Some(Database::Open(connection)) = native::get::<Database>(object) else { return 0 };
     let connection = connection.lock().unwrap_or_else(|e| e.into_inner());
-    u8::from(connection.as_ref().is_some_and(|connection| connection.db.is_autocommit()))
+    let Some(connection) = connection.as_ref() else { return 0 };
+    match (connection.db.is_autocommit(), connection.ended.get()) {
+        (false, false) => 0,
+        (false, true) => 2,
+        (true, false) if connection.answer.1 != Some(true) => 3,
+        _ => 1,
+    }
 }
 
 /// Closes the database, however many handles the program keeps: a
