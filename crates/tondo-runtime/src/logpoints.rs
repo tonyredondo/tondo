@@ -668,6 +668,7 @@ extern "C" fn hit(saved: *const usize) {
         let_go();
         forget(id);
     } else if let Some(seconds) = stop {
+        super::tasks::stalls::here(super::tasks::stalls::Point::Told);
         // It is not a step's to go on from: it is taken out next.
         if last {
             let _ = client.write_all(format!("{{\"done\":{id}}}\n").as_bytes());

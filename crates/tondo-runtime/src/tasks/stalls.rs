@@ -1,7 +1,7 @@
 //! `TONDO_RT_STALLS`, a seed, with `TONDO_CHECK_SCHEDULER` (toolchain 7.17):
 //! one thread at a time stops where the seed says, as a busy machine
 //! deschedules one thread while the others run, where the cases' runner
-//! stops every thread at once (`TONDO_CASES_STALLS`). Eight places, none on
+//! stops every thread at once (`TONDO_CASES_STALLS`). Ten places, none on
 //! the path a task's wake takes: the monitor before it looks, the monitor
 //! between reading a held worker's count and marking it, a worker that
 //! took a task from the queue every worker takes from, or from another
@@ -9,8 +9,10 @@
 //! call of C before it gives that one back, a job of the host that ended,
 //! before it gives its result to the task that waits for it, a task that
 //! ended a process's stages, before it looks whether they were reaped, a
-//! worker that claimed the network's wait at a pick, before it polls, and
-//! a task that starts another under limits, once it took their places.
+//! worker that claimed the network's wait at a pick, before it polls, a
+//! task that starts another under limits, once it took their places, one
+//! woken for such a place, before it tries again, and a task that stops at
+//! a breakpoint, once its tool heard of it, before it waits to be told.
 //! Each thread stops three times at most.
 //!
 //! With `TONDO_RT_STALLS_NOTE`, a directory, the monitor leaves there an
@@ -72,10 +74,14 @@ pub(crate) enum Point {
     /// takes a place, passing the wake on to the next task that waits
     /// (`limits::taken`).
     Woken,
+    /// A task that stops at a breakpoint of a build without probes, once the
+    /// tool heard of it, before it waits to be told: the tool may answer
+    /// meanwhile, and must find it standing (`logpoints::hit`).
+    Told,
 }
 
 /// Every point, in order.
-const POINTS: [Point; 9] = [
+const POINTS: [Point; 10] = [
     Point::Look,
     Point::Mark,
     Point::Take,
@@ -85,6 +91,7 @@ const POINTS: [Point; 9] = [
     Point::Pick,
     Point::Place,
     Point::Woken,
+    Point::Told,
 ];
 
 impl Point {
@@ -94,7 +101,8 @@ impl Point {
     /// from a call another stood in for seldom, a job of the host ends now
     /// and then, a task ends a process's stages seldom, a worker looks at
     /// the network at a pick now and then, a task takes a place of a limit
-    /// now and then, and one is woken for a place now and then.
+    /// now and then, one is woken for a place now and then, and one stops
+    /// at a breakpoint seldom.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -106,6 +114,7 @@ impl Point {
             Point::Pick => 8,
             Point::Place => 8,
             Point::Woken => 8,
+            Point::Told => 4,
         }
     }
 
@@ -121,6 +130,7 @@ impl Point {
             Point::Pick => "pick",
             Point::Place => "place",
             Point::Woken => "woken",
+            Point::Told => "told",
         }
     }
 }
@@ -219,7 +229,7 @@ pub(crate) fn here(point: Point) {
 
 thread_local! {
     /// This thread's passes at each point, and the stops it has made.
-    static PASSES: Cell<[u64; 9]> = const { Cell::new([0; 9]) };
+    static PASSES: Cell<[u64; 10]> = const { Cell::new([0; 10]) };
     static STOPPED: Cell<u32> = const { Cell::new(0) };
 }
 

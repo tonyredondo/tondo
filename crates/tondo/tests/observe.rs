@@ -5182,6 +5182,78 @@ fn a_breakpoint_stops_one_task_of_a_release_build() {
     let _ = child.wait();
 }
 
+/// A step asked for before the task that stopped waits to be told, held
+/// there (`stalls::Point::Told`), finds it standing: the program does not
+/// stop for the step while the task is held, which the editor is told with
+/// the stop again, and once the hold ends another step goes, as does
+/// `continue`.
+#[test]
+fn a_step_asked_for_as_a_stop_is_told_finds_its_task_standing() {
+    // Only Linux lets a program change its code.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("told-breakpoint");
+    let _ = std::fs::remove_dir_all(&dir);
+    let notes = dir.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let program = "import std.console\nimport std.time\n\n\
+        fn charge(round: Int): Float {\n    let paid = Float(round) + 1.0\n    paid\n}\n\n\
+        fn idle() {\n    for true {\n        time.sleep(time.milliseconds(2))\n    }\n}\n\n\
+        fn main() {\n    spawn detached idle()\n    console.println(\"ready\")\n    let _ = console.flush()\n    var sum = 0.0\n    \
+        for round in 0..1000000 {\n        sum = sum + charge(round)\n        \
+        time.sleep(time.milliseconds(2))\n    }\n    console.println(\"{sum}\")\n}\n";
+    let source = dir.join("told.to");
+    std::fs::write(&source, program).unwrap();
+    let tondo_bin = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo_bin).args(["build", "told.to", "--output", "told"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let printed = dir.join("printed");
+    let child = Started::new(
+        common::command(dir.join("told"))
+            .env("TONDO_DIAGNOSTICS", "1")
+            .env("TONDO_CHECK_SCHEDULER", "1")
+            .env("TONDO_RT_STALLS_HOLD", "told 1")
+            .env("TONDO_RT_STALLS_NOTE", &notes)
+            .stdout(std::fs::File::create(&printed).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    until("the program's first line", || (std::fs::metadata(&printed).unwrap().len() > 0).then_some(()));
+    let mut adapter = Adapter::start();
+    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+    adapter.ask("attach", json!({ "processId": child.id(), "cwd": dir }));
+    let set = adapter.ask(
+        "setBreakpoints",
+        json!({ "source": { "path": source.to_str().unwrap() }, "breakpoints": [{ "line": 5 }] }),
+    );
+    assert_eq!(set["breakpoints"][0]["verified"], true, "{set}");
+    adapter.ask("configurationDone", json!({}));
+    let thread = adapter.until("stopped")["threadId"].clone();
+    let hold = notes.join("told");
+    until("the hold", || hold.exists().then_some(()));
+    adapter.ask("next", json!({ "threadId": thread }));
+    let refused = adapter.until("output");
+    assert!(refused["output"].as_str().unwrap().contains("the program did not stop for the step"), "{refused}");
+    // It stands where it stood, and the editor hears so.
+    let stack = adapter.ask("stackTrace", json!({ "threadId": thread }));
+    assert_eq!(stack["stackFrames"][0]["line"], 5, "{stack}");
+    assert_eq!(adapter.until("stopped")["reason"], "breakpoint");
+    std::fs::remove_file(&hold).unwrap();
+    // A machine that takes over two seconds to stop refuses it again.
+    let stepped = (0..30).any(|_| {
+        adapter.ask("next", json!({ "threadId": thread }));
+        adapter.until("stopped")["reason"] == "step"
+    });
+    assert!(stepped, "no step went after the hold");
+    let stack = adapter.ask("stackTrace", json!({ "threadId": thread }));
+    assert_eq!(stack["stackFrames"][0]["line"], 6, "{stack}");
+    adapter.ask("continue", json!({ "threadId": thread }));
+    assert_eq!(adapter.until("stopped")["reason"], "breakpoint");
+    adapter.ask("disconnect", json!({}));
+}
+
 #[test]
 fn a_logpoint_reads_a_running_release_build() {
     // Only Linux lets a program change its code.
