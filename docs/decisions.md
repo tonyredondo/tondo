@@ -14649,3 +14649,25 @@ reaches, as AWS CodeCommit's `codecommit::` or one in `s3://`, clone it, or
 vendor it in the project, and depend on it with `path`. The sources that a
 dump names are brought through the same check, so one in such a repository
 is not fetched.
+
+## A thread that ends lets go of what it gave back
+
+What the runtime keeps for a thread is given back by the destructor of a
+key of POSIX threads. A destructor of another key may run after it and call
+the program: C code often keeps a value for each thread so, and lets it go
+through a function of the program. The thread still pointed to what it had
+given back: its lists of waits, of locks and of the host's futures, freed;
+its runner and its record of calls into C, which serve the next thread. The
+call used them, and as the destructors go round they were freed again.
+
+Eight threads of C at once, each calling once and again from a key's
+destructor, a hundred times over, ended in a fault or never in 54 runs of
+54; two threads, once each, in 2 of 400. One in some thirty of the first had
+no fault: the allocator's list had become a loop, and a thread that ended
+went round it for ever. With one thread at a time none was seen.
+
+The thread now forgets all of it before it gives it back, so a later call is
+given its own, which the next round of the destructors gives back. None of
+the 1,300 runs of the same programs failed.
+`a_call_as_a_thread_ends_finds_nothing_it_gave_back` holds it. macOS empties
+a thread's variables before these destructors run, so the fault is not there.

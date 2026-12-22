@@ -953,6 +953,59 @@ mod tests {
         assert!(call.done() && look());
     }
 
+    /// What a thread gave back as it ended is not its own for a call of the
+    /// program that a destructor of C's makes after: it used lists freed, or
+    /// a state another thread had by then, and freed them again.
+    #[test]
+    fn a_call_as_a_thread_ends_finds_nothing_it_gave_back() {
+        use std::sync::mpsc::{Sender, channel};
+        static KEY: AtomicUsize = AtomicUsize::new(0);
+        static FOUND: Mutex<Option<Sender<[bool; 6]>>> = Mutex::new(None);
+        const FIRST: usize = 1;
+        const SECOND: usize = 2;
+        fn given() -> [bool; 6] {
+            super::super::worker(|w| {
+                [
+                    w.runner.get().is_some(),
+                    !w.in_c.get().is_null(),
+                    !w.helds.get().is_null(),
+                    !w.waits.get().is_null(),
+                    !w.turns.get().is_null(),
+                    !w.events.get().is_null(),
+                ]
+            })
+        }
+        // The destructors run again while one leaves a value: in the second
+        // round the runtime's has run, whichever came first.
+        extern "C" fn ends(round: *mut libc::c_void) {
+            if round as usize == FIRST {
+                let key = KEY.load(Ordering::SeqCst) as libc::pthread_key_t;
+                unsafe { libc::pthread_setspecific(key, SECOND as *const libc::c_void) };
+                return;
+            }
+            FOUND.lock().unwrap().take().unwrap().send(given()).unwrap();
+        }
+        let mut key = 0;
+        assert_eq!(unsafe { libc::pthread_key_create(&mut key, Some(ends)) }, 0);
+        KEY.store(key as usize, Ordering::SeqCst);
+        let (sends, found) = channel();
+        *FOUND.lock().unwrap() = Some(sends);
+        let before = std::thread::spawn(move || {
+            super::kept();
+            super::enter_tondo();
+            super::leave_tondo();
+            super::super::in_c();
+            super::super::held_room();
+            unsafe { libc::pthread_setspecific(key, FIRST as *const libc::c_void) };
+            given()
+        })
+        .join()
+        .unwrap();
+        assert_eq!(before[..3], [true; 3], "the thread was given nothing");
+        assert_eq!(found.recv().unwrap(), [false; 6]);
+        unsafe { libc::pthread_key_delete(key) };
+    }
+
     /// A thread of a `ThreadSlot` whose start began before a library's end
     /// said it stops is among those the end joins: the end waits for the
     /// start, held until it waits, before it goes on. One that checks after

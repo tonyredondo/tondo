@@ -513,6 +513,17 @@ pub(super) fn worker_ended(kept: &Kept) {
             drop(unsafe { Box::from_raw(given) });
         }
     }
+    // A destructor of C's that runs after this may call the program from this
+    // thread, which is given all of it anew: what is freed or serves another
+    // thread from now on is no longer its own.
+    worker(|w| {
+        w.runner.set(None);
+        w.in_c.set(std::ptr::null());
+        w.waits.set(std::ptr::null_mut());
+        w.helds.set(std::ptr::null_mut());
+        w.turns.set(std::ptr::null_mut());
+        w.events.set(std::ptr::null_mut());
+    });
     runner_ended(kept);
     in_c_ended(kept);
     crate::regions::thread_ended(kept.chunks.replace(std::ptr::null_mut()));
