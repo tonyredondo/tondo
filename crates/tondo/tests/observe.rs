@@ -3073,7 +3073,7 @@ fn piped(name: &str, source: &str) -> std::process::Child {
 fn a_cleanup_that_nobody_reads_does_not_keep_the_program() {
     let source = "import std.console\n\nfn main() {\n    defer {\n        for n in 0..200_000 {\n            \
                   console.println(\"a line of the cleanup {n}\")\n        }\n    }\n    panic(\"the first\")\n}\n";
-    let mut child = piped("unread", source);
+    let mut child = piped("held-output", source);
     let unread = child.stdout.take();
     let ended = common::ended(child, "a program whose output nobody reads");
     assert_eq!(ended.status.code(), Some(101), "{}", String::from_utf8_lossy(&ended.stderr));
