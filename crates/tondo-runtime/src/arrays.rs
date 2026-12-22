@@ -524,7 +524,7 @@ pub(crate) fn normalize(index: i64, len: usize) -> i64 {
 
 /// `insert(at, value)`: shifts the elements from `at` on and stores the value
 /// there (its ownership moves in). `at` may equal the length; beyond that it
-/// panics with `P0001`.
+/// panics with `P0001` and lets go of the value.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_array_insert(
     slot: *mut *mut ArrayHeader,
@@ -542,10 +542,12 @@ pub unsafe extern "C" fn tondo_rt_array_insert(
             let message =
                 format!("cannot insert at index {at} of an array of length {len}: {}", valid_indices(len, len));
             raise(1, &message, location);
+            if let Some(release) = release {
+                release.call(value.cast_mut());
+            }
             return;
         }
-        let at = position;
-        let at = at as usize;
+        let at = position as usize;
         reserve(slot, size, 0, 1, false, retain, release);
         let a = *slot;
         std::ptr::copy(element(a, size, at), element(a, size, at + 1), (len - at) * size);

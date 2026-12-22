@@ -1,0 +1,55 @@
+import std.console
+import std.ffi
+
+// What an operation took and could not keep goes as it panics (15.9): the
+// value that `insert` was given, whether the call made it, a binding holds
+// it too or it moves in, and the text `ffi.toCString` names its place with.
+// The run counts the blocks left alive at its end.
+type Job = {
+    name: String
+    out: Sender[Int]
+}
+
+fn told(outcome: !Panic) {
+    match outcome {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+}
+
+fn main() {
+    var names = ["first"]
+    var rows = [[1]]
+    var jobs: Array[Job] = []
+    let kept = "a text that a binding holds {names.length()}"
+    for n in 0..2 {
+        told(recover { names.insert(99, "a text longer than a word {n}") })
+        told(recover { names.insert(99, kept) })
+        told(recover { rows.insert(-9, [n, n]) })
+        let (out, inbox) = channel[Int](1)
+        told(recover { jobs.insert(7, Job { name: "a job of its own {n}", out }) })
+        console.println("{inbox.receive()}")
+        told(
+            recover {
+                _ = ffi.toCString("a{n}\u{0}b")
+            },
+        )
+    }
+    names.insert(1, kept)
+    rows.insert(-1, [2, 3])
+    console.println("{names} {rows} {jobs.length()} {kept}")
+}
+
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: none
+// expect-stdout: P0016
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: P0001
+// expect-stdout: none
+// expect-stdout: P0016
+// expect-stdout: [first, a text that a binding holds 1] [[2, 3], [1]] 0 a text that a binding holds 1

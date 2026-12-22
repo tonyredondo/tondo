@@ -46,9 +46,13 @@ pub unsafe extern "C" fn tondo_rt_c_string_free(copy: *mut u8) {
 /// `memory.cString(text)`: the copy `ffi.toCString` gives.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_memory_c_string(text: *const Str) -> *mut u8 {
-    // The location only exists to report a panic.
+    // The location only exists to report a panic, and nothing else holds it.
     let location = if unsafe { str_bytes(&text) }.contains(&0) { str_new(b"ffi.toCString") } else { text };
-    unsafe { tondo_rt_c_string(text, location) }
+    let copy = unsafe { tondo_rt_c_string(text, location) };
+    if location != text {
+        unsafe { crate::strings::tondo_rt_str_release(location.cast_mut()) };
+    }
+    copy
 }
 
 /// The text of a C string, with bytes that are not UTF-8 replaced.
