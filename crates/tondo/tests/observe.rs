@@ -5933,6 +5933,23 @@ fn a_signal_asks_for_a_dump_and_dumps_show_what_grows() {
     assert_eq!(trend["slowing"].as_array().map(Vec::len), Some(1), "{trend}");
     assert_eq!(trend["slowing"][0]["request"], "GET /users/*", "{trend}");
     assert_eq!(trend["slowing"][0]["last_ms"], 90.0, "{trend}");
+    // What a program lets go of once its `main` ended is no part of how it
+    // grew, however many dumps come before its process ends; nor is `main`
+    // itself, which a dump before it started has not, a task that piles up.
+    std::fs::create_dir_all(dir.join("over")).unwrap();
+    let over = [(0, false), (100, true), (200, true), (300, true), (0, false), (0, false)];
+    for (index, (held, runs)) in over.iter().enumerate() {
+        let main = json!({ "id": 1, "main": true, "state": "waits", "stack": [], "spawned": [] });
+        let dump = json!({
+            "dump": 1, "time_ms": 1000 * (index + 1), "info": { "pid": 1 },
+            "tasks": if *runs { json!([main]) } else { json!([]) },
+            "counters": [{ "name": "memory.held", "kind": "gauge", "unit": "bytes", "value": held }],
+        });
+        std::fs::write(dir.join(format!("over/{index}.dump.json")), dump.to_string()).unwrap();
+    }
+    let trend = tondo(&["dump", "trend", dir.join("over").to_str().unwrap(), "--json"]);
+    assert_eq!((&trend["held"]["rising"], &trend["held"]["last"]), (&json!(true), &json!(0.0)), "{trend}");
+    assert_eq!(trend["tasks"]["rising"], false, "{trend}");
     // Fewer dumps than `keep` fit in the room they are given.
     let ran = common::command(dir.join("leaks"))
         .env("TONDO_DUMP", dir.join("small"))

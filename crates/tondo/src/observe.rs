@@ -1990,6 +1990,16 @@ fn trends(dumps: &[Value]) -> Value {
     let (first, last) = (&dumps[0], &dumps[dumps.len() - 1]);
     let seconds = (last["time_ms"].as_f64().unwrap_or(0.0) - first["time_ms"].as_f64().unwrap_or(0.0)) / 1000.0;
     let per_minute = |grew: f64| if seconds > 0.0 { grew / seconds * 60.0 } else { 0.0 };
+    // Growth is judged over the dumps that have `main` in them, which a
+    // library's do not: one before it starts has nothing yet, and a program
+    // whose `main` ended lets go of what it held, with any number of dumps
+    // before its process ends.
+    let has_main = |dump: &Value| dump["tasks"].as_array().is_some_and(|t| t.iter().any(|t| t["main"] == true));
+    let ran = match (dumps.iter().position(has_main), dumps.iter().rposition(has_main)) {
+        (Some(first), Some(last)) => first..last + 1,
+        _ => 0..dumps.len(),
+    };
+    let (rose, grown) = (|series: &[f64]| rising(&series[ran.clone()]), |series: &[f64]| grew(&series[ran.clone()]));
     // Every place of the memory, by what it held in each dump.
     // What regions hold counts as the heap does, where it is made.
     let mut sites: std::collections::BTreeMap<String, Vec<f64>> = Default::default();
@@ -2008,12 +2018,12 @@ fn trends(dumps: &[Value]) -> Value {
             }
         }
     }
-    let mut growing: Vec<(String, Vec<f64>)> = sites.into_iter().filter(|(_, series)| rising(series)).collect();
-    growing.sort_by(|a, b| grew(&b.1).total_cmp(&grew(&a.1)));
+    let mut growing: Vec<(String, Vec<f64>)> = sites.into_iter().filter(|(_, series)| rose(series)).collect();
+    growing.sort_by(|a, b| grown(&b.1).total_cmp(&grown(&a.1)));
     let memory: Vec<Value> = growing
         .iter()
         .map(|(place, series)| {
-            let grew = grew(series);
+            let grew = grown(series);
             json!({ "place": place, "bytes": grew, "per_minute": per_minute(grew), "series": series })
         })
         .collect();
@@ -2023,8 +2033,8 @@ fn trends(dumps: &[Value]) -> Value {
     };
     let level = |name: &str| {
         let series: Vec<f64> = dumps.iter().map(|dump| counter(dump, name).unwrap_or(0.0)).collect();
-        let grew = grew(&series);
-        json!({ "first": series[0], "last": series[series.len() - 1], "per_minute": per_minute(grew), "rising": rising(&series) })
+        let grew = grown(&series);
+        json!({ "first": series[0], "last": series[series.len() - 1], "per_minute": per_minute(grew), "rising": rose(&series) })
     };
     let tasks: Vec<f64> = dumps.iter().map(|dump| dump["tasks"].as_array().map_or(0.0, |t| t.len() as f64)).collect();
     // The tasks by where they are: a leak of them is a place that fills up.
@@ -2063,8 +2073,8 @@ fn trends(dumps: &[Value]) -> Value {
     let slower = |route: &Value| route["last_ms"].as_f64().unwrap_or(0.0) - route["first_ms"].as_f64().unwrap_or(0.0);
     slowing.sort_by(|a, b| slower(b).total_cmp(&slower(a)));
     let mut piling: Vec<(String, Vec<f64>)> =
-        places.into_iter().filter(|(place, series)| !place.is_empty() && rising(series)).collect();
-    piling.sort_by(|a, b| grew(&b.1).total_cmp(&grew(&a.1)));
+        places.into_iter().filter(|(place, series)| !place.is_empty() && rose(series)).collect();
+    piling.sort_by(|a, b| grown(&b.1).total_cmp(&grown(&a.1)));
     let piling: Vec<Value> = piling
         .iter()
         .map(|(place, series)| json!({ "place": place, "first": series[0] as u64, "last": series[series.len() - 1] as u64 }))
@@ -2074,7 +2084,7 @@ fn trends(dumps: &[Value]) -> Value {
         "program": program_name(&last["info"]), "pid": last["info"]["pid"], "dumps": dumps.len(), "seconds": seconds,
         "held": level("memory.held"), "resident": level("os.resident"), "memory": memory, "slowing": slowing,
         "tasks": {
-            "first": task_count(tasks[0]), "last": task_count(tasks[tasks.len() - 1]), "rising": rising(&tasks),
+            "first": task_count(tasks[0]), "last": task_count(tasks[tasks.len() - 1]), "rising": rose(&tasks),
             "piling": piling,
         },
     })
