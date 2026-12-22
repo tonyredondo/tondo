@@ -395,6 +395,12 @@ writes, and `roots = ["models.User"]` the declarations of the package it is
 shown, which may be types or public functions with their parameters and
 annotations. Changing an input runs the generator again; nothing else does.
 
+The files that `[derive]` and `[generators.x]` name are inside the package:
+their names go from the directory of its `tondo.toml`, with `/` and no `.`
+or `..`, and a link is followed only while it stays inside. A provider that
+lives beside the package, in `../shared`, goes in a package that declares it,
+which this one takes as a dependency: `shared = { path = "../shared" }`.
+
 ## What a provider may do
 
 A provider or a generator runs in a sandbox. It gets its request and gives

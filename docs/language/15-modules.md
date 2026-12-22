@@ -337,9 +337,10 @@ fn main(): !http.HttpError {
 }
 ```
 
-The path is a literal, relative to the file that names it. The files are
-inputs of the build, so changing one rebuilds, and the executable needs
-nothing beside it when it is deployed. A tree embedded with `embed.files` is
+The path is a literal, relative to the file that names it, and stays inside
+the package; a link in it is followed when it is relative and does too. The
+files are inputs of the build, so changing one rebuilds, and the executable
+needs nothing beside it when it is deployed. A tree embedded with `embed.files` is
 an `fs.FileSystem`, the same type a directory on disk or an archive has, so
 code that reads one reads any.
 

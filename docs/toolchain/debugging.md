@@ -571,6 +571,14 @@ which is a defect of Tondo's to report with the dump
 
 A field marked `@secret` shows as `<secret>` in dumps and in the debugger.
 
+A dump may come from a machine that is not yours, and it names the files of
+its program. `tondo` uses those names only as a build writes them, relative
+and with no `.` or `..`, and reads the files below the directory they belong
+to, without following a link out of it. It does the same with a recording
+and an executable. `tondo dump test` runs in the directory of the program's
+sources and writes the test below it; it fails if the dump names a file
+anywhere else.
+
 ## A program that is running
 
 `tondo debug <pid>` attaches to a debug build that is running, and
