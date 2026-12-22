@@ -590,6 +590,98 @@ fn values_in_place_convert_when_a_type_inside_them_changes() {
     }
 }
 
+const REFUSED: &str = r#"import std.console
+
+type In = { q: Int }
+
+type Code = Int
+
+type Tree = { at: In, next: Array[Tree] }
+
+type State = {
+    n: Int
+    ins: In
+    all: Array[In]
+    by: Map[String, In]
+    tree: Tree?
+    code: Code
+}
+
+fn half(n: Int): Int {
+    n / 2
+}
+
+fn shown(state: State): String {
+    "{state.n} {state.ins.q} {state.all.length()}{state.by.length()} {state.tree.isSome()} {state.code.value}"
+}
+
+fn made(): State {
+    let one = In { q: 42 }
+    State { n: 1, ins: one, all: [one], by: ["a": one], tree: Tree { at: one, next: [] }, code: Code(9) }
+}
+
+let state = made()
+for {
+    match console.readLine() {
+        some(line) => {
+            let seen = shown(state)
+            console.println("v1 {line} {seen}")
+        }
+        none => break
+    }
+}
+"#;
+
+/// A type that does not convert is never an empty value of what holds it:
+/// the frame keeps its values and its code, and the report says why.
+#[test]
+fn a_type_that_does_not_convert_is_not_lost_inside_another() {
+    let dir = dir("live_refused");
+    let file = dir.join("refused.to");
+    std::fs::write(&file, REFUSED).unwrap();
+    let mut server = Running::start(&dir, &["run", "refused.to", "--live"]);
+    assert_eq!(server.answer("a"), "v1 a 1 42 11 true 9");
+    // A default that holds a function, though the field has an empty value.
+    edit(&file, "type In = { q: Int }", "type In = { q: Int, k: (fn(Int): Int)? = half }");
+    edit(&file, "\"v1 {line}", "\"v2 {line}");
+    let (done, said) = reload(&dir, &server.pid());
+    let why = "`In.k` is new and its default holds a function, which the values alive cannot be given: start the program again, or leave out its default, and they get none";
+    assert!(done && said.contains("a frame of `main` stays on the old code") && said.contains(why), "{said}");
+    assert!(!said.contains("`State."), "{said}");
+    assert_eq!(server.answer("b"), "v1 b 1 42 11 true 9");
+    // No empty value, and a function is of no use as a default.
+    edit(&file, "k: (fn(Int): Int)? = half }", "k: fn(Int): Int }");
+    // A number of its own, so that 42 is the value alive's.
+    edit(&file, "q: 42 }", "q: 0, k: half }");
+    let (done, said) = reload(&dir, &server.pid());
+    let why = "`In.k` is new and `fn(Int): Int` has no empty value to start with: make it `(fn(Int): Int)?`, or start the program again";
+    assert!(done && said.contains(why) && !said.contains("`State."), "{said}");
+    assert_eq!(server.answer("c"), "v1 c 1 42 11 true 9");
+    // As it says; what converts from an older version goes without saying.
+    edit(&file, "k: fn(Int): Int }", "k: (fn(Int): Int)? }");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && !said.contains("stays on the old code"), "{said}");
+    assert_eq!(server.answer("d"), "v2 d 1 42 11 true 9");
+    // A field of another type keeps what the two have in common, and says so.
+    edit(
+        &file,
+        "type State = {\n    n: Int\n    ins: In\n",
+        "type Out = { q: Int, r: Int }\n\ntype State = {\n    n: Int\n    ins: Out\n",
+    );
+    edit(&file, "ins: one,", "ins: Out { q: 0, r: 1 },");
+    let (done, said) = reload(&dir, &server.pid());
+    let kept = "`State.ins` is `Out` now: values alive keep what the two types have by the same name";
+    assert!(done && said.contains(kept), "{said}");
+    assert_eq!(server.answer("e"), "v2 e 1 42 11 true 9");
+    // A newtype of another type, which its holder's own text does not show.
+    edit(&file, "type Code = Int", "type Code = String");
+    edit(&file, "Code(9)", "Code(\"nine\")");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && said.contains("`Code` wraps another type now"), "{said}");
+    assert_eq!(server.answer("f"), "v2 f 1 42 11 true 9");
+    server.stop();
+}
+
 const CHANNEL: &str = r#"import std.console
 import std.sync
 

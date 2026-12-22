@@ -502,7 +502,7 @@ fn stage(held: &[Held]) -> Result<Vec<Staged>, String> {
         };
         if !fine {
             unstage(staged, held);
-            return Err("what a `Ref`, a channel or a `std.sync` value holds does not convert: it is of a variant the new code does not have, or a number that does not fit".into());
+            return Err("what a `Ref`, a channel or a `std.sync` value holds does not convert: it is of a variant the new code does not have or whose payload does not convert, or a number that does not fit".into());
         }
     }
     Ok(staged)
@@ -1226,7 +1226,7 @@ fn stays(site: i64, name: &str) {
     let _ = std::io::Write::write_fmt(
         &mut std::io::stderr(),
         format_args!(
-            "tondo runtime: a frame at {place} stays on the old code: one of its `{name}` values does not convert: it is of a variant the new code does not have, or a number that does not fit\n"
+            "tondo runtime: a frame at {place} stays on the old code: one of its `{name}` values does not convert: it is of a variant the new code does not have or whose payload does not convert, or a number that does not fit\n"
         ),
     );
 }
