@@ -94,14 +94,17 @@ fn Connection.discard(self) {
     _ = cleaned(self.close)
 }
 
-// The low bit closes admission. The other bits hold either a single
-// savepoint or the number of admitted calls. The last call can leave
-// from a cancelled task's defer without waiting for any lock.
+// The low bit closes admission, and the next says that a drain waits for
+// the last call. The other bits hold either a single savepoint or the
+// number of admitted calls. The last call can leave from a cancelled
+// task's defer without waiting for any lock.
 const Sealed: Int = 1
 
-const Savepoint: Int = 2
+const Awaited: Int = 2
 
-const Call: Int = 4
+const Savepoint: Int = 4
+
+const Call: Int = 8
 
 // What a driver answered to a call.
 const Pending: Int = 0
@@ -146,24 +149,33 @@ type LeaseState = {
     session: Session
     depth: Int
     traffic: __sync.Atomic[Int]
-    // A Sender moves. This mutex shares it, and only the last caller
-    // after sealing ever takes the lock.
-    finished: __sync.Mutex[Sender[Unit]]
-    idle: Receiver[Unit]
+    // Made only by a drain that finds a call still running.
+    departure: __sync.Once[Departure]
     control: Bool
     reply: __sync.Atomic[Int]
 }
 
-fn Session.lease(self, depth: Int, control: Bool): Lease {
+// How the last call tells a drain that it left.
+type Departure = {
+    // A Sender moves. This mutex shares it, and only the last call ever
+    // takes the lock.
+    finished: __sync.Mutex[Sender[Unit]]
+    idle: Receiver[Unit]
+}
+
+fn Departure.of(): Departure {
     let (finished, idle) = channel[Unit](1)
+    Departure { finished: __sync.Mutex(finished), idle }
+}
+
+fn Session.lease(self, depth: Int, control: Bool): Lease {
     Lease {
         state: Ref(
             LeaseState {
                 session: self
                 depth
                 traffic: __sync.Atomic(0)
-                finished: __sync.Mutex(finished)
-                idle
+                departure: __sync.Once[Departure]()
                 control
                 reply: __sync.Atomic(Pending)
             },
@@ -230,12 +242,20 @@ fn Lease.enter(self, savepoint: Bool = false, running: __sync.Atomic[Bool]? = no
 }
 
 fn Lease.leave(self, amount: Int = Call) {
-    if self.state.value.traffic.add(0 - amount) == Sealed {
-        self.state.value.finished.update(sender => sender.close())
+    // A drain says that it waits only once the channel is there.
+    if self.state.value.traffic.add(0 - amount) == (Sealed | Awaited) {
+        match self.state.value.departure.get() {
+            some(last) => last.finished.update(sender => sender.close())
+            none => {}
+        }
     }
 }
 
-// A cancelled drain may run again in the rollback defer.
+// Whether a call or a savepoint has not left yet.
+fn Lease.busy(self): Bool {
+    self.state.value.traffic.load() >= Savepoint
+}
+
 fn Lease.seal(self) {
     for {
         let state = self.state.value.traffic.load()
@@ -249,11 +269,29 @@ fn Lease.seal(self) {
     }
 }
 
+// A cancelled drain may run again in the rollback defer. It reads the
+// channel the first one made, as the last call may be reading it too.
 fn Lease.drain(self) {
     self.seal()
-    if self.state.value.traffic.load() != Sealed {
-        _ = self.state.value.idle.receive()
+    if not self.busy() {
+        return
     }
+    let last =
+        self.state.value.departure.get() ?? self.state.value.departure.getOrInit(Departure.of)
+    for {
+        let state = self.state.value.traffic.load()
+        if state < Savepoint {
+            return
+        }
+        if (state & Awaited) != 0 {
+            break
+        }
+        match self.state.value.traffic.compareExchange(state, state | Awaited) {
+            __sync.CompareExchange.Exchanged(_) => break
+            __sync.CompareExchange.Mismatch(_) => {}
+        }
+    }
+    _ = last.idle.receive()
 }
 
 // No mutex is held over I/O. A driver reads one reply at a time, even
@@ -363,7 +401,7 @@ fn Database.answer(
 ): !SqlError {
     defer {
         lease.seal()
-        if lease.state.value.traffic.load() != Sealed {
+        if lease.busy() {
             // A rollback already runs in the time of its cleanup.
             if cleaning {
                 lease.drain()

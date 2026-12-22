@@ -355,6 +355,65 @@ test cancelledBeforeTheDriver {
 }
 "#;
 
+/// The owner of a transaction waits for a child's call that is still
+/// running, or finds that it left: the commit goes after it, and no order
+/// of the two loses the wake.
+const DEPARTURE: &str = r#"
+import std.sql
+import std.sync
+
+fn driver(reading: sync.Atomic[Bool], early: sync.Atomic[Bool]): sql.Driver {
+    sql.Driver {
+        system: "recording"
+        placeholder: _ => "?"
+        identifier: name => name
+        place: _ => ("recording", none)
+        connect: (_: String): sql.Connection ! sql.SqlError {
+            sql.Connection {
+                run: (statement): sql.Outcome ! sql.SqlError {
+                    if statement.operation == sql.Operation.Commit and reading.load() {
+                        early.store(true)
+                    }
+                    sql.Outcome { columns: [], rows: [], affected: 0, lastId: none }
+                }
+                close: () {}
+            }
+        }
+    }
+}
+
+test theLastCallLetsTheOwnerCommit {
+    let reading = sync.Atomic(false)
+    let early = sync.Atomic(false)
+    var db = sql.open("recording:", connections: 1, driver: driver(reading, early)) ?? panic("open")
+    db.use(
+        (statement, next) {
+            if statement.operation != sql.Operation.Execute {
+                return next(statement)?
+            }
+            reading.store(true)
+            defer {
+                reading.store(false)
+            }
+            next(statement)?
+        },
+    )
+    let child =
+        db.transaction(
+            (tx): Join[sql.Done ! sql.SqlError] ! sql.SqlError {
+                let job = spawn tx.execute("read")
+                job
+            },
+        ) ??
+            panic("the transaction did not commit")
+    match child.wait() {
+        ok(_) => {}
+        err(error) => assert(error.message == "transaction expired")
+    }
+    assert(not early.load(), "the commit went before the call left")
+}
+"#;
+
 /// Runs the tests of a package, each of which has to pass.
 fn passes(name: &str, program: &str, options: &[&str], tests: &[&str]) {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -381,6 +440,13 @@ fn a_rollback_waits_for_its_answer() {
 #[test]
 fn a_boundary_never_sent_leaves_the_connection() {
     passes("sql-boundary", BOUNDARY, &["--schedules", "all"], &["cancelledBeforeTheDriver"]);
+}
+
+/// In the first of the orders, which are thousands: a wait that is told
+/// without looking again fails within them.
+#[test]
+fn the_last_call_wakes_the_owner() {
+    passes("sql-departure", DEPARTURE, &["--schedules", "all:200"], &["theLastCallLetsTheOwnerCommit"]);
 }
 
 /// Waits for the server of a URL to take connections, as a container that
