@@ -1,0 +1,45 @@
+// A constant of an integer type takes the integer type expected when its
+// value fits, as a literal does (8.6), whether it declares its type or not.
+import std.console
+
+const Port = 80
+
+const Low: Int = -128
+
+const High: UInt64 = 255
+
+const Mask: UInt128 = 1 << 100
+
+fn small(value: Int8): Int8 {
+    value
+}
+
+type Range = {
+    from: Int16
+    to: UInt8?
+}
+
+fn main() {
+    let port: UInt16 = Port
+    let low: Int8 = Low
+    let high: UInt8 = High
+    let mask: Int128 = Mask
+    console.println("{port} {low} {high} {mask} {small(Port)}")
+    let maybe: UInt8? = Port
+    let either: Int8 | String = Port
+    let shown = match either {
+        Int8(value) => "{value}"
+        String(text) => text
+    }
+    let list: Array[Int32] = [Port, High, 1]
+    let range = Range { from: Low, to: High }
+    console.println("{maybe ?? 0} {shown} {list} {range.from} {range.to ?? 0}")
+    // An operand has no type expected: it widens (18.7).
+    let near: Int8 = 100
+    let sum: Int = near + Port
+    console.println("{sum}")
+}
+
+// expect-stdout: 80 -128 255 1267650600228229401496703205376 80
+// expect-stdout: 80 80 [80, 255, 1] -128 255
+// expect-stdout: 180

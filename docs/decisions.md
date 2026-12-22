@@ -15502,3 +15502,20 @@ them too. Before, only two literals written as numbers, texts, characters
 or booleans were compared, and the last value stayed without a word. What
 is known only as the program runs is left to it, as is a key that would
 panic. `W1011`, for a set, compares the same way.
+
+## An integer constant takes the integer type expected when it fits
+
+`const Port = 80` is an `Int`, and `let port: UInt16 = Port` compiles, as
+`let port: UInt16 = 80` does. The compiler had done so since an early
+change to `tondo bind`, which writes constants of C, and 8.6 did not say
+it: it let no integer narrow but a literal. The maintainer kept it (decision
+475), as the value is known when the program is compiled, so nothing can be
+lost: one that does not fit is `E1102` with its value.
+
+Declaring the constant's type changes nothing, `const Port: Int = 80`. The
+type is taken where a literal takes it, so also in `UInt16?` and in a union
+with one integer. An operand has no type expected: a constant widens there
+as any other number (18.7). A binding made from a constant is a variable.
+
+A constant of a newtype or a `Byte` keeps its type, since what they say is
+that the number is not any number.

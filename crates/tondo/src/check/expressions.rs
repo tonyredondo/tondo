@@ -80,18 +80,22 @@ impl<'a> Checker<'a> {
         {
             return value;
         }
-        // An integer constant's value is checked like a literal's. One of a
-        // newtype or a `Byte` keeps its type (8.6).
+        // An integer constant takes the integer type expected, as a literal
+        // does, when it holds its value. One of a newtype or a `Byte` keeps
+        // its type (8.6).
         if let hir::ExprKind::Int(number) = value.kind
             && self.const_uses.contains(&value.span)
             && let Some(from) = self.types.as_int(value.ty)
-            && let Some(int) = self.types.as_int(expected)
+            && let Some(adopted) = self.expected_number(Some(expected), false)
+            && let Some(int) = self.types.as_int(adopted)
+            && int != from
         {
             if int.holds_from(from, number) {
-                return Self::mk(hir::ExprKind::Int(number), expected, value.span);
+                let value = Self::mk(hir::ExprKind::Int(number), adopted, value.span);
+                return self.coerce(value, expected);
             }
             let number = from.show(number);
-            let message = format!("the constant's value {number} does not fit in {}", self.display(expected));
+            let message = format!("the constant's value {number} does not fit in {}", self.display(adopted));
             self.diags.error("E1102", value.span, message);
             return value;
         }

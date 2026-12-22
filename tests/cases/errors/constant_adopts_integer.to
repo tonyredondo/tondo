@@ -1,0 +1,22 @@
+// A constant whose value does not fit the integer type expected is an error,
+// and so is a variable made from one that does (8.6).
+const Port = 300
+
+const Low: Int = -1
+
+const Three = 3
+
+fn main() {
+    let a: Int8 = Port
+    let b: UInt8 = Low
+    let c: UInt8? = Port
+    let d: Float = Three
+    let three = Three
+    let e: Int8 = three
+}
+
+// expect-error: E1102 the constant's value 300 does not fit in `Int8`
+// expect-error: E1102 the constant's value -1 does not fit in `UInt8`
+// expect-error: E1102 the constant's value 300 does not fit in `UInt8`
+// expect-error: E1102 expected `Float`, found `Int`: convert it with `Float(Three)`
+// expect-error: E1102 expected `Int8`, found `Int`, which may not fit: convert it with `Int8(three)?`

@@ -1636,7 +1636,9 @@ let total = small + wide       // `Int`
 
 Ninguna otra conversión es implícita: ni entre enteros y floats, ni las que
 estrechan, ni entre strings, bytes, enums o newtypes. Un literal adopta el tipo
-esperado si su valor cabe (5.7). Donde una variable no cabe por su tipo, el
+esperado si su valor cabe (5.7). Una constante de un tipo entero intrínseco
+adopta, como un literal, el tipo entero esperado si su valor cabe; la de un
+newtype o un `Byte` conserva su tipo. Donde una variable no cabe por su tipo, el
 error de compilación da la conversión exacta:
 
 ~~~text
