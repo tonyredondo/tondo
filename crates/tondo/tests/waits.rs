@@ -219,6 +219,7 @@ fn a_wait_for_another_task_accounts_for_its_interruption() {
     let mut direct = vec![
         ("http.rs", "on_task"),
         ("io.rs", "host_cancellable"),
+        ("io.rs", "host_stopped"),
         ("io.rs", "wait_in"),
         ("clock.rs", "wait_for"),
         ("live.rs", "park"),

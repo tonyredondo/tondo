@@ -134,6 +134,70 @@ pub(crate) fn host_cancellable<R: Send + 'static>(
     Some(result.lock().unwrap_or_else(|e| e.into_inner()).take().expect("the host operation finished"))
 }
 
+/// What work that may be asked to stop leaves: its result, and the wait of
+/// the task that asked, once it waits for the end.
+struct Ending<R> {
+    value: Option<R>,
+    asked: Option<Arc<Wait>>,
+}
+
+/// Like `host` for long work, but a cancelled task calls `stop`, which asks
+/// the work to end soon, and then waits until it has: for work on what the
+/// task's cleanups use next, as a connection. It gives `None` then, as
+/// `host_cancellable` does, whether the work saw the request or had done
+/// all it was asked: the caller learns that from what it worked on.
+///
+/// In a `defer` of a task cancelled before, whose waits end at once, the
+/// work runs whole, as that of `host` does.
+pub(crate) fn host_stopped<R: Send + 'static>(
+    job: impl FnOnce() -> R + Send + 'static,
+    stop: impl FnOnce(),
+) -> Option<R> {
+    if current().is_null() || super::replay::on() || (super::tasks::cancelled() && !super::tasks::stops()) {
+        return Some(host(true, job));
+    }
+    let ending = Arc::new(Mutex::new(Ending { value: None, asked: None }));
+    let wait = Wait::new();
+    let (slot, waiting) = (ending.clone(), wait.clone());
+    HOST_WORK.fetch_add(1, Ordering::SeqCst);
+    let virtual_clock = super::clock::in_domain();
+    super::clock::external(true);
+    submit(
+        Box::new(move || {
+            let value = job();
+            super::tasks::stalls::here(super::tasks::stalls::Point::Give);
+            // The task that asked is in the slot, or finds the value there.
+            let asked = {
+                let mut ending = slot.lock().unwrap_or_else(|e| e.into_inner());
+                ending.value = Some(value);
+                ending.asked.take()
+            };
+            Wait::fire(asked.unwrap_or(waiting), 0);
+            if virtual_clock {
+                super::clock::external(false);
+            }
+            super::tasks::host_work_ended();
+        }),
+        true,
+    );
+    let value = || ending.lock().unwrap_or_else(|e| e.into_inner()).value.take();
+    if wait.block() != super::tasks::CANCELLED {
+        return Some(value().expect("the host operation finished"));
+    }
+    stop();
+    let end = Wait::new();
+    let ended = {
+        let mut ending = ending.lock().unwrap_or_else(|e| e.into_inner());
+        ending.asked = ending.value.is_none().then(|| end.clone());
+        ending.asked.is_none()
+    };
+    if !ended {
+        end.block_fully();
+    }
+    drop(value());
+    None
+}
+
 /// What `future` gives, polled on the current task, which parks between
 /// polls without holding its worker until the future's waker notifies it;
 /// `None` when the task is cancelled first, which drops the future.

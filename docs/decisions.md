@@ -16825,3 +16825,53 @@ only when the report goes out has changed.
 
 `a_crash_is_told_while_nobody_reads_the_output` and
 `errors_keep_their_place_in_an_output_they_share` hold it over a full pipe.
+
+## A cancel interrupts SQLite
+
+Decision 481. A cancel, a deadline or a `recover`'s alarm did nothing to a statement that
+SQLite was running: the task waited for its end, which an unbounded
+recursive query never reaches. It asks SQLite to stop now, and still waits
+until it has. The connection is what the task's cleanups use next, as a
+transaction's rollback, and a database in memory has only that one.
+
+SQLite interrupts a connection and not a statement, so a request that comes
+as its statement ends would stop the next one. Each run has a number, and
+one lock is held to look at which run is on and interrupt it, and to start
+or end a run. It is never held while a run goes on. The request also leaves
+a word that SQLite reads every 1,000 of its steps, that a text of several
+statements reads between two, and that a run reads as it starts, since an
+interrupt with no statement running is nothing.
+
+`BEGIN`, `COMMIT`, `ROLLBACK` and a savepoint's statements are never asked
+to stop: they are short, and what became of them matters more than when they
+end. The same words in a statement of the program's may be. What the library
+believes of a transaction after any statement is what the connection says of
+it, not what the text was.
+
+An interrupted query leaves its transaction open. An interrupted write makes
+SQLite roll back the whole transaction, past its savepoints. That is the
+case above of a transaction that the database ends: no later statement runs,
+and the error names the write.
+
+It costs about 100 instructions for a run of SQLite, 0.8 to 1.0% of the rows
+of one statement or an empty transaction against 3102fe95, and under 0.1% of
+a scan of 10,000 rows. `BEGIN` and `COMMIT` pay it too: their numbers are
+what says how they ended. A cancelled query ends in 11 to 12 µs in the
+median, and in 133 at most of 800. A first measure, in two orders of the
+code, gave the empty transaction 25% more cycles and a pooled `INSERT` 24%.
+It was not believed, as 0.8% more instructions do not explain it, and was
+taken again in four orders with the sides in turn, twice. The empty
+transaction then took 3% fewer cycles, and the `INSERT` differed by 28%
+between two runs of the same compiler. A statement goes to a thread of the
+host and back, and both sides switch the same number of times, 4.04 for an
+empty transaction and 2.02 for an `INSERT`: the change adds no wake.
+
+Two waits are left. A statement in a `defer` of a task already cancelled
+runs whole, as every wait there does, so one with no end needs a `within`.
+The wait for another connection's lock lasts up to its five seconds, in
+[what is pending](pending.md). A recorded run or a replay makes the calls of
+the system on its one thread, and nothing interrupts them there.
+
+This replaces "Cancellation cannot interrupt SQLite's own calls" of "A
+transaction lends its connection for one callback". sql_interrupt.to holds
+each case, and two tests of the runtime hold the request to its own run.

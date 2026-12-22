@@ -666,11 +666,12 @@ an in-memory SQLite database, open a new one. The old one keeps
 returning `ErrorKind.Connection`.
 If the database ends the transaction first, later statements and the
 transaction fail with `ErrorKind.Other`, naming the statement that ended
-it, and nothing they write stays: on SQLite's `OR ROLLBACK` or a
-trigger's `RAISE(ROLLBACK, ...)`, on a deadlock in MySQL, or a definition,
-as `CREATE` or `ALTER`, which commits there, and on a `COMMIT` or a
-`ROLLBACK` of `work`. Do not write `BEGIN` in `work`: MySQL commits what
-came before it, unseen. Use a nested transaction instead.
+it, and nothing they write stays: on SQLite's `OR ROLLBACK`, a trigger's
+`RAISE(ROLLBACK, ...)` or a write that a `within` of `work` stops, on a
+deadlock in MySQL, or a definition, as `CREATE` or `ALTER`, which commits
+there, and on a `COMMIT` or a `ROLLBACK` of `work`. Do not write `BEGIN`
+in `work`: MySQL commits what came before it, unseen. Use a nested
+transaction instead.
 If middleware fails after the driver confirms a commit, the error keeps
 its kind and its message says that the transaction was committed.
 

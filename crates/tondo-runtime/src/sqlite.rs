@@ -9,6 +9,7 @@ use crate::array_items;
 use rusqlite::fallible_iterator::FallibleIterator;
 use rusqlite::hooks::{Action, AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,9 +19,84 @@ fn text(s: *const Str) -> String {
 
 /// A connection, until it is closed, or why there is none.
 enum Database {
-    Open(Mutex<Option<Connection>>),
+    Open(Mutex<Option<Connection>>, Stop),
     Failed(String),
 }
+
+/// How a run is asked to stop by the task that waits for it, while the run
+/// holds the connection.
+struct Stop {
+    runs: Arc<Runs>,
+    handle: rusqlite::InterruptHandle,
+}
+
+#[derive(Default)]
+struct Runs {
+    /// Held to look at the numbers and act on them, and never while a run
+    /// goes on: `sqlite3_interrupt` stops whatever runs on the connection,
+    /// so no run starts or ends between a look that finds one and that call.
+    numbers: Mutex<Numbers>,
+    /// Whether the run that is on was asked to stop.
+    stopped: AtomicBool,
+}
+
+/// The numbers of runs, which start at 1.
+#[derive(Default)]
+struct Numbers {
+    /// The run that is on, or 0.
+    on: i64,
+    /// The last one asked to stop, which may not have started.
+    asked: i64,
+}
+
+impl Runs {
+    fn numbers(&self) -> std::sync::MutexGuard<'_, Numbers> {
+        self.numbers.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn starts(&self, number: i64) {
+        let mut numbers = self.numbers();
+        numbers.on = number;
+        self.stopped.store(numbers.asked == number, Ordering::Relaxed);
+    }
+
+    fn ends(&self) {
+        self.numbers().on = 0;
+        self.stopped.store(false, Ordering::Relaxed);
+    }
+
+    /// Fails as a statement that SQLite interrupts does.
+    fn go_on(&self) -> rusqlite::Result<()> {
+        use rusqlite::ffi::{Error, SQLITE_INTERRUPT};
+        match self.stopped.load(Ordering::Relaxed) {
+            true => Err(rusqlite::Error::SqliteFailure(Error::new(SQLITE_INTERRUPT), None)),
+            false => Ok(()),
+        }
+    }
+}
+
+impl Stop {
+    fn ask(&self, number: i64) {
+        self.ask_with(number, || crate::tasks::stalls::here(crate::tasks::stalls::Point::Ask));
+    }
+
+    /// The word that SQLite reads every so many of its steps ends a run
+    /// wherever it is. The interrupt ends sooner a step that is long by
+    /// itself, as a `count(*)`, and is nothing to a connection between two
+    /// statements, or before the first.
+    fn ask_with(&self, number: i64, between: impl FnOnce()) {
+        let mut numbers = self.runs.numbers();
+        numbers.asked = number;
+        if numbers.on == number {
+            between();
+            self.runs.stopped.store(true, Ordering::Relaxed);
+            self.handle.interrupt();
+        }
+    }
+}
+
+/// How many steps SQLite takes between two looks at `Runs::stopped`.
+const STEPS: i32 = 1000;
 
 // The authorizer identifies the target at prepare time. The update hook
 // then distinguishes an actual insert from an ignored row or an upsert
@@ -116,10 +192,14 @@ struct Connection {
     /// asked, no transaction was open. A `BEGIN` later in the text does not
     /// clear it.
     ended: std::cell::Cell<bool>,
+    runs: Arc<Runs>,
 }
 
 impl Connection {
     fn new(mut db: rusqlite::Connection) -> rusqlite::Result<Self> {
+        let runs = Arc::new(Runs::default());
+        let read = Arc::clone(&runs);
+        db.progress_handler(STEPS, Some(move || read.stopped.load(Ordering::Relaxed)))?;
         db.set_prepared_statement_cache_capacity(CACHE);
         let evidence = Arc::new(Mutex::new(Observations::default()));
         let prepared = Arc::clone(&evidence);
@@ -135,7 +215,7 @@ impl Connection {
                 current.latest.inserted(db, table, id);
             }
         }))?;
-        Ok(Self { db, evidence, writes: Default::default(), answer: (0, None), ended: Default::default() })
+        Ok(Self { db, evidence, writes: Default::default(), answer: (0, None), ended: Default::default(), runs })
     }
 
     fn current(&self) -> std::sync::MutexGuard<'_, Observations> {
@@ -148,6 +228,7 @@ impl Connection {
         loop {
             *self.current() = Observations::default();
             let Some(mut statement) = batch.next()? else { return Ok(last) };
+            self.runs.go_on()?;
             // A row from RETURNING can precede a deferred constraint error.
             // Resetting a cursor on drop would hide that error.
             let mut rows = statement.raw_query();
@@ -176,7 +257,10 @@ pub unsafe extern "C" fn tondo_rt_sqlite_open(path: *const Str) -> *mut NativeOb
         Connection::new(connection)
     });
     native::new(match opened {
-        Ok(connection) => Database::Open(Mutex::new(Some(connection))),
+        Ok(connection) => {
+            let stop = Stop { runs: connection.runs.clone(), handle: connection.db.get_interrupt_handle() };
+            Database::Open(Mutex::new(Some(connection)), stop)
+        }
         Err(error) => Database::Failed(error.to_string()),
     })
 }
@@ -195,7 +279,9 @@ pub extern "C" fn tondo_rt_sqlite_failure(object: *mut NativeObject, region: *mu
 /// the rows it changed, the last row's id, a byte saying if it has one,
 /// the column names and the rows, or 1, the error kind, message, code and
 /// the constraint it names. `number` tells the run from the others of its
-/// connection, for `answer`.
+/// connection, for `answer`. A cancellation, a deadline or a `recover`'s
+/// alarm interrupts it, unless it runs `whole`, and it then gives nothing
+/// once it has ended.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_sqlite_run(
     object: *mut NativeObject,
@@ -204,26 +290,40 @@ pub unsafe extern "C" fn tondo_rt_sqlite_run(
     batch: u8,
     first_only: u8,
     number: i64,
+    whole: u8,
     region: *mut crate::regions::Region,
 ) -> *mut ArrayHeader {
-    let Some(Database::Open(connection)) = native::get::<Database>(object) else {
+    let Some(Database::Open(connection, stop)) = native::get::<Database>(object) else {
         return crate::arrays::byte_array_in(region, &failed(0, "the database is not open", "", ""));
     };
     let (sql, parameters) = (text(sql), unsafe { array_items::<u8>(parameters) }.to_vec());
     // The connection outlives the work, which the program waits for.
     let connection: &'static Mutex<Option<Connection>> = unsafe { &*(connection as *const _) };
-    let out = crate::io::host(true, move || {
+    let run = move || {
         let mut connection = connection.lock().unwrap_or_else(|e| e.into_inner());
         let Some(connection) = connection.as_mut() else { return failed(CONNECTION, "the database is closed", "", "") };
         connection.answer = (number, None);
+        connection.runs.starts(number);
         connection.ended.set(false);
         let done = match batch != 0 {
             true => connection.batch(&sql).map(|done| outcome(done, &[], 0, Vec::new())),
-            false => run(connection, &sql, &parameters, first_only != 0),
+            false => single(connection, &sql, &parameters, first_only != 0),
         };
+        connection.runs.ends();
         connection.answer.1 = Some(done.is_ok());
         done.unwrap_or_else(|error| refused(&error, &sql))
-    });
+    };
+    let out = match whole != 0 {
+        true => Some(crate::io::host(true, run)),
+        false => crate::io::host_stopped(run, || stop.ask(number)),
+    };
+    let Some(out) = out else {
+        crate::panics::start_noted();
+        if crate::panics::unwinds() {
+            return std::ptr::null_mut();
+        }
+        return crate::arrays::byte_array_in(region, &failed(OTHER, "interrupted", "", ""));
+    };
     crate::arrays::byte_array_in(region, &out)
 }
 
@@ -232,7 +332,7 @@ pub unsafe extern "C" fn tondo_rt_sqlite_run(
 /// refused it, or never had it, as the last run has another number.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_sqlite_answer(object: *mut NativeObject, number: i64) -> i64 {
-    let Some(Database::Open(connection)) = native::get::<Database>(object) else { return 0 };
+    let Some(Database::Open(connection, _)) = native::get::<Database>(object) else { return 0 };
     match connection.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|connection| connection.answer) {
         Some((run, _)) if run != number => 2,
         Some((_, Some(true))) => 1,
@@ -247,7 +347,7 @@ pub extern "C" fn tondo_rt_sqlite_answer(object: *mut NativeObject, number: i64)
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_sqlite_left(object: *mut NativeObject) -> i64 {
     crate::tasks::stalls::here(crate::tasks::stalls::Point::Ended);
-    let Some(Database::Open(connection)) = native::get::<Database>(object) else { return 0 };
+    let Some(Database::Open(connection, _)) = native::get::<Database>(object) else { return 0 };
     let connection = connection.lock().unwrap_or_else(|e| e.into_inner());
     let Some(connection) = connection.as_ref() else { return 0 };
     match (connection.db.is_autocommit(), connection.ended.get()) {
@@ -262,7 +362,7 @@ pub extern "C" fn tondo_rt_sqlite_left(object: *mut NativeObject) -> i64 {
 /// transaction left open rolls back and lets go of the file's locks.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_sqlite_close(object: *mut NativeObject) {
-    let Some(Database::Open(connection)) = native::get::<Database>(object) else { return };
+    let Some(Database::Open(connection, _)) = native::get::<Database>(object) else { return };
     // As in a run, the program waits for the work.
     let connection: &'static Mutex<Option<Connection>> = unsafe { &*(connection as *const _) };
     crate::io::host(true, move || {
@@ -271,11 +371,12 @@ pub extern "C" fn tondo_rt_sqlite_close(object: *mut NativeObject) {
     });
 }
 
-fn run(connection: &mut Connection, sql: &str, parameters: &[u8], first_only: bool) -> rusqlite::Result<Vec<u8>> {
+fn single(connection: &mut Connection, sql: &str, parameters: &[u8], first_only: bool) -> rusqlite::Result<Vec<u8>> {
     use rusqlite::StatementStatus::RePrepare;
     let sql = sql.trim();
     *connection.current() = Observations::default();
     let mut statement = connection.db.prepare_cached(sql)?;
+    connection.runs.go_on()?;
     if statement.readonly() {
         return execute(&mut statement, parameters, first_only)
             .map(|(columns, count, rows)| outcome((0, None), &columns, count, rows));
@@ -489,7 +590,7 @@ mod tests {
             connection.batch(ddl)?;
             let mut parameter = vec![1];
             parameter.extend(id.to_le_bytes());
-            let reply = run(&mut connection, sql, &parameter, false)?;
+            let reply = single(&mut connection, sql, &parameter, false)?;
             assert_eq!(u64::from_le_bytes(word(&reply, 1)), 1);
             assert_eq!((reply[17] != 0).then(|| i64::from_le_bytes(word(&reply, 9))), expected);
             let statement = connection.db.prepare_cached(sql)?;
@@ -507,7 +608,7 @@ mod tests {
             let object = tondo_rt_sqlite_open(crate::strings::str_new(b":memory:"));
             let run = |sql: &str, number| {
                 let (sql, none) = (crate::strings::str_new(sql.as_bytes()), crate::arrays::byte_array(&[]));
-                tondo_rt_sqlite_run(object, sql, none, 1, 0, number, std::ptr::null_mut());
+                tondo_rt_sqlite_run(object, sql, none, 1, 0, number, 0, std::ptr::null_mut());
             };
             run("BEGIN", 1);
             assert_eq!([1, 2].map(|number| tondo_rt_sqlite_answer(object, number)), [1, 2]);
@@ -515,5 +616,63 @@ mod tests {
             assert_eq!(tondo_rt_sqlite_answer(object, 2), 2);
             native::tondo_rt_native_release(object);
         }
+    }
+
+    /// A statement that never ends, and gives no row.
+    const ENDLESS: &str = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n WHERE x < 0";
+
+    fn stoppable() -> rusqlite::Result<(Connection, Stop)> {
+        let connection = Connection::new(rusqlite::Connection::open_in_memory()?)?;
+        let stop = Stop { runs: connection.runs.clone(), handle: connection.db.get_interrupt_handle() };
+        Ok((connection, stop))
+    }
+
+    /// A request finds its run before it starts, while it is on and after
+    /// it, and never the next one.
+    #[test]
+    fn a_request_stops_the_run_it_names() -> rusqlite::Result<()> {
+        let (mut connection, stop) = stoppable()?;
+        let mut ran = |number: i64, sql: &str| {
+            connection.runs.starts(number);
+            let done = single(&mut connection, sql, &[], false);
+            connection.runs.ends();
+            done.map(drop).map_err(|error| error.sqlite_error_code())
+        };
+        let interrupted = Err(Some(rusqlite::ErrorCode::OperationInterrupted));
+        stop.ask(1);
+        assert_eq!(ran(1, ENDLESS), interrupted);
+        stop.ask(1);
+        assert_eq!(ran(2, "SELECT 1"), Ok(()));
+        std::thread::scope(|scope| {
+            // It may be asked before the run starts or in it: both end it.
+            scope.spawn(|| stop.ask(3));
+            assert_eq!(ran(3, ENDLESS), interrupted);
+        });
+        stop.ask(3);
+        assert_eq!(ran(4, "SELECT 1"), Ok(()));
+        Ok(())
+    }
+
+    /// Between the look that finds a run and the interrupt, which names
+    /// none, that run does not end, so the next one cannot start.
+    #[test]
+    fn no_run_starts_between_a_look_and_its_interrupt() -> rusqlite::Result<()> {
+        let (mut connection, stop) = stoppable()?;
+        connection.runs.starts(1);
+        let (runs, (tell, told)) = (connection.runs.clone(), std::sync::mpsc::channel());
+        std::thread::scope(|scope| {
+            stop.ask_with(1, || {
+                scope.spawn(move || {
+                    runs.ends();
+                    runs.starts(2);
+                    tell.send(()).unwrap();
+                });
+                assert!(stop.runs.numbers.try_lock().is_err(), "the run may end here");
+                assert_eq!(told.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+            });
+            told.recv().unwrap();
+            assert!(single(&mut connection, "SELECT 1", &[], false).is_ok());
+        });
+        Ok(())
     }
 }

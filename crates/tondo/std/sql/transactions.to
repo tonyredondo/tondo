@@ -217,7 +217,8 @@ fn replyOf(result: Outcome ! SqlError): Int {
 }
 
 // The answer to a call that a cancellation, a deadline or a panic
-// unwound. SQLite's calls always end, so the driver has it.
+// unwound. SQLite's calls, interrupted or not, end before that, so the
+// driver has it.
 fn Connection.unwound(self): Int {
     match self.interrupted {
         some(reply) => reply()

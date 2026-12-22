@@ -86,8 +86,13 @@ fn transfer(db: sql.Database, from: Int, to: Int, amount: Int): !sql.SqlError {
   nested transaction instead. If
   an in-memory SQLite database loses its only connection, open a new
   database. The old handle keeps reporting `ErrorKind.Connection`.
+- A cancel or a deadline stops a statement that SQLite is running, and the
+  connection goes on. What a write had done is undone, but in a text of
+  several statements those that ended stay. The wait for another
+  connection's lock is not stopped: it takes up to five seconds.
 - The database can end the transaction before the closure does: SQLite
-  with `OR ROLLBACK` or a trigger's `RAISE(ROLLBACK, ...)`, MySQL on a
+  with `OR ROLLBACK`, a trigger's `RAISE(ROLLBACK, ...)` or a write stopped
+  by a `within` in the closure, inside a nested transaction too, MySQL on a
   deadlock and on a definition (`CREATE`, `ALTER`, `DROP`), which commits
   there, and all three on a `COMMIT` or a `ROLLBACK` in the closure. Its
   later statements and the transaction then fail with `ErrorKind.Other` and

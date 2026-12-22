@@ -2009,7 +2009,7 @@ pub const NATIVES: &[Native] = {
         sql("cleanupDeadline", &[Int], Unit, "tondo_rt_sql_cleanup_deadline"),
         sql("open", &[String], Object, "tondo_rt_sqlite_open"),
         sql("failure", &[Object], String, "tondo_rt_sqlite_failure"),
-        sql("run", &[Object, String, Bytes, Bool, Bool, Int], Bytes, "tondo_rt_sqlite_run"),
+        sql("run", &[Object, String, Bytes, Bool, Bool, Int, Bool], Bytes, "tondo_rt_sqlite_run"),
         sql("answer", &[Object, Int], Int, "tondo_rt_sqlite_answer"),
         sql("left", &[Object], Int, "tondo_rt_sqlite_left"),
         sql("close", &[Object], Unit, "tondo_rt_sqlite_close"),

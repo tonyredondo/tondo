@@ -1,7 +1,7 @@
 //! `TONDO_RT_STALLS`, a seed, with `TONDO_CHECK_SCHEDULER` (toolchain 7.17):
 //! one thread at a time stops where the seed says, as a busy machine
 //! deschedules one thread while the others run, where the cases' runner
-//! stops every thread at once (`TONDO_CASES_STALLS`). Eighteen places, none on
+//! stops every thread at once (`TONDO_CASES_STALLS`). Nineteen places, none on
 //! the path a task's wake takes: the monitor before it looks, the monitor
 //! between reading a held worker's count and marking it, a worker that
 //! took a task from the queue every worker takes from, or from another
@@ -17,7 +17,8 @@
 //! whose statement SQLite ran, before it asks whether that ended the
 //! transaction, the main thread, once every task of a program that ends
 //! early ran its cleanups, before it says so, the worker of a recorded run,
-//! once it took the signals that came, before it takes the queue, a worker
+//! once it took the signals that came, before it takes the queue, a task
+//! that asks a query of SQLite to stop, before it interrupts it, a worker
 //! that puts a task of its own in the queue every worker takes from, one turn
 //! in 61, before it does, a task that lets go of a lock others wait for,
 //! before it wakes them, the main task, before it registers a context, and a
@@ -105,6 +106,10 @@ pub(crate) enum Point {
     /// signal ends gone, before it says so (`ending::CLEANED`): the thread
     /// that ends such a program looks meanwhile.
     Cleaned,
+    /// A task that asks a run of SQLite to stop, between seeing that it is
+    /// on and the interrupt, which stops whatever runs: the run may be about
+    /// to end, and must not until then (`sqlite::Stop`).
+    Ask,
     /// A worker with a task of its own in hand, one turn in 61, before it
     /// puts it in the shared queue, where it looks next with nobody told:
     /// the others may look and sleep meanwhile, and the program end.
@@ -127,7 +132,7 @@ pub(crate) enum Point {
 }
 
 /// Every point, in order.
-const POINTS: [Point; 18] = [
+const POINTS: [Point; 19] = [
     Point::Look,
     Point::Mark,
     Point::Take,
@@ -142,6 +147,7 @@ const POINTS: [Point; 18] = [
     Point::Ended,
     Point::Turn,
     Point::Cleaned,
+    Point::Ask,
     Point::Own,
     Point::Unlock,
     Point::Contexts,
@@ -158,10 +164,10 @@ impl Point {
     /// now and then, one is woken for a place now and then, one stops at a
     /// breakpoint seldom, a thread ends once, a statement ends in a
     /// transaction now and then, a recorded run, whose turns are many, draws
-    /// no stop, a program ends once, a worker puts a task of its own in the
-    /// shared queue one turn in 61 at most, a lock others wait for is let go
-    /// of often, the main task registers a few contexts once, and a stop ends
-    /// seldom.
+    /// no stop, a program ends once, a query of SQLite is asked to stop
+    /// seldom, a worker puts a task of its own in the shared queue one turn in
+    /// 61 at most, a lock others wait for is let go of often, the main task
+    /// registers a few contexts once, and a stop ends seldom.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -178,6 +184,7 @@ impl Point {
             Point::Ended => 8,
             Point::Turn => 8,
             Point::Cleaned => 4,
+            Point::Ask => 4,
             Point::Own => 8,
             Point::Unlock => 32,
             Point::Contexts => 4,
@@ -202,6 +209,7 @@ impl Point {
             Point::Ended => "ended",
             Point::Turn => "turn",
             Point::Cleaned => "cleaned",
+            Point::Ask => "ask",
             Point::Own => "own",
             Point::Unlock => "unlock",
             Point::Contexts => "contexts",

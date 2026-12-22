@@ -57,6 +57,10 @@ fn runSqlite(opened: sqlNative.Native, number: Int, statement: Statement): Outco
     }
     // Without parameters, a statement that writes may be several.
     let batch = statement.parameters.isEmpty() and not statement.operation.reads()
+    let whole = match statement.operation {
+        Operation.Begin | Operation.Commit | Operation.Rollback => true
+        _ => false
+    }
     let reply = sqlNative.run(
         opened,
         statement.text,
@@ -64,6 +68,9 @@ fn runSqlite(opened: sqlNative.Native, number: Int, statement: Statement): Outco
         batch,
         statement.operation == Operation.QueryOne,
         number,
+        // A boundary of a transaction is short, and what became of it
+        // matters more than when it ends.
+        whole,
     )
     var at = 1
     if reply.get(0) != Byte(0u8) {

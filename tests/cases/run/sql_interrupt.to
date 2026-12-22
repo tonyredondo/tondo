@@ -1,0 +1,193 @@
+// A cancel, a deadline or a `recover`'s alarm interrupts a statement of
+// SQLite that would never end, and its connection goes on: a database in
+// memory has only that one, so what comes after runs where it ran.
+import std.console
+import std.sql
+import std.time
+
+type Row = {
+    x: Int
+}
+
+// It gives no row, so a query that waits for one never ends.
+fn endless(db: sql.Database): Array[Row] ! sql.SqlError {
+    db.query(
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n WHERE x < 0",
+    )?
+}
+
+// It writes a row, and then never ends.
+fn endlessWrite(db: sql.Database): sql.Done ! sql.SqlError {
+    db.execute(
+        "INSERT INTO t WITH RECURSIVE n(x) AS (SELECT 100 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n WHERE x = 100",
+    )?
+}
+
+fn rows(db: sql.Database): Array[Int] ! sql.SqlError {
+    db.query[Int]("SELECT x FROM t ORDER BY x")?
+}
+
+fn cancelled(db: sql.Database): !sql.SqlError {
+    let (started, ready) = channel[Unit](4)
+    let told = started.copy()
+    // The middleware says that the statement is about to run.
+    var watched = db
+    watched.use(
+        (statement, next) {
+            if statement.text.contains("RECURSIVE") {
+                told.send(())
+            }
+            next(statement)?
+        },
+    )
+    let query = spawn endless(watched)
+    _ = ready.receive()
+    query.cancel()
+    let write = spawn endlessWrite(watched)
+    _ = ready.receive()
+    write.cancel()
+    console.println("cancelled: {rows(db)?}")
+
+    // A transaction: its rollback runs after the interrupt.
+    let whole = spawn transferred(watched)
+    _ = ready.receive()
+    whole.cancel()
+    console.println("cancelled in a transaction: {rows(db)?}")
+}
+
+fn transferred(db: sql.Database): !sql.SqlError {
+    db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO t VALUES (2)")?
+            _ = endless(tx)?
+        },
+    )?
+}
+
+fn late(db: sql.Database): !sql.SqlError {
+    let query = within time.milliseconds(20) { endless(db) }
+    console.println("a query past its deadline: {query.isErr()}")
+    let write = within time.milliseconds(20) { endlessWrite(db) }
+    console.println("a write past its deadline: {write.isErr()}, {rows(db)?}")
+    // What the text did before its deadline stays, and nothing after it runs.
+    let batch =
+        within time.milliseconds(20) {
+            db.execute(
+                "INSERT INTO t VALUES (3); INSERT INTO t WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n WHERE x < 0; INSERT INTO t VALUES (4)",
+            )
+        }
+    console.println("a text past its deadline: {batch.isErr()}, {rows(db)?.contains(4)}")
+    _ = db.execute("DELETE FROM t WHERE x = 3")?
+}
+
+fn inside(db: sql.Database): !sql.SqlError {
+    // A query that is interrupted leaves the transaction open.
+    db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO t VALUES (5)")?
+            let query = within time.milliseconds(20) { endless(tx) }
+            _ = tx.execute("INSERT INTO t VALUES (6)")?
+            console.println("in a transaction: {query.isErr()}, {rows(tx)?}")
+        },
+    )?
+    console.println("it committed: {rows(db)?}")
+
+    // SQLite rolls all of it back when it interrupts a write, past the
+    // savepoint too, and nothing written later stays.
+    ends(
+        db,
+        (tx, delay) {
+            let write = within delay { endlessWrite(tx) }
+            assert(write.isErr())
+        },
+    )?
+    ends(
+        db,
+        (tx, delay) {
+            let savepoint = tx.transaction(
+                (point): !sql.SqlError {
+                    _ = point.execute("INSERT INTO t VALUES (8)")?
+                    let write = within delay { endlessWrite(point) }
+                    assert(write.isErr())
+                },
+            )
+            // Like the transaction, it says which statement ended it.
+            match savepoint {
+                ok(_) => {}
+                err(error) => assert(
+                    error.message.startsWith("the database already ended the transaction"),
+                )
+            }
+        },
+    )?
+}
+
+// Runs `work` in a transaction until its deadline finds the write running:
+// one that comes before the write began leaves the transaction open.
+fn ends(db: sql.Database, work: fn(sql.Database, time.Duration)): !sql.SqlError {
+    var delay = 5
+    for {
+        let outcome = db.transaction(
+            (tx): !sql.SqlError {
+                _ = tx.execute("INSERT INTO t VALUES (7)")?
+                work(tx, time.milliseconds(delay))
+                _ = tx.execute("INSERT INTO t VALUES (9)")?
+            },
+        )
+        match outcome {
+            ok(_) => {
+                _ = db.execute("DELETE FROM t WHERE x > 6")?
+                delay *= 2
+            }
+            err(error) => {
+                console.println("{error.kind}: {error.message.split(",")[0]}, {rows(db)?}")
+                return
+            }
+        }
+    }
+}
+
+fn alarmed(db: sql.Database): !sql.SqlError {
+    let (started, ready) = channel[Unit](1)
+    var watched = db
+    watched.use(
+        (statement, next) {
+            started.send(())
+            next(statement)?
+        },
+    )
+    let caught =
+        recover {
+            let _broken = spawn breaks(ready)
+            _ = endless(watched)
+        }
+    console.println("a task that panics: {caught.isErr()}, {rows(db)?}")
+}
+
+fn breaks(ready: Receiver[Unit]) {
+    _ = ready.receive()
+    panic("broken")
+}
+
+fn main(): !sql.SqlError {
+    let db = sql.open("sqlite::memory:")?
+    defer db.close()
+    _ = db.execute("CREATE TABLE t(x INTEGER)")?
+    _ = db.execute("INSERT INTO t VALUES (1)")?
+    cancelled(db)?
+    late(db)?
+    inside(db)?
+    alarmed(db)?
+}
+
+// expect-stdout: cancelled: [1]
+// expect-stdout: cancelled in a transaction: [1]
+// expect-stdout: a query past its deadline: true
+// expect-stdout: a write past its deadline: true, [1]
+// expect-stdout: a text past its deadline: true, false
+// expect-stdout: in a transaction: true, [1, 5, 6]
+// expect-stdout: it committed: [1, 5, 6]
+// expect-stdout: Other: the database already ended the transaction, [1, 5, 6]
+// expect-stdout: Other: the database already ended the transaction, [1, 5, 6]
+// expect-stdout: a task that panics: true, [1, 5, 6]
+// expect-no-replay: a recorded run makes the host's calls on its one thread, where nothing interrupts them
