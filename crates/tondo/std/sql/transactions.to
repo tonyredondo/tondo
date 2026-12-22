@@ -4,10 +4,63 @@ import std.internal.sql as sqlNative
 import std.sync as __sync
 import std.time as __time
 
+// The owner and a driver's call agree on who ends the checkout. An owner
+// that could not wait for the call leaves the connection to it.
+enum Checkout {
+    Idle
+    Running
+    Retired
+}
+
 type Session = {
     connection: Connection
+    checkout: __sync.Atomic[Checkout]
     serial: __sync.Semaphore
     broken: __sync.Atomic[Bool]
+}
+
+fn Session.of(connection: Connection): Session {
+    Session {
+        connection
+        checkout: __sync.Atomic(Checkout.Idle)
+        serial: __sync.Semaphore(1)
+        broken: __sync.Atomic(false)
+    }
+}
+
+fn Session.intact(self): !SqlError {
+    if self.broken.load() {
+        fail uncertain()
+    }
+}
+
+// Whether the connection is the owner's to return or close.
+fn Session.retire(self): Bool {
+    self.checkout.swap(Checkout.Retired) == Checkout.Idle
+}
+
+fn Session.answered(self) {
+    match self.checkout.compareExchange(Checkout.Running, Checkout.Idle) {
+        __sync.CompareExchange.Exchanged(_) => {}
+        __sync.CompareExchange.Mismatch(_) => (self.connection.close)()
+    }
+}
+
+// Gives a cleanup five seconds of its own, also after a cancellation or
+// a deadline, and says whether it ended in them. Call it in a defer.
+fn cleaned(work: fn()): Bool {
+    let ended =
+        recover {
+            let budget = __time.seconds(5)
+            within budget {
+                sqlNative.cleanupDeadline(budget.nanoseconds())
+                work()
+            }
+        }
+    match ended {
+        ok(ok(_)) => true
+        _ => false
+    }
 }
 
 // The low bit closes admission. The other bits hold either a single
@@ -116,19 +169,24 @@ fn Lease.drain(self) {
 // when children use the same transaction.
 fn Lease.run(self, statement: Statement): Outcome ! SqlError {
     let session = self.session
+    // Do not wait behind a call that never answers.
+    session.intact()?
     let permit = session.serial.acquire()
     defer {
         permit.release()
     }
-    if session.broken.load() {
-        fail uncertain()
-    }
+    session.intact()?
     if self.control {
         match self.reply.compareExchange(Reply.Pending, Reply.Sent) {
             __sync.CompareExchange.Exchanged(_) => {}
             __sync.CompareExchange.Mismatch(_) => fail expired()
         }
     }
+    match session.checkout.compareExchange(Checkout.Idle, Checkout.Running) {
+        __sync.CompareExchange.Exchanged(_) => {}
+        __sync.CompareExchange.Mismatch(_) => fail expired()
+    }
+    defer session.answered()
     let finished = __sync.Atomic(false)
     defer {
         if not finished.load() {
@@ -159,12 +217,13 @@ fn Database.control(
     // An error or panic from middleware can follow a successful next.
     // The driver's answer determines what there is left to undo.
     defer {
-        lease.seal()
         match phase {
             some(state) => {
                 let opening = operation == Operation.Begin
                 match lease.reply.load() {
-                    Reply.Accepted => state.store(if opening { Phase.Active } else { Phase.Finished })
+                    Reply.Accepted => state.store(
+                        if opening { Phase.Active } else { Phase.Finished },
+                    )
                     Reply.Sent => session.broken.store(true)
                     _ => state.store(if opening { Phase.Finished } else { Phase.Active })
                 }
@@ -172,22 +231,44 @@ fn Database.control(
             none => {}
         }
     }
-    let pinned = self with { pinned: lease }
-    let result = pinned.run(operation, raw(text))
-    if result.isOk() {
-        lease.drain()
-    }
-    match result {
-        err(error) => {
-            if operation == Operation.Commit and lease.reply.load() == Reply.Accepted {
+    match self.answer(lease, operation, text, phase.isNone()) {
+        err(error) if operation == Operation.Commit => match lease.reply.load() {
+            Reply.Accepted => {
                 let what = if text == "COMMIT" { "transaction" } else { "savepoint" }
                 fail error with { message: "{error.message}. The {what} was committed" }
             }
-            fail error
+            Reply.Sent if error.kind != ErrorKind.Connection => fail uncertain()
+            _ => fail error
         }
+        err(error) => fail error
         ok(_) if lease.reply.load() != Reply.Accepted => fail uncertain()
         ok(_) => {}
     }
+}
+
+// Sends a control statement and waits for every call its middleware
+// started, however it ends: one may still be in the driver.
+fn Database.answer(
+    self,
+    lease: Lease,
+    operation: Operation,
+    text: String,
+    cleaning: Bool,
+): !SqlError {
+    defer {
+        lease.seal()
+        if lease.traffic.load() != Sealed {
+            // A rollback already runs in the time of its cleanup.
+            if cleaning {
+                lease.drain()
+            } else if not cleaned(() => lease.drain()) {
+                lease.session.broken.store(true)
+            }
+        }
+    }
+    let pinned = self with { pinned: lease }
+    _ = pinned.run(operation, raw(text))?
+    lease.drain()
 }
 
 enum Phase {
@@ -229,17 +310,11 @@ fn Database.scoped[T: ~Copy](
         if phase.load() == Phase.Active {
             // Keep the original error, panic or cancellation. A failed
             // cleanup leaves the phase unfinished for the guard above.
-            _ =
-                recover {
-                    let budget = __time.seconds(5)
-                    _ =
-                        within budget {
-                            sqlNative.cleanupDeadline(budget.nanoseconds())
-                            if database.undo(lease, point).isOk() {
-                                phase.store(Phase.Finished)
-                            }
-                        }
-                }
+            _ = cleaned(
+                () => if database.undo(lease, point).isOk() {
+                    phase.store(Phase.Finished)
+                },
+            )
         }
     }
     let begin = if depth == 0 { "BEGIN" } else { "SAVEPOINT {point}" }
@@ -247,9 +322,7 @@ fn Database.scoped[T: ~Copy](
     let inner = self with { pinned: lease }
     let value = work(inner)?
     lease.drain()
-    if session.broken.load() {
-        fail uncertain()
-    }
+    session.intact()?
     let commit = if depth == 0 { "COMMIT" } else { "RELEASE SAVEPOINT {point}" }
     phase.store(Phase.Committing)
     self.control(session, Operation.Commit, commit, phase)?

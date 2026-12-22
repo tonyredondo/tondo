@@ -1,0 +1,91 @@
+// Middleware can refuse a boundary while a child still runs its `next`.
+// The transaction waits for the answer. After five seconds without one,
+// the driver's call is what closes the connection, once it returns.
+import std.sql
+import std.sync
+
+fn send(source: Receiver[fn(): sql.Outcome ! sql.SqlError]) {
+    let next = source.receive() ?? panic("missing call")
+    _ = next()
+}
+
+fn check(edge: sql.Operation, stuck: Bool): !sql.SqlError {
+    let entered = sync.Barrier(2)
+    let stop = sync.Semaphore(1)
+    let held = stop.acquire()
+    let running = sync.Atomic(false)
+    let overlap = sync.Atomic(false)
+    let closed = sync.Atomic(0)
+    let driver = sql.Driver {
+        system: "recording"
+        placeholder: _ => "?"
+        identifier: name => name
+        place: _ => ("recording", none)
+        connect: (_: String): sql.Connection ! sql.SqlError {
+            sql.Connection {
+                run: (st): sql.Outcome ! sql.SqlError {
+                    if st.operation == edge {
+                        running.store(true)
+                        _ = entered.wait()
+                        if stuck {
+                            _ = stop.acquire()
+                        }
+                        running.store(false)
+                    }
+                    sql.Outcome {
+                        columns: ["n"]
+                        rows: [[sql.Value.Int(1)]]
+                        affected: 0
+                        lastId: none
+                    }
+                }
+                close: () {
+                    if running.load() {
+                        overlap.store(true)
+                    }
+                    _ = closed.add(1)
+                }
+            }
+        }
+    }
+    var db = sql.open("recording:", connections: 1, driver: driver)?
+    let (a, b) = channel[fn(): sql.Outcome ! sql.SqlError](1)
+    let calls = sync.Mutex(a)
+    let job = spawn send(b)
+    db.use(
+        (st, next): sql.Outcome ! sql.SqlError {
+            if st.operation == edge {
+                calls.update(s => s.send((): sql.Outcome ! sql.SqlError { next(st)? }))
+                _ = entered.wait()
+                fail sql.SqlError.of(sql.ErrorKind.Other, "refused")
+            }
+            next(st)?
+        },
+    )
+    match db.transaction((_: sql.Database): !sql.SqlError {}) {
+        ok(_) => panic("missing refusal")
+        err(error) if edge == sql.Operation.Begin => assert(error.message == "refused")
+        err(error) if stuck => assert(error.kind == sql.ErrorKind.Connection, "{error}")
+        err(error) => assert(error.message.contains("was committed"), "{error}")
+    }
+    let early = closed.load()
+    // A new connection serves the pool meanwhile.
+    assert(db.queryOne[Int]("again")? == 1)
+    held.release()
+    job.wait()
+    assert(not overlap.load(), "closed while the driver ran")
+    assert(early == 0 and closed.load() == if stuck { 1 } else { 0 })
+    db.close()
+}
+
+fn main(): !sql.SqlError {
+    // Time is what is under test: the two that wait do so at once.
+    let begin = spawn check(sql.Operation.Begin, true)
+    let commit = spawn check(sql.Operation.Commit, true)
+    check(sql.Operation.Begin, false)?
+    check(sql.Operation.Commit, false)?
+    begin.wait()?
+    commit.wait()?
+}
+
+// expect-exit: 0

@@ -13673,6 +13673,14 @@ connection and never retries the commit. Replacing the sole connection
 to a SQLite database in memory would silently create an empty database.
 Its old handle reports the loss instead.
 
+A driver's call can outlive that deadline, as when middleware refuses a
+boundary while a child is still inside `next`. Closing the connection
+under the call would race with it, and waiting would hold the permit for
+as long as the server is silent. The owner marks the checkout as retired
+and leaves. The call closes the connection when it returns. SQLite's
+connection closes explicitly, because an expired handle can keep the
+native object, its transaction and its file lock alive.
+
 ## Canonical JSON can fail
 
 Signing a document requires the same bytes from every writer. In

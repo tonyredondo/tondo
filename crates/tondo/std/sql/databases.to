@@ -194,16 +194,14 @@ pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T
             }
             let entry = self.take()?
             let connections = self.idle
-            let session = Session {
-                connection: entry.connection
-                serial: __sync.Semaphore(1)
-                broken: __sync.Atomic(false)
-            }
+            let session = Session.of(entry.connection)
             defer {
-                if session.broken.load() {
-                    (entry.connection.close)()
-                } else {
-                    give(connections, entry)
+                if session.retire() {
+                    if session.broken.load() {
+                        (entry.connection.close)()
+                    } else {
+                        give(connections, entry)
+                    }
                 }
             }
             self.scoped(session, 0, work)?
