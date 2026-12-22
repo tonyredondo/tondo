@@ -6982,10 +6982,10 @@ Transacciones y migraciones:
   sigue la misma regla con su propio `work`; abrirlo mientras otra
   operación está en curso, o usar la transacción exterior mientras está
   abierto, da `ErrorKind.Other` con `a savepoint needs exclusive use of the
-  transaction`. Si una cancelación, el plazo o un pánico terminan `work`,
-  el rollback tiene un plazo propio de cinco segundos. Una conexión cuyo
-  estado se desconoce se descarta, y un commit de resultado incierto no se
-  reintenta.
+  transaction`. Cada rollback tiene un plazo propio de cinco segundos,
+  también si se debe a un error, una cancelación, el vencimiento del plazo
+  o un pánico. Una conexión cuyo estado se desconoce se descarta, y un
+  commit de resultado incierto no se reintenta.
 - `migrate` aplica los archivos `.sql` de un árbol de `std.fs` (10.5) en el
   orden de sus nombres, cada uno una vez, entero y en una transacción, y
   guarda en la tabla `tondo_migrations` su nombre, un SHA-256 y cuándo; un

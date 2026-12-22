@@ -308,7 +308,7 @@ fn Database.undo(self, lease: Lease, point: String): !SqlError {
         self.control(lease.session, Operation.Rollback, "ROLLBACK")?
     } else {
         self.control(lease.session, Operation.Rollback, "ROLLBACK TO SAVEPOINT {point}")?
-        self.control(lease.session, Operation.Execute, "RELEASE SAVEPOINT {point}")?
+        self.control(lease.session, Operation.Rollback, "RELEASE SAVEPOINT {point}")?
     }
 }
 
