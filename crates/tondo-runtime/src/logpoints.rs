@@ -641,7 +641,20 @@ extern "C" fn hit(saved: *const usize) {
     let (shown, stepped) = step.map_or((id, ""), |(from, ..)| (from, ",\"step\":true"));
     let line =
         format!("{{\"hit\":{shown},\"task\":{task}{stepped}{dumped}{stack},\"values\":[{}]}}\n", values.join(","));
+    // Before the tool hears of it, which may answer at once with a step: a
+    // step that found no task here would leave this one standing until its
+    // time ended.
+    if let Some(seconds) = stop {
+        let code = std::iter::once(site).chain(super::trace::walk(fp, bounds)).collect();
+        let tool = fd_identity(std::os::fd::AsRawFd::as_raw_fd(&client));
+        let holding = Holding { id: shown, seconds, task, fp, code, tool };
+        *HOLDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(holding);
+    }
+    let let_go = || {
+        HOLDING.lock().unwrap_or_else(|e| e.into_inner()).take_if(|held| held.id == shown && held.task == task);
+    };
     if client.write_all(line.as_bytes()).is_err() {
+        let_go();
         forget(id);
     } else if let Some(seconds) = stop {
         // It is not a step's to go on from: it is taken out next.
@@ -649,12 +662,8 @@ extern "C" fn hit(saved: *const usize) {
             let _ = client.write_all(format!("{{\"done\":{id}}}\n").as_bytes());
             forget(id);
         }
-        let code = std::iter::once(site).chain(super::trace::walk(fp, bounds)).collect();
-        let tool = fd_identity(std::os::fd::AsRawFd::as_raw_fd(&client));
-        let holding = Holding { id: shown, seconds, task, fp, code, tool };
-        *HOLDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(holding);
         held(shown, seconds);
-        HOLDING.lock().unwrap_or_else(|e| e.into_inner()).take_if(|held| held.id == shown && held.task == task);
+        let_go();
         let _ = client.write_all(format!("{{\"went\":{shown}}}\n").as_bytes());
         return;
     }
