@@ -9,17 +9,6 @@ import std.serialization as __serialization
 import std.sync as __sync
 import std.time as __time
 
-// The pool owns one answer per connection. Only the task holding the
-// entry may set it, and clears it before returning the entry.
-type PoolEntry = {
-    connection: Connection
-    reply: __sync.Atomic[Int]
-}
-
-fn poolEntry(connection: Connection): PoolEntry {
-    PoolEntry { connection, reply: __sync.Atomic(Pending) }
-}
-
 /// A database, through a pool of connections that its copies share: tasks
 /// run statements on it at once, each on a connection of its own.
 ///
@@ -49,7 +38,7 @@ pub type Database = {
     priv url: String
     priv name: String
     priv host: String?
-    priv idle: __sync.Mutex[Array[PoolEntry]]
+    priv idle: __sync.Mutex[Array[Session]]
     priv inMemory: Bool
     priv permits: __sync.Semaphore
     priv layers: Array[fn(Statement, fn(Statement): Outcome ! SqlError): Outcome ! SqlError]
@@ -78,7 +67,7 @@ pub fn open(url: String, connections: Int = 10, driver: Driver? = none): Databas
         url
         name
         host
-        idle: __sync.Mutex([poolEntry(first)])
+        idle: __sync.Mutex([Session.of(first)])
         inMemory
         permits: __sync.Semaphore(most)
         layers: []
@@ -202,15 +191,14 @@ pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T
             defer {
                 permit.release()
             }
-            let entry = self.take()?
+            let session = self.take()?
             let connections = self.idle
-            let session = Session.of(entry)
             defer {
                 if session.retire() {
                     if session.state.value.broken.load() {
-                        entry.connection.discard()
+                        session.state.value.connection.discard()
                     } else {
-                        give(connections, entry)
+                        give(connections, session.renewed())
                     }
                 }
             }
@@ -264,14 +252,14 @@ pub fn Database.close(self) {
     if self.pinned.isSome() {
         return
     }
-    for entry in self.idle.update(
+    for session in self.idle.update(
         (idle) {
             let all = idle
             idle = []
             all
         },
     ) {
-        (entry.connection.close)()
+        (session.state.value.connection.close)()
     }
 }
 
@@ -350,56 +338,57 @@ fn Database.step(
             defer {
                 permit.release()
             }
-            let entry = self.take()?
+            let session = self.take()?
             let connections = self.idle
             defer {
-                let known = entry.reply.swap(Pending)
-                let reply = if known == Pending { entry.connection.unwound() } else { known }
-                if reply == Sent { entry.connection.discard() } else { give(connections, entry) }
+                let known = session.state.value.reply.swap(Pending)
+                let connection = session.state.value.connection
+                let reply = if known == Pending { connection.unwound() } else { known }
+                if reply == Sent { connection.discard() } else { give(connections, session) }
             }
-            let outcome = (entry.connection.run)(statement)
-            entry.reply.store(replyOf(outcome))
+            let outcome = (session.state.value.connection.run)(statement)
+            session.state.value.reply.store(replyOf(outcome))
             outcome?
         }
     }
 }
 
-fn give(connections: __sync.Mutex[Array[PoolEntry]], entry: PoolEntry) {
-    match connections.tryUpdate(idle => idle.push(entry)) {
+fn give(connections: __sync.Mutex[Array[Session]], session: Session) {
+    match connections.tryUpdate(idle => idle.push(session)) {
         some(_) => {}
-        none => giveWhenBusy(connections, entry)
+        none => giveWhenBusy(connections, session)
     }
 }
 
 // Waiting for the idle pool can be cancelled even inside a defer. Close
 // the connection if that happens. Once it is back in the pool, another
 // checkout owns its flag, so keep the handoff decision local to this wait.
-fn giveWhenBusy(connections: __sync.Mutex[Array[PoolEntry]], entry: PoolEntry) {
+fn giveWhenBusy(connections: __sync.Mutex[Array[Session]], session: Session) {
     let returned = __sync.Atomic(false)
     defer {
         if not returned.load() {
-            entry.connection.discard()
+            session.state.value.connection.discard()
         }
     }
     connections.update(
         (idle) {
-            idle.push(entry)
+            idle.push(session)
             returned.store(true)
         },
     )
 }
 
 /// An idle connection, or a new one.
-fn Database.take(self): PoolEntry ! SqlError {
+fn Database.take(self): Session ! SqlError {
     // We hold the only permit of a memory pool. Its connection opened
     // with the pool, so an empty slot means the database was lost.
     match self.idle.update(idle => idle.pop()) {
-        some(entry) => entry
+        some(session) => session
         none if self.inMemory => fail SqlError.of(
             ErrorKind.Connection,
             "the in-memory SQLite connection was lost. Open a new database",
         )
-        none => poolEntry((self.driver.connect)(self.url)?)
+        none => Session.of((self.driver.connect)(self.url)?)
     }
 }
 

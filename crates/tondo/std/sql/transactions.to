@@ -21,9 +21,13 @@ type Session = {
     state: Ref[SessionState]
 }
 
+// A connection and what is known of it. The pool keeps it from one
+// transaction to the next: one that ends well has waited for every call
+// it let in, and its leases are sealed, so nothing reaches it after.
 type SessionState = {
     connection: Connection
-    // The pool's own, which holds the answer of the call that runs.
+    // The driver's answer to the call that runs. Only the task that holds
+    // the connection sets it, and it clears it before letting go.
     reply: __sync.Atomic[Int]
     checkout: __sync.Atomic[Int]
     serial: __sync.Semaphore
@@ -34,12 +38,12 @@ type SessionState = {
     ended: __sync.Once[String]
 }
 
-fn Session.of(entry: PoolEntry): Session {
+fn Session.of(connection: Connection): Session {
     Session {
         state: Ref(
             SessionState {
-                connection: entry.connection
-                reply: entry.reply
+                connection
+                reply: __sync.Atomic(Pending)
                 checkout: __sync.Atomic(Idle)
                 serial: __sync.Semaphore(1)
                 broken: __sync.Atomic(false)
@@ -65,6 +69,16 @@ fn Session.intact(self): !SqlError {
 // Whether the connection is the owner's to return or close.
 fn Session.retire(self): Bool {
     self.state.value.checkout.swap(Retired) == Idle
+}
+
+// The session for who takes the connection next. What tells that the
+// database ended a transaction cannot be cleared.
+fn Session.renewed(self): Session {
+    if self.state.value.over.load() {
+        return Session.of(self.state.value.connection)
+    }
+    self.state.value.checkout.store(Idle)
+    self
 }
 
 fn Session.answered(self) {
