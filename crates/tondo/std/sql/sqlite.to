@@ -33,17 +33,14 @@ fn connectSqlite(url: String): Connection ! SqlError {
     if not why.isEmpty() {
         fail SqlError.of(ErrorKind.Connection, "the SQLite database `{path}`: {why}")
     }
-    // Whether the statement reached SQLite. Until it does, the answer
-    // there is of the one before.
-    let asked = __sync.Atomic(false)
+    // The number of the statement given last. SQLite answers for a number,
+    // so an answer is never taken for that of a statement it never had.
+    let given = __sync.Atomic(0)
     Connection {
-        run: (statement): Outcome ! SqlError { runSqlite(opened, asked, statement)? }
+        run: (statement): Outcome ! SqlError { runSqlite(opened, given.add(1), statement)? }
         close: () => sqlNative.close(opened)
         interrupted: (): Int {
-            if not asked.load() {
-                return Rejected
-            }
-            match sqlNative.answer(opened) {
+            match sqlNative.answer(opened, given.load()) {
                 1 => Accepted
                 2 => Rejected
                 _ => Sent
@@ -53,25 +50,20 @@ fn connectSqlite(url: String): Connection ! SqlError {
     }
 }
 
-fn runSqlite(
-    opened: sqlNative.Native,
-    asked: __sync.Atomic[Bool],
-    statement: Statement,
-): Outcome ! SqlError {
-    asked.store(false)
+fn runSqlite(opened: sqlNative.Native, number: Int, statement: Statement): Outcome ! SqlError {
     var encoded: Array[Byte] = []
     for value in statement.parameters {
         encoded.extend(encodedValue(value)?)
     }
     // Without parameters, a statement that writes may be several.
     let batch = statement.parameters.isEmpty() and not statement.operation.reads()
-    asked.store(true)
     let reply = sqlNative.run(
         opened,
         statement.text,
         encoded,
         batch,
         statement.operation == Operation.QueryOne,
+        number,
     )
     var at = 1
     if reply.get(0) != Byte(0u8) {

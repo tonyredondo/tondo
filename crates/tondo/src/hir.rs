@@ -1912,8 +1912,8 @@ pub const NATIVES: &[Native] = {
         sql("cleanupDeadline", &[Int], Unit, "tondo_rt_sql_cleanup_deadline"),
         sql("open", &[String], Object, "tondo_rt_sqlite_open"),
         sql("failure", &[Object], String, "tondo_rt_sqlite_failure"),
-        sql("run", &[Object, String, Bytes, Bool, Bool], Bytes, "tondo_rt_sqlite_run"),
-        sql("answer", &[Object], Int, "tondo_rt_sqlite_answer"),
+        sql("run", &[Object, String, Bytes, Bool, Bool, Int], Bytes, "tondo_rt_sqlite_run"),
+        sql("answer", &[Object, Int], Int, "tondo_rt_sqlite_answer"),
         sql("ended", &[Object], Bool, "tondo_rt_sqlite_ended"),
         sql("close", &[Object], Unit, "tondo_rt_sqlite_close"),
         // `std.internal.image`: images, for `std.image`.

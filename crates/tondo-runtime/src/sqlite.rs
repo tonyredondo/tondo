@@ -109,8 +109,9 @@ struct Connection {
     db: rusqlite::Connection,
     evidence: Arc<Mutex<Observations>>,
     writes: std::collections::VecDeque<(String, Write)>,
-    /// Whether the last run did what it was asked, once it ended.
-    answer: Option<bool>,
+    /// The number of the last run, and whether it did what it was asked,
+    /// once it ended.
+    answer: (i64, Option<bool>),
 }
 
 impl Connection {
@@ -130,7 +131,7 @@ impl Connection {
                 current.latest.inserted(db, table, id);
             }
         }))?;
-        Ok(Self { db, evidence, writes: Default::default(), answer: None })
+        Ok(Self { db, evidence, writes: Default::default(), answer: (0, None) })
     }
 
     fn current(&self) -> std::sync::MutexGuard<'_, Observations> {
@@ -185,7 +186,8 @@ pub extern "C" fn tondo_rt_sqlite_failure(object: *mut NativeObject, region: *mu
 /// statements of a text without parameters, and gives what it did: 0, then
 /// the rows it changed, the last row's id, a byte saying if it has one,
 /// the column names and the rows, or 1, the error kind, message, code and
-/// the constraint it names.
+/// the constraint it names. `number` tells the run from the others of its
+/// connection, for `answer`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_sqlite_run(
     object: *mut NativeObject,
@@ -193,6 +195,7 @@ pub unsafe extern "C" fn tondo_rt_sqlite_run(
     parameters: *mut ArrayHeader,
     batch: u8,
     first_only: u8,
+    number: i64,
     region: *mut crate::regions::Region,
 ) -> *mut ArrayHeader {
     let Some(Database::Open(connection)) = native::get::<Database>(object) else {
@@ -204,27 +207,28 @@ pub unsafe extern "C" fn tondo_rt_sqlite_run(
     let out = crate::io::host(true, move || {
         let mut connection = connection.lock().unwrap_or_else(|e| e.into_inner());
         let Some(connection) = connection.as_mut() else { return failed(CONNECTION, "the database is closed", "", "") };
-        connection.answer = None;
+        connection.answer = (number, None);
         let done = match batch != 0 {
             true => connection.batch(&sql).map(|done| outcome(done, &[], 0, Vec::new())),
             false => run(connection, &sql, &parameters, first_only != 0),
         };
-        connection.answer = Some(done.is_ok());
+        connection.answer.1 = Some(done.is_ok());
         done.unwrap_or_else(|error| refused(&error))
     });
     crate::arrays::byte_array_in(region, &out)
 }
 
-/// How the last run ended, for a task cancelled while it waited, which
-/// never sees what the run gave: 0 when it did not end, 1 when it did what
-/// it was asked, 2 when SQLite refused it.
+/// How a run ended, for a task stopped before it saw what the run gave: 0
+/// when it did not end, 1 when it did what it was asked, 2 when SQLite
+/// refused it, or never had it, as the last run has another number.
 #[unsafe(no_mangle)]
-pub extern "C" fn tondo_rt_sqlite_answer(object: *mut NativeObject) -> i64 {
+pub extern "C" fn tondo_rt_sqlite_answer(object: *mut NativeObject, number: i64) -> i64 {
     let Some(Database::Open(connection)) = native::get::<Database>(object) else { return 0 };
-    match connection.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|connection| connection.answer) {
-        None => 0,
-        Some(true) => 1,
-        Some(false) => 2,
+    match connection.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|connection| connection.answer) {
+        Some((run, _)) if run != number => 2,
+        Some((_, Some(true))) => 1,
+        Some((_, Some(false))) => 2,
+        _ => 0,
     }
 }
 
@@ -444,5 +448,23 @@ mod tests {
             assert_eq!(statement.reset_status(RePrepare), i32::from(!ddl.is_empty()));
         }
         Ok(())
+    }
+
+    /// A call stopped before its run asks for a number SQLite never had,
+    /// and must not take the answer of the run before for its own.
+    #[test]
+    fn an_answer_is_of_its_own_run() {
+        unsafe {
+            let object = tondo_rt_sqlite_open(crate::strings::str_new(b":memory:"));
+            let run = |sql: &str, number| {
+                let (sql, none) = (crate::strings::str_new(sql.as_bytes()), crate::arrays::byte_array(&[]));
+                tondo_rt_sqlite_run(object, sql, none, 1, 0, number, std::ptr::null_mut());
+            };
+            run("BEGIN", 1);
+            assert_eq!([1, 2].map(|number| tondo_rt_sqlite_answer(object, number)), [1, 2]);
+            run("SELEC 1", 2);
+            assert_eq!(tondo_rt_sqlite_answer(object, 2), 2);
+            native::tondo_rt_native_release(object);
+        }
     }
 }
