@@ -427,13 +427,13 @@ pub type Service = {
     name: String
     methods: Array[Method]
     /// The `.proto` file that declares it, which reflection gives.
-    files: Array[protobuf.FileDescriptor]
+    files: Array[protobuf.FileDescriptor] = []
     /// How large a message of its clients may be, as it comes or once
     /// decompressed; past `maxMessageBytes` the call ends as
     /// `RESOURCE_EXHAUSTED`. A call's stream is bounded a message at a
     /// time, never by the server's `ServerLimits.maxBodyBytes`.
-    limits: GrpcLimits
-    // private fields
+    limits: GrpcLimits = GrpcLimits.Default
+    // private fields, each with a default
 }
 ```
 

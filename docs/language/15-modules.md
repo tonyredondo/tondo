@@ -173,7 +173,9 @@ of its own for it.
 What a module exports is a promise. `pub` signatures state their types in
 full, so that the promise can be read without the bodies: that is what
 `tondo api shop.catalog` prints, and `tondo api --diff v1.2` says what a
-change added to the promise, changed in it or took away.
+change added to the promise, changed in it or took away, and whether it
+breaks who relies on it. What may be left out is part of the promise too: a
+field's default, a parameter's, and the body of a trait's method.
 
 ## Modules for the package alone: internal
 

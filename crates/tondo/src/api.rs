@@ -5,6 +5,7 @@
 
 use crate::ast;
 use crate::diag::Diagnostics;
+use crate::lexer::{Tok, Token};
 use crate::source::{SourceMap, Span};
 use std::path::Path;
 
@@ -227,7 +228,7 @@ pub fn declared(api: &str, name: &str) -> Option<String> {
             declared == name
                 || generic == name
                 || declared.starts_with(&method)
-                || (d["kind"] == "impl"
+                || (matches!(d["kind"].as_str(), Some("impl" | "derive"))
                     && (declared.ends_with(&implemented) || declared.contains(&format!("{implemented}["))))
         })
         .map(|d| {
@@ -403,6 +404,51 @@ pub fn shown(name: &str) -> Option<String> {
 /// with `private`. A module's imports under another name read as the
 /// module's own name: `io.Reader`, not `__io.Reader`.
 pub fn render(source: &str, private: bool) -> String {
+    let shown: Vec<String> = render_each(source, private).into_iter().map(|shown| shown.text).collect();
+    if shown.is_empty() { String::new() } else { shown.join("\n\n") + "\n" }
+}
+
+/// A declaration as `render` shows it, and what `tondo api --diff` compares
+/// of it.
+pub struct Shown {
+    pub text: String,
+    pub contract: Contract,
+}
+
+/// A declaration without its comments and with no regard to its lines: the
+/// tokens of what it asks of who uses it, where `MAY` stands for what one may
+/// leave out, and the values it has there.
+#[derive(PartialEq)]
+pub struct Contract {
+    tokens: Vec<String>,
+    values: Vec<Vec<String>>,
+}
+
+/// What stands in a contract for a default, for the body of a trait's method
+/// and for the default that each private field of a record has: who uses the
+/// declaration may leave out the argument, the field or the method.
+const MAY: &str = "may leave out";
+
+impl Contract {
+    /// Whether who uses `old` may not compile with this one: it is another,
+    /// but for what one may leave out now and could not before.
+    pub fn breaks(&self, old: &Contract) -> bool {
+        let mut old = old.tokens.iter().peekable();
+        for token in &self.tokens {
+            if old.next_if_eq(&token).is_none() && token != MAY {
+                return true;
+            }
+        }
+        old.next().is_some()
+    }
+
+    fn extend(&mut self, other: Contract) {
+        self.tokens.extend(other.tokens);
+        self.values.extend(other.values);
+    }
+}
+
+pub fn render_each(source: &str, private: bool) -> Vec<Shown> {
     let mut sources = SourceMap::default();
     let original = sources.add(Path::new("api.to"), source.to_string());
     let text = crate::fmt::format(sources.file(original), &mut Diagnostics::default()).unwrap_or(source.to_string());
@@ -410,7 +456,7 @@ pub fn render(source: &str, private: bool) -> String {
     let file = sources.file(id);
     let mut diags = Diagnostics::default();
     let module = crate::parser::parse_file(file, &mut diags);
-    let (_, comments) = crate::lexer::lex_with_comments(file, None, &mut Diagnostics::default());
+    let (tokens, comments) = crate::lexer::lex_with_comments(file, None, &mut Diagnostics::default());
     let base = file.base;
     let slice = |span: Span| text[(span.start - base) as usize..(span.end - base) as usize].to_string();
     // The documentation between two offsets: `///` lines, as written.
@@ -433,6 +479,53 @@ pub fn render(source: &str, private: bool) -> String {
         let open = text[start..].find('{').map_or(start, |o| start + o);
         (text[start..open].trim_end().to_string(), open as u32 + base)
     };
+    let aliases: Vec<(&str, &str)> = module
+        .imports
+        .iter()
+        .filter_map(|import| Some((import.alias.as_ref()?.name.as_str(), import)))
+        .filter_map(|(alias, import)| Some((alias, import.path.last()?.name.as_str(), import)))
+        .filter(|(alias, name, import)| alias != name && !import.path.iter().any(|p| p.name == "internal"))
+        .map(|(alias, name, _)| (alias, name))
+        .collect();
+    // The tokens of a part of the text, but for the comma that ends a list
+    // written in several lines.
+    let words = |span: Span| -> Vec<String> {
+        let end = tokens.partition_point(|token| token.span.start < span.end);
+        let within: Vec<&Token> = tokens[tokens.partition_point(|token| token.span.start < span.start)..end]
+            .iter()
+            .filter(|token| token.tok != Tok::Newline)
+            .collect();
+        let next = |at: usize| within.get(at + 1).map(|token| &token.tok);
+        let closes = |at: usize| matches!(next(at), Some(Tok::RParen | Tok::RBracket | Tok::RBrace));
+        let kept = within.iter().enumerate().filter(|(at, token)| token.tok != Tok::Comma || !closes(*at));
+        kept.map(|(at, token)| {
+            let word = slice(token.span);
+            let alias = aliases.iter().find(|(alias, _)| *alias == word && next(at) == Some(&Tok::Dot));
+            alias.map_or(word, |(_, name)| name.to_string())
+        })
+        .collect()
+    };
+    // The contract of a part of the text, with the values between a type and
+    // the end of what follows its `=`.
+    let contracted = |span: Span, values: &[Span]| {
+        let mut found = Contract { tokens: Vec::new(), values: Vec::new() };
+        let mut from = span.start;
+        for value in values {
+            found.tokens.extend(words(Span { start: from, end: value.start }));
+            found.tokens.push(MAY.into());
+            found.values.push(words(*value));
+            from = value.end;
+        }
+        found.tokens.extend(words(Span { start: from, end: span.end }));
+        found
+    };
+    let value = |ty: &ast::TypeExpr, value: &ast::Expr| Span { start: ty.span.end, end: value.span.end };
+    let of_field = |field: &ast::FieldDecl| field.default.as_ref().map(|default| value(&field.ty, default));
+    let of_params = |f: &ast::FnDecl| -> Vec<Span> {
+        f.params.iter().filter_map(|param| Some(value(param.ty.as_ref()?, param.default.as_ref()?))).collect()
+    };
+    let head =
+        |f: &ast::FnDecl| Span { start: f.span.start, end: f.body.as_ref().map_or(f.span.end, |b| b.span.start) };
     // An implementation for a type the module keeps to itself is its own too.
     let hidden: Vec<&str> = module
         .items
@@ -443,7 +536,7 @@ pub fn render(source: &str, private: bool) -> String {
             _ => None,
         })
         .collect();
-    let mut out: Vec<String> = Vec::new();
+    let mut out: Vec<Shown> = Vec::new();
     let mut previous = base;
     for item in &module.items {
         let (public, span) = match item {
@@ -465,57 +558,79 @@ pub fn render(source: &str, private: bool) -> String {
         if (!public && !private) || matches!(item, ast::Item::Test(_)) {
             continue;
         }
-        let declaration = match item {
-            ast::Item::Fn(f) => header(f),
+        let (declaration, contract) = match item {
+            ast::Item::Fn(f) => (header(f), contracted(head(f), &of_params(f))),
             ast::Item::Type(t) => match &t.body {
                 ast::TypeBody::Record(fields) if !private && fields.iter().any(|f| f.private) => {
                     let (head, open) = opening(t.span);
+                    let mut contract = contracted(Span { start: t.span.start, end: open + 1 }, &[]);
                     let mut lines = vec![format!("{head} {{")];
                     let mut from = open;
                     for field in fields {
-                        let end = field.ty.span.end;
+                        let value = of_field(field);
+                        let end = value.map_or(field.ty.span.end, |value| value.end);
                         if !field.private {
-                            lines.push(format!(
-                                "{}    {}: {}",
-                                docs(from, field.name.span.start, "    "),
-                                field.name.name,
-                                slice(field.ty.span)
-                            ));
+                            let annotated =
+                                field.annotations.iter().map(|a| a.span).chain(field.uses.iter().map(|u| u.span));
+                            let start = annotated.map(|span| span.start).fold(field.name.span.start, u32::min);
+                            let span = Span { start, end };
+                            lines.push(format!("{}    {}", docs(from, field.name.span.start, "    "), slice(span)));
+                            contract.extend(contracted(span, &Vec::from_iter(value)));
                         }
                         from = end;
                     }
-                    lines.push("    // private fields".into());
+                    // Another module may write the record as a literal while
+                    // every field that it cannot name has a value.
+                    let mut hidden = Contract { tokens: vec!["priv".into()], values: Vec::new() };
+                    if fields.iter().all(|f| !f.private || f.default.is_some()) {
+                        lines.push("    // private fields, each with a default".into());
+                        hidden.tokens.push(MAY.into());
+                    } else {
+                        lines.push("    // private fields".into());
+                    }
+                    contract.extend(hidden);
                     lines.push("}".into());
-                    lines.join("\n")
+                    (lines.join("\n"), contract)
                 }
-                _ => slice(t.span),
+                ast::TypeBody::Record(fields) => {
+                    (slice(t.span), contracted(t.span, &fields.iter().filter_map(of_field).collect::<Vec<_>>()))
+                }
+                _ => (slice(t.span), contracted(t.span, &[])),
             },
             ast::Item::Trait(t) => {
-                let (head, open) = opening(t.span);
+                let (head_text, open) = opening(t.span);
+                let mut contract = contracted(Span { start: t.span.start, end: open + 1 }, &[]);
                 let mut from = open;
                 let mut methods = Vec::new();
                 for method in &t.methods {
-                    methods.push(format!("{}    {}", docs(from, method.span.start, "    "), header(method)));
+                    let docs = docs(from, method.span.start, "    ");
+                    // An `impl` may leave out a method that has a body.
+                    let body = if method.body.is_some() { " { ... }" } else { "" };
+                    methods.push(format!("{docs}    {}{body}", header(method)));
+                    contract.extend(contracted(head(method), &of_params(method)));
+                    contract.tokens.extend(method.body.as_ref().map(|_| MAY.to_string()));
                     from = method.span.end;
                 }
-                format!("{head} {{\n{}\n}}", methods.join("\n\n"))
+                (format!("{head_text} {{\n{}\n}}", methods.join("\n\n")), contract)
             }
-            ast::Item::Impl(i) => opening(i.span).0,
-            _ => slice(span),
+            ast::Item::Impl(i) => {
+                let (head, open) = opening(i.span);
+                (head, contracted(Span { start: i.span.start, end: open }, &[]))
+            }
+            // A public constant says its type, so its value is no part of
+            // what compiles.
+            ast::Item::Const(c) => {
+                (slice(span), contracted(span, &Vec::from_iter(c.ty.as_ref().map(|ty| value(ty, &c.value)))))
+            }
+            _ => (slice(span), contracted(span, &[])),
         };
-        out.push(format!("{documented}{declaration}"));
-    }
-    if out.is_empty() {
-        return String::new();
-    }
-    let mut rendered = out.join("\n\n") + "\n";
-    for import in &module.imports {
-        let (Some(alias), Some(last)) = (&import.alias, import.path.last()) else { continue };
-        if alias.name != last.name && !import.path.iter().any(|p| p.name == "internal") {
-            rendered = renamed(&rendered, &alias.name, &last.name);
+        let mut text = format!("{documented}{declaration}");
+        for (alias, name) in &aliases {
+            text = renamed(&text, alias, name);
         }
+        out.push(Shown { text, contract });
     }
-    rendered
+    out
 }
 
 /// `alias.` as `name.` where `alias` is a whole word.
@@ -537,16 +652,31 @@ fn renamed(text: &str, alias: &str, name: &str) -> String {
 /// The declarations of what `render` shows, as `tondo api --json` gives
 /// them: each one's kind, name, text and documentation.
 pub fn declarations(text: &str) -> Vec<serde_json::Value> {
-    // Blocks end at a blank line outside braces.
+    // Blocks end at a blank line outside braces, those of the code: one in
+    // a text or in a comment opens nothing.
+    let mut sources = SourceMap::default();
+    let id = sources.add(Path::new("api.to"), text.to_string());
+    let file = sources.file(id);
+    let mut braces = crate::lexer::lex(file, None, &mut Diagnostics::default()).into_iter().filter_map(|token| {
+        let depth = match token.tok {
+            Tok::LBrace => 1,
+            Tok::RBrace => -1,
+            _ => return None,
+        };
+        Some(((token.span.start - file.base) as usize, depth))
+    });
+    let mut braces = braces.by_ref().peekable();
     let mut blocks: Vec<Vec<&str>> = vec![Vec::new()];
-    let mut depth = 0i32;
-    for line in text.lines() {
+    let (mut depth, mut end) = (0i32, 0);
+    for line in text.split_inclusive('\n') {
+        end += line.len();
+        let line = line.trim_end_matches(['\n', '\r']);
         if line.trim().is_empty() && depth == 0 {
             blocks.push(Vec::new());
             continue;
         }
-        if !line.trim_start().starts_with("//") {
-            depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
+        while let Some((_, change)) = braces.next_if(|(at, _)| *at < end) {
+            depth += change;
         }
         blocks.last_mut().unwrap().push(line);
     }
@@ -567,7 +697,7 @@ pub fn declarations(text: &str) -> Vec<serde_json::Value> {
         let kind = head.split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or(head);
         let rest = &head[kind.len()..];
         let name = match kind {
-            "impl" => skip_brackets(rest).trim().to_string(),
+            "impl" | "derive" => skip_brackets(rest).trim().to_string(),
             "fn" => without_brackets(rest.trim().split('(').next().unwrap_or(rest)),
             _ => rest.trim().split(['[', ':', '=', ' ']).next().unwrap_or(rest).to_string(),
         };

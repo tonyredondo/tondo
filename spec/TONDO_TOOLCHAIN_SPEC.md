@@ -568,9 +568,14 @@ $ tondo api --list
   declara, con su reparación, o nombra el `tondo api` del módulo; el de un
   método que no existe en un tipo del preludio o de la stdlib, sin uno
   parecido, nombra el `tondo api` del tipo.
-- Un record con campos privados muestra los públicos y `// private fields`;
-  un trait, las firmas de sus métodos; un `impl`, su cabecera. `--private`
-  muestra también lo privado, para quien trabaja dentro del paquete.
+- Un record con campos privados muestra los públicos, con su valor por
+  defecto si lo tienen, y `// private fields`, o `// private fields, each
+  with a default` si todos los privados tienen uno, que es cuando otro módulo
+  puede construirlo con un literal; de los privados no muestra ni nombre ni
+  valor. Un trait muestra las firmas de sus métodos, y termina en `{ ... }`
+  la de uno con cuerpo, que un `impl` puede omitir. Un `impl` muestra su
+  cabecera. `--private` muestra también lo privado, para quien trabaja dentro
+  del paquete.
 - Un import con otro nombre se escribe con el del módulo: `io.Reader`, no
   `__io.Reader`.
 - Los módulos de la stdlib que implementa el compilador tienen sus
@@ -650,10 +655,14 @@ nuevo y publica los diagnósticos de cada archivo, los mismos de `check`.
   ya su nombre, y el tipo de cada línea de una cadena de llamadas escrita en
   varias (la que sigue empieza por `.`), como pistas en línea.
 - `tondo api` deja fuera los módulos `internal` de las dependencias, y `--diff` los de
-  cualquier paquete: no son API. `tondo api --diff <commit>` dice qué perdió o cambió la API
-  pública desde ese commit,
-  lo que rompe a quien la usa y hace que termine con 1, y qué ganó. El editor lo marca
-  en el código con *Show What Breaks the API*.
+  cualquier paquete: no son API. `tondo api --diff <commit>` dice qué perdió, qué cambió y
+  qué ganó la API pública desde ese commit. Rompe a quien la usa, y hace que termine con
+  1, lo que se quita y lo que cambia de forma, también un valor por defecto o el cuerpo de
+  un método de trait que se pierden. No rompe, y se da como cambiado, un valor por defecto
+  o un cuerpo que se añaden, ni otro valor de un valor por defecto o de una constante:
+  quien la usa compila igual, aunque su programa puede hacer otra cosa. Un comentario o el
+  reparto en líneas no es un cambio. El editor lo marca en el código con *Show What Breaks
+  the API*.
 - `tondo check --unreached` da el código propio que ni `main` ni un test alcanzan, por lo
   que nombran: en una librería lo `pub` lo alcanzan otros, los métodos de un `impl` su
   trait, y lo anotado quien lee las anotaciones. Es una pista en el editor (`H1002`).
@@ -2354,7 +2363,7 @@ campos de su resultado:
 | `dump read` | `tondo-dump-read-0.1/1` | la vista por su nombre: `summary`, `why`, `stacks`, `requests`, `events`, `found`, `tasks`, `task`, `locals`, `value`, `heap`, `objects` u `object` |
 | `dump group` | `tondo-dump-group-0.1/1` | `groups`: cada fallo con su `signature`, `count`, `reason`, `message`, `at`, `stack`, `lock_orders`, `times`, `file`, sus tiempos y `first_commit` y `last_commit` |
 | `dump core` | `tondo-dump-core-0.1/1` | `file` |
-| `api --diff` | `tondo-api-diff-0.1/1` | `breaks`, `removed`, `changed` y `added`, cada uno con `name` y su texto |
+| `api --diff` | `tondo-api-diff-0.1/1` | `breaks`, `removed`, `changed` y `added`, cada uno con `name` y su texto; `changed`, además, con `breaks` |
 | `check --unreached` | `tondo-check-unreached-0.1/1` | `unreached`: cada uno con `name`, `file` y `line` |
 | `dump test` | `tondo-dump-test-0.1/1` | `file`, `test` y `reproduces`; con `--bench`, `bench` y `fails` |
 | `dump trend` | `tondo-dump-trend-0.1/1` | `dumps`, `seconds`, `held`, `regions`, `resident`, `tasks`, con `piling`, y `memory`, lo que crece |

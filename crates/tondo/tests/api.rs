@@ -145,6 +145,301 @@ impl Sized for User
     );
 }
 
+/// What `tondo api --diff` says of a declaration that changed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Said {
+    /// Nothing: the API is as it was.
+    Same,
+    /// Changed, and who uses it still compiles.
+    Kept,
+    Breaks,
+}
+
+/// Each change of a module's text, with a program that uses the module: what
+/// the comparison says of the change, beside whether the program compiles
+/// after it. The compiler answers for the comparison, which reads the same
+/// text on both sides and would lose the same thing from both.
+#[test]
+fn a_change_of_the_api_breaks_who_no_longer_compiles() {
+    use Said::{Breaks, Kept, Same};
+    let config = |port: &str, attempts: &str| {
+        format!("pub type Config = {{\n    port: Int{port}\n    priv attempts: Int{attempts}\n}}\n")
+    };
+    let open = |port: &str| format!("pub type Config = {{\n{port}\n}}\n");
+    let go = |params: &str| format!("pub fn go({params}): Int {{\n    1\n}}\n");
+    let body = |statement: &str| format!("fn main() {{\n    {statement}\n}}\n");
+    let named = |body: &str| format!("pub trait Named {{\n    fn name(self): String{body}\n}}\n");
+    let written = " {\n        \"x\"\n    }";
+    let long = "a".repeat(80);
+    let built = body("_ = options.Config {}");
+    let called = body("_ = options.go()");
+    let own = "type Own = { n: Int }\n\nimpl options.Named for Own {}\n\nfn main() {\n    _ = Own { n: 1 }\n}\n";
+    let up = body("_ = match options.Way.Up {\n        options.Way.Up => 1\n    }");
+    let closure = "type Own = { f: fn(): Int }\n\nfn main() {\n    _ = options.keep(Own { f: () { 1 } })\n}\n";
+    // A change, the module before and after it, who uses it, whether that
+    // compiles after it, and what the comparison says.
+    let changes: Vec<(&str, String, String, String, bool, Said)> = vec![
+        ("a public default goes", config(" = 1", " = 3"), config("", " = 3"), built.clone(), false, Breaks),
+        (
+            "a public default comes",
+            config("", " = 3"),
+            config(" = 1", " = 3"),
+            body("_ = options.Config { port: 1 }"),
+            true,
+            Kept,
+        ),
+        (
+            "a public default is another",
+            config(" = 1", " = 3"),
+            config(" = (1 + 1)", " = 3"),
+            built.clone(),
+            true,
+            Kept,
+        ),
+        ("a private default is another", config(" = 1", " = 3"), config(" = 1", " = 4"), built.clone(), true, Same),
+        ("a private default goes", config(" = 1", " = 3"), config(" = 1", ""), built.clone(), false, Breaks),
+        ("a private default comes", config(" = 1", ""), config(" = 1", " = 3"), body("_ = options.go()"), true, Kept),
+        (
+            "a private field comes with no default",
+            config(" = 1", " = 3"),
+            config(" = 1", " = 3\n    priv more: Int"),
+            built.clone(),
+            false,
+            Breaks,
+        ),
+        (
+            "a private field comes with a default",
+            config(" = 1", " = 3"),
+            config(" = 1", " = 3\n    priv more: Int = 1"),
+            built.clone(),
+            true,
+            Same,
+        ),
+        (
+            "an open record's default goes",
+            open("    port: Int = 1"),
+            open("    port: Int"),
+            built.clone(),
+            false,
+            Breaks,
+        ),
+        (
+            "an open record's default is another",
+            open("    port: Int = 1"),
+            open("    port: Int = 2"),
+            built.clone(),
+            true,
+            Kept,
+        ),
+        (
+            "a field's documentation is another",
+            open("    /// One.\n    port: Int = 1"),
+            open("    /// Two.\n    // Why.\n    port: Int = 1"),
+            built.clone(),
+            true,
+            Same,
+        ),
+        ("a parameter's default goes", go("n: Int = 1"), go("n: Int"), called.clone(), false, Breaks),
+        ("a parameter's default comes", go("n: Int"), go("n: Int = 1"), body("_ = options.go(1)"), true, Kept),
+        (
+            "a parameter's default is another, and no longer fits the line",
+            go("a: String = \"a\", b: String = \"b\""),
+            go(&format!("a: String = \"{long}\", b: String = \"b\"")),
+            called.clone(),
+            true,
+            Kept,
+        ),
+        ("a parameter's name is another", go("n: Int"), go("m: Int"), body("_ = options.go(n: 1)"), false, Breaks),
+        (
+            "a parameter is lent",
+            go("n: Array[Int]"),
+            go("n: var Array[Int]"),
+            body("let n = [1]\n    _ = options.go(n)"),
+            false,
+            Breaks,
+        ),
+        (
+            "a constraint comes",
+            "pub fn keep[T](x: T): T {\n    x\n}\n".into(),
+            "pub fn keep[T: Display](x: T): T {\n    x\n}\n".into(),
+            closure.into(),
+            false,
+            Breaks,
+        ),
+        (
+            "a case comes",
+            "pub enum Way {\n    Up\n}\n".into(),
+            "pub enum Way {\n    Up\n    Down\n}\n".into(),
+            up,
+            false,
+            Breaks,
+        ),
+        ("a trait's method loses its body", named(written), named(""), own.into(), false, Breaks),
+        (
+            "a trait's method gets a body",
+            named(""),
+            named(written),
+            own.replace("Own {}", "Own {\n    fn name(self): String {\n        \"o\"\n    }\n}"),
+            true,
+            Kept,
+        ),
+        (
+            "a trait's method has another body",
+            named(written),
+            named(&written.replace('x', "y")),
+            own.into(),
+            true,
+            Same,
+        ),
+        (
+            "a constant is another",
+            "pub const Max: Int = 1\n".into(),
+            "pub const Max: Int = 2\n".into(),
+            body("_ = options.Max"),
+            true,
+            Kept,
+        ),
+        (
+            "an import has another name",
+            "import std.io\n\npub fn go(to: io.Writer): Int {\n    1\n}\n".into(),
+            "import std.io as stream\n\npub fn go(to: stream.Writer): Int {\n    1\n}\n".into(),
+            body("_ = 1"),
+            true,
+            Same,
+        ),
+    ];
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("api-consumers");
+    let _ = std::fs::remove_dir_all(&root);
+    let check =
+        |at: usize, (what, before, after, consumer, compiles, said): &(&str, String, String, String, bool, Said)| {
+            let dir = root.join(at.to_string());
+            let module = dir.join("src/options/config.to");
+            // What the case is not about, for those that call it.
+            let text = |text: &str| {
+                if consumer.contains("options.go") && !text.contains("fn go(") {
+                    format!("{text}\npub fn go(): Int {{\n    1\n}}\n")
+                } else {
+                    text.to_string()
+                }
+            };
+            write(dir.join("tondo.toml"), "[package]\nname = \"sample\"\nversion = \"0.1.0\"\n");
+            write(dir.join("src/main.to"), &format!("import sample.options\n\n{consumer}"));
+            write(module.clone(), &text(before));
+            let (out, err, code) = tondo(&dir, &["check"]);
+            assert_eq!(code, 0, "{what}, before: {out}{err}");
+            commit(&dir);
+            write(module, &text(after));
+            let (out, err, code) = tondo(&dir, &["check"]);
+            assert_eq!(code == 0, *compiles, "{what}, after: {out}{err}");
+            let (out, err, code) = tondo(&dir, &["api", "--diff", "HEAD", "--json"]);
+            let found: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{what}: {out}{err}"));
+            assert!(
+                found["removed"] == serde_json::json!([]) && found["added"] == serde_json::json!([]),
+                "{what}: {out}"
+            );
+            let changed: Vec<bool> =
+                found["changed"].as_array().unwrap().iter().map(|one| one["breaks"].as_bool().unwrap()).collect();
+            let expected: &[bool] = match said {
+                Same => &[],
+                Kept => &[false],
+                Breaks => &[true],
+            };
+            assert_eq!(changed, expected, "{what}: {out}");
+            assert_eq!(
+                (&found["breaks"], code),
+                (&(*said == Breaks).into(), i32::from(*said == Breaks)),
+                "{what}: {out}"
+            );
+            assert!(*compiles || *said == Breaks, "{what}: who uses it no longer compiles");
+        };
+    // A few at a time, as each starts the compiler three times.
+    std::thread::scope(|scope| {
+        for part in 0..4 {
+            let (changes, check) = (&changes, &check);
+            scope.spawn(move || {
+                for (at, change) in changes.iter().enumerate().filter(|(at, _)| at % 4 == part) {
+                    check(at, change);
+                }
+            });
+        }
+    });
+}
+
+/// Makes a repository of `dir` with what it holds as its commit.
+fn commit(dir: &Path) {
+    for args in [&["init", "--quiet"][..], &["add", "-A"], &["commit", "--quiet", "-m", "one"]] {
+        let status = common::command("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args:?}");
+    }
+}
+
+/// What another module may leave out shows, and nothing of a private field
+/// but that it has a value; and a brace in a text ends no declaration.
+#[test]
+fn shows_what_may_be_left_out() {
+    let source = "/// How it starts.
+pub type Config = {
+    /// Where it listens.
+    @name(\"p\")
+    port: Int = (80 + 1)
+    priv attempts: Int = 3
+    opening: String = \"{{\"
+}
+
+pub type Held = {
+    priv one: Int = 1
+    priv two: Int
+}
+
+pub trait Named {
+    fn name(self): String
+
+    /// In short.
+    fn short(self): String {
+        self.name()
+    }
+}
+
+derive json.Encode for Config
+
+derive[T] json.Encode for Page[T]
+";
+    let shown = tondo::api::render(source, false);
+    let expected = "/// How it starts.
+pub type Config = {
+    /// Where it listens.
+    @name(\"p\")
+    port: Int = (80 + 1)
+    opening: String = \"{{\"
+    // private fields, each with a default
+}
+
+pub type Held = {
+    // private fields
+}
+
+pub trait Named {
+    fn name(self): String
+
+    /// In short.
+    fn short(self): String { ... }
+}
+
+derive json.Encode for Config
+
+derive[T] json.Encode for Page[T]
+";
+    assert_eq!(shown, expected);
+    let declared = tondo::api::declarations(&shown);
+    let names: Vec<&str> = declared.iter().map(|d| d["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Config", "Held", "Named", "json.Encode for Config", "json.Encode for Page[T]"]);
+}
+
 #[test]
 fn prints_files_compactly() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("api-compact");

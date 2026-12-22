@@ -307,63 +307,63 @@ pub trait Source {
     fn failure(self, kind: ErrorKind, message: String): Error
 
     /// Whether a field the type does not have is an error.
-    fn rejectsUnknown(self): Bool
+    fn rejectsUnknown(self): Bool { ... }
 
     /// The tag of its own the value just read has, in a format that has
     /// them, as YAML's `!reference`; `none` without one.
-    fn tag(self): String?
+    fn tag(self): String? { ... }
 
     /// The value whose first event was `first` as the JSON text it was
     /// read from, for `json.Raw`; `none` from another format.
-    fn rawJson(self, first: Event): String?
+    fn rawJson(self, first: Event): String? { ... }
 
     /// What the format calls a map and a list, for messages.
-    fn mapName(self): String
+    fn mapName(self): String { ... }
 
-    fn listName(self): String
+    fn listName(self): String { ... }
 
     /// Before the fields of a record are read, when some have notes: the
     /// notes of each, in the order of the names `nextField` takes.
-    fn fields(self, notes: Array[Array[Note]])
+    fn fields(self, notes: Array[Array[Note]]) { ... }
 
     /// The next event, which must exist.
-    fn value(self): Event ! Error
+    fn value(self): Event ! Error { ... }
 
     /// The next key of a map, or `none` at its end.
-    fn nextKey(self): String? ! Error
+    fn nextKey(self): String? ! Error { ... }
 
     /// The next member of a map, read up to its value: the index of its
     /// key in `names`, or `none` at the map's end. A member whose key is
     /// none of them is skipped whole, or fails when unknown fields are
     /// rejected, and gives `names.length()`. A format that reads keys in
     /// place compares them there, with no string made for each.
-    fn nextField(self, names: Array[String]): Int? ! Error
+    fn nextField(self, names: Array[String]): Int? ! Error { ... }
 
     /// A member the type does not have: skipped, or an error when unknown
     /// fields are rejected.
-    fn unknownField(self, key: String, first: Event): !Error
+    fn unknownField(self, key: String, first: Event): !Error { ... }
 
     /// Checks that a map starts, for the type `name`.
-    fn beginMap(self, first: Event, name: String): !Error
+    fn beginMap(self, first: Event, name: String): !Error { ... }
 
     /// Checks that a list starts, for `name`.
-    fn beginList(self, first: Event, name: String): !Error
+    fn beginList(self, first: Event, name: String): !Error { ... }
 
     /// Checks that a list ends.
-    fn endList(self): !Error
+    fn endList(self): !Error { ... }
 
     /// A field that must have been present.
-    fn required[T: ~Copy](self, value: T?, field: String): T ! Error
+    fn required[T: ~Copy](self, value: T?, field: String): T ! Error { ... }
 
     /// A list field the input left out: missing, but in a format that writes
     /// an empty list as nothing, as XML, empty.
-    fn missingList[T](self, field: String): Array[T] ! Error
+    fn missingList[T](self, field: String): Array[T] ! Error { ... }
 
     /// The error of a value that breaks the rules of its type.
-    fn invalid(self, violations: Array[Violation]): Error
+    fn invalid(self, violations: Array[Violation]): Error { ... }
 
     /// An error for a value of the wrong kind.
-    fn mismatch(self, first: Event, expected: String): Error
+    fn mismatch(self, first: Event, expected: String): Error { ... }
 }
 ```
 
@@ -468,18 +468,18 @@ pub trait Sink {
 
     /// A date, a time or both, as RFC 3339 writes them; as text in a
     /// format without them.
-    fn dateTime(self, text: String)
+    fn dateTime(self, text: String) { ... }
 
     /// The map of a record follows, for a format that names its values, as
     /// XML its elements.
-    fn beginRecord(self, record: Record)
+    fn beginRecord(self, record: Record) { ... }
 
     /// The key of a field with notes.
-    fn field(self, field: Field)
+    fn field(self, field: Field) { ... }
 
     /// Before a value: a tag of its own, as YAML's `!reference`, for a
     /// format that has them.
-    fn tag(self, name: String)
+    fn tag(self, name: String) { ... }
 
     /// A list of `count` values follows, then its end.
     fn beginList(self, count: Int)
@@ -496,11 +496,11 @@ pub trait Sink {
 
     /// Whether a map leaves out its members that are `none`, as in a
     /// format without null.
-    fn omitsNone(self): Bool
+    fn omitsNone(self): Bool { ... }
 
     /// Writes JSON text as it is, for `json.Raw`; false when the format
     /// does not take it, and the value is written event by event instead.
-    fn rawJson(self, text: String): Bool
+    fn rawJson(self, text: String): Bool { ... }
 }
 ```
 

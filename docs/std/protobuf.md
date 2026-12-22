@@ -289,7 +289,7 @@ for file in grpc.Health().service().files {
 
 ```tondo
 pub type UnknownFields = {
-    // private fields
+    // private fields, each with a default
 }
 ```
 
@@ -343,10 +343,10 @@ pub trait Message {
 
     /// Writes the message as proto3's mapping to JSON gives it, which the
     /// compiler writes for each message it implements.
-    fn writeJson(self, out: JsonWriter): !ProtobufError
+    fn writeJson(self, out: JsonWriter): !ProtobufError { ... }
 
     /// The message a JSON value gives, as proto3's mapping reads it.
-    fn readJson(input: JsonReader, value: json.Value): Self ! ProtobufError
+    fn readJson(input: JsonReader, value: json.Value): Self ! ProtobufError { ... }
 }
 ```
 
@@ -404,10 +404,10 @@ pub trait Enum {
 
     /// The value's name in the `.proto`, as JSON writes it; its number
     /// without one.
-    fn protobufValueName(self): String
+    fn protobufValueName(self): String { ... }
 
     /// The value of a name in the `.proto`.
-    fn fromProtobufValueName(name: String): Self?
+    fn fromProtobufValueName(name: String): Self? { ... }
 }
 ```
 

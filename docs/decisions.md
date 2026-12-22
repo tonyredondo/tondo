@@ -15662,3 +15662,34 @@ the end cannot say that the others stay. It waits until a cap, a sixth of
 test most of its time: at the timeout itself the worker is ended from
 outside, and no task would be told. A task that never stops running is told
 at the cap too, now with where it runs.
+
+## The public API shows what may be left out
+
+Decision 476, the first half of what issue 64 asks as D8. `tondo api` drew a
+record with private fields again from the names and types of the public ones,
+so the default of a public field went unseen, and `tondo api --diff`, which
+compared those texts, called its removal compatible. Who wrote the literal
+without the field no longer compiled.
+
+The text shows now what another module may leave out: the default of a public
+field, as it is written; `// private fields, each with a default`, as only
+then may another module write the literal; and `{ ... }` after a trait's
+method with a body, which an `impl` may omit. The second names no private
+field and no value: it is a property of the type, and nothing said it.
+
+The comparison reads tokens and not lines. It leaves out comments and how a
+list is wrapped, and holds what may be left out apart from its value. A change
+breaks unless all it does is let one leave out more, or give another value to
+a default or a constant. Such a change is still shown, as the program of who
+uses it may do something else, with `breaks` false. Some that a consumer may
+survive count as breaking on purpose: a new parameter with a default changes
+the type of the function where it is used as a value, and a new field or a new
+method of a trait may meet a pattern or a name of theirs.
+
+`a_change_of_the_api_breaks_who_no_longer_compiles` compiles a consumer before
+and after each change, beside what the comparison says. A text that loses
+something loses it from both sides, and only the compiler can tell.
+
+It reads the text of one target and resolves no names. What needs that waits
+for the versioned model of the API that the issue asks for, in
+[what is pending](pending.md).

@@ -450,42 +450,42 @@ value, or `none` when the value has no field of that name.
 ```tondo
 pub trait Reflect {
     /// The value of a field, element or key.
-    fn reflectGet(self, name: String): Value ! ReflectError
+    fn reflectGet(self, name: String): Value ! ReflectError { ... }
 
     /// Changes a field, element or key.
-    fn reflectSet(mut self, name: String, value: Value): !ReflectError
+    fn reflectSet(mut self, name: String, value: Value): !ReflectError { ... }
 
     /// The visible fields of a record or of the active variant's record
     /// payload; `none` for any other value.
-    fn reflectFields(self): Array[Field]?
+    fn reflectFields(self): Array[Field]? { ... }
 
     /// The elements of a sequence or of the active variant's payload.
-    fn reflectElements(self): Array[Value]?
+    fn reflectElements(self): Array[Value]? { ... }
 
     /// The entries of a map.
-    fn reflectEntries(self): Array[(Value, Value)]?
+    fn reflectEntries(self): Array[(Value, Value)]? { ... }
 
     /// The name of the active variant of an enum.
-    fn reflectVariant(self): String?
+    fn reflectVariant(self): String? { ... }
 
     /// Calls a `pub` method with `self`.
-    fn reflectCall(self, method: String, args: Array[Value]): Value ! ReflectError
+    fn reflectCall(self, method: String, args: Array[Value]): Value ! ReflectError { ... }
 
     /// Calls a `pub` method, which may change the value.
-    fn reflectCallMut(mut self, method: String, args: Array[Value]): Value ! ReflectError
+    fn reflectCallMut(mut self, method: String, args: Array[Value]): Value ! ReflectError { ... }
 
     /// The value as `Value` displays it; strings are quoted when `nested`.
     fn reflectShow(self, nested: Bool): String
 
     /// A value of this type from a value of another type of the same shape.
-    fn reflectFrom(value: Value): Self ! ReflectError
+    fn reflectFrom(value: Value): Self ! ReflectError { ... }
 
     /// What the type is made of.
-    fn reflectDescription(): TypeDescription
+    fn reflectDescription(): TypeDescription { ... }
 
     /// The rules of its own the value breaks, as `validate.Rules` gives
     /// them: each path and message.
-    fn reflectRules(self): Array[(String, String)]
+    fn reflectRules(self): Array[(String, String)] { ... }
 }
 ```
 

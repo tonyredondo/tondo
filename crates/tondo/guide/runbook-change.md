@@ -125,8 +125,9 @@ test {"affected": "HEAD"}
 ## What it breaks for others
 
 For a package that others import, `api_diff` with a commit says what its
-public API lost or changed since then, which breaks who uses it, and what it
-gained.
+public API lost, changed and gained since then, with `breaks` for each change:
+whether who uses it may no longer compile. Another value of a default or of a
+constant does not break, though their program may do something else.
 
 ```mcp
 api_diff {"rev": "HEAD"}

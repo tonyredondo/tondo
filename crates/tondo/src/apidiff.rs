@@ -1,14 +1,16 @@
 //! `tondo api --diff <rev>` (toolchain 7.3): what the project's public API
-//! lost or changed since a commit, which breaks who uses it, and what it
-//! gained, which does not.
+//! lost, changed or gained since a commit, and which of it breaks who uses
+//! it.
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// A public declaration: its text, and where it is.
+/// A public declaration: its text, what it asks of who uses it, and where
+/// it is.
 struct Public {
     declaration: String,
+    contract: crate::api::Contract,
     file: String,
     line: usize,
 }
@@ -25,7 +27,8 @@ fn public(dir: &Path) -> Result<BTreeMap<(String, String, String), Public>, Stri
             std::fs::read_to_string(&file.path).map_err(|e| format!("cannot read {}: {e}", file.path.display()))?;
         let module = file.module.join(".");
         let path = file.path.strip_prefix(&package.dir).unwrap_or(&file.path).display().to_string();
-        for declared in crate::api::declarations(&crate::api::render(&text, false)) {
+        for shown in crate::api::render_each(&text, false) {
+            let Some(declared) = crate::api::declarations(&shown.text).into_iter().next() else { continue };
             let text_of = |key: &str| declared[key].as_str().unwrap_or_default().to_string();
             let declaration = text_of("declaration");
             let first = declaration.lines().next().unwrap_or_default();
@@ -33,7 +36,8 @@ fn public(dir: &Path) -> Result<BTreeMap<(String, String, String), Public>, Stri
                 .lines()
                 .position(|line| line.trim() == first.trim() || line.contains(first.trim_end_matches(" {")));
             let place = (module.clone(), text_of("kind"), text_of("name"));
-            found.insert(place, Public { declaration, file: path.clone(), line: line.map_or(1, |line| line + 1) });
+            let line = line.map_or(1, |line| line + 1);
+            found.insert(place, Public { declaration, contract: shown.contract, file: path.clone(), line });
         }
     }
     Ok(found)
@@ -51,8 +55,11 @@ pub fn diff(root: &Path, rev: &str, json: bool) -> Result<bool, String> {
     for (key, old) in &before {
         match now.get(key) {
             None => removed.push(json!({ "name": item(key), "was": old.declaration })),
-            Some(new) if new.declaration != old.declaration => changed.push(json!({
+            // Another value of a default or of a constant changes what a
+            // program does, and not whether it compiles.
+            Some(new) if new.contract != old.contract => changed.push(json!({
                 "name": item(key), "was": old.declaration, "is": new.declaration, "file": new.file, "line": new.line,
+                "breaks": new.contract.breaks(&old.contract),
             })),
             Some(_) => {}
         }
@@ -60,7 +67,7 @@ pub fn diff(root: &Path, rev: &str, json: bool) -> Result<bool, String> {
     for (key, new) in now.iter().filter(|(key, _)| !before.contains_key(key)) {
         added.push(json!({ "name": item(key), "is": new.declaration, "file": new.file, "line": new.line }));
     }
-    let breaks = !removed.is_empty() || !changed.is_empty();
+    let breaks = !removed.is_empty() || changed.iter().any(|one| one["breaks"] == true);
     if json {
         let report = json!({ "breaks": breaks, "removed": removed, "changed": changed, "added": added });
         crate::cli::print_json("api-diff", true, report);
@@ -71,13 +78,14 @@ pub fn diff(root: &Path, rev: &str, json: bool) -> Result<bool, String> {
         println!("removed {}\n    was {}", text(gone, "name"), text(gone, "was"));
     }
     for one in &changed {
-        println!("changed {} at {}:{}", text(one, "name"), text(one, "file"), one["line"]);
+        let still = if one["breaks"] == true { "" } else { ", and who uses it still compiles" };
+        println!("changed {} at {}:{}{still}", text(one, "name"), text(one, "file"), one["line"]);
         println!("    was {}\n    is  {}", text(one, "was"), text(one, "is"));
     }
     for new in &added {
         println!("added {}", text(new, "name"));
     }
-    if !breaks && added.is_empty() {
+    if removed.is_empty() && changed.is_empty() && added.is_empty() {
         println!("the public API is as it was at {rev}");
     }
     Ok(breaks)

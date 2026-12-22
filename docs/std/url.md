@@ -57,7 +57,7 @@ pub type Url = {
     query: String
     /// Decoded, without `#`.
     fragment: String
-    // private fields
+    // private fields, each with a default
 }
 ```
 

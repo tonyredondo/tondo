@@ -495,7 +495,7 @@ console.println("{finished.affected} finished")
 pub type Connection = {
     run: fn(Statement): Outcome ! SqlError
     close: fn()
-    // private fields
+    // private fields, each with a default
 }
 ```
 

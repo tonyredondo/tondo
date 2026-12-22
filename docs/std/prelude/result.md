@@ -92,7 +92,7 @@ error as its cause: `fs.readText(path).context("reading {path}")?`.
 ```tondo
 pub type Failure = {
     message: String
-    // private fields
+    // private fields, each with a default
 }
 ```
 

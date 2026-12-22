@@ -3189,8 +3189,8 @@ view `requests` gives the same of a dump.",
     },
     Tool {
         name: "api_diff",
-        description: "What a project's public API lost or changed since a commit, which breaks who uses it, and what \
-it gained.",
+        description: "What a project's public API lost, changed or gained since a commit, and which changes break who \
+uses it: `breaks`, of each and of all.",
         kind: Kind::Reads,
         params: &[
             ("rev", "string!", "The commit to compare with."),

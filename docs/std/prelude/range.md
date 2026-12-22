@@ -79,71 +79,71 @@ Whether `value` is one the range still yields.
 
 ```tondo
 pub trait Iterator[T] {
-    fn map[U](self, transform: fn(T): U): MapIterator[Self, T, U]
+    fn map[U](self, transform: fn(T): U): MapIterator[Self, T, U] { ... }
 
-    fn filter(self, keep: fn(T): Bool): FilterIterator[Self, T]
+    fn filter(self, keep: fn(T): Bool): FilterIterator[Self, T] { ... }
 
     /// The first `count` elements.
-    fn take(self, count: Int): TakeIterator[Self, T]
+    fn take(self, count: Int): TakeIterator[Self, T] { ... }
 
     /// The elements after the first `count`.
-    fn skip(self, count: Int): SkipIterator[Self, T]
+    fn skip(self, count: Int): SkipIterator[Self, T] { ... }
 
     /// The elements until the first that fails the test.
-    fn takeWhile(self, predicate: fn(T): Bool): TakeWhileIterator[Self, T]
+    fn takeWhile(self, predicate: fn(T): Bool): TakeWhileIterator[Self, T] { ... }
 
     /// The elements from the first that fails the test.
-    fn skipWhile(self, predicate: fn(T): Bool): SkipWhileIterator[Self, T]
+    fn skipWhile(self, predicate: fn(T): Bool): SkipWhileIterator[Self, T] { ... }
 
     /// Each element with its position.
-    fn enumerate(self): EnumerateIterator[Self, T]
+    fn enumerate(self): EnumerateIterator[Self, T] { ... }
 
     /// Pairs of elements from both, as long as both have one.
-    fn zip[U, J: Iterator[U]](self, other: J): ZipIterator[Self, J, T, U]
+    fn zip[U, J: Iterator[U]](self, other: J): ZipIterator[Self, J, T, U] { ... }
 
     /// The elements, then those of `other`.
-    fn chain[J: Iterator[T]](self, other: J): ChainIterator[Self, J, T]
+    fn chain[J: Iterator[T]](self, other: J): ChainIterator[Self, J, T] { ... }
 
     /// The elements of the array each element gives, in order.
-    fn flatMap[U](self, transform: fn(T): Array[U]): FlatMapIterator[Self, T, U]
+    fn flatMap[U](self, transform: fn(T): Array[U]): FlatMapIterator[Self, T, U] { ... }
 
-    fn collect(self): Array[T]
+    fn collect(self): Array[T] { ... }
 
-    fn count(self): Int
+    fn count(self): Int { ... }
 
-    fn any(self, predicate: fn(T): Bool): Bool
+    fn any(self, predicate: fn(T): Bool): Bool { ... }
 
-    fn all(self, predicate: fn(T): Bool): Bool
+    fn all(self, predicate: fn(T): Bool): Bool { ... }
 
-    fn find(self, predicate: fn(T): Bool): T?
+    fn find(self, predicate: fn(T): Bool): T? { ... }
 
-    fn reduce[A](self, initial: A, combine: fn(A, T): A): A
+    fn reduce[A](self, initial: A, combine: fn(A, T): A): A { ... }
 
-    fn forEach(self, action: fn(T))
+    fn forEach(self, action: fn(T)) { ... }
 
     /// The first element of the smallest key, or `none` when there is none,
     /// as `Array.minBy`.
-    fn minBy[K: Ordered](self, key: fn(T): K): T?
+    fn minBy[K: Ordered](self, key: fn(T): K): T? { ... }
 
     /// The first element of the largest key, or `none` when there is none,
     /// as `Array.maxBy`.
-    fn maxBy[K: Ordered](self, key: fn(T): K): T?
+    fn maxBy[K: Ordered](self, key: fn(T): K): T? { ... }
 
     /// How many elements have each key, as `Array.countBy`.
-    fn countBy[K: Key](self, key: fn(T): K): Map[K, Int]
+    fn countBy[K: Key](self, key: fn(T): K): Map[K, Int] { ... }
 
     /// The sum of `value` of each element, as `Array.sumBy`.
-    fn sumBy[N: Additive](self, value: fn(T): N): N
+    fn sumBy[N: Additive](self, value: fn(T): N): N { ... }
 
     /// The average of `value` of each element, or `none` when there is
     /// none, as `Array.averageBy`.
-    fn averageBy[N: Fractional](self, value: fn(T): N): N?
+    fn averageBy[N: Fractional](self, value: fn(T): N): N? { ... }
 
     /// A map of the pair each element gives, as `Array.toMap`.
-    fn toMap[K: Key, V](self, entry: fn(T): (K, V)): Map[K, V]
+    fn toMap[K: Key, V](self, entry: fn(T): (K, V)): Map[K, V] { ... }
 
     /// The elements by a key of each, as `Array.keyedBy`.
-    fn keyedBy[K: Key](self, key: fn(T): K): Map[K, T]
+    fn keyedBy[K: Key](self, key: fn(T): K): Map[K, T] { ... }
 }
 ```
 

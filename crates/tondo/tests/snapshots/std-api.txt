@@ -197,71 +197,71 @@ pub trait Integer: Number + Ordered + Display {
 
 }
 pub trait Iterator[T] {
-    fn map[U](self, transform: fn(T): U): MapIterator[Self, T, U]
+    fn map[U](self, transform: fn(T): U): MapIterator[Self, T, U] { ... }
 
-    fn filter(self, keep: fn(T): Bool): FilterIterator[Self, T]
+    fn filter(self, keep: fn(T): Bool): FilterIterator[Self, T] { ... }
 
     /// The first `count` elements.
-    fn take(self, count: Int): TakeIterator[Self, T]
+    fn take(self, count: Int): TakeIterator[Self, T] { ... }
 
     /// The elements after the first `count`.
-    fn skip(self, count: Int): SkipIterator[Self, T]
+    fn skip(self, count: Int): SkipIterator[Self, T] { ... }
 
     /// The elements until the first that fails the test.
-    fn takeWhile(self, predicate: fn(T): Bool): TakeWhileIterator[Self, T]
+    fn takeWhile(self, predicate: fn(T): Bool): TakeWhileIterator[Self, T] { ... }
 
     /// The elements from the first that fails the test.
-    fn skipWhile(self, predicate: fn(T): Bool): SkipWhileIterator[Self, T]
+    fn skipWhile(self, predicate: fn(T): Bool): SkipWhileIterator[Self, T] { ... }
 
     /// Each element with its position.
-    fn enumerate(self): EnumerateIterator[Self, T]
+    fn enumerate(self): EnumerateIterator[Self, T] { ... }
 
     /// Pairs of elements from both, as long as both have one.
-    fn zip[U, J: Iterator[U]](self, other: J): ZipIterator[Self, J, T, U]
+    fn zip[U, J: Iterator[U]](self, other: J): ZipIterator[Self, J, T, U] { ... }
 
     /// The elements, then those of `other`.
-    fn chain[J: Iterator[T]](self, other: J): ChainIterator[Self, J, T]
+    fn chain[J: Iterator[T]](self, other: J): ChainIterator[Self, J, T] { ... }
 
     /// The elements of the array each element gives, in order.
-    fn flatMap[U](self, transform: fn(T): Array[U]): FlatMapIterator[Self, T, U]
+    fn flatMap[U](self, transform: fn(T): Array[U]): FlatMapIterator[Self, T, U] { ... }
 
-    fn collect(self): Array[T]
+    fn collect(self): Array[T] { ... }
 
-    fn count(self): Int
+    fn count(self): Int { ... }
 
-    fn any(self, predicate: fn(T): Bool): Bool
+    fn any(self, predicate: fn(T): Bool): Bool { ... }
 
-    fn all(self, predicate: fn(T): Bool): Bool
+    fn all(self, predicate: fn(T): Bool): Bool { ... }
 
-    fn find(self, predicate: fn(T): Bool): T?
+    fn find(self, predicate: fn(T): Bool): T? { ... }
 
-    fn reduce[A](self, initial: A, combine: fn(A, T): A): A
+    fn reduce[A](self, initial: A, combine: fn(A, T): A): A { ... }
 
-    fn forEach(self, action: fn(T))
+    fn forEach(self, action: fn(T)) { ... }
 
     /// The first element of the smallest key, or `none` when there is none,
     /// as `Array.minBy`.
-    fn minBy[K: Ordered](self, key: fn(T): K): T?
+    fn minBy[K: Ordered](self, key: fn(T): K): T? { ... }
 
     /// The first element of the largest key, or `none` when there is none,
     /// as `Array.maxBy`.
-    fn maxBy[K: Ordered](self, key: fn(T): K): T?
+    fn maxBy[K: Ordered](self, key: fn(T): K): T? { ... }
 
     /// How many elements have each key, as `Array.countBy`.
-    fn countBy[K: Key](self, key: fn(T): K): Map[K, Int]
+    fn countBy[K: Key](self, key: fn(T): K): Map[K, Int] { ... }
 
     /// The sum of `value` of each element, as `Array.sumBy`.
-    fn sumBy[N: Additive](self, value: fn(T): N): N
+    fn sumBy[N: Additive](self, value: fn(T): N): N { ... }
 
     /// The average of `value` of each element, or `none` when there is
     /// none, as `Array.averageBy`.
-    fn averageBy[N: Fractional](self, value: fn(T): N): N?
+    fn averageBy[N: Fractional](self, value: fn(T): N): N? { ... }
 
     /// A map of the pair each element gives, as `Array.toMap`.
-    fn toMap[K: Key, V](self, entry: fn(T): (K, V)): Map[K, V]
+    fn toMap[K: Key, V](self, entry: fn(T): (K, V)): Map[K, V] { ... }
 
     /// The elements by a key of each, as `Array.keyedBy`.
-    fn keyedBy[K: Key](self, key: fn(T): K): Map[K, T]
+    fn keyedBy[K: Key](self, key: fn(T): K): Map[K, T] { ... }
 }
 pub trait Number: Additive {
     fn one(): Self
@@ -292,7 +292,7 @@ pub type EnumerateIterator[I, T] = {
 }
 pub type Failure = {
     message: String
-    // private fields
+    // private fields, each with a default
 }
 pub type FilterIterator[I, T] = {
     // private fields
@@ -1395,13 +1395,13 @@ pub type Service = {
     name: String
     methods: Array[Method]
     /// The `.proto` file that declares it, which reflection gives.
-    files: Array[protobuf.FileDescriptor]
+    files: Array[protobuf.FileDescriptor] = []
     /// How large a message of its clients may be, as it comes or once
     /// decompressed; past `maxMessageBytes` the call ends as
     /// `RESOURCE_EXHAUSTED`. A call's stream is bounded a message at a
     /// time, never by the server's `ServerLimits.maxBodyBytes`.
-    limits: GrpcLimits
-    // private fields
+    limits: GrpcLimits = GrpcLimits.Default
+    // private fields, each with a default
 }
 pub type Status = {
     code: Code
@@ -3296,10 +3296,10 @@ pub trait Enum {
 
     /// The value's name in the `.proto`, as JSON writes it; its number
     /// without one.
-    fn protobufValueName(self): String
+    fn protobufValueName(self): String { ... }
 
     /// The value of a name in the `.proto`.
-    fn fromProtobufValueName(name: String): Self?
+    fn fromProtobufValueName(name: String): Self? { ... }
 }
 pub trait Message {
     fn writeTo(self, out: Writer)
@@ -3311,10 +3311,10 @@ pub trait Message {
 
     /// Writes the message as proto3's mapping to JSON gives it, which the
     /// compiler writes for each message it implements.
-    fn writeJson(self, out: JsonWriter): !ProtobufError
+    fn writeJson(self, out: JsonWriter): !ProtobufError { ... }
 
     /// The message a JSON value gives, as proto3's mapping reads it.
-    fn readJson(input: JsonReader, value: json.Value): Self ! ProtobufError
+    fn readJson(input: JsonReader, value: json.Value): Self ! ProtobufError { ... }
 }
 pub type Any = {
     typeUrl: String = ""
@@ -3343,7 +3343,7 @@ pub type Reader = {
     // private fields
 }
 pub type UnknownFields = {
-    // private fields
+    // private fields, each with a default
 }
 pub type Writer = {
     // private fields
@@ -3595,42 +3595,42 @@ pub fn typeOf[T: Reflect](value: T): TypeInfo
 pub fn valueOf[T: Reflect](value: T): Value
 pub trait Reflect {
     /// The value of a field, element or key.
-    fn reflectGet(self, name: String): Value ! ReflectError
+    fn reflectGet(self, name: String): Value ! ReflectError { ... }
 
     /// Changes a field, element or key.
-    fn reflectSet(mut self, name: String, value: Value): !ReflectError
+    fn reflectSet(mut self, name: String, value: Value): !ReflectError { ... }
 
     /// The visible fields of a record or of the active variant's record
     /// payload; `none` for any other value.
-    fn reflectFields(self): Array[Field]?
+    fn reflectFields(self): Array[Field]? { ... }
 
     /// The elements of a sequence or of the active variant's payload.
-    fn reflectElements(self): Array[Value]?
+    fn reflectElements(self): Array[Value]? { ... }
 
     /// The entries of a map.
-    fn reflectEntries(self): Array[(Value, Value)]?
+    fn reflectEntries(self): Array[(Value, Value)]? { ... }
 
     /// The name of the active variant of an enum.
-    fn reflectVariant(self): String?
+    fn reflectVariant(self): String? { ... }
 
     /// Calls a `pub` method with `self`.
-    fn reflectCall(self, method: String, args: Array[Value]): Value ! ReflectError
+    fn reflectCall(self, method: String, args: Array[Value]): Value ! ReflectError { ... }
 
     /// Calls a `pub` method, which may change the value.
-    fn reflectCallMut(mut self, method: String, args: Array[Value]): Value ! ReflectError
+    fn reflectCallMut(mut self, method: String, args: Array[Value]): Value ! ReflectError { ... }
 
     /// The value as `Value` displays it; strings are quoted when `nested`.
     fn reflectShow(self, nested: Bool): String
 
     /// A value of this type from a value of another type of the same shape.
-    fn reflectFrom(value: Value): Self ! ReflectError
+    fn reflectFrom(value: Value): Self ! ReflectError { ... }
 
     /// What the type is made of.
-    fn reflectDescription(): TypeDescription
+    fn reflectDescription(): TypeDescription { ... }
 
     /// The rules of its own the value breaks, as `validate.Rules` gives
     /// them: each path and message.
-    fn reflectRules(self): Array[(String, String)]
+    fn reflectRules(self): Array[(String, String)] { ... }
 }
 pub type Field = {
     name: String
@@ -3962,18 +3962,18 @@ pub trait Sink {
 
     /// A date, a time or both, as RFC 3339 writes them; as text in a
     /// format without them.
-    fn dateTime(self, text: String)
+    fn dateTime(self, text: String) { ... }
 
     /// The map of a record follows, for a format that names its values, as
     /// XML its elements.
-    fn beginRecord(self, record: Record)
+    fn beginRecord(self, record: Record) { ... }
 
     /// The key of a field with notes.
-    fn field(self, field: Field)
+    fn field(self, field: Field) { ... }
 
     /// Before a value: a tag of its own, as YAML's `!reference`, for a
     /// format that has them.
-    fn tag(self, name: String)
+    fn tag(self, name: String) { ... }
 
     /// A list of `count` values follows, then its end.
     fn beginList(self, count: Int)
@@ -3990,11 +3990,11 @@ pub trait Sink {
 
     /// Whether a map leaves out its members that are `none`, as in a
     /// format without null.
-    fn omitsNone(self): Bool
+    fn omitsNone(self): Bool { ... }
 
     /// Writes JSON text as it is, for `json.Raw`; false when the format
     /// does not take it, and the value is written event by event instead.
-    fn rawJson(self, text: String): Bool
+    fn rawJson(self, text: String): Bool { ... }
 }
 pub trait Source {
     /// The next event, or `none` after the whole document.
@@ -4007,63 +4007,63 @@ pub trait Source {
     fn failure(self, kind: ErrorKind, message: String): Error
 
     /// Whether a field the type does not have is an error.
-    fn rejectsUnknown(self): Bool
+    fn rejectsUnknown(self): Bool { ... }
 
     /// The tag of its own the value just read has, in a format that has
     /// them, as YAML's `!reference`; `none` without one.
-    fn tag(self): String?
+    fn tag(self): String? { ... }
 
     /// The value whose first event was `first` as the JSON text it was
     /// read from, for `json.Raw`; `none` from another format.
-    fn rawJson(self, first: Event): String?
+    fn rawJson(self, first: Event): String? { ... }
 
     /// What the format calls a map and a list, for messages.
-    fn mapName(self): String
+    fn mapName(self): String { ... }
 
-    fn listName(self): String
+    fn listName(self): String { ... }
 
     /// Before the fields of a record are read, when some have notes: the
     /// notes of each, in the order of the names `nextField` takes.
-    fn fields(self, notes: Array[Array[Note]])
+    fn fields(self, notes: Array[Array[Note]]) { ... }
 
     /// The next event, which must exist.
-    fn value(self): Event ! Error
+    fn value(self): Event ! Error { ... }
 
     /// The next key of a map, or `none` at its end.
-    fn nextKey(self): String? ! Error
+    fn nextKey(self): String? ! Error { ... }
 
     /// The next member of a map, read up to its value: the index of its
     /// key in `names`, or `none` at the map's end. A member whose key is
     /// none of them is skipped whole, or fails when unknown fields are
     /// rejected, and gives `names.length()`. A format that reads keys in
     /// place compares them there, with no string made for each.
-    fn nextField(self, names: Array[String]): Int? ! Error
+    fn nextField(self, names: Array[String]): Int? ! Error { ... }
 
     /// A member the type does not have: skipped, or an error when unknown
     /// fields are rejected.
-    fn unknownField(self, key: String, first: Event): !Error
+    fn unknownField(self, key: String, first: Event): !Error { ... }
 
     /// Checks that a map starts, for the type `name`.
-    fn beginMap(self, first: Event, name: String): !Error
+    fn beginMap(self, first: Event, name: String): !Error { ... }
 
     /// Checks that a list starts, for `name`.
-    fn beginList(self, first: Event, name: String): !Error
+    fn beginList(self, first: Event, name: String): !Error { ... }
 
     /// Checks that a list ends.
-    fn endList(self): !Error
+    fn endList(self): !Error { ... }
 
     /// A field that must have been present.
-    fn required[T: ~Copy](self, value: T?, field: String): T ! Error
+    fn required[T: ~Copy](self, value: T?, field: String): T ! Error { ... }
 
     /// A list field the input left out: missing, but in a format that writes
     /// an empty list as nothing, as XML, empty.
-    fn missingList[T](self, field: String): Array[T] ! Error
+    fn missingList[T](self, field: String): Array[T] ! Error { ... }
 
     /// The error of a value that breaks the rules of its type.
-    fn invalid(self, violations: Array[Violation]): Error
+    fn invalid(self, violations: Array[Violation]): Error { ... }
 
     /// An error for a value of the wrong kind.
-    fn mismatch(self, first: Event, expected: String): Error
+    fn mismatch(self, first: Event, expected: String): Error { ... }
 }
 pub type Bytes = Array[Byte]
 pub type Error = {
@@ -4223,7 +4223,7 @@ pub fn raw(text: String): Query
 pub type Connection = {
     run: fn(Statement): Outcome ! SqlError
     close: fn()
-    // private fields
+    // private fields, each with a default
 }
 pub type Database = {
     // private fields
@@ -4874,7 +4874,7 @@ pub type Url = {
     query: String
     /// Decoded, without `#`.
     fragment: String
-    // private fields
+    // private fields, each with a default
 }
 pub type UrlError = {
     message: String

@@ -247,8 +247,19 @@ std.meta.Input
 `tondo api <name>` shows one, with its methods and an example, as `tondo api std.hash.sha256`
 ```
 
-`tondo api` works on a project's own modules too, and `tondo api --diff
-<commit>` says how a package's public API changed since a commit.
+`tondo api` works on a project's own modules too. It shows what others may
+leave out: a public field with its default, `{ ... }` after a trait's method
+that has a body, and `// private fields, each with a default` in a record that
+another module can still write as a literal.
+
+`tondo api --diff <commit>` says how a package's public API changed since a
+commit, and ends with 1 when a change breaks who uses it: something went, or
+who uses it may no longer compile. A default that came, or another value of a
+default or of a constant, is shown as changed and breaks nobody, though a
+program that relies on the value may do something else. It reads the code as
+it is written, for this machine's target: it does not see another target of a
+private alias, a type of the same name from another module, or what a private
+field takes from its record, as `==`.
 `tondo guide` is the language on a few pages, a topic at a time, and
 [the standard library](../std/README.md) has all of `tondo api` as pages.
 

@@ -330,8 +330,8 @@ async function evaluate(): Promise<void> {
 /** The public declarations that changed since a commit. */
 const breaking = vscode.languages.createDiagnosticCollection('tondo-api');
 
-/** Marks what breaks who uses the project, against a commit, and says what
- *  went altogether. */
+/** Marks what changed of what others use of the project, against a commit,
+ *  as a warning where it breaks them, and says what went altogether. */
 async function apiDiff(): Promise<void> {
   const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   const rev = root && (await vscode.window.showInputBox({ prompt: 'Against this commit', value: 'HEAD' }));
@@ -345,9 +345,10 @@ async function apiDiff(): Promise<void> {
   }
   const found = JSON.parse(ran.stdout) as { removed: { name: string }[]; changed: ApiChange[] };
   const byFile = new Map<string, vscode.Diagnostic[]>();
-  for (const { file, line, text } of apiMarks(found.changed)) {
+  for (const { file, line, text, breaks } of apiMarks(found.changed)) {
     const range = new vscode.Range(line - 1, 0, line - 1, Number.MAX_SAFE_INTEGER);
-    const mark = new vscode.Diagnostic(range, text, vscode.DiagnosticSeverity.Warning);
+    const severity = breaks ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Information;
+    const mark = new vscode.Diagnostic(range, text, severity);
     mark.source = 'tondo api';
     byFile.set(file, [...(byFile.get(file) ?? []), mark]);
   }
