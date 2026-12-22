@@ -11,6 +11,8 @@ fn half(value: Int): Int {
     value / 2
 }
 
+const Point.Steps: Array[Int] = [1, 2]
+
 const Point.Size: Int = 4
 
 // tondo: allow W1004: the name of the constant
@@ -73,6 +75,8 @@ fn main() {
     console.println("{plus(5)} {named} {size} {Limits.pair(6).0} {Limits.check(9) ?? 0}")
     with Limits { size: 7 }
     console.println("{Limits.twice()} {Limits.size()} {Limits.check(5) ?? 0}")
+    // Type arguments, of a method of a constant or of a field.
+    console.println("{Point.Steps.map[String]((n) => "<{n}>")} {Limits.names.map[Int]((n) => n.length())}")
 }
 
 // expect-stdout: 110 4 110
@@ -80,3 +84,4 @@ fn main() {
 // expect-stdout: [of 1, of 2] of 1 [4, 5]
 // expect-stdout: 8 task 3 6 0
 // expect-stdout: 14 100 5
+// expect-stdout: [<1>, <2>] [1, 1]

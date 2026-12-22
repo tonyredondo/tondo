@@ -2754,7 +2754,7 @@ fn main() {
     console.println("{ops.Code.Run(6)} {[7].map(ops.Code.Run)} {ops.Code.Upper("up")}")
     let all = [ops.Limits { size: 1, names: [] }]
     console.println("{ops.Limits.twice()} {ops.Limits.size} {all.map(ops.Limits.show)}")
-    console.println("{ops.Limits.names.length()}")
+    console.println("{ops.Limits.names.length()} {ops.Limits.names.map[Int]((n) => n.length())}")
 }
 "#,
     )
@@ -2762,7 +2762,7 @@ fn main() {
     for args in [&["run"][..], &["run", "--debug"]] {
         let (stdout, stderr, status) = tondo(&dir, args);
         assert_eq!(status, 0, "{stderr}");
-        assert_eq!(stdout, "4 5 test ok\n6 [7] UP\n6 3 [of 1]\n2\n");
+        assert_eq!(stdout, "4 5 test ok\n6 [7] UP\n6 3 [of 1]\n2 [1, 2]\n");
     }
 }
 

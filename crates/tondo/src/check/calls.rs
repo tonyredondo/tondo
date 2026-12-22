@@ -179,12 +179,10 @@ impl<'a> Checker<'a> {
         // `pointer.cast[U]()`, `address.toPointer[T]()` and their qualified
         // forms `Pointer.cast[U](pointer)` and `UInt64.toPointer[T](address)`.
         // `record.field.cast[U]()`: a receiver of several segments.
-        if names.len() > 2
-            && matches!(names[names.len() - 1], "cast" | "toPointer" | "toFunction")
-            && (self.lookup(cx, names[0]).is_some()
-                || self.visible_capture(cx, names[0])
-                || matches!(self.names.get(names[0]), Some(ModuleName::Const(_))))
-        {
+        let value = self.lookup(cx, names[0]).is_some()
+            || self.visible_capture(cx, names[0])
+            || self.value_named(cx, segments).is_some_and(|n| names.len() > n);
+        if names.len() > 2 && matches!(names[names.len() - 1], "cast" | "toPointer" | "toFunction") && value {
             let (method, prefix) = segments.split_last().unwrap();
             let receiver_span = prefix[0].span.to(prefix.last().unwrap().span);
             let receiver = ast::Expr { kind: ast::ExprKind::Path(prefix.to_vec()), span: receiver_span };
@@ -213,12 +211,9 @@ impl<'a> Checker<'a> {
                 }
             };
         }
-        // `value.method[T](...)` of a local value, as `value.field.method[T](...)`.
-        if names.len() >= 2
-            && (self.lookup(cx, names[0]).is_some()
-                || self.visible_capture(cx, names[0])
-                || matches!(self.names.get(names[0]), Some(ModuleName::Const(_))))
-        {
+        // `value.method[T](...)` of a value a name gives: a local, a constant
+        // or a context's field, as `value.field.method[T](...)`.
+        if names.len() >= 2 && value {
             let (method, prefix) = segments.split_last().unwrap();
             let receiver_span = prefix[0].span.to(prefix.last().unwrap().span);
             let receiver = ast::Expr { kind: ast::ExprKind::Path(prefix.to_vec()), span: receiver_span };
