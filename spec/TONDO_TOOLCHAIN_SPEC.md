@@ -1114,9 +1114,11 @@ con `--bench`, se escribe como desde un volcado, con un comentario que dice de
 qué llamada viene. `dump_test` lo ofrece con `function` y `at`.
 
 `tondo dump trend <dir>` lee los volcados del último proceso de un directorio, tres
-por lo menos, y da la memoria y las tareas del primero al último, y qué sitios
-crecen: los que suben en cuatro de cada cinco pasos entre los volcados en que corre
-`main`, sin contar la bajada del final, de más a menos, con su ritmo.
+por lo menos, y da la memoria y las tareas del primero al último; de la memoria, la
+del heap (`held`), la de las regiones (`regions`, nulo si ningún volcado tiene nada en
+ellas) y la residente, y qué sitios crecen: los que suben en cuatro de cada cinco
+pasos entre los volcados en que corre `main`, sin contar la bajada del final, de más a
+menos, con su ritmo.
 Lo mismo de las tareas por el lugar donde están: una fuga de tareas es un sitio que
 se llena. `tondo dump redact <archivo> <salida>` deja un volcado que se puede
 compartir: sin valores, contextos, argumentos, peticiones, eventos, textos de objetos
@@ -1135,8 +1137,8 @@ lo dice; otro valor que no sea `on` hace lo mismo, para que una errata no los
 muestre. El mensaje del pánico sigue en él, porque lo escribe el programa.
 
 `dump read` muestra un volcado: sin más, un resumen, con por qué se tomó, la
-memoria, las tareas por estado y dónde esperan, y dónde se asignó la memoria
-viva; `tasks`, cada tarea con los marcos del programa; `task <id>`, una con
+memoria, con la que tienen las regiones cuando tienen alguna, las tareas por
+estado y dónde esperan, y dónde se asignó la memoria viva; `tasks`, cada tarea con los marcos del programa; `task <id>`, una con
 todos sus marcos; `heap`, la memoria viva por sitio y tipo; y, en el
 volcado de un build de depuración, `objects`, cada objeto vivo por tipo, y
 lo que más memoria mantiene viva, por los dominadores del grafo de objetos, y
@@ -2338,7 +2340,7 @@ campos de su resultado:
 | `api --diff` | `tondo-api-diff-0.1/1` | `breaks`, `removed`, `changed` y `added`, cada uno con `name` y su texto |
 | `check --unreached` | `tondo-check-unreached-0.1/1` | `unreached`: cada uno con `name`, `file` y `line` |
 | `dump test` | `tondo-dump-test-0.1/1` | `file`, `test` y `reproduces`; con `--bench`, `bench` y `fails` |
-| `dump trend` | `tondo-dump-trend-0.1/1` | `dumps`, `seconds`, `held`, `resident`, `tasks`, con `piling`, y `memory`, lo que crece |
+| `dump trend` | `tondo-dump-trend-0.1/1` | `dumps`, `seconds`, `held`, `regions`, `resident`, `tasks`, con `piling`, y `memory`, lo que crece |
 | `source` | `tondo-source-0.1/1` | `path`, `state` (`same`, `changed`, `fetched`), `commit` y `link` |
 | `blocked` | `tondo-blocked-0.1/1` | `waits`, `cycles`, `holding` y `longest` |
 | `values` | `tondo-values-0.1/1` | `values`: por línea, cada binding con `name` y `value` |
