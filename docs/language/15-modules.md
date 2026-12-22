@@ -244,6 +244,10 @@ tondo update                        fetch again, and write tondo.lock again
   uses the same sources.
 - Dependencies are fetched once into `~/.cache/tondo`, with the system's
   `git`, `curl` and `tar`.
+- An address is one that `git` or `curl` reaches by itself: `https://`,
+  `http://` or `file://`, and for `git` also `ssh://`, `git://`,
+  `user@host:path` or a path of this machine. Any other is an error at its
+  line.
 - There is no central registry. A dependency is somewhere it can be fetched
   from, and the lock says what was fetched.
 - A script, which has no `tondo.toml`, names its dependencies in comments at

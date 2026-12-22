@@ -380,6 +380,13 @@ import textutil.clean
 | `tondo remove <name>` | takes one out |
 | `tondo update` | fetches them again, and writes `tondo.lock` again |
 
+A `git` address is `https://`, `http://`, `ssh://`, `git://` or `file://`,
+`user@host:path`, or the path of a repository of this machine; a `url` is
+`https://`, `http://` or `file://`. Any other is an error at its line, before
+anything is fetched. A repository that git reaches only through another
+program, as `codecommit::` or `s3://`, is cloned first, and added with
+`--path`.
+
 `tondo.lock` records what each git or URL dependency resolved to, the
 commit of a tag and the hash of an archive, so that a build from the same
 lock is a build of the same code. There is no registry and no version
