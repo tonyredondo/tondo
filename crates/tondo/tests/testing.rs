@@ -271,6 +271,260 @@ test skips {
     assert!(!stdout.contains("not reached"), "{stdout}");
 }
 
+/// A skip hides no panic of the cleanups that run after it, wherever the
+/// `recover` that it left is: around the cleanup or inside it, of the task
+/// that skips or of the one that started it. One that a cleanup recovers is
+/// no failure, also of another task or with a panic suppressed inside.
+#[test]
+fn a_skip_hides_no_panic_of_a_cleanup() {
+    let tests = "\
+import std.testing
+
+fn cleans() {
+    panic(\"the cleanup fails\")
+}
+
+fn skips() {
+    defer cleans()
+    testing.skip(\"later\")
+}
+
+fn failsWhenTold(told: Receiver[Bool]): Int {
+    _ = told.receive()
+    panic(\"of a job\")
+}
+
+fn handles(job: Join[Int], tell: Sender[Bool]) {
+    tell.send(true)
+    _ = recover { job.wait() }
+}
+
+fn failsTwice() {
+    defer cleans()
+    panic(\"the first of two\")
+}
+
+test noRecover {
+    skips()
+}
+
+test cleanupAround {
+    defer cleans()
+    _ = recover { testing.skip(\"later\") }
+}
+
+test cleanupInside {
+    _ = recover { skips() }
+}
+
+test inATask {
+    _ =
+        recover {
+            let job = spawn skips()
+            job.wait()
+        }
+}
+
+test failsNow {
+    defer cleans()
+    _ = recover { testing.failNow(\"given up\") }
+}
+
+test handled {
+    defer {
+        _ = recover { cleans() }
+    }
+    _ = recover { testing.skip(\"later\") }
+}
+
+test handledWithTwo {
+    defer {
+        _ = recover { failsTwice() }
+    }
+    testing.skip(\"later\")
+}
+
+test handledOfAJob {
+    _ =
+        recover {
+            let (tell, told) = channel[Bool](1)
+            let job = spawn failsWhenTold(told)
+            defer handles(job, tell)
+            testing.skip(\"later\")
+        }
+}
+
+test handledOfAJobGivenOut {
+    let (tell, told) = channel[Bool](1)
+    match recover { spawn failsWhenTold(told) } {
+        ok(job) => {
+            defer handles(job, tell)
+            testing.skip(\"later\")
+        }
+        err(_) => {}
+    }
+}
+";
+    let dir = project("skip-cleanups", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_eq!(status, 1, "{stderr}");
+    for name in ["noRecover", "cleanupAround", "cleanupInside", "inATask", "failsNow"] {
+        let line = format!("app::unit::app::{name} ... FAILED");
+        assert!(stdout.contains(&line), "missing {line:?} in {stdout}");
+    }
+    for name in ["handled", "handledWithTwo", "handledOfAJob", "handledOfAJobGivenOut"] {
+        let line = format!("app::unit::app::{name} ... skipped: later");
+        assert!(stdout.contains(&line), "missing {line:?} in {stdout}");
+    }
+    let told = "suppressed while unwinding: panic[P0008]: explicit-panic: the cleanup fails";
+    assert_eq!(stdout.matches(told).count(), 5, "one of each that fails, in {stdout}");
+    assert!(stdout.contains("given up"), "{stdout}");
+}
+
+/// As a program or a test ends with another panic, that of a job is left to
+/// whoever waits for the job: one that a cleanup recovers from its `Join` is
+/// not told, and one that goes on from a child to its parent, for which nobody
+/// waits, is not told of each.
+#[test]
+fn a_panic_is_not_told_for_whoever_waits_for_it() {
+    let main = "\
+import std.console
+
+fn failsWhenTold(told: Receiver[Bool]): Int {
+    _ = told.receive()
+    panic(\"of a job\")
+}
+
+fn handles(job: Join[Int], tell: Sender[Bool]) {
+    tell.send(true)
+    let got = recover { job.wait() }
+    console.println(\"recovered: {got.isErr()}\")
+}
+
+fn main() {
+    let (tell, told) = channel[Bool](1)
+    match recover { spawn failsWhenTold(told) } {
+        ok(job) => {
+            defer handles(job, tell)
+            panic(\"the last\")
+        }
+        err(_) => {}
+    }
+}
+";
+    let tests = "\
+import std.testing
+import std.time
+
+fn cleans() {
+    panic(\"of a child\")
+}
+
+fn waits(ready: Sender[Bool]) {
+    defer cleans()
+    ready.send(true)
+    time.sleep(time.hours(1))
+}
+
+fn parent(ready: Sender[Bool]) {
+    let _job = spawn waits(ready)
+    time.sleep(time.hours(1))
+}
+
+test failsNow {
+    let (ready, told) = channel[Bool](1)
+    _ =
+        recover {
+            let _parent = spawn parent(ready)
+            _ = told.receive()
+            testing.failNow(\"given up\")
+        }
+}
+";
+    let dir = project("told-once", tests);
+    std::fs::write(dir.join("src/main.to"), main).unwrap();
+    let (stdout, stderr, status) = tondo(&dir, &["run"]);
+    assert_eq!((stdout.as_str(), status), ("recovered: true\n", 101), "{stderr}");
+    assert!(stderr.contains("explicit-panic: the last") && !stderr.contains("of a job"), "{stderr}");
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_eq!(status, 1, "{stderr}");
+    assert!(stdout.contains("given up") && stdout.matches("explicit-panic: of a child").count() <= 1, "{stdout}");
+}
+
+/// A job of the `recover` that a skip leaves panics just before the skip or
+/// after it, and is treated the same: a cleanup that waits for it recovers the
+/// panic, and the test is skipped, or ends with it, and the test fails.
+#[test]
+fn a_skip_treats_the_panic_of_a_job_the_same_before_and_after() {
+    let tests = "\
+import std.testing
+
+fn failsWhenTold(told: Receiver[Bool]): Int {
+    _ = told.receive()
+    panic(\"of a job\")
+}
+
+fn waitsFor(job: Join[Int], tell: Sender[Bool], recovers: Bool) {
+    tell.send(true)
+    if recovers {
+        _ = recover { job.wait() }
+    } else {
+        _ = job.wait()
+    }
+}
+
+fn body(before: Bool, recovers: Bool) {
+    _ =
+        recover {
+            let (tell, told) = channel[Bool](2)
+            let job = spawn failsWhenTold(told)
+            defer waitsFor(job, tell.copy(), recovers)
+            if before {
+                tell.send(true)
+            }
+            // No wait nor call, which would take the panic: the job has this
+            // long to end. One that needs longer panics after the skip.
+            var turns = 0
+            for n in 0..60_000_000 {
+                turns = (turns + n) % 1_000_003
+            }
+            if turns >= 0 {
+                testing.skip(\"later\")
+            }
+        }
+}
+
+test recoveredBefore {
+    body(true, true)
+}
+
+test recoveredAfter {
+    body(false, true)
+}
+
+test goesOnBefore {
+    body(true, false)
+}
+
+test goesOnAfter {
+    body(false, false)
+}
+";
+    let dir = project("skip-and-job", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_eq!(status, 1, "{stderr}");
+    for part in [
+        "app::unit::app::recoveredBefore ... skipped: later",
+        "app::unit::app::recoveredAfter ... skipped: later",
+        "app::unit::app::goesOnBefore ... FAILED",
+        "app::unit::app::goesOnAfter ... FAILED",
+    ] {
+        assert!(stdout.contains(part), "missing {part:?} in {stdout}");
+    }
+    let told = stdout.matches("suppressed while unwinding: panic[P0008]: explicit-panic: of a job").count();
+    assert_eq!(told, 2, "one of each that fails, in {stdout}");
+}
+
 #[test]
 fn rejects_wrong_tests() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("testing-errors");

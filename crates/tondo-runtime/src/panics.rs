@@ -325,13 +325,29 @@ impl Record {
         format!("{}{}{}", self.panic.headline(), self.panic.place(), self.stack)
     }
 
+    /// The report, as `suppressed` says it.
+    fn text(&self, suppressed: bool) -> String {
+        match suppressed {
+            true => format!("suppressed while unwinding: {}", self.report()),
+            false => self.report(),
+        }
+    }
+
+    /// Tells a panic that nothing takes any more as the program ends: a test
+    /// build tells `tondo test`, where it prevails over a skip.
+    fn tell(&self, suppressed: bool) {
+        crate::testing::panic_data(&self.panic);
+        if !crate::testing::terminal(8, &self.text(suppressed)) {
+            self.print(false, suppressed);
+        }
+    }
+
     /// Writes the report to standard error, as text or as JSON.
     fn print(&self, recovered: bool, suppressed: bool) {
         crate::flush_stdout();
         let text = match json_reports() {
             true => self.panic.json(&self.frames, recovered, suppressed),
-            false if suppressed => format!("suppressed while unwinding: {}", self.report()),
-            false => self.report(),
+            false => self.text(suppressed),
         };
         let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{text}\n"));
     }
@@ -367,6 +383,9 @@ struct Stop {
     /// The `recover` around it, when that one has tasks, until this one ends:
     /// of the task that runs it, or the one that task belongs to.
     outer: Option<Arc<Owner>>,
+    /// The program ended in the task that runs it before it took that panic,
+    /// which nobody was told of: it is left to whoever waits for its task.
+    left: bool,
 }
 
 /// A `recover` a task runs: the owner of the tasks started in it, made
@@ -421,6 +440,15 @@ impl Owner {
         state.outer = None;
         state.panic.take()
     }
+
+    /// The program ends in the task that runs the `recover`, which takes no
+    /// panic any more.
+    fn leave(&self) {
+        let mut state = self.state();
+        state.task = None;
+        state.outer = None;
+        state.left = state.panic.take().is_some();
+    }
 }
 
 /// The `recover` a task started now belongs to: the innermost one the
@@ -434,7 +462,7 @@ pub(crate) fn owner_of_new() -> Option<Arc<Owner>> {
     let within = recovering.within;
     let make = || {
         let outer = around.iter().rev().find_map(|recovering| recovering.owner.clone()).or_else(own);
-        Arc::new(Owner(Mutex::new(Stop { task: Some(at), panic: None, within, outer })))
+        Arc::new(Owner(Mutex::new(Stop { task: Some(at), panic: None, within, outer, left: false })))
     };
     Some(recovering.owner.get_or_insert_with(make).clone())
 }
@@ -713,8 +741,9 @@ pub(crate) fn rethrow(record: Box<Record>, waited: bool) {
     // As `end_in_panic` does: one after another that ends the program, as in
     // a cleanup that one runs, is reported as suppressed.
     let suppressed = PANICKING.fetch_add(1, Ordering::SeqCst) > 0;
-    if !(suppressed && record.copy) {
-        record.print(false, suppressed);
+    let left = record.owner.as_ref().is_some_and(|owner| owner.state().left);
+    if !(suppressed && record.copy) || left {
+        record.tell(suppressed);
     }
     run_cleanups();
     crate::tasks::end_all(crate::PANIC_EXIT_CODE)
@@ -924,8 +953,25 @@ pub(crate) fn cancel_returns(task: &mut Task) {
     }
 }
 
-/// A cleanup that a panic nothing recovers runs has ended: one of its own
-/// that unwound out of it, as in a `recover` that the first left, stops here.
+/// The program ends in the running task, with a panic that no `recover`
+/// stops or a test's skip, and its frames never return. Its `recover`s are
+/// over, also for the cleanups registered inside them, and the one it belongs
+/// to stops nothing more of it: a panic of those cleanups ends each as one
+/// outside any `recover`, which is told. That of a task of those `recover`s
+/// goes on in whoever waits for the task, as a cleanup may do and recover it,
+/// whether it came before or comes now.
+fn frames_left() {
+    let Some(task) = task() else { return };
+    task.free.store(true, Ordering::Release);
+    for owner in std::mem::take(&mut task.recovers).into_iter().filter_map(|recovering| recovering.owner) {
+        owner.leave();
+    }
+    calm(task);
+}
+
+/// A cleanup that a panic nothing recovers runs has ended: what unwound out
+/// of it stops here, as the deadline of a `within` that it was registered
+/// inside.
 pub(crate) fn cleanup_ran() {
     if let Some(task) = task() {
         stop_unread(task);
@@ -1298,7 +1344,9 @@ pub extern "C" fn tondo_rt_defer_end() {
     tasks::defer_ends();
 }
 
-pub(crate) fn run_cleanups() {
+/// Runs the cleanups of the running task as the program ends in it.
+fn run_cleanups() {
+    frames_left();
     tasks::run_cleanups();
 }
 
@@ -1597,7 +1645,7 @@ mod tests {
     use super::*;
 
     fn owner(outer: Option<Arc<Owner>>) -> Arc<Owner> {
-        Arc::new(Owner(Mutex::new(Stop { task: None, panic: None, within: 0, outer })))
+        Arc::new(Owner(Mutex::new(Stop { task: None, panic: None, within: 0, outer, left: false })))
     }
 
     /// A `Join` keeps the copy of a panic, and with it the `recover` that has

@@ -15012,7 +15012,20 @@ for, as in an ordinary exit, and not cancelled, as where a `recover` stops
 the panic: it was so for the first panic of a program, and what such a
 cleanup does would be lost.
 
+The `recover`s of those frames end before the first cleanup, also for one
+registered inside them, and the one that the task belongs to stops nothing
+more of it. A cleanup that panicked was otherwise ended by a `recover` that
+would never have it: after `testing.skip` inside a `recover`, nobody told
+of it, and the test was reported as skipped, though a panic of a cleanup
+prevails over a skip. The panic of a task of such a `recover` goes on in
+whoever waits for that task (15.9), whether it came before the end or after
+it: a cleanup may recover it, or end with it, and then it is told. With
+nobody waiting it is lost, as it was.
+
 panic_leaves_the_within_of_a_cleanup.to,
 panic_leaves_the_within_of_the_body.to, cleanup_is_cut_after_a_panic.to,
 panic_as_the_program_ends.to, panic_second_runs_its_cleanups.to and
-recover_elsewhere_runs_the_cleanups.to hold it.
+recover_elsewhere_runs_the_cleanups.to hold it, and for tests
+`a_skip_hides_no_panic_of_a_cleanup`,
+`a_panic_is_not_told_for_whoever_waits_for_it` and
+`a_skip_treats_the_panic_of_a_job_the_same_before_and_after`.

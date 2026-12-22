@@ -248,7 +248,8 @@ pub(crate) struct Task {
     /// Its deadline passed in a wait: it unwinds to the block of it. Beside
     /// the other flags, where it takes no word of its own.
     pub(crate) expired: bool,
-    /// Detached since: it belongs to no `recover` but its own.
+    /// Detached since, or the program ends in it: it belongs to no `recover`
+    /// but its own.
     pub(crate) free: AtomicBool,
     /// The next task it spawns starts detached (11.11).
     detaching: bool,
