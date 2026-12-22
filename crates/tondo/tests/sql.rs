@@ -209,6 +209,108 @@ true 2 ada
 210
 ";
 
+/// The waits of a rollback, with a clock that moves only when told. Once
+/// `settle` returns, every task waits: a cancellation, or a second, comes
+/// after the rollback started to wait for its answer.
+const ROLLBACK: &str = r#"
+import std.sql
+import std.sync
+import std.testing
+import std.time
+
+type Answers = {
+    ack: sync.Semaphore
+    complete: sync.Atomic[Bool]
+    closed: sync.Atomic[Int]
+}
+
+fn driver(server: Answers): sql.Driver {
+    sql.Driver {
+        system: "recording"
+        placeholder: _ => "?"
+        identifier: name => name
+        place: _ => ("recording", none)
+        connect: (_: String): sql.Connection ! sql.SqlError {
+            sql.Connection {
+                run: (statement): sql.Outcome ! sql.SqlError {
+                    if statement.operation == sql.Operation.Rollback {
+                        _ = server.ack.acquire()
+                        server.complete.store(true)
+                    }
+                    sql.Outcome { columns: [], rows: [], affected: 0, lastId: none }
+                }
+                close: () {
+                    _ = server.closed.add(1)
+                }
+            }
+        }
+    }
+}
+
+fn answers(): Answers {
+    Answers { ack: sync.Semaphore(1), complete: sync.Atomic(false), closed: sync.Atomic(0) }
+}
+
+fn failWork(db: sql.Database) {
+    _ = db.transaction((_: sql.Database): !sql.SqlError {
+        fail sql.SqlError.of(sql.ErrorKind.Other, "stop")
+    })
+}
+
+fn stop(job: Join[Unit]) {
+    job.cancel()
+}
+
+test cancelledWhileItWaits {
+    let result = testing.withVirtualTime((clock): !sql.SqlError {
+        let server = answers()
+        let held = server.ack.acquire()
+        let db = sql.open("recording:", connections: 1, driver: driver(server))?
+        let job = spawn failWork(db)
+        clock.settle()
+        let stopping = spawn stop(job)
+        clock.settle()
+        assert(server.closed.load() == 0, "the cancellation cut the rollback")
+        held.release()
+        stopping.wait()
+        assert(server.complete.load())
+        assert(server.closed.load() == 0)
+    })
+    assert(result.isOk())
+}
+
+test fiveSecondsAfterAnError {
+    let result = testing.withVirtualTime((clock): !sql.SqlError {
+        let server = answers()
+        let _held = server.ack.acquire()
+        let db = sql.open("recording:", connections: 1, driver: driver(server))?
+        let job = spawn failWork(db)
+        clock.settle()
+        clock.advance(time.milliseconds(4999))
+        assert(server.closed.load() == 0)
+        clock.advance(time.milliseconds(1))
+        assert(server.closed.load() == 1)
+        job.wait()
+    })
+    assert(result.isOk())
+}
+"#;
+
+#[test]
+fn a_rollback_waits_for_its_answer() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sql-rollback");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("tondo.toml"), "[package]\nname = \"app\"\n").unwrap();
+    std::fs::write(dir.join("src/main.to"), "fn main() {}\n").unwrap();
+    std::fs::write(dir.join("src/main_test.to"), ROLLBACK).unwrap();
+    let output = common::command(env!("CARGO_BIN_EXE_tondo")).arg("test").current_dir(&dir).output().unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("cancelledWhileItWaits ... ok"), "{stdout}");
+    assert!(stdout.contains("fiveSecondsAfterAnError ... ok"), "{stdout}");
+}
+
 /// Waits for the server of a URL to take connections, as a container that
 /// starts with the tests does.
 fn reachable(url: &str) {
