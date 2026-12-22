@@ -1,0 +1,73 @@
+// One `defer` of a cancelled task panics: the others of its function run
+// whole, as they do when the function ends any other way (language 13.7).
+// The panic goes on once they have, to whoever waits for the task, and that
+// of another `defer` meanwhile is reported as suppressed.
+import std.console
+import std.sync
+import std.time
+
+fn fails(why: String) {
+    panic(why)
+}
+
+fn gives(given: sync.Atomic[Int]) {
+    if given.load() >= 0 {
+        _ = given.add(1)
+    }
+}
+
+fn stops(ready: Sender[Unit], given: sync.Atomic[Int]) {
+    defer gives(given)
+    defer fails("the second")
+    defer gives(given)
+    defer fails("the first")
+    ready.send(())
+    time.sleep(time.hours(1))
+}
+
+fn outer(ready: Sender[Unit], given: sync.Atomic[Int]) {
+    defer gives(given)
+    stops(ready, given)
+}
+
+// The cleanup of a cancelled task calls a function that is cut, too.
+fn cleans(given: sync.Atomic[Int]) {
+    let (_kept, never) = channel[Unit](1)
+    defer gives(given)
+    defer fails("inside a cleanup")
+    _ = never.receive()
+    console.println("not here")
+}
+
+fn cut(ready: Sender[Unit], given: sync.Atomic[Int]) {
+    defer gives(given)
+    defer cleans(given)
+    ready.send(())
+    time.sleep(time.hours(1))
+}
+
+fn trial(name: String, work: fn(Sender[Unit], sync.Atomic[Int])) {
+    let given = sync.Atomic(0)
+    let (ready, started) = channel[Unit](1)
+    let above =
+        recover {
+            let job = spawn work(ready, given)
+            _ = started.receive()
+            job.cancel()
+        }
+    match above {
+        ok(_) => console.println("{name}: {given.load()} given back")
+        err(stopped) => console.println("{name}: {given.load()} given back, {stopped.message}")
+    }
+}
+
+fn main() {
+    trial("in one function", stops)
+    trial("in its caller", outer)
+    trial("in a cleanup", cut)
+}
+
+// expect-stdout: in one function: 2 given back, the first
+// expect-stdout: in its caller: 3 given back, the first
+// expect-stdout: in a cleanup: 2 given back, inside a cleanup
+// expect-stderr: suppressed while unwinding: panic[P0008]: explicit-panic: the second

@@ -340,6 +340,7 @@ pub(crate) fn may_panic(types: &Types, place_ty: &dyn Fn(&Place) -> Ty, statemen
                             | hir::StdFn::UnwindResume
                             | hir::StdFn::DeferEnd
                             | hir::StdFn::CancelReturn
+                            | hir::StdFn::DefersRan
                     ),
                     _ => true,
                 }
@@ -1147,6 +1148,7 @@ impl Builder<'_> {
         for exit in exits {
             self.exit_action(exit);
         }
+        self.std_call(hir::StdFn::DefersRan, Span::default());
         self.terminate(Terminator::Goto(again.block));
     }
 
@@ -1963,6 +1965,7 @@ impl Builder<'_> {
         self.switch_to(again);
         self.cleaning += 1;
         self.cleanup_to(0, 0);
+        self.std_call(hir::StdFn::DefersRan, span);
         self.cleaning -= 1;
         alone(self, Rvalue::Call(hir::Callee::Fn(function), arguments.clone()));
         // What the frame owns goes to the new one, which releases it.

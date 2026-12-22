@@ -21,7 +21,7 @@ pub(crate) fn cancelled_itself() -> bool {
 pub(super) fn halted(task: &Task) -> bool {
     let cancelled = task.cancelled.load(Ordering::Acquire);
     ((cancelled || task.alarm.load(Ordering::Acquire)) && task.grace.is_none())
-        || (cancelled && task.cut)
+        || (cancelled && task.is_cut())
         || task.expired
 }
 
@@ -54,7 +54,7 @@ pub(crate) fn within_starts(task: &mut Task, level: usize) {
         task.withins[level].gave = Some((task.deferring, task.grace));
         task.grace = Some(level);
         // Code that enters it was not cut short: what a `recover` ended was.
-        task.cut = false;
+        task.cut &= !1;
         grace_counts(task);
     }
 }
@@ -102,7 +102,14 @@ pub(super) fn cuts(task: &mut Task) {
     }
     let around = task.grace.is_none() && (task.cancelled.load(Ordering::Acquire) || task.expired);
     if around || crate::panics::alarmed_around(task) {
-        task.cut = true;
+        task.cut |= 1;
+    }
+}
+
+impl Task {
+    /// Whether the innermost `defer` that runs was cut short.
+    pub(crate) fn is_cut(&self) -> bool {
+        self.cut & 1 != 0
     }
 }
 
@@ -110,7 +117,7 @@ pub(super) fn cuts(task: &mut Task) {
 pub(crate) fn defer_starts() {
     if let Some(task) = unsafe { current().as_mut() } {
         task.deferring += 1;
-        task.cut = false;
+        task.cut <<= 1;
     }
 }
 
@@ -118,7 +125,7 @@ pub(crate) fn defer_starts() {
 pub(crate) fn defer_ends() {
     if let Some(task) = unsafe { current().as_mut() } {
         task.deferring = task.deferring.saturating_sub(1);
-        task.cut = false;
+        task.cut >>= 1;
     }
 }
 
@@ -128,8 +135,9 @@ pub(crate) fn defer_ends() {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_cancel_return() {
     let Some(task) = (unsafe { current().as_mut() }) else { return };
+    super::super::panics::cancel_returns(task);
     if task.deferring > 0 {
-        task.cut = true;
+        task.cut |= 1;
     } else if let Some(join) = unsafe { task.join.as_mut() } {
         join.empty = join.size > 0;
     }
@@ -149,7 +157,7 @@ pub(super) fn given_nothing() {
     if !task.cancelled.load(Ordering::Acquire) {
         unsafe { cancel_task(task) };
     }
-    task.cut = task.deferring > 0;
+    task.cut |= u64::from(task.deferring > 0);
 }
 
 /// Checked by compiled code after every call that may wait: a cancelled
@@ -163,7 +171,7 @@ pub extern "C" fn tondo_rt_cancelled() -> u8 {
     }
     let Some(task) = (unsafe { current().as_ref() }) else { return 0 };
     // In a `defer`, only after a wait that ended at once.
-    if task.cancelled.load(Ordering::Acquire) && (task.cut || (task.grace.is_none() && task.deferring == 0)) {
+    if task.cancelled.load(Ordering::Acquire) && (task.is_cut() || (task.grace.is_none() && task.deferring == 0)) {
         return 1;
     }
     // A panic unwinds to a `recover` (language 15.9).

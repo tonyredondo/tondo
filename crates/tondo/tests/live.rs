@@ -662,9 +662,20 @@ fn main() {
 /// to `new` and reloaded, then restarted or let go on, as `restart` says:
 /// what the program and the debugger wrote, and its error stream.
 fn changed_while_stopped(name: &str, old: &str, new: &str, restart: bool) -> (Vec<String>, Vec<String>) {
+    program_changed_while_stopped(name, RESTARTED, old, new, restart)
+}
+
+/// The same of `program`.
+fn program_changed_while_stopped(
+    name: &str,
+    program: &str,
+    old: &str,
+    new: &str,
+    restart: bool,
+) -> (Vec<String>, Vec<String>) {
     let dir = dir(name);
     let file = dir.join("work.to");
-    std::fs::write(&file, RESTARTED).unwrap();
+    std::fs::write(&file, program).unwrap();
     let mut debugger = Running::start(&dir, &["debug", "--live", "--json", "work.to"]);
     let said = |debugger: &mut Running, until: &str| -> Vec<String> {
         let mut lines = Vec::new();
@@ -715,6 +726,39 @@ fn a_restarted_frame_that_panics_cleans_up_once() {
     // The caller's `recover` stops the new code's panic.
     assert!(lines.iter().any(|l| l == "done true"), "{lines:#?}{errors:#?}");
     assert!(!errors.iter().any(|l| l.contains("fatal")), "{errors:#?}");
+}
+
+/// A `defer` of the old frame that panics as it restarts leaves the others to
+/// run, and its panic goes on from there: the caller's `recover` gives it,
+/// though the new code has no such `defer`.
+#[test]
+fn a_panic_of_a_defer_of_a_restarted_frame_goes_on() {
+    const FAILS: &str = r#"import std.console
+
+fn work(n: Int): Int {
+    defer console.println("the other defer")
+    defer fails()
+    console.println("start {n}")
+    n * 2
+}
+
+fn fails() {
+    panic("of a defer")
+}
+
+fn main() {
+    let result = recover { work(1) }
+    let said = match result {
+        ok(_) => "nothing"
+        err(stopped) => stopped.message
+    }
+    console.println("done, {said}")
+}
+"#;
+    let (name, old, new) = ("live_restart_defer_panics", "defer fails()", "defer console.println(\"mended\")");
+    let (lines, errors) = program_changed_while_stopped(name, FAILS, old, new, true);
+    assert!(lines.iter().any(|l| l == "the other defer"), "{lines:#?}{errors:#?}");
+    assert!(lines.iter().any(|l| l == "done, of a defer"), "{lines:#?}{errors:#?}");
 }
 
 /// A frame moved to its new code gives the new frame what it owns: a panic

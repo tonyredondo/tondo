@@ -1,0 +1,65 @@
+// `main` ends and cancels its detached tasks, and a panic comes as each of
+// them leaves the block of its `recover`: of a task of the block, and of one
+// of its `defer`s. It stops there, reported as suppressed, and the program
+// ends as `main` did (language 15.9). It ended with 101, as if the panic
+// were in no `recover`.
+import std.console
+import std.tasks
+import std.time
+
+fn fails(why: String) {
+    panic(why)
+}
+
+fn crash(go: Receiver[Unit]) {
+    _ = go.receive()
+    panic("of a task")
+}
+
+fn noop() {}
+
+// Lets the task of the block panic, and waits until it has: that task holds
+// the only place of `limit` until it ended. The deadline only bounds a hang.
+fn cleanup(go: Sender[Unit], limit: tasks.Limit) {
+    _ =
+        within time.minutes(1) {
+            go.send(())
+            within limit { (spawn noop()).wait() }
+        }
+}
+
+fn sibling(ready: Sender[Unit]) {
+    let inner =
+        recover {
+            let (go, told) = channel[Unit](1)
+            let limit = tasks.limit(1)
+            let _job = within limit { spawn crash(told) }
+            defer cleanup(go, limit)
+            ready.send(())
+            time.sleep(time.hours(1))
+        }
+    console.println("not here: {inner.isErr()}")
+}
+
+fn itsOwn(ready: Sender[Unit]) {
+    let inner =
+        recover {
+            defer fails("of a defer")
+            ready.send(())
+            time.sleep(time.hours(1))
+        }
+    console.println("not here: {inner.isErr()}")
+}
+
+fn main() {
+    let (ready, started) = channel[Unit](2)
+    spawn detached sibling(ready.copy())
+    spawn detached itsOwn(ready)
+    _ = started.receive()
+    _ = started.receive()
+    console.println("main ends")
+}
+
+// expect-stdout: main ends
+// expect-stderr: suppressed while unwinding: panic[P0008]: explicit-panic: of a task
+// expect-stderr: suppressed while unwinding: panic[P0008]: explicit-panic: of a defer

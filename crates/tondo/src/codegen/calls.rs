@@ -239,6 +239,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             Callee::Std(StdFn::UnwindResume) => self.e.call_rt(Rt::UnwindResume, &[]),
             Callee::Std(StdFn::DeferEnd) => self.e.call_rt(Rt::DeferEnd, &[]),
             Callee::Std(StdFn::CancelReturn) => self.e.call_rt(Rt::CancelReturn, &[]),
+            Callee::Std(StdFn::DefersRan) => self.e.call_rt(Rt::DefersRan, &[]),
             Callee::Std(StdFn::ClockBegin) => {
                 values.push(self.location(self.span));
                 self.e.call_rt(Rt::ClockBegin, &values)

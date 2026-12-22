@@ -299,6 +299,9 @@ pub(crate) struct Record {
     /// What a wait for that task gives once its `recover` has the panic:
     /// the same one, told there, and not again as another.
     copy: bool,
+    /// Of a `defer` that a cancellation ran, kept while the function's others
+    /// run: how deep in cleanups that function is.
+    kept: Option<u32>,
 }
 
 impl Record {
@@ -315,7 +318,7 @@ impl Record {
 
     /// One of the code that runs.
     fn new(panic: Panic, frames: String, stack: String) -> Record {
-        Record { panic, stack, frames, deadline: None, owner: None, copy: false }
+        Record { panic, stack, frames, deadline: None, owner: None, copy: false, kept: None }
     }
 
     fn report(&self) -> String {
@@ -471,7 +474,7 @@ fn take_alarm(task: &mut Task) {
     // end, as a cancellation does, unless a wait of it ended at once: then
     // it ends there (11.15). While another unwinds, that wait takes it
     // (`delivered_in_cleanup`), or its `recover` reports it as it ends.
-    let cut = task.cut && task.paused.is_empty();
+    let cut = task.is_cut() && task.paused.is_empty();
     // Under the grace of a `within`, the panics of the `recover`s around it
     // wait for it to end, as a cancellation does, whose deadline alone ends
     // its waits (11.15); those of one entered inside it go on (15.9).
@@ -716,8 +719,14 @@ pub(crate) fn cleaning() -> bool {
     task().is_some_and(|task| !task.paused.is_empty())
 }
 
-/// The `within` at `level` ended: the task no longer unwinds to it.
+/// The `within` at `level` ended: the task no longer unwinds to it, nor
+/// will once the `defer`s that a cancellation runs have.
 pub(crate) fn deadline_gone(task: &mut Task, level: usize) {
+    let kept = |record: &Record| record.kept == Some(task.deferring) && record.deadline == Some(level);
+    if matches!(task.paused.last(), Some(Some(record)) if kept(record)) {
+        settle(task);
+        task.paused.pop();
+    }
     if task.unwinding.as_ref().is_some_and(|record| record.deadline == Some(level)) {
         task.unwinding = None;
         crate::tasks::attend(false);
@@ -884,10 +893,60 @@ fn settle(task: &mut crate::tasks::Task) {
     }
 }
 
-/// Before a `defer` runs: one that ran before it and panicked is done.
+/// Before a `defer` runs: one that ran before it and panicked is done. On
+/// the way of a cancellation nothing follows a `defer` but the next, so its
+/// panic waits for them here, as one that unwinds does (language 13.7).
 pub(crate) fn defer_runs() {
-    if let Some(task) = task() {
+    let Some(task) = task() else { return };
+    if task.unwinding.is_none() {
+        return;
+    }
+    let panic = task.unwinding.take();
+    crate::tasks::attend(false);
+    if task.paused.is_empty() {
+        let kept = Some(task.deferring);
+        task.paused.push(panic.map(|panic| Box::new(Record { kept, ..*panic })));
+    }
+}
+
+/// A function returns because its task is cancelled. Called in the block of
+/// a `recover`, the panic of a `defer` of its stops there.
+pub(crate) fn cancel_returns(task: &mut Task) {
+    defers_ran(task);
+    if task.recovers.last().is_some_and(|recovering| recovering.deferring == task.deferring) {
+        stop_unread(task);
+    }
+}
+
+/// The panic of a `defer` stops at a block that a cancellation leaves, whose
+/// `err` nobody reads: it is reported as suppressed (language 15.9). In a
+/// cleanup that holds another it was told as it came, and a deadline is no
+/// panic.
+fn stop_unread(task: &mut Task) {
+    if let Some(panic) = task.unwinding.take() {
+        crate::tasks::attend(false);
+        if task.paused.is_empty() && !panic.copy && panic.deadline.is_none() {
+            panic.print(false, true);
+        }
+    }
+}
+
+/// The function whose `defer`s a cancellation ran has run them all: the
+/// panic of one goes on.
+fn defers_ran(task: &mut Task) {
+    if matches!(task.paused.last(), Some(Some(record)) if record.kept == Some(task.deferring)) {
         settle(task);
+        task.unwinding = task.paused.pop().flatten().map(|panic| Box::new(Record { kept: None, ..*panic }));
+        crate::tasks::attend(true);
+    }
+}
+
+/// A live build ran the `defer`s of what starts again: the panic of one
+/// goes on from there.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_defers_ran() {
+    if let Some(task) = task() {
+        defers_ran(task);
     }
 }
 
@@ -926,14 +985,25 @@ pub extern "C" fn tondo_rt_recover_end() -> u8 {
 }
 
 /// The block ends another way, by `return`, `break`, `?`, `fail` or a
-/// cancellation: a panic of a task of it goes on from here.
+/// cancellation: a panic of a task of it goes on from here. When the task
+/// that runs the block is cancelled, it stops here, with that of a `defer`
+/// of the block.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_recover_leave() {
     let Some(task) = task() else { return };
+    // Under the grace of a `within`, code goes on as if it were not, but on
+    // the way out of a `defer` that a wait with nothing to give cut short.
+    let cancelled = crate::tasks::cancelled_itself() && (task.grace.is_none() || task.is_cut());
+    if cancelled {
+        defers_ran(task);
+        stop_unread(task);
+    }
     let delivered = task.recovers.pop().and_then(|recovering| recovering.owner?.close());
     calm(task);
-    if let Some(panic) = delivered {
-        rethrow(panic, false);
+    match delivered {
+        Some(panic) if cancelled => panic.print(false, true),
+        Some(panic) => rethrow(panic, false),
+        None => {}
     }
 }
 

@@ -1,0 +1,86 @@
+// What stops at the block of a `recover` that a cancellation leaves is told
+// once, and only a panic is (language 15.9). In a cleanup that runs with
+// another panic kept, the panic of a `defer` of the block is told as it
+// comes, and not again as it stops there. The deadline of a `within` around
+// the block, that ends a wait of its cleanup, is no panic, and nothing is
+// told of it. The program runs itself again to read its reports.
+import std.console
+import std.env
+import std.process
+import std.time
+
+fn fails(why: String) {
+    panic(why)
+}
+
+fn leaves() {
+    let (_kept, never) = channel[Unit](1)
+    _ =
+        recover {
+            defer fails("inside")
+            _ = never.receive()
+        }
+}
+
+fn keepsOne(ready: Sender[Unit]) {
+    defer leaves()
+    defer fails("the first")
+    ready.send(())
+    time.sleep(time.hours(1))
+}
+
+fn outOfTime(ready: Sender[Unit]) {
+    let (_kept, never) = channel[Unit](1)
+    _ =
+        within time.milliseconds(300) {
+            _ =
+                recover {
+                    defer {
+                        _ = within time.minutes(1) { never.receive() }
+                    }
+                    ready.send(())
+                    _ = never.receive()
+                }
+        }
+}
+
+fn cancels(work: fn(Sender[Unit])) {
+    let (ready, started) = channel[Unit](1)
+    let above =
+        recover {
+            let job = spawn work(ready)
+            _ = started.receive()
+            job.cancel()
+        }
+    match above {
+        ok(_) => console.println("above: nothing")
+        err(stopped) => console.println("above: {stopped.message}")
+    }
+}
+
+fn reports(role: String): !process.ProcessError {
+    let run = process.command(env.executable()).env("PROBE_ROLE", role).output()?
+    console.print(run.text()?)
+    let told = (String.fromBytes(run.stderr) ?? "").lines().filter(line => line.contains("panic["))
+    console.println("{role}: {told.length()} reports")
+    for line in told {
+        console.println(line)
+    }
+}
+
+fn main(): !process.ProcessError {
+    match env.get("PROBE_ROLE") {
+        some("a panic kept") => cancels(keepsOne)
+        some(_) => cancels(outOfTime)
+        none => {
+            reports("a panic kept")?
+            reports("a deadline")?
+        }
+    }
+}
+
+// expect-stdout: above: the first
+// expect-stdout: a panic kept: 1 reports
+// expect-stdout: suppressed while unwinding: panic[P0008]: explicit-panic: inside
+// expect-stdout: above: nothing
+// expect-stdout: a deadline: 0 reports

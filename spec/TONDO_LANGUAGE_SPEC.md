@@ -5472,7 +5472,7 @@ Reglas:
   ella misma inicia.
 - Un bloque defer no puede registrar otro `defer` ni ejecutar `return`, `fail` o un `break`/`continue` cuyo destino quede fuera del propio bloque. Sus bucles internos sí pueden controlarse normalmente.
 - Un cleanup que pueda fallar debe manejar ese error dentro del bloque defer o realizarse explícitamente antes de salir.
-- Todos los defers continúan ejecutándose aunque uno produzca pánico. Sin un pánico previo, el primero según orden LIFO es el principal; los posteriores se adjuntan como suprimidos. Si el scope ya se desenrollaba por otro pánico, ese pánico conserva prioridad. Un pánico de cleanup prevalece sobre un `return`, `fail` o cancelación que todavía no fuera pánico.
+- Todos los defers continúan ejecutándose aunque uno produzca pánico. Sin un pánico previo, el primero según orden LIFO es el principal; los posteriores se adjuntan como suprimidos. Si el scope ya se desenrollaba por otro pánico, ese pánico conserva prioridad. Un pánico de cleanup prevalece sobre un `return`, `fail` o cancelación que todavía no fuera pánico, salvo en el bloque de un `recover` que la cancelación abandona (15.9).
 - OOM irrecuperable, stack overflow, corrupción del runtime, aborto del proceso y terminación externa no son pánicos Tondo y no garantizan ejecutar defers.
 
 `defer` no es un destructor ni finalizador. Hace visible el punto de adquisición y el cleanup.
@@ -6445,6 +6445,9 @@ expresión; en otro sitio es un nombre.
   bloque por la que espera; se desenrolla, y el `recover` del bloque lo da una
   sola vez. Un pánico que no está dentro de ningún `recover` termina el programa
   (11.11).
+- Si la tarea que ejecuta el bloque se cancela, nadie lee su `err`: el pánico
+  de una tarea del bloque, o de uno de sus `defer`, se detiene en él igual, se
+  informa como suprimido (15.7) y la cancelación sigue.
 - `p.resume()` continúa el mismo pánico, con su código, su ubicación y su
   traza, hacia el siguiente `recover` o el final del programa. Su tipo es
   `Never`, así que cierra cualquier rama.

@@ -1,0 +1,50 @@
+// SIGTERM comes while a cleanup holds the block of a `recover` inside a
+// `within`, and the block waits for a task that the signal ends with no
+// result. The wait ends the cleanup, and the panic of a `defer` of the block
+// that comes as it leaves stops there: it is reported as suppressed, not as
+// one that nothing stopped, and the program ends as SIGTERM ends it, its
+// other cleanups done (language 11.15 and 15.9).
+import std.console
+import std.env
+import std.process
+import std.time
+
+fn computes(): String {
+    time.sleep(time.hours(1))
+    "computed"
+}
+
+fn fails(why: String) {
+    panic(why)
+}
+
+fn waitsWithADefer(job: Join[String]) {
+    _ =
+        within time.minutes(1) {
+            _ =
+                recover {
+                    defer fails("of a defer in a cleanup")
+                    console.println("not here: {job.wait()}")
+                }
+        }
+}
+
+fn keeps(ready: Sender[Unit]) {
+    let job = spawn computes()
+    defer console.println("the other cleanup")
+    defer waitsWithADefer(job)
+    ready.send(())
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let (ready, started) = channel[Unit](1)
+    let _worker = spawn keeps(ready)
+    _ = started.receive()
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    time.sleep(time.hours(1))
+}
+
+// expect-stdout: the other cleanup
+// expect-stderr: suppressed while unwinding: panic[P0008]: explicit-panic: of a defer in a cleanup
+// expect-exit: 143

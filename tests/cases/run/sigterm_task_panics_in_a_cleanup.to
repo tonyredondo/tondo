@@ -1,0 +1,68 @@
+// SIGTERM comes while a cleanup holds the block of a `recover` inside a
+// `within`, and the block waits for a task that the signal ends with no
+// result. The wait ends the cleanup, and another task of the block panics as
+// it leaves. That panic stops at the block and is reported as suppressed, and
+// the program's other cleanups run (language 11.15 and 15.9). Before, it
+// ended the program there and then, from inside its own `recover`, and they
+// did not.
+import std.console
+import std.env
+import std.process
+import std.tasks
+import std.time
+
+fn computes(): String {
+    time.sleep(time.hours(1))
+    "computed"
+}
+
+fn crash(go: Receiver[Unit]) {
+    _ = go.receive()
+    panic("of a task in a cleanup")
+}
+
+fn noop() {}
+
+// Lets the task of the block panic, and waits until it has: that task holds
+// the only place of `limit` until it ended. The deadline only bounds a hang.
+fn letsPanic(go: Sender[Unit], limit: tasks.Limit) {
+    _ =
+        within time.minutes(1) {
+            go.send(())
+            within limit { (spawn noop()).wait() }
+        }
+}
+
+fn waitsWithATask(job: Join[String]) {
+    _ =
+        within time.minutes(1) {
+            _ =
+                recover {
+                    let (go, told) = channel[Unit](1)
+                    let limit = tasks.limit(1)
+                    let _job = within limit { spawn crash(told) }
+                    defer letsPanic(go, limit)
+                    console.println("not here: {job.wait()}")
+                }
+        }
+}
+
+fn keeps(ready: Sender[Unit]) {
+    let job = spawn computes()
+    defer console.println("the other cleanup")
+    defer waitsWithATask(job)
+    ready.send(())
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let (ready, started) = channel[Unit](1)
+    let _worker = spawn keeps(ready)
+    _ = started.receive()
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    time.sleep(time.hours(1))
+}
+
+// expect-stdout: the other cleanup
+// expect-stderr: suppressed while unwinding: panic[P0008]: explicit-panic: of a task in a cleanup
+// expect-exit: 143

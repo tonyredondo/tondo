@@ -169,8 +169,13 @@ pub(crate) struct Task {
     /// what needs no wait (11.15).
     pub(crate) deferring: u32,
     /// In those `defer`s, a wait ended at once because the task is
-    /// cancelled: the code unwinds to the `defer` that runs.
-    pub(crate) cut: bool,
+    /// cancelled: the code unwinds to the `defer` that runs. A bit for each,
+    /// the innermost the lowest, as one cut short runs others on its way out.
+    /// Past 64, one inside another, the outermost lose theirs until the
+    /// function that runs them returns (`tondo_rt_cancel_return`): the block
+    /// of a `recover` left before that, under the grace of a `within`, is
+    /// left as if nothing cancelled its task.
+    pub(crate) cut: u64,
     /// It shows its contexts for a log: a `Display` of theirs that logs too
     /// shows none. The task's, not the thread's, as one may wait meanwhile.
     pub(crate) showing: bool,
@@ -878,7 +883,7 @@ fn new_task(
         state: AtomicU8::new(RUNNING),
         cancelled: AtomicBool::new(false),
         deferring: 0,
-        cut: false,
+        cut: 0,
         showing: false,
         again: AtomicBool::new(false),
         waiting: std::ptr::null(),

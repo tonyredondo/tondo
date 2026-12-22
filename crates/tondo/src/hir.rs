@@ -1072,6 +1072,8 @@ pub enum StdFn {
     /// A `defer` ran; a function a cancellation unwinds returns (11.15).
     DeferEnd,
     CancelReturn,
+    /// In a live build, the `defer`s of what starts again ran.
+    DefersRan,
     /// `testing.attach(name, mediaType, data)` and
     /// `testing.snapshot(name, actual)` (testing 9.7).
     TestAttach,

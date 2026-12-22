@@ -1,0 +1,105 @@
+// A cancellation leaves the block of a `recover`, whose `err` nobody will
+// read, and a panic comes meanwhile: of a task of the block, or of one of
+// its `defer`s, written there or in a function the block calls. It stops at
+// that block all the same, is reported as suppressed, and the cancellation
+// goes on: neither the `recover` around it nor the one of whoever cancels
+// the task sees a panic, no code after the block runs, and the block's other
+// `defer`s do (language 15.9).
+import std.console
+import std.sync
+import std.tasks
+import std.time
+
+fn fails(why: String) {
+    panic(why)
+}
+
+fn crash(go: Receiver[Unit]) {
+    _ = go.receive()
+    panic("of a task")
+}
+
+fn noop() {}
+
+// Lets the task of the block panic, and waits until it has: that task holds
+// the only place of `limit` until it ended. The deadline only bounds a hang.
+fn cleanup(go: Sender[Unit], limit: tasks.Limit) {
+    _ =
+        within time.minutes(1) {
+            go.send(())
+            within limit { (spawn noop()).wait() }
+        }
+}
+
+fn sibling(ready: Sender[Unit], _: sync.Atomic[Int]) {
+    let inner =
+        recover {
+            let (go, told) = channel[Unit](1)
+            let limit = tasks.limit(1)
+            let _job = within limit { spawn crash(told) }
+            defer cleanup(go, limit)
+            ready.send(())
+            time.sleep(time.hours(1))
+        }
+    console.println("not here: {inner.isErr()}")
+}
+
+fn gives(given: sync.Atomic[Int]) {
+    if given.load() >= 0 {
+        _ = given.add(1)
+    }
+}
+
+fn itsOwn(ready: Sender[Unit], given: sync.Atomic[Int]) {
+    let inner =
+        recover {
+            defer gives(given)
+            defer fails("of a defer")
+            ready.send(())
+            time.sleep(time.hours(1))
+        }
+    console.println("not here: {inner.isErr()}")
+}
+
+fn waits(ready: Sender[Unit], given: sync.Atomic[Int]) {
+    defer gives(given)
+    defer fails("of a function's defer")
+    ready.send(())
+    time.sleep(time.hours(1))
+}
+
+fn called(ready: Sender[Unit], given: sync.Atomic[Int]) {
+    let inner = recover { waits(ready, given) }
+    console.println("not here: {inner.isErr()}")
+}
+
+fn around(ready: Sender[Unit], given: sync.Atomic[Int], work: fn(Sender[Unit], sync.Atomic[Int])) {
+    defer gives(given)
+    let outer = recover { work(ready, given) }
+    console.println("not here: {outer.isErr()}")
+}
+
+fn trial(name: String, work: fn(Sender[Unit], sync.Atomic[Int])) {
+    let given = sync.Atomic(0)
+    let (ready, started) = channel[Unit](1)
+    let above =
+        recover {
+            let job = spawn around(ready, given, work)
+            _ = started.receive()
+            job.cancel()
+        }
+    console.println("{name}: a panic above {above.isErr()}, {given.load()} given back")
+}
+
+fn main() {
+    trial("a task", sibling)
+    trial("a defer", itsOwn)
+    trial("a function's defer", called)
+}
+
+// expect-stdout: a task: a panic above false, 1 given back
+// expect-stdout: a defer: a panic above false, 2 given back
+// expect-stdout: a function's defer: a panic above false, 2 given back
+// expect-stderr: suppressed while unwinding: panic[P0008]: explicit-panic: of a task
+// expect-stderr: suppressed while unwinding: panic[P0008]: explicit-panic: of a defer
+// expect-stderr: suppressed while unwinding: panic[P0008]: explicit-panic: of a function's defer

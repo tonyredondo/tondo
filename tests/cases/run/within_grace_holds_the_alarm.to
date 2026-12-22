@@ -3,10 +3,12 @@
 // of that task, cancelled, entered, when the `recover` is older than it:
 // there only the deadline ends a wait, as for a cancellation (11.15,
 // 11.17). The panic waits for that `within` to end, and the deadline of one
-// inside it gives `err(TimedOut)` first. The sibling holds the only place
-// of `limit` until it ends, after its panic went to the `recover`: the
-// cleanup's own task takes that place only then. The outer deadline only
-// bounds a hang; the inner one passed at its wait.
+// inside it gives `err(TimedOut)` first. Then it stops at its `recover`,
+// which the cancellation leaves: it is reported as suppressed, and whoever
+// cancels gets none (15.9). The sibling holds the only place of `limit`
+// until it ends, after its panic went to the `recover`: the cleanup's own
+// task takes that place only then. The outer deadline only bounds a hang;
+// the inner one passed at its wait.
 import std.console
 import std.tasks
 import std.time
@@ -57,4 +59,5 @@ fn main() {
 }
 
 // expect-stdout: cleanup timeout true
-// expect-stdout: caught true
+// expect-stdout: caught false
+// expect-stderr: suppressed while unwinding: panic[P0008]: explicit-panic: sibling

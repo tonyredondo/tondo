@@ -664,6 +664,10 @@ rebuilding: broken
   waits for that task. The tasks of a block are inside it, so the same goes
   for a `recover` in one of them that waits for another. A task of no such
   block that waits for it gets the panic too, as there is no value to give.
+- When the task that runs the block is cancelled, nothing reads the block's
+  `err`. A panic that comes while the block is left, from a task of it or
+  from one of its `defer`s, still stops there: it is reported on standard
+  error as `suppressed while unwinding`, and the cancelling goes on.
 - Recover at the edge of a unit of work: a request, a job, a message. A
   panic is still a bug to fix, and `recover` around each call would only hide
   it. `std.http` already answers 500 for a handler that panics and goes on.

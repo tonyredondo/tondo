@@ -14871,3 +14871,56 @@ defer_holds_a_task_panic.to, within_cancelled_while_it_waits.to,
 recover_in_a_cleanup_of_a_panic.to, within_in_a_deeper_defer.to,
 defer_after_its_own_recover.to and cleanup_wait_ends_for_another_panic.to
 hold it.
+
+## Every defer of a cancelled task runs when one panics
+
+A cancellation runs a function's `defer`s one after another, with no
+check between them, as nothing there was thought to unwind. When one
+panicked, its panic was up while the next ran, whose first check ended it:
+what that one gave back or counted out was not, and so with all the ones
+after it, those of the callers too. The specification says that the others
+run (13.7), and they did when the function ended any other way.
+
+The panic of a `defer` waits now for the function's others, as one that
+unwinds waits for the cleanups on its way, and goes on when they have run.
+That of another of them meanwhile is reported as suppressed. A build that
+ships has the same code: the start of a `defer` asks one thing rather than
+another, and the rest is done when a cancelled function returns. A live
+build runs a frame's `defer`s too, before the frame or a statement starts
+again, and tells the runtime there that they have run.
+
+cancelled_defers_all_run.to holds it in one function, in its caller and in
+a cleanup that is cut, and a test of the live builds in a frame that
+restarts.
+
+## A panic in a block that a cancellation leaves stops there
+
+A cancelled task leaves the block of a `recover` through its `defer`s, and
+a panic may come meanwhile: a task of the block ends with one, or a
+`defer` does. It passed the block's `recover` and those around it, since
+the cancellation was leaving them all, and ended in whoever waited for the
+task. For a detached one it ended the program with 101, as when a server
+stops and cancels its handlers, from inside the `recover` written against
+that.
+
+The specification says now that it stops at that block all the same
+(15.9). Nobody reads the `err`, so it is reported as suppressed and the
+cancellation goes on, as with a deadline that leaves the block, and as a
+panic during another's unwinding is told (15.7). It is told once: in a
+cleanup that already holds a panic it was told as it came. The same is so
+of a block in a cleanup that the end of the program cuts short, at a wait
+for a task that ended with no result. After SIGTERM, a panic of another task
+of that block ended the program there, before its other cleanups ran.
+
+The cost: whoever cancels a task no longer gets that panic, only standard
+error has it. Two others were weighed. To let it go on, as before, keeps a
+program that ends from inside its own `recover`, against the rule that a
+task's panic stops at the block it belongs to. To give the `err` and run
+the code after the block, as a `return` does, would have a cancelled task
+go on with ordinary code after it began to end (11.15).
+
+Without a `recover` in the task the panic goes on as before, to whoever
+waits for it. recover_left_by_a_cancellation.to,
+recover_left_as_main_ends.to, recover_left_told_once.to,
+recover_left_as_a_cleanup_is_cut.to and sigterm_task_panics_in_a_cleanup.to
+hold it.

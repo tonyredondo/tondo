@@ -2,7 +2,9 @@
 // gives no value (15.9): in the `within` a `defer` of that task, cancelled,
 // entered, where the panic otherwise waits for that `within` to end
 // (11.15), the wait takes it, as a wait in a cleanup does, and the cleanup
-// ends there. The outer deadline only bounds a hang.
+// ends there. The panic stops at that `recover`, which the cancellation
+// leaves: it is reported as suppressed, and whoever cancels gets none. The
+// outer deadline only bounds a hang.
 import std.console
 import std.time
 
@@ -45,4 +47,5 @@ fn main() {
     stay.close()
 }
 
-// expect-stdout: caught true
+// expect-stdout: caught false
+// expect-stderr: suppressed while unwinding: panic[P0008]: explicit-panic: sibling

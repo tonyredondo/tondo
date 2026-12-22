@@ -3464,6 +3464,7 @@ fn runtime_keeps(std: &crate::hir::StdFn) -> bool {
         | StdFn::UnwindResume
         | StdFn::DeferEnd
         | StdFn::CancelReturn
+        | StdFn::DefersRan
         | StdFn::TestAttach
         | StdFn::TestSnapshot
         | StdFn::ClockBegin

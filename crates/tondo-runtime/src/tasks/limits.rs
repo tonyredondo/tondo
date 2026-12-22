@@ -252,7 +252,7 @@ fn refused(waited: bool) -> bool {
     // In a `defer`, the code that waited unwinds to it, as after a wait the
     // deadline ended (`Wait::parked`).
     if task.expired && task.deferring > 0 && task.grace.is_none() {
-        task.cut = true;
+        task.cut |= 1;
     }
     task.expired
 }
