@@ -80,12 +80,13 @@ impl<'a> Checker<'a> {
         {
             return value;
         }
-        // An integer constant's value is checked like a literal's.
+        // An integer constant's value is checked like a literal's. One of a
+        // newtype or a `Byte` keeps its type (8.6).
         if let hir::ExprKind::Int(number) = value.kind
             && self.const_uses.contains(&value.span)
+            && let Some(from) = self.types.as_int(value.ty)
             && let Some(int) = self.types.as_int(expected)
         {
-            let from = self.types.as_int(self.types.repr(value.ty)).unwrap_or(IntTy::I64);
             if int.holds_from(from, number) {
                 return Self::mk(hir::ExprKind::Int(number), expected, value.span);
             }

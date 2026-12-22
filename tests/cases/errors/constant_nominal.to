@@ -1,0 +1,23 @@
+// A constant of a newtype or a `Byte` keeps its type, as any value does:
+// neither becomes an integer without being converted (8.6).
+type Meters = Int
+
+type Feet = Int
+
+const Mark = Meters(7)
+
+const Zero = Byte(0u8)
+
+fn main() {
+    let length: Int = Mark
+    let count: Int = Zero
+    let small: UInt8 = Zero
+    let feet: Feet = Mark
+    let kept: Meters = Mark
+    let inside: Int = Mark.value
+}
+
+// expect-error: E1102 expected `Int`, found `Meters`
+// expect-error: E1102 expected `Int`, found `Byte`
+// expect-error: E1102 expected `UInt8`, found `Byte`
+// expect-error: E1102 expected `Feet`, found `Meters`

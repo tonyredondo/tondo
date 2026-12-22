@@ -15484,6 +15484,8 @@ missing ones out. A closure is no constant. One without captures passed for
 one, an empty record in the checker, and calling it ran the body of
 another function (`constant_unsupported`).
 
+A constant of a newtype or a `Byte` keeps its type wherever it is used.
+
 A live build does not give a new field of a value alive a default that
 holds a function: the function's number is another in the compiled program.
 
