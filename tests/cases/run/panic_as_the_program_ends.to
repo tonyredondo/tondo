@@ -25,7 +25,7 @@ fn computes() {
     }
 }
 
-fn works(started: Sender[Bool], count: sync.Mutex[Int]) {
+fn works(count: sync.Mutex[Int]) {
     defer {
         // Time is what is under test: a wait of its own.
         let slept = within time.seconds(30) { time.sleep(time.milliseconds(300)) }
@@ -41,17 +41,14 @@ fn works(started: Sender[Bool], count: sync.Mutex[Int]) {
         )
         console.println("counted: {counted}")
     }
-    started.send(true)
+    _ = process.signal(env.processId(), process.Signal.Terminate)
     computes()
     panic("while the program ends")
 }
 
 fn main() {
-    let (started, starts) = channel[Bool](1)
     let count = sync.Mutex(0)
-    let _job = spawn works(started, count)
-    _ = starts.receive()
-    _ = process.signal(env.processId(), process.Signal.Terminate)
+    let _job = spawn works(count)
     time.sleep(time.hours(1))
 }
 
