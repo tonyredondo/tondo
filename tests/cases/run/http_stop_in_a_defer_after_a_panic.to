@@ -1,0 +1,39 @@
+// `defer server.stop()` has all of its `grace` when a panic ends the program
+// (11.11 of the language): the request that the server has, which takes longer
+// than the five seconds of the cleanups, is answered. Before, the program
+// ended at five seconds, with the request lost.
+import std.console
+import std.http
+import std.time
+
+fn asks(url: String): String {
+    match http.get(url) {
+        ok(response) => response.text() ?? "no text"
+        err(e) => "no answer: {e}"
+    }
+}
+
+fn main(): !http.HttpError {
+    let (began, begins) = channel[Bool](1)
+    var app = http.App()
+    app.get(
+        "/slow",
+        (_) {
+            began.send(true)
+            // Time is what is under test: past the five seconds.
+            time.sleep(time.seconds(7))
+            http.Reply.text("answered")
+        },
+    )
+    let server = app.start()?
+    let asked = spawn asks("{server.url()}/slow")
+    defer {
+        server.stop(grace: time.minutes(1))
+        console.println(within time.minutes(1) { asked.wait() } ?? "the client never ended")
+    }
+    _ = begins.receive()
+    panic("with a request that it has")
+}
+
+// expect-panic: P0008
+// expect-stdout: answered

@@ -15129,3 +15129,24 @@ debugger, `a_debugger_holds_the_time_of_the_cleanups` and
 `a_cleanup_that_nobody_reads_does_not_keep_the_program`,
 `the_output_left_after_a_panic_waits_for_its_reader` and
 `the_output_left_past_the_time_waits_for_its_reader`.
+
+## A server's `stop` has its `grace` in a `defer`
+
+`Server.stop(grace)` waits for the requests that a server has, up to
+`grace`. In a `defer`, which is where it is written, a panic that ends the
+program cut that wait at the five seconds of the cleanups (11.11), however
+long the `grace` that it names.
+
+`stop` now waits inside a `within` of its own `grace`, so it has all of it,
+as any cleanup that says how long it needs. The server closes what is left
+when `grace` is over, and `stop` still waits for that end after it, so that
+outside a `defer` it returns when it did, with the port free. Inside a
+`within` of the caller's, the nearer of the two deadlines holds.
+
+After a signal it has nothing to wait for: the end of the program cancels
+every task, the handlers too. Handlers that outlive that would be a design
+of their own, and the one that drains on a signal is there: `App.listen`, or
+`Server.wait` after `start`, take the signal themselves. The documentation
+of `stop` says so.
+
+http_stop_in_a_defer_after_a_panic.to holds it.

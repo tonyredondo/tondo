@@ -180,7 +180,9 @@ fn find(id: Int): User? {
   with `url()` and `stop()`, for tests. `stop()` drains: the requests that
   arrived are answered and the connections close, for up to `grace` (30
   seconds), so a reply that never ends, as a stream a client still holds,
-  keeps it waiting that long. `app.listen()` drains the same way on Ctrl-C
+  keeps it waiting that long. `defer server.stop()` drains after a panic too,
+  but not on a signal, when the end of the program cancelled the handlers
+  first. `app.listen()` drains the same way on Ctrl-C
   or `SIGTERM`, as a deploy sends, then ends the program; a second Ctrl-C
   ends it at once. It is `app.start()` then `server.wait()`: a program that
   needs its port, as one on port 0, or to say that it listens, calls them.

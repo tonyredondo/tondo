@@ -5527,7 +5527,11 @@ pub alias TlsVersion = net.TlsVersion
   antes de saberlo, y se cierra, con un GOAWAY en HTTP/2, así que su cliente
   conecta de nuevo. `stop` vuelve cuando se cerraron todas, o cuando pasa
   `grace`: las que quedan, como un stream que no termina, se cierran como
-  están, y una petición que llega entonces recibe `503`. `listen` recibe
+  están, y una petición que llega entonces recibe `503`. Espera dentro de un
+  `within` de su `grace`, así que en un `defer` lo tiene entero, también
+  cuando un pánico termina el programa (11.11 del lenguaje). Con una señal no
+  hay qué drenar ahí: el final del programa ya canceló los handlers, y para
+  eso están `listen` y `Server.wait`. `listen` recibe
   `Interrupt` y `Terminate` (19.2): con la primera drena así, con su
   `grace`, mientras sus handlers siguen, y después termina el programa como
   la señal lo habría terminado, con `130` o `143`; una segunda lo termina en
