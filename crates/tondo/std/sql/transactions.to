@@ -418,9 +418,10 @@ fn Database.answer(
     text: String,
     cleaning: Bool,
 ): !SqlError {
+    let statement = self.statement(operation, text, [])
     // Without middleware there is no next to retain, and no call to wait for.
     if self.layers.isEmpty() {
-        _ = session.run(self.statement(operation, raw(text)), answered)?
+        _ = session.run(statement, answered)?
         return
     }
     let lease = session.lease(0, answered)
@@ -435,7 +436,7 @@ fn Database.answer(
             }
         }
     }
-    _ = self.run(operation, raw(text), lease)?
+    _ = self.send(statement, lease)?
     lease.drain()
 }
 
@@ -448,7 +449,7 @@ const Committing: Int = 2
 
 const Finished: Int = 3
 
-fn Database.undo(self, lease: Lease, point: String): !SqlError {
+fn Database.undo(self, lease: Lease): !SqlError {
     lease.drain()
     if lease.state.value.session.state.value.over.load() {
         return
@@ -456,6 +457,7 @@ fn Database.undo(self, lease: Lease, point: String): !SqlError {
     if lease.state.value.depth == 0 {
         self.control(lease.state.value.session, Operation.Rollback, "ROLLBACK")?
     } else {
+        let point = "tondo_{lease.state.value.depth}"
         self.control(lease.state.value.session, Operation.Rollback, "ROLLBACK TO SAVEPOINT {point}")?
         self.control(lease.state.value.session, Operation.Rollback, "RELEASE SAVEPOINT {point}")?
     }
@@ -469,7 +471,6 @@ fn Database.scoped[T: ~Copy](
 ): T ! SqlError {
     let lease = session.lease(depth)
     let phase = __sync.Atomic(Starting)
-    let point = "tondo_{depth}"
     let database = self
     // An unconfirmed begin, commit or rollback retires the connection.
     // In particular a commit that may have reached the server is never retried.
@@ -484,19 +485,19 @@ fn Database.scoped[T: ~Copy](
             // Keep the original error, panic or cancellation. A failed
             // cleanup leaves the phase unfinished for the guard above.
             _ = cleaned(
-                () => if database.undo(lease, point).isOk() {
+                () => if database.undo(lease).isOk() {
                     phase.store(Finished)
                 },
             )
         }
     }
-    let begin = if depth == 0 { "BEGIN" } else { "SAVEPOINT {point}" }
+    let begin = if depth == 0 { "BEGIN" } else { "SAVEPOINT tondo_{depth}" }
     self.control(session, Operation.Begin, begin, phase)?
     let inner = self with { pinned: lease }
     let value = work(inner)?
     lease.drain()
     session.intact()?
-    let commit = if depth == 0 { "COMMIT" } else { "RELEASE SAVEPOINT {point}" }
+    let commit = if depth == 0 { "COMMIT" } else { "RELEASE SAVEPOINT tondo_{depth}" }
     phase.store(Committing)
     self.control(session, Operation.Commit, commit, phase)?
     value

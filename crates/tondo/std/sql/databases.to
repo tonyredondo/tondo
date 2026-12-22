@@ -122,7 +122,7 @@ pub fn Database.use(
 pub fn Database.execute(self, query: Query): Done ! SqlError {
     self.enter()?
     defer self.leave()
-    let outcome = self.run(Operation.Execute, query, self.pinned)?
+    let outcome = self.run(Operation.Execute, query)?
     Done { affected: outcome.affected, lastId: outcome.lastId }
 }
 
@@ -132,7 +132,7 @@ pub fn Database.execute(self, query: Query): Done ! SqlError {
 pub fn Database.query[T: __serialization.Decode](self, query: Query): Array[T] ! SqlError {
     self.enter()?
     defer self.leave()
-    let outcome = self.run(Operation.Query, query, self.pinned)?
+    let outcome = self.run(Operation.Query, query)?
     var rows: Array[T] = []
     for row in outcome.rows {
         rows.push(rowAs[T](outcome.columns, row)?)
@@ -148,7 +148,7 @@ pub fn Database.query[T: __serialization.Decode](self, query: Query): Array[T] !
 pub fn Database.queryOne[T: __serialization.Decode](self, query: Query): T ! SqlError {
     self.enter()?
     defer self.leave()
-    let outcome = self.run(Operation.QueryOne, query, self.pinned)?
+    let outcome = self.run(Operation.QueryOne, query)?
     match outcome.rows.get(0) {
         some(row) => rowAs[T](outcome.columns, row)?
         none => match __serialization.Decode.decode[T](Row.of([], []), __serialization.Event.Null) {
@@ -287,8 +287,7 @@ fn Database.leave(self) {
     }
 }
 
-fn Database.statement(self, operation: Operation, query: Query): Statement {
-    let (text, parameters) = rendered(query, self.pool.value.driver)
+fn Database.statement(self, operation: Operation, text: String, parameters: Array[Value]): Statement {
     Statement {
         text
         parameters
@@ -299,9 +298,13 @@ fn Database.statement(self, operation: Operation, query: Query): Statement {
     }
 }
 
+fn Database.run(self, operation: Operation, query: Query): Outcome ! SqlError {
+    let (text, parameters) = rendered(query, self.pool.value.driver)
+    self.send(self.statement(operation, text, parameters), self.pinned)?
+}
+
 // A control statement runs under a lease of its own, not the callback's.
-fn Database.run(self, operation: Operation, query: Query, lease: Lease?): Outcome ! SqlError {
-    let statement = self.statement(operation, query)
+fn Database.send(self, statement: Statement, lease: Lease?): Outcome ! SqlError {
     if lease.isNone() or self.layers.isEmpty() {
         return self.step(statement, 0, lease, none)?
     }
