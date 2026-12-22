@@ -665,7 +665,12 @@ static void *ending(void *unused) {
         usleep(1000);
     }
     __atomic_store_n(&ended, 1, __ATOMIC_SEQ_CST);
-    shutdown(source, SHUT_RDWR);
+    /* Its writes alone, which end that read: the library closed its own
+       already, and macOS then refuses to shut both, and ends nothing. */
+    if (shutdown(source, SHUT_WR) != 0) {
+        perror("the plain reply's source did not end");
+        _exit(6);
+    }
     return NULL;
 }
 
