@@ -1,0 +1,18 @@
+// A context's field with a constant initial value never fails (11.16), so
+// one that would panic is an error where it is written, read or not.
+import std.console
+
+context Limits = {
+    ratio: Int = 1 / 0
+    small: Int8 = 100 + 100
+    sizes: Array[Int] = [1, 2] + [1]
+    plain: Int = 2 * 3
+}
+
+fn main() {
+    console.println("{Limits.plain}")
+}
+
+// expect-error: E1903 evaluating the constant would panic: it divides by zero
+// expect-error: E1903 evaluating the constant would panic: the result does not fit in its type
+// expect-error: E1903 evaluating the constant would panic: arrays of lengths 2 and 1 cannot go element by element

@@ -15462,11 +15462,12 @@ task that the rest of the program does not know.
 ## A constant is evaluated where it is declared, whatever it is inside
 
 A tuple, record, variant or collection is a constant when its parts are
-(6.5), so what would panic in one of them is `E1903` as it is alone, at
-the operation that would panic and whether the program reads the constant
-or not. The arguments of annotations are evaluated the same way. A checked
-conversion that fails gives its `err`, which is a value: `Int8(300)` is a
-constant.
+(6.5), so what would panic in one of them is `E1903` as it is alone, at the
+operation that would panic and whether the program reads the constant or
+not. The arguments of annotations are evaluated the same way, and so are
+the initial values of contexts, whose constant fields never fail (11.16). A
+checked conversion that fails gives its `err`, which is a value:
+`Int8(300)` is a constant.
 
 The default of a parameter or a field is evaluated too, but one that would
 panic stays as it is written, and panics in each call or literal that

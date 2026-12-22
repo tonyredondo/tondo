@@ -115,6 +115,13 @@ fn value_of(types: &Types, value: hir::Expr) -> Result<hir::Expr, NotConstant> {
                 (BinOp::And | BinOp::Or, _) => K::Binary(op, Box::new(left), right),
                 _ => {
                     let right = value_of(types, *right)?;
+                    // The whole shape comes before the first element (10.6).
+                    if !matches!(op, BinOp::Eq | BinOp::Ne)
+                        && let Some((a, b)) = uneven(&left, &right)
+                    {
+                        let problem = format!("arrays of lengths {a} and {b} cannot go element by element");
+                        return Err(NotConstant::Panics(span, problem));
+                    }
                     match operated(types, op, &left, &right, ty, span)? {
                         Some(kind) => kind,
                         None => K::Binary(op, Box::new(left), Box::new(right)),
@@ -152,7 +159,17 @@ fn plain(value: &hir::Expr) -> &hir::Expr {
     }
 }
 
-/// `left op right` of two values, or `None` for values of a type parameter.
+/// The lengths of the first two arrays that `left op right` pairs and that
+/// differ, however deep.
+fn uneven(left: &hir::Expr, right: &hir::Expr) -> Option<(usize, usize)> {
+    match (&plain(left).kind, &plain(right).kind) {
+        (K::Array(a), K::Array(b)) if a.len() != b.len() => Some((a.len(), b.len())),
+        (K::Array(a), K::Array(b)) => a.iter().zip(b).find_map(|(a, b)| uneven(a, b)),
+        _ => None,
+    }
+}
+
+/// `left op right` of two values whose arrays pair, or `None` for values of a type parameter.
 fn operated(
     types: &Types,
     op: BinOp,
@@ -177,11 +194,6 @@ fn operated(
         Ok(hir::Expr { kind, ty: element, span })
     };
     let elements: Option<Result<_, _>> = match (&left.kind, &right.kind) {
-        (K::Array(a), K::Array(b)) if a.len() != b.len() => {
-            let (a, b) = (a.len(), b.len());
-            let problem = format!("arrays of lengths {a} and {b} cannot go element by element");
-            return Err(NotConstant::Panics(span, problem));
-        }
         (K::Array(a), K::Array(b)) => Some(a.iter().zip(b).map(|(a, b)| one(a, b)).collect()),
         (K::Array(a), _) => Some(a.iter().map(|a| one(a, right)).collect()),
         (_, K::Array(b)) => Some(b.iter().map(|b| one(left, b)).collect()),

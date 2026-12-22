@@ -37,6 +37,9 @@ const Taken = 1 == 1 and 4 / 0 == 1
 
 const Shapes = [[1], [2]] / [[1], [1, 2]]
 
+// The whole shape is checked before the first element is divided (10.6).
+const ShapeFirst = [[1], [1]] / [[0], [1, 2]]
+
 const Below: UInt8 = 1 - 2
 
 // Said once, not again of what is made of it.
@@ -57,5 +60,6 @@ fn main() {}
 // expect-error: E1903 evaluating the constant would panic: arrays of lengths 2 and 3 cannot go element by element
 // expect-error: E1903 evaluating the constant would panic: the result does not fit in its type
 // expect-error: E1903 evaluating the constant would panic: it divides by zero
+// expect-error: E1903 evaluating the constant would panic: arrays of lengths 1 and 2 cannot go element by element
 // expect-error: E1903 evaluating the constant would panic: arrays of lengths 1 and 2 cannot go element by element
 // expect-error: E1903 evaluating the constant would panic: the result does not fit in its type

@@ -80,7 +80,12 @@ impl<'a> Checker<'a> {
                 let value = self.expr(&mut own, default, Some(field_ty));
                 let reads = self.initial_reads.take().unwrap_or_default();
                 let mut value = self.coerce(value, field_ty);
-                if self.types.has_error(value.ty) || (own.error.is_none() && constant(&self.types, &mut value)) {
+                let fixed = own.error.is_none() && constant(&self.types, &mut value);
+                if fixed {
+                    // It never fails (11.16): what would panic is `E1903`.
+                    self.evaluated(&mut value, "E1616", "a constant");
+                }
+                if fixed || self.types.has_error(value.ty) {
                     values.push((index as u32, value));
                     continue;
                 }
