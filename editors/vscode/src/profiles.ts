@@ -9,11 +9,16 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { exec, programFor, settings } from './cli';
-import { tondo } from './extension';
+import { execution } from './process';
 import { hotLines, share } from './report';
 
 /** What shows a profile: given the project's directory and the file. */
 export type ShowProfile = (dir: string, file: string) => Promise<void>;
+
+/** The page of a profile in a folder that is not trusted: `tondo` reads it,
+ *  and with it the executable that it names. */
+const UNTRUSTED =
+  '<h1>This profile opens once you trust the folder</h1><p>Tondo runs nothing in a folder that is not trusted. <em>Workspaces: Manage Workspace Trust</em>, in the command palette, trusts it, and the flame graph shows here.</p>';
 
 function folder(uri: vscode.Uri): string {
   return vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath ?? path.dirname(uri.fsPath);
@@ -126,7 +131,19 @@ export function registerProfiles(context: vscode.ExtensionContext, output: vscod
     vscode.window.onDidChangeVisibleTextEditors(decorate),
     vscode.window.registerCustomEditorProvider('tondo.profile', {
       openCustomDocument: (uri) => ({ uri, dispose() {} }),
-      resolveCustomEditor: (document, editor, token) => show(folder(document.uri), document.uri.fsPath, editor, token),
+      resolveCustomEditor: async (document, editor, token) => {
+        const [dir, file] = [folder(document.uri), document.uri.fsPath];
+        if (vscode.workspace.isTrusted) {
+          return show(dir, file, editor, token);
+        }
+        editor.webview.html = UNTRUSTED;
+        const closed = new vscode.CancellationTokenSource();
+        const trusted = vscode.workspace.onDidGrantWorkspaceTrust(() => void show(dir, file, editor, closed.token));
+        editor.onDidDispose(() => {
+          trusted.dispose();
+          closed.cancel();
+        });
+      },
     }),
     // A program profiled until it ends, in a terminal it can be stopped in.
     vscode.commands.registerCommand('tondo.profile', async (uri?: vscode.Uri) => {
@@ -140,9 +157,9 @@ export function registerProfiles(context: vscode.ExtensionContext, output: vscod
       const profile = path.join(os.tmpdir(), `tondo-profile-${process.pid}-${Date.now()}.pprof`);
       const run = settings('run', file);
       const kind = vscode.workspace.getConfiguration('tondo').get<string>('profile.kind', 'cpu');
-      const execution = new vscode.ProcessExecution(tondo(), ['profile', `--${kind}`, '--output', profile, '--', program, ...run.args], { cwd, env: run.env });
+      const profiled = execution(['profile', `--${kind}`, '--output', profile, '--', program, ...run.args], { cwd, env: run.env });
       const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(file));
-      const task = new vscode.Task({ type: 'tondo', command: 'profile' }, folder ?? vscode.TaskScope.Workspace, `profile ${path.basename(program)}`, 'tondo', execution);
+      const task = new vscode.Task({ type: 'tondo', command: 'profile' }, folder ?? vscode.TaskScope.Workspace, `profile ${path.basename(program)}`, 'tondo', profiled);
       task.presentationOptions = { focus: true, panel: vscode.TaskPanelKind.Dedicated, clear: true };
       const started = await vscode.tasks.executeTask(task);
       const ended = vscode.tasks.onDidEndTaskProcess(async (event) => {

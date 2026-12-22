@@ -7,7 +7,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { isProject } from './binary';
 import { buildFlags, exec, settings } from './cli';
-import { tondo } from './extension';
+import { execution } from './process';
 import { checked, rendered } from './report';
 
 export type Command = 'check' | 'build' | 'run' | 'test' | 'fmt' | 'watch';
@@ -42,11 +42,11 @@ export function tondoTask(command: Command, target: string, folder?: vscode.Work
           : {};
   const definition: Definition = { type: 'tondo', command, target };
   const name = `${command === 'watch' ? 'run live' : command} ${path.basename(target)}`;
-  const execution =
+  const running =
     command === 'check' || command === 'build'
       ? diagnosed(command, target, cwd)
-      : new vscode.ProcessExecution(tondo(), args, { cwd, env });
-  const task = new vscode.Task(definition, folder ?? vscode.TaskScope.Workspace, name, 'tondo', execution);
+      : execution(args, { cwd, env });
+  const task = new vscode.Task(definition, folder ?? vscode.TaskScope.Workspace, name, 'tondo', running);
   if (command === 'build' || command === 'check') {
     task.group = vscode.TaskGroup.Build;
   } else if (command === 'test') {

@@ -4,12 +4,11 @@
 // applied, applied with frames that keep the old code, needing the
 // program started again, or not applied because the files do not compile.
 
-import { ChildProcess, spawn } from 'node:child_process';
 import * as os from 'node:os';
 import * as vscode from 'vscode';
 import { exec } from './cli';
-import { tondo } from './extension';
 import * as path from 'node:path';
+import { start } from './process';
 import { HeldPanic, Reload, Shown, heldPlace, lineValues, liveHover, reloadShown, reloaded } from './report';
 
 /** A live build: a debug session of `tondo dap`, or the program of a Run
@@ -71,7 +70,7 @@ function showStays(): void {
 
 /** Expressions that say what they give as the program runs, nothing stopped,
  *  each by a `tondo eval` that goes on. */
-type Watched = { expression: string; value: string; process?: ChildProcess };
+type Watched = { expression: string; value: string; process?: ReturnType<typeof start> };
 const watched: Watched[] = [];
 const watchesChanged = new vscode.EventEmitter<void>();
 const liveWatches: vscode.TreeDataProvider<Watched> = {
@@ -95,7 +94,7 @@ async function watchOne(one: Watched): Promise<void> {
   if (!current) {
     return;
   }
-  const child = spawn(tondo(), ['eval', String(await pidOf(current)), one.expression, '--every', '1']);
+  const child = start(['eval', String(await pidOf(current)), one.expression, '--every', '1']);
   one.process = child;
   const show = (data: Buffer) => {
     const lines = data.toString().trim().split('\n');

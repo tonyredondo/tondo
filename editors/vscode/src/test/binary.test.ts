@@ -45,3 +45,25 @@ test('tondo.path may be the file, its directory or a download with its bin, from
   assert.equal(findTondo(tondo, {}, home), undefined);
   assert.match(misconfigured(download, home), /chmod \+x .*bin\/tondo/);
 });
+
+test('a relative path, in the setting or on PATH, is never tondo', () => {
+  const home = scratch();
+  const here = scratch();
+  touch(path.join(here, 'tondo'), 0o755);
+  touch(path.join(here, 'bin', 'tondo'), 0o755);
+  const before = process.cwd();
+  process.chdir(here);
+  try {
+    for (const PATH of ['.', 'bin', './bin', '', ':bin:', '~/bin']) {
+      assert.equal(findTondo('', { PATH }, home), undefined, PATH);
+    }
+    for (const configured of ['tondo', './tondo', 'bin', '"bin/tondo"', '.', '~elsewhere/tondo']) {
+      assert.equal(findTondo(configured, {}, home), undefined, configured);
+      assert.match(misconfigured(configured, home), /not an absolute path/);
+    }
+    // One after it is still found.
+    assert.equal(findTondo('', { PATH: `.:bin:${path.join(here, 'bin')}` }, home), path.join(here, 'bin', 'tondo'));
+  } finally {
+    process.chdir(before);
+  }
+});

@@ -13644,3 +13644,25 @@ each request in flight on a terminal. It draws on standard output and
 checks that one, writes `label: count` when it is no terminal, and starts a
 task for each spinner; an example's middleware could not show the status
 either. The log writes plain lines everywhere.
+
+## The editor runs nothing in a folder before it is trusted
+
+The extension started `tondo` as soon as a folder was open, trusted or not,
+and took the executable from `tondo.path`, which the folder's own
+`.vscode/settings.json` could set. A repository could so run a program of
+its own when someone opened it to read it. Even the right `tondo` runs what
+a project holds, its generators among it.
+
+The extension now says to VS Code that its support of an untrusted folder
+is `limited`: colours, snippets and icons, which are data, and no process.
+Not supporting such folders at all would have taken the colours away from
+who only wants to read. When the folder is trusted everything starts in the
+same window. `src/process.ts` is the only module that starts a process and
+asks for trust before it looks for the executable, so a new feature cannot
+forget to; a test refuses `child_process` anywhere else.
+
+Trust alone is not enough, as many turn it off. `tondo.path` and
+`tondo.via` are settings of the machine, which a folder cannot give, and
+only an absolute path is taken, from the setting or from `PATH`: a relative
+one names a file of the folder open. Whoever set `tondo.path` for one
+workspace moves it to the user settings or to a VS Code profile.

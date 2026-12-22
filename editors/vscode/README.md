@@ -6,10 +6,24 @@ debugger, the tests, live builds, and the tools of `tondo mcp` for agents.
 It needs the `tondo` executable: `sh dist/install.sh` from Tondo's
 repository installs it, and this extension in the editors it finds. The
 extension finds `tondo` on `PATH`, in `~/.cargo/bin` or in `~/.local/bin`;
-the setting `tondo.path` names another. The status bar shows its version
-and the system programs run and are debugged for, or says that it is
-missing or older than the extension, and opens the Tondo menu. *Tondo: Get Started* walks through installing it, making a
-project, running, debugging and testing it.
+the setting `tondo.path` names another, by its absolute path. The status
+bar shows its version and the system programs run and are debugged for, or
+says that it is missing or older than the extension, and opens the Tondo
+menu. *Tondo: Get Started* walks through installing it, making a project,
+running, debugging and testing it.
+
+## A folder you have not trusted
+
+`tondo` runs what a project holds: its generators and tests, and `git` and
+`curl` for its dependencies. So in Restricted Mode, where VS Code opens a
+folder you have not trusted, the extension starts no program. Files keep
+their colours, snippets and icons, the commands of Tondo are hidden, a
+`.pprof` file says that it opens once you trust the folder, and the status
+bar shows a shield that opens VS Code's page to trust it. Once you do,
+everything starts in the same window.
+
+With `security.workspace.trust.enabled` off, VS Code takes every folder as
+trusted, and so does the extension.
 
 ## What it does
 
@@ -163,8 +177,10 @@ project, running, debugging and testing it.
 ## Settings
 
 - `tondo.path`: the `tondo` executable, when it is not found by itself, or
-  the directory it is in, as a download's folder; `~` is your home.
-  Changing it starts the language server again.
+  the directory it is in, as a download's folder: an absolute path, where
+  `~` is your home. Changing it starts the language server again.
+- `tondo.via`: the command that reaches programs on another machine or in a
+  container, as `ssh host`.
 - `tondo.reloadOnSave`: whether a live build takes in its files when they
   are saved or change (on by default); off, *Tondo: Reload* does it.
 - `tondo.run.args` and `tondo.run.env`: the arguments and the variables of
@@ -178,3 +194,15 @@ project, running, debugging and testing it.
   --bench`, as `["--against", "main", "--max-regression", "5"]`.
 - `tondo.fuzz.time`: how many seconds *Fuzz Test* searches for; `0`, the
   default, until it is stopped.
+
+`tondo.path` and `tondo.via` name programs to run, so they are read from
+your user settings, or from those of the remote machine, and never from a
+folder's `.vscode/settings.json` or a `.code-workspace` file, which come
+with the repository. A relative path is not taken either, in `tondo.path`
+or in `PATH`: it would name a file of the folder open.
+
+If you set `tondo.path` for one workspace, VS Code now ignores it there.
+Move it to your user settings. For a `tondo` of its own in one project,
+make a VS Code profile (*Profiles: Create Profile…*), set `tondo.path` in
+that profile's settings and open the project's folder with it: VS Code
+remembers which profile a folder uses.

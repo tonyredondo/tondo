@@ -1,9 +1,8 @@
 // Running `tondo` and reading what it says.
 
-import { spawn } from 'node:child_process';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { tondo } from './extension';
+import { start } from './process';
 import { Place, place, programOf } from './report';
 
 /** What `tondo` printed, and how it ended. */
@@ -23,7 +22,7 @@ export function exec(
   env?: Record<string, string>,
 ): Promise<Ran> {
   return new Promise((resolve, reject) => {
-    const child = spawn(tondo(), args, { cwd, env: env && { ...process.env, ...env } });
+    const child = start(args, { cwd, env: env && { ...process.env, ...env } });
     let stdout = '';
     let stderr = '';
     let pending = '';

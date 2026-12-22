@@ -41,6 +41,17 @@ export function registerStatus(context: vscode.ExtensionContext, output: vscode.
   void show(item);
 }
 
+/** What stands for the status bar's item while the folder is not trusted:
+ *  that nothing of Tondo runs, and the way to trust it. */
+export function untrustedStatus(): vscode.StatusBarItem {
+  const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 0);
+  item.text = '$(shield) Tondo';
+  item.tooltip = 'Tondo starts once you trust this folder, as it runs what a project holds: how to trust it';
+  item.command = 'workbench.trust.manage';
+  item.show();
+  return item;
+}
+
 /** The version of `tondo`, or that it is missing or too old. */
 async function show(item: vscode.StatusBarItem): Promise<void> {
   try {

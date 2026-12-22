@@ -22,6 +22,12 @@
     "AI"
   ],
   "main": "./out/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Files have their colours, snippets and icons. `tondo` starts once the folder is trusted, as it runs what a project holds: its generators, its tests, and `git` and `curl` for its dependencies."
+    }
+  },
   "activationEvents": [
     "onLanguage:tondo",
     "workspaceContains:**/tondo.toml",
@@ -77,8 +83,9 @@
       "properties": {
         "tondo.path": {
           "type": "string",
+          "scope": "machine",
           "default": "",
-          "markdownDescription": "The `tondo` executable, or the directory it is in, as a download's `bin` or the download itself; `~` is your home. Empty: the one on `PATH`, or in `~/.cargo/bin` or `~/.local/bin`."
+          "markdownDescription": "The `tondo` executable, or the directory it is in, as a download's `bin` or the download itself; an absolute path, where `~` is your home. A folder's own settings cannot give it. Empty: the one on `PATH`, or in `~/.cargo/bin` or `~/.local/bin`."
         },
         "tondo.lsp.inlayHints": {
           "type": "boolean",
@@ -177,8 +184,9 @@
         },
         "tondo.via": {
           "type": "string",
+          "scope": "machine",
           "default": "",
-          "markdownDescription": "The command that reaches programs on another machine or in a container, as `ssh host` or `docker exec -i box`: *Pick a Process*, counters, traces, dumps and the debugger go through it."
+          "markdownDescription": "The command that reaches programs on another machine or in a container, as `ssh host` or `docker exec -i box`: *Pick a Process*, counters, traces, dumps and the debugger go through it. A folder's own settings cannot give it."
         },
         "tondo.profile.kind": {
           "type": "string",
@@ -386,538 +394,630 @@
         "command": "tondo.run",
         "title": "Run",
         "category": "Tondo",
+        "enablement": "isWorkspaceTrusted",
         "icon": "$(play)"
       },
       {
         "command": "tondo.debug",
         "title": "Debug",
         "category": "Tondo",
+        "enablement": "isWorkspaceTrusted",
         "icon": "$(debug-alt)"
       },
       {
         "command": "tondo.runLive",
         "title": "Run Live (Reloads as Files Change)",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.debugLive",
         "title": "Debug Live (Edit and Continue)",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.showTable",
         "title": "Show as Table",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.why",
         "title": "Why Does It Have This Value?",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.taskGraph",
         "title": "Show What the Tasks Wait For",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.timeline",
         "title": "Show Its Values over the Run",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.origins",
         "title": "Where Does It Come From?",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.when",
         "title": "Go to When a Condition Holds",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.diff",
         "title": "Compare with Another Moment",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.compareRecordings",
         "title": "Compare Two Recordings",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.changeSignature",
         "title": "Change Signature",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.groupParameters",
         "title": "Group Parameters Into a Type",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.extractTrait",
         "title": "Extract a Trait From Methods",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.refactor",
         "title": "Apply a Refactor",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.moveToModule",
         "title": "Move to Another Module",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.logpoint",
         "title": "Add a Logpoint to a Running Program",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.showFailures",
         "title": "Show Failures From Dumps",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.clearFailures",
         "title": "Clear Failures From Dumps",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.dumpReport",
         "title": "Open Dump Report",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.testFromDump",
         "title": "Write a Test or a Benchmark From a Dump",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.failureIssue",
         "title": "Write a Failure as an Issue",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.redactDump",
         "title": "Redact a Dump",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.readCore",
         "title": "Read a Core of the System",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.blocked",
         "title": "Show What a Running Program Waits For",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.serveDumps",
         "title": "Show the Failures of a Directory in a Browser",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.apiDiff",
         "title": "Show What Breaks the API",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.affectedTests",
         "title": "Run the Tests a Change Reaches",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.modelTests",
         "title": "Check the Models",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.lockOrderTests",
         "title": "Run the Tests Looking at the Order of Locks",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.checkTests",
         "title": "Run the Tests with Runtime Checks",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.bisectTest",
         "title": "Find the Commit That Broke a Test",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.compareDumps",
         "title": "Compare Two Dumps",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.dumpTrend",
         "title": "What Keeps Growing Over Dumps",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.reload",
         "title": "Reload the Live Program",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.restartLive",
         "title": "Restart the Live Program",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.profileTest",
         "title": "Profile Test",
         "category": "Tondo",
+        "enablement": "isWorkspaceTrusted",
         "icon": "$(flame)"
       },
       {
         "command": "tondo.benchmarkTest",
         "title": "Benchmark Test",
         "category": "Tondo",
+        "enablement": "isWorkspaceTrusted",
         "icon": "$(dashboard)"
       },
       {
         "command": "tondo.everyOrder",
         "title": "Test in Every Order",
         "category": "Tondo",
+        "enablement": "isWorkspaceTrusted",
         "icon": "$(git-compare)"
       },
       {
         "command": "tondo.fuzzTest",
         "title": "Fuzz Test",
         "category": "Tondo",
+        "enablement": "isWorkspaceTrusted",
         "icon": "$(search-fuzzy)"
       },
       {
         "command": "tondo.compareTest",
         "title": "Why It Fails Sometimes",
         "category": "Tondo",
+        "enablement": "isWorkspaceTrusted",
         "icon": "$(git-compare)"
       },
       {
         "command": "tondo.restartLanguageServer",
         "title": "Restart the Language Server",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.pickProcess",
         "title": "Pick a Running Program",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.watchCounters",
         "title": "Watch a Running Program's Counters",
         "category": "Tondo",
+        "enablement": "isWorkspaceTrusted",
         "icon": "$(pulse)"
       },
       {
         "command": "tondo.stopCounters",
         "title": "Stop Watching Counters",
         "category": "Tondo",
+        "enablement": "isWorkspaceTrusted",
         "icon": "$(debug-stop)"
       },
       {
         "command": "tondo.trace",
         "title": "Trace a Running Program (Perfetto)",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.dump",
         "title": "Dump a Running Program",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.addLiveWatch",
         "title": "Follow an Expression",
         "category": "Tondo",
+        "enablement": "isWorkspaceTrusted",
         "icon": "$(add)"
       },
       {
         "command": "tondo.removeLiveWatch",
         "title": "Stop Following",
         "category": "Tondo",
+        "enablement": "isWorkspaceTrusted",
         "icon": "$(close)"
       },
       {
         "command": "tondo.testsReached",
         "title": "Test What the Change Reaches",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.openHeldPanic",
         "title": "Go to the Panic That Waits",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.liveValues",
         "title": "Show or Hide the Values of Live Lines",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.eval",
         "title": "Evaluate in a Running Program",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.requestTimeline",
         "title": "Show the Timeline",
         "category": "Tondo",
+        "enablement": "isWorkspaceTrusted",
         "icon": "$(graph)"
       },
       {
         "command": "tondo.refreshRequests",
         "title": "Refresh Requests",
         "category": "Tondo",
+        "enablement": "isWorkspaceTrusted",
         "icon": "$(refresh)"
       },
       {
         "command": "tondo.refreshModules",
         "title": "Refresh Modules",
         "category": "Tondo",
+        "enablement": "isWorkspaceTrusted",
         "icon": "$(refresh)"
       },
       {
         "command": "tondo.moduleGraph",
         "title": "Show the Module Graph (Mermaid)",
         "category": "Tondo",
+        "enablement": "isWorkspaceTrusted",
         "icon": "$(type-hierarchy)"
       },
       {
         "command": "tondo.debugDump",
         "title": "Debug a Dump",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.menu",
         "title": "Show the Tondo Menu",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.newProject",
         "title": "New Project",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.install",
         "title": "Install tondo",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.showOutput",
         "title": "Show the Output",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.walkthrough",
         "title": "Get Started",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.updateSnapshot",
         "title": "Update Snapshot",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.profile",
         "title": "Profile",
         "category": "Tondo",
+        "enablement": "isWorkspaceTrusted",
         "icon": "$(flame)"
       },
       {
         "command": "tondo.showProfile",
         "title": "Show a Profile\u2026",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.clearProfile",
         "title": "Clear the Profile",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.showProfileInstructions",
         "title": "Show the Hot Instructions of the Profile",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.showOptimizations",
         "title": "Show the Optimizations",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.clearOptimizations",
         "title": "Clear the Optimizations",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.showMachineCode",
         "title": "Show the Machine Code of This Function",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.showSize",
         "title": "Show What the Executable Weighs",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.guide",
         "title": "Read the Guide",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.showApi",
         "title": "Show the API of a Module",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.showPrivateApi",
         "title": "Show the API of a Module, with Its Private Declarations",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.searchApi",
         "title": "Search the API",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.expand",
         "title": "Show What Each derive Expanded To",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.compact",
         "title": "Show the File in Compact Form",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.formatFolder",
         "title": "Format a Folder…",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.unreached",
         "title": "Mark What Nothing Reaches",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.exportGraph",
         "title": "Export the Module Graph",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.addDependency",
         "title": "Add a Dependency",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.removeDependency",
         "title": "Remove a Dependency",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.updateDependencies",
         "title": "Update the Dependencies",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.clean",
         "title": "Clean the Caches",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.initProject",
         "title": "Make a Project of This Folder",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.buildLibrary",
         "title": "Build a Library for C",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.bind",
         "title": "Generate Bindings for C Headers",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.targetPack",
         "title": "Write the Target Pack of This Machine",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.dumpPlugin",
         "title": "Write the Plugin for lldb or gdb",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "tondo.runCommand",
         "title": "Run a tondo Command",
-        "category": "Tondo"
+        "category": "Tondo",
+        "enablement": "isWorkspaceTrusted"
       }
     ],
     "menus": {
       "editor/title/run": [
         {
           "command": "tondo.run",
-          "when": "resourceLangId == tondo",
+          "when": "resourceLangId == tondo && isWorkspaceTrusted",
           "group": "navigation@0"
         },
         {
           "command": "tondo.debug",
-          "when": "resourceLangId == tondo",
+          "when": "resourceLangId == tondo && isWorkspaceTrusted",
           "group": "navigation@1"
         }
       ],
       "debug/variables/context": [
         {
           "command": "tondo.showTable",
-          "when": "debugType == tondo"
+          "when": "debugType == tondo && isWorkspaceTrusted"
         },
         {
           "command": "tondo.why",
-          "when": "debugType == tondo"
+          "when": "debugType == tondo && isWorkspaceTrusted"
         },
         {
           "command": "tondo.timeline",
-          "when": "debugType == tondo"
+          "when": "debugType == tondo && isWorkspaceTrusted"
         },
         {
           "command": "tondo.origins",
-          "when": "debugType == tondo"
+          "when": "debugType == tondo && isWorkspaceTrusted"
         }
       ],
       "debug/callstack/context": [
         {
           "command": "tondo.taskGraph",
-          "when": "debugType == tondo"
+          "when": "debugType == tondo && isWorkspaceTrusted"
         },
         {
           "command": "tondo.when",
-          "when": "debugType == tondo"
+          "when": "debugType == tondo && isWorkspaceTrusted"
         },
         {
           "command": "tondo.diff",
-          "when": "debugType == tondo"
+          "when": "debugType == tondo && isWorkspaceTrusted"
         }
       ],
       "editor/context": [
         {
           "command": "tondo.why",
-          "when": "inDebugMode && debugType == tondo && resourceLangId == tondo",
+          "when": "inDebugMode && debugType == tondo && resourceLangId == tondo && isWorkspaceTrusted",
           "group": "debug"
         },
         {
           "command": "tondo.timeline",
-          "when": "inDebugMode && debugType == tondo && resourceLangId == tondo",
+          "when": "inDebugMode && debugType == tondo && resourceLangId == tondo && isWorkspaceTrusted",
           "group": "debug"
         },
         {
           "command": "tondo.origins",
-          "when": "inDebugMode && debugType == tondo && resourceLangId == tondo",
+          "when": "inDebugMode && debugType == tondo && resourceLangId == tondo && isWorkspaceTrusted",
           "group": "debug"
         }
       ],
@@ -928,39 +1028,39 @@
         },
         {
           "command": "tondo.why",
-          "when": "inDebugMode && debugType == tondo"
+          "when": "inDebugMode && debugType == tondo && isWorkspaceTrusted"
         },
         {
           "command": "tondo.taskGraph",
-          "when": "inDebugMode && debugType == tondo"
+          "when": "inDebugMode && debugType == tondo && isWorkspaceTrusted"
         },
         {
           "command": "tondo.timeline",
-          "when": "inDebugMode && debugType == tondo"
+          "when": "inDebugMode && debugType == tondo && isWorkspaceTrusted"
         },
         {
           "command": "tondo.origins",
-          "when": "inDebugMode && debugType == tondo"
+          "when": "inDebugMode && debugType == tondo && isWorkspaceTrusted"
         },
         {
           "command": "tondo.when",
-          "when": "inDebugMode && debugType == tondo"
+          "when": "inDebugMode && debugType == tondo && isWorkspaceTrusted"
         },
         {
           "command": "tondo.diff",
-          "when": "inDebugMode && debugType == tondo"
+          "when": "inDebugMode && debugType == tondo && isWorkspaceTrusted"
         },
         {
           "command": "tondo.reload",
-          "when": "tondo.live"
+          "when": "tondo.live && isWorkspaceTrusted"
         },
         {
           "command": "tondo.restartLive",
-          "when": "tondo.live"
+          "when": "tondo.live && isWorkspaceTrusted"
         },
         {
           "command": "tondo.stopCounters",
-          "when": "tondo.counting"
+          "when": "tondo.counting && isWorkspaceTrusted"
         },
         {
           "command": "tondo.pickProcess",
@@ -1004,31 +1104,31 @@
         },
         {
           "command": "tondo.profile",
-          "when": "resourceLangId == tondo"
+          "when": "resourceLangId == tondo && isWorkspaceTrusted"
         },
         {
           "command": "tondo.clearProfile",
-          "when": "tondo.profiled"
+          "when": "tondo.profiled && isWorkspaceTrusted"
         },
         {
           "command": "tondo.showProfileInstructions",
-          "when": "tondo.profiled"
+          "when": "tondo.profiled && isWorkspaceTrusted"
         },
         {
           "command": "tondo.showOptimizations",
-          "when": "resourceLangId == tondo"
+          "when": "resourceLangId == tondo && isWorkspaceTrusted"
         },
         {
           "command": "tondo.clearOptimizations",
-          "when": "tondo.optimized"
+          "when": "tondo.optimized && isWorkspaceTrusted"
         },
         {
           "command": "tondo.showMachineCode",
-          "when": "resourceLangId == tondo"
+          "when": "resourceLangId == tondo && isWorkspaceTrusted"
         },
         {
           "command": "tondo.showSize",
-          "when": "resourceLangId == tondo"
+          "when": "resourceLangId == tondo && isWorkspaceTrusted"
         },
         {
           "command": "tondo.bisectTest",
@@ -1042,122 +1142,122 @@
       "view/title": [
         {
           "command": "tondo.addLiveWatch",
-          "when": "view == tondoLiveWatches",
+          "when": "view == tondoLiveWatches && isWorkspaceTrusted",
           "group": "navigation@0"
         },
         {
           "command": "tondo.refreshRequests",
-          "when": "view == tondoRequests",
+          "when": "view == tondoRequests && isWorkspaceTrusted",
           "group": "navigation@0"
         },
         {
           "command": "tondo.refreshModules",
-          "when": "view == tondoModules",
+          "when": "view == tondoModules && isWorkspaceTrusted",
           "group": "navigation@0"
         },
         {
           "command": "tondo.moduleGraph",
-          "when": "view == tondoModules",
+          "when": "view == tondoModules && isWorkspaceTrusted",
           "group": "navigation@1"
         },
         {
           "command": "tondo.watchCounters",
-          "when": "view == tondoCounters",
+          "when": "view == tondoCounters && isWorkspaceTrusted",
           "group": "navigation@0"
         },
         {
           "command": "tondo.stopCounters",
-          "when": "view == tondoCounters && tondo.counting",
+          "when": "view == tondoCounters && tondo.counting && isWorkspaceTrusted",
           "group": "navigation@1"
         }
       ],
       "view/item/context": [
         {
           "command": "tondo.removeLiveWatch",
-          "when": "viewItem == tondoLiveWatch",
+          "when": "viewItem == tondoLiveWatch && isWorkspaceTrusted",
           "group": "inline"
         },
         {
           "command": "tondo.requestTimeline",
-          "when": "viewItem == tondoRequest",
+          "when": "viewItem == tondoRequest && isWorkspaceTrusted",
           "group": "inline"
         },
         {
           "command": "tondo.moduleGraph",
-          "when": "view == tondoModules && viewItem == project",
+          "when": "view == tondoModules && viewItem == project && isWorkspaceTrusted",
           "group": "inline"
         }
       ],
       "testing/item/context": [
         {
           "command": "tondo.everyOrder",
-          "when": "controllerId == tondo"
+          "when": "controllerId == tondo && isWorkspaceTrusted"
         },
         {
           "command": "tondo.fuzzTest",
-          "when": "controllerId == tondo && testId in tondo.fuzzTests",
+          "when": "controllerId == tondo && testId in tondo.fuzzTests && isWorkspaceTrusted",
           "group": "inline"
         },
         {
           "command": "tondo.benchmarkTest",
-          "when": "controllerId == tondo && testId in tondo.benchTests",
+          "when": "controllerId == tondo && testId in tondo.benchTests && isWorkspaceTrusted",
           "group": "inline"
         },
         {
           "command": "tondo.profileTest",
-          "when": "controllerId == tondo && testId =~ /^(?!doc:)/",
+          "when": "controllerId == tondo && testId =~ /^(?!doc:)/ && isWorkspaceTrusted",
           "group": "inline"
         },
         {
           "command": "tondo.fuzzTest",
-          "when": "controllerId == tondo && testId in tondo.fuzzTests",
+          "when": "controllerId == tondo && testId in tondo.fuzzTests && isWorkspaceTrusted",
           "group": "1_run"
         },
         {
           "command": "tondo.compareTest",
-          "when": "controllerId == tondo && testId =~ /^(?!doc:|project:)/",
+          "when": "controllerId == tondo && testId =~ /^(?!doc:|project:)/ && isWorkspaceTrusted",
           "group": "1_run"
         },
         {
           "command": "tondo.benchmarkTest",
-          "when": "controllerId == tondo && testId in tondo.benchTests",
+          "when": "controllerId == tondo && testId in tondo.benchTests && isWorkspaceTrusted",
           "group": "1_run"
         },
         {
           "command": "tondo.profileTest",
-          "when": "controllerId == tondo && testId =~ /^(?!doc:)/",
+          "when": "controllerId == tondo && testId =~ /^(?!doc:)/ && isWorkspaceTrusted",
           "group": "1_run"
         },
         {
           "command": "tondo.bisectTest",
-          "when": "controllerId == tondo",
+          "when": "controllerId == tondo && isWorkspaceTrusted",
           "group": "tondo@9"
         }
       ],
       "testing/item/gutter": [
         {
           "command": "tondo.fuzzTest",
-          "when": "controllerId == tondo && testId in tondo.fuzzTests"
+          "when": "controllerId == tondo && testId in tondo.fuzzTests && isWorkspaceTrusted"
         },
         {
           "command": "tondo.benchmarkTest",
-          "when": "controllerId == tondo && testId in tondo.benchTests"
+          "when": "controllerId == tondo && testId in tondo.benchTests && isWorkspaceTrusted"
         },
         {
           "command": "tondo.profileTest",
-          "when": "controllerId == tondo && testId =~ /^(?!doc:)/"
+          "when": "controllerId == tondo && testId =~ /^(?!doc:)/ && isWorkspaceTrusted"
         }
       ],
       "testing/message/context": [
         {
           "command": "tondo.updateSnapshot",
-          "when": "testMessage == tondo.snapshot"
+          "when": "testMessage == tondo.snapshot && isWorkspaceTrusted"
         }
       ],
       "testing/message/content": [
         {
           "command": "tondo.updateSnapshot",
-          "when": "testMessage == tondo.snapshot"
+          "when": "testMessage == tondo.snapshot && isWorkspaceTrusted"
         }
       ]
     },

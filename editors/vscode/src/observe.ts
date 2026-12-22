@@ -2,14 +2,13 @@
 // them: a picker of programs to attach to, their counters in a view as
 // they change, a trace opened in Perfetto, and a dump's summary.
 
-import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { exec, via } from './cli';
-import { tondo } from './extension';
+import { start } from './process';
 import { ApiChange, Failure, apiMarks, counterRows, dumpPage, failureMarks, logpointArgs, running, traced } from './report';
 
 /** A running program, picked: its process ID, or nothing. */
@@ -51,7 +50,7 @@ class Counters implements vscode.TreeDataProvider<{ name: string; value: string 
 
 export function registerObserving(context: vscode.ExtensionContext, output: vscode.LogOutputChannel): void {
   const counters = new Counters();
-  let watching: ReturnType<typeof spawn> | undefined;
+  let watching: ReturnType<typeof start> | undefined;
   const stop = () => {
     watching?.kill();
     watching = undefined;
@@ -66,7 +65,7 @@ export function registerObserving(context: vscode.ExtensionContext, output: vsco
         return;
       }
       stop();
-      const child = spawn(tondo(), ['counters', pid, ...via(), '--json']);
+      const child = start(['counters', pid, ...via(), '--json']);
       watching = child;
       void vscode.commands.executeCommand('setContext', 'tondo.counting', true);
       let pending = '';
@@ -362,7 +361,7 @@ async function apiDiff(): Promise<void> {
 }
 
 /** The page of failures this window serves, one at a time. */
-let serving: ReturnType<typeof spawn> | undefined;
+let serving: ReturnType<typeof start> | undefined;
 
 /** The failures of a directory as a page that stays up to date. */
 async function serveDumps(): Promise<void> {
@@ -376,9 +375,9 @@ async function serveDumps(): Promise<void> {
     return;
   }
   serving?.kill();
-  const child = spawn(tondo(), ['dump', 'serve', dir]);
+  const child = start(['dump', 'serve', dir]);
   serving = child;
-  child.stdout?.once('data', (data: Buffer) => {
+  child.stdout.once('data', (data: Buffer) => {
     void vscode.env.openExternal(vscode.Uri.parse(data.toString().trim()));
   });
 }

@@ -7,14 +7,14 @@ import { randomBytes } from 'node:crypto';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { buildFlags, exec, programFor, settings, via } from './cli';
-import { tondo } from './extension';
 import { Compared, Diff, Origin, Flight, RequestRow, Requests, Table, Task, Timeline, comparedMarkdown, diffMarkdown, mermaid, needsLive, requestRow, stepRow, originsMarkdown, recordedRun, shortPlace, tableHtml, timelineHtml, debugFlags } from './report';
+import { debugAdapter, execution } from './process';
 import { tondoTask } from './tasks';
 
 export function registerDebugging(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.debug.registerDebugAdapterDescriptorFactory('tondo', {
-      createDebugAdapterDescriptor: () => new vscode.DebugAdapterExecutable(tondo(), ['dap', ...via(), ...debugFlags(buildFlags())]),
+      createDebugAdapterDescriptor: () => debugAdapter(['dap', ...via(), ...debugFlags(buildFlags())]),
     }),
     vscode.debug.registerDebugConfigurationProvider('tondo', {
       resolveDebugConfiguration: async (folder, config) => {
@@ -119,7 +119,7 @@ async function recordTheEnd(folder: vscode.WorkspaceFolder | undefined, config: 
     folder ?? vscode.TaskScope.Workspace,
     `record ${path.basename(String(config.program))}`,
     'tondo',
-    new vscode.ProcessExecution(tondo(), recordedRun(config), { cwd }),
+    execution(recordedRun(config), { cwd }),
   );
   const running = await vscode.tasks.executeTask(task);
   const ended = vscode.tasks.onDidEndTaskProcess((end) => {

@@ -5,7 +5,7 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { exec, placeOf } from './cli';
-import { tondo } from './extension';
+import { execution } from './process';
 import { apiMatches, dependencyArgs, splitArgs, unreachedMarks } from './report';
 
 /** The project of the file in view, or the first folder of the workspace. */
@@ -26,9 +26,8 @@ async function show(content: string, language: string): Promise<void> {
 
 /** Runs `tondo` in a terminal of its own, which shows what it says. */
 async function inTerminal(args: string[], cwd: string): Promise<void> {
-  const execution = new vscode.ProcessExecution(tondo(), args, { cwd });
   const name = `tondo ${args.join(' ')}`;
-  const task = new vscode.Task({ type: 'tondo', command: args[0] }, vscode.TaskScope.Workspace, name, 'tondo', execution);
+  const task = new vscode.Task({ type: 'tondo', command: args[0] }, vscode.TaskScope.Workspace, name, 'tondo', execution(args, { cwd }));
   task.presentationOptions = { focus: true, panel: vscode.TaskPanelKind.Dedicated, clear: true };
   await vscode.tasks.executeTask(task);
 }

@@ -7,7 +7,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 
-const manifest = () => {
+export const manifest = () => {
   const root = path.resolve(__dirname, '../..');
   return JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')) as {
     contributes: { commands: { command: string }[] };
@@ -18,9 +18,14 @@ const folder = () => vscode.workspace.workspaceFolders![0].uri.fsPath;
 
 // Keep the pages VS Code receives. A tab alone does not say whether its
 // editor rendered the profile or left it blank.
-const pages = new Map<string, string>();
+const panels = new Map<string, vscode.WebviewPanel>();
 
-async function activate(): Promise<void> {
+/** The page of the editor of a file, once it is given. */
+export const pageOf = (file: string) => panels.get(file)?.webview.html;
+
+/** Activates the extension, with its editors watched from before: `make`
+ *  puts in the folder what would activate it by itself. */
+export async function activated(make: () => void): Promise<void> {
   const window: Pick<typeof vscode.window, 'registerCustomEditorProvider'> = vscode.window;
   const register = window.registerCustomEditorProvider;
   window.registerCustomEditorProvider = (type, provider, options) => {
@@ -28,14 +33,22 @@ async function activate(): Promise<void> {
       const resolve = provider.resolveCustomEditor.bind(provider);
       provider.resolveCustomEditor = async (document, panel, token) => {
         await resolve(document, panel, token);
-        pages.set(document.uri.fsPath, panel.webview.html);
+        panels.set(document.uri.fsPath, panel);
       };
     }
     return register(type, provider, options);
   };
   try {
-    // Create the project here so workspaceContains cannot activate the
-    // extension before we can observe its editors.
+    make();
+    const extension = vscode.extensions.all.find((one) => one.packageJSON.name === 'tondo');
+    await extension!.activate();
+  } finally {
+    window.registerCustomEditorProvider = register;
+  }
+}
+
+async function activate(): Promise<void> {
+  await activated(() => {
     fs.mkdirSync(path.join(folder(), 'src'));
     fs.writeFileSync(path.join(folder(), 'tondo.toml'), '[package]\nname = "app"\n');
     fs.writeFileSync(path.join(folder(), 'src/main.to'), `import std.console
@@ -57,11 +70,7 @@ test slow {
     assert(fib(35) == 9227465)
 }
 `);
-    const extension = vscode.extensions.all.find((one) => one.packageJSON.name === 'tondo');
-    await extension!.activate();
-  } finally {
-    window.registerCustomEditorProvider = register;
-  }
+  });
 }
 
 /** What the window asks next is answered by these, in order. */
@@ -97,7 +106,7 @@ async function shown(command: string, answers: string[] = []): Promise<string> {
   return document.getText();
 }
 
-async function until<T>(found: () => T | undefined, what: string, seconds = 60): Promise<T> {
+export async function until<T>(found: () => T | undefined, what: string, seconds = 60): Promise<T> {
   const end = Date.now() + seconds * 1000;
   for (;;) {
     const value = found();
@@ -112,7 +121,7 @@ async function until<T>(found: () => T | undefined, what: string, seconds = 60):
 }
 
 /** What a promise gives, or a failure that names what never came. */
-async function within<T>(promise: Promise<T>, what: string, seconds = 60): Promise<T> {
+export async function within<T>(promise: Promise<T>, what: string, seconds = 60): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<never>((_, fail) => {
     timer = setTimeout(() => fail(new Error(`${what} did not come within ${seconds} s`)), seconds * 1000);
@@ -266,7 +275,7 @@ const tests: [string, () => Promise<void>][] = [
         }, 'the profile tab');
         assert.ok(tab.input instanceof vscode.TabInputCustom);
         assert.equal(tab.input.uri.fsPath, file);
-        profile(await until(() => pages.get(file), 'the saved flame graph'));
+        profile(await until(() => pageOf(file), 'the saved flame graph'));
         assert.deepEqual(fs.readFileSync(file), saved);
         await window.tabGroups.close(tab);
         await execute('tondo.showProfile');
@@ -283,7 +292,7 @@ const tests: [string, () => Promise<void>][] = [
       const file = path.join(folder(), 'broken.pprof');
       fs.writeFileSync(file, 'not a profile');
       await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(file));
-      const page = await until(() => pages.get(file), 'the profile error');
+      const page = await until(() => pageOf(file), 'the profile error');
       assert.match(page, /broken\.pprof is not a profile in pprof's format/);
       assert.doesNotMatch(page, /<svg/);
       await vscode.commands.executeCommand('workbench.action.closeActiveEditor');

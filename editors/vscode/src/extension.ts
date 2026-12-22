@@ -2,8 +2,7 @@
 // for agents, all served by the `tondo` executable.
 
 import * as vscode from 'vscode';
-import { LanguageClient, LanguageClientOptions, ServerOptions } from 'vscode-languageclient/node';
-import { findTondo, misconfigured } from './binary';
+import { Executable, LanguageClient, LanguageClientOptions } from 'vscode-languageclient/node';
 import { exec } from './cli';
 import { registerDebugging } from './debugging';
 import { registerLive } from './live';
@@ -12,8 +11,9 @@ import { registerObserving } from './observe';
 import { registerProject } from './project';
 import { registerRefactors } from './refactors';
 import { registerOptimizations } from './optimizations';
-import { registerProfiles } from './profiles';
-import { registerStatus } from './status';
+import { languageServer, toolServer } from './process';
+import { ShowProfile, registerProfiles } from './profiles';
+import { registerStatus, untrustedStatus } from './status';
 import { registerTasks } from './tasks';
 import { incompatible } from './report';
 import { Served } from './report';
@@ -23,27 +23,32 @@ let client: LanguageClient | undefined;
 /** Takes the tests the language server sends. */
 let onTests: (params: Served) => void = () => undefined;
 
-/** The `tondo` executable, or an error that says how to get it. */
-export function tondo(): string {
-  const configured = vscode.workspace.getConfiguration('tondo').get<string>('path', '');
-  const found = findTondo(configured);
-  if (!found && configured.trim()) {
-    throw new Error(`Tondo: ${misconfigured(configured)}`);
-  }
-  if (!found) {
-    throw new Error(
-      'Tondo is not installed: run `sh dist/install.sh` from its repository (Tondo: Install tondo), or set `tondo.path` to its executable.',
-    );
-  }
-  return found;
-}
-
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const output = vscode.window.createOutputChannel('Tondo', { log: true });
   context.subscriptions.push(output);
+  // A saved profile may be what brings the extension here: its page says
+  // that it waits for trust too.
+  const showProfile = registerProfiles(context, output);
+  if (vscode.workspace.isTrusted) {
+    return start(context, output, showProfile);
+  }
+  // In a folder that is not trusted there are the colours, the snippets
+  // and the icons, which VS Code reads by itself, and no process runs
+  // (process.ts). Trust starts the rest in this window.
+  const status = untrustedStatus();
+  context.subscriptions.push(
+    status,
+    vscode.workspace.onDidGrantWorkspaceTrust(() => {
+      status.dispose();
+      start(context, output, showProfile).catch((error: Error) => void vscode.window.showErrorMessage(`Tondo did not start: ${error.message}`));
+    }),
+  );
+}
+
+/** All the extension does that runs `tondo`, once the folder is trusted. */
+async function start(context: vscode.ExtensionContext, output: vscode.LogOutputChannel, showProfile: ShowProfile): Promise<void> {
   void checkVersion();
   registerStatus(context, output);
-  const showProfile = registerProfiles(context, output);
   registerOptimizations(context, output);
   onTests = registerTesting(context, output, showProfile);
   // Before the language server starts, so that a `tondo.path` fixed after
@@ -70,7 +75,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.lm.registerMcpServerDefinitionProvider('tondo', {
       provideMcpServerDefinitions: () => {
         try {
-          return [new vscode.McpStdioServerDefinition('Tondo', tondo(), ['mcp'])];
+          return [toolServer()];
         } catch {
           return [];
         }
@@ -122,14 +127,13 @@ async function checkVersion(): Promise<void> {
 }
 
 async function startClient(output: vscode.LogOutputChannel): Promise<void> {
-  let command: string;
+  let server: Executable;
   try {
-    command = tondo();
+    server = languageServer();
   } catch (error) {
     void vscode.window.showErrorMessage((error as Error).message);
     return;
   }
-  const server: ServerOptions = { command, args: ['lsp'] };
   const options: LanguageClientOptions = {
     documentSelector: [
       { scheme: 'file', language: 'tondo' },
@@ -145,7 +149,7 @@ async function startClient(output: vscode.LogOutputChannel): Promise<void> {
     await client.start();
   } catch (error) {
     client = undefined;
-    void vscode.window.showErrorMessage(`Tondo: \`${command} lsp\` did not start: ${(error as Error).message}`);
+    void vscode.window.showErrorMessage(`Tondo: \`${server.command} lsp\` did not start: ${(error as Error).message}`);
   }
 }
 
