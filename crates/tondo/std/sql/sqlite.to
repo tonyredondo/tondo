@@ -1,6 +1,7 @@
 // The SQLite driver, on the C library the runtime carries.
 
 import std.internal.sql as sqlNative
+import std.sync as __sync
 import std.url as __url
 
 fn sqliteInMemory(name: String): Bool {
@@ -32,10 +33,16 @@ fn connectSqlite(url: String): Connection ! SqlError {
     if not why.isEmpty() {
         fail SqlError.of(ErrorKind.Connection, "the SQLite database `{path}`: {why}")
     }
+    // Whether the statement reached SQLite. Until it does, the answer
+    // there is of the one before.
+    let asked = __sync.Atomic(false)
     Connection {
-        run: (statement): Outcome ! SqlError { runSqlite(opened, statement)? }
+        run: (statement): Outcome ! SqlError { runSqlite(opened, asked, statement)? }
         close: () => sqlNative.close(opened)
         interrupted: (): Int {
+            if not asked.load() {
+                return Rejected
+            }
             match sqlNative.answer(opened) {
                 1 => Accepted
                 2 => Rejected
@@ -46,13 +53,19 @@ fn connectSqlite(url: String): Connection ! SqlError {
     }
 }
 
-fn runSqlite(opened: sqlNative.Native, statement: Statement): Outcome ! SqlError {
+fn runSqlite(
+    opened: sqlNative.Native,
+    asked: __sync.Atomic[Bool],
+    statement: Statement,
+): Outcome ! SqlError {
+    asked.store(false)
     var encoded: Array[Byte] = []
     for value in statement.parameters {
         encoded.extend(encodedValue(value)?)
     }
     // Without parameters, a statement that writes may be several.
     let batch = statement.parameters.isEmpty() and not statement.operation.reads()
+    asked.store(true)
     let reply = sqlNative.run(
         opened,
         statement.text,
