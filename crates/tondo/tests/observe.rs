@@ -5019,7 +5019,8 @@ fn a_breakpoint_stops_one_task_of_a_release_build() {
         let said = std::fs::read_to_string(dir.join("errors")).unwrap_or_default();
         panic!("the program ended with the session, {status}: {said}");
     }
-    assert!(length() > before);
+    // It goes on: its other task prints, whenever the machine runs it.
+    until("a line after the session", || (length() > before).then_some(()));
     let _ = child.kill();
     let _ = child.wait();
 }
