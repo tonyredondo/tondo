@@ -5231,6 +5231,13 @@ dump. Something on the tool's side answers the debugger's protocol from that dum
 variables work as ever. It stops one task, for a bounded time, and does not step:
 stopping a service for someone who left is worse than not stopping it.
 
+It steps since 2026-11-06, by a logpoint of that task on the lines it may go on to. The
+program stops for a moment while they are written, and a busy one may not in the two
+seconds it is given, so a step can be refused. A refused step changes nothing: the task
+stands where it stood, and its stop is told again. The other way, letting the task go,
+would lose the place someone was looking at, and waiting for as long as it takes would
+hold up what the tools ask meanwhile, as one thread answers them all.
+
 ## A request is followed by inheritance
 
 A task works for the request of the task that started it, and the request keeps what
