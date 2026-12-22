@@ -4169,7 +4169,9 @@ pub enum ErrorKind {
     Check
     /// The transaction met another and has to be tried again.
     Conflict
-    /// The SQL does not read.
+    /// The SQL does not parse, or names a table, a column or a function
+    /// that does not exist. The message says which, and for SQLite the line
+    /// and the column of the text, when it can tell.
     Syntax
     /// The statement took longer than allowed.
     Timeout
@@ -4251,6 +4253,8 @@ pub type Query = {
 }
 pub type SqlError = {
     kind: ErrorKind
+    /// What the database says. It may quote a piece of the statement or of
+    /// a value, so do not show it to whoever sent the request.
     message: String
     code: String?
     constraint: String?

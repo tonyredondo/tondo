@@ -134,6 +134,9 @@ fn main(): !sql.SqlError {
         "INSERT INTO users (email) VALUES ({"x@example.com"})",
         "UPDATE users SET balance = {-1} WHERE id = {1}",
         "SELEC 1",
+        "SELECT * FROM missing",
+        "SELECT missing FROM users",
+        "SELECT missing(1)",
     ]
     for query in failures {
         match db.execute(query) {
@@ -201,6 +204,9 @@ none 3.0
 true false false false true
 false true false false true
 false false true false true
+false false false true true
+false false false true true
+false false false true true
 false false false true true
 true
 true

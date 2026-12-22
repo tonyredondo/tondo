@@ -213,7 +213,7 @@ pub unsafe extern "C" fn tondo_rt_sqlite_run(
             false => run(connection, &sql, &parameters, first_only != 0),
         };
         connection.answer.1 = Some(done.is_ok());
-        done.unwrap_or_else(|error| refused(&error))
+        done.unwrap_or_else(|error| refused(&error, &sql))
     });
     crate::arrays::byte_array_in(region, &out)
 }
@@ -397,10 +397,16 @@ fn failed(kind: u8, message: &str, code: &str, constraint: &str) -> Vec<u8> {
 
 /// An error of SQLite as one of `std.sql`, with the constraint its message
 /// names: `UNIQUE constraint failed: users.email`.
-fn refused(error: &rusqlite::Error) -> Vec<u8> {
+fn refused(error: &rusqlite::Error, text: &str) -> Vec<u8> {
     use rusqlite::ffi;
-    let message = error.to_string();
-    let Some(code) = error.sqlite_error() else { return failed(OTHER, &message, "", "") };
+    let (code, message, place) = match (error, error.sqlite_error()) {
+        // One that SQLite can place in the text, which rusqlite would quote.
+        (rusqlite::Error::SqlInputError { error, msg, sql, offset }, _) => {
+            (error, msg.clone(), place(text, sql, *offset))
+        }
+        (_, Some(code)) => (code, error.to_string(), String::new()),
+        _ => return failed(OTHER, &brief(&error.to_string()), "", ""),
+    };
     let kind = match code.extended_code {
         ffi::SQLITE_CONSTRAINT_UNIQUE | ffi::SQLITE_CONSTRAINT_PRIMARYKEY => UNIQUE,
         ffi::SQLITE_CONSTRAINT_FOREIGNKEY => FOREIGN_KEY,
@@ -408,14 +414,40 @@ fn refused(error: &rusqlite::Error) -> Vec<u8> {
         ffi::SQLITE_CONSTRAINT_CHECK => CHECK,
         _ if matches!(code.code, ffi::ErrorCode::DatabaseBusy | ffi::ErrorCode::DatabaseLocked) => CONFLICT,
         _ if matches!(code.code, ffi::ErrorCode::CannotOpen | ffi::ErrorCode::NotADatabase) => CONNECTION,
-        _ if message.contains("syntax error") || message.contains("no such") => SYNTAX,
+        // Only SQLite's own words, not those a trigger raises.
+        _ if code.extended_code & 0xff == ffi::SQLITE_ERROR
+            && ["syntax error", "no such", "unrecognized token", "incomplete input"]
+                .iter()
+                .any(|said| message.contains(said)) =>
+        {
+            SYNTAX
+        }
         _ => OTHER,
     };
     let constraint = match kind {
         UNIQUE | FOREIGN_KEY | NOT_NULL | CHECK => message.rsplit_once(": ").map_or("", |(_, name)| name),
         _ => "",
     };
-    failed(kind, &message, &code.extended_code.to_string(), constraint)
+    failed(kind, &(brief(&message) + &place), &code.extended_code.to_string(), constraint)
+}
+
+/// The start of a message's first line, as SQLite's may hold a value whole,
+/// or the rest of the text after a string never closed.
+fn brief(message: &str) -> String {
+    let line = message.lines().next().unwrap_or_default();
+    let start: String = line.chars().take(200).collect();
+    if start.len() < message.len() { start + "…" } else { start }
+}
+
+/// Where in the whole text a statement fails, which runs from its place
+/// there to the end: SQLite counts bytes from the statement's start.
+fn place(text: &str, statement: &str, offset: i32) -> String {
+    let start = [text, text.trim_end()].iter().find_map(|text| text.strip_suffix(statement)).map(str::len);
+    let before = start.and_then(|start| text.get(..start + usize::try_from(offset).ok()?));
+    before.map_or(String::new(), |before| {
+        let line = before.rsplit('\n').next().unwrap_or_default();
+        format!(" (line {}, column {})", before.matches('\n').count() + 1, line.chars().count() + 1)
+    })
 }
 
 #[cfg(test)]

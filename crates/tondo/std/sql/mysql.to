@@ -629,6 +629,7 @@ fn mysqlError(packet: Array[Byte], connecting: Bool): SqlError {
         1064 => (ErrorKind.Syntax, none)
         1146 => (ErrorKind.Syntax, none)
         1054 => (ErrorKind.Syntax, none)
+        1305 => (ErrorKind.Syntax, none)
         1317 => (ErrorKind.Timeout, none)
         3024 => (ErrorKind.Timeout, none)
         _ if connecting or number == 1045 or number == 1049 or number == 2006 or number == 2013 => (

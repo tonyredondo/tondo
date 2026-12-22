@@ -1,0 +1,72 @@
+// What SQLite cannot compile gives `Syntax`, as in PostgreSQL and MySQL:
+// text that does not parse, an unknown table, column or function. The
+// message says where in the whole text, if SQLite can tell, and does not
+// quote the statement.
+import std.console
+import std.sql
+
+fn main(): !sql.SqlError {
+    let db = sql.open("sqlite::memory:")?
+    _ = db.execute("CREATE TABLE t(v TEXT)")?
+    let secret = "'secret'"
+    for text in [
+        "SELEC {secret}",
+        "SELECT 1 FROM missing WHERE {secret} = 1",
+        "SELECT missing, {secret} FROM t",
+        "INSERT INTO t VALUES ({secret});\n  SELEC 1;\n",
+        "INSERT INTO t VALUES ({secret});\nINSERT INTO missing VALUES (1);\n",
+        "INSERT INTO t VALUES ('é'); UPDATE t\nSET missing = 1;\n",
+        "SELECT {secret}, #",
+        "SELECT {secret}, 'open",
+        "SELECT 1, 'open\n{secret}\n",
+        "SELECT {secret} FROM",
+        "SELECT missing({secret})",
+        "SELECT v FROM t ORDER BY v COLLATE missing",
+    ] {
+        match db.execute(sql.raw(text)) {
+            ok(_) => panic("ran {text}")
+            err(error) => {
+                assert(not error.message.contains("secret"), "{error}")
+                console.println("{error.kind} {error.code} {error}")
+            }
+        }
+    }
+    // With a parameter it goes another way to SQLite.
+    match db.query[String]("\nSELECT missing FROM t WHERE v = {secret}") {
+        ok(_) => panic("ran")
+        err(error) => console.println("{error.kind} {error.code} {error}")
+    }
+    // A message can hold a value, and then only its start.
+    match db.query[String?]("SELECT json_extract({"{{}}"}, {"x".repeat(1000)})") {
+        ok(_) => panic("ran")
+        err(error) => assert(
+            error.message.length() == 201 and error.message.endsWith("…"),
+            "{error}",
+        )
+    }
+    // The words of a trigger are not SQLite's.
+    _ =
+        db.execute(
+            "CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT RAISE(ABORT, 'no such user'); END",
+        )?
+    match db.execute("INSERT INTO t VALUES ({secret})") {
+        ok(_) => panic("ran")
+        err(error) => console.println("{error.kind} {error.code} {error}")
+    }
+    db.close()
+}
+
+// expect-stdout: Syntax some(1) near "SELEC": syntax error (line 1, column 1)
+// expect-stdout: Syntax some(1) no such table: missing
+// expect-stdout: Syntax some(1) no such column: missing (line 1, column 8)
+// expect-stdout: Syntax some(1) near "SELEC": syntax error (line 2, column 3)
+// expect-stdout: Syntax some(1) no such table: missing
+// expect-stdout: Syntax some(1) no such column: missing
+// expect-stdout: Syntax some(1) unrecognized token: "#" (line 1, column 18)
+// expect-stdout: Syntax some(1) unrecognized token: "'open" (line 1, column 18)
+// expect-stdout: Syntax some(1) unrecognized token: "'… (line 2, column 8)
+// expect-stdout: Syntax some(1) incomplete input
+// expect-stdout: Syntax some(1) no such function: missing (line 1, column 8)
+// expect-stdout: Syntax some(257) no such collation sequence: missing
+// expect-stdout: Syntax some(1) no such column: missing (line 2, column 8)
+// expect-stdout: Other some(1811) no such user
