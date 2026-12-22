@@ -1,0 +1,50 @@
+// `Request.saveTo` does the same with the body that arrives and with one
+// that a middleware gives on: it makes the folders of the file, replaces
+// what the file had and says how many bytes it wrote. The request's limit
+// is on what arrives, not on the bytes given.
+
+import std.console
+import std.fs
+import std.http
+import std.path
+
+fn main(): !(http.HttpError | fs.FsError) {
+    let directory = fs.createTemporaryDirectory()?
+    var app = http.App()
+    app.use(
+        (request, next) => match request.query("body") ?? "" {
+            "given" => next(request.withBody(request.bytes()?))?
+            "given-limited" => next(request.withBody(request.bytes()?).limitBody(4))?
+            "arrives-limited" => next(request.limitBody(4))?
+            _ => next(request)?
+        },
+    )
+    app.put(
+        "/*path",
+        (request) {
+            let file = path.join(directory, request.param("path"))
+            http.Reply.text("{request.saveTo(file)?} bytes, [{fs.readText(file) ?? "none"}]")
+        },
+    )
+    fs.writeText(path.join(directory, "there"), "a longer text than the body")?
+    let client = app.client()
+    for body in ["arrives", "given", "arrives-limited", "given-limited"] {
+        for name in ["{body}/new/file", "there"] {
+            let answer = match client.put("/{name}?body={body}", body: http.Body.text("content")) {
+                ok(response) => "{response.status()} {response.text()?}"
+                err(http.HttpError.Status(response)) => "{response.status()}"
+                err(error) => "{error}"
+            }
+            console.println("{name}, {body}: {answer}")
+        }
+    }
+}
+
+// expect-stdout: arrives/new/file, arrives: 200 7 bytes, [content]
+// expect-stdout: there, arrives: 200 7 bytes, [content]
+// expect-stdout: given/new/file, given: 200 7 bytes, [content]
+// expect-stdout: there, given: 200 7 bytes, [content]
+// expect-stdout: arrives-limited/new/file, arrives-limited: 413
+// expect-stdout: there, arrives-limited: 413
+// expect-stdout: given-limited/new/file, given-limited: 200 7 bytes, [content]
+// expect-stdout: there, given-limited: 200 7 bytes, [content]

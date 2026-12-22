@@ -17,8 +17,12 @@ fn main(): !(http.HttpError | fs.FsError) {
     var app = http.App()
     app.use((request, next) => next(request.withBody("given".bytes()))?)
     app.uploads("/files", directory)
+    app.put(
+        "/save/*path",
+        request => http.Reply.text("{request.saveTo(path.join(directory, request.param("path")))?}"),
+    )
     let client = app.client()
-    for route in ["/files"] {
+    for route in ["/files", "/save"] {
         fs.writeText(file, "before and after")?
         fs.setPermissions(file, 0o640)?
         var held = fs.open(file, fs.OpenMode.Read)?
@@ -34,3 +38,5 @@ fn main(): !(http.HttpError | fs.FsError) {
 
 // expect-stdout: /files: held [before and after], now [given], mode kept true
 // expect-stdout: /files: refused true, [file, folder] [kept]
+// expect-stdout: /save: held [before and after], now [given], mode kept true
+// expect-stdout: /save: refused true, [file, folder] [kept]
