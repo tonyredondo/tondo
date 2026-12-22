@@ -488,6 +488,7 @@ pub unsafe extern "C" fn tondo_rt_channel_send(sender: *mut SenderObject, value:
         tools::channel_used(SENDING, c as *const ChannelObject as usize);
         if stops() {
             drop_unsent(c, value);
+            crate::panics::start_noted();
             return;
         }
         lock(&c.lock);
@@ -517,6 +518,7 @@ pub unsafe extern "C" fn tondo_rt_channel_send(sender: *mut SenderObject, value:
             c.sending.remove(&mut waiter);
             unlock(&c.lock);
             drop_unsent(c, value);
+            crate::panics::start_noted();
             return;
         }
         match std::ptr::read_volatile(&waiter.state) {
@@ -543,6 +545,7 @@ pub unsafe extern "C" fn tondo_rt_channel_offer(sender: *mut SenderObject, value
         let c = &mut *(*sender).channel;
         if stops() {
             drop_unsent(c, value);
+            crate::panics::start_noted();
             return SHUT;
         }
         lock(&c.lock);
@@ -575,6 +578,7 @@ pub unsafe extern "C" fn tondo_rt_channel_offer(sender: *mut SenderObject, value
             c.sending.remove(&mut waiter);
             unlock(&c.lock);
             drop_unsent(c, value);
+            crate::panics::start_noted();
             return SHUT;
         }
         match std::ptr::read_volatile(&waiter.state) {

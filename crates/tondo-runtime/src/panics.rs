@@ -369,16 +369,26 @@ struct Stop {
 /// A `recover` a task runs: the owner of the tasks started in it, made
 /// with the first, and how many `within`s the task ran as it entered it,
 /// which says whether the grace of a cleanup's `within` (11.15) holds the
-/// panics of its tasks: those of a `recover` around that `within`.
+/// panics of its tasks: those of a `recover` around that `within`. With how
+/// many `defer`s it ran and frames it unwound, which say as much of the
+/// cleanup it runs now.
 pub(crate) struct Recovering {
     owner: Option<Arc<Owner>>,
     within: usize,
+    deferring: u32,
+    paused: usize,
 }
 
 impl Recovering {
     /// Whether the grace of the `within` at `level` holds its panics.
     fn graced(&self, level: usize) -> bool {
         self.within <= level
+    }
+
+    /// Whether it is around the cleanup the task runs, if it runs one,
+    /// which then holds its panics as it does a cancellation (11.15).
+    fn around_cleanup(&self, task: &Task) -> bool {
+        self.deferring < task.deferring || self.paused < task.paused.len()
     }
 }
 
@@ -453,12 +463,15 @@ pub(crate) fn deliver(task: &Task, mut panic: Box<Record>) -> (Box<Record>, bool
 /// The panic a task of one of its `recover`s delivered goes on in the
 /// running task, which unwinds from here.
 fn take_alarm(task: &mut Task) {
-    // In a cleanup, it waits in its `recover`: a wait that meets it takes
-    // it (`delivered_in_cleanup`), or the `recover` reports it as it ends.
     // One that unwinds goes on alone: it may stop before their `recover`.
-    if !task.paused.is_empty() || task.unwinding.is_some() || !task.alarm.load(Ordering::Acquire) {
+    if task.unwinding.is_some() || !task.alarm.load(Ordering::Acquire) {
         return;
     }
+    // In a cleanup, the panics of the `recover`s around it wait for it to
+    // end, as a cancellation does, unless a wait of it ended at once: then
+    // it ends there (11.15). While another unwinds, that wait takes it
+    // (`delivered_in_cleanup`), or its `recover` reports it as it ends.
+    let cut = task.cut && task.paused.is_empty();
     // Under the grace of a `within`, the panics of the `recover`s around it
     // wait for it to end, as a cancellation does, whose deadline alone ends
     // its waits (11.15); those of one entered inside it go on (15.9).
@@ -469,24 +482,47 @@ fn take_alarm(task: &mut Task) {
         .iter()
         .rev()
         .filter(|recovering| level.is_none_or(|level| !recovering.graced(level)))
+        .filter(|recovering| cut || !recovering.around_cleanup(task))
         .find_map(|recovering| recovering.owner.as_ref()?.state().panic.take());
     calm(task);
     if let Some(panic) = delivered {
-        rethrow(panic, false);
+        unwind_from(task, panic);
     }
+}
+
+/// The running task unwinds from a panic of a task of one of its
+/// `recover`s, which that one stops, in the cleanups of another too, where
+/// it is reported as every panic is (15.7).
+fn unwind_from(task: &mut Task, panic: Box<Record>) {
+    if !task.paused.is_empty() {
+        panic.print(false, true);
+    }
+    task.unwinding = Some(panic);
+    crate::tasks::attend(true);
 }
 
 /// Whether a task of a `recover` the running task entered inside the
 /// `within` that gives it grace delivered a panic: the grace does not hold
 /// it, and a wait ends at it as it would outside (15.9).
 pub(crate) fn alarmed_in_grace(task: &Task) -> bool {
-    let Some(level) = task.grace else { return false };
-    task.alarm.load(Ordering::Acquire)
-        && task
-            .recovers
-            .iter()
-            .filter(|recovering| !recovering.graced(level))
-            .any(|recovering| recovering.owner.as_ref().is_some_and(|owner| owner.state().panic.is_some()))
+    task.grace.is_some() && alarmed_by(task).is_some()
+}
+
+/// Whether the panic that ends a wait of the task is of a `recover` around
+/// the `defer` it runs, which then ends too (11.15).
+pub(crate) fn alarmed_around(task: &Task) -> bool {
+    alarmed_by(task).is_some_and(|recovering| recovering.around_cleanup(task))
+}
+
+/// The innermost `recover` with the panic of a task of its that no grace
+/// holds, which goes on first (`take_alarm`).
+fn alarmed_by(task: &Task) -> Option<&Recovering> {
+    if !task.alarm.load(Ordering::Acquire) {
+        return None;
+    }
+    let holds = |recovering: &&Recovering| recovering.owner.as_ref().is_some_and(|owner| owner.state().panic.is_some());
+    let graced = |recovering: &Recovering| task.grace.is_some_and(|level| recovering.graced(level));
+    task.recovers.iter().rev().filter(|recovering| !graced(recovering)).find(holds)
 }
 
 /// After a wait for a task whose panic went to its `recover`: the wait has
@@ -699,7 +735,7 @@ pub extern "C" fn tondo_rt_unwinding() -> u8 {
         task.expired = false;
         crate::tasks::attend(false);
         if task.unwinding.is_none()
-            && let Some(&(_, owner, _)) = task.withins.last()
+            && let Some(&crate::tasks::Within { setter: owner, .. }) = task.withins.last()
         {
             let (code, message, location) = (String::new(), String::new(), String::new());
             let context = Vec::new();
@@ -858,8 +894,8 @@ pub(crate) fn defer_runs() {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_recover_enter() {
     if let Some(task) = task() {
-        let within = task.withins.len();
-        task.recovers.push(Recovering { owner: None, within });
+        let (within, deferring, paused) = (task.withins.len(), task.deferring, task.paused.len());
+        task.recovers.push(Recovering { owner: None, within, deferring, paused });
     }
 }
 
@@ -869,7 +905,10 @@ pub extern "C" fn tondo_rt_recover_enter() {
 pub extern "C" fn tondo_rt_recover_end() -> u8 {
     let Some(task) = task() else { return 0 };
     if let Some(panic) = task.recovers.last().and_then(|recovering| recovering.owner.as_ref()?.close()) {
-        rethrow(panic, false);
+        match task.unwinding.is_some() {
+            true => rethrow(panic, false),
+            false => unwind_from(task, panic),
+        }
     }
     take_alarm(task);
     match task.unwinding.take() {

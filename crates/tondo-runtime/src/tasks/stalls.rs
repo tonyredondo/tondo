@@ -1,7 +1,7 @@
 //! `TONDO_RT_STALLS`, a seed, with `TONDO_CHECK_SCHEDULER` (toolchain 7.17):
 //! one thread at a time stops where the seed says, as a busy machine
 //! deschedules one thread while the others run, where the cases' runner
-//! stops every thread at once (`TONDO_CASES_STALLS`). Ten places, none on
+//! stops every thread at once (`TONDO_CASES_STALLS`). Eleven places, none on
 //! the path a task's wake takes: the monitor before it looks, the monitor
 //! between reading a held worker's count and marking it, a worker that
 //! took a task from the queue every worker takes from, or from another
@@ -11,8 +11,10 @@
 //! ended a process's stages, before it looks whether they were reaped, a
 //! worker that claimed the network's wait at a pick, before it polls, a
 //! task that starts another under limits, once it took their places, one
-//! woken for such a place, before it tries again, and a task that stops at
-//! a breakpoint, once its tool heard of it, before it waits to be told.
+//! woken for such a place, before it tries again, a task that stops at a
+//! breakpoint, once its tool heard of it, before it waits to be told, and one
+//! whose statement SQLite ran, before it asks whether that ended the
+//! transaction.
 //! Each thread stops three times at most.
 //!
 //! With `TONDO_RT_STALLS_NOTE`, a directory, the monitor leaves there an
@@ -82,10 +84,15 @@ pub(crate) enum Point {
     /// of those a look for a deadlock knows: the look may list the system's
     /// threads as this one ends (`threads::may_call_back`).
     End,
+    /// A task whose statement SQLite ran in a transaction, in the `defer`
+    /// that notes how it went, before it asks whether the transaction ended:
+    /// a panic may reach a `recover` of the task meanwhile, or a cancel come
+    /// (`tondo_rt_sqlite_ended`).
+    Ended,
 }
 
 /// Every point, in order.
-const POINTS: [Point; 11] = [
+const POINTS: [Point; 12] = [
     Point::Look,
     Point::Mark,
     Point::Take,
@@ -97,6 +104,7 @@ const POINTS: [Point; 11] = [
     Point::Woken,
     Point::Told,
     Point::End,
+    Point::Ended,
 ];
 
 impl Point {
@@ -107,7 +115,8 @@ impl Point {
     /// and then, a task ends a process's stages seldom, a worker looks at
     /// the network at a pick now and then, a task takes a place of a limit
     /// now and then, one is woken for a place now and then, one stops at a
-    /// breakpoint seldom, and a thread ends once.
+    /// breakpoint seldom, a thread ends once, and a statement ends in a
+    /// transaction now and then.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -121,6 +130,7 @@ impl Point {
             Point::Woken => 8,
             Point::Told => 4,
             Point::End => 4,
+            Point::Ended => 8,
         }
     }
 
@@ -138,6 +148,7 @@ impl Point {
             Point::Woken => "woken",
             Point::Told => "told",
             Point::End => "end",
+            Point::Ended => "ended",
         }
     }
 }
@@ -236,7 +247,7 @@ pub(crate) fn here(point: Point) {
 
 thread_local! {
     /// This thread's passes at each point, and the stops it has made.
-    static PASSES: Cell<[u64; 11]> = const { Cell::new([0; 11]) };
+    static PASSES: Cell<[u64; POINTS.len()]> = const { Cell::new([0; POINTS.len()]) };
     static STOPPED: Cell<u32> = const { Cell::new(0) };
 }
 

@@ -913,6 +913,7 @@ pub unsafe extern "C" fn tondo_rt_barrier_new(parties: i64, location: *const Str
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_barrier_wait(barrier: *mut BarrierObject) -> u8 {
     if stops() {
+        crate::panics::start_noted();
         return 0;
     }
     unsafe {
@@ -931,6 +932,7 @@ pub unsafe extern "C" fn tondo_rt_barrier_wait(barrier: *mut BarrierObject) -> u
             lock(&b.lock);
             b.arrived.retain(|&w| w != Arc::as_ptr(&wait));
             unlock(&b.lock);
+            crate::panics::start_noted();
         }
         0
     }

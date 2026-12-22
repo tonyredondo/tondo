@@ -1,0 +1,40 @@
+// A `defer` of an ordinary exit is inside its `within` when the task is
+// cancelled: its waits go on until the deadline, as when the cancellation
+// came before (language 11.15), and what follows the `within` runs too. The
+// loop ends when it sees the cancellation; the deadline only bounds a hang.
+import std.console
+import std.tasks
+import std.time
+
+fn noop() {}
+
+fn work(inside: Sender[Unit]) {
+    defer console.println("the other cleanup ran")
+    defer {
+        let ended =
+            within time.seconds(60) {
+                inside.send(())
+                for not tasks.cancelled() {
+                    tasks.checkpoint()
+                }
+                (spawn noop()).wait()
+                time.sleep(time.milliseconds(1))
+                "its waits"
+            }
+        console.println("the cleanup did {ended ?? "nothing"}")
+    }
+    console.println("used")
+}
+
+fn main() {
+    let (inside, seen) = channel[Unit](1)
+    let job = spawn work(inside)
+    _ = seen.receive()
+    job.cancel()
+    console.println("cancelled")
+}
+
+// expect-stdout: used
+// expect-stdout: the cleanup did its waits
+// expect-stdout: the other cleanup ran
+// expect-stdout: cancelled

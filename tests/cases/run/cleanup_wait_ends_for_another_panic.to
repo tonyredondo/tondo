@@ -1,0 +1,71 @@
+// While a panic unwinds a block, a second task of it panics, and a wait of a
+// cleanup, outside any `within`, ends at once and that `defer` with it
+// (language 11.15): a `send` on a full channel, a sleep and a barrier, as the
+// waits that give a value. What a `send` had is not sent, and nothing after it
+// runs. The other cleanups do. Before, the code after such a wait went on as if
+// it had been done.
+import std.console
+import std.sync
+import std.time
+
+fn first() {
+    panic("the first")
+}
+
+// Panics as it ends, when told or as the block that unwinds cancels it.
+fn second(gate: Receiver[Unit]) {
+    defer panics()
+    _ = gate.receive()
+}
+
+fn panics() {
+    panic("the second")
+}
+
+fn trial(name: String, wait: fn()) {
+    let (_kept, never) = channel[Unit](1)
+    let outcome =
+        recover {
+            let (go, gate) = channel[Unit](1)
+            let _late = spawn second(gate)
+            defer console.println("{name}: the other cleanup ran")
+            defer {
+                go.send(())
+                wait()
+                console.println("{name}: went on after the wait")
+            }
+            let _early = spawn first()
+            _ = never.receive()
+        }
+    match outcome {
+        ok(_) => console.println("{name}: ended")
+        err(stopped) => console.println("{name}: {stopped.message}")
+    }
+}
+
+fn main() {
+    let (log, read) = channel[Int](1)
+    log.send(1)
+    let full = log.copy()
+    trial("a send", () => full.send(2))
+    log.close()
+    for value in read {
+        console.println("in the channel: {value}")
+    }
+    trial("a sleep", () => time.sleep(time.hours(1)))
+    let barrier = sync.Barrier(2)
+    trial(
+        "a barrier",
+        () {
+            _ = barrier.wait()
+        },
+    )
+}
+
+// expect-stdout: a send: the other cleanup ran
+// expect-stdout: a send: the first
+// expect-stdout: in the channel: 1
+// expect-stdout: a sleep: the other cleanup ran
+// expect-stdout: a sleep: the first
+// expect-stdout: a barrier: the other cleanup ran
+// expect-stdout: a barrier: the first

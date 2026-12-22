@@ -5,6 +5,7 @@
 //! made, so tasks share them without locks.
 
 use super::{RefHeader, Release, Str};
+use crate::tasks::Within;
 use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -510,8 +511,8 @@ fn base() -> Instant {
 /// of the block that spawned it (11.17).
 fn deadline() -> Option<Instant> {
     let task = unsafe { crate::tasks::current().as_ref() }?;
-    if let Some(&(at, ..)) = task.withins.last() {
-        return Some(at);
+    if let Some(within) = task.withins.last() {
+        return Some(within.at);
     }
     match task.inherited.load(Ordering::Acquire) {
         u64::MAX => None,
@@ -533,8 +534,8 @@ pub extern "C" fn tondo_rt_within_enter(limit: i64) {
     let at = crate::tasks::clock_now() + Duration::from_nanos(limit.max(0) as u64);
     let level = task.withins.len();
     let held = match task.withins.last() {
-        Some(&(outer, owner, system)) if outer <= at => (outer, owner, system),
-        _ => (at, level, 0),
+        Some(outer) if outer.at <= at => Within::new(outer.at, outer.setter, outer.system),
+        _ => Within::new(at, level, 0),
     };
     task.withins.push(held);
     crate::tasks::within_starts(task, level);
@@ -550,8 +551,8 @@ pub extern "C" fn tondo_rt_sql_cleanup_deadline(limit: i64) {
     let Some(level) = task.withins.len().checked_sub(1) else { return };
     crate::tasks::within_ends(task, level);
     let at = crate::tasks::clock_now() + Duration::from_nanos(limit.max(0) as u64);
-    task.withins[level] = (at, level, 0);
-    crate::tasks::cleanup_grace(task, level);
+    task.withins[level] = Within::new(at, level, 0);
+    crate::tasks::within_starts(task, level);
 }
 
 /// The block of a `within` ends: a deadline of its that passed with no
@@ -563,7 +564,7 @@ pub extern "C" fn tondo_rt_within_leave() {
     let Some(task) = (unsafe { crate::tasks::current().as_mut() }) else { return };
     let level = task.withins.len().saturating_sub(1);
     crate::tasks::within_ends(task, level);
-    if task.withins.pop().is_some_and(|(_, owner, _)| owner == level) && task.expired {
+    if task.withins.pop().is_some_and(|within| within.setter == level) && task.expired {
         task.expired = false;
         crate::tasks::attend(false);
     }

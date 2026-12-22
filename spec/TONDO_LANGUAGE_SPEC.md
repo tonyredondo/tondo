@@ -4306,7 +4306,8 @@ está, así que el estado compartido queda como debe. Una espera que sí
 necesita termina al instante, salvo la de sus propias tareas, que se
 cancelan y se esperan, y con ella termina ese `defer`; los siguientes se
 ejecutan. Las esperas de un `within` en el que entra un `defer` de la
-tarea cancelada, o una función que llama, siguen hasta su plazo (11.17):
+tarea cancelada, o una función que llama, siguen hasta su plazo (11.17), también
+si la cancelación llega cuando el `defer` ya ha entrado en él:
 así una limpieza que necesita esperar, como el último envío de un tracer al
 recibir `SIGTERM`, dice cuánto tiempo tiene. Si la tarea a la que espera acabó
 cancelada sin un valor que dar, como al terminar el programa, la espera acaba
@@ -4316,6 +4317,9 @@ no termina sus esperas: aguarda, como la cancelación, a que el `within`
 termine. El de un `recover` en el que se entra
 dentro del `within` sí las termina, como fuera de una limpieza (15.9): detiene
 la tarea en cuanto puede, a más tardar en su siguiente espera, que no da nada.
+En cualquier `defer`, también en el de una salida ordinaria, el pánico de una
+tarea de un `recover` que rodea a ese `defer` hace lo mismo que una cancelación,
+y sigue cuando el `defer` termina.
 Cuando `cancel()` regresa, la tarea ya terminó.
 
 En un `defer` de la tarea cancelada, `tasks.checkpoint()` no la detiene, pero
@@ -4324,8 +4328,9 @@ sigue cediendo su worker como en cualquier otro sitio, y `tasks.cancelled()` da
 ambos como la cancelación de su bloque: `checkpoint()` sale hasta el `within`, que
 da `err(TimedOut)`, y `cancelled()` da `true` dentro del bloque y `false` después.
 Una tarea cuyo `recover` tiene un pánico que transmitir (15.9) lo transmite en su
-`checkpoint()`, como en una espera, y `cancelled()` da `false`: cancelada es una
-cancelación o un plazo vencido, nada más. Con `--schedules`, cada `checkpoint()`
+`checkpoint()`, como en una espera; en un `defer` al que ese `recover` rodea,
+aguarda a que el `defer` termine. `cancelled()` da `false` entonces: cancelada es
+una cancelación o un plazo vencido, nada más. Con `--schedules`, cada `checkpoint()`
 es un punto donde puede caer una cancelación y donde la tarea puede ceder el
 paso; un orden no la deja seguir más de mil pasos seguidos mientras otra tarea
 puede ir (8.10 de la especificación de testing), como el runtime no la deja

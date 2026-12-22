@@ -1,0 +1,32 @@
+// A cleanup of an ordinary exit already waits inside a `within` when SIGTERM
+// comes: the program waits for it until its deadline, past the seconds it
+// gives the tasks of a program that ends (language 11.11), as when the signal
+// came first (sigterm_cleanup_time.to). A flush of five and a half seconds
+// within a minute ends before the program does.
+import std.console
+import std.env
+import std.process
+import std.time
+
+fn ends(go: Receiver[Unit]) {
+    _ = go.receive()
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+}
+
+fn main() {
+    let (go, gate) = channel[Unit](1)
+    let _signal = spawn ends(gate)
+    defer {
+        _ =
+            within time.minutes(1) {
+                go.send(())
+                time.sleep(time.milliseconds(5500))
+                console.println("flushed after five seconds")
+            }
+    }
+    console.println("used")
+}
+
+// expect-stdout: used
+// expect-stdout: flushed after five seconds
+// expect-exit: 143

@@ -1,0 +1,92 @@
+// A `recover` in a `defer` stops the panic of a task of its own, whose wait
+// ended for it, and the `defer` goes on whole: a panic that comes later, of a
+// `recover` around it, or a cancellation, ends its waits and not what needs
+// none (language 11.15). Before, that `defer` ended at its next check, as if
+// the wait had ended for them. The cancellation finds it outside any `within`,
+// which would begin anew. The deadline only bounds a hang.
+import std.console
+import std.sync
+import std.tasks
+import std.time
+
+fn boom(go: Receiver[Unit]) {
+    _ = go.receive()
+    panic("of the block")
+}
+
+fn own() {
+    panic("of the cleanup's own")
+}
+
+fn noop() {}
+
+// Its wait ends for the panic of its own task, which it stops.
+fn stopsItsOwn() {
+    let (_kept, never) = channel[Unit](1)
+    let stopped =
+        recover {
+            let _own = spawn own()
+            _ = never.receive()
+        }
+    console.println("stopped its own: {stopped.isErr()}")
+}
+
+// What needs no wait: atomics, a free lock and a channel with room.
+fn finishes(name: String) {
+    let count = sync.Atomic(0)
+    let lock = sync.Mutex(0)
+    let (sender, receiver) = channel[Int](1)
+    _ = count.add(1)
+    lock.set(1)
+    sender.send(1)
+    _ = count.add(lock.get())
+    _ = count.add(receiver.receive() ?? 0)
+    console.println("{name}: {count.load()} of 3")
+}
+
+fn cleans(go: Sender[Unit], limit: tasks.Limit) {
+    stopsItsOwn()
+    _ =
+        within time.seconds(60) {
+            go.send(())
+            within limit { (spawn noop()).wait() }
+        }
+    finishes("a panic")
+}
+
+fn cleansCancelled(inside: Sender[Unit]) {
+    stopsItsOwn()
+    inside.send(())
+    for not tasks.cancelled() {
+        tasks.checkpoint()
+    }
+    finishes("a cancellation")
+}
+
+fn work(inside: Sender[Unit]) {
+    defer cleansCancelled(inside)
+}
+
+fn main() {
+    let outer =
+        recover {
+            let (go, gate) = channel[Unit](1)
+            let limit = tasks.limit(1)
+            let _job = within limit { spawn boom(gate) }
+            defer cleans(go, limit)
+        }
+    match outer {
+        ok(_) => console.println("the block ended")
+        err(stopped) => console.println("stopped: {stopped.message}")
+    }
+    let (inside, seen) = channel[Unit](1)
+    let job = spawn work(inside)
+    _ = seen.receive()
+    job.cancel()
+}
+
+// expect-stdout: stopped its own: true
+// expect-stdout: a panic: 3 of 3
+// expect-stdout: stopped: of the block
+// expect-stdout: stopped its own: true
+// expect-stdout: a cancellation: 3 of 3

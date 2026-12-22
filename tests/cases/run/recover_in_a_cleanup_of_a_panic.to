@@ -1,0 +1,51 @@
+// A `recover` entered in a cleanup, while a panic unwinds, stops the panic
+// of its own code and of its own tasks, waited for or not, as anywhere
+// (language 15.9): it gave `ok` when a task nobody waited for had failed.
+// The first panic goes on after the cleanups.
+import std.console
+
+fn boom(): Int {
+    panic("the cleanup's task")
+}
+
+fn told[T](name: String, outcome: T ! Panic) {
+    match outcome {
+        ok(_) => console.println("{name}: ok")
+        err(stopped) => console.println("{name}: {stopped.message}")
+    }
+}
+
+fn left() {
+    told(
+        "left",
+        recover {
+            let _job = spawn boom()
+            console.println("started")
+        },
+    )
+}
+
+fn waited() {
+    told("waited", recover { (spawn boom()).wait() })
+}
+
+fn own() {
+    told("own", recover { panic("the cleanup's own") })
+}
+
+fn work() {
+    defer left()
+    defer waited()
+    defer own()
+    panic("first")
+}
+
+fn main() {
+    told("work", recover { work() })
+}
+
+// expect-stdout: own: the cleanup's own
+// expect-stdout: waited: the cleanup's task
+// expect-stdout: started
+// expect-stdout: left: the cleanup's task
+// expect-stdout: work: first

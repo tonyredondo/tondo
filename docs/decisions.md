@@ -14836,3 +14836,38 @@ forms, and `Database.transaction` rolls back in one.
 
 testing/models/tests/recover.to holds the rule, and finds each of the
 five faults when it is put back.
+
+## A defer holds a task's panic as it holds a cancellation
+
+The panic of a task of a `recover` stopped the block's task also inside
+its `defer`s, when they ran on an ordinary exit. A cleanup that needed no
+wait was left at its first check, so what it gave back or counted out was
+not. A `within` in it gave its waits their time only against a panic or a
+cancellation that came before the `within`: one that came during it cut
+them, and a rollback sent to a database was abandoned. The same cleanup
+was whole or not by when another task failed.
+
+In any `defer`, that panic now does what a cancellation does (11.15). What
+needs no wait is done; a wait that needs one ends at once, and that
+`defer` with it; the waits of a `within` go on until its deadline; and the
+panic goes on when the `defer` ends. A `within` in a `defer` says that its
+waits have grace as it starts, whether or not anything asks the task to
+stop yet. Each `recover` keeps how deep in cleanups it was entered, which
+tells the ones around a `defer`, whose panics wait, from those entered in
+it, whose panics do not. With one of each there, the one that does not wait
+ends the wait, whichever came first. The `within` of a `defer` that runs
+inside that of another gives its waits its own time, and the other has its
+back as it ends.
+
+That also mends a `recover` entered in a cleanup while a panic unwinds: it
+gave `ok` when a task of its had failed and nobody waited for it. It gives
+that panic, reported too, as every panic in a cleanup is (15.7).
+
+The end of the program still waits for the `within` of a cancelled task's
+cleanup alone. A `defer` with a long deadline in a task that nobody
+cancels must not make every program that fails wait that long.
+
+defer_holds_a_task_panic.to, within_cancelled_while_it_waits.to,
+recover_in_a_cleanup_of_a_panic.to, within_in_a_deeper_defer.to,
+defer_after_its_own_recover.to and cleanup_wait_ends_for_another_panic.to
+hold it.

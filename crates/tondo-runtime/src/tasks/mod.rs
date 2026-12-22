@@ -167,10 +167,10 @@ pub(crate) struct Task {
     cleanups: Vec<(Cleanup, usize)>,
     /// The `defer`s it runs, nested: in them a cancelled task still does
     /// what needs no wait (11.15).
-    deferring: u32,
+    pub(crate) deferring: u32,
     /// In those `defer`s, a wait ended at once because the task is
     /// cancelled: the code unwinds to the `defer` that runs.
-    cut: bool,
+    pub(crate) cut: bool,
     /// It shows its contexts for a log: a `Display` of theirs that logs too
     /// shows none. The task's, not the thread's, as one may wait meanwhile.
     pub(crate) showing: bool,
@@ -220,15 +220,15 @@ pub(crate) struct Task {
     /// until a `with` changes them.
     pub(crate) context: super::contexts::Held,
     /// The deadlines of the `within` blocks it runs (language 11.17),
-    /// innermost last: the one that holds, the nearest, and the index of the
-    /// block that set it.
-    pub(crate) withins: Vec<(Instant, usize, u64)>,
+    /// innermost last.
+    pub(crate) withins: Vec<Within>,
     /// The limits of tasks it runs within and the places it holds (11.17),
     /// a box of them or null: one word, which a program that made no
     /// limit never looks at, and which needs nothing to drop.
     pub(crate) limits: *mut Limits,
-    /// The `within` entered in a `defer` of the cancelled task, whose waits
-    /// go on until its deadline (11.15): its level among `withins`.
+    /// The `within` entered in the innermost `defer` that entered one, whose
+    /// waits go on until its deadline if the task is cancelled (11.15): its
+    /// level among `withins`.
     pub(crate) grace: Option<usize>,
     /// The deadline of the block that spawned it, which it reads and does
     /// not keep (`contexts::deadline_nanos`).

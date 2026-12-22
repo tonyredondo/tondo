@@ -1,0 +1,88 @@
+// A `within` in a `defer` gives its waits until its own deadline also when it
+// runs inside the `within` of another `defer` (language 11.15): the panic of a
+// task of a `recover` between the two waits for it, as a rollback's does that
+// a cleanup needs. As it ends, the one around it has its time again, with what
+// is left of it. Before, the outer one's was the only one, and a panic from
+// inside it ended the inner one's waits. The deadlines only bound a hang.
+import std.console
+import std.tasks
+import std.time
+
+fn boom(go: Receiver[Unit]) {
+    _ = go.receive()
+    panic("of the inner block")
+}
+
+fn noop() {}
+
+// Returns once the panic is in its `recover`, and waits for it: the task that
+// panics holds the only place of `limit` until then.
+fn delivered(limit: tasks.Limit) {
+    within limit { (spawn noop()).wait() }
+}
+
+fn rollsBack(go: Sender[Unit], limit: tasks.Limit) {
+    let ended =
+        within time.seconds(60) {
+            go.send(())
+            delivered(limit)
+            "rolled back"
+        }
+    console.println(ended ?? "not rolled back")
+}
+
+fn saves(go: Sender[Unit], limit: tasks.Limit) {
+    defer rollsBack(go, limit)
+    console.println("saved")
+}
+
+fn cleans() {
+    let ended =
+        within time.seconds(60) {
+            let inner =
+                recover {
+                    let (go, gate) = channel[Unit](1)
+                    let limit = tasks.limit(1)
+                    let _task = within limit { spawn boom(gate) }
+                    saves(go, limit)
+                    console.println("went on")
+                }
+            match inner {
+                ok(_) => console.println("the inner block ended")
+                err(stopped) => console.println("stopped: {stopped.message}")
+            }
+            // The outer one's time, once the inner one's is over.
+            (spawn noop()).wait()
+            time.sleep(time.milliseconds(1))
+            "waited"
+        }
+    console.println("the outer one {ended ?? "ended at once"}")
+}
+
+fn work(inside: Sender[Unit]) {
+    defer cleans()
+    inside.send(())
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    // In an ordinary exit, and in a task that was cancelled.
+    if not tasks.cancelled() {
+        defer cleans()
+    }
+    let (inside, seen) = channel[Unit](1)
+    let job = spawn work(inside)
+    _ = seen.receive()
+    job.cancel()
+    console.println("cancelled")
+}
+
+// expect-stdout: saved
+// expect-stdout: rolled back
+// expect-stdout: stopped: of the inner block
+// expect-stdout: the outer one waited
+// expect-stdout: saved
+// expect-stdout: rolled back
+// expect-stdout: stopped: of the inner block
+// expect-stdout: the outer one waited
+// expect-stdout: cancelled

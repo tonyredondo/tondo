@@ -7,9 +7,10 @@ use super::*;
 /// How long a panic waits for the other tasks to run their cleanups.
 pub(super) const PANIC_GRACE: Duration = Duration::from_secs(5);
 
-/// The furthest deadline of a `within` that a cleanup of a cancelled task
-/// entered, which has until then (11.15), in nanoseconds after `EPOCH`: a
-/// program that ends waits for it beyond `PANIC_GRACE`.
+/// The furthest deadline of a `within` of a cleanup, each counted where its
+/// task is cancelled (`grace_counts`), which has until then (11.15), in
+/// nanoseconds after `EPOCH`: a program that ends waits for it beyond
+/// `PANIC_GRACE`.
 pub(super) static GRACED: AtomicU64 = AtomicU64::new(0);
 pub(super) static EPOCH: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
 

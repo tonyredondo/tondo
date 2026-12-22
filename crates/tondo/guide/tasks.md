@@ -306,7 +306,9 @@ fn main() {
 block's next wait ends, its `defer`s run and its tasks are cancelled, and
 the result is `err(time.TimedOut)`. In the `defer`s of a cancelled task,
 as on SIGTERM, a wait ends at once, but one inside a `within` goes on until
-its deadline: a library's `stop()` that sends what it has left wraps the
+its deadline, also when the cancel comes while it waits. The panic of
+another task of the block does the same in any `defer`: it lets the `defer`
+end first. A library's `stop()` that sends what it has left wraps the
 send in `within time.seconds(5) { ... }`, and `defer tracer.stop()` is all
 its caller writes.
 

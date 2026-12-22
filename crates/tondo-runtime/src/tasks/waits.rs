@@ -189,7 +189,7 @@ impl Wait {
         tools::note(|| "b\n".to_string());
         // The deadline of a `within` ends the wait when it passes, as a
         // cancellation would, and the task unwinds to it (11.17).
-        if let Some(&(at, ..)) = task.withins.last() {
+        if let Some(&Within { at, .. }) = task.withins.last() {
             let now = clock_now();
             match at.checked_duration_since(now).filter(|left| !left.is_zero()) {
                 Some(left) => {
@@ -210,6 +210,7 @@ impl Wait {
             CANCELLED
         } else {
             task.waiting = self;
+            grace_counts(task);
             unlock(&task.waiting_lock);
             // A panic that grace does not hold ends the wait as it would
             // outside (15.9). One delivered from now on claims the wait
@@ -230,8 +231,9 @@ impl Wait {
         // In a `defer`, the code that waited unwinds to it; but under the
         // grace of a `within` the wait ended at its deadline, and the code
         // unwinds to that `within`, after which the `defer` goes on (11.15).
-        if fired == CANCELLED && task.deferring > 0 && task.grace.is_none() {
-            task.cut = true;
+        // A panic that the grace does not hold ends a `defer` inside it.
+        if fired == CANCELLED {
+            cuts(task);
         }
         fired
     }
@@ -456,13 +458,16 @@ pub extern "C" fn tondo_rt_sleep(nanos: i64) {
     if cancelled() {
         // A sleep always waits: in a `defer` too, it ends at once.
         if let Some(task) = unsafe { current().as_mut() } {
-            task.cut |= task.deferring > 0;
+            cuts(task);
         }
+        crate::panics::start_noted();
         return;
     }
     let wait = Wait::new();
     add_timer(Duration::from_nanos(nanos as u64), wait.clone(), 0);
-    wait.block();
+    if wait.block() == CANCELLED {
+        crate::panics::start_noted();
+    }
 }
 
 #[cfg(test)]

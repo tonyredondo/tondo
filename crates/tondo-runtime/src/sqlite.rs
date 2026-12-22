@@ -236,6 +236,7 @@ pub extern "C" fn tondo_rt_sqlite_answer(object: *mut NativeObject, number: i64)
 /// conflict or a trigger rolled back.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_sqlite_ended(object: *mut NativeObject) -> u8 {
+    crate::tasks::stalls::here(crate::tasks::stalls::Point::Ended);
     let Some(Database::Open(connection)) = native::get::<Database>(object) else { return 0 };
     let connection = connection.lock().unwrap_or_else(|e| e.into_inner());
     u8::from(connection.as_ref().is_some_and(|connection| connection.db.is_autocommit()))

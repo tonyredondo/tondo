@@ -1,0 +1,43 @@
+// A task is cancelled while a cleanup of it waits inside a `within`: that wait
+// goes on until what it waits for comes (language 11.15). With one worker, the
+// task has parked by the time that `main` runs again and cancels it, and the
+// gate opens only once `main` waits for it to end.
+import std.console
+import std.sync
+import std.time
+
+fn work(inside: Sender[Unit], gate: Receiver[String]) {
+    defer console.println("the other cleanup ran")
+    defer {
+        let given =
+            within time.seconds(60) {
+                inside.send(())
+                gate.receive() ?? "nothing"
+            }
+        console.println("the cleanup was given {given ?? "no time"}")
+    }
+}
+
+fn opens(cancelling: sync.Atomic[Bool], go: Sender[String]) {
+    for not cancelling.load() {
+        time.sleep(time.milliseconds(1))
+    }
+    go.send("its value")
+}
+
+fn main() {
+    let (inside, seen) = channel[Unit](1)
+    let (go, gate) = channel[String](1)
+    let cancelling = sync.Atomic(false)
+    let _opener = spawn opens(cancelling, go)
+    let job = spawn work(inside, gate)
+    _ = seen.receive()
+    cancelling.store(true)
+    job.cancel()
+    console.println("cancelled")
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-stdout: the cleanup was given its value
+// expect-stdout: the other cleanup ran
+// expect-stdout: cancelled

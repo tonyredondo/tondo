@@ -1,0 +1,60 @@
+// A task of the program panics just as SQLite ends a transaction by itself:
+// its `recover` is around the statement, inside the callback, which then
+// writes again. The transaction knows that it is over, as the `defer` that
+// notes it holds that panic until it ends (language 11.15), and no row stays.
+// That `defer` is held where it asks SQLite, which leaves the file `ended`
+// there: the task panics once it sees it, and the hold ends once that panic is
+// in its `recover`, as the task has the only place of `limit` until then.
+import std.fs
+import std.sql
+import std.tasks
+
+const Path = "ended-panic.db"
+const Held = "ended"
+
+fn watch() {
+    for not fs.exists(Held) {
+        tasks.checkpoint()
+    }
+    panic("the transaction ended")
+}
+
+fn noop() {}
+
+fn frees(limit: tasks.Limit) {
+    within limit { (spawn noop()).wait() }
+    _ = fs.remove(Held)
+}
+
+fn main(): !sql.SqlError {
+    _ = fs.remove(Path)
+    _ = fs.remove(Held)
+    let db = sql.open("sqlite:{Path}")?
+    _ = db.execute("CREATE TABLE t(v INTEGER UNIQUE)")?
+    _ = db.execute("INSERT INTO t VALUES (1)")?
+    let result = db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO t VALUES (2)")?
+            let stopped =
+                recover {
+                    let limit = tasks.limit(1)
+                    let _job = within limit { spawn watch() }
+                    let _frees = spawn frees(limit)
+                    assert(tx.execute("INSERT OR ROLLBACK INTO t VALUES (1)").isErr())
+                }
+            assert(stopped.isErr())
+            assert(tx.execute("INSERT INTO t VALUES (3)").isErr(), "wrote on its own")
+        },
+    )
+    assert(result.isErr(), "committed what SQLite had undone")
+    assert(db.query[Int]("SELECT v FROM t")? == [1])
+    db.close()
+    _ = fs.remove(Path)
+}
+
+// expect-env: TONDO_CHECK_SCHEDULER=1
+// expect-env: TONDO_RT_STALLS_HOLD=ended 1
+// expect-env: TONDO_RT_STALLS_NOTE=.
+// expect-no-schedule: an order runs one worker, which the hold keeps from the others
+// expect-no-replay: a recorded run has one worker, which the hold keeps from the others
+// expect-exit: 0

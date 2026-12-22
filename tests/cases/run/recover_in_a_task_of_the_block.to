@@ -1,0 +1,93 @@
+// The tasks of a block are inside it, so a `recover` in one of them does not
+// stop the panic of another task of that block, which it waited for: it
+// unwinds, and the `recover` of the block gives the panic, once (language
+// 15.9). The same with a `recover` between the two, whose task waits for one
+// of the block around it: that one goes on. A task holds the only place of a
+// limit until it ended, so whoever takes the place next goes on after it: the
+// task that runs the block's `recover` waits so in a cleanup, which holds the
+// panic, for the task whose `recover` it is about. Before, both gave `err`
+// with a panic that was not theirs. The deadline only bounds a hang.
+import std.console
+import std.tasks
+import std.time
+
+fn boom(go: Receiver[Unit]): String {
+    _ = go.receive()
+    panic("of a task of the block")
+}
+
+fn recovers(job: Join[String]) {
+    match recover { job.wait().length() } {
+        ok(length) => console.println("the waiter got {length}")
+        err(stopped) => console.println("the waiter stopped: {stopped.message}")
+    }
+}
+
+fn waits(job: Join[String]) {
+    console.println("the waiter got {job.wait()}")
+}
+
+// A block of its own, in a task of the block around it, that goes on once its
+// waiter ended.
+fn between(job: Join[String], go: Sender[Unit]) {
+    let outcome =
+        recover {
+            let limit = tasks.limit(1)
+            let _waiter = within limit { spawn waits(job) }
+            go.send(())
+            within limit { (spawn noop()).wait() }
+            tasks.checkpoint()
+        }
+    match outcome {
+        ok(_) => console.println("the one between ended")
+        err(stopped) => console.println("the one between stopped: {stopped.message}")
+    }
+}
+
+fn noop() {}
+
+// Goes on once the task that holds the only place of `limit` ended, whatever
+// panic the block has by then.
+fn holds(limit: tasks.Limit) {
+    defer {
+        _ = within time.seconds(60), limit { (spawn noop()).wait() }
+    }
+}
+
+fn said(name: String, outcome: !Panic) {
+    match outcome {
+        ok(_) => console.println("{name}: ended")
+        err(stopped) => console.println("{name}: {stopped.message}")
+    }
+}
+
+fn main() {
+    let (_kept, never) = channel[Unit](1)
+    said(
+        "a recover in the waiter",
+        recover {
+            let (go, gate) = channel[Unit](1)
+            let limit = tasks.limit(1)
+            let job = spawn boom(gate)
+            let _waiter = within limit { spawn recovers(job) }
+            go.send(())
+            holds(limit)
+            _ = never.receive()
+        },
+    )
+    said(
+        "a recover between them",
+        recover {
+            let (go, gate) = channel[Unit](1)
+            let limit = tasks.limit(1)
+            let job = spawn boom(gate)
+            let _between = within limit { spawn between(job, go) }
+            holds(limit)
+            _ = never.receive()
+        },
+    )
+}
+
+// expect-stdout: a recover in the waiter: of a task of the block
+// expect-stdout: the one between ended
+// expect-stdout: a recover between them: of a task of the block

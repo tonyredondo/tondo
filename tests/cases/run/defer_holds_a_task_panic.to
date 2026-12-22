@@ -1,0 +1,136 @@
+// In any `defer`, also of an ordinary exit, the panic of a task of a
+// `recover` around it does what a cancellation does (language 11.15): what
+// needs no wait is done, the waits of a `within` go on until its deadline,
+// whether the panic came before the `defer` or while they wait, a wait
+// outside one ends that `defer` alone, and the panic goes on when the
+// `defer` ends. A `recover` in it does not take that panic for its own.
+// The task that panics holds the only place of `limit` until it ends, after
+// its panic went to the `recover`: whoever takes the place next knows that
+// it is there. The deadlines only bound a hang.
+import std.console
+import std.sync
+import std.tasks
+import std.time
+
+fn boom(go: Receiver[Unit]) {
+    _ = go.receive()
+    panic("of the block")
+}
+
+fn noop() {}
+
+// A block whose task panics when told, and the limit that says it has.
+type Block = {
+    go: Sender[Unit]
+    limit: tasks.Limit
+}
+
+fn trial(name: String, work: fn(Block)) {
+    let outcome =
+        recover {
+            let (go, gate) = channel[Unit](1)
+            let limit = tasks.limit(1)
+            let _job = within limit { spawn boom(gate) }
+            work(Block { go, limit })
+            console.println("{name}: went on")
+        }
+    match outcome {
+        ok(_) => console.println("{name}: ok")
+        err(stopped) => console.println("{name}: {stopped.message}")
+    }
+}
+
+// Returns once the panic is in its `recover`, and waits for it in a `within`.
+fn delivered(limit: tasks.Limit) {
+    within limit { (spawn noop()).wait() }
+}
+
+fn counts(count: sync.Atomic[Int]) {
+    _ = count.add(1)
+    _ = count.add(1)
+    console.println("counted {count.load()}")
+}
+
+fn main() {
+    let (stay, never) = channel[Unit](1)
+    trial(
+        "needs no wait",
+        (block) {
+            let count = sync.Atomic(0)
+            defer {
+                _ =
+                    within time.seconds(60) {
+                        block.go.send(())
+                        delivered(block.limit)
+                    }
+                counts(count)
+            }
+            console.println("used")
+        },
+    )
+    trial(
+        "before the defer",
+        (block) {
+            let limit = block.limit
+            defer {
+                let ended =
+                    within time.seconds(60) {
+                        delivered(limit)
+                        "its wait"
+                    }
+                console.println("the cleanup did {ended ?? "nothing"}")
+            }
+            block.go.send(())
+            _ = never.receive()
+        },
+    )
+    trial(
+        "while it waits",
+        (block) {
+            defer {
+                let ended =
+                    recover {
+                        within time.seconds(60) {
+                            block.go.send(())
+                            delivered(block.limit)
+                            "its wait"
+                        }
+                    }
+                match ended {
+                    ok(done) => console.println("the cleanup did {done ?? "nothing"}")
+                    err(stopped) => console.println("the cleanup took {stopped.message}")
+                }
+            }
+            console.println("used")
+        },
+    )
+    trial(
+        "a wait with no within",
+        (block) {
+            defer console.println("the other cleanup ran")
+            defer {
+                _ =
+                    within time.seconds(60) {
+                        block.go.send(())
+                        delivered(block.limit)
+                    }
+                _ = never.receive()
+                console.println("the wait gave nothing")
+            }
+            console.println("used")
+        },
+    )
+    stay.close()
+}
+
+// expect-stdout: used
+// expect-stdout: counted 2
+// expect-stdout: needs no wait: of the block
+// expect-stdout: the cleanup did its wait
+// expect-stdout: before the defer: of the block
+// expect-stdout: used
+// expect-stdout: the cleanup did its wait
+// expect-stdout: while it waits: of the block
+// expect-stdout: used
+// expect-stdout: the other cleanup ran
+// expect-stdout: a wait with no within: of the block

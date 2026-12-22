@@ -808,10 +808,14 @@ cancelled, cleaned up: true
   as taking a free lock or sending to a channel with room, so shared state
   is left right. A wait there ends at once, unless it is inside a
   `within`, which gives it until its deadline ([Contexts and
-  deadlines](14-contexts.md)). If the task it waits for was cancelled too,
-  as when the program ends, that task has no value to give, so the wait
-  ends, and the `defer` with it. One that gives `Unit` lacks nothing: a
-  `defer` that waits for its workers and then flushes does both.
+  deadlines](14-contexts.md)), also when the cancel comes while it waits. If
+  the task it waits for was cancelled too, as when the program ends, that
+  task has no value to give, so the wait ends, and the `defer` with it. One
+  that gives `Unit` lacks nothing: a `defer` that waits for its workers and
+  then flushes does both.
+- The panic of a task of a `recover` does the same in any `defer` inside
+  that block, also one that runs as a function returns: the `defer` ends
+  first, and then the panic goes on.
 - Ctrl-C and `SIGTERM` cancel `main`, so a program's own cleanup is the
   same code whether it ends by itself or is told to. A program that wants
   to decide what they do takes them as [signals](#signals).
@@ -913,9 +917,9 @@ after the block: false
 - `cancelled()` is `true` for the first two, and only while they hold: once
   the `within` whose deadline passed has ended, the task goes on and it is
   `false` again. A panic is no cancel.
-- In the `defer`s of a cancelled task a checkpoint does not stop it, so a
-  cleanup runs to its end. It still gives its worker to tasks that wait, as
-  below.
+- In a `defer` a checkpoint does not stop a cancelled task, nor one with a
+  panic to pass on to a `recover` around that `defer`, so a cleanup runs to
+  its end. It still gives its worker to tasks that wait, as below.
 - A deadline is seen at a checkpoint up to a tick of the system's clock
   late, which is one to ten milliseconds by the system, and never early.
 - Under `tondo test --schedules`, every checkpoint is a place where the

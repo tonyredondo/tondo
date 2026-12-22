@@ -25,31 +25,56 @@ pub(super) fn halted(task: &Task) -> bool {
         || task.expired
 }
 
-/// A `within` starts at `level` among the task's: in a `defer` of a
-/// cancelled task, its waits go on until its deadline.
-pub(crate) fn within_starts(task: &mut Task, level: usize) {
-    let cancelled = task.cancelled.load(Ordering::Acquire) || task.alarm.load(Ordering::Acquire);
-    if cancelled {
-        cleanup_grace(task, level);
+/// A `within` that a task runs (11.17).
+pub(crate) struct Within {
+    /// The deadline that holds, the nearest, and the index among the task's
+    /// of the block that set it.
+    pub(crate) at: Instant,
+    pub(crate) setter: usize,
+    /// That deadline in the system's clock, once asked (`past_deadline`).
+    pub(crate) system: u64,
+    /// When it gave the task its grace: how many `defer`s ran, and the grace
+    /// there was, which comes back as it ends.
+    gave: Option<(u32, Option<usize>)>,
+}
+
+impl Within {
+    pub(crate) fn new(at: Instant, setter: usize, system: u64) -> Within {
+        Within { at, setter, system, gave: None }
     }
 }
 
-/// Protect a bounded cleanup's waits, including when a cancellation
-/// arrives after SQL has already sent a rollback to the driver.
-pub(crate) fn cleanup_grace(task: &mut Task, level: usize) {
-    if task.deferring > 0 && task.grace.is_none() {
+/// A `within` starts at `level` among the task's: in a `defer`, its waits
+/// go on until its deadline, whether the task is cancelled by now or while
+/// they wait. In a `defer` that runs inside the `within` of another, it
+/// takes that one's grace, as what is between them no longer ends its waits.
+pub(crate) fn within_starts(task: &mut Task, level: usize) {
+    let gave = |level: usize| task.withins[level].gave.map_or(0, |(deferring, _)| deferring);
+    if task.deferring > task.grace.map_or(0, gave) {
+        task.withins[level].gave = Some((task.deferring, task.grace));
         task.grace = Some(level);
         // Code that enters it was not cut short: what a `recover` ended was.
         task.cut = false;
-        let until = task.withins[level].0.saturating_duration_since(*EPOCH);
+        grace_counts(task);
+    }
+}
+
+/// The end of the program waits for the `within` that gives a cancelled
+/// task grace: said where the task enters it, waits in it or is cancelled
+/// in a wait of it, whichever comes last.
+pub(super) fn grace_counts(task: &Task) {
+    if let Some(level) = task.grace
+        && task.cancelled.load(Ordering::SeqCst)
+    {
+        let until = task.withins[level].at.saturating_duration_since(*EPOCH);
         GRACED.fetch_max(until.as_nanos().min(u64::MAX as u128) as u64, Ordering::SeqCst);
     }
 }
 
 /// The `within` at `level` ended, and the grace it gave with it.
 pub(crate) fn within_ends(task: &mut Task, level: usize) {
-    if task.grace.is_some_and(|graced| graced >= level) {
-        task.grace = None;
+    if let Some((_, former)) = task.withins.get_mut(level).and_then(|within| within.gave.take()) {
+        task.grace = former;
     }
 }
 
@@ -65,6 +90,20 @@ pub(crate) fn stops() -> bool {
 /// `stops`, for the running task already read.
 pub(crate) fn stops_task(task: *mut Task) -> bool {
     attended() && unsafe { task.as_ref() }.is_some_and(|task| halted(task) && task.deferring == 0)
+}
+
+/// A wait of the running task ended with nothing to give. In a `defer` the
+/// code that waited unwinds to it, unless what ended the wait comes from
+/// inside the `defer` and goes only that far: the panic of a task of a
+/// `recover` there, or the deadline of a `within`.
+pub(super) fn cuts(task: &mut Task) {
+    if task.deferring == 0 {
+        return;
+    }
+    let around = task.grace.is_none() && (task.cancelled.load(Ordering::Acquire) || task.expired);
+    if around || crate::panics::alarmed_around(task) {
+        task.cut = true;
+    }
 }
 
 /// A `defer` starts to run.
@@ -186,18 +225,18 @@ fn past_deadline(task: &mut Task) -> bool {
     }
     let Some(entry) = task.withins.last_mut() else { return false };
     if ahead() != 0 {
-        return clock_now() >= entry.0;
+        return clock_now() >= entry.at;
     }
-    if entry.2 == 0 {
+    if entry.system == 0 {
         let now = Instant::now();
         // Asked first past it: past, without the coarse clock, which may
         // lag the exact one by a tick and so see it a tick after the ask.
-        if entry.0 <= now {
+        if entry.at <= now {
             return true;
         }
-        entry.2 = monotonic(false) + entry.0.saturating_duration_since(now).as_nanos() as u64;
+        entry.system = monotonic(false) + entry.at.saturating_duration_since(now).as_nanos() as u64;
     }
-    monotonic(true) >= entry.2
+    monotonic(true) >= entry.system
 }
 
 /// `tasks.checkpoint()`, in a program that entered a deadline or when the
@@ -274,7 +313,16 @@ pub(super) unsafe fn cancel_task(task: *mut Task) {
         // Every step of a task is one that this could come before.
         touch(t.name as usize);
         lock_unseen(&t.waiting_lock);
-        let woken = if t.waiting.is_null() || t.grace.is_some() { None } else { (*t.waiting).claim(CANCELLED) };
+        // Its `within`s are read only while it waits, which it leaves only
+        // under this lock.
+        let woken = match t.waiting.is_null() {
+            true => None,
+            false if t.grace.is_some() => {
+                grace_counts(t);
+                None
+            }
+            false => (*t.waiting).claim(CANCELLED),
+        };
         unlock(&t.waiting_lock);
         deliver_all(woken);
     }
