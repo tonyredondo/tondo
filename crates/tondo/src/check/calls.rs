@@ -3138,16 +3138,26 @@ impl<'a> Checker<'a> {
     /// of a context's field (11.16): one of `Name`, two of `Type.Name` and
     /// `Request.user`, and three of `io.IoLimits.Default`, a constant of a type
     /// of the module's companion. None when the whole path names a function of
-    /// the type, which a call takes before a constant or a field of its name.
+    /// the type, which a call takes before a constant or a field of its name,
+    /// or a method of a context that has no such field.
     fn value_named(&mut self, cx: &FnCx, segments: &[ast::Ident]) -> Option<usize> {
+        self.value_in(cx, segments).filter(|&named| named < segments.len() || self.function_named(segments).is_none())
+    }
+
+    /// The same, whatever function of the type has the name.
+    fn value_in(&mut self, cx: &FnCx, segments: &[ast::Ident]) -> Option<usize> {
         let [first, rest @ ..] = segments else { return None };
         if self.lookup(cx, &first.name).is_some() || self.visible_capture(cx, &first.name) {
             return None;
         }
+        // What a context has nothing for is a field misspelt.
+        let missing = self.missing_field(segments)
+            && (self.function_named(segments).is_some() || self.given_method(segments).is_some());
         let constant = |name: &str| matches!(self.names.get(name), Some(ModuleName::Const(_)));
-        let named = match (self.names.get(&first.name), rest) {
-            (Some(ModuleName::Const(_)), _) => return Some(1),
-            (_, [name, ..]) if constant(&format!("{}.{}", first.name, name.name)) || self.is_context(&first.name) => 2,
+        Some(match (self.names.get(&first.name), rest) {
+            (Some(ModuleName::Const(_)), _) => 1,
+            (_, [name, ..]) if constant(&format!("{}.{}", first.name, name.name)) => 2,
+            (_, [_, ..]) if self.is_context(&first.name) && !missing => 2,
             (Some(&ModuleName::Module(hosted)), [owner, name, ..])
                 if Self::companions(hosted)
                     .iter()
@@ -3156,36 +3166,113 @@ impl<'a> Checker<'a> {
                 3
             }
             _ => return None,
-        };
-        (named < segments.len() || self.function_named(segments).is_none()).then_some(named)
+        })
     }
 
-    /// The function a path names: `Type.name`, or `io.IoLimits.name` of a
-    /// type of the module's companion.
+    /// The type that owns what a path names: `Type` of `Type.name`, or
+    /// `io.IoLimits` of `io.IoLimits.name`, a type of the module's companion.
+    fn owner_named(&mut self, segments: &[ast::Ident]) -> Option<Ty> {
+        match segments {
+            [owner, _] => self.type_named(&owner.name).or_else(|| self.intrinsic_owner(&owner.name)),
+            [module, owner, _] => self.module_type(&module.name, &owner.name),
+            _ => None,
+        }
+    }
+
+    /// The function a path names, of those a type declares.
     pub(super) fn function_named(&mut self, segments: &[ast::Ident]) -> Option<FnId> {
-        let (name, owner) = segments.split_last()?;
-        let owner = match owner {
-            [owner] => self.type_named(&owner.name)?,
-            [module, owner] => self.module_type(&module.name, &owner.name)?,
-            _ => return None,
-        };
+        let owner = self.owner_named(segments)?;
         let owner = self.owner_key(owner);
-        self.methods.get(&(owner, name.name.clone())).copied()
+        self.methods.get(&(owner, segments.last()?.name.clone())).copied()
+    }
+
+    /// How the method that a path names takes its `self`, of those a trait
+    /// gives the type, as `display`. One without `self` is no method. Whether
+    /// a generic type has a trait depends on its arguments, which the name
+    /// does not say.
+    fn given_method(&mut self, segments: &[ast::Ident]) -> Option<ast::Mode> {
+        let (owner, name) = (self.owner_named(segments)?, &segments.last()?.name);
+        let mut open = Vec::new();
+        self.types.params_in(owner, &mut open);
+        let givers: Vec<usize> = match open.is_empty() {
+            true => self.traits_with(owner, name).into_iter().map(|(giver, _)| giver.0 as usize).collect(),
+            false => (0..self.traits.len()).collect(),
+        };
+        let method = |giver: usize| self.traits[giver].methods.iter().find(|m| m.name == *name);
+        givers.into_iter().find_map(|giver| method(giver)?.signature.receiver)
+    }
+
+    /// Whether a path names both a constant or a context's field and a method
+    /// of the type, which the function expected tells apart.
+    fn named_twice(&mut self, cx: &FnCx, segments: &[ast::Ident]) -> bool {
+        self.value_in(cx, segments) == Some(segments.len()) && self.method_mode(segments).is_some()
+    }
+
+    /// How the method a path names takes its `self`, one that the type
+    /// declares or has from a trait.
+    fn method_mode(&mut self, segments: &[ast::Ident]) -> Option<ast::Mode> {
+        match self.function_named(segments) {
+            Some(id) => self.signatures[id.0 as usize].receiver,
+            None => self.given_method(segments),
+        }
+    }
+
+    /// Whether what takes a value of `first` takes one of `owner`, of any
+    /// type arguments.
+    fn takes_owner(&mut self, owner: Ty, first: Ty) -> bool {
+        match (self.types.kind(owner), self.types.kind(first)) {
+            (TyKind::Handle(a, _), TyKind::Handle(b, _)) => a == b,
+            (TyKind::Vector(..), TyKind::Vector(..))
+            | (TyKind::Mask(..), TyKind::Mask(..))
+            | (TyKind::Pointer(_), TyKind::Pointer(_))
+            | (TyKind::Error, _)
+            | (_, TyKind::Error) => true,
+            _ => self.owner_key(owner) == self.owner_key(first),
+        }
     }
 
     /// What a name is as a function value, where a function is expected
     /// (11.7): a method with `self`, as `String.toUpper`, a variant with
     /// positional data, a newtype, or `some`, `ok` and `err`; as the closure
-    /// that calls it, which compiles as one written out would.
-    pub(super) fn function_form(&mut self, cx: &FnCx, expr: &ast::Expr, expected: Ty) -> Option<ast::Expr> {
+    /// that calls it, which compiles as one written out would. `first` is
+    /// what the function expected takes first, when that is known.
+    ///
+    /// Of a constant or a context's field and a method of its name, it is the
+    /// method where the function expected takes first a value the method takes
+    /// as its `self`, and otherwise the constant or the field. While what it
+    /// takes first is not known, it is the constant or the field, which has a
+    /// type of its own to say it.
+    pub(super) fn function_form(
+        &mut self,
+        cx: &FnCx,
+        expr: &ast::Expr,
+        expected: Ty,
+        first: Option<Option<(Ty, ast::Mode)>>,
+    ) -> Option<ast::Expr> {
         // How many values the function expected takes, and how.
         let wanted = self.expected_modes(expected);
         let ast::ExprKind::Path(segments) = &expr.kind else { return None };
-        if self.lookup(cx, &segments[0].name).is_some()
-            || self.visible_capture(cx, &segments[0].name)
-            || self.value_named(cx, segments).is_some()
-        {
+        if self.lookup(cx, &segments[0].name).is_some() || self.visible_capture(cx, &segments[0].name) {
             return None;
+        }
+        if let Some(named) = self.value_in(cx, segments) {
+            let method = match first.flatten().filter(|_| named == segments.len()) {
+                Some((ty, given)) => {
+                    // What it may do to a value: a method that only reads
+                    // its `self` takes any.
+                    let rank = |mode: ast::Mode| match mode {
+                        ast::Mode::Value | ast::Mode::Ref => 0,
+                        ast::Mode::Mut => 1,
+                        ast::Mode::Var => 2,
+                    };
+                    self.method_mode(segments).is_some_and(|own| rank(own) <= rank(given))
+                        && self.owner_named(segments).is_some_and(|owner| self.takes_owner(owner, ty))
+                }
+                None => false,
+            };
+            if !method {
+                return None;
+            }
         }
         let span = expr.span;
         let ident = |name: &str| ast::Ident { name: name.to_string(), span };
@@ -3287,10 +3374,15 @@ impl<'a> Checker<'a> {
                     };
                     (wanted.clone()?, Box::new(call))
                 } else {
-                    // A method the compiler gives, as `String.length` or
-                    // `Float.floor`: called on the first value, with the
-                    // others the function expected.
+                    // A method the compiler or a trait gives, as
+                    // `String.length` or `Point.display`: called on the first
+                    // value, with the others the function expected.
                     let modes = wanted.clone().filter(|wanted| !wanted.is_empty())?;
+                    if let Some(Some((ty, _))) = first
+                        && let Some(refused) = self.another_owner(segments, owner_ty, ty, span)
+                    {
+                        return Some(refused);
+                    }
                     let name = method.clone();
                     let call = move |mut values: Vec<ast::Expr>, modes: &[ast::Mode]| {
                         let receiver = values.remove(0);
@@ -3319,6 +3411,51 @@ impl<'a> Checker<'a> {
         let body = ast::Block { stmts: Vec::new(), tail: Some(Box::new(call(values, &modes))), span };
         let closure = ast::Closure { is_unsafe: false, params, result: None, body, arrow: false };
         Some(ast::Expr { kind: ast::ExprKind::Closure(Box::new(closure)), span })
+    }
+
+    /// E1102: `Pair.display` where a function of an `Int` is expected, when
+    /// the `display` of a `Pair` is a method that the compiler or a trait gives.
+    /// The trait's own name for it is that of every type that has it.
+    fn another_owner(&mut self, segments: &[ast::Ident], owner: Ty, first: Ty, span: Span) -> Option<ast::Expr> {
+        let (method, path) = segments.split_last()?;
+        let name = self.types.display(owner).split('[').next().unwrap_or_default().to_string();
+        let builtin = crate::api::builtin_doc(&name, &method.name).is_some_and(|(d, _)| crate::api::takes_self(&d));
+        if self.takes_owner(owner, first) || !(builtin || self.given_method(segments).is_some()) {
+            return None;
+        }
+        let (written, owner) = (Self::path_text(segments), Self::path_text(path));
+        let givers = self.traits_with(first, &method.name);
+        let mut named = givers.into_iter().map(|(giver, _)| (giver, self.traits[giver.0 as usize].name.clone()));
+        let named = named.find(|(giver, name)| self.trait_names.get(name) == Some(giver));
+        let instead = match &named {
+            Some((_, giver)) => format!("write `{giver}.{}`", method.name),
+            None => format!("write a closure, `(value) {{ ... }}`, that makes the `{owner}` it takes"),
+        };
+        let message = format!(
+            "`{written}` as a function takes a value of `{owner}` first, and here it is given one of {}: {instead}",
+            self.display(first)
+        );
+        self.diags.error("E1102", span, message);
+        if let Some((_, giver)) = named {
+            let fix = format!("{giver}.{}", method.name);
+            self.diags.fix(format!("write `{fix}`"), false, vec![(span, fix)]);
+        }
+        Some(ast::Expr { kind: ast::ExprKind::Error, span })
+    }
+
+    /// E1102: a value that is no function, given by its name where one goes:
+    /// a constant or a context's field, or, of one with a method's name, the
+    /// method of another type.
+    fn no_function(&mut self, cx: &FnCx, path: &[ast::Ident], ty: Ty, first: Option<Ty>, span: Span) {
+        if let Some(first) = first
+            && self.named_twice(cx, path)
+            && let Some(owner) = self.owner_named(path)
+            && self.another_owner(path, owner, first, span).is_some()
+        {
+            return;
+        }
+        let message = format!("a function goes here, and `{}` is of type {}", Self::path_text(path), self.display(ty));
+        self.diags.error("E1102", span, message);
     }
 
     /// Whether a function of type `ty` gives `T ! E`, whose body a closure
@@ -3355,6 +3492,17 @@ impl<'a> Checker<'a> {
     /// How a function that a value of `ty` is takes its values, when `ty`
     /// says: a function type's, or that of the bound of a type parameter.
     fn expected_modes(&self, ty: Ty) -> Option<Vec<ast::Mode>> {
+        self.expected_params(ty).map(|(_, modes)| modes)
+    }
+
+    /// What it takes first, and how; nothing when it takes no value.
+    pub(super) fn expected_first(&self, ty: Ty) -> Option<Option<(Ty, ast::Mode)>> {
+        let (params, modes) = self.expected_params(ty)?;
+        Some(params.first().copied().zip(modes.first().copied()))
+    }
+
+    /// The types of the values it takes too.
+    fn expected_params(&self, ty: Ty) -> Option<(Vec<Ty>, Vec<ast::Mode>)> {
         let ty = match self.types.kind(ty) {
             TyKind::Option(inner) => *inner,
             _ => ty,
@@ -3362,11 +3510,34 @@ impl<'a> Checker<'a> {
         let ty = self.call_bounds.get(&ty).map_or(ty, |&(_, bound)| bound);
         match self.types.kind(ty) {
             TyKind::Fn(params, _, _, modes, _) => {
-                Some(if modes.len() == params.len() { modes.clone() } else { vec![ast::Mode::Value; params.len()] })
+                let values = vec![ast::Mode::Value; params.len()];
+                Some((params.clone(), if modes.len() == params.len() { modes.clone() } else { values }))
             }
-            TyKind::CFn(params, ..) => Some(vec![ast::Mode::Value; params.len()]),
+            TyKind::CFn(params, ..) => Some((params.clone(), vec![ast::Mode::Value; params.len()])),
             _ => None,
         }
+    }
+
+    /// What a function that goes in a parameter of type `ty` takes first, as
+    /// the arguments of the call have fixed it so far.
+    fn known_first(&mut self, inference: &Inference, ty: Ty) -> Option<Option<(Ty, ast::Mode)>> {
+        let Some((first, mode)) = self.expected_first(ty)? else { return Some(None) };
+        self.fixed(inference, first).then(|| Some((self.types.subst(first, &inference.map), mode)))
+    }
+
+    /// Whether the arguments of the call have fixed all of `ty` so far.
+    fn fixed(&self, inference: &Inference, ty: Ty) -> bool {
+        let mut open = Vec::new();
+        self.types.params_in(ty, &mut open);
+        open.iter().all(|param| !inference.vars.contains(param) || inference.map.contains_key(param))
+    }
+
+    /// Whether `value` is a closure, one of whose parameters takes its type
+    /// from what the arguments have yet to fix of `ty`.
+    fn lacks_types(&self, inference: &Inference, value: &ast::Expr, ty: Ty) -> bool {
+        let ast::ExprKind::Closure(closure) = &value.kind else { return false };
+        let Some((params, _)) = self.expected_params(ty) else { return false };
+        closure.params.iter().zip(params).any(|(param, ty)| param.ty.is_none() && !self.fixed(inference, ty))
     }
 
     /// Whether a value of `ty` is a function, which a name can be given as.
@@ -3550,27 +3721,45 @@ impl<'a> Checker<'a> {
         // literal waits until the others have fixed its type.
         let mut values: Vec<Option<hir::Expr>> = (0..args.len()).map(|_| None).collect();
         // A name given where a function goes, as `String.toUpper`, is the
-        // closure that calls it, which waits for the call as one does.
-        let forms: Vec<Option<ast::Arg>> = args
-            .iter()
-            .enumerate()
-            .map(|(index, arg)| {
-                let wanted = arg.mode == ast::Mode::Value && !arg.spread && self.wants_function(type_of(index));
-                let value = if wanted { self.function_form(cx, &arg.value, type_of(index))? } else { return None };
-                Some(ast::Arg { value, ..arg.clone() })
-            })
-            .collect();
-        for pass in 0..2 {
+        // closure that calls it, which waits for the call as one does. What
+        // it is may need what the function takes first, which the other
+        // arguments may say: then it waits for them, the literals too, but
+        // not for a closure whose parameters it may give their types.
+        let mut forms: Vec<Option<ast::Arg>> = (0..args.len()).map(|_| None).collect();
+        let mut waiting: Vec<bool> = Vec::new();
+        for (index, arg) in args.iter().enumerate() {
+            let wanted = arg.mode == ast::Mode::Value && !arg.spread && self.wants_function(type_of(index));
+            let first = if wanted { self.known_first(&inference, type_of(index)) } else { None };
+            let form = if wanted { self.function_form(cx, &arg.value, type_of(index), first) } else { None };
+            let twice = matches!(&arg.value.kind, ast::ExprKind::Path(path) if wanted && self.named_twice(cx, path));
+            waiting.push(first.is_none() && (form.is_some() || twice));
+            forms[index] = form.map(|value| ast::Arg { value, ..arg.clone() });
+        }
+        let mut pass = 0;
+        while values.iter().any(Option::is_none) {
+            let settled = values.iter().flatten().count();
             // What the call is expected to give fixes what the arguments
             // that wait for context, such as closures, may not.
             if pass == 1
                 && let Some(expected) = expected
-                && values.iter().any(Option::is_none)
             {
                 self.unify(&mut inference, signature.result, expected);
             }
             for (index, arg) in args.iter().enumerate() {
                 if values[index].is_some() {
+                    continue;
+                }
+                if waiting[index] {
+                    let first = self.known_first(&inference, type_of(index));
+                    if pass == 0 || pass == 1 && first.is_none() {
+                        continue;
+                    }
+                    let form = self.function_form(cx, &arg.value, type_of(index), first);
+                    forms[index] = form.map(|value| ast::Arg { value, ..arg.clone() });
+                } else if pass < 3
+                    && waiting.iter().zip(&values).any(|(&waits, value)| waits && value.is_none())
+                    && self.lacks_types(&inference, &arg.value, type_of(index))
+                {
                     continue;
                 }
                 let arg = forms[index].as_ref().unwrap_or(arg);
@@ -3611,6 +3800,18 @@ impl<'a> Checker<'a> {
                     )
                 };
                 self.inferring -= inferring;
+                // Said here, where its type would say less.
+                if let ast::ExprKind::Path(path) = &arg.value.kind
+                    && self.wants_function(ty)
+                    && !self.wants_function(value.ty)
+                    && !self.types.has_error(value.ty)
+                    && self.callable(value.ty).is_none()
+                {
+                    let first = self.known_first(&inference, ty).flatten().map(|(first, _)| first);
+                    self.no_function(cx, path, value.ty, first, arg.span);
+                    values[index] = Some(Self::error_expr(arg.span));
+                    continue;
+                }
                 let value = if dynamic && value.ty != ty && !arg.spread { self.reflect_value(value) } else { value };
                 self.unify(&mut inference, ty, value.ty);
                 // A closure for a `fn(A): B` parameter fixes what `B` mentions.
@@ -3628,6 +3829,10 @@ impl<'a> Checker<'a> {
                     self.unify(&mut inference, bound, found);
                 }
                 values[index] = Some(value);
+            }
+            // Each name or closure read may say what another waits for.
+            if pass != 1 || values.iter().flatten().count() == settled {
+                pass += 1;
             }
         }
         if let Some(expected) = expected {

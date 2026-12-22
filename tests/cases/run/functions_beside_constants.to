@@ -1,6 +1,8 @@
 // A context has functions as any type has (11.5, 11.16), and a call takes the
 // function of a type before a constant or a context's field of its name: what
-// is not called is the constant or the field (6.5).
+// is not called is the constant or the field (6.5). Where a function is
+// expected, the method, one of a trait too, is what a function that takes the
+// type first is, and otherwise it is the constant or the field (11.7, 12.7).
 import std.console
 
 type Point = {
@@ -64,6 +66,108 @@ fn Limits.check(value: Int): Int ! String {
     value
 }
 
+trait Area {
+    fn area(self): Int
+
+    fn twice(self): Int {
+        self.area() * 2
+    }
+}
+
+context Side = {
+    length: Int = 2
+    area: fn(Int): Int = half
+}
+
+context Shown = {
+    of: Int = 1
+}
+
+impl Area for Side {
+    fn area(self): Int {
+        self.length * self.length
+    }
+}
+
+// tondo: allow W1004: the name of the trait's method
+const Side.twice: fn(Int): Int = half
+
+// tondo: allow W1004: the name of the trait's method
+const Point.area: Int = 9
+
+impl Area for Point {
+    fn area(self): Int {
+        self.x
+    }
+}
+
+// What a value has from the language or a trait, as `display`, does not take
+// the place of a constant given to a function of another type.
+type Look = {
+    x: Int
+}
+
+fn quoted(value: Int): String {
+    "<{value}>"
+}
+
+fn down(a: Int, b: Int): Int {
+    b.compare(a)
+}
+
+// tondo: allow W1004: the name of the trait's method
+const Look.display: fn(Int): String = quoted
+
+// tondo: allow W1004: the name of the trait's method
+const Look.compare: fn(Int, Int): Int = down
+
+context Style = {
+    display: fn(Int): String = quoted
+}
+
+// A function of a trait without `self` is no method.
+trait Make {
+    fn make(value: Int): Self
+}
+
+impl Make for Look {
+    fn make(value: Int): Look {
+        Look { x: value }
+    }
+}
+
+// tondo: allow W1004: the name of the trait's function
+const Look.make: fn(Int): Int = half
+
+// A method that reads its `self` fits a function that may change its value.
+fn change(point: mut Point, by: fn(mut Point): Int): Int {
+    by(mut point)
+}
+
+fn replace(side: var Side, by: fn(var Side): Int): Int {
+    by(var side)
+}
+
+fn pair[A, B, C](first: fn(A): B, second: fn(B): C, value: A): C {
+    second(first(value))
+}
+
+fn turned[A, B, C](second: fn(B): C, first: fn(A): B, value: A): C {
+    second(first(value))
+}
+
+fn compose[A, B, C](first: fn(A): B, second: fn(B): C): fn(A): C {
+    (value) => second(first(value))
+}
+
+fn applied[T](function: fn(T): Int, value: T): Int {
+    function(value)
+}
+
+fn called[T, F: Call[fn(T): Int]](function: F, value: T): Int {
+    function(value)
+}
+
 fn main() {
     console.println("{Point.Size(10)} {Point.Size} {Point.Make(10)}")
     console.println("{Limits.size()} {Limits.size} {Limits.twice()} {Limits.step(8)}")
@@ -76,7 +180,41 @@ fn main() {
     with Limits { size: 7 }
     console.println("{Limits.twice()} {Limits.size()} {Limits.check(5) ?? 0}")
     // Type arguments, of a method of a constant or of a field.
-    console.println("{Point.Steps.map[String]((n) => "<{n}>")} {Limits.names.map[Int]((n) => n.length())}")
+    console.println(
+        "{Point.Steps.map[String]((n) => "<{n}>")} {Limits.names.map[Int]((n) => n.length())}",
+    )
+    // A trait's methods, and `display`, beside a field and a constant.
+    let sides = [Side { length: 5, area: half }]
+    let area: fn(Side): Int = Side.area
+    console.println(
+        "{sides.map(Side.area)} {sides.map(Side.twice)} {area(sides[0])} {[7].map(Display.display)}",
+    )
+    console.println("{[Point { x: 1 }].map(Point.display)} {[Shown { of: 3 }].map(Shown.display)}")
+    console.println(
+        "{Side.area(8)} {Side.twice(6)} {[Point { x: 1 }].map(Point.area)} {Point.area}",
+    )
+    // The constant or the field, where a function of another type is expected.
+    let order: fn(Int, Int): Int = Look.compare
+    console.println(
+        "{[7].map(Look.display)} {[Look { x: 7 }].map(Look.display)} {[7].map(Style.display)} {order(1, 2)}",
+    )
+    console.println("{[8].map(Side.area)} {[8].map(Side.twice)} {[8].map(Look.make)}")
+    // Told by another argument, after it or a literal too.
+    let side = sides[0]
+    console.println(
+        "{applied(Side.area, side)} {applied(Side.area, 8)} {called(Side.area, side)} {called(Side.area, 8)}",
+    )
+    var point = Point { x: 3 }
+    var other = side
+    console.println("{change(mut point, Point.area)} {replace(var other, Side.area)}")
+    // Beside a closure, which takes its types from the name, or gives them.
+    console.println(
+        "{pair(Side.area, n => n + 1, 8)} {pair(Side.area, n => n + 1, side)} {compose(Side.area, n => n + 1)(8)}",
+    )
+    console.println(
+        "{turned(n => n + 1, Side.area, 8)} {pair(n => Side { length: n, area: half }, Side.area, 3)}",
+    )
+    console.println("{turned(Side.area, Side.area, side)} {turned(Int.display, Side.area, 8)}")
 }
 
 // expect-stdout: 110 4 110
@@ -85,3 +223,13 @@ fn main() {
 // expect-stdout: 8 task 3 6 0
 // expect-stdout: 14 100 5
 // expect-stdout: [<1>, <2>] [1, 1]
+// expect-stdout: [25] [50] 25 [7]
+// expect-stdout: [Point { x: 1 }] [Shown { of: 3 }]
+// expect-stdout: 4 3 [1] 9
+// expect-stdout: [<7>] [Look { x: 7 }] [<7>] 1
+// expect-stdout: [4] [4] [4]
+// expect-stdout: 25 4 25 4
+// expect-stdout: 3 25
+// expect-stdout: 5 26 5
+// expect-stdout: 5 9
+// expect-stdout: 12 4

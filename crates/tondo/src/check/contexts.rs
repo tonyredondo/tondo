@@ -10,9 +10,13 @@ impl<'a> Checker<'a> {
 
     /// Whether a path names a function of a context, and none of its fields.
     pub(super) fn context_function(&mut self, path: &[ast::Ident]) -> bool {
+        self.function_named(path).is_some() && self.missing_field(path)
+    }
+
+    /// Whether a path names a member of a context that is none of its fields.
+    pub(super) fn missing_field(&mut self, path: &[ast::Ident]) -> bool {
         let [name, member] = path else { return false };
         self.is_context(&name.name)
-            && self.function_named(path).is_some()
             && self
                 .type_named(&name.name)
                 .and_then(|ty| self.record_fields(ty, member.span))

@@ -7429,6 +7429,24 @@ none, since a constant has one type; nor does an alias, nor an intrinsic type, w
 the language gives. An enum's constant cannot take a variant's name, which `Color.Red` already
 reads.
 
+A type may have a function with the name of one of its constants, and a context one with the name
+of a field. A call takes the function, as `P.make(1)`, and what is not called is the constant or
+the field. Where a function is expected, as in `all.map(P.make)`, that function decides: `P.make` is
+the method, declared or a trait's, when what the function gives first is a `P` that the method can
+take as its `self`, one that only reads it taking any, and otherwise the constant or the field. A
+function without `self` never is. When the call does not say yet what the function takes first, its
+other arguments are read before, but not a closure whose parameters wait for their types: the name
+is settled before it. If they do not say it either, it is the constant or the field, whose own type
+then fixes what the function takes, for the closure too.
+
+A method does not stand for the one of another type: `[7].map(Pair.display)` ran `display` on the
+`Int` without a word, and is refused with what to write, `Display.display`, the trait's name for the
+method of every type that has it. Of the programs written before, those that gave a method for one of
+another type are refused, and one kind changes: a context's field that holds a function and has the
+name of a trait's method, or `display`, was the method wherever a function was expected, and is the
+field where that function takes another type first. A constant of a type could not hold a function
+then. The others keep their meaning.
+
 ## Loops over an inclusive range are counted loops
 
 `for n in 1..=upTo` got neither the room for what it pushes, nor four turns at a time, nor the
