@@ -568,6 +568,66 @@ test failsNow {
     }
 }
 
+/// A skip ends no cleanup: in a function that a `defer` calls it is a panic,
+/// `P2001`, as in the `defer` itself, as a test ends, as the deadline of a
+/// `within` unwinds and as a suite tears down (testing 7.4). In the body of a
+/// test, whose `defer` only cleans, it skips.
+#[test]
+fn a_skip_in_a_cleanup_is_a_panic() {
+    let tests = "\
+import std.console
+import std.testing
+import std.time
+
+fn skips() {
+    testing.skip(\"late\")
+}
+
+test direct {
+    defer { testing.skip(\"late\") }
+}
+
+test called {
+    defer skips()
+    console.println(\"the body ended\")
+}
+
+test unwinding {
+    _ =
+        within time.milliseconds(20) {
+            defer skips()
+            time.sleep(time.hours(1))
+        }
+}
+
+test body {
+    defer console.println(\"cleaned\")
+    skips()
+}
+
+suite torn {
+    defer skips()
+
+    test inside {}
+}
+";
+    let dir = project("skip-in-cleanup", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_eq!(status, 1, "{stderr}");
+    for part in [
+        "app::unit::app::direct ... FAILED",
+        "app::unit::app::called ... FAILED",
+        "app::unit::app::unwinding ... FAILED",
+        "app::unit::app::body ... skipped: late",
+        "app::unit::app::torn::inside ... ok",
+        "app::unit::app::torn (teardown)",
+    ] {
+        assert!(stdout.contains(part), "missing {part:?} in {stdout}");
+    }
+    let panics = stdout.matches("panic[P2001]: test-skip-during-cleanup: late").count();
+    assert_eq!(panics, 4, "one of each that skips in a cleanup, in {stdout}");
+}
+
 #[test]
 fn rejects_wrong_tests() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("testing-errors");

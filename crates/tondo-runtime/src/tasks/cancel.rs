@@ -129,6 +129,11 @@ pub(crate) fn defer_starts() {
     }
 }
 
+/// Whether the running task runs a `defer`.
+pub(crate) fn in_defer() -> bool {
+    unsafe { current().as_ref() }.is_some_and(|task| task.deferring > 0)
+}
+
 /// The `defer` ended, however it did: the code that ran it goes on.
 pub(crate) fn defer_ends() {
     if let Some(task) = unsafe { current().as_mut() } {

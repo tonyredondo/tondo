@@ -1409,8 +1409,10 @@ pub(crate) unsafe fn end_in_panic(mut code: u32, message: *const Str, location: 
         location = trace::caller().unwrap_or(location);
     }
     let suppressed = PANICKING.fetch_add(1, Ordering::SeqCst) > 0;
-    // `testing.skip(reason)` ends a test as skipped, unless cleanup runs.
-    if code == testing::SKIP && suppressed {
+    // `testing.skip(reason)` ends a test as skipped, unless cleanup runs:
+    // the compiler gives a `defer` that skips itself the code, and one that
+    // calls a function that skips shows it here.
+    if code == testing::SKIP && (suppressed || tasks::in_defer()) {
         code = 2001;
     } else if code == testing::SKIP {
         testing::terminal(code, &format!("{}\n --> {location}", message.unwrap_or_default()));
