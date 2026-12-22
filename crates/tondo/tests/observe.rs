@@ -3947,7 +3947,8 @@ fn a_program_with_no_descriptor_left_waits_for_a_thread_of_c() {
     child.kill().unwrap();
     child.wait().unwrap();
     assert!(said.starts_with("tondo: every task has waited for 5 seconds"), "{said}");
-    assert!(said.contains("Too many open files") && going, "{said}");
+    // By its number, as musl words the error in another way.
+    assert!(said.contains("(os error 24)") && going, "{said}");
 }
 
 /// A thread of C whose first call main ended, and that has not run since to
