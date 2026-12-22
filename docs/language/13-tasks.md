@@ -808,7 +808,10 @@ cancelled, cleaned up: true
   as taking a free lock or sending to a channel with room, so shared state
   is left right. A wait there ends at once, unless it is inside a
   `within`, which gives it until its deadline ([Contexts and
-  deadlines](14-contexts.md)).
+  deadlines](14-contexts.md)). If the task it waits for was cancelled too,
+  as when the program ends, that task has no value to give, so the wait
+  ends, and the `defer` with it. One that gives `Unit` lacks nothing: a
+  `defer` that waits for its workers and then flushes does both.
 - Ctrl-C and `SIGTERM` cancel `main`, so a program's own cleanup is the
   same code whether it ends by itself or is told to. A program that wants
   to decide what they do takes them as [signals](#signals).

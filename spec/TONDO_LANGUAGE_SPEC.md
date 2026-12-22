@@ -4308,9 +4308,12 @@ cancelan y se esperan, y con ella termina ese `defer`; los siguientes se
 ejecutan. Las esperas de un `within` en el que entra un `defer` de la
 tarea cancelada, o una función que llama, siguen hasta su plazo (11.17):
 así una limpieza que necesita esperar, como el último envío de un tracer al
-recibir `SIGTERM`, dice cuánto tiempo tiene. Tampoco las termina el pánico de
-una tarea de un `recover` que rodea a ese `within`, que espera, como la
-cancelación, a que el `within` termine. El de un `recover` en el que se entra
+recibir `SIGTERM`, dice cuánto tiempo tiene. Si la tarea a la que espera acabó
+cancelada sin un valor que dar, como al terminar el programa, la espera acaba
+también, y con ella ese `defer`; si la tarea da `Unit`, no le falta nada y la
+limpieza sigue. El pánico de una tarea de un `recover` que rodea a ese `within`
+no termina sus esperas: aguarda, como la cancelación, a que el `within`
+termine. El de un `recover` en el que se entra
 dentro del `within` sí las termina, como fuera de una limpieza (15.9): detiene
 la tarea en cuanto puede, a más tardar en su siguiente espera, que no da nada.
 Cuando `cancel()` regresa, la tarea ya terminó.
