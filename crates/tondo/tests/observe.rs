@@ -3922,6 +3922,72 @@ int shape(void) { return 1; }
     }
 }
 
+/// A thread a library of C started before the program is one of C's, which
+/// may call it later as any other.
+#[test]
+fn a_thread_from_before_the_program_is_waited_for() {
+    const CODE: &str = "#include <pthread.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t asked = PTHREAD_COND_INITIALIZER;
+static void (*late)(void *);
+static void *given;
+
+static void *serves(void *nothing) {
+    pthread_mutex_lock(&lock);
+    while (!late) pthread_cond_wait(&asked, &lock);
+    pthread_mutex_unlock(&lock);
+    usleep(700000);
+    late(given);
+    return nothing;
+}
+
+__attribute__((constructor)) static void begins(void) {
+    pthread_t thread;
+    pthread_create(&thread, 0, serves, 0);
+    pthread_detach(thread);
+}
+
+void ask(void (*call)(void *), void *context) {
+    pthread_mutex_lock(&lock);
+    given = context;
+    late = call;
+    pthread_cond_signal(&asked);
+    pthread_mutex_unlock(&lock);
+}
+";
+    const PROGRAM: &str = "import std.console
+import std.ffi
+import std.sync
+
+extern fn ask(call: extern fn(Pointer[ffi.Void]?), context: Pointer[ffi.Void]?)
+
+unsafe fn called(context: Pointer[ffi.Void]?) {
+    match context {
+        some(data) => _ = ffi.fromContext[sync.Barrier](data).wait()
+        none => {}
+    }
+}
+
+fn main() {
+    let meeting = sync.Barrier(2)
+    unsafe { ask(called, ffi.context(meeting)) }
+    _ = meeting.wait()
+    console.println(\"it called, 1\")
+}
+";
+    // Under an emulator, which answers for the second link alone, such a
+    // thread is taken for one of its own.
+    if std::fs::read_link("/proc/thread-self/exe").ok() != std::fs::read_link("/proc/self/exe").ok() {
+        return;
+    }
+    if let Some(dir) = built_with_c("a-thread-that-serves", CODE, PROGRAM, &["--debug"]) {
+        waits_for_c(&dir, &[]);
+    }
+}
+
 /// With no descriptor left the system lists no thread, which is not to say
 /// that there is none: the program waits for the thread of C, and where it
 /// never calls, says after a while what it waits for.

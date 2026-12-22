@@ -4,15 +4,19 @@
 
 use super::*;
 
-/// The threads there were as the program started, by the number the system
-/// lists them under, which cannot call it back: the one it starts on and
-/// those the process had before, as qemu's.
+/// The threads there were as the program started that cannot call it back,
+/// by the number the system lists them under: the one it starts on, and an
+/// emulator's own.
 static STARTED_WITH: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// At the program's start, on its thread, before the runtime starts any.
+/// Another there is already is one a library's constructor started, which
+/// may call the program later, or an emulator's, which is there in every
+/// program it runs: only under one are they all taken for its own.
 #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
 pub(crate) fn started_with() {
-    let threads = thread_ids().unwrap_or_else(|_| vec![thread_id()]);
+    let listed = if emulated() { thread_ids().ok() } else { None };
+    let threads = listed.unwrap_or_else(|| vec![thread_id()]);
     *STARTED_WITH.lock().unwrap_or_else(|e| e.into_inner()) = threads;
 }
 
@@ -513,6 +517,29 @@ pub(super) fn thread_id() -> u64 {
     let mut id = 0;
     unsafe { libc::pthread_threadid_np(0, &mut id) };
     id
+}
+
+/// Whether an emulator runs the program. qemu's answers for the program's
+/// own executable at `/proc/self/exe`, and lets through the same link of the
+/// calling thread's, which is of the emulator.
+#[cfg(target_os = "linux")]
+fn emulated() -> bool {
+    let executable = |link: &std::ffi::CStr| {
+        let mut path = [0u8; libc::PATH_MAX as usize];
+        let length = unsafe { libc::readlink(link.as_ptr(), path.as_mut_ptr().cast(), path.len()) };
+        (length > 0).then(|| path[..length as usize].to_vec())
+    };
+    let ran = executable(c"/proc/thread-self/exe");
+    ran.is_some() && ran != executable(c"/proc/self/exe")
+}
+
+/// Whether Rosetta runs the program, which has a thread of its own in it.
+#[cfg(not(target_os = "linux"))]
+fn emulated() -> bool {
+    let (mut translated, mut size) = (0i32, std::mem::size_of::<i32>());
+    let name = c"sysctl.proc_translated".as_ptr();
+    let read = unsafe { libc::sysctlbyname(name, (&raw mut translated).cast(), &mut size, std::ptr::null_mut(), 0) };
+    read == 0 && translated == 1
 }
 
 /// The threads of the process.

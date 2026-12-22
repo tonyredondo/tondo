@@ -14698,3 +14698,24 @@ C's that may call. A thread now counts the waits that hold it, its call's
 and those of the tasks that wait on it, and may call once none does.
 `a_thread_of_c_held_by_another_task_as_its_call_ends_hides_no_deadlock` runs
 twenty orders of it.
+
+**From before the program.** Every thread there was at the start was taken
+for one that cannot call, since an emulator has threads of its own ("Under
+qemu"). A library's constructor may start one too, which waits to be asked
+and calls the program then: it ended in `P0013` while that thread was about
+to call. Only the thread the program starts on is known now, and the others
+only under an emulator. On Linux that is told by `/proc/thread-self/exe`,
+which qemu leaves to name itself while it answers `/proc/self/exe` with the
+program; on macOS the system says that Rosetta translates the process,
+which has a thread of Rosetta's beside the program's.
+
+- Under an emulator a constructor's thread is taken for the emulator's
+  still: nothing the system says tells one from the other.
+- A tool loaded into the program that keeps a thread, as a profiler's,
+  makes its deadlocks wait, as the specification has it for any thread the
+  runtime did not start.
+- To trust the first threads until the program calls C was refused: a
+  function C calls by its symbol needs no call first.
+
+`a_thread_from_before_the_program_is_waited_for` has a constructor's thread
+serve the program.
