@@ -278,10 +278,9 @@ fn Database.leave(self) {
     }
 }
 
-// A control statement runs under a lease of its own, not the callback's.
-fn Database.run(self, operation: Operation, query: Query, lease: Lease?): Outcome ! SqlError {
+fn Database.statement(self, operation: Operation, query: Query): Statement {
     let (text, parameters) = rendered(query, self.driver)
-    let statement = Statement {
+    Statement {
         text
         parameters
         operation
@@ -289,6 +288,11 @@ fn Database.run(self, operation: Operation, query: Query, lease: Lease?): Outcom
         database: self.name
         host: self.host
     }
+}
+
+// A control statement runs under a lease of its own, not the callback's.
+fn Database.run(self, operation: Operation, query: Query, lease: Lease?): Outcome ! SqlError {
+    let statement = self.statement(operation, query)
     if lease.isNone() or self.layers.isEmpty() {
         return self.step(statement, 0, lease, none)?
     }
@@ -332,7 +336,7 @@ fn Database.step(
         return middleware(statement, next)?
     }
     match lease {
-        some(held) => held.run(statement)?
+        some(held) => held.state.value.session.run(statement, held.state.value.control)?
         none => {
             let permit = self.permits.acquire()
             defer {

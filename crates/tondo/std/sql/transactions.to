@@ -81,7 +81,7 @@ fn Session.renewed(self): Session {
     self
 }
 
-fn Session.answered(self) {
+fn Session.rested(self) {
     match self.state.value.checkout.compareExchange(Running, Idle) {
         __sync.CompareExchange.Exchanged(_) => {}
         __sync.CompareExchange.Mismatch(_) => self.state.value.connection.discard()
@@ -312,48 +312,47 @@ fn Lease.drain(self) {
 
 // No mutex is held over I/O. A driver reads one reply at a time, even
 // when children use the same transaction.
-fn Lease.run(self, statement: Statement): Outcome ! SqlError {
-    let session = self.state.value.session
+fn Session.run(self, statement: Statement, control: __sync.Atomic[Int]? = none): Outcome ! SqlError {
     // Do not wait behind a call that never answers.
-    session.intact()?
-    let permit = session.state.value.serial.acquire()
+    self.intact()?
+    let permit = self.state.value.serial.acquire()
     defer {
         permit.release()
     }
-    session.intact()?
-    match session.state.value.checkout.compareExchange(Idle, Running) {
+    self.intact()?
+    match self.state.value.checkout.compareExchange(Idle, Running) {
         __sync.CompareExchange.Exchanged(_) => {}
         __sync.CompareExchange.Mismatch(_) => fail expired()
     }
-    defer session.answered()
+    defer self.rested()
     // From here to the driver nothing can stop a cancelled task.
-    match self.state.value.control {
-        some(control) => match control.compareExchange(Pending, Sent) {
+    match control {
+        some(answered) => match answered.compareExchange(Pending, Sent) {
             __sync.CompareExchange.Exchanged(_) => {}
             __sync.CompareExchange.Mismatch(_) => fail expired()
         }
         none => {}
     }
     defer {
-        let known = session.state.value.reply.swap(Pending)
-        let answer = if known == Pending { session.state.value.connection.unwound() } else { known }
+        let known = self.state.value.reply.swap(Pending)
+        let answer = if known == Pending { self.state.value.connection.unwound() } else { known }
         if answer == Sent {
-            session.state.value.broken.store(true)
+            self.state.value.broken.store(true)
         } else {
-            match self.state.value.control {
-                some(control) => control.store(answer)
+            match control {
+                some(answered) => answered.store(answer)
                 none => {}
             }
         }
         // Only a boundary that was accepted ends it on purpose.
-        let meant = self.state.value.control.isSome() and answer == Accepted
-        if not meant and session.state.value.connection.over() {
-            _ = session.state.value.ended.getOrInit(() => brief(statement.text))
-            session.state.value.over.store(true)
+        let meant = control.isSome() and answer == Accepted
+        if not meant and self.state.value.connection.over() {
+            _ = self.state.value.ended.getOrInit(() => brief(statement.text))
+            self.state.value.over.store(true)
         }
     }
-    let result = (session.state.value.connection.run)(statement)
-    session.state.value.reply.store(replyOf(result))
+    let result = (self.state.value.connection.run)(statement)
+    self.state.value.reply.store(replyOf(result))
     result?
 }
 
@@ -367,7 +366,6 @@ fn Database.control(
     phase: __sync.Atomic[Int]? = none,
 ): !SqlError {
     let answered = __sync.Atomic(Pending)
-    let lease = session.lease(0, answered)
     // An error or panic from middleware can follow a successful next.
     // The driver's answer determines what there is left to undo.
     defer {
@@ -384,7 +382,7 @@ fn Database.control(
             none => {}
         }
     }
-    match self.answer(lease, operation, text, phase.isNone()) {
+    match self.answer(session, answered, operation, text, phase.isNone()) {
         err(error) => {
             let reply = answered.load()
             if operation == Operation.Commit and reply == Accepted {
@@ -414,11 +412,18 @@ fn Database.control(
 // started, however it ends: one may still be in the driver.
 fn Database.answer(
     self,
-    lease: Lease,
+    session: Session,
+    answered: __sync.Atomic[Int],
     operation: Operation,
     text: String,
     cleaning: Bool,
 ): !SqlError {
+    // Without middleware there is no next to retain, and no call to wait for.
+    if self.layers.isEmpty() {
+        _ = session.run(self.statement(operation, raw(text)), answered)?
+        return
+    }
+    let lease = session.lease(0, answered)
     defer {
         lease.seal()
         if lease.busy() {
@@ -426,7 +431,7 @@ fn Database.answer(
             if cleaning {
                 lease.drain()
             } else if not cleaned(() => lease.drain()) {
-                lease.state.value.session.state.value.broken.store(true)
+                session.state.value.broken.store(true)
             }
         }
     }
