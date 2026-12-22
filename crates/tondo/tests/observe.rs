@@ -7669,7 +7669,10 @@ fn dumps_come_on_a_schedule_and_differ() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dump-schedule");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("dumps")).unwrap();
-    let program = "import std.time\n\nfn main() {\n    var items: Array[String] = []\n    var round = 0\n    for round < 45 {\n        for i in 0..500 {\n            items.push(\"item {round} {i}\")\n        }\n        round = round + 1\n        time.sleep(time.milliseconds(100))\n    }\n}\n";
+    // It grows at each line it is given, and ends with its input.
+    let program = "import std.console\n\nfn main() {\n    var items: Array[String] = []\n    \
+        for console.readLine() != none {\n        for i in 0..20 {\n            \
+        items.push(\"item {i} of {items.length()}\")\n        }\n    }\n}\n";
     std::fs::write(dir.join("grows.to"), program).unwrap();
     let tondo = env!("CARGO_BIN_EXE_tondo");
     let built = common::command(tondo)
@@ -7678,13 +7681,27 @@ fn dumps_come_on_a_schedule_and_differ() {
         .output()
         .unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    let ran = common::command(dir.join("grows"))
-        .env("TONDO_DUMP", dir.join("dumps"))
-        .env("TONDO_DUMP_WHEN", "every=1s,keep=2")
-        .output()
-        .unwrap();
-    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
-    let mut dumps = dumps_in(&dir.join("dumps"));
+    let mut child = Started::new(
+        common::command(dir.join("grows"))
+            .env("TONDO_DUMP", dir.join("dumps"))
+            .env("TONDO_DUMP_WHEN", "every=200ms,keep=2")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    // Until it let go of its first dump, for the two after it, which only
+    // asking sees.
+    let there = || dumps_in(&dir.join("dumps"));
+    let two = || {
+        child.stdin.as_mut().unwrap().write_all(b"\n").unwrap();
+        let (dumps, first) = (there(), format!("-{}-1.dump.json.gz", child.id()));
+        (dumps.len() >= 2 && !dumps.iter().any(|dump| dump.to_string_lossy().ends_with(&first))).then_some(())
+    };
+    until_showing("two dumps without the first", two, || format!("{:?}", there()));
+    drop(child.stdin.take());
+    let ended = until("the program's end with its input", || child.try_wait().unwrap());
+    assert!(ended.success(), "{ended}");
+    let mut dumps = there();
     dumps.sort_by_key(|dump| dump.metadata().unwrap().modified().unwrap());
     // One more, if the program ended as the oldest was about to go.
     assert!((2..=3).contains(&dumps.len()), "{dumps:?}");
