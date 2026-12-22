@@ -139,16 +139,16 @@ fn uncertain(): SqlError {
     )
 }
 
-// Count calls before middleware, including calls of a saved next. A
-// savepoint must own the connection until it has ended.
-fn Lease.closed(self): Bool {
-    (self.traffic.load() & Sealed) != 0
-}
-
-fn Lease.enter(self, savepoint: Bool): !SqlError {
+// Counts a whole public call, through middleware and the reading of its
+// rows, and each next, which can outlive the middleware it was given to.
+// While its statement runs, the end of the callback waits for that call,
+// so a next still gets in after the lease is sealed. A savepoint must own
+// the connection until it has ended.
+fn Lease.enter(self, savepoint: Bool = false, running: __sync.Atomic[Bool]? = none): !SqlError {
     for {
+        // Read before the flag: the exchange then fails if the call ended.
         let state = self.traffic.load()
-        if (state & Sealed) != 0 {
+        if (state & Sealed) != 0 and not (running?.load() ?? false) {
             fail expired()
         }
         if state == Savepoint or (savepoint and state != 0) {
@@ -162,7 +162,7 @@ fn Lease.enter(self, savepoint: Bool): !SqlError {
     }
 }
 
-fn Lease.leave(self, amount: Int) {
+fn Lease.leave(self, amount: Int = Call) {
     if self.traffic.add(0 - amount) == Sealed {
         self.finished.update(sender => sender.close())
     }

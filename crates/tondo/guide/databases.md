@@ -69,7 +69,8 @@ fn transfer(db: sql.Database, from: Int, to: Int, amount: Int): !sql.SqlError {
 ```
 
 - Pass `tx` to functions that take a `Database`, including in child tasks.
-  When the closure ends, the transaction waits for calls already started.
+  When the closure ends, the transaction waits for calls already started,
+  through their middleware and the reading of their rows.
   A later call with a saved `tx` or middleware `next` fails with
   `ErrorKind.Other`, "transaction expired". A nested transaction is a
   savepoint. Finish other calls on the parent before opening one and use

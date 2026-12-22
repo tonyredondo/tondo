@@ -489,6 +489,7 @@ console.println("{finished.affected} finished")
 pub type Connection = {
     run: fn(Statement): Outcome ! SqlError
     close: fn()
+    // private fields
 }
 ```
 
@@ -646,8 +647,9 @@ pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T
 Runs `work` in a transaction on one connection, with a `Database` that
 runs its statements there, so a function that takes a `Database` works
 in it too. Child tasks can use that database until `work` ends. The
-transaction waits for calls already under way. Later calls through a
-copy or a saved `next` fail with `ErrorKind.Other`, "transaction expired".
+transaction waits for calls already under way, through their middleware
+and the reading of their rows. Later calls through a copy or a saved
+`next` fail with `ErrorKind.Other`, "transaction expired".
 A nested transaction is a savepoint. It needs exclusive use of its
 parent until it ends.
 

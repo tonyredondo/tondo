@@ -122,6 +122,8 @@ pub fn Database.use(
 
 /// Runs a statement that writes, and says what it changed.
 pub fn Database.execute(self, query: Query): Done ! SqlError {
+    self.enter()?
+    defer self.leave()
     let outcome = self.run(Operation.Execute, query)?
     Done { affected: outcome.affected, lastId: outcome.lastId }
 }
@@ -130,6 +132,8 @@ pub fn Database.execute(self, query: Query): Done ! SqlError {
 /// its columns, as `created_at` for `createdAt`; a value of the only
 /// column; or an option of them.
 pub fn Database.query[T: __serialization.Decode](self, query: Query): Array[T] ! SqlError {
+    self.enter()?
+    defer self.leave()
     let outcome = self.run(Operation.Query, query)?
     var rows: Array[T] = []
     for row in outcome.rows {
@@ -144,6 +148,8 @@ pub fn Database.query[T: __serialization.Decode](self, query: Query): Array[T] !
 /// the end and reports later errors too. The SQL is sent without a limit
 /// added to it.
 pub fn Database.queryOne[T: __serialization.Decode](self, query: Query): T ! SqlError {
+    self.enter()?
+    defer self.leave()
     let outcome = self.run(Operation.QueryOne, query)?
     match outcome.rows.get(0) {
         some(row) => rowAs[T](outcome.columns, row)?
@@ -157,8 +163,9 @@ pub fn Database.queryOne[T: __serialization.Decode](self, query: Query): T ! Sql
 /// Runs `work` in a transaction on one connection, with a `Database` that
 /// runs its statements there, so a function that takes a `Database` works
 /// in it too. Child tasks can use that database until `work` ends. The
-/// transaction waits for calls already under way. Later calls through a
-/// copy or a saved `next` fail with `ErrorKind.Other`, "transaction expired".
+/// transaction waits for calls already under way, through their middleware
+/// and the reading of their rows. Later calls through a copy or a saved
+/// `next` fail with `ErrorKind.Other`, "transaction expired".
 /// A nested transaction is a savepoint. It needs exclusive use of its
 /// parent until it ends.
 ///
@@ -183,7 +190,7 @@ pub fn Database.queryOne[T: __serialization.Decode](self, query: Query): T ! Sql
 pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T ! SqlError {
     match self.pinned {
         some(parent) => {
-            parent.enter(true)?
+            parent.enter(savepoint: true)?
             defer parent.leave(Savepoint)
             self.scoped(parent.session, parent.depth + 1, work)?
         }
@@ -263,11 +270,22 @@ pub fn Database.close(self) {
     }
 }
 
-fn Database.run(self, operation: Operation, query: Query): Outcome ! SqlError {
+// A transaction ends only after the calls it let in.
+fn Database.enter(self): !SqlError {
     match self.pinned {
-        some(lease) if lease.closed() => fail expired()
-        _ => {}
+        some(lease) => lease.enter()?
+        none => {}
     }
+}
+
+fn Database.leave(self) {
+    match self.pinned {
+        some(lease) => lease.leave()
+        none => {}
+    }
+}
+
+fn Database.run(self, operation: Operation, query: Query): Outcome ! SqlError {
     let (text, parameters) = rendered(query, self.driver)
     let statement = Statement {
         text
@@ -277,24 +295,43 @@ fn Database.run(self, operation: Operation, query: Query): Outcome ! SqlError {
         database: self.name
         host: self.host
     }
-    self.through(statement, 0)
+    if self.pinned.isNone() or self.layers.isEmpty() {
+        return self.step(statement, 0, none)?
+    }
+    let running = __sync.Atomic(true)
+    defer {
+        running.store(false)
+    }
+    self.step(statement, 0, running)?
 }
 
-fn Database.through(self, statement: Statement, layer: Int): Outcome ! SqlError {
+fn Database.through(
+    self,
+    statement: Statement,
+    layer: Int,
+    running: __sync.Atomic[Bool]?,
+): Outcome ! SqlError {
     match self.pinned {
         some(lease) => {
-            lease.enter(false)?
-            defer lease.leave(Call)
-            self.step(statement, layer)?
+            lease.enter(running: running)?
+            defer lease.leave()
+            self.step(statement, layer, running)?
         }
-        none => self.step(statement, layer)?
+        none => self.step(statement, layer, none)?
     }
 }
 
-fn Database.step(self, statement: Statement, layer: Int): Outcome ! SqlError {
+fn Database.step(
+    self,
+    statement: Statement,
+    layer: Int,
+    running: __sync.Atomic[Bool]?,
+): Outcome ! SqlError {
     if layer < self.layers.length() {
         let database = self
-        let next = (inner: Statement): Outcome ! SqlError { database.through(inner, layer + 1)? }
+        let next = (inner: Statement): Outcome ! SqlError {
+            database.through(inner, layer + 1, running)?
+        }
         let middleware = self.layers[layer]
         return middleware(statement, next)?
     }

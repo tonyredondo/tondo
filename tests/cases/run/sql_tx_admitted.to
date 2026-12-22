@@ -1,0 +1,118 @@
+// A call is whole, from its middleware to the reading of its rows. One
+// under way when the callback ends goes on, and the commit waits for it.
+// No savepoint can open meanwhile.
+import std.serialization
+import std.sql
+import std.sync
+import std.tasks
+
+enum Stage {
+    Middleware
+    Child
+    Decode
+}
+
+context Gate = {
+    stage: Stage = Stage.Middleware
+    started: sync.Barrier = sync.Barrier(2)
+    stop: sync.Semaphore = sync.Semaphore(1)
+}
+
+fn pause() {
+    _ = Gate.started.wait()
+    let permit = Gate.stop.acquire()
+    permit.release()
+}
+
+type Item = {
+    number: Int
+}
+
+impl serialization.Decode for Item {
+    fn decode[S: serialization.Source](
+        _input: S,
+        _first: serialization.Event,
+    ): Item ! serialization.Error {
+        if Gate.stage == Stage.Decode {
+            pause()
+        }
+        Item { number: 7 }
+    }
+}
+
+fn call(
+    next: fn(sql.Statement): sql.Outcome ! sql.SqlError,
+    statement: sql.Statement,
+): sql.Outcome ! sql.SqlError {
+    next(statement)?
+}
+
+fn read(db: sql.Database): Bool {
+    db.queryOne[Item]("SELECT 7 AS number").isOk()
+}
+
+fn overlap(tx: sql.Database): String {
+    match tx.transaction((_: sql.Database): !sql.SqlError {}) {
+        err(error) => error.message
+        ok(_) => panic("overlapping savepoint")
+    }
+}
+
+fn owner(db: sql.Database, ready: Sender[sql.Database]): Bool {
+    let child =
+        db.transaction(
+            (tx): Join[Bool] ! sql.SqlError {
+                let job = spawn read(tx)
+                _ = Gate.started.wait()
+                assert(overlap(tx) == "a savepoint needs exclusive use of the transaction")
+                ready.send(tx)
+                job
+            },
+        ) ??
+            return false
+    child.wait()
+}
+
+fn check(stage: Stage): !sql.SqlError {
+    with Gate { stage, started: sync.Barrier(2), stop: sync.Semaphore(1) }
+    let held = Gate.stop.acquire()
+    let committed = sync.Atomic(false)
+    var db = sql.open("sqlite::memory:")?
+    db.use(
+        (st, next): sql.Outcome ! sql.SqlError {
+            if st.operation == sql.Operation.Commit {
+                committed.store(true)
+            }
+            if st.operation != sql.Operation.QueryOne {
+                return next(st)?
+            }
+            if stage != Stage.Decode {
+                pause()
+            }
+            if stage != Stage.Child {
+                return next(st)?
+            }
+            let job = spawn call(next, st)
+            job.wait()?
+        },
+    )
+    let (a, b) = channel[sql.Database](1)
+    let job = spawn owner(db, a)
+    let tx = b.receive() ?? panic("missing transaction")
+    for overlap(tx) != "transaction expired" {
+        tasks.checkpoint()
+    }
+    assert(not committed.load())
+    held.release()
+    assert(job.wait(), "the call was cut")
+    assert(committed.load())
+    db.close()
+}
+
+fn main(): !sql.SqlError {
+    for stage in [Stage.Middleware, Stage.Child, Stage.Decode] {
+        check(stage)?
+    }
+}
+
+// expect-exit: 0

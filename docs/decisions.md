@@ -13655,10 +13655,13 @@ middleware uses `query`.
 
 A copy of the database passed to a callback could outlive the callback
 and read another transaction on the same connection. Each callback and
-savepoint now has its own lease. Calls enter before middleware, so a saved
-`next` cannot outlive the lease either. A single atomic count closes
-admission and tracks outstanding calls. The last call signals completion
-without waiting on the transaction owner, even during cancellation.
+savepoint now has its own lease. A call is the whole public call: it
+enters before middleware and leaves after its rows are read. Its `next`
+still gets in while its statement runs, even once the callback ended,
+because the transaction waits for that call. A saved `next` cannot outlive
+the lease. A single atomic count closes admission and tracks outstanding
+calls. The last call signals completion without waiting on the transaction
+owner, even during cancellation.
 
 Child tasks may use the lease. A semaphore serializes driver calls on the
 connection. A savepoint needs exclusive access because a statement by a
