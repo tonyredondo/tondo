@@ -3220,7 +3220,9 @@ impl Builder<'_> {
             }
             hir::ExprKind::Slice(base, parts) => {
                 let base = self.expr(base);
-                let parts = parts.each_ref().map(|part| part.as_ref().map(|p| self.expr(p)));
+                // Each bound is read at its turn: a later one may change it.
+                let mut bounds = self.in_order(parts.iter().flatten().map(|part| &**part)).into_iter();
+                let parts = parts.each_ref().map(|part| part.as_ref().and_then(|_| bounds.next()));
                 self.temp(e.ty, Rvalue::Slice(base, parts, e.span), e.span)
             }
             hir::ExprKind::ArrayOp(op, operands) => {

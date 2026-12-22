@@ -1,0 +1,66 @@
+import std.console
+
+// The bounds of a slice are read from left to right, each at its turn
+// (5.12), so a later one that changes a binding or an element that an
+// earlier one read does not change the slice: as a value, lent with `ref`,
+// as a plain `self`, and of a text. One that fails does so before the next
+// one runs.
+trait Listed {
+    fn listed(self): String
+}
+
+impl Listed for Array[Int] {
+    fn listed(self): String {
+        "{self}"
+    }
+}
+
+fn advance(i: var Int): Int {
+    i = 2
+    2
+}
+
+fn list(xs: ref Array[Int]): String {
+    "{xs}"
+}
+
+fn mark(): Int {
+    console.println("mark")
+    1
+}
+
+fn main() {
+    let xs = [1, 2, 3, 4]
+    let text = "abcd"
+    var i = 0
+    console.println("{xs[i:advance(var i)]} {i}")
+    i = 0
+    console.println(list(ref xs[i:advance(var i)]))
+    i = 0
+    console.println(xs[i:advance(var i)].listed())
+    i = 0
+    console.println(Listed.listed(xs[i:advance(var i)]))
+    i = 0
+    console.println(text[i:advance(var i)])
+    i = 1
+    console.println("{xs[0:4:i]} {xs[i:4:advance(var i)]}")
+    var ends = [0, 3]
+    console.println("{xs[ends[0]:advance(var ends[0])]} {ends}")
+    i = 0
+    let read = () => "{xs[i:advance(var i)]}"
+    console.println(read())
+    match recover { "{xs[ends[9]:mark()]}" } {
+        ok(shown) => console.println(shown)
+        err(stopped) => console.println(stopped.code)
+    }
+}
+
+// expect-stdout: [1, 2] 2
+// expect-stdout: [1, 2]
+// expect-stdout: [1, 2]
+// expect-stdout: [1, 2]
+// expect-stdout: ab
+// expect-stdout: [1, 2, 3, 4] [2, 4]
+// expect-stdout: [1, 2] [2, 3]
+// expect-stdout: [1, 2]
+// expect-stdout: P0001
