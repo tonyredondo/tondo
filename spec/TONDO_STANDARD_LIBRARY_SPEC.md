@@ -6985,8 +6985,11 @@ Transacciones y migraciones:
   abierto, da `ErrorKind.Other` con `a savepoint needs exclusive use of the
   transaction`. Cada rollback tiene un plazo propio de cinco segundos,
   también si se debe a un error, una cancelación, el vencimiento del plazo
-  o un pánico. Una conexión cuyo estado se desconoce se descarta, y un
-  commit de resultado incierto no se reintenta.
+  o un pánico. Si SQLite termina la transacción por su cuenta, como con
+  `OR ROLLBACK` o `RAISE(ROLLBACK)`, las operaciones siguientes y la
+  transacción dan `ErrorKind.Other` con la sentencia que la terminó. Una
+  conexión cuyo estado se desconoce se descarta, y un commit de resultado
+  incierto no se reintenta.
 - `migrate` aplica los archivos `.sql` de un árbol de `std.fs` (10.5) en el
   orden de sus nombres, cada uno una vez, entero y en una transacción, y
   guarda en la tabla `tondo_migrations` su nombre, un SHA-256 y cuándo; un
