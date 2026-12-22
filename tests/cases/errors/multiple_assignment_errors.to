@@ -8,6 +8,35 @@ fn main() {
     (value, values[1]) += (1, 2)
     var other = 0
     (value, other) = 3
+    // A place goes through a map's entry, which `=` finds or adds only as
+    // it writes; an index changes what holds its element (16.3).
+    var lists = [1: [5]]
+    (lists[1, default: [0]][0], value) = (1, 2)
+    var grid = [[1, 2]]
+    (grid[0][shrink(var grid)], value) = (1, 2)
+    // An index may not change what holds a place before it (13.8).
+    (grid[0][0], values[shrink(var grid)]) = (1, 2)
+    var pair = Pair { x: 0 }
+    (pair.x, value, values[reset(var pair)]) = (1, 2, 3)
+    // A place that a closure captures has the name it has outside.
+    let both = () {
+        (other, other) = (1, 2)
+    }
+    both()
+}
+
+type Pair = {
+    x: Int
+}
+
+fn reset(pair: var Pair): Int {
+    pair = Pair { x: 1 }
+    0
+}
+
+fn shrink(grid: var Array[Array[Int]]): Int {
+    grid = [[7]]
+    0
 }
 
 // expect-error: E1405 this place overlaps another one assigned in the same statement, inside `value`
@@ -15,3 +44,8 @@ fn main() {
 // expect-error: E1405 this place overlaps another one assigned in the same statement, inside `values`
 // expect-error: E1411 a tuple of places has no `+=`; assign each place on its own
 // expect-error: E1102 2 places are assigned a value of type `Int`; the value must be a tuple of 2 components
+// expect-error: E1411 a place inside a map entry cannot be one of several places assigned at once: bind the values with `let (first, second) = ...`, and assign each place on its own
+// expect-error: E1403 an index or key of this place changes what the steps before it reached; evaluate it into a binding first
+// expect-error: E1403 the index changes `grid`, which holds the place this `=` writes, reached before the index; write `let index = shrink(var grid)` before it, and use `index`
+// expect-error: E1403 the index changes `pair`, which holds the place this `=` writes, reached before the index; write `let index = reset(var pair)` before it, and use `index`
+// expect-error: E1405 this place overlaps another one assigned in the same statement, inside `other`

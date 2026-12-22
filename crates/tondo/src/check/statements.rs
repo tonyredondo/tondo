@@ -881,11 +881,6 @@ impl<'a> Checker<'a> {
                     }
                     self.index_place(cx, base_place, index, base.span)?
                 }
-                ast::ExprKind::Entry { .. } => {
-                    let message = "a map entry cannot be one of several places assigned at once; assign it on its own";
-                    self.diags.error("E1411", target.span, message);
-                    return None;
-                }
                 ast::ExprKind::Slice { .. } => {
                     let message = "a slice cannot be one of several places assigned at once; assign it on its own";
                     self.diags.error("E1411", target.span, message);
@@ -893,6 +888,33 @@ impl<'a> Checker<'a> {
                 }
                 _ => self.place(cx, target)?,
             };
+            // An entry, the place or one it goes through, would be found or
+            // put there only as the place is written, after the value.
+            if path.iter().any(|step| matches!(step, hir::PlaceStep::Entry { .. })) {
+                let message = match path.last() {
+                    Some(hir::PlaceStep::Entry { .. }) => {
+                        "a map entry cannot be one of several places assigned at once; assign it on its own"
+                    }
+                    _ => {
+                        "a place inside a map entry cannot be one of several places assigned at once: bind the values with `let (first, second) = ...`, and assign each place on its own"
+                    }
+                };
+                self.diags.error("E1411", target.span, message);
+                return None;
+            }
+            let place = hir::Place { local, path: path.clone() };
+            if self.changes_itself(&place, target.span) {
+                return None;
+            }
+            // Nor may an index change what holds a place before it, which is
+            // written after every index (13.8).
+            for step in &place.path {
+                if let hir::PlaceStep::Index(index) = step
+                    && written.iter().any(|before| self.check_assign_origin(cx, (before, Reach::Place), index, "index"))
+                {
+                    return None;
+                }
+            }
             let keys = path
                 .iter()
                 .map(|step| match step {
@@ -905,7 +927,7 @@ impl<'a> Checker<'a> {
                     hir::PlaceStep::Entry { .. } => PlaceKey::Unknown,
                 })
                 .collect();
-            written.push(hir::Place { local, path: path.clone() });
+            written.push(place);
             // Indices are evaluated now, before the value.
             let path = path
                 .into_iter()
@@ -922,12 +944,13 @@ impl<'a> Checker<'a> {
             places.push(Some(((local, path, ty), keys, target.span)));
         }
         for (index, first) in places.iter().enumerate() {
-            let Some(((local, _, _), keys, _)) = first else { continue };
+            let Some(((local, path, _), keys, _)) = first else { continue };
             for second in places[index + 1..].iter().flatten() {
                 let ((other, _, _), other_keys, at) = second;
                 let same = keys.iter().zip(other_keys).all(|(a, b)| a == b && *a != PlaceKey::Unknown);
                 if local == other && same {
-                    let name = &cx.locals[local.0 as usize].name;
+                    let place = hir::Place { local: *local, path: path.clone() };
+                    let (name, ..) = Self::place_root(cx, &place);
                     let message = format!(
                         "this place overlaps another one assigned in the same statement, inside `{name}`; give each component its own place"
                     );
@@ -1462,19 +1485,29 @@ impl<'a> Checker<'a> {
     /// of it resolved, as `m[1, default: [:]][replace(var m), default: 0]`
     /// does to the entry of `1` (16.3): the place is resolved left to right.
     fn changes_itself(&mut self, place: &hir::Place, span: Span) -> bool {
-        let conflict = (1..place.path.len()).any(|at| {
+        let conflict = (1..place.path.len()).find_map(|at| {
             let resolved = [(hir::Place { local: place.local, path: place.path[..at].to_vec() }, None)];
-            let mut conflict = false;
+            // The change that says most: of what they reached before one of a
+            // part of it, and one that is sure before one that may be.
+            let mut conflict = None;
             hir::written_path(&place.path[at..=at], &mut |root, path| {
-                conflict |= overlaps_reserved(&resolved, root, path);
+                if overlaps_reserved(&resolved, root, path) {
+                    let changed = hir::Place { local: root, path: path.to_vec() };
+                    let said = (path.len() > at, !same_steps(&changed, &resolved[0].0));
+                    conflict = Some(conflict.map_or(said, |before| said.min(before)));
+                }
             });
             conflict
         });
-        if conflict {
-            let message = "an index or key of this place changes what the steps before it reached; evaluate it into a binding first";
+        if let Some((inside, unsure)) = conflict {
+            let changes = if unsure { "may change" } else { "changes" };
+            let what = if inside { "a part of what" } else { "what" };
+            let message = format!(
+                "an index or key of this place {changes} {what} the steps before it reached; evaluate it into a binding first"
+            );
             self.diags.error("E1403", span, message);
         }
-        conflict
+        conflict.is_some()
     }
 
     /// `E1403` when an operand of `place = value` changes an origin of the
@@ -2368,6 +2401,18 @@ fn overlaps_reserved(reserved: &[(hir::Place, Option<&Bounds>)], root: LocalId, 
             && !bounds
                 .zip(path.get(place.path.len()))
                 .is_some_and(|(bounds, step)| matches!(step, hir::PlaceStep::Index(index) if outside(bounds, index)))
+    })
+}
+
+/// Whether the steps two overlapping places share name the same part
+/// whatever their indices and keys turn out to be.
+fn same_steps(a: &hir::Place, b: &hir::Place) -> bool {
+    a.path.iter().zip(&b.path).all(|steps| match steps {
+        (hir::PlaceStep::Field(_), hir::PlaceStep::Field(_)) => true,
+        (hir::PlaceStep::Index(a), hir::PlaceStep::Index(b)) => {
+            matches!((&a.kind, &b.kind), (hir::ExprKind::Int(i), hir::ExprKind::Int(j)) if i == j)
+        }
+        _ => false,
     })
 }
 

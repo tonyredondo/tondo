@@ -15234,7 +15234,12 @@ and an `=` reaches an entry it inserts only after its value. A multiple
 assignment holds each of its places before the value, and is checked
 against them as written, whose constant indices tell rows apart:
 `(grid[0][0], other) = (extend(var grid[1]), 2)` stays valid, as
-`grid[0][0] = extend(var grid[1])` does. The cases
+`grid[0][0] = extend(var grid[1])` does. One that goes through a map's
+entry, `(m[k, default: [0]][0], n) = (advance(var k), 1)`, is `E1411` as one
+that is an entry already was: the entry is found, or added, only as it is
+written, by then with another key. Nor may an index change what holds a
+place before it: `(grid[0][0], other[shrink(var grid)]) = (1, 2)` is
+`E1403`, as every index runs before the first place is written. The cases
 `assign_origin_changed` and `assign_origin_kept` hold both sides.
 
 A slice is part of its array, so an `=` or an `op=` into one is held to

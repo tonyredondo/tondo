@@ -69,6 +69,11 @@ fn raise(x: mut Int): Array[Int] {
     [2, 2]
 }
 
+fn mark(xs: mut Array[Int]): Int {
+    xs[0] = 0
+    1
+}
+
 fn row(r: mut Array[Int]) {
     r[0] = 9
 }
@@ -88,12 +93,16 @@ fn main() {
     xs.push(grow(var xs))
     var a = [[1, 2], [3, 4]]
     bump(mut a[1][shrink(var a)])
+    a[0][mark(mut a[0][0:1])] = 5
+    a[0][mark(mut a[1][0:1])] = 5
     var p = Point { x: 1, y: 2 }
     p.x += reset(var p)
     a[0][0] += take(mut a[0][0])
     a[0] += lift(mut a[0][1])
     let (i, j) = (0, 1)
     xs[i] += take(mut xs[j])
+    a[i][mark(mut a[j][0:1])] = 5
+    a[i][grow(var a[j])] = 5
     var zs = [1, 2, 3]
     zs[0:2] += refill(var zs)
     zs[0:2] += raise(mut zs[1])
@@ -120,6 +129,9 @@ fn main() {
 // expect-error: E1403 the value changes `counts`, which holds the place this `+=` reaches before the value and writes after it; write `let value = wipe(var counts)` before it, and use `value`
 // expect-error: E1403 a later argument changes a reserved place
 // expect-error: E1403 an index or key of this place changes what the steps before it reached
+// expect-error: E1403 an index or key of this place changes a part of what the steps before it reached; evaluate it into a binding first
+// expect-error: E1403 an index or key of this place may change a part of what the steps before it reached
+// expect-error: E1403 an index or key of this place may change what the steps before it reached
 // expect-error: E1403 the value changes `p`, which holds the place this `+=` reaches before the value and writes after it
 // expect-error: E1403 the value changes `zs`, the array this `+=` writes a slice of, reached before the value; write `let value = refill(var zs)` before it, and use `value`
 // expect-error: E1403 the value changes part of the place this `+=` reaches before the value and writes after it; write `let value = raise(mut zs[1])` before it
