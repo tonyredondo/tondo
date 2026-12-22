@@ -1,0 +1,50 @@
+// A part whose type leads back to its container is in a box. Moving the
+// part out leaves the box to release, though nothing else in the container
+// counts: a release build leaked it. The values come through a channel, so
+// that no region holds them and hides a leak.
+
+type Handle = {
+    state: State
+}
+
+type State = {
+    number: Int
+    back: Handle? = none
+}
+
+type Link = {
+    number: Int
+    back: (Int, Link)? = none
+}
+
+fn received[T](value: T): T? {
+    let (sender, receiver) = channel[T](1)
+    sender.send(value)
+    receiver.receive()
+}
+
+// Out of a variant, as the option holds the handle in a box.
+fn ofAVariant(): Int {
+    let handle = received(Handle { state: State { number: 7 } }) ?? panic("nothing came")
+    handle.state.number
+}
+
+// Out of a record. The option holds a pair, which no state leads back to.
+fn ofARecord(): Int {
+    let (_, handle) = received((1, Handle { state: State { number: 7 } })) ?? panic("nothing came")
+    let state = handle.state
+    state.number
+}
+
+// Out of a tuple, the same way.
+fn ofATuple(): Int {
+    let (_, pair) = received((true, (1, Link { number: 7 }))) ?? panic("nothing came")
+    let link = pair.1
+    link.number
+}
+
+fn main() {
+    assert(ofAVariant() == 7)
+    assert(ofARecord() == 7)
+    assert(ofATuple() == 7)
+}

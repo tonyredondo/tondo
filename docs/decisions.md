@@ -10446,6 +10446,7 @@ to it since, and the zero the move wrote when nothing reads the local
 after. It is sound for what writes a local in the MIR: no terminator
 does, a `var` argument goes through a loan the analysis stops following,
 a boxed part sits inside an inline value so the local is never the box,
+and one that moves out leaves its box to release,
 and a reload of a frame forgets all. Measured alone, both fresh: `sum
 lines` 23.1% fewer instructions, `parse object` 17.6%, `parse 1000
 numbers` 16.6%, `build tree` 13.0%, `reprice order` 9.7%, `decode

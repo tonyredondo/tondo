@@ -350,20 +350,20 @@ fn drop_empty_values(body: &mut Body, types: &crate::types::Types, standard: &[b
 
 /// Whether `place` is the only field of an enum variant (including `Option`
 /// and `Result`) or of a record/tuple that needs dropping, so moving it leaves
-/// releasing the whole local as a no-op.
+/// releasing the whole local as a no-op. A field in a box, as one of a
+/// recursive type, leaves its box behind.
 fn sole_counted_part(types: &crate::types::Types, local_ty: crate::types::Ty, path: &[Proj]) -> bool {
+    let container = types.repr(local_ty);
+    let sole = |fields: &[crate::types::Ty], index: u32| {
+        fields.get(index as usize).is_some_and(|&ty| !types.is_boxed(container, ty))
+            && fields.iter().enumerate().all(|(i, &ty)| i == index as usize || !types.needs_drop(ty))
+    };
     match path {
         [Proj::Variant(variant, field_index)] => {
             let Some(variants) = types.variants(local_ty) else { return false };
-            let Some(fields) = variants.get(*variant as usize) else { return false };
-            (*field_index as usize) < fields.len()
-                && fields.iter().enumerate().all(|(i, &ty)| i == *field_index as usize || !types.needs_drop(ty))
+            variants.get(*variant as usize).is_some_and(|fields| sole(fields, *field_index))
         }
-        [Proj::Field(field_index)] => {
-            let Some(fields) = types.components(local_ty) else { return false };
-            (*field_index as usize) < fields.len()
-                && fields.iter().enumerate().all(|(i, &ty)| i == *field_index as usize || !types.needs_drop(ty))
-        }
+        [Proj::Field(field_index)] => types.components(local_ty).is_some_and(|fields| sole(&fields, *field_index)),
         _ => false,
     }
 }
