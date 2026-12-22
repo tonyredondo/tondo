@@ -116,6 +116,15 @@ pub(crate) fn driven() -> Option<&'static tokio::runtime::Runtime> {
     running()
 }
 
+/// Whether the worker of a recorded run or of its replay drives a runtime
+/// with futures that have not ended, any of which may wake a task: not each
+/// is counted as the host's work, as a server's grace is not. In any other
+/// run they are on threads of the runtime's, which a look for a deadlock
+/// takes for ones that may call the program.
+pub(crate) fn drives() -> bool {
+    driven().is_some_and(|runtime| runtime.metrics().num_alive_tasks() > 0)
+}
+
 /// The users of the runtime that are neither tasks nor turns of the host's
 /// futures, in a library, which its end shuts out and waits out (`close`).
 static USERS: Gate = Gate::new();

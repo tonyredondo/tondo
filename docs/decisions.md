@@ -14735,3 +14735,17 @@ worker. A look that had the lock meanwhile, or one from a task that waits in
 C, which never read the list, could say a deadlock with that turn owed. A
 look finds none while any is listed.
 `a_future_of_the_host_listed_is_no_deadlock` holds it.
+
+**The host in a recorded run.** There the worker drives tokio, which has no
+thread, so nothing said that a future of its had not ended unless a task's
+wait counted it. A server's grace and what cancels a gRPC method as its
+client goes are counted by nobody: a program that stopped a gRPC server and
+waited for what the method said as it was cancelled ended in `P0013` in
+every recorded run. While tokio has a future that has not ended, a recorded
+run looks again, as it does with a thread of C, and as any run does with
+tokio's threads.
+
+- The price is a deadlock left unsaid in a recorded run while a server or a
+  client's idle connection is open, as in any run, or while a child process
+  lives that the program detached, whose end is waited for there too: any
+  other run says that one, as it waits for the child on a thread of its own.

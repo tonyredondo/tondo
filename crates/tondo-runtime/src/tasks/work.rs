@@ -70,6 +70,7 @@ pub(super) fn stalled(queue: &Queue) -> Stalled {
         // is one that waits until it is back from its wait: then it is one
         // that may call back.
         may_call_back(thread_ids)
+            || crate::http::drives()
             || queue.pinned.iter().any(|&(task, _)| unsafe { (*task).state.load(Ordering::Acquire) } != PINNED)
     };
     // A recording keeps the answer of each look, not the system's count: a

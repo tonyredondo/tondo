@@ -4237,6 +4237,158 @@ fn main() {
     });
 }
 
+/// Asks each server that `program` says it listens at, by a line of its
+/// output, for `request`, and gives how it ended.
+fn asked_as_it_stops(mut program: std::process::Command, dir: &Path, request: &'static str) -> std::process::Output {
+    let mut child = program.current_dir(dir).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let lines = std::io::BufRead::lines(std::io::BufReader::new(child.stdout.take().unwrap()));
+    let asks = std::thread::spawn(move || {
+        let mut last = None;
+        for address in lines.map_while(Result::ok) {
+            // The one before goes once the server that had it is gone.
+            let mut asked = std::net::TcpStream::connect(address).unwrap();
+            std::io::Write::write_all(&mut asked, request.as_bytes()).unwrap();
+            last = Some(asked);
+        }
+        drop(last);
+    });
+    let ran = common::ended(child, &dir.display().to_string());
+    asks.join().unwrap();
+    ran
+}
+
+/// A server that stops closes its connections once its grace has passed,
+/// and that cancels the handlers left: main, which waits for what one says
+/// as it is cancelled, is in no deadlock meanwhile, though nothing counts
+/// what the host does then. Of what ran with the host's threads known to a
+/// look for a deadlock, HTTP's died in every run on one core, and gRPC's in
+/// 19 of 20 on one worker; recorded, where the host has no threads, gRPC's
+/// died in every run before a look asked whether it had anything left.
+#[test]
+fn a_server_that_stops_is_no_deadlock() {
+    const HTTP: &str = "import std.console
+import std.http
+import std.sync
+import std.time
+
+fn handles(began: Sender[Unit], cleaned: Sender[Unit], never: sync.Barrier): http.Reply {
+    defer { cleaned.send(()) }
+    began.send(())
+    _ = never.wait()
+    http.Reply.text(\"no\")
+}
+
+fn main(): !http.HttpError {
+    let never = sync.Barrier(1000000)
+    let (began, begun) = channel[Unit](1000)
+    let (cleaned, clean) = channel[Unit](1000)
+    var app = http.App()
+    app.get(\"/\", _ => handles(began.copy(), cleaned.copy(), never))
+    for _ in 1..=100 {
+        let server = app.start()?
+        console.println(server.address())
+        _ = begun.receive()
+        server.stop(grace: time.milliseconds(2))
+        _ = clean.receive()
+    }
+}
+";
+    const GRPC: &str = "import std.console
+import std.grpc
+import std.http
+import std.protobuf
+import std.sync
+import std.time
+
+pub type Asked = {
+    @protobuf.Field(1)
+    name: String = \"\"
+}
+
+fn hello(asked: Asked, began: Sender[Unit], cleaned: Sender[Unit], never: sync.Barrier): Asked ! grpc.Status {
+    defer { cleaned.send(()) }
+    began.send(())
+    _ = never.wait()
+    asked
+}
+
+fn main(): !http.HttpError {
+    let never = sync.Barrier(1000000)
+    let (began, begun) = channel[Unit](1000)
+    let (cleaned, clean) = channel[Unit](1000)
+    let service = grpc.Service {
+        name: \"a.Greeter\"
+        methods: [
+            grpc.Method {
+                name: \"Hello\"
+                handler: (exchange: grpc.ServerCall): !grpc.Status {
+                    let (one, two) = (began.copy(), cleaned.copy())
+                    grpc.unary(exchange, (asked: Asked): Asked ! grpc.Status {
+                        hello(asked, one.copy(), two.copy(), never)?
+                    })?
+                }
+            },
+        ]
+        files: []
+    }
+    var app = http.App()
+    app.grpc(service)
+    let server = app.start()?
+    console.println(server.address())
+    _ = begun.receive()
+    server.stop(grace: time.milliseconds(2))
+    _ = clean.receive()
+}
+";
+    const GET: &str = "GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+    const CALL: &str =
+        "POST /a.Greeter/Hello HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}";
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("server-that-stops");
+    let _ = std::fs::remove_dir_all(&root);
+    let well = |what: &str, ran: std::process::Output| {
+        assert!(ran.status.success(), "{what}: {}", String::from_utf8_lossy(&ran.stderr));
+    };
+    std::thread::scope(|scope| {
+        for (name, program, request, runs) in [("http", HTTP, GET, 3), ("grpc", GRPC, CALL, 10)] {
+            let dir = root.join(name);
+            scope.spawn(move || {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("serves.to"), program).unwrap();
+                let mut build = common::command(env!("CARGO_BIN_EXE_tondo"));
+                let built = build.args(["build", "serves.to", "--output", "app"]).current_dir(&dir).output().unwrap();
+                assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+                for _ in 0..runs {
+                    let mut app = common::command(dir.join("app"));
+                    app.env("TONDO_WORKERS", "1").env("TONDO_DUMP", "off");
+                    #[cfg(target_os = "linux")]
+                    on_one_core(&mut app);
+                    well(name, asked_as_it_stops(app, &dir, request));
+                }
+                let mut recorded = common::command(env!("CARGO_BIN_EXE_tondo"));
+                recorded.args(["run", "--record", "run", "serves.to"]).env("TONDO_DUMP", "off");
+                well(&format!("{name}, recorded"), asked_as_it_stops(recorded, &dir, request));
+            });
+        }
+    });
+}
+
+/// `program` runs on one core of those this process has.
+#[cfg(target_os = "linux")]
+fn on_one_core(program: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        program.pre_exec(|| {
+            let core = libc::sched_getcpu();
+            let mut one: libc::cpu_set_t = std::mem::zeroed();
+            libc::CPU_SET(core as usize, &mut one);
+            match libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &one) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        });
+    }
+}
+
 /// A replay whose program writes fewer bytes than the recording says the
 /// call wrote ends there, saying so, where the program cut its buffer at
 /// the recorded count and panicked inside the standard library; the end,
