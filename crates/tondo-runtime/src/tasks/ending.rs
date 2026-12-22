@@ -11,30 +11,56 @@ pub(super) const PANIC_GRACE: Duration = Duration::from_secs(5);
 /// What the time that cleanups have is counted from (`graces`).
 pub(super) static EPOCH: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
 
-/// When a program that ends may stop waiting for its cleanups: `PANIC_GRACE`
-/// after `from`, or what the `within`s they entered give (`graces`).
-pub(super) fn cleaned_by(from: Instant) -> Instant {
-    (from + PANIC_GRACE).max(graces::last())
+/// What the other tasks have at least from when a program that ends cancels
+/// them, which may be late in its time, or past it: a cleanup reaches its
+/// `within`, or does what is short.
+const LEAST: Duration = Duration::from_secs(1);
+
+/// How often the thread that ends the program looks.
+const PACE: Duration = Duration::from_millis(10);
+
+/// The exit status of a panic or a test's skip that ends the program, once it
+/// cancels its tasks.
+pub(super) static ENDING: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// The task whose panic ends the program, by its id, or 0.
+static ENDED_BY: AtomicU64 = AtomicU64::new(0);
+
+/// When the program that ends cancelled its tasks, in nanoseconds after
+/// `EPOCH`, or 0.
+static CANCELLED_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Whether what follows a `within` of the task is what a program that ends
+/// waits for: its tasks are cancelled, or its panic ends it.
+pub(super) fn ends_with(task: &Task) -> bool {
+    ENDING.load(Ordering::SeqCst) != usize::MAX || ENDED_BY.load(Ordering::SeqCst) == task.id
 }
 
-/// Waits at a `pace` until the cleanups of a program that ends are `done`,
-/// or have had their time, counted `from` then: asked again each time, as a
-/// `within` may end before its deadline. What a debugger holds the program
-/// for is none of it.
-fn wait_for_cleanups(from: Instant, pace: Duration, done: impl Fn() -> bool) {
-    let (mut held, mut now) = (Duration::ZERO, Instant::now());
-    while !done() && now < cleaned_by(from) + held {
+/// When a program that ends may stop waiting for its cleanups: `PANIC_GRACE`
+/// after `from`, `LEAST` after it cancelled its tasks, or what the `within`s
+/// they entered give (`graces`).
+pub(super) fn cleaned_by(from: Instant) -> Instant {
+    let cancelled = match CANCELLED_AT.load(Ordering::SeqCst) {
+        0 => from,
+        at => *EPOCH + Duration::from_nanos(at) + LEAST,
+    };
+    (from + PANIC_GRACE).max(cancelled).max(graces::last())
+}
+
+/// Waits at a `pace` until `by`, asked again each time, as a `within` may end
+/// before its deadline, or until it is `done`. What a debugger holds the
+/// program for counts in `held`, which the wait has besides.
+fn wait_until(held: &mut Duration, pace: Duration, by: impl Fn() -> Instant, done: impl Fn() -> bool) {
+    let mut now = Instant::now();
+    while !done() && now < by() + *held {
         let looked = now;
         std::thread::sleep(pace);
         now = Instant::now();
         if crate::debugger::holding() {
-            held += now - looked;
+            *held += now - looked;
         }
     }
 }
-
-/// The exit status of a panic or a test's skip that ends the program.
-pub(super) static ENDING: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 /// After a panic, or a test's skip, ran its task's cleanups (11.11): cancels
 /// every other task, which runs its own `defer`s at its next wait, and
@@ -91,28 +117,81 @@ pub(crate) fn end_all(status: i32) -> ! {
 /// the first call, and the process ends anyway at `cleaned_by`. A panic calls
 /// it before the cleanups of its own task, which come before `abandon`: until
 /// then no other task is cancelled, and one where every task waits is told.
-pub(crate) fn count_down(status: i32) {
+/// Says whether the time runs: with no thread to be had, it does not.
+pub(crate) fn count_down(status: i32) -> bool {
+    static STARTED: AtomicBool = AtomicBool::new(false);
     // Read here, a call of the program's, and not first by the thread below,
     // which a replay does not have.
     std::sync::LazyLock::force(&EPOCH);
+    if STARTED.swap(true, Ordering::SeqCst) {
+        return true;
+    }
+    let task = unsafe { current().as_ref() };
+    let id = task.map_or(0, |task| task.id);
+    ENDED_BY.store(id, Ordering::SeqCst);
     // The program ends after a while, unless it replays a recording, which
     // ends where the recording does.
-    static WATCHDOG: std::sync::Once = std::sync::Once::new();
-    WATCHDOG.call_once(|| {
-        if crate::replay::replaying() {
-            return;
+    if crate::replay::replaying() {
+        return true;
+    }
+    let _outside = crate::replay::Outside::enter();
+    let own = task.map(graces::of);
+    let from = Instant::now();
+    let started = try_spawn_thread(Some(64 * 1024), move || watch(status, id, own, from)).is_ok();
+    STARTED.store(started, Ordering::SeqCst);
+    started
+}
+
+/// Ends the program when its cleanups have had their time, counted `from`
+/// then. That of the task whose panic ends it, `ended_by`, comes first, with
+/// what its `within`s say in `own`. Once it is over the others are cancelled,
+/// if that task has not ended and done it: from there no task goes on that is
+/// not at its cleanups. Cancelled sooner, a job that a cleanup of that task
+/// started and waits for would be cut.
+fn watch(status: i32, ended_by: u64, own: Option<&'static AtomicU64>, from: Instant) {
+    let mut held = Duration::ZERO;
+    let its_own = || (from + PANIC_GRACE).max(own.map_or(from, graces::said));
+    let cancelled = || ENDING.load(Ordering::SeqCst) != usize::MAX;
+    wait_until(&mut held, PACE, its_own, cancelled);
+    let over = !cancelled();
+    if over {
+        cancelled_now();
+        match crate::replay::on() {
+            // As a signal does, which its replay has at the same turn.
+            true => crate::signals::ask_for_the_end(),
+            false => end_others(status),
         }
-        let _outside = crate::replay::Outside::enter();
-        let from = Instant::now();
-        spawn_thread(Some(64 * 1024), move || {
-            wait_for_cleanups(from, Duration::from_millis(10), || false);
-            flush_stdout();
-            crate::terminal::give_back();
-            crate::process::cancel_live();
-            let ending = ENDING.load(Ordering::SeqCst);
-            std::process::exit(if ending == usize::MAX { status } else { ending as i32 })
-        });
-    });
+    }
+    let others = || tasks().iter().any(|&task| unsafe { (*(task as *mut Task)).id } != ended_by);
+    wait_until(&mut held, PACE, || cleaned_by(from), || over && !others());
+    flush_stdout();
+    crate::terminal::give_back();
+    crate::process::cancel_live();
+    let ending = ENDING.load(Ordering::SeqCst);
+    std::process::exit(if ending == usize::MAX { status } else { ending as i32 })
+}
+
+/// The program cancels its tasks now, if it had not.
+fn cancelled_now() {
+    let _outside = crate::replay::Outside::enter();
+    let now = EPOCH.elapsed().as_nanos().max(1) as u64;
+    let _ = CANCELLED_AT.compare_exchange(0, now, Ordering::SeqCst, Ordering::SeqCst);
+}
+
+/// Cancels every task but the one whose panic ends the program, whose cleanups
+/// had their time and still run: the program ends with `status`.
+pub(crate) fn end_others(status: i32) {
+    cancel_all_but(status, ENDED_BY.load(Ordering::SeqCst));
+}
+
+fn cancel_all_but(status: i32, id: u64) {
+    let _ = ENDING.compare_exchange(usize::MAX, status as usize, Ordering::SeqCst, Ordering::SeqCst);
+    let all = tasks();
+    for task in all.in_start_order() {
+        if unsafe { (*task).id } != id {
+            unsafe { cancel_task(task) };
+        }
+    }
 }
 
 /// Ends the program with `status` once its tasks have run their cleanups:
@@ -120,14 +199,11 @@ pub(crate) fn count_down(status: i32) {
 /// nothing did yet.
 pub(crate) fn abandon(status: i32) {
     let _ = ENDING.compare_exchange(usize::MAX, status as usize, Ordering::SeqCst, Ordering::SeqCst);
-    count_down(status);
-    let me = current();
-    let all = tasks();
-    for task in all.in_start_order() {
-        if task != me {
-            unsafe { cancel_task(task) };
-        }
+    if !count_down(status) {
+        runtime_fault("cannot start a thread");
     }
+    cancelled_now();
+    cancel_all_but(status, current_id());
 }
 
 /// Ends the program as a signal nothing listens for does, from a task:
@@ -150,6 +226,40 @@ pub(crate) fn ending() -> Option<i32> {
     }
     // How long this takes is no part of a recording.
     let _outside = crate::replay::Outside::enter();
-    wait_for_cleanups(Instant::now(), Duration::from_millis(1), || live_tasks() == 0);
+    let from = Instant::now();
+    wait_until(&mut Duration::default(), Duration::from_millis(1), || cleaned_by(from), || live_tasks() == 0);
     Some(status as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With no thread to be had at the panic its cleanups run with no time,
+    /// and the end asks again. The end of the process is what is asked for,
+    /// so it runs alone in one.
+    #[test]
+    fn a_panic_with_no_thread_to_be_had_goes_on() {
+        if !crate::passes_alone("tasks::ending::tests::a_panic_with_no_thread_to_be_had_goes_on", None) {
+            return;
+        }
+        THREADS_REFUSE_NEXT.store(1, Ordering::SeqCst);
+        assert!(!count_down(crate::PANIC_EXIT_CODE), "a refused thread was started");
+        assert!(count_down(crate::PANIC_EXIT_CODE), "the end did not ask again");
+    }
+
+    /// Tasks cancelled when the time is over, or nearly, have `LEAST`.
+    #[test]
+    fn cancelled_tasks_have_the_least() {
+        if !crate::passes_alone("tasks::ending::tests::cancelled_tasks_have_the_least", None) {
+            return;
+        }
+        std::sync::LazyLock::force(&EPOCH);
+        let Some(long_ago) = Instant::now().checked_sub(PANIC_GRACE * 2) else { return };
+        assert!(cleaned_by(long_ago) < Instant::now());
+        let before = Instant::now();
+        cancelled_now();
+        assert!(cleaned_by(long_ago) >= before + LEAST);
+        assert_eq!(cleaned_by(before), before + PANIC_GRACE);
+    }
 }

@@ -9,7 +9,9 @@
 //! `within` ends it says that time from then on, for the code that follows:
 //! the rest of that cleanup, the next one, or another task's that waited for
 //! this. It runs out by itself, so nothing clears it: whoever takes the slot
-//! next finds it at most `PANIC_GRACE` ahead.
+//! next finds it at most `PANIC_GRACE` ahead. In a program that does not end,
+//! what follows is code as any other, and a `within` that ended leaves no
+//! time: a task that goes on, as one that serves, would put the end off.
 
 use super::*;
 
@@ -70,11 +72,16 @@ fn now() -> Instant {
 /// A `within` of a cleanup of the task started or ended. One entered past
 /// the deadline of another around it has that one, which is over: the time
 /// after it counts from now, and so never takes back what was given before.
+/// The last one that ends leaves time to what is waited for (`ends_with`).
 pub(super) fn say(task: &Task) {
     let last = task.withins.iter().filter(|within| within.gives()).map(|within| within.at).max();
     if let Some(word) = word(task, true) {
         let now = now();
-        word.store(after(last.map_or(now, |last| last.max(now))), Ordering::SeqCst);
+        let said = match last {
+            None if !ends_with(task) => 0,
+            last => after(last.map_or(now, |last| last.max(now))),
+        };
+        word.store(said, Ordering::SeqCst);
     }
 }
 
@@ -83,6 +90,17 @@ pub(super) fn finish(task: &Task) {
     if let Some(word) = word(task, false) {
         word.fetch_min(after(now()), Ordering::SeqCst);
     }
+}
+
+/// The word of the task, for the thread that ends the program to read once
+/// the task is gone too.
+pub(super) fn of(task: &Task) -> &'static AtomicU64 {
+    word(task, true).expect("a word made")
+}
+
+/// The moment that a word says, or `EPOCH`.
+pub(super) fn said(word: &AtomicU64) -> Instant {
+    *EPOCH + Duration::from_nanos(word.load(Ordering::SeqCst))
 }
 
 /// The last moment that a word says, or `EPOCH` when none does.

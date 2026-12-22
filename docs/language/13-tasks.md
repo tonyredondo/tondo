@@ -816,7 +816,9 @@ cancelled, cleaned up: true
 - A program that a panic or a signal ends gives its cleanups five seconds in
   all, so that one that never ends does not keep it alive. They count from
   the panic or the signal, also for the cleanups of the task that panicked,
-  and do not go by while a debugger holds the program. A cleanup that
+  and do not go by while a debugger holds the program. The other tasks are
+  cancelled once those cleanups end or run out of time, and have a second at
+  least from then. A cleanup that
   needs longer says so with a `within`: it has all of it, also while it
   waits for a task it cancelled, as in
   `within time.seconds(30) { job.cancel() }`. When it ends, what is left of

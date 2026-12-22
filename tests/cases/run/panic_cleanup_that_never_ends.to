@@ -1,25 +1,23 @@
 // The five seconds of a program that a panic ends count from the panic, also
 // for the cleanups of the task that had it (language 11.11): one of them that
-// waits for what never comes does not keep the program. Before, those five
+// waits for long does not keep the program. Before, those five
 // seconds began once these cleanups had ended, and the program ran on for as
 // long as the main task did.
 import std.console
 import std.time
 
-fn fails(never: Receiver[Bool]) {
+fn fails() {
     defer {
-        _ = never.receive()
+        time.sleep(time.hours(1))
         console.println("the cleanup ended")
     }
     panic("the first")
 }
 
 fn main() {
-    let (keep, never) = channel[Bool](1)
-    spawn detached fails(never)
+    spawn detached fails()
     // As a server's, which does not end by itself: no deadlock ends it.
     time.sleep(time.hours(1))
-    keep.send(true)
 }
 
 // expect-panic: P0008

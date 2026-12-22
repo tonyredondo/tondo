@@ -1,0 +1,29 @@
+// A program that goes on by itself, as a server, ends when a task of it panics
+// and a cleanup of that task never ends (language 11.11). The `within`s of its
+// other tasks' `defer`s are code as any other until the program cancels them,
+// and put nothing off. Before, each gave the program its time again.
+import std.time
+
+fn fails() {
+    defer {
+        time.sleep(time.hours(1))
+    }
+    panic("the first")
+}
+
+fn request() {
+    defer {
+        _ = within time.seconds(1) { time.sleep(time.milliseconds(1)) }
+    }
+    time.sleep(time.milliseconds(20))
+}
+
+fn main() {
+    spawn detached fails()
+    for _ in 0..1_000_000 {
+        request()
+    }
+}
+
+// expect-panic: P0008
+// expect-no-replay: the end cuts it as it waits, which its recording does not say

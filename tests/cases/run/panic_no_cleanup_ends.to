@@ -1,0 +1,44 @@
+// Neither the cleanup of the task that panicked nor that of another ends: the
+// other is cancelled once the time of the first is over, begins, and is cut a
+// second later (language 11.11).
+import std.console
+import std.time
+
+/// Computes, with no wait that a cancellation could end: time is what is
+/// under test.
+fn computes(lasting: time.Duration) {
+    let from = time.now()
+    var turns = 0
+    for from.elapsed() < lasting {
+        for n in 0..200_000 {
+            turns = (turns + n) % 1_000_003
+        }
+    }
+    if turns < 0 {
+        console.println("{turns}")
+    }
+}
+
+fn fails() {
+    defer {
+        time.sleep(time.hours(1))
+        console.println("the cleanup ended")
+    }
+    panic("the first")
+}
+
+fn main() {
+    spawn detached fails()
+    defer {
+        console.println("the other cleans")
+        // Only so long that the case fails, rather than hangs, when nothing
+        // ends the program.
+        computes(time.seconds(40))
+        console.println("nothing ended the program")
+    }
+    time.sleep(time.hours(1))
+}
+
+// expect-panic: P0008
+// expect-stdout: the other cleans
+// expect-no-replay: the end cuts it as it computes, which its recording does not say

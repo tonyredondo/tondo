@@ -15058,9 +15058,30 @@ that panicked have ended. Until then the program does not count as one that
 ends for the look for deadlocks: a cleanup that waits for what no task can
 give is told at once, with where each task waits, as it was.
 
-The clock does not run while a debugger holds the program: stopped in a
-cleanup for longer than that, one goes on to its end. It ran before too, for
-the cleanups of the other tasks.
+When that task's cleanups do not end, the thread that ends the program
+cancels the others, once the time of those cleanups is over: the five
+seconds, or their `within` and the five after it. Without it the others went
+on working, and each `within` of an ordinary `defer` of theirs gave the
+program its time again, so that a server never ended. The jobs that such a
+cleanup started, and waits for in its `within`, are other tasks too, which
+is why its own time comes first. That has a cost: with a long `within` in
+that cleanup, the others go on working until it is over. A recording keeps
+that moment as it keeps a signal, at a turn of the worker, and a replay has
+it there.
+
+From when they are cancelled the others have what is left of the five
+seconds, and one second at least, for a cleanup to reach its `within` or do
+what is short. A `within` that they had ended before leaves them nothing:
+what followed it was code as any other. When only the cleanups that had
+their time are left, the program ends at once.
+
+The clock does not run while a debugger holds a task of the program: stopped
+in a cleanup for longer than that, one goes on to its end. It ran before
+too, for the cleanups of the other tasks. A `pause` that finds every task
+waiting stops none, and the clock runs on.
+
+With no thread to be had for the clock, the cleanups of the task that
+panicked run without one, and the end of the program asks again, as it did.
 
 Two ends stay as they were. `testing.skip` runs the cleanups of its task
 with no limit but that of the test, which `tondo test` holds. And in a live
@@ -15068,6 +15089,9 @@ build, which holds a panic for a patch, the time counts from where the task
 ends without one.
 
 panic_cleanup_that_never_ends.to, panic_cleanups_share_their_time.to,
-panic_of_a_job_whose_waiter_never_ends.to, panic_cleanup_has_its_within.to
-and panic_cleanup_deadlock.to hold it, and for the debugger
-`a_debugger_holds_the_time_of_the_cleanups`.
+panic_of_a_job_whose_waiter_never_ends.to, panic_cleanup_has_its_within.to,
+panic_cleanup_shares_its_work_out.to, panic_ends_a_program_that_goes_on.to,
+panic_cleanup_waits_for_another_s.to, panic_others_clean_after_its_time.to,
+panic_no_cleanup_ends.to and panic_cleanup_deadlock.to hold it, and for the
+debugger `a_debugger_holds_the_time_of_the_cleanups` and
+`a_pause_that_stops_no_task_holds_no_time`.

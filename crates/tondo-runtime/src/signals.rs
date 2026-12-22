@@ -65,9 +65,23 @@ pub(crate) fn take_kept() -> Vec<i32> {
     std::mem::take(&mut *pending)
 }
 
+/// What the end of a program asks of the worker of a recorded run, kept and
+/// recorded as a signal, of which none is 0: the tasks other than the one
+/// whose panic ends it are cancelled at the worker's next turn.
+const OTHERS_END: i32 = 0;
+
+pub(crate) fn ask_for_the_end() {
+    keep(OTHERS_END);
+    super::tasks::wake_worker();
+}
+
 /// What a signal does: goes to the channels that take it, or cancels the
 /// program, or ends it.
 fn handle(signal: i32) {
+    if signal == OTHERS_END {
+        super::tasks::end_others(super::PANIC_EXIT_CODE);
+        return;
+    }
     // The terminal changed its size, or the program is back from a stop.
     if signal == libc::SIGWINCH || signal == libc::SIGCONT {
         super::terminal::redraw();
