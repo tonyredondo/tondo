@@ -4092,7 +4092,12 @@ fn a_thread_of_c_that_calls_twice_is_waited_for_in_any_order() {
 /// `app` of `dir` ends in the deadlock its tasks are in, where a look took
 /// one of its threads for one of C's that may call.
 fn says_a_deadlock(dir: &Path, with: &[(&str, &str)]) {
-    let child = common::command(dir.join("app"))
+    said_a_deadlock(common::command(dir.join("app")), dir, with);
+}
+
+/// `says_a_deadlock` of `program`, which runs `app`.
+fn said_a_deadlock(mut program: std::process::Command, dir: &Path, with: &[(&str, &str)]) {
+    let child = program
         .env("TONDO_DUMP", "off")
         .envs(with.iter().copied())
         .stdout(Stdio::piped())
@@ -4162,7 +4167,8 @@ fn main() {
 /// In a drawn order the thread of C whose call waits runs the program's
 /// tasks, and one of them calls C, is called back and waits there, on that
 /// thread, as its own call ends: it cannot call back all the same, and the
-/// deadlock the tasks are left in is said.
+/// deadlock the tasks are left in is said. Recorded on one core, two workers
+/// may find it at once, and the run ends all the same.
 #[test]
 fn a_thread_of_c_held_by_another_task_as_its_call_ends_hides_no_deadlock() {
     const CODE: &str = "#include <pthread.h>
@@ -4226,6 +4232,16 @@ fn main() {
 ";
     let Some(dir) = built_with_c("held-by-another", CODE, PROGRAM, &["--debug"]) else { return };
     std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for n in 0..20 {
+                #[allow(unused_mut)]
+                let mut app = common::command(dir.join("app"));
+                #[cfg(target_os = "linux")]
+                on_one_core(&mut app);
+                let recording = dir.join(format!("run{n}"));
+                said_a_deadlock(app, &dir, &[("TONDO_RT_RECORD", recording.to_str().unwrap())]);
+            }
+        });
         for first in 0..4 {
             let dir = &dir;
             scope.spawn(move || {

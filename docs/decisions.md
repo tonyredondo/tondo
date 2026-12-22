@@ -14759,3 +14759,11 @@ under load, and in none now. The thread has a worker look again as it
 leaves, as the end of the host's work does.
 `a_thread_of_c_held_by_another_task_as_its_call_ends_hides_no_deadlock`
 runs it.
+
+**One reported already.** Several workers may find a deadlock at once, and
+one reports it while the others stay where they are. In a recorded run the
+one that reports lets the baton go as it writes, and one of the others took
+it, found the deadlock reported and stayed with it: the run said `P0013` and
+never ended, its recording lost, in 66 of 736 runs on one core. It lets the
+baton go first. The test of a thread held by another task records twenty
+runs of it on one core.

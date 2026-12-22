@@ -964,6 +964,9 @@ pub(super) fn deadlock() -> ! {
     // Several idle workers may see it at once; one reports it.
     static REPORTED: AtomicBool = AtomicBool::new(false);
     if REPORTED.swap(true, Ordering::SeqCst) {
+        // In a recorded run the one that reports it lets the baton go as it
+        // writes, and takes it again after.
+        crate::replay::waits();
         loop {
             std::thread::park();
         }
