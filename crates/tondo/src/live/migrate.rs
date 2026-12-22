@@ -1010,7 +1010,8 @@ impl Generate<'_> {
     /// and those of another type getting empty values.
     fn record_fits(&self, from: &Payload, to: &[Field]) -> bool {
         let Payload::Record(from) = from else { return false };
-        let found = sources(from, to, &mut |a, b| self.fits(a, b));
+        // As the plan does, a field whose value may not be lost is renamed no less.
+        let found = sources(from, to, &mut |a, b| self.fits(a, b) || self.refused(a, b));
         to.iter().zip(found).all(|(field, source)| match source.map(|i| from[i].ty) {
             Some(old) if self.fits(old, field.ty) => true,
             Some(old) if self.refused(old, field.ty) => false,

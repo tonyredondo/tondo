@@ -593,6 +593,58 @@ fn values_in_place_convert_when_a_type_inside_them_changes() {
     }
 }
 
+/// A payload's field renamed by the edit that gives its type a field nothing
+/// can fill: the value is neither converted nor taken for a new one's.
+const PAYLOAD: &str = r#"import std.console
+
+type In = { q: Int }
+
+enum Held {
+    Some { at: In }
+    Nothing
+}
+
+fn half(n: Int): Int {
+    n / 2
+}
+
+fn shown(held: Held): String {
+    match held {
+        Some { at } => "{at.q}"
+        Nothing => "nothing"
+    }
+}
+
+let held = Held.Some { at: In { q: 42 } }
+for {
+    match console.readLine() {
+        some(line) => {
+            let seen = shown(held)
+            console.println("v1 {line} {seen}")
+        }
+        none => break
+    }
+}
+"#;
+
+#[test]
+fn a_renamed_payload_field_that_does_not_convert_is_not_lost() {
+    let dir = dir("live_payload");
+    let file = dir.join("payload.to");
+    std::fs::write(&file, PAYLOAD).unwrap();
+    let mut server = Running::start(&dir, &["run", "payload.to", "--live"]);
+    assert_eq!(server.answer("a"), "v1 a 42");
+    edit(&file, "type In = { q: Int }", "type In = { q: Int, k: (fn(Int): Int)? = half }");
+    edit(&file, "Some { at: In }", "Some { from: In }");
+    edit(&file, "Some { at } => \"{at.q}\"", "Some { from } => \"{from.q}\"");
+    edit(&file, "Held.Some { at:", "Held.Some { from:");
+    edit(&file, "\"v1 {line}", "\"v2 {line}");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && said.contains("a frame holding a `Held.Some` stays on the old code"), "{said}");
+    assert_eq!(server.answer("b"), "v1 b 42");
+    server.stop();
+}
+
 const REFUSED: &str = r#"import std.console
 
 type In = { q: Int }

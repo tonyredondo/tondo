@@ -1962,7 +1962,33 @@ error stream says. Values with identity, as a `Ref` or a channel, would
 need every frame that may reach them to move at once; a reload is
 refused while a frame may keep a value of a changed type in one.
 Frames of a function whose parameters or result change still finish on
-the old code, and numbers do not convert to other numbers.
+the old code. A number converts to another numeric type as `T(x)` does.
+
+A value whose type changed and no longer converts is never replaced by
+an empty one. A field of such a type used to get one, as `none` for
+`last: In?`, and the program went on without its value and without a
+word. Now what holds such a type does not convert either, whatever is
+between the two: an option, a tuple, a collection, a record or a
+variant. A frame that holds it stays on the old code, and the report
+says why, with the innermost type at fault. In a `Ref`, a context or a
+`std.sync` value there is no frame to leave behind, as every task's code
+reads the same value, so the reload is not applied. A field given
+another type on purpose, as an `Int` made a `String`, starts empty as
+before, and the report says that too. So does a field renamed that is
+not taken for one, as when the same edit adds another or gives another a
+new type: only when as many fields are gone as are new, and none becomes
+of another type in their order, does each new one have the value of the
+old one.
+
+A refusal is the better mistake. Refusing without need costs a restart,
+of seconds, and says so; going on without a value, or with one read by
+another layout, is found much later, if at all.
+
+An old type is found again by a digest of what it is made of. The digest
+depended on the order in which the compiler met the types, so an edit that
+only moved a type could make the old one look new, and what a `Ref` held
+was read with another type's layout. The texts it is made from are now
+sorted by name.
 
 ## 2026-10-25 — Frames move with their parameters converted
 
