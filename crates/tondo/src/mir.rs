@@ -339,6 +339,18 @@ impl Body {
     pub fn place_ty(&self, types: &Types, place: &Place) -> Ty {
         place.path.iter().fold(self.locals[place.local.0 as usize], |ty, &proj| project(types, ty, proj))
     }
+
+    /// The type of an operand.
+    pub fn operand_ty(&self, types: &Types, operand: &Operand) -> Ty {
+        match operand {
+            Operand::Copy(place) => self.place_ty(types, place),
+            Operand::Const(Const::Int(_, ty) | Const::Float(_, ty) | Const::Bytes(_, ty)) => *ty,
+            Operand::Const(Const::Char(_)) => Ty::CHAR,
+            Operand::Const(Const::Bool(_)) => Ty::BOOL,
+            Operand::Const(Const::Str(_)) => Ty::STRING,
+            Operand::Const(Const::Unit) => Ty::UNIT,
+        }
+    }
 }
 
 #[derive(Clone)]

@@ -8,15 +8,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
     }
 
     pub(super) fn operand_ty(&self, operand: &Operand) -> Ty {
-        match operand {
-            Operand::Copy(place) => self.place_ty(place),
-            Operand::Const(Const::Int(_, ty) | Const::Float(_, ty)) => *ty,
-            Operand::Const(Const::Char(_)) => Ty::CHAR,
-            Operand::Const(Const::Bool(_)) => Ty::BOOL,
-            Operand::Const(Const::Str(_)) => Ty::STRING,
-            Operand::Const(Const::Bytes(_, ty)) => *ty,
-            Operand::Const(Const::Unit) => Ty::UNIT,
-        }
+        self.body.operand_ty(self.e.cg.types(), operand)
     }
 
     /// The address of a place inside an aggregate local. When `write` is

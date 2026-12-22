@@ -10,6 +10,9 @@
 //! release of a local no path to it may have assigned is not one: the
 //! message of a failing `assert` is made only on the way that panics, and
 //! released on the way that passes, where it holds zeros.
+//!
+//! And each part a record, a tuple or a variant is made of has the type of
+//! its field.
 
 use crate::hir;
 use crate::mir::*;
@@ -49,6 +52,7 @@ fn problem<'a>(bodies: &'a [Body], types: &Types, sources: &SourceMap, live: boo
     let limits = live || bodies.iter().any(enters_a_limit);
     bodies.iter().find_map(|body| {
         misplaced(body, sources)
+            .or_else(|| mistyped(body, types))
             .or_else(|| unassigned(body, types))
             .or_else(|| moved_read(body))
             .or_else(|| released_read(body))
@@ -145,6 +149,51 @@ fn misplaced(body: &Body, sources: &SourceMap) -> Option<String> {
         }
     }
     None
+}
+
+/// Where a body makes a record, a tuple or a variant of a part whose type
+/// is not its field's: the code writes the part as its own type is laid out,
+/// and reads it as the field's.
+fn mistyped(body: &Body, types: &Types) -> Option<String> {
+    for (block, data) in body.blocks.iter().enumerate() {
+        for (at, statement) in data.stmts.iter().enumerate() {
+            let Statement::Assign(to, value, _) = statement else { continue };
+            let (fields, parts) = match &**value {
+                Rvalue::Aggregate(parts) => (types.components(body.place_ty(types, to)), parts),
+                Rvalue::Variant(variant, parts) => {
+                    let variants = types.variants(body.place_ty(types, to));
+                    (variants.and_then(|all| all.into_iter().nth(*variant as usize)), parts)
+                }
+                _ => continue,
+            };
+            let fields = fields.unwrap_or_default();
+            let made: Vec<Ty> = parts.iter().map(|part| body.operand_ty(types, part)).collect();
+            if made.len() == fields.len() && made.iter().zip(&fields).all(|(&part, &field)| fits(types, part, field)) {
+                continue;
+            }
+            let names = |list: &[Ty]| list.iter().map(|&ty| types.display(ty)).collect::<Vec<_>>().join(", ");
+            let (made, fields) = (names(&made), names(&fields));
+            return Some(format!("makes a value in b{block}[{at}] of ({made}), whose fields are ({fields})"));
+        }
+    }
+    None
+}
+
+/// Whether a part of a type goes in a field of another: they are the same,
+/// but for newtypes, or one of the two pairs that `ExprKind::Retype` makes
+/// without a local of the new type, as each is one machine word that means
+/// the same in both.
+fn fits(types: &Types, part: Ty, field: Ty) -> bool {
+    let (part, field) = (types.repr(part), types.repr(field));
+    let address = |ty| matches!(types.kind(ty), TyKind::Pointer(_)) || ty == Ty::int(crate::types::IntTy::U64);
+    let handle = |ty| matches!(types.kind(ty), TyKind::Handle(..));
+    part == field
+        // An address: a pointer to one type as a pointer to another, given
+        // as a `Pointer[ffi.Void]` or by `cast`, and as the `UInt` that
+        // `address` gives and `toPointer` takes.
+        || address(part) && address(field)
+        // The object of a handle, as an `fs.File` whose `reader` is itself.
+        || handle(part) && handle(field)
 }
 
 /// A set of locals, one bit each.
@@ -1343,6 +1392,55 @@ mod tests {
         );
         let found = unassigned(main, &program.types).expect("the read of what the call gave");
         assert!(found.contains("before every path to it assigns it"), "{found}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A value's parts are of the types of its fields, or an address or a
+    /// handle that changed its type alone; a part of another type, or one
+    /// too few, is refused.
+    #[test]
+    fn a_part_of_another_type_than_its_field_is_refused() {
+        let dir = std::env::temp_dir().join(format!("tondo-verify-parts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("main.to");
+        let source = "import std.ffi\nimport std.fs\nimport std.io\n\n\
+            type Name = String\n\ntype Pair = { name: Name, count: Int }\n\n\
+            type Words = { any: Pointer[ffi.Void], cast: Pointer[Int], made: Pointer[Byte], number: UInt }\n\n\
+            type Input = { from: io.Reader }\n\n\
+            fn pair(name: String): Pair {\n    Pair { name: Name(name), count: 1 }\n}\n\n\
+            fn words(at: Pointer[Int], any: Pointer[ffi.Void], number: UInt): Words {\n    unsafe {\n        \
+            Words { any: at, cast: any.cast[Int](), made: number.toPointer[Byte](), number: at.address() }\n    }\n}\n\n\
+            fn input(file: fs.File): Input {\n    Input { from: file.reader() }\n}\n\n\
+            fn done(): !String {}\n\n\
+            fn main() {\n    _ = pair(\"a\")\n    _ = done()\n    let at = ffi.context(1)\n    \
+            unsafe {\n        _ = words(at.cast[Int](), at, 8)\n        ffi.freeContext[Int](at)\n    }\n    \
+            match fs.open(\"none\", fs.OpenMode.Read) {\n        ok(file) => _ = input(file)\n        err(_) => {}\n    }\n}\n";
+        std::fs::write(&path, source).unwrap();
+        let analysis = crate::driver::analyze(&path).unwrap();
+        let program = analysis.program.as_ref().unwrap_or_else(|| panic!("the program compiles"));
+        let bodies = crate::lower::lower(program, false, false, None);
+        for body in &bodies {
+            assert_eq!(mistyped(body, &program.types), None, "{}", body.name);
+        }
+        // The parts of the value `name` makes, changed, and what is said.
+        let changed = |name: &str, change: &dyn Fn(&mut Vec<Operand>)| {
+            let mut body = bodies.iter().find(|body| body.name == name).unwrap().clone();
+            let parts = body.blocks.iter_mut().flat_map(|block| &mut block.stmts).find_map(|s| match s {
+                Statement::Assign(_, value, _) => match &mut **value {
+                    Rvalue::Aggregate(parts) | Rvalue::Variant(_, parts) => Some(parts),
+                    _ => None,
+                },
+                _ => None,
+            });
+            change(parts.expect("a value made of parts"));
+            mistyped(&body, &program.types).unwrap_or_else(|| panic!("{name}: nothing found"))
+        };
+        let expect = |found: String, words: &str| assert!(found.contains(words), "{words}: {found}");
+        expect(changed("pair", &|parts| parts.swap(0, 1)), "of (Int, String), whose fields are (Name, Int)");
+        expect(changed("pair", &|parts| parts.truncate(1)), "of (String), whose fields are (Name, Int)");
+        expect(changed("done", &|parts| parts[0] = Operand::Const(Const::Bool(true))), "of (Bool), whose fields are");
+        // An address is no other number.
+        expect(changed("words", &|parts| parts[3] = Operand::Const(Const::Int(1, Ty::INT))), "Int), whose fields are");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
