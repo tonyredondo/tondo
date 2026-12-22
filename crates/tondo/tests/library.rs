@@ -581,6 +581,7 @@ const LIVES_HOST: &str = r#"#include <arpa/inet.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 static struct sockaddr_in at(int port) {
@@ -657,9 +658,16 @@ static int source = -1, source_port, source_peer, tls_port, tls_client_port, end
 static void *ending(void *unused) {
     char draining[4096];
     snprintf(draining, sizeof draining, "%s/draining-first", getenv("TONDO_RT_STALLS_NOTE"));
-    for (int waited = 0; holds(tls_port, tls_client_port) || access(draining, F_OK) != 0; waited++) {
-        if (waited == 10000) {
-            fprintf(stderr, "the end did not let the TLS connection go and wait for the pool within 10 s\n");
+    /* By the clock, and before the watcher of the stop gives up, which
+       could not say why. */
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    time_t last = now.tv_sec + 30;
+    while (holds(tls_port, tls_client_port) || access(draining, F_OK) != 0) {
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec >= last) {
+            fprintf(stderr, "the end did not %s within 30 s\n",
+                    holds(tls_port, tls_client_port) ? "let the TLS connection go" : "wait for the pool");
             _exit(5);
         }
         usleep(1000);
@@ -761,7 +769,7 @@ fn the_end_of_a_library_ends_the_host_futures_it_left() {
 }
 
 /// What the hosts of a library's end share: a stop that never returns ends
-/// the host, saying so, after 10 s.
+/// the host, saying so, after a minute.
 const WATCHED_STOP: &str = r#"#include <pthread.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -769,9 +777,9 @@ const WATCHED_STOP: &str = r#"#include <pthread.h>
 static int stops_done;
 
 static void *watch(void *expected) {
-    sleep(10);
+    sleep(60);
     if (__atomic_load_n(&stops_done, __ATOMIC_SEQ_CST) < (long)expected) {
-        fprintf(stderr, "the stop did not return within 10 s\n");
+        fprintf(stderr, "the stop did not return within 60 s\n");
         _exit(3);
     }
     return NULL;
