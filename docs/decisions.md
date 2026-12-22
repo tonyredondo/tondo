@@ -14924,3 +14924,49 @@ waits for it. recover_left_by_a_cancellation.to,
 recover_left_as_main_ends.to, recover_left_told_once.to,
 recover_left_as_a_cleanup_is_cut.to and sigterm_task_panics_in_a_cleanup.to
 hold it.
+
+## The `within` of a cleanup is respected whole as the program ends
+
+A program that a panic or a signal ends gives its cleanups five seconds,
+and a `within` that one of them entered, its own time (11.11, 11.15). That
+time counted only where the cancelled task could be seen in a wait that
+grace holds. A cleanup that waited for a job it had cancelled,
+`within time.seconds(30) { job.cancel() }`, was cut at five seconds, as
+that wait is one that nothing ends. And the time that counted was the
+deadline alone, for good: the program ended there wherever the cleanup was,
+so what followed the `within`, or handled its running out, was lost, and
+one that gave ten minutes and ended at once kept alive for the ten a
+program whose other cleanup never ended.
+
+A `within` that a `defer` enters has now all its time, whatever the task
+does in it, and what is left of the cleanups has five seconds from its end.
+The maintainer chose both. The five seconds after it are for the rest of
+that cleanup, the next one, or the cleanup of another task that waited for
+this one. Of several, the one that ends last counts.
+
+Each task says until when in a word of its slot in the registry: the latest
+deadline of the `within`s its cleanups are in, and five seconds; when one
+ends, the same from what is left, or from now. One entered past the
+deadline of another around it has no time of its own, and still leaves the
+five seconds, from then. The thread that ends the program reads the words
+with no lock, as a thread that stopped might hold it, and at a pace, as the
+time may shorten. The words are made when a cleanup first enters a
+`within`: a program that never does has none and runs the same code. Two
+others were weighed. A deadline kept in the task itself takes a lock to
+read from another thread, or a rule for when the task may be freed. One
+word for the whole program cannot shorten when one of several `within`s
+ends.
+
+Two limits stay. A task that never waits and calls in a loop a function
+with a `within` in a `defer` puts the end off each time, as it did before:
+only a second signal ends that program, also after a panic, where the first
+one changes nothing. And a `within` entered once the five seconds are over
+comes too late: the program has ended.
+
+cleanup_waits_for_a_cancelled_job.to, which the replays run too,
+sigterm_waits_for_a_cancelled_job.to, cleanup_goes_on_after_its_within.to,
+cleanup_next_after_a_within.to, cleanup_two_withins.to,
+cleanup_waits_for_one_with_a_within.to, cleanup_handles_its_time_out.to,
+cleanup_time_is_the_latest.to, cleanup_without_within_is_cut.to,
+cleanup_within_past_a_deadline.to and cleanup_ends_at_a_second_signal.to
+hold it.

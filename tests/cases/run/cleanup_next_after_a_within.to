@@ -1,0 +1,40 @@
+// A `defer` that enters no `within` runs after one that took the five seconds
+// of a program that ends, and more, in its own: it has five seconds from the
+// end of that `within` (language 11.11). Before, the program ended at the
+// deadline of the first, and the second did not end.
+import std.console
+import std.env
+import std.process
+import std.time
+
+/// Computes, with no wait that a cancellation could end: time is what is
+/// under test.
+fn computes(lasting: time.Duration) {
+    let from = time.now()
+    var turns = 0
+    for from.elapsed() < lasting {
+        for n in 0..200_000 {
+            turns = (turns + n) % 1_000_003
+        }
+    }
+    if turns < 0 {
+        console.println("{turns}")
+    }
+}
+
+fn main() {
+    defer {
+        computes(time.seconds(3))
+        console.println("the second cleanup ran")
+    }
+    defer {
+        _ = within time.milliseconds(6500) { time.sleep(time.milliseconds(5500)) }
+        console.println("the first cleanup ran")
+    }
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    time.sleep(time.hours(1))
+}
+
+// expect-exit: 143
+// expect-stdout: the first cleanup ran
+// expect-stdout: the second cleanup ran

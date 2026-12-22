@@ -43,6 +43,7 @@ mod registry;
 pub(crate) use registry::*;
 
 mod ending;
+mod graces;
 pub(crate) use ending::*;
 
 mod threads;

@@ -1,0 +1,48 @@
+// A cleanup that runs because a deadline passed enters two `within`s, which
+// can go no further than that deadline: neither gives its waits any time, but
+// each leaves the cleanup five seconds from its end as the program ends
+// (language 11.11). Entering the second took back what the first had left, and
+// the program ended there.
+import std.console
+import std.env
+import std.process
+import std.time
+
+/// Computes, with no wait that a cancellation could end: time is what is
+/// under test.
+fn computes(lasting: time.Duration) {
+    let from = time.now()
+    var turns = 0
+    for from.elapsed() < lasting {
+        for n in 0..200_000 {
+            turns = (turns + n) % 1_000_003
+        }
+    }
+    if turns < 0 {
+        console.println("{turns}")
+    }
+}
+
+fn main() {
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    _ =
+        within time.milliseconds(200) {
+            defer {
+                computes(time.seconds(3))
+                _ = within time.minutes(1) { console.println("the first within") }
+                computes(time.seconds(3))
+                _ =
+                    within time.minutes(1) {
+                        computes(time.seconds(1))
+                        console.println("the second within")
+                    }
+                console.println("the cleanup ended")
+            }
+            time.sleep(time.hours(1))
+        }
+}
+
+// expect-exit: 143
+// expect-stdout: the first within
+// expect-stdout: the second within
+// expect-stdout: the cleanup ended

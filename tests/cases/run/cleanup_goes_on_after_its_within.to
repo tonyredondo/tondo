@@ -1,0 +1,38 @@
+// What follows a `within` in a cleanup, as the program ends, has five seconds
+// from the end of the `within` (language 11.11): here it computes on past the
+// deadline, and writes. Before, the program ended at that deadline, wherever
+// the cleanup was.
+import std.console
+import std.env
+import std.process
+import std.time
+
+/// Computes, with no wait that a cancellation could end: time is what is
+/// under test.
+fn computes(lasting: time.Duration) {
+    let from = time.now()
+    var turns = 0
+    for from.elapsed() < lasting {
+        for n in 0..200_000 {
+            turns = (turns + n) % 1_000_003
+        }
+    }
+    if turns < 0 {
+        console.println("{turns}")
+    }
+}
+
+fn main() {
+    defer {
+        _ = within time.milliseconds(6500) { time.sleep(time.milliseconds(5500)) }
+        console.println("flushed")
+        computes(time.seconds(3))
+        console.println("the rest of the cleanup ran")
+    }
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    time.sleep(time.hours(1))
+}
+
+// expect-exit: 143
+// expect-stdout: flushed
+// expect-stdout: the rest of the cleanup ran

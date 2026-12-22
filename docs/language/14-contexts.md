@@ -430,7 +430,9 @@ flushed
 
 A wait inside a `within` goes on until its own deadline even in a cancelled
 task. So `defer tracer.stop()` is all a caller writes, and on `SIGTERM` the
-program still sends its last data, within five seconds.
+program still sends its last data, for as long as the `within` of `stop()`
+says. What a cleanup does outside any `within` has [five
+seconds](13-tasks.md#cancelling).
 
 ## When to use a context
 

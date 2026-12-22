@@ -813,6 +813,13 @@ cancelled, cleaned up: true
   task has no value to give, so the wait ends, and the `defer` with it. One
   that gives `Unit` lacks nothing: a `defer` that waits for its workers and
   then flushes does both.
+- A program that a panic or a signal ends gives its cleanups five seconds in
+  all, so that one that never ends does not keep it alive. A cleanup that
+  needs longer says so with a `within`: it has all of it, also while it
+  waits for a task it cancelled, as in
+  `within time.seconds(30) { job.cancel() }`. When it ends, what is left of
+  the cleanups has five seconds more. With several at once, the one that
+  ends last counts.
 - The panic of a task of a `recover` does the same in any `defer` inside
   that block, also one that runs as a function returns: the `defer` ends
   first, and then the panic goes on.

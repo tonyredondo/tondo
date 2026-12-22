@@ -1,0 +1,39 @@
+// A cleanup enters a `within`, computes past the deadline of it, and enters
+// another: each has its time whole, and the code between them has five seconds
+// from the end of the first (language 11.11). Before, the program ended at the
+// deadline of the first, before the cleanup reached the second.
+import std.console
+import std.env
+import std.process
+import std.time
+
+/// Computes, with no wait that a cancellation could end: time is what is
+/// under test.
+fn computes(lasting: time.Duration) {
+    let from = time.now()
+    var turns = 0
+    for from.elapsed() < lasting {
+        for n in 0..200_000 {
+            turns = (turns + n) % 1_000_003
+        }
+    }
+    if turns < 0 {
+        console.println("{turns}")
+    }
+}
+
+fn main() {
+    defer {
+        _ = within time.milliseconds(6500) { time.sleep(time.milliseconds(5500)) }
+        console.println("the first within ended")
+        computes(time.seconds(3))
+        _ = within time.seconds(20) { time.sleep(time.milliseconds(5500)) }
+        console.println("the second within ended")
+    }
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    time.sleep(time.hours(1))
+}
+
+// expect-exit: 143
+// expect-stdout: the first within ended
+// expect-stdout: the second within ended

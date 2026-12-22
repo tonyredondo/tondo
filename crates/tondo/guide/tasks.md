@@ -312,6 +312,12 @@ end first. A library's `stop()` that sends what it has left wraps the
 send in `within time.seconds(5) { ... }`, and `defer tracer.stop()` is all
 its caller writes.
 
+A program ended by a panic or a signal gives its cleanups five seconds in
+all. A cleanup that needs longer says so with a `within`, which it has
+whole, also while it waits for a task it cancelled, as in
+`within time.seconds(30) { job.cancel() }`; what is left of the cleanups
+then has five seconds more. A second signal ends the program at once.
+
 The end of the program cancels every task, also one that a cleanup waits
 for. A task cut short so has no value to give, and a wait for it ends that
 `defer`; one that gives `Unit` lacks none, so its wait goes on, and

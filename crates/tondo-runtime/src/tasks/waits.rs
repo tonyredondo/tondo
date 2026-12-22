@@ -210,7 +210,6 @@ impl Wait {
             CANCELLED
         } else {
             task.waiting = self;
-            grace_counts(task);
             unlock(&task.waiting_lock);
             // A panic that grace does not hold ends the wait as it would
             // outside (15.9). One delivered from now on claims the wait

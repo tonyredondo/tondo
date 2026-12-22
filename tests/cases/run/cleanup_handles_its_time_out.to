@@ -1,0 +1,40 @@
+// The `within` of a cleanup runs out as the program ends: the code that
+// handles its error comes after its deadline, always, and has five seconds
+// (language 11.11). Before, the program ended at that deadline, and what the
+// cleanup did about it was lost.
+import std.console
+import std.env
+import std.process
+import std.time
+
+/// Computes, with no wait that a cancellation could end: time is what is
+/// under test.
+fn computes(lasting: time.Duration) {
+    let from = time.now()
+    var turns = 0
+    for from.elapsed() < lasting {
+        for n in 0..200_000 {
+            turns = (turns + n) % 1_000_003
+        }
+    }
+    if turns < 0 {
+        console.println("{turns}")
+    }
+}
+
+fn main() {
+    defer {
+        match within time.seconds(6) { time.sleep(time.hours(1)) } {
+            ok(_) => console.println("flushed")
+            err(_) => {
+                computes(time.seconds(1))
+                console.println("out of time: saved for the next run")
+            }
+        }
+    }
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    time.sleep(time.hours(1))
+}
+
+// expect-exit: 143
+// expect-stdout: out of time: saved for the next run

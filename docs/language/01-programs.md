@@ -116,7 +116,8 @@ fn main() {
 
 A signal does not kill a Tondo program: it cancels it. Every wait ends, each
 task runs its `defer`s, and then the program exits. A second signal ends it
-at once. [Tasks](13-tasks.md) explains cancellation.
+at once. [Tasks](13-tasks.md) explains cancellation, and how long a cleanup
+has.
 
 ## A script
 

@@ -1,0 +1,130 @@
+//! Until when a program that ends waits for its cleanups (language 11.11):
+//! all of the `within` that a `defer` entered, and `PANIC_GRACE` after it.
+//! Each task says it in a word of its own, that of its slot in the registry,
+//! and the thread that ends the program reads them all with no lock, which a
+//! thread that will never run again might hold.
+//!
+//! A word says the deadline and the time after it from the start of the
+//! `within`, as its task wakes a moment after the deadline. When the
+//! `within` ends it says that time from then on, for the code that follows:
+//! the rest of that cleanup, the next one, or another task's that waited for
+//! this. It runs out by itself, so nothing clears it: whoever takes the slot
+//! next finds it at most `PANIC_GRACE` ahead.
+
+use super::*;
+
+/// The words of a shard's slots, in blocks each twice the one before: made
+/// when a task of theirs first gives a cleanup time, and never moved, so
+/// that a word is read while others are made.
+static WORDS: [[AtomicPtr<AtomicU64>; BLOCKS]; SHARDS] =
+    [const { [const { AtomicPtr::new(std::ptr::null_mut()) }; BLOCKS] }; SHARDS];
+const FIRST: usize = 64;
+/// More slots than there is memory for tasks.
+const BLOCKS: usize = 32;
+
+/// The block of a slot and its place there.
+fn place(slot: usize) -> (usize, usize) {
+    let block = (slot / FIRST + 1).ilog2() as usize;
+    (block, slot - FIRST * ((1 << block) - 1))
+}
+
+fn layout(block: usize) -> std::alloc::Layout {
+    std::alloc::Layout::array::<AtomicU64>(FIRST << block).expect("a block of words")
+}
+
+/// The task's word; made, if it is not, when `make` says so.
+fn word(task: &Task, make: bool) -> Option<&'static AtomicU64> {
+    let (block, at) = place(task.slot);
+    let words = &WORDS[task.shard as usize][block];
+    let mut start = words.load(Ordering::Acquire);
+    if start.is_null() {
+        if !make {
+            return None;
+        }
+        let new = unsafe { std::alloc::alloc_zeroed(layout(block)) } as *mut AtomicU64;
+        if new.is_null() {
+            std::alloc::handle_alloc_error(layout(block));
+        }
+        start = match words.compare_exchange(std::ptr::null_mut(), new, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => new,
+            Err(theirs) => {
+                unsafe { std::alloc::dealloc(new.cast(), layout(block)) };
+                theirs
+            }
+        };
+    }
+    Some(unsafe { &*start.add(at) })
+}
+
+/// `PANIC_GRACE` after `at`, as a word says it: in nanoseconds after `EPOCH`.
+fn after(at: Instant) -> u64 {
+    (at + PANIC_GRACE).saturating_duration_since(*EPOCH).as_nanos().min(u64::MAX as u128) as u64
+}
+
+/// Now, which is no part of a recording: a replay asks it again.
+fn now() -> Instant {
+    let _outside = crate::replay::Outside::enter();
+    Instant::now()
+}
+
+/// A `within` of a cleanup of the task started or ended. One entered past
+/// the deadline of another around it has that one, which is over: the time
+/// after it counts from now, and so never takes back what was given before.
+pub(super) fn say(task: &Task) {
+    let last = task.withins.iter().filter(|within| within.gives()).map(|within| within.at).max();
+    if let Some(word) = word(task, true) {
+        let now = now();
+        word.store(after(last.map_or(now, |last| last.max(now))), Ordering::SeqCst);
+    }
+}
+
+/// The task finishes where it is, with no end for the `within`s it runs.
+pub(super) fn finish(task: &Task) {
+    if let Some(word) = word(task, false) {
+        word.fetch_min(after(now()), Ordering::SeqCst);
+    }
+}
+
+/// The last moment that a word says, or `EPOCH` when none does.
+pub(super) fn last() -> Instant {
+    let mut last = 0;
+    for shard in &WORDS {
+        for (block, words) in shard.iter().enumerate() {
+            let start = words.load(Ordering::Acquire);
+            if !start.is_null() {
+                let words = unsafe { std::slice::from_raw_parts(start, FIRST << block) };
+                last = words.iter().map(|word| word.load(Ordering::SeqCst)).fold(last, u64::max);
+            }
+        }
+    }
+    *EPOCH + Duration::from_nanos(last)
+}
+
+/// Frees the words, at the end of a library's runtime: no task is left.
+pub(super) fn give_back() {
+    for (block, words) in WORDS.iter().flat_map(|shard| shard.iter().enumerate()) {
+        let start = words.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        if !start.is_null() {
+            unsafe { std::alloc::dealloc(start.cast(), layout(block)) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every slot has a word of its own: the blocks follow one another with
+    /// neither a gap nor a word of two slots.
+    #[test]
+    fn each_slot_has_a_word() {
+        let mut next = (0, 0);
+        for slot in 0..100_000 {
+            assert_eq!(place(slot), next, "slot {slot}");
+            next.1 += 1;
+            if next.1 == FIRST << next.0 {
+                next = (next.0 + 1, 0);
+            }
+        }
+    }
+}

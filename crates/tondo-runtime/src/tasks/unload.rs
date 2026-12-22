@@ -100,6 +100,7 @@ pub(crate) fn stop_runtime() {
     // The host's futures still listed for a turn, which have all ended.
     work::drop_host_ready();
     give_back_kept();
+    graces::give_back();
     // As before the first call.
     MONITOR.clear();
     WATCHER.clear();

@@ -1,0 +1,52 @@
+// A cleanup with no `within` that computes on, without a wait, has the five
+// seconds of a program that ends and no more (language 11.11), also when the
+// `within` of another task gave ten minutes: once it has ended, five seconds
+// are left. Before, the program ran for the ten minutes.
+import std.console
+import std.env
+import std.process
+import std.time
+
+/// Computes, with no wait that a cancellation could end: time is what is
+/// under test.
+fn computes(lasting: time.Duration) {
+    let from = time.now()
+    var turns = 0
+    for from.elapsed() < lasting {
+        for n in 0..200_000 {
+            turns = (turns + n) % 1_000_003
+        }
+    }
+    if turns < 0 {
+        console.println("{turns}")
+    }
+}
+
+fn quick(done: Sender[Bool]) {
+    defer {
+        _ = within time.minutes(10) { console.println("the quick cleanup ran") }
+        done.send(true)
+    }
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let (done, ends) = channel[Bool](1)
+    let _other = spawn quick(done)
+    defer {
+        // The other cleanup is over before this one computes.
+        _ = within time.minutes(1) { ends.receive() }
+        console.println("computing")
+        // Only so long that the case fails, rather than hangs, when nothing
+        // ends the program.
+        computes(time.seconds(60))
+        console.println("nothing ended the program")
+    }
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    time.sleep(time.hours(1))
+}
+
+// expect-exit: 143
+// expect-stdout: the quick cleanup ran
+// expect-stdout: computing
+// expect-no-replay: the end cuts it as it computes, which its recording does not say

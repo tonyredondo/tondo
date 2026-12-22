@@ -1,0 +1,25 @@
+// A second signal ends the program at once, whatever time the `within` of a
+// cleanup still has (language 11.11, 20.10).
+import std.console
+import std.env
+import std.process
+import std.time
+
+fn main() {
+    defer {
+        console.println("cleaning")
+        // What is not delivered when the second signal comes is lost.
+        _ = console.flush()
+        _ =
+            within time.minutes(10) {
+                _ = process.signal(env.processId(), process.Signal.Terminate)
+                time.sleep(time.seconds(60))
+            }
+        console.println("the second signal did not end the program")
+    }
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    time.sleep(time.hours(1))
+}
+
+// expect-exit: 143
+// expect-stdout: cleaning

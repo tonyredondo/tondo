@@ -42,6 +42,11 @@ impl Within {
     pub(crate) fn new(at: Instant, setter: usize, system: u64) -> Within {
         Within { at, setter, system, gave: None }
     }
+
+    /// Whether a cleanup entered it and has its time.
+    pub(super) fn gives(&self) -> bool {
+        self.gave.is_some()
+    }
 }
 
 /// A `within` starts at `level` among the task's: in a `defer`, its waits
@@ -55,19 +60,7 @@ pub(crate) fn within_starts(task: &mut Task, level: usize) {
         task.grace = Some(level);
         // Code that enters it was not cut short: what a `recover` ended was.
         task.cut &= !1;
-        grace_counts(task);
-    }
-}
-
-/// The end of the program waits for the `within` that gives a cancelled
-/// task grace: said where the task enters it, waits in it or is cancelled
-/// in a wait of it, whichever comes last.
-pub(super) fn grace_counts(task: &Task) {
-    if let Some(level) = task.grace
-        && task.cancelled.load(Ordering::SeqCst)
-    {
-        let until = task.withins[level].at.saturating_duration_since(*EPOCH);
-        GRACED.fetch_max(until.as_nanos().min(u64::MAX as u128) as u64, Ordering::SeqCst);
+        graces::say(task);
     }
 }
 
@@ -75,6 +68,7 @@ pub(super) fn grace_counts(task: &Task) {
 pub(crate) fn within_ends(task: &mut Task, level: usize) {
     if let Some((_, former)) = task.withins.get_mut(level).and_then(|within| within.gave.take()) {
         task.grace = former;
+        graces::say(task);
     }
 }
 
@@ -321,14 +315,10 @@ pub(super) unsafe fn cancel_task(task: *mut Task) {
         // Every step of a task is one that this could come before.
         touch(t.name as usize);
         lock_unseen(&t.waiting_lock);
-        // Its `within`s are read only while it waits, which it leaves only
-        // under this lock.
-        let woken = match t.waiting.is_null() {
+        // Its grace is read only while it waits, which it leaves only under
+        // this lock.
+        let woken = match t.waiting.is_null() || t.grace.is_some() {
             true => None,
-            false if t.grace.is_some() => {
-                grace_counts(t);
-                None
-            }
             false => (*t.waiting).claim(CANCELLED),
         };
         unlock(&t.waiting_lock);

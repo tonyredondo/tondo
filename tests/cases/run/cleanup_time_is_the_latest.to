@@ -1,0 +1,38 @@
+// Of the `within`s that the cleanups of a program that ends run, the one that
+// ends last counts (language 11.11): an inner one that ended takes no time
+// from the one around it, nor one of a task from another task's.
+import std.console
+import std.env
+import std.process
+import std.time
+
+fn quick(started: Sender[Bool]) {
+    defer {
+        _ = within time.seconds(1) { time.sleep(time.milliseconds(1)) }
+        console.println("the quick cleanup ran")
+    }
+    started.send(true)
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let (started, starts) = channel[Bool](1)
+    let _other = spawn quick(started)
+    _ = starts.receive()
+    defer {
+        _ =
+            within time.minutes(1) {
+                _ = within time.seconds(1) { time.sleep(time.milliseconds(1)) }
+                // Time is what is under test: past the five seconds after
+                // the end of either of the others.
+                time.sleep(time.seconds(8))
+                console.println("the long cleanup ran")
+            }
+    }
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    time.sleep(time.hours(1))
+}
+
+// expect-exit: 143
+// expect-stdout: the quick cleanup ran
+// expect-stdout: the long cleanup ran

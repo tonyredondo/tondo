@@ -4,20 +4,17 @@
 
 use super::*;
 
-/// How long a panic waits for the other tasks to run their cleanups.
+/// How long a panic waits for the other tasks to run their cleanups, and
+/// for what is left of them after a `within` of one.
 pub(super) const PANIC_GRACE: Duration = Duration::from_secs(5);
 
-/// The furthest deadline of a `within` of a cleanup, each counted where its
-/// task is cancelled (`grace_counts`), which has until then (11.15), in
-/// nanoseconds after `EPOCH`: a program that ends waits for it beyond
-/// `PANIC_GRACE`.
-pub(super) static GRACED: AtomicU64 = AtomicU64::new(0);
+/// What the time that cleanups have is counted from (`graces`).
 pub(super) static EPOCH: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
 
 /// When a program that ends may stop waiting for its cleanups: `PANIC_GRACE`
-/// after `from`, or the deadline of a `within` one of them entered.
+/// after `from`, or what the `within`s they entered give (`graces`).
 pub(super) fn cleaned_by(from: Instant) -> Instant {
-    (from + PANIC_GRACE).max(*EPOCH + Duration::from_nanos(GRACED.load(Ordering::SeqCst)))
+    (from + PANIC_GRACE).max(graces::last())
 }
 
 /// The exit status of a panic or a test's skip that ends the program.
@@ -26,7 +23,7 @@ pub(super) static ENDING: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// After a panic, or a test's skip, ran its task's cleanups (11.11): cancels
 /// every other task, which runs its own `defer`s at its next wait, and
 /// finishes this one. The process then ends with `status` once the main
-/// task has finished and the other tasks with it, or after `PANIC_GRACE`.
+/// task has finished and the other tasks with it, or at `cleaned_by`.
 pub(crate) fn end_all(status: i32) -> ! {
     abandon(status);
     let me = current();
@@ -60,6 +57,7 @@ pub(crate) fn end_all(status: i32) -> ! {
                 tondo_rt_join_release(join);
             }
         }
+        graces::finish(&*me);
         (*me).finished = true;
         // A call on the stack of a thread of C has no worker to go back
         // to: its thread waits, as the program ends.
@@ -75,7 +73,7 @@ pub(crate) fn end_all(status: i32) -> ! {
 
 /// Ends the program with `status` once its tasks have run their cleanups:
 /// cancels every task but the running one, and ends the process anyway
-/// after `PANIC_GRACE`.
+/// at `cleaned_by`.
 pub(crate) fn abandon(status: i32) {
     let _ = ENDING.compare_exchange(usize::MAX, status as usize, Ordering::SeqCst, Ordering::SeqCst);
     // Read here, a call of the program's, and not first by the thread below,
@@ -91,8 +89,10 @@ pub(crate) fn abandon(status: i32) {
         let _outside = crate::replay::Outside::enter();
         let from = Instant::now();
         spawn_thread(Some(64 * 1024), move || {
+            std::thread::sleep(PANIC_GRACE);
+            // Asked at a pace, as a `within` may end before its deadline.
             while Instant::now() < cleaned_by(from) {
-                std::thread::sleep(cleaned_by(from).saturating_duration_since(Instant::now()));
+                std::thread::sleep(Duration::from_millis(10));
             }
             flush_stdout();
             crate::terminal::give_back();
