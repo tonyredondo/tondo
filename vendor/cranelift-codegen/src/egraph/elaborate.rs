@@ -721,6 +721,10 @@ impl<'a> Elaborator<'a> {
                     let inst = if self.func.layout.inst_block(inst).is_some() || remat_arg {
                         // Clone the inst!
                         let new_inst = self.func.dfg.clone_inst(inst);
+                        // Tondo: the copy is of its original's line. A
+                        // constant made again above is of none, as its
+                        // original may be another statement's.
+                        self.func.srclocs[new_inst] = self.func.srclocs[inst];
                         trace!(
                             " -> inst {} already has a location; cloned to {}",
                             inst, new_inst

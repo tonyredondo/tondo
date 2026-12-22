@@ -2194,6 +2194,24 @@ fn a_loop_that_reads_no_character_decodes_none() {
     assert_eq!(said, "8\n");
 }
 
+/// The optimizer places a copy of an addition whose constant it makes again
+/// beside it, and the copy is of the addition's line: without it the listing
+/// gives that code to the line before.
+#[test]
+fn a_copied_addition_keeps_its_line() {
+    let dir = scratch("copied-line");
+    let program = "import std.console\n\nfn tallied(text: String): Int {\n    var spaces = 0\n    var others = 0\n    \
+        for c in text.chars() {\n        if c == ' ' {\n            spaces += 1\n        } else {\n            \
+        others += 1\n        }\n    }\n    spaces * 100 + others\n}\n\n\
+        fn main() {\n    console.println(\"{tallied(\"a b c\")}\")\n}\n";
+    std::fs::write(dir.join("main.to"), program).unwrap();
+    let (said, stderr, status) = tondo(&dir, &["asm", "main.to", "tallied"]);
+    assert_eq!(status, 0, "{stderr}");
+    assert!(said.contains("main.to:8  spaces += 1\n") && said.contains("main.to:10  others += 1\n"), "{said}");
+    let (said, _, _) = tondo(&dir, &["run", "main.to"]);
+    assert_eq!(said, "203\n");
+}
+
 /// A Release build starts a loop's turn on 32 bytes, where the processor
 /// fetches and caches its decoded instructions, so that no layout of the
 /// code splits a short loop across two of them.
