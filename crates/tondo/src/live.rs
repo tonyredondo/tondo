@@ -996,7 +996,7 @@ fn patch(
         .collect();
     let program = analysis.program.as_mut().expect("a checked program");
     let latest = manifest["types"].as_object().unwrap_or(&empty);
-    let migrated = migrate::add(program, structures, &wanted, &closures, &renamed, latest);
+    let migrated = migrate::add(program, structures, &wanted, &held, &closures, &renamed, latest);
     let mut migrations = osr::Migrations { refused: migrated.refused, ..osr::Migrations::default() };
     for (keys, function) in migrated.conversions {
         if held.contains(&keys.0) {
@@ -1007,6 +1007,14 @@ fn patch(
     }
     for (keys, function) in migrated.backs {
         migrations.backs.insert(keys, build.migrations.len());
+        build.migrations.push(function);
+    }
+    // What does not convert in place, by its place among the conversions:
+    // with a value of it alive, the runtime refuses the patch.
+    let mut refusals = HashMap::new();
+    for (function, why) in migrated.refusals.into_values() {
+        refusals.insert(build.migrations.len(), why);
+        build.objects.push(build.migrations.len());
         build.migrations.push(function);
     }
     use crate::link::patch::External;
@@ -1097,7 +1105,9 @@ fn patch(
         )));
     }
     if let Some(error) = answer["error"].as_str() {
-        return Err(Refused::Restart(error.to_string()));
+        let object = answer["object"].as_u64().and_then(|object| build.objects.get(object as usize));
+        let why = object.and_then(|index| refusals.get(index)).map_or(error, String::as_str);
+        return Err(Refused::Restart(why.to_string()));
     }
     let mut changed = Vec::new();
     let mut added = Vec::new();

@@ -386,11 +386,13 @@ fn apply(path: &str) -> Result<String, String> {
     // value not convert, the slots lead back to the old code.
     let staged = match stage(&held) {
         Ok(staged) => staged,
-        Err(why) => {
+        Err((why, object)) => {
             for (slot, address) in before {
                 slot_at(slot).store(address, Ordering::Release);
             }
-            return Err(why);
+            // Which of the patch's objects, as `tondo` may know why.
+            let object = object.map_or("null".to_string(), |object| object.to_string());
+            return Ok(format!("{{\"error\":{},\"object\":{object}}}", super::diagnostics::quoted(why)));
         }
     };
     commit(staged, &held);
@@ -452,8 +454,9 @@ enum Staged {
 }
 
 /// What every value with identity of a type of another shape holds,
-/// converted; or, if one does not convert, nothing, and why.
-fn stage(held: &[Held]) -> Result<Vec<Staged>, String> {
+/// converted; or nothing, and why, with the place in `held` of one that does
+/// not convert.
+fn stage(held: &[Held]) -> Result<Vec<Staged>, (&'static str, Option<usize>)> {
     if held.is_empty() {
         return Ok(Vec::new());
     }
@@ -477,7 +480,10 @@ fn stage(held: &[Held]) -> Result<Vec<Staged>, String> {
             }
             OBJECT_SYNC if super::sync::sync_locked(object) => {
                 unstage(staged, held);
-                return Err("a task holds the lock of a `std.sync` value of a type that changed shape, and the old code uses its value: reload when it lets go of it".into());
+                return Err((
+                    "a task holds the lock of a `std.sync` value of a type that changed shape, and the old code uses its value: reload when it lets go of it",
+                    None,
+                ));
             }
             OBJECT_SYNC => {
                 let to = unsafe { std::alloc::alloc(layout) };
@@ -502,7 +508,10 @@ fn stage(held: &[Held]) -> Result<Vec<Staged>, String> {
         };
         if !fine {
             unstage(staged, held);
-            return Err("what a `Ref`, a channel or a `std.sync` value holds does not convert: it is of a variant the new code does not have or whose payload does not convert, or a number that does not fit".into());
+            return Err((
+                "what a `Ref`, a channel or a `std.sync` value holds does not convert: it is of a variant the new code does not have or whose payload does not convert, or a number that does not fit",
+                Some(index),
+            ));
         }
     }
     Ok(staged)

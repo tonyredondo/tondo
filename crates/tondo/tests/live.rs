@@ -520,15 +520,18 @@ fn values_kept_in_a_ref_convert_in_place() {
     let (done, said) = reload(&dir, &server.pid());
     assert!(done && said.contains("`State.limit` is new: values alive get its default"), "{said}");
     assert_eq!(server.answer("c"), "v3 c 0 false 14 3");
-    // One that holds a function cannot be given, with an empty value or not.
+    // One that holds a function cannot be given, with an empty value or not:
+    // the new code would find the `Ref` with its old value.
     edit(&file, "type State = {", "fn half(n: Int): Int {\n    n / 2\n}\n\ntype State = {");
     edit(&file, "limit: Int = 2 * (3 + 4) }", "limit: Int = 2 * (3 + 4), run: fn(Int): Int = half }");
     let (done, said) = reload(&dir, &server.pid());
     let refused = "`State.run` is new and its default holds a function, which the values alive cannot be given: start the program again";
-    assert!(done && said.contains(&format!("{refused}\n")), "{said}");
+    assert!(!done && said.trim_end().ends_with(refused), "{said}");
+    assert_eq!(server.answer("d"), "v3 d 0 false 14 4");
     edit(&file, "run: fn(Int): Int = half }", "run: Array[fn(Int): Int] = [half, Int.abs] }");
     let (done, said) = reload(&dir, &server.pid());
-    assert!(done && said.contains(&format!("{refused}, or leave out its default, and they get []")), "{said}");
+    assert!(!done && said.contains(&format!("{refused}, or leave out its default, and they get []")), "{said}");
+    assert_eq!(server.answer("e"), "v3 e 0 false 14 5");
     server.stop();
 }
 
@@ -607,6 +610,10 @@ type State = {
     code: Code
 }
 
+context Work = {
+    n: Int = 1
+}
+
 fn half(n: Int): Int {
     n / 2
 }
@@ -625,7 +632,7 @@ for {
     match console.readLine() {
         some(line) => {
             let seen = shown(state)
-            console.println("v1 {line} {seen}")
+            console.println("v1 {line} {seen} {Work.n}")
         }
         none => break
     }
@@ -640,7 +647,7 @@ fn a_type_that_does_not_convert_is_not_lost_inside_another() {
     let file = dir.join("refused.to");
     std::fs::write(&file, REFUSED).unwrap();
     let mut server = Running::start(&dir, &["run", "refused.to", "--live"]);
-    assert_eq!(server.answer("a"), "v1 a 1 42 11 true 9");
+    assert_eq!(server.answer("a"), "v1 a 1 42 11 true 9 1");
     // A default that holds a function, though the field has an empty value.
     edit(&file, "type In = { q: Int }", "type In = { q: Int, k: (fn(Int): Int)? = half }");
     edit(&file, "\"v1 {line}", "\"v2 {line}");
@@ -648,7 +655,7 @@ fn a_type_that_does_not_convert_is_not_lost_inside_another() {
     let why = "`In.k` is new and its default holds a function, which the values alive cannot be given: start the program again, or leave out its default, and they get none";
     assert!(done && said.contains("a frame of `main` stays on the old code") && said.contains(why), "{said}");
     assert!(!said.contains("`State."), "{said}");
-    assert_eq!(server.answer("b"), "v1 b 1 42 11 true 9");
+    assert_eq!(server.answer("b"), "v1 b 1 42 11 true 9 1");
     // No empty value, and a function is of no use as a default.
     edit(&file, "k: (fn(Int): Int)? = half }", "k: fn(Int): Int }");
     // A number of its own, so that 42 is the value alive's.
@@ -656,12 +663,12 @@ fn a_type_that_does_not_convert_is_not_lost_inside_another() {
     let (done, said) = reload(&dir, &server.pid());
     let why = "`In.k` is new and `fn(Int): Int` has no empty value to start with: make it `(fn(Int): Int)?`, or start the program again";
     assert!(done && said.contains(why) && !said.contains("`State."), "{said}");
-    assert_eq!(server.answer("c"), "v1 c 1 42 11 true 9");
+    assert_eq!(server.answer("c"), "v1 c 1 42 11 true 9 1");
     // As it says; what converts from an older version goes without saying.
     edit(&file, "k: fn(Int): Int }", "k: (fn(Int): Int)? }");
     let (done, said) = reload(&dir, &server.pid());
     assert!(done && !said.contains("stays on the old code"), "{said}");
-    assert_eq!(server.answer("d"), "v2 d 1 42 11 true 9");
+    assert_eq!(server.answer("d"), "v2 d 1 42 11 true 9 1");
     // A field of another type keeps what the two have in common, and says so.
     edit(
         &file,
@@ -672,13 +679,19 @@ fn a_type_that_does_not_convert_is_not_lost_inside_another() {
     let (done, said) = reload(&dir, &server.pid());
     let kept = "`State.ins` is `Out` now: values alive keep what the two types have by the same name";
     assert!(done && said.contains(kept), "{said}");
-    assert_eq!(server.answer("e"), "v2 e 1 42 11 true 9");
+    assert_eq!(server.answer("e"), "v2 e 1 42 11 true 9 1");
     // A newtype of another type, which its holder's own text does not show.
     edit(&file, "type Code = Int", "type Code = String");
     edit(&file, "Code(9)", "Code(\"nine\")");
     let (done, said) = reload(&dir, &server.pid());
     assert!(done && said.contains("`Code` wraps another type now"), "{said}");
-    assert_eq!(server.answer("f"), "v2 f 1 42 11 true 9");
+    assert_eq!(server.answer("f"), "v2 f 1 42 11 true 9 1");
+    // A context's value is in place, where the new code would read it.
+    edit(&file, "    n: Int = 1\n", "    n: Int = 1\n    k: fn(Int): Int = half\n");
+    edit(&file, "{Work.n}", "{Work.k(8)}");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(!done && said.contains("not reloaded: `Work.k` is new"), "{said}");
+    assert_eq!(server.answer("g"), "v2 g 1 42 11 true 9 1");
     server.stop();
 }
 

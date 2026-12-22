@@ -26,16 +26,21 @@ pub(super) struct Migrations {
     /// of those that lose nothing: what the old code takes back from the
     /// new, a result or a value it lent.
     pub backs: HashMap<(String, String), FnId>,
+    /// Of the types whose values convert in place and do not convert: a
+    /// function that gives `none`, with which the runtime refuses the patch
+    /// if a value of one is alive, and why, by their keys.
+    pub refusals: HashMap<String, (FnId, String)>,
 }
 
 /// Adds to the program the conversions of the old types `wanted`, by their
-/// keys, which `structures` describes; and of the captures of the old
-/// `closures`, by their keys and their functions' names, to those of the
-/// closures of the same functions now.
+/// keys, which `structures` describes, those of `held` in place; and of the
+/// captures of the old `closures`, by their keys and their functions' names,
+/// to those of the closures of the same functions now.
 pub(super) fn add(
     program: &mut Program,
     structures: &serde_json::Map<String, Value>,
     wanted: &[String],
+    held: &[String],
     closures: &[(String, String)],
     renamed: &HashMap<String, String>,
     latest: &serde_json::Map<String, Value>,
@@ -83,16 +88,14 @@ pub(super) fn add(
         latest,
         current: true,
     };
-    let pairs: Vec<(String, Ty, Ty)> = pairs
-        .into_iter()
-        .filter(|(key, old, new)| match plan.check(*old, *new) {
+    let (pairs, refused): (Vec<_>, Vec<_>) =
+        pairs.into_iter().partition(|(key, old, new)| match plan.check(*old, *new) {
             Ok(()) => true,
             Err(misfit) => {
                 migrations.refused.insert(key.clone(), misfit.why);
                 false
             }
-        })
-        .collect();
+        });
     // Back, quietly: what converting does is said of the way forward.
     let notes = std::mem::take(&mut plan.notes);
     let backs: Vec<(String, Ty, Ty)> = pairs
@@ -112,6 +115,13 @@ pub(super) fn add(
         let function = generate.function(new, old);
         let new = super::type_key(&generate.program.types, new);
         migrations.backs.insert((new, key), function);
+    }
+    for (key, old, new) in refused {
+        if held.contains(&key) {
+            let function = generate.refusal(old, new);
+            let why = migrations.refused[&key].clone();
+            migrations.refusals.insert(key, (function, why));
+        }
     }
     migrations
 }
@@ -675,6 +685,12 @@ impl Generate<'_> {
         if let Some(&id) = self.memo.get(&(old, new)) {
             return id;
         }
+        self.written(old, new, &mut |this, body, value| this.convert(body, value, old, new))
+    }
+
+    /// A function from `old` to `new?`, whose body `tail` writes of its
+    /// parameter.
+    fn written(&mut self, old: Ty, new: Ty, tail: &mut dyn FnMut(&mut Self, &mut Body, Expr) -> Expr) -> FnId {
         let option = self.program.types.intern(TyKind::Option(new));
         let id = FnId(self.program.functions.len() as u32);
         let name = format!("migrate {}", self.program.types.display(new));
@@ -696,11 +712,20 @@ impl Generate<'_> {
         self.memo.insert((old, new), id);
         let mut body = Body { locals: Vec::new(), stmts: Vec::new() };
         let param = body.local("old", old);
-        let tail = self.convert(&mut body, expr(ExprKind::Local(param), old), old, new);
+        let tail = tail(self, &mut body, expr(ExprKind::Local(param), old));
         let function = &mut self.program.functions[id.0 as usize];
         function.locals = body.locals;
         function.body = Block { stmts: body.stmts, tail: Some(Box::new(tail)), ty: option };
         id
+    }
+
+    /// The function that gives `none` for any value of `old`, which does not
+    /// convert to `new`.
+    fn refusal(&mut self, old: Ty, new: Ty) -> FnId {
+        self.written(old, new, &mut |this, _, _| {
+            let option = this.program.types.intern(TyKind::Option(new));
+            expr(ExprKind::Variant(0, Vec::new()), option)
+        })
     }
 
     fn some(&mut self, value: Expr) -> Expr {
