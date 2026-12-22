@@ -394,8 +394,9 @@ struct Queue {
     /// or has not looked. A worker back from the network's wait reads it to
     /// tell the monitor of a timer before it (`timer_unwatched`).
     monitor_until: Option<Instant>,
-    /// The tasks that wait inside a function C called, each on its worker.
-    pinned: Vec<*mut Task>,
+    /// The tasks that wait inside a function C called, each on its worker,
+    /// and the frame each waits in.
+    pinned: Vec<(*mut Task, usize)>,
 }
 
 unsafe impl Send for Queue {}

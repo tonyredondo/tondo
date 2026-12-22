@@ -6,8 +6,9 @@ mod common;
 use common::{Started, until, until_showing};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 const PROGRAM: &str = r#"import std.console
 import std.diagnostics
@@ -1311,10 +1312,9 @@ fn a_crash_leaves_a_dump_by_itself() {
     }
 }
 
-/// A program built with a library of C, `code` its source, run to its end:
-/// its exit's signal, its output and its error output.
-fn with_c(name: &str, code: &str, program: &str) -> Option<(Option<i32>, String, String)> {
-    use std::os::unix::process::ExitStatusExt;
+/// The directory of a program, `app`, built with a library of C, `code` its
+/// source, with `options`; nothing without a compiler of C.
+fn built_with_c(name: &str, code: &str, program: &str, options: &[&str]) -> Option<PathBuf> {
     if common::command("cc").arg("--version").output().is_err() {
         return None;
     }
@@ -1331,8 +1331,16 @@ fn with_c(name: &str, code: &str, program: &str) -> Option<(Option<i32>, String,
         .unwrap();
     std::fs::write(dir.join("src/main.to"), program).unwrap();
     let mut build = common::command(env!("CARGO_BIN_EXE_tondo"));
-    let built = build.args(["build", ".", "--output", "app"]).current_dir(&dir).output().unwrap();
+    let built = build.args(["build", ".", "--output", "app"]).args(options).current_dir(&dir).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    Some(dir)
+}
+
+/// A program built with a library of C, `code` its source, run to its end:
+/// its exit's signal, its output and its error output.
+fn with_c(name: &str, code: &str, program: &str) -> Option<(Option<i32>, String, String)> {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = built_with_c(name, code, program, &[])?;
     let child = common::command(dir.join("app"))
         .env("TONDO_DUMP", dir.join("dumps"))
         .stdout(Stdio::piped())
@@ -3584,6 +3592,171 @@ fn a_recording_replays_elsewhere() {
     let output = String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).into_owned();
     assert!(output.contains("    9 |         total += roll"), "{output}");
     assert!(output.contains("`roll` was "), "{output}");
+}
+
+/// Runs `app` of `dir` recorded, with `held` in its environment, and then
+/// replays the recording without it: the replay says what the run said and
+/// ends as it did. Gives the run's output and how long it took.
+fn recorded_and_replayed(dir: &Path, held: &[(&str, &Path)]) -> (std::process::Output, Duration) {
+    let run = |mode: &str, held: &[(&str, &Path)]| {
+        let child = common::command(dir.join("app"))
+            .env(mode, dir.join("calls"))
+            .env("TONDO_RT_SCHEDULE", "1")
+            .env("TONDO_DUMP", "off")
+            .envs(held.iter().copied())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        common::ended(child, mode)
+    };
+    let start = Instant::now();
+    let recorded = run("TONDO_RT_RECORD", held);
+    let took = start.elapsed();
+    let replayed = run("TONDO_RT_REPLAY", &[]);
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    assert_eq!(text(&replayed.stderr), text(&recorded.stderr));
+    assert_eq!(text(&replayed.stdout), text(&recorded.stdout));
+    assert_eq!(replayed.status, recorded.status);
+    (recorded, took)
+}
+
+/// A thread of the runtime that the system has made and that takes long to
+/// begin is taken for one of C's that may call back, so a run where every
+/// task waits looks again and again before it says the deadlock. The
+/// replay, whose own threads begin at once, looks as many times, whether
+/// the task waits on a worker or inside a function C called, where another
+/// thread stands in for the worker.
+#[test]
+fn a_replay_looks_for_a_deadlock_as_many_times_as_the_run() {
+    const ON_A_WORKER: &str = "fn main() {
+    let (kept, never) = channel[Int]()
+    _ = never.receive()
+    kept.send(1)
+}
+";
+    const IN_C: &str = "import std.ffi
+
+extern fn calls(call: extern fn())
+
+unsafe fn waits() {
+    let (kept, never) = channel[Int]()
+    _ = never.receive()
+    kept.send(1)
+}
+
+fn main() {
+    unsafe { calls(waits) }
+}
+";
+    // Holds the first thread, the one that takes the signals, between the
+    // system's making it and its first step.
+    const HOLDS: &str = "#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+typedef void *body(void *);
+struct held { body *start; void *argument; };
+
+static void *begins(void *given) {
+    struct held held = *(struct held *)given;
+    free(given);
+    usleep(350000);
+    return held.start(held.argument);
+}
+
+static int make(int (*real)(pthread_t *, const pthread_attr_t *, body *, void *), pthread_t *thread,
+                const pthread_attr_t *with, body *start, void *argument) {
+    static int made;
+    if (__atomic_fetch_add(&made, 1, __ATOMIC_SEQ_CST) > 0) return real(thread, with, start, argument);
+    struct held *held = malloc(sizeof *held);
+    held->start = start;
+    held->argument = argument;
+    return real(thread, with, begins, held);
+}
+
+#if defined(__APPLE__)
+static int made(pthread_t *thread, const pthread_attr_t *with, body *start, void *argument) {
+    return make(pthread_create, thread, with, start, argument);
+}
+__attribute__((used, section(\"__DATA,__interpose\"))) static const void *const instead[2] = {
+    (const void *)made, (const void *)pthread_create};
+#else
+int pthread_create(pthread_t *thread, const pthread_attr_t *with, body *start, void *argument) {
+    return make(dlsym(RTLD_NEXT, \"pthread_create\"), thread, with, start, argument);
+}
+#endif
+";
+    let calls = "void calls(void (*call)(void)) { call(); }\n";
+    for (name, program, waits) in [("replay-looks", ON_A_WORKER, "main"), ("replay-looks-in-c", IN_C, "waits")] {
+        let Some(dir) = built_with_c(name, calls, program, &["--debug"]) else { return };
+        std::fs::write(dir.join("holds.c"), HOLDS).unwrap();
+        let mut compile = common::command("cc");
+        compile.args(["-shared", "-fPIC", "holds.c", "-o", "holds.so", "-ldl"]).current_dir(&dir);
+        let compiled = compile.output().unwrap();
+        assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+        let preload = if cfg!(target_os = "macos") { "DYLD_INSERT_LIBRARIES" } else { "LD_PRELOAD" };
+        let (held, took) = recorded_and_replayed(&dir, &[(preload, &dir.join("holds.so"))]);
+        let stderr = String::from_utf8_lossy(&held.stderr);
+        assert!(stderr.contains("panic[P0013]"), "{name}: {stderr}");
+        assert!(stderr.contains(&format!("\n  {waits}  ")), "{name}: {stderr}");
+        // Which it says only once the held thread has begun.
+        assert!(took >= Duration::from_millis(350), "{name}: no thread was held: {took:?}");
+    }
+}
+
+/// A thread of C that calls the program back late, when its only task has
+/// waited for longer than several looks for a deadlock take: no look says
+/// one, neither in the run nor in its replay, whose thread of C is another
+/// and calls when it wants to.
+#[test]
+fn a_replay_waits_for_a_thread_of_c_that_calls_late() {
+    const CODE: &str = "#include <pthread.h>
+#include <unistd.h>
+
+static void (*late)(void *);
+
+static void *calls(void *context) {
+    usleep(350000);
+    late(context);
+    return 0;
+}
+
+void call_late(void (*call)(void *), void *context) {
+    pthread_t thread;
+    late = call;
+    pthread_create(&thread, 0, calls, context);
+    pthread_detach(thread);
+}
+";
+    const PROGRAM: &str = "import std.console
+import std.ffi
+import std.sync
+
+extern fn call_late(call: extern fn(Pointer[ffi.Void]?), context: Pointer[ffi.Void]?)
+
+unsafe fn called(context: Pointer[ffi.Void]?) {
+    match context {
+        some(data) => _ = ffi.fromContext[sync.Barrier](data).wait()
+        none => {}
+    }
+}
+
+fn main() {
+    let meeting = sync.Barrier(2)
+    unsafe {
+        call_late(called, ffi.context(meeting))
+        _ = meeting.wait()
+    }
+    console.println(\"it called\")
+}
+";
+    let Some(dir) = built_with_c("replay-late-call", CODE, PROGRAM, &["--debug"]) else { return };
+    let (run, _) = recorded_and_replayed(&dir, &[]);
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "it called\n");
 }
 
 /// A replay whose program writes fewer bytes than the recording says the

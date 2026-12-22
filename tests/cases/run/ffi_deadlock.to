@@ -1,5 +1,6 @@
 // A task that waits inside a function C called, with nothing that could
-// wake it, is a deadlock: no thread of C exists that could call back.
+// wake it, is a deadlock: no thread of C exists that could call back. Its
+// report says where the task waits, whichever thread says it.
 import std.ffi
 
 extern fn qsort(
@@ -30,3 +31,5 @@ fn main() {
 
 // expect-panic: P0013
 // expect-stderr: panic[P0013]: deadlock: every task waits and none of them can wake the others
+// expect-stderr: the main task waits at:
+// expect-stderr:   stuck  ffi_deadlock.to:15:9

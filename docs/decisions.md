@@ -14443,3 +14443,44 @@ for it any more, where it made one or two a turn.
 The check of the MIR refuses both programs as soon as they are lowered, in
 every build of a debug `tondo`. No case had shown it since none ran an
 `assert` that fails under a `recover` in a loop.
+
+## A recording keeps what each look for a deadlock found
+
+With every task waiting, a deadlock is one only if no thread of C may call
+the program back, which the runtime judges by the threads the system lists
+beside those it knows. A thread of the runtime counts itself as it begins,
+so one made and not begun yet is taken for one of C's, and the worker looks
+again a tenth of a second later. A recording kept the system's list, but
+the counts it was set against were the replay's own. Once a library's end
+joined the thread that takes the signals, that thread counted itself so
+too: a run whose thread was slow to begin looked twice, and its replay,
+which has no such thread, said the deadlock at the first look, where the
+recording goes on, and ended there.
+
+The recording keeps the answer of each look, with none of the calls behind
+it, and the replay takes it: it looks as many times as the run did, and
+where a thread of C calls late it waits for its call. On macOS the count
+of threads was in no recording, and each look was judged anew.
+
+A task that waits inside a function C called keeps its thread, and in a
+recorded run another stands in for the worker meanwhile. Both looked for
+a deadlock, the thread that waits outside the recording, as it has no turn
+in it: one that it said, the replay did not have. Only the thread that
+stands in looks now. A deadlock another thread says still names the line
+where such a task waits, which was "a call to C" unless its own thread
+said it: the frame it waits in is kept with it.
+
+- Counting a thread as it is made, before it begins, was refused. The
+  runtime could then know more threads than the system lists, and one of
+  C's would be hidden: a deadlock said where there is none.
+- Leaving the signals' thread out of the counts, as it was before, would
+  mend that thread alone: any other the runtime starts is made and begins
+  at two moments.
+- A recording runs the executable it carries, so those made before replay
+  as they did.
+
+`a_replay_looks_for_a_deadlock_as_many_times_as_the_run` holds the thread
+of the signals between its making and its first step, and fails without
+either half of this;
+`a_replay_waits_for_a_thread_of_c_that_calls_late` has a thread of C call
+after several looks.

@@ -67,6 +67,8 @@ pub(super) fn park() {
 /// only C could wake the program.
 pub(super) fn wait_pinned(task: *mut Task) {
     let state = unsafe { &(*task).state };
+    // Where it waits, for the report of a deadlock another thread says.
+    let frame = crate::trace::frame_pointer();
     // The queue is let go first: a debugger reads it while it shows the
     // deadlock.
     let check = |queue: MutexGuard<'static, Queue>| {
@@ -77,7 +79,7 @@ pub(super) fn wait_pinned(task: *mut Task) {
     };
     {
         let mut queue = queue();
-        queue.pinned.push(task);
+        queue.pinned.push((task, frame));
         check(queue);
     }
     // One worker has no other to run what it waits for: a thread stands in
@@ -103,7 +105,12 @@ pub(super) fn wait_pinned(task: *mut Task) {
             break;
         }
         drop(lock);
-        check(queue());
+        // The thread that stands in for this one looks itself, as a worker,
+        // in its turn of a recorded run: a deadlock said here, at no place
+        // of the recording, was one its replay did not say.
+        if standing_in.is_none() {
+            check(queue());
+        }
     }
     if let Some(thread) = standing_in {
         // It reads the task's state, which is this thread's again.
@@ -115,7 +122,7 @@ pub(super) fn wait_pinned(task: *mut Task) {
         FOREIGN_WAITING.fetch_sub(1, Ordering::SeqCst);
     }
     enter_tondo();
-    queue().pinned.retain(|&t| t != task);
+    queue().pinned.retain(|&(t, _)| t != task);
 }
 
 /// Starts a thread that runs the program, with the baton, for a worker

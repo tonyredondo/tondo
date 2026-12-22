@@ -26,7 +26,7 @@ pub(super) fn stalled(queue: &Queue) -> Stalled {
     let pinned = queue
         .pinned
         .iter()
-        .filter(|&&task| unsafe { !(*task).native && (*task).state.load(Ordering::Acquire) == PINNED });
+        .filter(|&&(task, _)| unsafe { !(*task).native && (*task).state.load(Ordering::Acquire) == PINNED });
     if !queue.runnable.is_empty()
         || queue.timers.peek().is_some()
         || queue.idle + pinned.count() + usize::from(queue.polling) < queue.workers
@@ -63,17 +63,25 @@ pub(super) fn stalled(queue: &Queue) -> Stalled {
     // counted before the tasks pinned to them are read: a thread of C that
     // notifies one of them and then ends did so before it left the count,
     // so a count without it finds the task notified.
-    let known =
-        BEGUN_THREADS.load(Ordering::SeqCst) + FOREIGN_WAITING.load(Ordering::SeqCst) + BEFORE.load(Ordering::SeqCst);
-    let unknown_thread = os_threads().is_some_and(|count| count > known);
-    // A task notified on its thread of C goes on there, and that thread
-    // counts among those waiting for their task until it is back from its
-    // wait: then, counted again, the thread is one that may call back.
-    if unknown_thread || queue.pinned.iter().any(|&task| unsafe { (*task).state.load(Ordering::Acquire) } != PINNED) {
-        Stalled::MaybeC
-    } else {
-        Stalled::Deadlock
-    }
+    let may_call = || {
+        let known = BEGUN_THREADS.load(Ordering::SeqCst)
+            + FOREIGN_WAITING.load(Ordering::SeqCst)
+            + BEFORE.load(Ordering::SeqCst);
+        let unknown_thread = os_threads().is_some_and(|count| count > known);
+        // A task notified on its thread of C goes on there, and that thread
+        // counts among those waiting for their task until it is back from
+        // its wait: then, counted again, the thread is one that may call
+        // back.
+        unknown_thread
+            || queue.pinned.iter().any(|&(task, _)| unsafe { (*task).state.load(Ordering::Acquire) } != PINNED)
+    };
+    // A recording keeps the answer of each look, not the system's count: a
+    // thread of the runtime made and not begun yet is taken for one of C's,
+    // and the run looks again, where its replay, whose threads are others
+    // and begin at other times, called the deadlock at the first look.
+    // Counted as it is made instead, a thread not listed yet would hide one
+    // of C's, and a deadlock would be called where there is none.
+    if crate::replay::kept(|| vec![u8::from(may_call())]) == [0] { Stalled::Deadlock } else { Stalled::MaybeC }
 }
 
 /// Runs tasks; on the main thread, until the main task finishes, wherever
@@ -1010,8 +1018,8 @@ pub(super) fn deadlock() -> ! {
 }
 
 /// The trace of a task that waits, under a `TITLE` to fill in: from the
-/// frame pointer it saved when it switched out, or from here for the
-/// running one.
+/// frame pointer it saved when it switched out, from where it waits inside
+/// a function C called, or from here for the running one.
 pub(super) unsafe fn waiting_at(task: *mut Task) -> String {
     unsafe {
         let walk = if task == current() {
@@ -1021,7 +1029,11 @@ pub(super) unsafe fn waiting_at(task: *mut Task) -> String {
         } else if (*task).state.load(Ordering::Acquire) == PARKED {
             parked_walk(task)
         } else {
-            return "\nTITLE: a call to C".into();
+            let pinned = queue().pinned.iter().find(|&&(pinned, _)| pinned == task).copied();
+            let (Some((_, frame)), Some(stack)) = (pinned, (*task).stack.as_ref()) else {
+                return "\nTITLE: a call to C".into();
+            };
+            crate::trace::walk(frame, (stack.base as usize + GUARD, stack.top() as usize))
         };
         crate::trace::stack(walk, (*task).origin, "TITLE")
     }
