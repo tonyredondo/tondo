@@ -710,7 +710,13 @@ pub(crate) fn rethrow(record: Box<Record>, waited: bool) {
         crate::tasks::attend(true);
         return;
     }
-    record.print(false, false);
+    // As `end_in_panic` does: one after another that ends the program, as in
+    // a cleanup that one runs, is reported as suppressed.
+    let suppressed = PANICKING.fetch_add(1, Ordering::SeqCst) > 0;
+    if !(suppressed && record.copy) {
+        record.print(false, suppressed);
+    }
+    run_cleanups();
     crate::tasks::end_all(crate::PANIC_EXIT_CODE)
 }
 
@@ -914,6 +920,14 @@ pub(crate) fn defer_runs() {
 pub(crate) fn cancel_returns(task: &mut Task) {
     defers_ran(task);
     if task.recovers.last().is_some_and(|recovering| recovering.deferring == task.deferring) {
+        stop_unread(task);
+    }
+}
+
+/// A cleanup that a panic nothing recovers runs has ended: one of its own
+/// that unwound out of it, as in a `recover` that the first left, stops here.
+pub(crate) fn cleanup_ran() {
+    if let Some(task) = task() {
         stop_unread(task);
     }
 }

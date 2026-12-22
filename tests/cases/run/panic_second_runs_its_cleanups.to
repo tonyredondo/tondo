@@ -1,0 +1,57 @@
+// A second task panics after the panic of a first one ends the program: its
+// cleanups run as the first's do (language 11.11, 13.7), with what needs no
+// wait and the time of a `within` they enter. Before, the first call that
+// could have waited ended each of them.
+import std.console
+import std.sync
+import std.tasks
+import std.time
+
+/// Computes until the task is cancelled, as the program ends, which no wait
+/// tells it; with one worker nothing ends meanwhile, and it goes on after a
+/// second.
+fn computes() {
+    let from = time.now()
+    var turns = 0
+    for not tasks.cancelled() and from.elapsed() < time.seconds(1) {
+        for n in 0..200_000 {
+            turns = (turns + n) % 1_000_003
+        }
+    }
+    if turns < 0 {
+        console.println("{turns}")
+    }
+}
+
+fn works(started: Sender[Bool], count: sync.Mutex[Int]) {
+    defer {
+        // Time is what is under test: a wait of its own.
+        let slept = within time.seconds(30) { time.sleep(time.milliseconds(300)) }
+        console.println("slept: {slept.isOk()}")
+    }
+    defer {
+        // tondo: allow W1017: no other task takes it
+        let counted = count.update(
+            (n) {
+                n += 1
+                n
+            },
+        )
+        console.println("counted: {counted}")
+    }
+    started.send(true)
+    computes()
+    panic("the second")
+}
+
+fn main() {
+    let (started, starts) = channel[Bool](1)
+    let count = sync.Mutex(0)
+    let _job = spawn works(started, count)
+    _ = starts.receive()
+    panic("the first")
+}
+
+// expect-panic: P0008
+// expect-stdout: counted: 1
+// expect-stdout: slept: true

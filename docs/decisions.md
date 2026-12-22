@@ -14970,3 +14970,49 @@ cleanup_waits_for_one_with_a_within.to, cleanup_handles_its_time_out.to,
 cleanup_time_is_the_latest.to, cleanup_without_within_is_cut.to,
 cleanup_within_past_a_deadline.to and cleanup_ends_at_a_second_signal.to
 hold it.
+
+## The cleanups of a panic that ends the program run as any other `defer`
+
+A panic that nothing recovers does not return through its frames: the
+runtime calls the cleanups that are left, from where the panic was. It
+called them bare, with all that those frames had entered still on the
+task:
+
+- The `within`s stayed. The deadline of one that the panic left, in a
+  cleanup or in the body, held the next cleanup, which lost the time of its
+  own `within` or, with a long one, kept a program that ends alive.
+- Nothing said that a `defer` ran. In a task that was cancelled meanwhile,
+  as when a second one panics after a first, a `within` gave no time, and
+  the first call that might have waited ended the cleanup, also one that
+  only took a free lock.
+- A panic inside a cleanup, where the first had left a `recover`, was not
+  reported, and ended the cleanups after it.
+
+A task with no `recover` where a wait gave it the panic of a task of
+another's `recover` ran none of its cleanups. The specification asks for
+all of them (11.11, 11.15, 13.7), and they had it where a `recover` stops
+the panic or a cancellation ends the task.
+
+Each cleanup is now run as a `defer`: it does what needs no wait, has the
+time of a `within` it enters, and a panic of its own is told as suppressed
+and ends it alone. Before it, the `within`s it was registered outside of
+end, as they do where a panic unwinds; those it was registered inside hold.
+To tell them apart, a `within` keeps how many cleanups the task had when it
+was entered, a store as it is. The other way round, the level of the
+`within`s kept by each `defer`, costs every `defer` that runs, and was
+left.
+
+One limit stays: the locks and the contexts of the frames that the panic
+left are not given back, as they are where a `recover` stops it. A cleanup
+that takes a lock the panicking code held panics with `P0014`, and one
+registered outside a `with` reads the context set inside it.
+
+A task that a cleanup starts and leaves to the end of its block is waited
+for, as in an ordinary exit, and not cancelled, as where a `recover` stops
+the panic: it was so for the first panic of a program, and what such a
+cleanup does would be lost.
+
+panic_leaves_the_within_of_a_cleanup.to,
+panic_leaves_the_within_of_the_body.to, cleanup_is_cut_after_a_panic.to,
+panic_as_the_program_ends.to, panic_second_runs_its_cleanups.to and
+recover_elsewhere_runs_the_cleanups.to hold it.

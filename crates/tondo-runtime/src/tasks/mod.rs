@@ -1002,10 +1002,17 @@ pub fn pop_cleanup() {
 }
 
 /// Runs the current task's cleanups in LIFO order, each removed first so
-/// that a panic inside one never runs it twice.
+/// that a panic inside one never runs it twice. Each runs as a `defer`
+/// does: in a task that is cancelled it does what needs no wait, and has
+/// the time of a `within` it enters (11.15), and no `within` that it was
+/// registered outside of holds it any more.
 pub fn run_cleanups() {
     while let Some((code, closure)) = with_cleanups(|c| c.pop()) {
+        withins_left();
+        defer_starts();
         unsafe { code.call(closure as *mut u8) };
+        defer_ends();
+        super::panics::cleanup_ran();
     }
 }
 

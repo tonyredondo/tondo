@@ -1,0 +1,61 @@
+// A task panics by itself as the program already ends, before a wait tells
+// it: its cleanups do what needs no wait, as taking a free lock, and have the
+// time of a `within` they enter, as those of a cancelled task (language
+// 11.15). Before, the first call that could have waited ended each of them.
+import std.console
+import std.env
+import std.process
+import std.sync
+import std.tasks
+import std.time
+
+/// Computes until the task is cancelled, as the program ends, which no wait
+/// tells it; with one worker nothing ends meanwhile, and it goes on after a
+/// second.
+fn computes() {
+    let from = time.now()
+    var turns = 0
+    for not tasks.cancelled() and from.elapsed() < time.seconds(1) {
+        for n in 0..200_000 {
+            turns = (turns + n) % 1_000_003
+        }
+    }
+    if turns < 0 {
+        console.println("{turns}")
+    }
+}
+
+fn works(started: Sender[Bool], count: sync.Mutex[Int]) {
+    defer {
+        // Time is what is under test: a wait of its own.
+        let slept = within time.seconds(30) { time.sleep(time.milliseconds(300)) }
+        console.println("slept: {slept.isOk()}")
+    }
+    defer {
+        // tondo: allow W1017: no other task takes it
+        let counted = count.update(
+            (n) {
+                n += 1
+                n
+            },
+        )
+        console.println("counted: {counted}")
+    }
+    started.send(true)
+    computes()
+    panic("while the program ends")
+}
+
+fn main() {
+    let (started, starts) = channel[Bool](1)
+    let count = sync.Mutex(0)
+    let _job = spawn works(started, count)
+    _ = starts.receive()
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    time.sleep(time.hours(1))
+}
+
+// expect-exit: 143
+// expect-stdout: counted: 1
+// expect-stdout: slept: true
+// expect-stderr: panic[P0008]: explicit-panic: while the program ends

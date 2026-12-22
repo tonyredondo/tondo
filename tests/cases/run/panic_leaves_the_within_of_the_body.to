@@ -1,0 +1,30 @@
+// A panic that nothing recovers leaves the `within`s of the code it is in: a
+// cleanup registered before one, outside it, has the whole time of its own,
+// also in a program that nothing else ends (language 11.17, 13.7). One
+// registered inside keeps the deadline that holds there. Before, the first
+// had the deadline of the `within` left behind.
+import std.console
+import std.time
+
+fn main() {
+    defer {
+        let from = time.now()
+        // Time is what is under test: longer than the one the panic left.
+        let slept = within time.seconds(30) { time.sleep(time.seconds(1)) }
+        console.println(
+            "outside, slept: {slept.isOk()}, a second: {from.elapsed() >= time.seconds(1)}",
+        )
+    }
+    _ =
+        within time.milliseconds(300) {
+            defer {
+                let left = time.remaining() ?? time.hours(1)
+                console.println("inside, of the 300 ms: {left <= time.milliseconds(300)}")
+            }
+            panic("in the body")
+        }
+}
+
+// expect-panic: P0008
+// expect-stdout: inside, of the 300 ms: true
+// expect-stdout: outside, slept: true, a second: true

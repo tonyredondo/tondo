@@ -36,11 +36,14 @@ pub(crate) struct Within {
     /// When it gave the task its grace: how many `defer`s ran, and the grace
     /// there was, which comes back as it ends.
     gave: Option<(u32, Option<usize>)>,
+    /// How many cleanups the task had registered as it entered it: those
+    /// are outside it, and later ones inside.
+    cleanups: usize,
 }
 
 impl Within {
     pub(crate) fn new(at: Instant, setter: usize, system: u64) -> Within {
-        Within { at, setter, system, gave: None }
+        Within { at, setter, system, gave: None, cleanups: 0 }
     }
 
     /// Whether a cleanup entered it and has its time.
@@ -54,6 +57,7 @@ impl Within {
 /// they wait. In a `defer` that runs inside the `within` of another, it
 /// takes that one's grace, as what is between them no longer ends its waits.
 pub(crate) fn within_starts(task: &mut Task, level: usize) {
+    task.withins[level].cleanups = task.cleanups.len();
     let gave = |level: usize| task.withins[level].gave.map_or(0, |(deferring, _)| deferring);
     if task.deferring > task.grace.map_or(0, gave) {
         task.withins[level].gave = Some((task.deferring, task.grace));
@@ -69,6 +73,16 @@ pub(crate) fn within_ends(task: &mut Task, level: usize) {
     if let Some((_, former)) = task.withins.get_mut(level).and_then(|within| within.gave.take()) {
         task.grace = former;
         graces::say(task);
+    }
+}
+
+/// A panic that nothing recovers left the `within`s that the cleanup it
+/// runs next is outside of, whose frames never return: they end here, as
+/// where one unwinds through them, and hold no time of that cleanup.
+pub(super) fn withins_left() {
+    let Some(task) = (unsafe { current().as_mut() }) else { return };
+    while task.withins.last().is_some_and(|within| within.cleanups > task.cleanups.len()) {
+        crate::contexts::tondo_rt_within_leave();
     }
 }
 

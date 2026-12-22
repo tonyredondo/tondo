@@ -1,0 +1,26 @@
+// A panic that nothing recovers leaves the `within` of the cleanup it is in,
+// with that cleanup: the next one has the whole time of its own (language
+// 11.11, 13.7). Before, the `within` left behind held it, and its shorter
+// deadline ended the wait of the next.
+import std.console
+import std.env
+import std.process
+import std.time
+
+fn main() {
+    defer {
+        let from = time.now()
+        // Time is what is under test: longer than the one the panic left.
+        let slept = within time.seconds(30) { time.sleep(time.seconds(1)) }
+        console.println("slept: {slept.isOk()}, a second: {from.elapsed() >= time.seconds(1)}")
+    }
+    defer {
+        _ = within time.milliseconds(300) { panic("in the within") }
+    }
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    time.sleep(time.hours(1))
+}
+
+// expect-exit: 143
+// expect-stdout: slept: true, a second: true
+// expect-stderr: panic[P0008]: explicit-panic: in the within
