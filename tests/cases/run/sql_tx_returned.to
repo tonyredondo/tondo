@@ -13,14 +13,10 @@ fn never() {
 }
 
 // Holds the file until it is cancelled. Its rollback lets go of it.
-fn hold(other: sql.Database, write: Bool, ready: Sender[Unit]) {
+fn hold(other: sql.Database, ready: Sender[Unit]) {
     _ = other.transaction(
         (tx): !sql.SqlError {
-            if write {
-                _ = tx.execute("INSERT INTO t VALUES (9)")?
-            } else {
-                _ = tx.queryOne[Int]("SELECT count(*) FROM t")?
-            }
+            _ = tx.queryOne[Int]("SELECT count(*) FROM t")?
             ready.send(())
             never()
         },
@@ -32,18 +28,18 @@ fn insert(db: sql.Database, inside: Bool, held: Receiver[Unit]) {
     if inside {
         _ = db.transaction(
             (tx): !sql.SqlError {
-                _ = tx.execute("INSERT INTO t VALUES (1)")?
+                _ = tx.execute("INSERT INTO t VALUES (zeroblob(200000))")?
             },
         )
     } else {
-        _ = db.execute("INSERT INTO t VALUES (1)")
+        _ = db.execute("INSERT INTO t VALUES (zeroblob(200000))")
     }
     never()
 }
 
-// A commit that waits for a reader already refuses new ones, which says
-// that SQLite runs it.
-fn committing(url: String): !sql.SqlError {
+// A write to the file that waits for a reader already refuses new ones,
+// which says that SQLite runs it.
+fn writing(url: String): !sql.SqlError {
     let probe = sql.open(url, connections: 1)?
     _ = probe.execute("PRAGMA busy_timeout=0")?
     for probe.queryOne[Int]("SELECT count(*) FROM t").isOk() {
@@ -52,50 +48,39 @@ fn committing(url: String): !sql.SqlError {
     probe.close()
 }
 
-// The statement of `blocked` waits for the file when both are cancelled.
+// The statement waits for the file when both tasks are cancelled: an
+// insert that does not fit in the cache, or the commit of one that does.
 // Every task of a group is told before any is waited for.
-fn check(inside: Bool, blocked: sql.Operation, expected: Int): !sql.SqlError {
+fn check(inside: Bool, fits: Bool, expected: Int): !sql.SqlError {
     let dir = fs.createTemporaryDirectory() ?? panic("temporary directory")
     defer {
         _ = fs.remove(dir, recursive: true)
     }
     let url = "sqlite:{dir}/test.db"
-    let (sent, started) = channel[Unit](1)
-    let signal = sync.Mutex(sent)
-    var db = sql.open(url, connections: 1)?
+    let db = sql.open(url, connections: 1)?
     _ = db.execute("PRAGMA busy_timeout=60000")?
-    _ = db.execute("CREATE TABLE t(v INTEGER)")?
+    if not fits {
+        _ = db.execute("PRAGMA cache_size=1")?
+    }
+    _ = db.execute("CREATE TABLE t(v BLOB)")?
     _ = db.execute("CREATE TEMP TABLE mine(v INTEGER)")?
-    let plain = db
-    db.use(
-        (st, next): sql.Outcome ! sql.SqlError {
-            if st.operation == blocked {
-                signal.update(s => s.send(()))
-            }
-            next(st)?
-        },
-    )
     let other = sql.open(url, connections: 1)?
     let (ready, held) = channel[Unit](1)
     var both = Group[Unit]()
-    let write = expected == 0
     both.add(spawn insert(db, inside, held))
-    both.add(spawn hold(other, write, ready))
-    _ = started.receive()
-    if not write {
-        committing(url)?
-    }
+    both.add(spawn hold(other, ready))
+    writing(url)?
     both.cancel()
-    assert(plain.queryOne[Int]("SELECT count(*) FROM t")? == expected)
-    assert(plain.queryOne[Int]("SELECT count(*) FROM mine")? == 0)
+    assert(db.queryOne[Int]("SELECT count(*) FROM t")? == expected)
+    assert(db.queryOne[Int]("SELECT count(*) FROM mine")? == 0)
     other.close()
-    plain.close()
+    db.close()
 }
 
 fn main(): !sql.SqlError {
-    check(true, sql.Operation.Execute, 0)?
-    check(true, sql.Operation.Commit, 1)?
-    check(false, sql.Operation.Execute, 1)?
+    check(true, false, 0)?
+    check(true, true, 1)?
+    check(false, true, 1)?
 }
 
 // expect-exit: 0

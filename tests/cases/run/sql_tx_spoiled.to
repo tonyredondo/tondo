@@ -1,0 +1,82 @@
+// PostgreSQL answers ROLLBACK to the COMMIT of a transaction one of whose
+// statements failed, and calls it no error. A server of four messages
+// stands for it here: the transaction fails, and its connection goes on.
+import std.net
+import std.sql
+
+fn message(kind: Char, body: Array[Byte]): Array[Byte] {
+    let length = body.length() + 4
+    [
+        Byte(UInt8.wrapping(kind.code())),
+        Byte(0u8),
+        Byte(0u8),
+        Byte(UInt8.wrapping(length / 256)),
+        Byte(UInt8.wrapping(length)),
+    ].concat(body)
+}
+
+fn take(stream: net.Stream, count: Int): Array[Byte] ! net.NetError {
+    var out: Array[Byte] = []
+    for out.length() < count {
+        match stream.read(count - out.length())? {
+            some(bytes) => out.extend(bytes)
+            none => return []
+        }
+    }
+    out
+}
+
+/// The body of the next message, whose length counts itself, or nothing at
+/// the end.
+fn received(stream: net.Stream): Array[Byte] ! net.NetError {
+    let size = take(stream, 4)?
+    if size.isEmpty() {
+        return []
+    }
+    take(stream, Int(size[2]) * 256 + Int(size[3]) - 4)?
+}
+
+/// Answers each statement as done but COMMIT, and gives those it got.
+fn serve(listener: net.Listener): Array[String] ! net.NetError {
+    let stream = listener.accept()?
+    _ = received(stream)?
+    let idle = [Byte(UInt8.wrapping('I'.code()))]
+    stream.writeBytes(
+        message('R', [0u8, 0u8, 0u8, 0u8].map(b => Byte(b))).concat(message('Z', idle)),
+    )?
+    var got: Array[String] = []
+    for {
+        let kind = take(stream, 1)?
+        if kind != [Byte(UInt8.wrapping('Q'.code()))] {
+            return got
+        }
+        let text = (String.fromBytes(received(stream)?) ?? "").removeSuffix("\0")
+        got.push(text)
+        let tag = if text == "COMMIT" { "ROLLBACK" } else { text }
+        stream.writeBytes(message('C', "{tag}\0".bytes()).concat(message('Z', idle)))?
+    }
+}
+
+fn main(): !(net.NetError | sql.SqlError) {
+    let listener = net.listen("127.0.0.1", 0)?
+    let server = spawn serve(listener)
+    let db =
+        sql.open(
+            "postgres://ada@127.0.0.1:{listener.address().port}/app?sslmode=disable",
+            connections: 1,
+        )?
+    match db.transaction((_: sql.Database): !sql.SqlError {}) {
+        ok(_) => panic("a rolled back transaction succeeded")
+        err(error) => {
+            assert(error.kind == sql.ErrorKind.Other, "{error}")
+            assert(error.message.contains("rolled the transaction back"), "{error}")
+        }
+    }
+    _ = db.execute("AGAIN")?
+    db.close()
+    let got = server.wait()?
+    assert(got == ["BEGIN", "COMMIT", "ROLLBACK", "AGAIN"], "{got}")
+    listener.close()
+}
+
+// expect-exit: 0
