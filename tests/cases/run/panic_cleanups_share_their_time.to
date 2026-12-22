@@ -1,0 +1,47 @@
+// The cleanups of a program that a panic ends share five seconds (language
+// 11.11): what those of the task that panicked take is gone for those of the
+// others. Here each takes four, and both do not fit. Before, the others had
+// five seconds of their own once the first had ended.
+import std.console
+import std.time
+
+/// Computes for as long as `lasting`, with no wait that a cancellation could
+/// end: time is what is under test. A turn counts for ten milliseconds at the
+/// most: what a machine stops for goes by for the end of the program alone.
+fn computes(lasting: time.Duration) {
+    var spent = time.seconds(0)
+    var turns = 0
+    for spent < lasting {
+        let from = time.now()
+        for n in 0..20_000 {
+            turns = (turns + n) % 1_000_003
+        }
+        let took = from.elapsed()
+        spent += if took < time.milliseconds(10) { took } else { time.milliseconds(10) }
+    }
+    if turns < 0 {
+        console.println("{turns}")
+    }
+}
+
+fn other(started: Sender[Bool]) {
+    defer {
+        computes(time.seconds(4))
+        console.println("both had their time")
+    }
+    started.send(true)
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let (started, starts) = channel[Bool](1)
+    let _job = spawn other(started)
+    _ = starts.receive()
+    defer {
+        time.sleep(time.seconds(4))
+    }
+    panic("the first")
+}
+
+// expect-panic: P0008
+// expect-no-replay: the end cuts it as it computes, which its recording does not say

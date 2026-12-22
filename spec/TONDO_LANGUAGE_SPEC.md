@@ -4157,12 +4157,13 @@ informa el pánico, ejecuta los `defer` pendientes de esa tarea y cancela todas
 las demás (11.15),
 que ejecutan los suyos al llegar a su siguiente espera. El proceso termina
 cuando la tarea principal y las demás han acabado, o a los cinco segundos si
-alguna sigue calculando sin esperar. Un `within` en el que entra un `defer`
-tiene todo su plazo (11.15), también más allá de esos cinco segundos y
-mientras espera a que acabe una tarea que canceló; cuando termina, lo que
-quede de las limpiezas tiene otros cinco segundos. Si hay varios, cuenta el
-que acabe más tarde. Lo mismo vale al terminar por `SIGINT` o `SIGTERM`
-(20.10).
+alguna sigue calculando sin esperar. Los cinco segundos cuentan desde el
+pánico, también para los `defer` de la tarea que lo tuvo, y son los mismos
+para todas. Un `within` en el que entra un `defer` tiene todo su plazo
+(11.15), también más allá de esos cinco segundos y mientras espera a que
+acabe una tarea que canceló; cuando termina, lo que quede de las limpiezas
+tiene otros cinco segundos. Si hay varios, cuenta el que acabe más tarde. Lo
+mismo vale al terminar por `SIGINT` o `SIGTERM` (20.10).
 
 ### 11.12 Grupos de tareas
 

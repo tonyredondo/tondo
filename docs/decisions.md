@@ -15036,3 +15036,38 @@ hold it, and for tests `a_skip_hides_no_panic_of_a_cleanup`,
 `a_panic_is_not_told_for_whoever_waits_for_it`,
 `a_skip_treats_the_panic_of_a_job_the_same_before_and_after` and
 `fail_now_in_a_cleanup_tells_the_panic_it_ends`.
+
+## The time of the cleanups counts from the panic that ends the program
+
+A program that a panic ends gives its cleanups five seconds (11.11), but
+they began once those of the task that panicked had ended. One of these
+that waited for what never comes, or took long, kept the program for as
+long as another task ran: a server went on, its panic reported, and whoever
+would have started it again did not, as the process had not ended.
+
+The time now counts from the panic, and is one for the cleanups of every
+task: what those of the task that panicked take is gone for the others. It
+starts once the panic is told, its dump written and the debugger's stop
+over, just before the first cleanup, for a panic of the task itself and for
+one that a wait gives it from a task of another's `recover`. A `within`
+still has all of its time, and what is left of the cleanups five seconds
+after it.
+
+The other tasks are cancelled where they were, once the cleanups of the one
+that panicked have ended. Until then the program does not count as one that
+ends for the look for deadlocks: a cleanup that waits for what no task can
+give is told at once, with where each task waits, as it was.
+
+The clock does not run while a debugger holds the program: stopped in a
+cleanup for longer than that, one goes on to its end. It ran before too, for
+the cleanups of the other tasks.
+
+Two ends stay as they were. `testing.skip` runs the cleanups of its task
+with no limit but that of the test, which `tondo test` holds. And in a live
+build, which holds a panic for a patch, the time counts from where the task
+ends without one.
+
+panic_cleanup_that_never_ends.to, panic_cleanups_share_their_time.to,
+panic_of_a_job_whose_waiter_never_ends.to, panic_cleanup_has_its_within.to
+and panic_cleanup_deadlock.to hold it, and for the debugger
+`a_debugger_holds_the_time_of_the_cleanups`.

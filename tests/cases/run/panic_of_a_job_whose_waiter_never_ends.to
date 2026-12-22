@@ -1,0 +1,43 @@
+// A panic that comes from a task of another's `recover`, where a task with no
+// `recover` waits for it, ends the program as one of its own does: the
+// cleanups of the task that waited have five seconds from there (language
+// 11.11). Before, one that waits for what never comes kept the program.
+import std.console
+import std.time
+
+fn fails(waited: Receiver[Bool]): Int {
+    _ = waited.receive()
+    panic("in a task of a recover")
+}
+
+fn waits(jobs: Receiver[Join[Int]], waited: Sender[Bool], never: Receiver[Bool]) {
+    defer {
+        _ = never.receive()
+        console.println("the cleanup ended")
+    }
+    match jobs.receive() {
+        some(job) => {
+            waited.send(true)
+            console.println("{job.wait()}")
+        }
+        none => console.println("no job came")
+    }
+}
+
+fn main() {
+    let (hand, jobs) = channel[Join[Int]](1)
+    let (waited, told) = channel[Bool](1)
+    let (keep, never) = channel[Bool](1)
+    spawn detached waits(jobs, waited, never)
+    _ =
+        recover {
+            hand.send(spawn fails(told))
+            time.sleep(time.hours(1))
+        }
+    // As a server's, which does not end by itself: no deadlock ends it.
+    time.sleep(time.hours(1))
+    keep.send(true)
+}
+
+// expect-panic: P0008
+// expect-no-replay: the end cuts it as it waits, which its recording does not say

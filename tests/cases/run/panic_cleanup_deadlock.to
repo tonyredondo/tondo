@@ -1,0 +1,20 @@
+// A cleanup of the task that panicked waits for what no task can give: it is
+// told at once as the deadlock it is, with where each task waits, and not cut
+// with no word five seconds later (language 11.11).
+import std.console
+
+fn main() {
+    let (keep, never) = channel[Bool](1)
+    defer {
+        keep.send(true)
+    }
+    defer {
+        _ = never.receive()
+        console.println("the cleanup ended")
+    }
+    panic("the first")
+}
+
+// expect-exit: 101
+// expect-stderr: panic[P0008]: explicit-panic: the first
+// expect-stderr: panic[P0013]: deadlock: every task waits and none of them can wake the others

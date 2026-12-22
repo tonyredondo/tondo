@@ -745,6 +745,7 @@ pub(crate) fn rethrow(record: Box<Record>, waited: bool) {
     if !(suppressed && record.copy) || left {
         record.tell(suppressed);
     }
+    crate::tasks::count_down(crate::PANIC_EXIT_CODE);
     run_cleanups();
     crate::tasks::end_all(crate::PANIC_EXIT_CODE)
 }
@@ -1472,6 +1473,7 @@ pub(crate) unsafe fn end_in_panic(mut code: u32, message: *const Str, location: 
             diagnostics::crash_dump("panic", &format!("{text}\n --> {location}"), trace::here_frames(), true);
         }
     }
+    tasks::count_down(PANIC_EXIT_CODE);
     run_cleanups();
     // The other tasks run their cleanups too, before the process ends.
     tasks::end_all(PANIC_EXIT_CODE)

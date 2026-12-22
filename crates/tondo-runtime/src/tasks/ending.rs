@@ -87,11 +87,11 @@ pub(crate) fn end_all(status: i32) -> ! {
     runtime_fault("a finished task resumed")
 }
 
-/// Ends the program with `status` once its tasks have run their cleanups:
-/// cancels every task but the running one, and ends the process anyway
-/// at `cleaned_by`.
-pub(crate) fn abandon(status: i32) {
-    let _ = ENDING.compare_exchange(usize::MAX, status as usize, Ordering::SeqCst, Ordering::SeqCst);
+/// The program ends, with `status`: its cleanups have their time from here,
+/// the first call, and the process ends anyway at `cleaned_by`. A panic calls
+/// it before the cleanups of its own task, which come before `abandon`: until
+/// then no other task is cancelled, and one where every task waits is told.
+pub(crate) fn count_down(status: i32) {
     // Read here, a call of the program's, and not first by the thread below,
     // which a replay does not have.
     std::sync::LazyLock::force(&EPOCH);
@@ -109,9 +109,18 @@ pub(crate) fn abandon(status: i32) {
             flush_stdout();
             crate::terminal::give_back();
             crate::process::cancel_live();
-            std::process::exit(ENDING.load(Ordering::SeqCst) as i32)
+            let ending = ENDING.load(Ordering::SeqCst);
+            std::process::exit(if ending == usize::MAX { status } else { ending as i32 })
         });
     });
+}
+
+/// Ends the program with `status` once its tasks have run their cleanups:
+/// cancels every task but the running one, and counts their time down, if
+/// nothing did yet.
+pub(crate) fn abandon(status: i32) {
+    let _ = ENDING.compare_exchange(usize::MAX, status as usize, Ordering::SeqCst, Ordering::SeqCst);
+    count_down(status);
     let me = current();
     let all = tasks();
     for task in all.in_start_order() {

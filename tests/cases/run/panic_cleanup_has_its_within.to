@@ -1,0 +1,26 @@
+// A `within` that a cleanup of the task that panicked enters has all of its
+// time, past the five seconds from the panic, and what is left of the cleanups
+// after it has five seconds more (language 11.11).
+import std.console
+import std.time
+
+fn fails() {
+    defer {
+        console.println("the cleanup after it ran")
+    }
+    defer {
+        // Time is what is under test: past the five seconds.
+        let slept = within time.minutes(1) { time.sleep(time.seconds(7)) }
+        console.println("slept: {slept.isOk()}")
+    }
+    panic("the first")
+}
+
+fn main() {
+    spawn detached fails()
+    time.sleep(time.hours(1))
+}
+
+// expect-panic: P0008
+// expect-stdout: slept: true
+// expect-stdout: the cleanup after it ran
