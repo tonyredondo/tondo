@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Started, until};
+use common::{Started, until, until_showing};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -73,6 +73,37 @@ fn dumps_in(dir: &Path) -> Vec<std::path::PathBuf> {
         !name.starts_with('.') && (name.ends_with(".dump.json.gz") || name.ends_with(".dump.json"))
     };
     std::fs::read_dir(dir).unwrap().flatten().map(|entry| entry.path()).filter(finished).collect()
+}
+
+/// What a program that should go on and does not is doing: its threads,
+/// read first, as they need no answer from it; its workers, by `tondo
+/// blocked`; and its tasks, by a dump, which under `TONDO_WAKES=1` has the
+/// last waits and wakes also of those that wait for time, as `tondo blocked`
+/// does not.
+fn standing(pid: u32) -> String {
+    let dump = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("standing-{pid}.dump.json"));
+    let (pid, dump) = (pid.to_string(), dump.to_str().unwrap());
+    let mut told = format!("\nthreads of {pid}:\n{}\n", threads_of(&pid));
+    for args in [&["blocked", &pid][..], &["dump", &pid, "--output", dump], &["dump", "read", dump, "tasks"]] {
+        let mut asked = common::command(env!("CARGO_BIN_EXE_tondo"));
+        let asked = asked.args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let (id, (done, output)) = (asked.id(), std::sync::mpsc::channel());
+        std::thread::spawn(move || done.send(asked.wait_with_output()));
+        // A program that stands still may never answer.
+        let said = match output.recv_timeout(std::time::Duration::from_secs(30)) {
+            Ok(output) => {
+                let output = output.unwrap();
+                let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+                format!("{}\n{}{}", output.status, text(&output.stdout), text(&output.stderr))
+            }
+            Err(_) => {
+                unsafe { libc::kill(id as i32, libc::SIGKILL) };
+                "no answer in 30 s\n".to_string()
+            }
+        };
+        told.push_str(&format!("\ntondo {}: {said}", args.join(" ")));
+    }
+    told
 }
 
 fn listed(pid: u32) -> bool {
@@ -1500,16 +1531,7 @@ fn stuck_processes(tondo: &str, adapter: u32) -> (Vec<String>, String) {
         std::iter::once(adapter.to_string()).chain(children.split_whitespace().map(String::from)).collect();
     let mut told = format!("10 s in:\n{}", run_states(&pids));
     for pid in &pids {
-        let stacks = match cfg!(target_os = "macos") {
-            true => common::command("sample").args([pid.as_str(), "1"]).output(),
-            false => common::command("sh")
-                .arg("-c")
-                .arg(format!("for t in /proc/{pid}/task/*; do echo \"$t $(cut -d' ' -f3 $t/stat) $(cat $t/wchan 2>/dev/null)\"; done"))
-                .output(),
-        };
-        let stacks = stacks.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-        let lines: Vec<&str> = stacks.lines().take(120).collect();
-        told.push_str(&format!("\nthreads of {pid}:\n{}", lines.join("\n")));
+        told.push_str(&format!("\nthreads of {pid}:\n{}", threads_of(pid)));
     }
     if let Some(program) = pids.get(1) {
         let dump = common::command(tondo).args(["dump", program.as_str(), "--json"]).output();
@@ -1517,6 +1539,23 @@ fn stuck_processes(tondo: &str, adapter: u32) -> (Vec<String>, String) {
         told.push_str(&format!("\ndump of {program}:\n{}", dump.chars().take(4000).collect::<String>()));
     }
     (pids, told)
+}
+
+/// A process's threads: their stacks on macOS, as `sample` gives them, and
+/// on Linux each one's name, its state and where in the kernel it waits.
+fn threads_of(pid: &str) -> String {
+    let stacks = match cfg!(target_os = "macos") {
+        true => common::command("sample").args([pid, "1"]).output(),
+        false => common::command("sh")
+            .arg("-c")
+            .arg(format!(
+                "for t in /proc/{pid}/task/*; do \
+                 echo \"$t $(cat $t/comm) $(sed 's/.*) //; s/ .*//' $t/stat) $(cat $t/wchan 2>/dev/null)\"; done"
+            ))
+            .output(),
+    };
+    let stacks = stacks.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    stacks.lines().take(120).collect::<Vec<_>>().join("\n")
 }
 
 /// Each process's state and the processor time it has used: one that did
@@ -4917,6 +4956,8 @@ fn a_breakpoint_stops_one_task_of_a_release_build() {
     let mut child = Started::new(
         common::command(dir.join("orders"))
             .env("TONDO_DIAGNOSTICS", "1")
+            // The last waits and wakes of its tasks, for `standing`.
+            .env("TONDO_WAKES", "1")
             .stdout(std::fs::File::create(&printed).unwrap())
             .stderr(std::fs::File::create(dir.join("errors")).unwrap())
             .spawn()
@@ -5049,7 +5090,7 @@ fn a_breakpoint_stops_one_task_of_a_release_build() {
         panic!("the program ended with the session, {status}: {said}");
     }
     // It goes on: its other task prints, whenever the machine runs it.
-    until("a line after the session", || (length() > before).then_some(()));
+    until_showing("a line after the session", || (length() > before).then_some(()), || standing(pid));
     let _ = child.kill();
     let _ = child.wait();
 }
