@@ -641,6 +641,10 @@ impl ThreadSlot {
         }
     }
 
+    pub(crate) fn started(&self) -> bool {
+        self.started.load(Ordering::Acquire)
+    }
+
     /// On the thread: sleeps until woken since it last slept.
     pub(crate) fn park(&self) {
         let mut woken = self.woken.lock().unwrap_or_else(|e| e.into_inner());

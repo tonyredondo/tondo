@@ -7306,15 +7306,18 @@ que un proceso que el sistema detiene no rompe ninguna regla:
   mientras un worker duerme o espera los eventos de la red, si nadie lo ha
   llamado; ni cinco mil, si ya se lo llamó o pasó la hora a la que debía
   despertar y aún no ha vuelto, como cuando el sistema tarda en dar un núcleo a
-  su thread;
+  su thread, o si la tarea espera junto al worker que corre la que la despertó y
+  el monitor llega tarde;
 - un worker que lleva quinientas miradas en la misma tarea mientras otras esperan
-  y ninguno duerme tiene otro a su lado, salvo que él mismo esté al lado de otro
-  o el programa tenga ya el doble de sus workers;
+  y ninguno duerme tiene otro a su lado, o a las cinco mil si el monitor llega
+  tarde, salvo que él mismo esté al lado de otro o el programa tenga ya el doble
+  de sus workers;
 - los workers, sin contar los que están en lugar de uno en una llamada de C o de
   uno que retiene una herramienta, como el depurador, nunca son más del doble de
   los que el programa tiene;
 - un worker que lleva quinientas miradas en una misma llamada de C mientras otras
-  tareas esperan y ninguno duerme tiene otro en su lugar;
+  tareas esperan y ninguno duerme tiene otro en su lugar, o a las cinco mil si el
+  monitor llega tarde;
 - los workers, contados como ya retirados los que deben retirarse, nunca son
   menos de los que el programa tiene;
 - los workers, contados como ya retirados los que deben retirarse, y sin contar
@@ -7327,10 +7330,17 @@ que un proceso que el sistema detiene no rompe ninguna regla:
   a uno de los añadidos; ni cinco mil, si ya se llamó a uno o pasó la hora a la
   que debía despertar y aún no ha vuelto;
 - el monitor no deja de mirar quinientas miradas mientras una tarea despertada
-  por la que corre en un worker sigue lista junto a él;
+  por la que corre en un worker sigue lista junto a él, si duerme y nadie lo ha
+  llamado; ni cinco mil, si llega tarde;
 - un dominio marcado como buscado no sigue así quinientas miradas mientras todos
   los workers duermen, si nadie ha llamado a ninguno; ni cinco mil, si ya se
   llamó a uno o pasó la hora a la que debía despertar y aún no ha vuelto.
+
+El monitor es el thread del runtime que mira qué retiene a los workers y pone
+otro donde hace falta. Llega tarde cuando le toca mirar, porque está despierto o
+pasó la hora a la que debía despertar, y lleva cincuenta miradas de la
+comprobación sin hacerlo. El que mira y no hace nada no llega tarde: la regla se
+rompe a las quinientas.
 
 Una regla rota termina el programa con el pánico `P0020`, que dice cuál, de qué
 tarea y de qué worker, con el estado del planificador debajo. `P0020` es del

@@ -15896,22 +15896,40 @@ proven.
 The queue now counts, where each worker sleeps, those that a wake was sent
 to and that are not back, and the checker reads that count and the end that
 each worker waits until. A task or a timer that no worker was called for
-keeps its 500 looks. While one called is not back, or one's time has
-passed, it has 5,000, and the headline says so. The limit stays, as a wake
-that reached nobody leaves its worker called for good; a flag of the
-scheduler's left set (`SEEKING`) hid a lost wake once, and still counts for
-nothing here. Raising the 500 for every task would have told a lost wake
-five seconds late, after the programs that end sooner. A retirement owed
-goes by the same two limits, as the worker that is to pay it is always
-called, and only a call to one of those that retire counts for it. So does
-a domain marked as sought while every worker sleeps, as the one that seeks
-may be the one called: held 0.9 s, it broke that rule too. The three ask one
-place (`Left`), so that a rule to come does not forget it.
+keeps its 500 looks. While one called is not back, or one's time has passed,
+it has 5,000, and the headline says so. The limit stays, as a wake that
+reached nobody leaves its worker called for good; a flag of the scheduler's
+left set (`SEEKING`) hid a lost wake once, and still counts for nothing
+here. Raising the 500 for every task would have told a lost wake five
+seconds late, after the programs that end sooner. That is still so where a
+worker is called, or its time comes, at least once in every 500 looks for
+other work: the 500 begin again each time, and a wake lost there is told at
+5,000. A retirement owed goes by the same two limits, as the worker that is
+to pay it is always called, and only a call to one of those that retire
+counts for it. So does a domain marked as sought while every worker sleeps,
+as the one that seeks may be the one called: held 0.9 s, it broke that rule
+too. The three ask one place (`Left`), so that a rule to come does not
+forget it.
 
 One late thread is still told as a lost wake: one that the system stops
 between making a task ready and calling a worker for it. Nobody is called
 yet, so what the checker sees is what a lost wake leaves, and the task keeps
 its 500 looks. A report of that kind under a very loaded machine may be this.
+
+The monitor is a thread too. Where a worker is held by a task or in a call
+of C and none sleeps, only the monitor puts another beside it or in its
+place, and three rules gave it 500 looks to act. Held 0.9 s before one of its
+looks, it broke each of them, and a fourth: a task woken beside a worker that
+computes, with another asleep, has often only the monitor to call that one,
+as the wakes for such tasks are rationed, and the report said that the
+scheduler had lost a wake. The four wait 5,000 looks while the monitor is to
+look, awake or past the end it parked until, and has not for 50. The 500
+begin again when it is back, and the 5,000 do not, so a monitor late now and
+then hides nothing for longer. A monitor that looks and does nothing, or sleeps
+with nobody to call it, still has 500, as it is then the scheduler that did
+not keep its word. The 50 tell the two apart: the monitor sleeps a
+millisecond or more between two looks, so ten of the checker's with none of
+the monitor's say nothing yet.
 
 The report says the same of any rule broken: how many workers were called
 and are not back, whether a worker at rest was to wake for the timer that
