@@ -26,6 +26,8 @@
 //!   run as ever, for the reason given.
 //! - `// expect-no-static: <why>` — with `TONDO_CASES_STATIC`, it is built
 //!   as ever, for the reason given, as one that loads libraries.
+//! - `// expect-no-twice: <why>` — with `TONDO_CASES_TWICE`, it is not
+//!   built, for the reason given.
 //! - `// expect-optimization: <line>:<column> <kind> [text]` — `tondo
 //!   optimizations` tells, at that place of the case, a remark of that
 //!   kind whose text contains `text` when given: what a release build
@@ -58,6 +60,11 @@
 //! leaves in a directory of its own what its counters count and their counts
 //! (docs/refactor.md, 0.1). With `TONDO_CASES_SHARD=k/n`, only the k-th of
 //! n shares of the cases runs, so that jobs of CI split a mode between them.
+//! With `TONDO_CASES_TWICE`, each case is only built, with the body of its
+//! `main` run twice, each turn under a `recover`: a statement then runs again
+//! after a panic left it halfway, and the check of the MIR that a debug
+//! `tondo` makes refuses one that lets go twice of what only one way through
+//! it makes. A case that expects errors or has no `main` is not built.
 //! With `TONDO_CASES_CPU=<level>`, builds are for that level of processor.
 //! With `TONDO_CASES_ONLY=<text>`, only the cases whose path holds it, as
 //! `framed_texts`, run: one case in each mode at once is a loop over the
@@ -104,6 +111,7 @@ struct Expect {
     no_replay: bool,
     no_schedule: bool,
     no_static: bool,
+    no_twice: bool,
     /// Each remark expected, and whether it is to be told or not.
     optimizations: Vec<(String, bool)>,
 }
@@ -128,6 +136,7 @@ fn expectations(source: &str, checks: bool) -> Expect {
             "no-replay" => expect.no_replay = true,
             "no-schedule" => expect.no_schedule = true,
             "no-static" => expect.no_static = true,
+            "no-twice" => expect.no_twice = true,
             "optimization" => expect.optimizations.push((value.trim().into(), true)),
             "no-optimization" => expect.optimizations.push((value.trim().into(), false)),
             "env" => {
@@ -219,6 +228,56 @@ fn case_build(
     build
 }
 
+/// A copy of the case at `path` beside `binary`, with the files next to it,
+/// which it may embed, and the body of each `main` run twice, each turn under
+/// a `recover`; none where there is no `main`.
+fn twice(path: &Path, binary: &Path) -> Option<PathBuf> {
+    fn copy(from: &Path, to: &Path) -> bool {
+        if from.is_dir() {
+            std::fs::create_dir_all(to).unwrap();
+            let entries = std::fs::read_dir(from).unwrap().map(|entry| entry.unwrap());
+            return entries.fold(false, |found, entry| copy(&entry.path(), &to.join(entry.file_name())) | found);
+        }
+        let written =
+            from.extension().filter(|e| *e == "to").and_then(|_| run_twice(&std::fs::read_to_string(from).unwrap()));
+        match &written {
+            Some(written) => std::fs::write(to, written).unwrap(),
+            None => std::fs::copy(from, to).map(drop).unwrap(),
+        }
+        written.is_some()
+    }
+    let to = binary.with_extension("twice").join(path.file_name().unwrap());
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    if !path.is_dir() {
+        for beside in std::fs::read_dir(path.parent().unwrap()).unwrap().map(|entry| entry.unwrap().path()) {
+            if beside.is_file() && beside.extension().is_none_or(|e| e != "to") {
+                std::fs::copy(&beside, to.with_file_name(beside.file_name().unwrap())).unwrap();
+            }
+        }
+    }
+    copy(path, &to).then_some(to)
+}
+
+/// `source` with the body of its `main` run twice, each turn under a
+/// `recover`; none when it has no `main`.
+fn run_twice(source: &str) -> Option<String> {
+    let start = source.find("\nfn main(").map(|at| at + 1).or(source.starts_with("fn main(").then_some(0))?;
+    let body = start + source[start..].find("{\n")? + 2;
+    let end = body + source[body..].find("\n}\n")? + 1;
+    let (before, body, after) = (&source[..body], &source[body..end], &source[end..]);
+    Some(format!("{before}    for turnOfMain in 0..2 {{\n        _ = recover {{\n{body}        }}\n    }}\n{after}"))
+}
+
+#[test]
+fn a_main_run_twice_keeps_the_rest_of_its_case() {
+    let source =
+        "import std.console\n\nfn main(): !fs.FsError {\n    if true {\n        work()?\n    }\n}\n\nfn work() {}\n";
+    let twice = "import std.console\n\nfn main(): !fs.FsError {\n    for turnOfMain in 0..2 {\n        _ = recover {\n    \
+                 if true {\n        work()?\n    }\n        }\n    }\n}\n\nfn work() {}\n";
+    assert_eq!(run_twice(source).as_deref(), Some(twice));
+    assert_eq!(run_twice("import std.console\n\nconsole.println(\"a script\")\n"), None);
+}
+
 /// A case whose build by this `tondo` took more than twice as long as by
 /// the other (`TONDO_CASES_BUILD_AGAINST`) among the other cases' builds:
 /// what it is built into, and the line that says both times.
@@ -249,6 +308,16 @@ fn run_case(path: &Path, scratch: &Path, extra: &[String], slower: &Mutex<Vec<Sl
     let compiler = env!("CARGO_BIN_EXE_tondo");
     let binary = scratch.join(own(path)).join(path.file_stem().unwrap());
     std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    if std::env::var_os("TONDO_CASES_TWICE").is_some() {
+        let twice = if expect.no_twice || !expect.errors.is_empty() { None } else { twice(path, &binary) };
+        let Some(path) = twice else { return Ok(()) };
+        let mut build = case_build(Path::new(compiler), &path, &binary, scratch, extra, expect.no_static);
+        let build = run_with_timeout(&mut build, 1200, &[]).map_err(|e| format!("its build: {e}"))?;
+        return match build.status.success() {
+            true => Ok(()),
+            false => Err(format!("with its `main` run twice:\n{}", String::from_utf8_lossy(&build.stderr))),
+        };
+    }
     let builds = |compiler: &Path, binary: &Path| case_build(compiler, path, binary, scratch, extra, expect.no_static);
     let mut build = builds(Path::new(compiler), &binary);
     let coverage = std::env::var_os("TONDO_CASES_COVERAGE")

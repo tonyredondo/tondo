@@ -126,6 +126,13 @@ before it is pushed, with a C compiler for the target in
 mode the other variables of `crates/tondo/tests/cases.rs` choose: one
 case in every mode is a loop over them.
 
+`TONDO_CASES_TWICE=1 cargo test -p tondo --test cases -- cases projects`
+builds every case with the body of its `main` run twice, each turn under a
+`recover`, and runs none: the check of the MIR refuses a statement that lets
+go twice of what a way through it that panics makes, which shows only when
+the statement runs again. The Nightly runs it; a change to `lower.rs` or to
+who releases a value runs it before its commit.
+
 Before every commit that changes the runtime, the compiler or a case,
 also run `TONDO_CASES_CHECKS=1 cargo test --workspace --test cases cases`,
 in a pass of its own. It runs each program with `TONDO_CHECKS=1`, as `tondo test
