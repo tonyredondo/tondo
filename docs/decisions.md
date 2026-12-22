@@ -13702,6 +13702,36 @@ names the statement that ended it. It gives the start of its first line,
 as a migration is one statement and a whole file. The connection is sound
 and returns to the pool.
 
+These guarantees cost instructions. Against 158e1b90, before the leases:
+
+| Row | Instructions | More | Microseconds |
+| --- | --- | --- | --- |
+| Pooled SQLite, `SELECT 1` | 19,809 to 21,396 | 8.0% | 7.71–7.97 to 7.63–7.78 |
+| Pooled SQLite, insert with parameters | 21,678 to 23,234 | 7.2% | 8.29–9.29 to 8.29–9.54 |
+| Pooled driver that does nothing, query | 10,153 to 10,493 | 3.3% | 0.76–0.83 to 0.81–0.82 |
+| SQLite in a transaction, `SELECT 1` | 18,618 to 27,428 | 47.3% | 8.51–8.93 to 8.46–9.87 |
+| SQLite in a transaction, insert with parameters | 16,208 to 24,997 | 54.2% | 7.82–8.80 to 8.19–8.96 |
+| Driver that does nothing, query in a transaction | 8,191 to 13,697 | 67.2% | 0.60–0.64 to 1.06–1.10 |
+| SQLite, empty transaction | 21,333 to 55,206 | 158.8% | 12.66–13.41 to 16.70–16.78 |
+| SQLite, transaction of one query | 39,409 to 82,069 | 108.2% | 20.53–20.79 to 25.31–26.35 |
+| Driver that does nothing, empty transaction | 5,933 to 28,916 | 387.4% | 0.37–0.38 to 2.26–2.28 |
+| Driver that does nothing, transaction of one query | 14,037 to 42,536 | 203.0% | 1.03–1.09 to 3.53–3.54 |
+
+The times are the range of two orders of the code, with SQLite in memory.
+The base ran first, while the machine's load from earlier work was still
+falling, so its times may read high and a small difference of time says
+nothing. The instructions are what to compare.
+
+The cost is accepted because of what it buys: a call that outlives its
+callback cannot reach another transaction, a cancelled task gives its
+connection back or closes it, and no commit is taken for done, or for
+undone, when it is not known. It is four to five microseconds in a whole
+transaction of SQLite.
+More than half of what an empty transaction adds is the counting of
+references: a session and a lease are records of ten and fourteen counted
+fields, and each copy counts every one. That is how the code is written
+and not what the guarantees need, so it is to come down.
+
 ## Canonical JSON can fail
 
 Signing a document requires the same bytes from every writer. In
