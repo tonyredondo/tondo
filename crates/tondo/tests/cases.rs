@@ -377,16 +377,16 @@ fn run_case(path: &Path, scratch: &Path, extra: &[String], slower: &Mutex<Vec<Sl
     for round in 1..=repeat {
         let stops = stops(path, round);
         let stalls = thread_stalls(path, round);
+        // A seed of its own each time, which a failure says.
+        let recording = std::env::var_os("TONDO_CASES_REPLAY").filter(|_| !expect.no_replay).map(|_| {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            (binary.with_extension("calls"), format!("{:x}", now.as_nanos() as u64))
+        });
         let once = || -> Result<(), String> {
             let mut command = program();
             if let Some(seed) = stalls {
                 command.env("TONDO_RT_STALLS", seed.to_string());
             }
-            // A seed of its own each time, which a failure says.
-            let recording = std::env::var_os("TONDO_CASES_REPLAY").filter(|_| !expect.no_replay).map(|_| {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-                (binary.with_extension("calls"), format!("{:x}", now.as_nanos() as u64))
-            });
             if let Some((calls, seed)) = &recording {
                 command.env("TONDO_RT_RECORD", calls).env("TONDO_RT_SCHEDULE", seed);
             }
@@ -423,21 +423,25 @@ fn run_case(path: &Path, scratch: &Path, extra: &[String], slower: &Mutex<Vec<Sl
                 let mut replay = program();
                 let again =
                     run_with_timeout(replay.env("TONDO_RT_REPLAY", calls).env("TONDO_RT_SCHEDULE", seed), 60, &stops)
-                        .map_err(|e| format!("its replay, of seed {seed}: {e}"))?;
+                        .map_err(|e| format!("its replay: {e}"))?;
                 if checks {
-                    check_coverage(&again.stderr).map_err(|e| format!("its replay, of seed {seed}: {e}"))?;
+                    check_coverage(&again.stderr).map_err(|e| format!("its replay: {e}"))?;
                 }
                 if again.stdout != run.stdout || again.status != run.status {
                     let (out, err) = (String::from_utf8_lossy(&again.stdout), String::from_utf8_lossy(&again.stderr));
                     let status = (run.status, again.status);
                     return Err(format!(
-                        "its replay, of seed {seed}, differs: {status:?}\n--- recorded\n{stdout}--- replayed\n{out}--- stderr\n{err}"
+                        "its replay differs: {status:?}\n--- recorded\n{stdout}--- replayed\n{out}--- stderr\n{err}"
                     ));
                 }
             }
             Ok(())
         };
-        let once = once().map_err(|e| if stops.is_empty() { e } else { format!("{e}\n{}", stood(&stops)) });
+        let once = once().map_err(|e| match &recording {
+            Some((_, seed)) => format!("recorded with TONDO_RT_SCHEDULE={seed}: {e}"),
+            None => e,
+        });
+        let once = once.map_err(|e| if stops.is_empty() { e } else { format!("{e}\n{}", stood(&stops)) });
         once.map_err(|e| if repeat > 1 { format!("run {round} of {repeat}: {e}") } else { e })?;
     }
     Ok(())
