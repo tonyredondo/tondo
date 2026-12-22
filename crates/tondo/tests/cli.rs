@@ -2718,6 +2718,10 @@ version = "0.1.0"
 
 pub const Id: fn(Int): Int = identity[Int]
 
+pub type Code = Int
+
+pub const Code.Run: fn(Int): Int = identity[Int]
+
 pub type Box[T] = {
     call: fn(T): T = identity[T]
 }
@@ -2736,6 +2740,7 @@ fn main() {
     let pair = ops.Box[String] {}
     let f = pair.call
     console.println("{v} {ops.apply(5)} {ops.apply("test")} {f("ok")}")
+    console.println("{ops.Code.Run(6)} {[7].map(ops.Code.Run)}")
 }
 "#,
     )
@@ -2743,7 +2748,7 @@ fn main() {
     for args in [&["run"][..], &["run", "--debug"]] {
         let (stdout, stderr, status) = tondo(&dir, args);
         assert_eq!(status, 0, "{stderr}");
-        assert_eq!(stdout, "4 5 test ok\n");
+        assert_eq!(stdout, "4 5 test ok\n6 [7]\n");
     }
 }
 

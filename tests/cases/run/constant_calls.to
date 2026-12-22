@@ -1,0 +1,42 @@
+// A constant that is a function is called by its name, one of a type too
+// (6.5), and so is the function that a context's field holds (11.16).
+import std.console
+
+type Code = Int
+
+type Point = {
+    x: Int
+}
+
+fn twice(value: Int): Int {
+    value * 2
+}
+
+fn next(value: Int): Int {
+    value + 1
+}
+
+const Code.Run: fn(Int): Int = twice
+
+const Point.Steps: Array[fn(Int): Int] = [twice, next]
+
+context Work = {
+    step: fn(Int): Int = twice
+    many: Array[Int] = [1, 2]
+}
+
+fn main() {
+    console.println("{Code.Run(3)} {(Code.Run)(4)} {[1, 2].map(Code.Run)}")
+    console.println("{Point.Steps.length()} {(Point.Steps[1])(5)}")
+    let task = spawn Code.Run(5)
+    console.println("{task.wait()}")
+    console.println("{Work.step(6)} {[7].map(Work.step)} {Work.many.length()}")
+    with Work { step: next }
+    console.println("{Work.step(6)} {[7].map(Work.step)}")
+}
+
+// expect-stdout: 6 8 [2, 4]
+// expect-stdout: 2 6
+// expect-stdout: 10
+// expect-stdout: 12 [14] 2
+// expect-stdout: 7 [8]

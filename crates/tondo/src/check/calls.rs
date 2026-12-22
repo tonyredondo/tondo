@@ -2240,16 +2240,8 @@ impl<'a> Checker<'a> {
                 if segments.len() > 1
                     && (self.lookup(cx, &segments[0].name).is_some()
                         || self.visible_capture(cx, &segments[0].name)
-                        || self.template_field(cx, &segments[0].name).is_some()
-                        || matches!(self.names.get(&segments[0].name), Some(ModuleName::Const(_)))) =>
+                        || self.template_field(cx, &segments[0].name).is_some()) =>
             {
-                let (method, prefix) = segments.split_last().unwrap();
-                let receiver_span = prefix[0].span.to(prefix.last().unwrap().span);
-                let receiver = ast::Expr { kind: ast::ExprKind::Path(prefix.to_vec()), span: receiver_span };
-                return self.method_call(cx, &receiver, method, args, expected, span);
-            }
-            // `Request.user.isSome()`: a method of a context's field.
-            ast::ExprKind::Path(segments) if segments.len() > 2 && self.is_context(&segments[0].name) => {
                 let (method, prefix) = segments.split_last().unwrap();
                 let receiver_span = prefix[0].span.to(prefix.last().unwrap().span);
                 let receiver = ast::Expr { kind: ast::ExprKind::Path(prefix.to_vec()), span: receiver_span };
@@ -2269,16 +2261,9 @@ impl<'a> Checker<'a> {
                 let receiver = ast::Expr { kind: ast::ExprKind::Path(prefix.to_vec()), span: receiver_span };
                 return self.method_call(cx, &receiver, method, args, expected, span);
             }
-            // `HResult.False.isOk()`, `Point.Origin.x.abs()`: a method of a
-            // type's constant, or of its fields.
-            ast::ExprKind::Path(segments)
-                if segments.len() > 2
-                    && self.lookup(cx, &segments[0].name).is_none()
-                    && matches!(
-                        self.names.get(&format!("{}.{}", segments[0].name, segments[1].name)),
-                        Some(ModuleName::Const(_))
-                    ) =>
-            {
+            // `Limits.length()`, `Point.Origin.x.abs()`, `Request.user.isSome()`:
+            // a method of a constant, of a context's field, or of its fields.
+            ast::ExprKind::Path(segments) if self.value_named(cx, segments).is_some_and(|n| segments.len() > n) => {
                 let (method, prefix) = segments.split_last().unwrap();
                 let receiver_span = prefix[0].span.to(prefix.last().unwrap().span);
                 let receiver = ast::Expr { kind: ast::ExprKind::Path(prefix.to_vec()), span: receiver_span };
@@ -2309,9 +2294,9 @@ impl<'a> Checker<'a> {
             return self.call_value(cx, value, args, expected, span);
         };
         let names: Vec<&str> = segments.iter().map(|s| s.name.as_str()).collect();
-        // A constant may be a function (6.5).
-        let constant = names.len() == 1 && matches!(self.names.get(names[0]), Some(ModuleName::Const(_)));
-        if self.lookup(cx, names[0]).is_some() || self.visible_capture(cx, names[0]) || constant {
+        // A constant may be a function (6.5), and so may a context's field.
+        let named = self.value_named(cx, segments) == Some(names.len());
+        if self.lookup(cx, names[0]).is_some() || self.visible_capture(cx, names[0]) || named {
             let value = self.expr(cx, callee, None);
             return self.call_value(cx, value, args, expected, span);
         }
@@ -3154,6 +3139,29 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// How many of the first names of a path are those of a constant (6.5) or
+    /// of a context's field (11.16): one of `Name`, two of `Type.Name` and
+    /// `Request.user`, and three of `io.IoLimits.Default`, a constant of a type
+    /// of the module's companion.
+    fn value_named(&self, cx: &FnCx, segments: &[ast::Ident]) -> Option<usize> {
+        let [first, rest @ ..] = segments else { return None };
+        if self.lookup(cx, &first.name).is_some() || self.visible_capture(cx, &first.name) {
+            return None;
+        }
+        let constant = |name: &str| matches!(self.names.get(name), Some(ModuleName::Const(_)));
+        match (self.names.get(&first.name), rest) {
+            (Some(ModuleName::Const(_)), _) => Some(1),
+            (_, [name, ..]) if constant(&format!("{}.{}", first.name, name.name)) || self.is_context(&first.name) => {
+                Some(2)
+            }
+            (Some(&ModuleName::Module(hosted)), [owner, name, ..]) => Self::companions(hosted)
+                .iter()
+                .any(|companion| constant(&format!("{companion}.{}.{}", owner.name, name.name)))
+                .then_some(3),
+            _ => None,
+        }
+    }
+
     /// What a name is as a function value, where a function is expected
     /// (11.7): a method with `self`, as `String.toUpper`, a variant with
     /// positional data, a newtype, or `some`, `ok` and `err`; as the closure
@@ -3162,7 +3170,10 @@ impl<'a> Checker<'a> {
         // How many values the function expected takes, and how.
         let wanted = self.expected_modes(expected);
         let ast::ExprKind::Path(segments) = &expr.kind else { return None };
-        if self.lookup(cx, &segments[0].name).is_some() || self.visible_capture(cx, &segments[0].name) {
+        if self.lookup(cx, &segments[0].name).is_some()
+            || self.visible_capture(cx, &segments[0].name)
+            || self.value_named(cx, segments).is_some()
+        {
             return None;
         }
         let span = expr.span;
