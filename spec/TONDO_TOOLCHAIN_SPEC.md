@@ -2114,9 +2114,9 @@ sigue con el código viejo hasta otra sentencia, donde un binding presta un
 valor, como dentro de un `lock`, o donde el código nuevo necesita algo que no
 puede ejecutar, como un binding de un patrón, un `defer` que ya no está o un
 `let` nuevo que puede esperar, porque inicia una tarea o llama a una función o
-a un valor de función que puede esperar; `reload` dice en qué líneas y por
-qué. Una tarea que espera la plaza de un límite (11.17) sigue con el código
-viejo hasta tenerla.
+a un valor de función que puede esperar, o donde lee un binding o un parámetro
+que el frame ya entregó; `reload` dice en qué líneas y por qué. Una tarea que
+espera la plaza de un límite (11.17) sigue con el código viejo hasta tenerla.
 
 Un frame no se queda atrás por lo que ya pasó, aunque sea un bucle que no acaba. Lo
 que el código nuevo necesita en su sentencia y el viejo no tiene —un `let` o un `var`

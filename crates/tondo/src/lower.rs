@@ -872,6 +872,26 @@ fn lower_function(
                 .filter(|local| !params.contains(local) && Some(*local) != osr)
                 .collect();
         }
+        // A `Copy` value is never given away, and few functions hold another.
+        let moves = |ty: Ty| types.needs_drop(ty) && !types.is_copy(ty);
+        let moves: Vec<bool> = b.locals.iter().map(|&ty| moves(ty)).collect();
+        if points.iter().flat_map(|point| &point.state).any(|local| moves[local.0 as usize]) {
+            let named = b.origins.iter().map(|origin| !matches!(origin, Origin::Made(..))).collect();
+            let read = crate::mir::needed_in(&blocks, b.locals.len(), Some(named));
+            let gone = crate::mir::gone_in(&blocks, b.locals.len());
+            let has = |bits: &[u64], local: Local| bits[local.0 as usize / 64] & (1 << (local.0 % 64)) != 0;
+            for point in &mut points {
+                let at = point.continues.0 as usize;
+                for &local in point.state.iter().filter(|local| moves[local.0 as usize]) {
+                    if has(&gone[at], local) {
+                        point.gone.push(local);
+                    }
+                    if !has(&read[at], local) {
+                        point.unread.push(local);
+                    }
+                }
+            }
+        }
     }
     let mut body = Body {
         name: function.name.clone(),
@@ -2021,6 +2041,8 @@ impl Builder<'_> {
             begins: start,
             continues: next,
             state: Vec::new(),
+            gone: Vec::new(),
+            unread: Vec::new(),
             kind,
             defers,
             binds,

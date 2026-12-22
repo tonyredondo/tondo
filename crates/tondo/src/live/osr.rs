@@ -19,6 +19,36 @@ pub(super) struct Moves {
     /// compilation adds; and the bindings the entries it has run again.
     pub wanted: super::CatchUps,
     pub again: Vec<String>,
+    /// The bindings that a frame may bring to the new code given away.
+    pub gone: Vec<Gone>,
+}
+
+/// A binding, by its function's identity and its key, that a frame may hold
+/// given away where the code itself says that it has its value.
+type Gone = (String, String);
+
+/// Says so in the function's points, for the next reload: the frame may be
+/// at any of them that does not read it.
+pub(super) fn mark_gone(points: &mut Value, gone: &[Gone]) {
+    for (identity, key) in gone {
+        let entry = points.get_mut(identity.as_str()).and_then(|entry| entry["points"].as_array_mut());
+        for point in entry.into_iter().flatten() {
+            for item in point["state"].as_array_mut().into_iter().flatten() {
+                if item["key"] == key.as_str() && item["unread"] == true {
+                    item["gone"] = true.into();
+                }
+            }
+        }
+    }
+}
+
+/// The bindings a frame at `old` may have given away that it takes to
+/// `new`, by their keys there, but for those that run again.
+fn taken_gone(old: &Value, new: &Value, paths: &HashMap<&str, &str>, runs: &[&str]) -> Vec<String> {
+    let mut gone = given_state(old, paths);
+    gone.retain(|(key, item)| item["gone"] == true && !runs.contains(&bound_name(key)));
+    let keys = gone.into_iter().map(|(key, _)| key);
+    keys.filter(|key| list(new, "state").iter().any(|item| item["key"] == key.as_str())).collect()
 }
 
 /// An identity without what changes when only the shapes of the types its
@@ -50,6 +80,7 @@ pub(super) fn moves(
     let mut stay_lines = Vec::new();
     let mut wanted = super::CatchUps::new();
     let mut again = Vec::new();
+    let mut gone = Vec::new();
     // Frames move to the same function, or to the one a function whose
     // signature reaches a type of another shape is now, of the same name
     // and signature, with their parameters converted.
@@ -98,6 +129,7 @@ pub(super) fn moves(
         }
     }
     for (before, target, passed) in pairs {
+        let identity = target;
         let (Some(after), Some(&slot)) = (new.get(target), slots.get(target)) else {
             continue;
         };
@@ -201,6 +233,7 @@ pub(super) fn moves(
                 bindings: lets.iter().flat_map(|&at| list(&to[at], "binds")).filter_map(Value::as_str).collect(),
                 defers: lets.iter().filter(|&&at| to[at]["kind"] == "defer").count() as u64,
                 leaves: true,
+                function: shown(identity),
             };
             let made_it = made.get(&body).and_then(|entries| entries.get(&number(pair)));
             if !runs.is_empty() && !made_it.is_some_and(|each| each.contains(&runs)) {
@@ -236,6 +269,8 @@ pub(super) fn moves(
                             }),
                         );
                     }
+                    let taken = taken_gone(point, target, &paths, &running.bindings);
+                    gone.extend(taken.into_iter().map(|key| (identity.to_string(), key)));
                     let word = |key: &str| target[key].as_u64().unwrap_or(0) as u32;
                     entries.push((site, slot, word("point"), word("size"), copies, conversions, passed.clone()));
                     // `passed` is what the frame's call of the new code takes.
@@ -308,7 +343,9 @@ pub(super) fn moves(
             bytes.extend([from, to].into_iter().flat_map(u32::to_le_bytes));
         }
     }
-    Moves { bytes, count, stays, stay_lines, wanted, again }
+    gone.sort();
+    gone.dedup();
+    Moves { bytes, count, stays, stay_lines, wanted, again, gone }
 }
 
 /// The bindings a frame at `old` passed that must run again to move to
@@ -426,6 +463,8 @@ struct Entering<'a> {
     bindings: Vec<&'a str>,
     defers: u64,
     leaves: bool,
+    /// The function, for what a frame that stays is told.
+    function: &'a str,
 }
 
 fn bound_name(key: &str) -> &str {
@@ -712,6 +751,22 @@ fn copies(
             });
         };
         let (_, from) = given.swap_remove(index);
+        // What the frame gave away is zeros now, which the code may let go
+        // of, and neither read nor convert.
+        let reads = item["unread"] != true;
+        if from["gone"] == true && (reads || from["type"] != item["type"]) {
+            let what = if made { "a value of the statement around it".into() } else { format!("`{}`", named(key)) };
+            let why = if reads { "the new code reads it" } else { "its type changed" };
+            return Err(match (running.leaves, running.function) {
+                (false, _) => format!("{what} may have been given away"),
+                (true, "main") => format!(
+                    "{what} may have been given away by then, and {why}: start the program again for the change to take effect"
+                ),
+                (true, name) => format!(
+                    "{what} may have been given away by then, and {why}: the change takes effect the next time `{name}` is called"
+                ),
+            });
+        }
         let word = |v: &Value, key: &str| v[key].as_u64().unwrap_or(0) as u32;
         let (old_type, new_type) =
             (from["type"].as_str().unwrap_or_default(), item["type"].as_str().unwrap_or_default());
@@ -760,8 +815,8 @@ pub(super) struct Migrations {
 /// statement that starts at line `from` of its file, to the one at line
 /// `to`, in the same code: as `moves` writes moves, for the debugger's
 /// `goto`; or why it does not go there, as a binding the line uses that
-/// holds no value yet.
-pub(super) fn goto(entry: &Value, slot: u32, from: u64, to: u64) -> Result<Vec<u8>, String> {
+/// holds no value yet; with the bindings it takes there given away.
+pub(super) fn goto(entry: &Value, slot: u32, from: u64, to: u64) -> Result<(Vec<u8>, Vec<String>), String> {
     let top = entry["top"].as_u64().unwrap_or(0);
     let points = list(entry, "points");
     let at = |line: u64, sited: bool| {
@@ -772,7 +827,7 @@ pub(super) fn goto(entry: &Value, slot: u32, from: u64, to: u64) -> Result<Vec<u
     let there = at(to, false).ok_or(format!("no statement of this function starts at line {to}"))?;
     let paths: HashMap<&str, &str> =
         points.iter().filter_map(|p| p["path"].as_str()).map(|p| (p, p)).chain([("", "")]).collect();
-    let staying = Entering { bindings: Vec::new(), defers: 0, leaves: false };
+    let staying = Entering { bindings: Vec::new(), defers: 0, leaves: false, function: "" };
     let (copies, _) = copies(here, there, &paths, &Migrations::default(), &staying).map_err(|why| {
         let why = why.replace("is new there", &format!("holds no value at line {from} yet"));
         format!("the frame does not go to line {to}: {why}")
@@ -787,7 +842,7 @@ pub(super) fn goto(entry: &Value, slot: u32, from: u64, to: u64) -> Result<Vec<u
     }
     // No conversion, parameter or result of another shape, nor redirect.
     bytes.extend([0u32; 7].into_iter().flat_map(u32::to_le_bytes));
-    Ok(bytes)
+    Ok((bytes, taken_gone(here, there, &paths, &[])))
 }
 
 /// Lines as a short list: `3, 5–8`.

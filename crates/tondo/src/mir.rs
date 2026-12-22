@@ -285,6 +285,11 @@ pub struct Point {
     pub begins: BlockId,
     pub continues: BlockId,
     pub state: Vec<Local>,
+    /// Of those that may move and hold something to let go of, the ones a
+    /// frame may have given away by then, and the ones that the code from
+    /// there on only lets go of.
+    pub gone: Vec<Local>,
+    pub unread: Vec<Local>,
     /// What the statement is, for matching it with one of the new code,
     /// and how many `defer`s are registered there.
     pub kind: &'static str,
@@ -838,9 +843,38 @@ pub fn live_in(blocks: &[BlockData], locals: usize) -> Vec<Vec<Local>> {
 
 /// As `live_in`, each block's as bits, 64 locals a word.
 pub fn live_in_bits(blocks: &[BlockData], locals: usize) -> Vec<Vec<u64>> {
+    needed_in(blocks, locals, None)
+}
+
+/// As `live_in_bits`; with `named`, whether each local is a binding, letting
+/// go of a local does not count as reading it, nor does copying it to one
+/// the compiler made and only lets go of, as an assignment does with the
+/// value it replaces.
+pub fn needed_in(blocks: &[BlockData], locals: usize, named: Option<Vec<bool>>) -> Vec<Vec<u64>> {
     let words = locals.div_ceil(64).max(1);
     let set = |bits: &mut [u64], local: Local| bits[local.0 as usize / 64] |= 1 << (local.0 % 64);
     let unset = |bits: &mut [u64], local: Local| bits[local.0 as usize / 64] &= !(1 << (local.0 % 64));
+    let releases = named.is_none();
+    let mut kept = named.unwrap_or_default();
+    if !releases {
+        let mut used = Vec::new();
+        for block in blocks {
+            let read = block.stmts.iter().filter(|statement| !matches!(statement, Statement::Release(_)));
+            read.for_each(|statement| statement_locals(statement, &mut used, &mut Vec::new()));
+            terminator_uses(&block.terminator, &mut used);
+        }
+        used.into_iter().for_each(|local| kept[local.0 as usize] = true);
+    }
+    let lets_go = |statement: &Statement| match statement {
+        _ if releases => false,
+        Statement::Release(_) => true,
+        Statement::Assign(to, value, _) => {
+            to.path.is_empty()
+                && !kept[to.local.0 as usize]
+                && matches!(&**value, Rvalue::Use(Operand::Copy(from)) if from.path.is_empty())
+        }
+        _ => false,
+    };
     // What each block reads first and what it writes, as one pass back
     // through it gives them.
     let mut reads = vec![vec![0u64; words]; blocks.len()];
@@ -862,6 +896,9 @@ pub fn live_in_bits(blocks: &[BlockData], locals: usize) -> Vec<Vec<u64>> {
         for statement in block.stmts.iter().rev() {
             let (mut used, mut defined) = (Vec::new(), Vec::new());
             statement_locals(statement, &mut used, &mut defined);
+            if lets_go(statement) {
+                used.clear();
+            }
             step(&used, &defined);
         }
     }
@@ -891,6 +928,43 @@ pub fn live_in_bits(blocks: &[BlockData], locals: usize) -> Vec<Vec<u64>> {
         }
     }
     live
+}
+
+/// The locals that some path to each block's start leaves given away, as
+/// bits: cleared or moved out of, and not assigned since. No value is given
+/// away from where a local only points: the checker refuses to move one out
+/// of a loan, as inside a `lock`, and out of a `Ref` (`E1406`). A closure
+/// takes a binding it captures into itself, which clears it, and its body
+/// counts a capture it gives away rather than empty the closure.
+pub fn gone_in(blocks: &[BlockData], locals: usize) -> Vec<Vec<u64>> {
+    let mut gone = vec![vec![0u64; locals.div_ceil(64).max(1)]; blocks.len()];
+    let mut next: Vec<usize> = (0..blocks.len()).collect();
+    while let Some(index) = next.pop() {
+        let mut out = gone[index].clone();
+        let mut set = |local: Local, given: bool| {
+            let (word, bit) = (local.0 as usize / 64, 1 << (local.0 % 64));
+            out[word] = if given { out[word] | bit } else { out[word] & !bit };
+        };
+        for statement in &blocks[index].stmts {
+            match statement {
+                Statement::Clear(local) => set(*local, true),
+                Statement::Moved(place) => set(place.local, true),
+                _ => {
+                    let (mut used, mut defined) = (Vec::new(), Vec::new());
+                    statement_locals(statement, &mut used, &mut defined);
+                    defined.into_iter().for_each(|local| set(local, false));
+                }
+            }
+        }
+        for successor in successors(&blocks[index].terminator) {
+            let before = gone[successor].clone();
+            gone[successor].iter_mut().zip(&out).for_each(|(word, bits)| *word |= bits);
+            if gone[successor] != before {
+                next.push(successor);
+            }
+        }
+    }
+    gone
 }
 
 /// What gives each local a value, if anything does: a parameter has one

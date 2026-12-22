@@ -1601,6 +1601,8 @@ mod tests {
                 begins: BlockId(1),
                 continues: BlockId(1),
                 state: vec![other],
+                gone: Vec::new(),
+                unread: Vec::new(),
                 kind: "test",
                 defers: 0,
                 binds: Vec::new(),

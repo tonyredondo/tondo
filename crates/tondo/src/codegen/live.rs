@@ -186,14 +186,21 @@ impl Codegen<'_> {
                             Origin::Param(_) => return None,
                         };
                         let ty = body.locals[local.0 as usize];
-                        Some(serde_json::json!({
+                        let mut item = serde_json::json!({
                             "key": key,
                             "type": crate::live::describe(self.types, ty, &mut build.structures),
                             "lent": matches!(kept, StateKept::Pointer(_)),
                             "owned": self.types.needs_drop(ty),
                             "offset": offset,
                             "size": bytes,
-                        }))
+                        });
+                        // Said only where it is so, as it rarely is.
+                        for (said, locals) in [("gone", &point.gone), ("unread", &point.unread)] {
+                            if locals.contains(local) {
+                                item[said] = true.into();
+                            }
+                        }
+                        Some(item)
                     })
                     .collect();
                 points.push(serde_json::json!({

@@ -1747,3 +1747,199 @@ fn a_frame_inside_a_lock_stays() {
     assert_eq!(server.answer("b"), "v2 b 2 []");
     server.stop();
 }
+
+const GIVEN: &str = r#"import std.console
+
+fn consume(tx: Sender[Int]) {
+    tx.send(1)
+}
+
+fn main() {
+    let (tx, rx) = channel[Int](4)
+    let mine = tx
+    consume(mine)
+    for {
+        match console.readLine() {
+            some(line) => {
+                console.println("v1 {line} {rx.receive() ?? -1}")
+            }
+            none => break
+        }
+    }
+}
+"#;
+
+/// What a reload says of `source` with `edits`, after a first line, and
+/// what the program answers to a second and a third.
+fn given_away(name: &str, source: &str, edits: &[(&str, &str)]) -> (String, [String; 2]) {
+    let dir = dir(name);
+    let file = dir.join("given.to");
+    std::fs::write(&file, source).unwrap();
+    let mut server = Running::start(&dir, &["run", "given.to", "--live"]);
+    assert_eq!(server.answer("a"), "v1 a 1");
+    edits.iter().for_each(|(old, new)| edit(&file, old, new));
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done, "{said}");
+    let answers = [server.answer("b"), server.answer("c")];
+    server.stop();
+    (said, answers)
+}
+
+const READS: (&str, &str) = (
+    "                console.println(\"v1 {line}",
+    "                mine.send(2)\n                console.println(\"v2 {line}",
+);
+
+/// A frame that gave a binding away has zeros in its place: it stays on the
+/// old code when the new one reads it, and the reload says which it is.
+#[test]
+fn a_frame_that_gave_a_binding_away_stays() {
+    let (said, answers) = given_away("live_given", GIVEN, &[("    consume(mine)\n", ""), READS]);
+    assert!(
+        said.contains(
+            "`mine` may have been given away by then, and the new code reads it: start the program again for the change to take effect"
+        ),
+        "{said}"
+    );
+    assert_eq!(answers, ["v1 b -1", "v1 c -1"]);
+    // A binding the new code gives it to is one a later change may read.
+    let kept = ("    consume(mine)\n", "    let kept = mine\n");
+    let (said, answers) = given_away("live_given_kept", GIVEN, &[kept, ("v1 {line}", "v2 {line}")]);
+    assert!(said.contains("`mine` may have been given away by then"), "{said}");
+    assert_eq!(answers, ["v1 b -1", "v1 c -1"]);
+}
+
+/// Given away in one branch only, it may be gone, whichever ran.
+#[test]
+fn a_frame_that_may_have_given_a_binding_away_stays() {
+    let given = "    if always() {\n        consume(mine)\n    }\n";
+    let source = GIVEN.replace("    consume(mine)\n", given) + "\nfn always(): Bool {\n    true\n}\n";
+    let (said, answers) = given_away("live_given_branch", &source, &[(given, ""), READS]);
+    assert!(said.contains("`mine` may have been given away by then"), "{said}");
+    assert_eq!(answers, ["v1 b -1", "v1 c -1"]);
+}
+
+/// New code that only lets go of what the frame gave away takes it. A later
+/// change that reads it finds the frame without it still, and it stays.
+#[test]
+fn a_frame_moves_where_what_it_gave_away_is_not_read() {
+    let dir = dir("live_given_dropped");
+    let file = dir.join("given.to");
+    std::fs::write(&file, GIVEN).unwrap();
+    let mut server = Running::start(&dir, &["run", "given.to", "--live"]);
+    assert_eq!(server.answer("a"), "v1 a 1");
+    edit(&file, "    consume(mine)\n", "");
+    edit(&file, "v1 {line}", "v2 {line}");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && !said.contains("stays on the old code"), "{said}");
+    // The first answer may be of the statement it waited in.
+    server.answer("b");
+    assert_eq!(server.answer("c"), "v2 c -1");
+    edit(
+        &file,
+        "                console.println(\"v2",
+        "                mine.send(2)\n                console.println(\"v3",
+    );
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && said.contains("`mine` may have been given away by then"), "{said}");
+    assert_eq!(server.answer("d"), "v2 d -1");
+    assert_eq!(server.answer("e"), "v2 e -1");
+    server.stop();
+}
+
+/// What a frame gave away and assigned again, or what an earlier turn of its
+/// loop gave away and this one made, has a value: the frame moves with it.
+#[test]
+fn a_frame_moves_with_what_it_has_again() {
+    let assigned = GIVEN.replace(
+        "    let mine = tx\n    consume(mine)\n",
+        "    let (other, seen) = channel[Int](4)\n    var mine = tx\n    consume(mine)\n    mine = other\n",
+    );
+    let sends = (
+        "console.println(\"v1 {line} {rx.receive() ?? -1}\")",
+        "mine.send(7)\n                console.println(\"v2 {line} {seen.receive() ?? -1}\")",
+    );
+    let (said, answers) = given_away("live_given_again", &assigned, &[sends]);
+    assert!(!said.contains("stays on the old code"), "{said}");
+    assert_eq!(answers[1], "v2 c 7");
+
+    let turns = r#"import std.console
+
+fn consume(tx: Sender[Int]) {
+    tx.send(1)
+}
+
+fn main() {
+    for {
+        let (tx, rx) = channel[Int](4)
+        let mine = tx
+        let line = match console.readLine() {
+            some(line) => line
+            none => break
+        }
+        consume(mine)
+        console.println("v1 {line} {rx.receive() ?? -1}")
+    }
+}
+"#;
+    let sends =
+        ("        consume(mine)\n        console.println(\"v1", "        mine.send(7)\n        console.println(\"v2");
+    let (said, answers) = given_away("live_given_turn", turns, &[sends]);
+    assert!(!said.contains("given away"), "{said}");
+    assert_eq!(answers, ["v2 b 7", "v2 c 7"]);
+}
+
+/// A closure that gave its capture away still holds it, called or running,
+/// so the new code calls it again and reads the capture.
+#[test]
+fn a_closure_that_gave_its_capture_away_still_holds_it() {
+    let called = GIVEN.replace("    consume(mine)\n", "    let give = () { consume(mine) }\n    give()\n");
+    let source = called.replace(
+        "            none => break\n        }\n",
+        "            none => break\n        }\n        if done() {\n            break\n        }\n",
+    );
+    assert_ne!(source, called);
+    let source = source + "\nfn done(): Bool {\n    false\n}\n";
+    let dir = dir("live_given_called");
+    let file = dir.join("given.to");
+    std::fs::write(&file, source).unwrap();
+    let mut server = Running::start(&dir, &["run", "given.to", "--live"]);
+    assert_eq!(server.answer("a"), "v1 a 1");
+    edit(&file, "    give()\n", "");
+    edit(&file, "                console.println(\"v1", "                give()\n                console.println(\"v2");
+    edit(&file, "        if done() {\n            break\n        }\n", "        break\n");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && !said.contains("given away"), "{said}");
+    assert_eq!(server.answer("b"), "v2 b 1");
+    server.stop();
+
+    let within =
+        GIVEN.replace("    consume(mine)\n    for", "    let give = () {\n    consume(mine)\n    for").replace(
+            "            none => break\n        }\n    }\n",
+            "            none => break\n        }\n    }\n    }\n    give()\n",
+        );
+    let (said, answers) = given_away("live_given_within", &within, &[("    consume(mine)\n", ""), READS]);
+    assert!(!said.contains("given away"), "{said}");
+    assert_eq!(answers, ["v2 b 2", "v2 c 2"]);
+}
+
+/// The debugger's `goto` does not take a frame above the line that gave a
+/// binding away, which would read it.
+#[test]
+fn a_frame_does_not_go_back_to_what_it_gave_away() {
+    let dir = dir("live_given_goto");
+    std::fs::write(dir.join("given.to"), GIVEN).unwrap();
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--json", "--live", "given.to"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let script = "break given.to:12\ncontinue\ngoto 10\ndelete 1\ncontinue\n";
+    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("the frame does not go to line 10: `mine` may have been given away"), "{text}");
+    assert!(!text.contains("SIGSEGV"), "{text}");
+}

@@ -1141,7 +1141,9 @@ loop; a `var` keeps its value, and reload says what ran again. Where a call
 cannot move yet, as inside a `lock`, it stays on the old code until another
 statement, and reload says which lines and why; so does one whose new `let`
 may wait, as it starts a task or calls a function or a function value that may
-wait, since nothing there would see that wait cut short. A task waiting for a
+wait, since nothing there would see that wait cut short; and so does one that
+may have given away a binding the new code reads, as a `Sender` passed to a
+function: the change takes effect at the next call. A task waiting for a
 place of a limit stays on the old code until it has it. Under `--watch` a
 panic does not end the program: the task waits, and when a fix is saved the
 function that panicked starts

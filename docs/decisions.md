@@ -15432,3 +15432,29 @@ of the page, the tag in the layout and the call that compiled the
 template. Both builds check that order in `tests/cli.rs`. A migration
 generated for live reload has no source. Its checks and copied defaults
 leave the source site empty, since offset zero belongs to the first file.
+
+## What a frame that moves may read
+
+A frame that moves to the new code brings the bindings that are live
+there. One it had given away counted as live, as its scope still lets go
+of it, and held zeros. An edit that took out `consume(mine)` and sent on
+`mine` below then read those zeros, and the program ended in a fault.
+
+Each point of a live build now says two things of a binding whose type is
+not `Copy`: that some path gave it away by then and did not assign it
+since, and that the code from there on only lets go of it. A frame stays
+on the old code where the new code reads, or would convert, a binding that
+may be gone, and `reload` names it. It moves with one that the new code
+only lets go of, as letting go of zeros does nothing. Then the new code
+holds a binding that is gone where its own text says that it has a value,
+so the reload writes that in the manifest of the process, and the next one
+finds it. The debugger's `goto` asks and writes the same.
+
+The answer is for every frame at a statement: one that took the branch
+that keeps the value stays too. Looking at the value as the frame moves
+would tell them apart, but zeros are also a value, as `none` is, and
+`reload` could not say beforehand which frames stay.
+
+Running the `let` again was the other way out, as a reload does for a
+binding the old code lacks. It would make a second channel or a second
+task that the rest of the program does not know.

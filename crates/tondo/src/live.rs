@@ -681,7 +681,7 @@ pub fn goto(
     place: &str,
     line: u64,
 ) -> Result<String, String> {
-    let (_, manifest) = manifest_of(pid, ask)
+    let (live, mut manifest) = manifest_of(pid, ask)
         .map_err(|e| format!("{e}: a frame goes to another line in a live build, debugged with --live"))?;
     let stopped = "the program runs: `pause` stops it, or a breakpoint";
     let (at, function) = place.split_once(" in ").ok_or(stopped)?;
@@ -691,7 +691,13 @@ pub fn goto(
         return Err(format!("the live build has no statements of `{function}`"));
     };
     let slot = manifest["slots"][identity.as_str()].as_u64().ok_or(format!("`{function}` has no slot"))?;
-    let bytes = osr::goto(entry, slot as u32, from, line)?;
+    let (bytes, gone) = osr::goto(entry, slot as u32, from, line)?;
+    if !gone.is_empty() {
+        let gone: Vec<_> = gone.into_iter().map(|key| (identity.clone(), key)).collect();
+        osr::mark_gone(&mut manifest["points"], &gone);
+        let file = process_manifest(live["build"].as_str().unwrap_or_default(), pid, &live);
+        std::fs::write(&file, manifest.to_string()).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    }
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -1132,7 +1138,9 @@ fn patch(
             replaced.insert(identity.clone(), old);
         }
     }
-    build.points = points;
+    let mut points = serde_json::Value::Object(points);
+    osr::mark_gone(&mut points, &moves.gone);
+    build.points = serde_json::from_value(points).expect("the points");
     build.older = manifest["older"].as_array().cloned().unwrap_or_default();
     if !replaced.is_empty() {
         build.older.push(serde_json::Value::Object(replaced));
