@@ -485,9 +485,18 @@ pub(crate) fn join_threads() {
 }
 
 /// The number the system lists the calling thread under (`thread_ids`).
+/// Read where the list is, as `/proc` numbers the threads by the PID
+/// namespace that mounted it, and `gettid` by the process's own: in one of
+/// its own under its parent's `/proc`, no thread would be known.
 #[cfg(target_os = "linux")]
 pub(super) fn thread_id() -> u64 {
-    (unsafe { libc::syscall(libc::SYS_gettid) }) as u64
+    let _outside = crate::replay::Outside::enter();
+    // `<process>/task/<thread>`, of two numbers of ten digits at most.
+    let mut link = [0u8; 32];
+    let length = unsafe { libc::readlink(c"/proc/thread-self".as_ptr(), link.as_mut_ptr().cast(), link.len()) };
+    let read = link.get(..length.max(0) as usize).and_then(|link| link.rsplit(|&byte| byte == b'/').next());
+    let number = read.and_then(|number| std::str::from_utf8(number).ok()?.parse().ok());
+    number.unwrap_or_else(|| unsafe { libc::syscall(libc::SYS_gettid) } as u64)
 }
 
 #[cfg(not(target_os = "linux"))]

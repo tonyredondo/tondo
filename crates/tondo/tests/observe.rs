@@ -3970,6 +3970,76 @@ fn a_thread_of_c_that_calls_twice_is_waited_for_in_any_order() {
     });
 }
 
+/// `app` of `dir` ends in the deadlock its tasks are in, where a look took
+/// one of its threads for one of C's that may call.
+fn says_a_deadlock(dir: &Path, with: &[(&str, &str)]) {
+    let child = common::command(dir.join("app"))
+        .env("TONDO_DUMP", "off")
+        .envs(with.iter().copied())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ran = common::ended(child, &dir.display().to_string());
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    assert!(stderr.contains("panic[P0013]"), "{with:?}: {stderr}");
+}
+
+/// In a PID namespace of its own under its parent's `/proc`, the system
+/// lists the threads by other numbers than they ask for, and a deadlock is
+/// said all the same. A `syscall` of the program's gives the threads such
+/// numbers, as a test may make no namespace everywhere.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_deadlock_is_said_in_a_namespace_of_other_numbers() {
+    const NUMBERED: &str = "#include <errno.h>
+#include <sys/syscall.h>
+
+long syscall(long number, long a, long b, long c, long d, long e, long f) {
+#if defined(__x86_64__)
+    long given;
+    register long fourth __asm__(\"r10\") = d;
+    register long fifth __asm__(\"r8\") = e;
+    register long sixth __asm__(\"r9\") = f;
+    __asm__ volatile(\"syscall\" : \"=a\"(given)
+                     : \"a\"(number), \"D\"(a), \"S\"(b), \"d\"(c), \"r\"(fourth), \"r\"(fifth), \"r\"(sixth)
+                     : \"rcx\", \"r11\", \"memory\");
+#else
+    register long asked __asm__(\"x8\") = number;
+    register long given __asm__(\"x0\") = a;
+    register long second __asm__(\"x1\") = b;
+    register long third __asm__(\"x2\") = c;
+    register long fourth __asm__(\"x3\") = d;
+    register long fifth __asm__(\"x4\") = e;
+    register long sixth __asm__(\"x5\") = f;
+    __asm__ volatile(\"svc 0\" : \"+r\"(given)
+                     : \"r\"(asked), \"r\"(second), \"r\"(third), \"r\"(fourth), \"r\"(fifth), \"r\"(sixth)
+                     : \"memory\");
+#endif
+    if (given < 0 && given > -4096) {
+        errno = -given;
+        return -1;
+    }
+    return number == SYS_gettid ? given + 100000000 : given;
+}
+
+int shape(void) { return 1; }
+";
+    const PROGRAM: &str = "import std.ffi
+import std.sync
+
+extern fn shape(): ffi.CInt
+
+fn main() {
+    _ = unsafe { shape() }
+    _ = sync.Barrier(2).wait()
+}
+";
+    if let Some(dir) = built_with_c("other-numbers", NUMBERED, PROGRAM, &[]) {
+        says_a_deadlock(&dir, &[]);
+    }
+}
+
 /// A replay whose program writes fewer bytes than the recording says the
 /// call wrote ends there, saying so, where the program cut its buffer at
 /// the recorded count and panicked inside the standard library; the end,

@@ -14671,3 +14671,20 @@ given its own, which the next round of the destructors gives back. None of
 the 1,300 runs of the same programs failed.
 `a_call_as_a_thread_ends_finds_nothing_it_gave_back` holds it. macOS empties
 a thread's variables before these destructors run, so the fault is not there.
+
+## Threads a look for a deadlock took for others
+
+A look names the threads that cannot call the program back, and takes any
+other for one of C's that may ("A look for a deadlock names the threads it
+knows"). A review of it on 2026-12-22 found threads named wrongly.
+
+**In a PID namespace under its parent's `/proc`.** `gettid` gives a thread's
+number in the process's own namespace, and `/proc/self/task` those of the
+namespace that mounted `/proc`. A program run by `unshare -Urpf`, or in a
+container given the `/proc` of its host, knew none of its own threads, and
+its deadlocks were never said. A thread's number is read from
+`/proc/thread-self`, which is numbered as the list is, once a thread and in
+a microsecond where `gettid` takes a quarter of one; from `gettid` where
+that link cannot be read, as before Linux 3.17.
+`a_deadlock_is_said_in_a_namespace_of_other_numbers` gives the threads such
+numbers.
