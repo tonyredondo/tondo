@@ -6304,16 +6304,15 @@ fn a_dump_keeps_each_task_s_waits_and_wakes() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dump-wakes");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    // A task takes two values and waits for a third, which comes after a
-    // long sleep. The second comes once it waits for it, so that it is
-    // handed over: the tools' questions stop a debug build's tasks at their
-    // lines a moment, which a busy machine makes longer.
-    let waits = "import std.time\n\n\
+    // A task takes the first value, which is there, and waits for each of
+    // the others, which come at a line of the program's input: the test
+    // gives one once it saw the wait, so that the value is handed over.
+    let waits = "import std.console\n\n\
         fn take(values: Receiver[Int]) {\n    var count = 0\n    for count < 3 {\n        \
         _ = values.receive()\n        count += 1\n    }\n}\n\n\
-        fn main() {\n    let (sender, values) = channel[Int]()\n    let taker = spawn take(values)\n    \
-        sender.send(1)\n    time.sleep(time.milliseconds(500))\n    sender.send(2)\n    \
-        time.sleep(time.seconds(60))\n    sender.send(3)\n    taker.wait()\n}\n";
+        fn main() {\n    let (sender, values) = channel[Int]()\n    sender.send(1)\n    \
+        let taker = spawn take(values)\n    for value in 2..4 {\n        _ = console.readLine()\n        \
+        sender.send(value)\n    }\n    taker.wait()\n}\n";
     std::fs::write(dir.join("waits.to"), waits).unwrap();
     let tondo_bin = env!("CARGO_BIN_EXE_tondo");
     let built = common::command(tondo_bin)
@@ -6327,27 +6326,36 @@ fn a_dump_keeps_each_task_s_waits_and_wakes() {
             common::command(dir.join("waits"))
                 .env("TONDO_DIAGNOSTICS", "1")
                 .env("TONDO_WAKES", if wakes { "1" } else { "0" })
+                .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .spawn()
                 .unwrap(),
         );
         let pid = child.id().to_string();
-        // Until the task waits for its third value, which only asking sees.
-        let graph = until("the task's wait for its third value", || {
-            let asked = common::command(tondo_bin).args(["blocked", &pid, "--json"]).output().unwrap();
-            let graph: Value = serde_json::from_slice(&asked.stdout).ok().filter(|_| asked.status.success())?;
-            let waits = graph["waits"].as_array().map_or(&[][..], Vec::as_slice);
-            let taker = waits.iter().find(|t| t["id"] == 2);
-            let parked = |t: &Value| t["wakes"].as_array().unwrap().iter().filter(|w| w["did"] == "parked").count();
-            let waits = taker.is_some_and(|t| {
-                !wakes || parked(t) >= 2 && t["wakes"].as_array().unwrap().last().unwrap()["did"] == "parked"
-            });
-            waits.then_some(graph)
-        });
+        // Until the task waits, parked `times` times when its wakes are
+        // kept, which only asking sees.
+        let waiting = |times: usize| {
+            let last = std::cell::RefCell::new(String::new());
+            let asking = || {
+                let asked = common::command(tondo_bin).args(["blocked", &pid, "--json"]).output().unwrap();
+                *last.borrow_mut() = format!("{asked:?}");
+                let graph: Value = serde_json::from_slice(&asked.stdout).ok().filter(|_| asked.status.success())?;
+                let taker = graph["waits"].as_array()?.iter().find(|t| t["id"] == 2)?;
+                let did: Vec<&Value> = taker["wakes"].as_array().unwrap().iter().map(|w| &w["did"]).collect();
+                let parked = did.iter().filter(|did| **did == "parked").count();
+                let waits = !wakes || parked >= times && did.last().is_some_and(|did| *did == "parked");
+                waits.then(|| graph["waits"].clone())
+            };
+            until_showing(&format!("the task's wait number {times}"), asking, || last.borrow().clone())
+        };
+        waiting(1);
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"\n").unwrap();
+        let waits = waiting(2);
         let text = common::command(tondo_bin).args(["blocked", &pid]).output().unwrap();
-        child.kill().unwrap();
-        child.wait().unwrap();
-        (graph["waits"].clone(), String::from_utf8_lossy(&text.stdout).into_owned())
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"\n").unwrap();
+        let ended = until("the program's end, once its task has its third value", || child.try_wait().unwrap());
+        assert!(ended.success(), "{ended}");
+        (waits, String::from_utf8_lossy(&text.stdout).into_owned())
     };
     let (waits, text) = blocked(true);
     let taker = waits.as_array().unwrap().iter().find(|t| t["id"] == 2).unwrap_or_else(|| panic!("{waits}"));
