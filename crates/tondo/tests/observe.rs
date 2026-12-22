@@ -7670,7 +7670,7 @@ fn a_signal_asks_for_a_dump_and_dumps_show_what_grows() {
     let output = child.take().wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
     let kept: usize = String::from_utf8_lossy(&output.stdout).trim().parse().unwrap();
-    assert!(kept > 0 && kept % 400 == 0, "{output:?}");
+    assert!(kept > 0 && kept.is_multiple_of(400), "{output:?}");
     let dumps = dumps_in(&dir.join("dumps"));
     let asked = dumps.iter().find(|d| d.to_string_lossy().contains("-quit-1.dump.json.gz"));
     let asked = asked.unwrap_or_else(|| panic!("{dumps:?}"));
