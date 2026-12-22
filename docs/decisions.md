@@ -14484,3 +14484,67 @@ of the signals between its making and its first step, and fails without
 either half of this;
 `a_replay_waits_for_a_thread_of_c_that_calls_late` has a thread of C call
 after several looks.
+
+## A look for a deadlock names the threads it knows
+
+With every task waiting, a look set the number of threads the system lists
+against a number of its own: the runtime's that had begun, those of C that
+waited for a task, and those from before the program. More listed than
+known was a thread of C that may call. The two numbers are of two moments.
+A worker that ended between them left the list and stayed in the count, so
+a living thread of C took its place, and the program ended in `P0013` while
+that thread was about to call. `workers_wake_apart.to` did so 21 times in
+1,500 on one core, and 140 in 150 with 5 ms between the two numbers; so did
+the runtime before the entry above.
+
+The look names the threads it knows, by the number the system lists them
+under, and a thread of C's that may call is one listed and not known. Each
+says so of itself where something was kept for it anyway: one the runtime
+started in the record that joins it, one of C's that waits in its own block,
+with a store in place of the count it kept. Only the look gathers them. A
+program that calls no C pays nothing for it but its threads' numbers, asked
+for once as each begins, and a call of C's takes no lock nor memory more,
+but for one lock of its own when it waits in a drawn order or a recording.
+The known are read first: one that ends meanwhile hides nobody, and one
+that begins is not known yet, so the worker looks again. That closes four
+ways in which a living thread was taken for none:
+
+- a thread of the runtime that ended during the look;
+- one from before the program, as a library's constructor makes, that ended
+  since: its number stayed in the count for good, and every later look was
+  one short;
+- a thread of C whose call ended and that had not run yet to leave the
+  count of those waiting, which a drawn order or a recorded run met: the
+  end of the call takes it from the known now;
+- a list the system refused, as at the limit of descriptors, which read as
+  one with nobody.
+
+Linux gives a fifth. `/proc/self/task` leaves out a living thread when the
+one before it ends as it is read, which 42 to 56 passes in 20,000 did with
+threads ending all the time. Nobody may call is said only by two lists that
+agree: the one that ended is in the first or the list was whole, and the
+second does not have it.
+
+When the system gives no list, a program that never called C has no thread
+that may call it, and its deadlock is said as before. One that did waits:
+not to know is not to know of nobody. After five seconds it says so once on
+its standard error, with the system's error, and goes on waiting, since a
+thread of C may still wake it and to end it would be the fault this mends.
+
+- Counting ours, asking the system and counting ours again, with a number
+  of begins and ends, closes the first way alone. The thread from before
+  the program ends with nothing the runtime sees, and a list that misses
+  one is missed between two equal counts too.
+- One list of the known, under a lock, was written first and refused: each
+  call of C's that waits took it twice.
+- A system's number may be given again to a new thread once all the others
+  were used. The runtime's threads and those of C that wait leave the known
+  before they end; only one from before the program could be mistaken so.
+
+`a_worker_that_ends_during_a_look_hides_no_thread_of_c` holds a worker at
+its end and has the look's own opening of the list let it go. In
+`a_thread_of_c_that_calls_twice_is_waited_for_in_any_order` main ends the
+thread's first call and waits again before that thread runs. They,
+`a_thread_from_before_the_program_that_ended_hides_none` and
+`a_program_with_no_descriptor_left_waits_for_a_thread_of_c` fail every time
+without this.

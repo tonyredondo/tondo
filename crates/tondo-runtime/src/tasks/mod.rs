@@ -294,6 +294,8 @@ struct ForeignCall {
     state: AtomicU8,
     lock: Mutex<()>,
     finished: Condvar,
+    /// The thread of C's, which cannot call back while it waits.
+    kept: &'static Kept,
 }
 
 const CALL_RUNS: u8 = 0;
@@ -309,6 +311,9 @@ impl ForeignCall {
             return;
         }
         let _locked = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        // From here on it may call again, before it runs to do so: when it
+        // said so itself as it ran, a look before that called a deadlock.
+        self.kept.may_call();
         self.state.store(CALL_DONE, Ordering::Release);
         self.finished.notify_one();
     }
@@ -921,8 +926,6 @@ fn new_task(
 /// a worker; returns the program's exit status.
 #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
 pub fn run_main(code: unsafe extern "C" fn() -> i32) -> i32 {
-    let others = os_threads().unwrap_or(0).saturating_sub(RUNTIME_THREADS.load(Ordering::SeqCst));
-    BEFORE.store(others, Ordering::SeqCst);
     // Before any compiled code reads `ATTENTION`.
     exploring();
     let task = new_task(

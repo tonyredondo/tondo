@@ -89,7 +89,7 @@ pub(super) fn wait_pinned(task: *mut Task) {
     let native = unsafe { (*task).native };
     if native {
         start_workers();
-        FOREIGN_WAITING.fetch_add(1, Ordering::SeqCst);
+        kept().cannot_call();
     }
     // Waiting, the thread runs no Tondo code that a collection could meet.
     leave_tondo();
@@ -119,7 +119,7 @@ pub(super) fn wait_pinned(task: *mut Task) {
     }
     drop(outside);
     if native {
-        FOREIGN_WAITING.fetch_sub(1, Ordering::SeqCst);
+        kept().may_call();
     }
     enter_tondo();
     queue().pinned.retain(|&(t, _)| t != task);

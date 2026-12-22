@@ -3759,6 +3759,216 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), "it called\n");
 }
 
+/// What a thread of C that calls the program late is in C, and the program
+/// that waits for it with nothing else to do: `before` in C, and `first`
+/// before main waits.
+fn waited_for(name: &str, before: &str, first: &str) -> Option<PathBuf> {
+    let code = format!(
+        "#define _GNU_SOURCE
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+static void (*late)(void *);
+
+static void *calls(void *context) {{
+    usleep(700000);
+    if (getenv(\"NEVER\")) sleep(40);
+    late(context);
+    usleep(1000);
+    late(context);
+    return 0;
+}}
+
+void call_late(void (*call)(void *), void *context) {{
+    pthread_t thread;
+    late = call;
+    pthread_create(&thread, 0, calls, context);
+    pthread_detach(thread);
+}}
+
+{before}
+"
+    );
+    let program = format!(
+        "import std.console
+import std.ffi
+import std.sync
+import std.time
+
+extern fn call_late(call: extern fn(Pointer[ffi.Void]?), context: Pointer[ffi.Void]?)
+extern fn usleep(micros: ffi.CUInt): ffi.CInt
+extern fn shape(): ffi.CInt
+
+unsafe fn called(context: Pointer[ffi.Void]?) {{
+    match context {{
+        some(data) => _ = ffi.fromContext[sync.Barrier](data).wait()
+        none => {{}}
+    }}
+}}
+
+fn main() {{
+    let meeting = sync.Barrier(2)
+    unsafe {{ call_late(called, ffi.context(meeting)) }}
+{first}
+    _ = meeting.wait()
+    _ = meeting.wait()
+    console.println(\"it called, {{unsafe {{ shape() }}}}\")
+}}
+"
+    );
+    built_with_c(name, &code, &program, &["--debug"])
+}
+
+/// `app` of `dir`, on one worker, waits for the thread of C that calls it,
+/// where a look for a deadlock took that thread for none.
+fn waits_for_c(dir: &Path, with: &[(&str, &str)]) {
+    let child = common::command(dir.join("app"))
+        .env("TONDO_WORKERS", "1")
+        .env("TONDO_DUMP", "off")
+        .envs(with.iter().copied())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ran = common::ended(child, &dir.display().to_string());
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "{with:?}: {stderr}");
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "it called, 1\n", "{with:?}: {stderr}");
+}
+
+/// A worker added for a call of C retires as main waits for a thread of C,
+/// and ends between the look's list of the runtime's threads and the
+/// system's: the thread of C is seen all the same. The worker is held at its
+/// end until the program opens the system's list, which then waits for it to
+/// be gone.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_worker_that_ends_during_a_look_hides_no_thread_of_c() {
+    const OPENS: &str = "static int raced;
+
+static int opened(const char *path, int flags, int mode) {
+    char held[4096];
+    const char *notes = getenv(\"TONDO_RT_STALLS_NOTE\");
+    if (notes && !strcmp(path, \"/proc/self/task\")) {
+        strcat(strcpy(held, notes), \"/end\");
+        if (!unlink(held)) {
+            raced = 1;
+            usleep(100000);
+        }
+    }
+    return syscall(SYS_openat, AT_FDCWD, path, flags, mode);
+}
+
+int open(const char *path, int flags, ...) {
+    va_list rest;
+    va_start(rest, flags);
+    int mode = flags & O_CREAT ? va_arg(rest, int) : 0;
+    va_end(rest);
+    return opened(path, flags, mode);
+}
+
+int open64(const char *path, int flags, ...) {
+    va_list rest;
+    va_start(rest, flags);
+    int mode = flags & O_CREAT ? va_arg(rest, int) : 0;
+    va_end(rest);
+    return opened(path, flags, mode);
+}
+
+int shape(void) { return raced; }
+";
+    // Main goes on while the call holds its worker: another runs it, which
+    // retires once the call is back.
+    const FIRST: &str = "    let holding = spawn (() => unsafe { usleep(100000) })()
+    time.sleep(time.milliseconds(20))
+    _ = holding.wait()";
+    let Some(dir) = waited_for("a-worker-ends", OPENS, FIRST) else { return };
+    let notes = dir.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    waits_for_c(
+        &dir,
+        &[
+            ("TONDO_CHECK_SCHEDULER", "1"),
+            ("TONDO_RT_STALLS_NOTE", notes.to_str().unwrap()),
+            ("TONDO_RT_STALLS_HOLD", "end 1"),
+        ],
+    );
+}
+
+/// A thread a library of C started before the program, and that ended
+/// since, hides no other.
+#[test]
+fn a_thread_from_before_the_program_that_ended_hides_none() {
+    const BEFORE: &str = "static void *briefly(void *given) {
+    usleep(300000);
+    return given;
+}
+
+__attribute__((constructor)) static void begins(void) {
+    pthread_t thread;
+    pthread_create(&thread, 0, briefly, 0);
+}
+
+int shape(void) { return 1; }
+";
+    if let Some(dir) = waited_for("a-thread-from-before", BEFORE, "") {
+        waits_for_c(&dir, &[]);
+    }
+}
+
+/// With no descriptor left the system lists no thread, which is not to say
+/// that there is none: the program waits for the thread of C, and where it
+/// never calls, says after a while what it waits for.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_program_with_no_descriptor_left_waits_for_a_thread_of_c() {
+    const NONE_LEFT: &str = "int shape(void) {
+    struct rlimit none = {3, 3};
+    return setrlimit(RLIMIT_NOFILE, &none) == 0;
+}
+";
+    let Some(dir) = waited_for("no-descriptor-left", NONE_LEFT, "    _ = unsafe { shape() }") else { return };
+    waits_for_c(&dir, &[]);
+    let mut child = common::command(dir.join("app"))
+        .env("NEVER", "1")
+        .env("TONDO_DUMP", "off")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stderr.take().unwrap()), &mut said).unwrap();
+    let going = child.try_wait().unwrap().is_none();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(said.starts_with("tondo: every task has waited for 5 seconds"), "{said}");
+    assert!(said.contains("Too many open files") && going, "{said}");
+}
+
+/// A thread of C whose first call main ended, and that has not run since to
+/// make its second, is waited for under any order: main waits again at once,
+/// before the thread is back from its wait.
+#[test]
+fn a_thread_of_c_that_calls_twice_is_waited_for_in_any_order() {
+    const FIRST: &str = "    time.sleep(time.milliseconds(900))";
+    let Some(dir) = waited_for("calls-twice", "int shape(void) { return 1; }\n", FIRST) else { return };
+    std::thread::scope(|scope| {
+        for first in 0..4 {
+            let dir = &dir;
+            scope.spawn(move || {
+                (0..5).for_each(|n| {
+                    waits_for_c(dir, &[("TONDO_RT_SCHEDULE", &format!("{:x}", 7919 * (4 * n + first + 1)))])
+                })
+            });
+        }
+    });
+}
+
 /// A replay whose program writes fewer bytes than the recording says the
 /// call wrote ends there, saying so, where the program cut its buffer at
 /// the recorded count and panicked inside the standard library; the end,

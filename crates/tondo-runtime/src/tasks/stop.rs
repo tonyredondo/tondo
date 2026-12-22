@@ -413,12 +413,12 @@ pub(crate) fn held_within<T>(lock: &'static Mutex<T>, waiting: Waiting) -> Optio
 
 /// Forks a copy of the process that goes on running, on this thread alone.
 /// What another thread is in the middle of stays so in the copy, with no
-/// one to end it: the scheduler's locks, those of the objects a tool may
-/// follow, of the positions of long texts and of the chunks regions share,
-/// are held across the fork, so that the copy has them free, and a stop of
-/// the world ends there. When another thread keeps one of them longer than
-/// a fork waits, as on a machine too busy to run it, there is no copy,
-/// which would wait for it forever.
+/// one to end it: the scheduler's locks, those of the threads it knows, those
+/// of the objects a tool may follow, of the positions of long texts and of
+/// the chunks regions share, are held across the fork, so that the copy has
+/// them free, and a stop of the world ends there. When another thread keeps
+/// one of them longer than a fork waits, as on a machine too busy to run it,
+/// there is no copy, which would wait for it forever.
 pub(crate) fn fork_copy() -> std::io::Result<i32> {
     // In order, and none after one that does not come.
     let held = (|| {
@@ -426,6 +426,8 @@ pub(crate) fn fork_copy() -> std::io::Result<i32> {
             soon(&STOPPER)?,
             soon(&RESUMED_LOCK)?,
             soon(&QUEUE)?,
+            soon(&STARTED_THREADS)?,
+            soon(&EVERY_KEPT)?,
             soon(&IN_TONDO)?,
             soon(crate::cycles::wanted())?,
             crate::strings::positions_held(Waiting::Each).ok()?,
@@ -449,6 +451,9 @@ pub(crate) fn fork_copy() -> std::io::Result<i32> {
         return Err(std::io::Error::last_os_error());
     }
     if pid == 0 {
+        // With the locks let go, as the memory it takes may need that of
+        // the objects.
+        started_as_a_copy();
         #[cfg(test)]
         FORKED_ATTENTION.store(ATTENTION.load(Ordering::SeqCst), Ordering::SeqCst);
         if STOPPING.swap(false, Ordering::SeqCst) {
@@ -497,6 +502,14 @@ mod tests {
     #[test]
     fn a_fork_makes_no_copy_while_the_scheduler_is_held() {
         no_copy_while(|| super::super::QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
+    /// The same while another thread starts one or ends, with a list that a
+    /// look for a deadlock in the copy reads.
+    #[test]
+    fn a_fork_makes_no_copy_while_the_lists_of_threads_are_held() {
+        no_copy_while(|| super::super::STARTED_THREADS.lock().unwrap_or_else(|e| e.into_inner()));
+        no_copy_while(|| super::super::EVERY_KEPT.lock().unwrap_or_else(|e| e.into_inner()));
     }
 
     /// The same while another thread keeps the objects a tool follows.

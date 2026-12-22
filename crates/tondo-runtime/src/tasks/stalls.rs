@@ -78,10 +78,14 @@ pub(crate) enum Point {
     /// tool heard of it, before it waits to be told: the tool may answer
     /// meanwhile, and must find it standing (`logpoints::hit`).
     Told,
+    /// A thread of the runtime that did its work, before it leaves the list
+    /// of those a look for a deadlock knows: the look may list the system's
+    /// threads as this one ends (`threads::may_call_back`).
+    End,
 }
 
 /// Every point, in order.
-const POINTS: [Point; 10] = [
+const POINTS: [Point; 11] = [
     Point::Look,
     Point::Mark,
     Point::Take,
@@ -92,6 +96,7 @@ const POINTS: [Point; 10] = [
     Point::Place,
     Point::Woken,
     Point::Told,
+    Point::End,
 ];
 
 impl Point {
@@ -101,8 +106,8 @@ impl Point {
     /// from a call another stood in for seldom, a job of the host ends now
     /// and then, a task ends a process's stages seldom, a worker looks at
     /// the network at a pick now and then, a task takes a place of a limit
-    /// now and then, one is woken for a place now and then, and one stops
-    /// at a breakpoint seldom.
+    /// now and then, one is woken for a place now and then, one stops at a
+    /// breakpoint seldom, and a thread ends once.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -115,6 +120,7 @@ impl Point {
             Point::Place => 8,
             Point::Woken => 8,
             Point::Told => 4,
+            Point::End => 4,
         }
     }
 
@@ -131,6 +137,7 @@ impl Point {
             Point::Place => "place",
             Point::Woken => "woken",
             Point::Told => "told",
+            Point::End => "end",
         }
     }
 }
@@ -229,7 +236,7 @@ pub(crate) fn here(point: Point) {
 
 thread_local! {
     /// This thread's passes at each point, and the stops it has made.
-    static PASSES: Cell<[u64; 10]> = const { Cell::new([0; 10]) };
+    static PASSES: Cell<[u64; 11]> = const { Cell::new([0; 11]) };
     static STOPPED: Cell<u32> = const { Cell::new(0) };
 }
 

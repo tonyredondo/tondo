@@ -263,6 +263,7 @@ pub unsafe extern "C" fn tondo_rt_main(
 ) -> i32 {
     unsafe { env::keep_arguments(argc, argv) };
     config::config();
+    tasks::started_with();
     regions::checked::start();
     heap::checked::start();
     replay::start();

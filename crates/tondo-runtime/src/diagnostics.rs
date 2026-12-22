@@ -763,7 +763,7 @@ fn sample() -> Vec<Sample> {
     add("processes.started", false, "", PROCESSES_STARTED.get());
     add("os.cpu", false, "us", cpu_time());
     add("os.resident", true, "bytes", resident());
-    add("os.threads", true, "", super::tasks::os_threads().unwrap_or(0) as i64);
+    add("os.threads", true, "", super::tasks::thread_ids().map_or(0, |threads| threads.len()) as i64);
     for metric in METRICS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         add(&format!("program.{}", metric.name), metric.gauge, "", metric.value.load(Ordering::Relaxed));
     }
@@ -784,7 +784,7 @@ struct Descriptors {
 
 fn descriptors() -> Descriptors {
     let mut open = Descriptors::default();
-    let Some(numbers) = numbered(c"/dev/fd") else { return open };
+    let Ok(numbers) = numbered(c"/dev/fd") else { return open };
     let ours = socket();
     let ours = ours.as_ref().map(|path| path.as_os_str().as_encoded_bytes());
     // The listing's own descriptor is closed by now, and `fstat` skips it.
@@ -829,17 +829,22 @@ fn descriptors() -> Descriptors {
 /// through `opendir`, which allocates with C's malloc, whose lock the
 /// fault may hold (`crate::trace::fault`): on Linux `getdents64` reads
 /// them, and on macOS such a fault leaves them out.
-pub(crate) fn numbered(path: &std::ffi::CStr) -> Option<Vec<i32>> {
+pub(crate) fn numbered(path: &std::ffi::CStr) -> std::io::Result<Vec<i32>> {
     #[cfg(target_os = "linux")]
     {
         let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
         if fd < 0 {
-            return None;
+            return Err(std::io::Error::last_os_error());
         }
         let (mut numbers, mut buffer) = (Vec::new(), [0u8; 4096]);
         loop {
             let read = unsafe { libc::syscall(libc::SYS_getdents64, fd, buffer.as_mut_ptr(), buffer.len()) };
-            if read <= 0 {
+            if read < 0 {
+                let error = std::io::Error::last_os_error();
+                unsafe { libc::close(fd) };
+                return Err(error);
+            }
+            if read == 0 {
                 break;
             }
             // Each entry: its inode, offset, length, type, then its name.
@@ -855,16 +860,16 @@ pub(crate) fn numbered(path: &std::ffi::CStr) -> Option<Vec<i32>> {
             }
         }
         unsafe { libc::close(fd) };
-        Some(numbers)
+        Ok(numbers)
     }
     #[cfg(not(target_os = "linux"))]
     {
         use std::os::unix::ffi::OsStrExt;
         if values_left_out().is_some() {
-            return None;
+            return Err(std::io::ErrorKind::Unsupported.into());
         }
-        let entries = std::fs::read_dir(std::ffi::OsStr::from_bytes(path.to_bytes())).ok()?;
-        Some(entries.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect())
+        let entries = std::fs::read_dir(std::ffi::OsStr::from_bytes(path.to_bytes()))?;
+        Ok(entries.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect())
     }
 }
 

@@ -58,29 +58,21 @@ pub(super) fn stalled(queue: &Queue) -> Stalled {
     {
         return Stalled::No;
     }
-    // Threads of C that wait for a callback's task cannot call back, nor
-    // can those there were before the program, as qemu's own. They are
-    // counted before the tasks pinned to them are read: a thread of C that
-    // notifies one of them and then ends did so before it left the count,
-    // so a count without it finds the task notified.
+    // The threads are listed before the tasks pinned to those of C that
+    // wait are read: a thread of C that notifies one of them and then ends
+    // did so before it left the list, so a list without it finds the task
+    // notified.
     let may_call = || {
-        let known = BEGUN_THREADS.load(Ordering::SeqCst)
-            + FOREIGN_WAITING.load(Ordering::SeqCst)
-            + BEFORE.load(Ordering::SeqCst);
-        let unknown_thread = os_threads().is_some_and(|count| count > known);
         // A task notified on its thread of C goes on there, and that thread
-        // counts among those waiting for their task until it is back from
-        // its wait: then, counted again, the thread is one that may call
-        // back.
-        unknown_thread
+        // is one that waits until it is back from its wait: then it is one
+        // that may call back.
+        may_call_back(thread_ids)
             || queue.pinned.iter().any(|&(task, _)| unsafe { (*task).state.load(Ordering::Acquire) } != PINNED)
     };
     // A recording keeps the answer of each look, not the system's count: a
     // thread of the runtime made and not begun yet is taken for one of C's,
     // and the run looks again, where its replay, whose threads are others
     // and begin at other times, called the deadlock at the first look.
-    // Counted as it is made instead, a thread not listed yet would hide one
-    // of C's, and a deadlock would be called where there is none.
     if crate::replay::kept(|| vec![u8::from(may_call())]) == [0] { Stalled::Deadlock } else { Stalled::MaybeC }
 }
 

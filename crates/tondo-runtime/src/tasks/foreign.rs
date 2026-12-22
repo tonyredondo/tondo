@@ -41,6 +41,11 @@ pub(super) static MONITOR_LOOKS: AtomicU64 = AtomicU64::new(0);
 /// next is long, and blocks its worker.
 pub(super) const MONITOR_PERIOD: Duration = Duration::from_millis(1);
 
+/// Whether the program ever called C.
+pub(super) fn called_c() -> bool {
+    ENDED_C_CALLS.load(Ordering::SeqCst) > 0 || !CALLERS.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+}
+
 /// This worker's calls of C, if it made any.
 pub(super) fn in_c_here() -> *const InC {
     worker(|w| w.in_c.get())
@@ -552,8 +557,14 @@ pub unsafe extern "C" fn tondo_rt_callback(
         }
         return;
     }
-    let call =
-        ForeignCall { inner, frame, state: AtomicU8::new(CALL_RUNS), lock: Mutex::new(()), finished: Condvar::new() };
+    let call = ForeignCall {
+        inner,
+        frame,
+        state: AtomicU8::new(CALL_RUNS),
+        lock: Mutex::new(()),
+        finished: Condvar::new(),
+        kept,
+    };
     let task = new_task(
         std::ptr::null_mut(),
         Some(task_stack()),
@@ -577,23 +588,32 @@ pub unsafe extern "C" fn tondo_rt_callback(
     // needs none.
     if !call.done() {
         start_workers();
-        FOREIGN_WAITING.fetch_add(1, Ordering::SeqCst);
+        let wait = || {
+            let locked = call.lock.lock().unwrap_or_else(|e| e.into_inner());
+            let waits =
+                call.state.compare_exchange(CALL_RUNS, CALL_WAITED, Ordering::AcqRel, Ordering::Acquire).is_ok();
+            (locked, waits)
+        };
         // The one worker may have ended: this thread runs what it waits for.
+        // Nor can it call back until the call ends, which says so and that
+        // it is done under the lock. In a library no deadlock is judged.
         if exploring().is_some() {
+            let (locked, waits) = wait();
+            if waits {
+                kept.cannot_call();
+            }
+            drop(locked);
             queue().workers += 1;
             work_until(false, Some(&|| call.done()));
             queue().workers -= 1;
         }
         // Waited for from now, unless it ended meanwhile; its end stores
         // that it is done under the lock, so this thread sees it there.
-        let mut locked = call.lock.lock().unwrap_or_else(|e| e.into_inner());
-        if call.state.compare_exchange(CALL_RUNS, CALL_WAITED, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-            while !call.done() {
-                locked = call.finished.wait(locked).unwrap_or_else(|e| e.into_inner());
-            }
+        let (mut locked, _) = wait();
+        while !call.done() {
+            locked = call.finished.wait(locked).unwrap_or_else(|e| e.into_inner());
         }
         drop(locked);
-        FOREIGN_WAITING.fetch_sub(1, Ordering::SeqCst);
     }
     crate::replay::left();
     FOREIGN_CALLS.fetch_sub(1, Ordering::SeqCst);

@@ -4,25 +4,102 @@
 
 use super::*;
 
-/// Threads the runtime started that still run, the main thread included,
-/// each counted before the system makes it: those of the system's count at
-/// the program's start that are not these were there before (`BEFORE`).
-pub(crate) static RUNTIME_THREADS: AtomicUsize = AtomicUsize::new(1);
-/// Those that have begun, each counted by itself from its first step to its
-/// last: never more than the system lists, as a thread being made or ending
-/// is there before and after it counts. The check for a deadlock takes such
-/// a thread for one of C's that may call back, and looks again, where
-/// counted early it would hide one of C's and judge a deadlock.
-pub(super) static BEGUN_THREADS: AtomicUsize = AtomicUsize::new(1);
-/// Threads of C waiting in `tondo_rt_callback` for the task they started,
-/// which went on on a worker; while it runs on theirs, they can call back.
-pub(super) static FOREIGN_WAITING: AtomicUsize = AtomicUsize::new(0);
+/// The threads there were as the program started, by the number the system
+/// lists them under, which cannot call it back: the one it starts on and
+/// those the process had before, as qemu's.
+static STARTED_WITH: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// At the program's start, on its thread, before the runtime starts any.
+#[cfg_attr(not(tondo_staticlib), allow(dead_code))]
+pub(crate) fn started_with() {
+    let threads = thread_ids().unwrap_or_else(|_| vec![thread_id()]);
+    *STARTED_WITH.lock().unwrap_or_else(|e| e.into_inner()) = threads;
+}
+
+/// In a copy of the process (`fork_copy`), on the one thread it has, which
+/// the system lists under a number of its own.
+pub(super) fn started_as_a_copy() {
+    *STARTED_WITH.lock().unwrap_or_else(|e| e.into_inner()) = vec![thread_id()];
+}
+
+/// The threads that cannot call the program back, by the number the system
+/// lists them under: those it started with, the runtime's, each from its
+/// first step to its last, and those of C that wait for a task of theirs,
+/// until it is notified or ends. Each says so of itself in what is kept for
+/// it anyway, with no lock, and only a look for a deadlock gathers them.
+/// None while a thread is being started: the look comes again.
+///
+/// They are named, not counted: against a count, a thread that ended
+/// between it and the system's, or since the start, left its place to one
+/// of C's, and a deadlock was said while that one was about to call.
+fn known() -> Option<Vec<u64>> {
+    let mut known = STARTED_WITH.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    // One that starts a thread may hold this until another ends, and the
+    // look has the scheduler's lock.
+    known.extend(STARTED_THREADS.try_lock().ok()?.iter().map(|started| started.number.load(Ordering::SeqCst)));
+    let every = EVERY_KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    known.extend(every.iter().map(|&kept| unsafe { &*(kept as *const Kept) }.waits_as.load(Ordering::SeqCst)));
+    drop(every);
+    // Of one that has not begun or does not wait: no thread's, which the
+    // system's list may give for one it could not name.
+    known.retain(|&number| number != 0);
+    Some(known)
+}
+
+/// Whether a thread of C's may call the program back: one the system lists
+/// that is not known, as one of the runtime's being made or ending is until
+/// a later look. The known are read first, so that one that ends meanwhile
+/// hides nobody, and one that begins is not known yet. Nobody is said only
+/// by two lists that agree: Linux leaves a living thread out of
+/// `/proc/self/task` when the one before it ends as it is read, and the next
+/// list does not have the one that ended.
+pub(super) fn may_call_back(mut listed: impl FnMut() -> std::io::Result<Vec<u64>>) -> bool {
+    let Some(known) = known() else { return true };
+    let mut all_known = || -> std::io::Result<Option<Vec<u64>>> {
+        let threads = listed()?;
+        Ok(threads.iter().all(|thread| known.contains(thread)).then_some(threads))
+    };
+    let nobody = all_known().and_then(|first| Ok(first.is_some() && all_known()? == first));
+    match nobody {
+        Ok(nobody) => !nobody,
+        // Not to know is not to know of nobody, unless the program never
+        // called C, which only a call gives a function to call back.
+        Err(error) => {
+            let called = super::foreign::called_c();
+            if called {
+                waits_unknown(error);
+            }
+            called
+        }
+    }
+}
+
+/// How long every task waits, with no list of the threads, before the
+/// program says so.
+const UNKNOWN_SAID_AFTER: Duration = Duration::from_secs(5);
+
+/// The system does not list the threads, as at the limit of descriptors, so
+/// a program whose tasks all wait may be in a deadlock that no look can say:
+/// after a while it says that once, and goes on waiting.
+fn waits_unknown(error: std::io::Error) {
+    static LOOKS: Mutex<Option<(Instant, Instant)>> = Mutex::new(None);
+    static SAID: AtomicBool = AtomicBool::new(false);
+    let now = Instant::now();
+    let mut looks = LOOKS.lock().unwrap_or_else(|e| e.into_inner());
+    // Looks far apart are of different waits.
+    let since = looks.filter(|&(_, last)| now - last < 10 * super::work::RECHECK).map_or(now, |(since, _)| since);
+    *looks = Some((since, now));
+    if now - since >= UNKNOWN_SAID_AFTER && !SAID.swap(true, Ordering::SeqCst) {
+        let line = format!(
+            "tondo: every task has waited for {} seconds, which is a deadlock unless a thread of C wakes one, and the system does not list the program's threads ({error}): it goes on waiting\n",
+            UNKNOWN_SAID_AFTER.as_secs()
+        );
+        unsafe { libc::write(2, line.as_ptr().cast(), line.len()) };
+    }
+}
+
 /// Calls from threads of C that have not returned.
 pub(super) static FOREIGN_CALLS: AtomicUsize = AtomicUsize::new(0);
-/// Threads an executable's process had before its program started, which
-/// are not the program's: an emulator's, as qemu's. A library's host has
-/// its own, which may call it.
-pub(super) static BEFORE: AtomicUsize = AtomicUsize::new(0);
 
 /// Waits, up to a second, for the calls from threads of C still running:
 /// what they hold is not leaked when the program ends before them.
@@ -59,6 +136,20 @@ impl Kept {
         (next, self.shard)
     }
 
+    /// This thread of C's waits for its call's task: it cannot call back
+    /// from now, until `may_call`.
+    pub(super) fn cannot_call(&self) {
+        if self.number.get() == 0 {
+            self.number.set(thread_id());
+        }
+        self.waits_as.store(self.number.get(), Ordering::SeqCst);
+    }
+
+    /// Its task was notified or ended, on whichever thread.
+    pub(super) fn may_call(&self) {
+        self.waits_as.store(0, Ordering::SeqCst);
+    }
+
     /// This thread's block for a call of C's that runs on its stack, made
     /// once.
     pub(super) fn call_block(&self) -> *mut Task {
@@ -92,32 +183,37 @@ pub fn wait_tasks_freed() {
 /// A thread the runtime started, until it is joined: a library's end waits
 /// for every one to be gone, its last steps too, which run the library's
 /// code (toolchain 7.7). Those that ended are joined as others start.
-struct Started {
+pub(super) struct StartedThread {
     thread: libc::pthread_t,
-    done: Arc<AtomicBool>,
+    number: Arc<AtomicU64>,
 }
 
-unsafe impl Send for Started {}
+/// The number of a thread the runtime started, which the system lists it
+/// under, before it begins and once it ended: no thread has either.
+const NOT_BEGUN: u64 = 0;
+const ENDED: u64 = u64::MAX;
 
-static STARTED_THREADS: Mutex<Vec<Started>> = Mutex::new(Vec::new());
+unsafe impl Send for StartedThread {}
+
+pub(super) static STARTED_THREADS: Mutex<Vec<StartedThread>> = Mutex::new(Vec::new());
 
 /// A thread the runtime started.
 pub(crate) struct RuntimeThread {
-    done: Arc<AtomicBool>,
+    number: Arc<AtomicU64>,
 }
 
 impl RuntimeThread {
     /// Whether it ended.
     pub(crate) fn is_finished(&self) -> bool {
-        self.done.load(Ordering::Acquire)
+        self.number.load(Ordering::Acquire) == ENDED
     }
 
     /// Waits for it to end. Once it ended, another start may have joined it
     /// already, and a new thread may have its `pthread_t`: it is known by
-    /// its `done`.
+    /// its `number`.
     pub(crate) fn join(self) {
         let mut started = STARTED_THREADS.lock().unwrap_or_else(|e| e.into_inner());
-        let found = started.iter().position(|s| Arc::ptr_eq(&s.done, &self.done));
+        let found = started.iter().position(|s| Arc::ptr_eq(&s.number, &self.number));
         let found = found.map(|at| started.swap_remove(at));
         drop(started);
         if let Some(found) = found {
@@ -134,7 +230,7 @@ pub(crate) fn spawn_thread(stack: Option<usize>, body: impl FnOnce() + Send + 's
 /// What a new thread runs.
 struct Start {
     body: Box<dyn FnOnce() + Send>,
-    done: Arc<AtomicBool>,
+    number: Arc<AtomicU64>,
 }
 
 /// For the tests: while set, the system starts no thread, as at its limit.
@@ -292,26 +388,24 @@ fn start_boxed(stack: Option<usize>, body: Box<dyn FnOnce() + Send>) -> Result<R
     if let Some(error) = refused_in_test() {
         return Err((error, body));
     }
-    struct Running(Arc<AtomicBool>);
+    struct Running(Arc<AtomicU64>);
     impl Drop for Running {
         fn drop(&mut self) {
+            super::stalls::here(super::stalls::Point::End);
             crate::diagnostics::retire_here();
-            BEGUN_THREADS.fetch_sub(1, Ordering::SeqCst);
-            RUNTIME_THREADS.fetch_sub(1, Ordering::SeqCst);
-            self.0.store(true, Ordering::Release);
+            self.0.store(ENDED, Ordering::SeqCst);
         }
     }
     extern "C" fn begin(start: *mut libc::c_void) -> *mut libc::c_void {
-        BEGUN_THREADS.fetch_add(1, Ordering::SeqCst);
         RUNTIME_THREAD.with(|runtime| runtime.set(true));
         let start = unsafe { Box::from_raw(start as *mut Start) };
-        let _running = Running(start.done);
+        start.number.store(thread_id(), Ordering::SeqCst);
+        let _running = Running(start.number);
         (start.body)();
         std::ptr::null_mut()
     }
-    let done = Arc::new(AtomicBool::new(false));
-    let start = Box::into_raw(Box::new(Start { body, done: done.clone() }));
-    RUNTIME_THREADS.fetch_add(1, Ordering::SeqCst);
+    let number = Arc::new(AtomicU64::new(NOT_BEGUN));
+    let start = Box::into_raw(Box::new(Start { body, number: number.clone() }));
     let mut thread: libc::pthread_t = unsafe { std::mem::zeroed() };
     let status = unsafe {
         let mut attributes: libc::pthread_attr_t = std::mem::zeroed();
@@ -325,23 +419,22 @@ fn start_boxed(stack: Option<usize>, body: Box<dyn FnOnce() + Send>) -> Result<R
     };
     if status != 0 {
         let start = unsafe { Box::from_raw(start) };
-        RUNTIME_THREADS.fetch_sub(1, Ordering::SeqCst);
         return Err((std::io::Error::from_raw_os_error(status), start.body));
     }
     let mut started = STARTED_THREADS.lock().unwrap_or_else(|e| e.into_inner());
     let mut at = 0;
     while at < started.len() {
-        if started[at].done.load(Ordering::Acquire) {
+        if started[at].number.load(Ordering::Acquire) == ENDED {
             let ended = started.swap_remove(at);
             unsafe { libc::pthread_join(ended.thread, std::ptr::null_mut()) };
         } else {
             at += 1;
         }
     }
-    started.push(Started { thread, done: done.clone() });
+    started.push(StartedThread { thread, number: number.clone() });
     #[cfg(test)]
     THREADS_STARTED.fetch_add(1, Ordering::SeqCst);
-    Ok(RuntimeThread { done })
+    Ok(RuntimeThread { number })
 }
 
 thread_local! {
@@ -391,37 +484,55 @@ pub(crate) fn join_threads() {
     }
 }
 
-/// How many threads the process has, where the system tells.
+/// The number the system lists the calling thread under (`thread_ids`).
 #[cfg(target_os = "linux")]
-pub(crate) fn os_threads() -> Option<usize> {
-    crate::diagnostics::numbered(c"/proc/self/task").map(|threads| threads.len())
+pub(super) fn thread_id() -> u64 {
+    (unsafe { libc::syscall(libc::SYS_gettid) }) as u64
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) fn os_threads() -> Option<usize> {
+#[cfg(not(target_os = "linux"))]
+pub(super) fn thread_id() -> u64 {
+    let mut id = 0;
+    unsafe { libc::pthread_threadid_np(0, &mut id) };
+    id
+}
+
+/// The threads of the process.
+#[cfg(target_os = "linux")]
+pub(crate) fn thread_ids() -> std::io::Result<Vec<u64>> {
+    Ok(crate::diagnostics::numbered(c"/proc/self/task")?.into_iter().map(|id| id as u64).collect())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn thread_ids() -> std::io::Result<Vec<u64>> {
     unsafe extern "C" {
         static mach_task_self_: u32;
         fn task_threads(task: u32, threads: *mut *mut u32, count: *mut u32) -> i32;
+        fn thread_info(thread: u32, flavor: i32, info: *mut u64, count: *mut u32) -> i32;
         fn mach_port_deallocate(task: u32, port: u32) -> i32;
         fn vm_deallocate(task: u32, address: usize, size: usize) -> i32;
     }
+    /// `thread_identifier_info`: the thread's number, then two addresses, in
+    /// words of four bytes.
+    const THREAD_IDENTIFIER_INFO: i32 = 4;
     unsafe {
         let task = mach_task_self_;
         let (mut threads, mut count) = (std::ptr::null_mut(), 0u32);
-        if task_threads(task, &mut threads, &mut count) != 0 {
-            return None;
+        let failed = task_threads(task, &mut threads, &mut count);
+        if failed != 0 {
+            return Err(std::io::Error::other(format!("task_threads gave {failed}")));
         }
+        let mut ids = Vec::with_capacity(count as usize);
         for index in 0..count as usize {
-            mach_port_deallocate(task, *threads.add(index));
+            let (thread, mut info, mut words) = (*threads.add(index), [0u64; 3], 6u32);
+            // One that gives none, as it ends, is 0, which is no thread's.
+            thread_info(thread, THREAD_IDENTIFIER_INFO, info.as_mut_ptr(), &mut words);
+            ids.push(info[0]);
+            mach_port_deallocate(task, thread);
         }
         vm_deallocate(task, threads as usize, count as usize * 4);
-        Some(count as usize)
+        Ok(ids)
     }
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub(crate) fn os_threads() -> Option<usize> {
-    None
 }
 
 /// A thread the runtime starts once, as the monitor, and again when a
@@ -533,6 +644,11 @@ pub(crate) struct Kept {
     pub(super) calling: AtomicBool,
     /// The numbers its calls take next, from a run the others do not.
     ids: Cell<(u64, u64)>,
+    /// The number the system lists it under while it is a thread of C's that
+    /// waits for its call's task, which cannot call back meanwhile
+    /// (`known`), and 0 otherwise; and that number, once it waited.
+    waits_as: AtomicU64,
+    number: Cell<u64>,
     /// Its shard of the registry (`native`).
     shard: u8,
     /// What its `Worker` was given as it ran Tondo code, which it gives
@@ -560,8 +676,9 @@ thread_local! {
 /// changes.
 static KEY: Mutex<Option<libc::pthread_key_t>> = Mutex::new(None);
 static GENERATION: AtomicUsize = AtomicUsize::new(1);
-/// Every thread's, for a library's end, which frees their spare stacks.
-static EVERY_KEPT: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// Every thread's, for a library's end, which frees their spare stacks, and
+/// for a look for a deadlock (`known`).
+pub(super) static EVERY_KEPT: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 /// What the runtime keeps for this thread. Never inlined: a task may
 /// resume on another thread, and its caller must not keep this thread's.
@@ -580,6 +697,8 @@ pub(crate) fn kept() -> &'static Kept {
             call: Cell::new(std::ptr::null_mut()),
             calling: AtomicBool::new(false),
             ids: Cell::new((0, 0)),
+            waits_as: AtomicU64::new(0),
+            number: Cell::new(0),
             shard: (SHARD_TURN.fetch_add(1, Ordering::Relaxed) % SHARDS) as u8,
             // What the thread was given before this.
             runner: Cell::new(worker(|w| w.runner.get())),
@@ -725,6 +844,115 @@ unsafe fn own_stack_bounds() -> Option<(usize, usize)> {
 mod tests {
     use super::*;
 
+    /// A look says so, now or at a later one: none does while another test
+    /// starts a thread.
+    fn in_time(mut look: impl FnMut() -> bool) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !look() {
+            assert!(std::time::Instant::now() < until, "no look said it");
+            std::thread::yield_now();
+        }
+    }
+
+    /// A look for a deadlock says that no thread of C's may call only when
+    /// two lists agree and it knows everyone in them. Linux gives a list
+    /// without a living thread when the one before it ends as it is read, so
+    /// a list of threads all known says nothing alone.
+    #[test]
+    fn nobody_may_call_only_when_two_lists_agree_on_known_threads() {
+        const OURS: [u64; 2] = [1 << 40, 1 << 41];
+        const OF_C: u64 = 1 << 42;
+        let started_with = |threads: &[u64]| {
+            *super::STARTED_WITH.lock().unwrap_or_else(|e| e.into_inner()) = threads.to_vec();
+        };
+        started_with(&OURS);
+        let looked = |lists: [&[u64]; 2]| {
+            let mut lists = lists.into_iter();
+            super::may_call_back(|| Ok(lists.next().expect("a third list").to_vec()))
+        };
+        in_time(|| !looked([&OURS, &OURS]));
+        assert!(looked([&[OURS[0], OURS[1], OF_C], &OURS]));
+        // Left out of the first, as the thread before it ended meanwhile.
+        assert!(looked([&OURS, &[OURS[0], OF_C]]));
+        assert!(looked([&OURS, &OURS[..1]]));
+        started_with(&[]);
+        assert!(looked([&OURS, &OURS]), "threads that left the list are known still");
+    }
+
+    /// A thread of the runtime that ends between the look's own list and the
+    /// system's, or begins there, hides no thread of C's: counted, not named,
+    /// the one that ended gave it its place.
+    #[test]
+    fn a_thread_that_ends_or_begins_during_a_look_hides_none() {
+        let (tells, told) = std::sync::mpsc::channel::<()>();
+        let (says, said) = std::sync::mpsc::channel();
+        let ends = super::spawn_thread(None, move || {
+            says.send(super::thread_id()).unwrap();
+            let _ = told.recv();
+        });
+        let ours = said.recv().unwrap();
+        let (stays, of_c) = std::sync::mpsc::channel::<()>();
+        let (says, said) = std::sync::mpsc::channel();
+        let calls = std::thread::spawn(move || {
+            says.send(super::thread_id()).unwrap();
+            let _ = of_c.recv();
+        });
+        let caller = said.recv().unwrap();
+        let only = |threads: &[u64]| {
+            let listed = super::thread_ids().unwrap();
+            Ok(threads.iter().copied().filter(|thread| listed.contains(thread)).collect::<Vec<_>>())
+        };
+        // Alone, the thread of the runtime is known.
+        in_time(|| !super::may_call_back(|| only(&[ours])));
+        let mut ends = Some((ends, tells));
+        assert!(super::may_call_back(|| {
+            if let Some((thread, tells)) = ends.take() {
+                drop(tells);
+                thread.join();
+            }
+            only(&[ours, caller])
+        }));
+        let mut begun = Vec::new();
+        assert!(super::may_call_back(|| {
+            let (says, said) = std::sync::mpsc::channel();
+            begun.push(super::spawn_thread(None, move || says.send(super::thread_id()).unwrap()));
+            only(&[said.recv().unwrap(), caller])
+        }));
+        begun.into_iter().for_each(|thread| thread.join());
+        drop(stays);
+        calls.join().unwrap();
+    }
+
+    /// A list the system refuses says nobody only for a program that never
+    /// called C.
+    #[test]
+    fn a_list_refused_is_not_a_list_of_nobody() {
+        super::super::in_c();
+        assert!(super::may_call_back(|| Err(std::io::Error::from_raw_os_error(libc::EMFILE))));
+    }
+
+    /// A thread of C whose call ended may call again from that moment, not
+    /// from when it runs to do so.
+    #[test]
+    fn a_thread_of_c_may_call_as_soon_as_its_call_ended() {
+        use super::super::{CALL_WAITED, ForeignCall};
+        extern "C" fn nothing(_: *mut u8) {}
+        let kept = super::kept();
+        let call = ForeignCall {
+            inner: crate::compiled::Run::new(nothing),
+            frame: std::ptr::null_mut(),
+            state: CALL_WAITED.into(),
+            lock: Default::default(),
+            finished: Default::default(),
+            kept,
+        };
+        let look = || super::may_call_back(|| Ok(vec![super::thread_id()]));
+        kept.cannot_call();
+        in_time(|| !look());
+        call.end();
+        assert!(call.done() && look());
+    }
+
     /// A thread of a `ThreadSlot` whose start began before a library's end
     /// said it stops is among those the end joins: the end waits for the
     /// start, held until it waits, before it goes on. One that checks after
@@ -743,7 +971,7 @@ mod tests {
         static SLOT: ThreadSlot = ThreadSlot::new();
         static LATE: ThreadSlot = ThreadSlot::new();
         let bound = Duration::from_secs(10);
-        let ended = || RuntimeThread { done: Arc::new(AtomicBool::new(true)) };
+        let ended = || RuntimeThread { number: Arc::new(AtomicU64::new(ENDED)) };
         let ((began, beginning), (go, going)) = (channel(), channel::<()>());
         let starter = std::thread::spawn(move || {
             SLOT.start_once(|| {
