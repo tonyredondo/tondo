@@ -990,7 +990,8 @@ pub unsafe extern "C" fn tondo_rt_str_slice(
 ) -> *mut Str {
     unsafe {
         let text = str_text(&s);
-        let (first, count) = slice_range(scalar_count(s), start, has_start, end, has_end, step, location);
+        let range = slice_range(scalar_count(s), start, has_start, end, has_end, step, location);
+        let Some((first, count)) = range else { return std::ptr::null_mut() };
         // A run of scalars is the bytes between where they start.
         if step == 1 {
             let from = scalar_offset(s, first as usize).unwrap_or(text.len());

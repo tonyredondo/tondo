@@ -1,0 +1,95 @@
+import std.console
+
+// A slice whose step is 0 panics (10.4) and gives nothing, so under a
+// `recover` nothing it made is left behind: a slice of an array, of one
+// whose elements hold counts and of a text, a region that a call lends, and
+// a slice that `=` and `op=` write. In a loop a release build makes them on
+// the heap too.
+
+fn told(outcome: !Panic) {
+    match outcome {
+        ok(_) => console.println("ran")
+        err(stopped) => console.println(stopped.code)
+    }
+}
+
+fn bump(xs: mut Array[Int]) {
+    xs[0] += 1
+}
+
+fn total(xs: ref Array[Int]): Int {
+    xs.length()
+}
+
+fn go(step: Int) {
+    var xs = [1, 2, 3]
+    let names = ["a{step}", "b{step}"]
+    let text = "abc{step}"
+    told(
+        recover {
+            _ = xs[0:1:step]
+        },
+    )
+    told(
+        recover {
+            _ = names[0:1:step]
+        },
+    )
+    told(recover { console.println(text[0:1:step]) })
+    told(recover { bump(mut xs[0:1:step]) })
+    told(recover { console.println("{total(ref xs[0:1:step])}") })
+    told(
+        recover {
+            xs[0:1:step] = [5]
+        },
+    )
+    told(
+        recover {
+            xs[0:1:step] += 1
+        },
+    )
+    console.println("{xs} {names} {text}")
+}
+
+fn turns(step: Int) {
+    var xs = [1, 2, 3]
+    for _ in 0..2 {
+        told(recover { bump(mut xs[0:1:step]) })
+        told(
+            recover {
+                xs[0:1:step] += 1
+            },
+        )
+    }
+    console.println("{xs}")
+}
+
+fn main() {
+    go(0)
+    go(1)
+    turns(0)
+}
+
+// expect-stdout: P0002
+// expect-stdout: P0002
+// expect-stdout: P0002
+// expect-stdout: P0002
+// expect-stdout: P0002
+// expect-stdout: P0002
+// expect-stdout: P0002
+// expect-stdout: [1, 2, 3] [a0, b0] abc0
+// expect-stdout: ran
+// expect-stdout: ran
+// expect-stdout: a
+// expect-stdout: ran
+// expect-stdout: ran
+// expect-stdout: 1
+// expect-stdout: ran
+// expect-stdout: ran
+// expect-stdout: ran
+// expect-stdout: [6, 2, 3] [a1, b1] abc1
+// expect-stdout: P0002
+// expect-stdout: P0002
+// expect-stdout: P0002
+// expect-stdout: P0002
+// expect-stdout: [1, 2, 3]

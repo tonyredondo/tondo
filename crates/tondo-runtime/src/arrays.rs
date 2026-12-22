@@ -666,8 +666,9 @@ pub unsafe extern "C" fn tondo_rt_deque_pop_front(
 
 /// The first position and the number of elements that `[start:end:step]`
 /// selects from `len` elements, with the normalization of spec 10.4. Absent
-/// bounds are passed as `has_start`/`has_end` equal to 0; a zero step
-/// panics with `P0002`.
+/// bounds are passed as `has_start`/`has_end` equal to 0. A zero step
+/// panics with `P0002` and selects nothing, `None`: what asked must return
+/// at once and give no object, as the way of a panic releases none (15.9).
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn slice_range(
     len: usize,
@@ -677,7 +678,7 @@ pub(crate) unsafe fn slice_range(
     has_end: u8,
     step: i64,
     location: *const Str,
-) -> (i64, usize) {
+) -> Option<(i64, usize)> {
     let n = len as i128;
     if step == 0 {
         raise(
@@ -685,7 +686,7 @@ pub(crate) unsafe fn slice_range(
             "the step of a slice is 0: a slice steps forwards with a positive step and backwards with a negative one",
             location,
         );
-        return (0, 0);
+        return None;
     }
     let step_wide = step as i128;
     let explicit = |value: i64| if value < 0 { value as i128 + n } else { value as i128 };
@@ -705,7 +706,7 @@ pub(crate) unsafe fn slice_range(
     } else {
         0
     };
-    (first as i64, count as usize)
+    Some((first as i64, count as usize))
 }
 
 /// Two loans of one call must not share an element (16.4): a region
@@ -730,7 +731,7 @@ pub unsafe extern "C" fn tondo_rt_array_check_region(
     location: *const Str,
 ) {
     unsafe {
-        let (first, count) = slice_range(len, start, has_start, end, has_end, step, location);
+        let Some((first, count)) = slice_range(len, start, has_start, end, has_end, step, location) else { return };
         let (first2, count2, step2) = if index != 0 {
             let at = normalize(start2, len);
             if at < 0 || at as usize >= len {
@@ -738,7 +739,8 @@ pub unsafe extern "C" fn tondo_rt_array_check_region(
             }
             (at, 1, 1)
         } else {
-            let (first2, count2) = slice_range(len, start2, has_start2, end2, has_end2, step2, location);
+            let range = slice_range(len, start2, has_start2, end2, has_end2, step2, location);
+            let Some((first2, count2)) = range else { return };
             (first2, count2, step2)
         };
         // Walk the shorter progression and test membership in the other.
@@ -779,7 +781,8 @@ pub unsafe extern "C" fn tondo_rt_array_slice(
     region: *mut super::regions::Region,
 ) -> *mut ArrayHeader {
     unsafe {
-        let (first, count) = slice_range((*a).len, start, has_start, end, has_end, step, location);
+        let range = slice_range((*a).len, start, has_start, end, has_end, step, location);
+        let Some((first, count)) = range else { return std::ptr::null_mut() };
         array_copy_in(region, a, size, retain, first, step, count, count)
     }
 }
@@ -804,7 +807,8 @@ pub unsafe extern "C" fn tondo_rt_array_assign_slice(
     region: *mut super::regions::Region,
 ) {
     unsafe {
-        let (first, count) = slice_range((**slot).len, start, has_start, end, has_end, step, location);
+        let range = slice_range((**slot).len, start, has_start, end, has_end, step, location);
+        let Some((first, count)) = range else { return };
         if count != (*source).len {
             let message = format!(
                 "the slice selects {count} elements and the array assigned to it has {}: they must have the same length",
