@@ -6775,13 +6775,15 @@ el conjunto: una implementación puede decidir la intersección aritméticamente
 - Si la intersección depende de valores de runtime, el compilador inserta
   obligatoriamente una comprobación de solapamiento.
 
-En una llamada con varias regiones del mismo origen, bases, índices y límites se
-evalúan exactamente una vez y de izquierda a derecha. Después se validan bounds y
-solapamientos, y solo si todo tiene éxito se realiza como máximo un detach y se
-crean todos los préstamos. Ninguna región apunta al almacenamiento abandonado por
-copy-on-write. Si la comprobación dinámica falla, se produce
-`P0004 overlapping-borrow` antes del detach y antes de entrar en el callee; por
-tanto no hay mutación observable ni préstamo parcial.
+En una llamada con varias regiones del mismo origen que presta alguna parte de él
+con `mut` o `var`, bases, índices y límites se evalúan exactamente una vez y de
+izquierda a derecha. Después se validan bounds y solapamientos, y solo si todo
+tiene éxito se realiza como máximo un detach y se crean todos los préstamos.
+Ninguna región apunta al almacenamiento abandonado por copy-on-write. Si la
+comprobación dinámica falla, se produce `P0004 overlapping-borrow` antes del
+detach y antes de entrar en el callee; por tanto no hay mutación observable ni
+préstamo parcial. Sin ninguno de esos préstamos, cada región `ref` se lee en su
+turno (5.12).
 
 Un argumento `var` sobre el origen completo entra en conflicto estáticamente con
 cualquier otro préstamo de ese origen, aunque las regiones parezcan disjuntas,

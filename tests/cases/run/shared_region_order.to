@@ -1,5 +1,7 @@
 // The bases and bounds of a call's regions run in written order; then the
-// group is checked and the views are made (16.4).
+// group is checked and the views are made, when the call lends something of
+// their origin with `mut` or `var`. Regions lent with `ref` alone are read each at
+// its turn (16.4).
 import std.console
 
 fn take(a: ref Array[Int], b: mut Array[Int]) {
@@ -25,6 +27,34 @@ fn replace(xs: var Array[Int]): Int {
     3
 }
 
+fn both(a: ref Array[Int], b: ref Array[Int]): Int {
+    a.length() + b.length()
+}
+
+fn three(a: ref Array[Int], b: ref Array[Int], c: mut Int) {
+    c = both(ref a, ref b)
+}
+
+fn grown(a: ref Array[Int], b: ref Array[Int], c: var Array[Int]) {
+    c.push(both(ref a, ref b))
+}
+
+fn turns() {
+    var grid = [[1, 2], [3, 4]]
+    match recover { both(ref grid[99][0:1], ref grid[0][0:bound()]) } {
+        ok(total) => console.println("{total}")
+        err(problem) => console.println(problem.code)
+    }
+    match recover { three(ref grid[99][0:1], ref grid[0][0:bound()], mut grid[1][0]) } {
+        ok(_) => console.println("{grid}")
+        err(problem) => console.println(problem.code)
+    }
+    match recover { grown(ref grid[99][0:1], ref grid[0][0:bound()], var grid[1]) } {
+        ok(_) => console.println("{grid}")
+        err(problem) => console.println(problem.code)
+    }
+}
+
 fn probe(step: Int) {
     var xs = [1, 2, 3]
     match recover { take(ref xs[0:1:step], mut xs[1:bound()]) } {
@@ -44,6 +74,7 @@ fn main() {
     console.println("{peek(ref xs[0:1], bump(mut xs[2]))} {xs}")
     let tag = replace(var xs)
     console.println("{peek(ref xs[0:1], tag)} {xs}")
+    turns()
 }
 
 // expect-stdout: bound
@@ -52,3 +83,8 @@ fn main() {
 // expect-stdout: [1, 1, 3]
 // expect-stdout: 5 [1, 2, 4]
 // expect-stdout: 10 [7, 8, 9]
+// expect-stdout: P0001
+// expect-stdout: bound
+// expect-stdout: P0001
+// expect-stdout: bound
+// expect-stdout: P0001

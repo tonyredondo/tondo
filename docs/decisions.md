@@ -15285,7 +15285,10 @@ the array exclusively too, the region, `SharedRegion`, becomes a view only
 after every operand ran and every bound was checked, a step of 0 among
 them, and the overlaps are checked last; where it
 does not, the region is the slice made at its turn, which the reservation
-keeps from changing before the call. A shared read of a whole value, a
+keeps from changing before the call: `both(ref grid[99][0:1], ref
+grid[0][0:mark()])` fails before `mark` runs, and with a `mut` or `var` loan
+of any part of `grid` beside them it fails after (decision 458,
+`shared_region_order`). A shared read of a whole value, a
 field or an element, as `ref x`, `ref xs[i]` or a plain `self`, is a read
 at its turn instead, and is not reserved: a later operand may change what
 it read, and the call sees the value of its turn. A slice given as a
