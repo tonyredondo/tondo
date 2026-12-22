@@ -14639,9 +14639,8 @@ that says what to write, before any program starts.
 Someone else writes the address of a dependency, and of the dependencies
 of that one, and a helper program on `PATH` is code that the person who
 builds did not choose to run for it. A closed list can be opened later
-without breaking anyone, while the reverse cannot. The maintainer's
-delegate took it, with the sentences of section 4.1 of the toolchain's
-specification, on 2026-12-22.
+without breaking anyone, while the reverse cannot. Decided on 2026-12-22,
+with the sentences of section 4.1 of the toolchain's specification.
 
 What it refuses that worked: a `url` with no scheme, or by `ftp` or `scp`,
 and a repository by `git+ssh://`, `ftp://` or a helper of git's. For
