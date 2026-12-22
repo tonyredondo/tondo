@@ -4972,9 +4972,7 @@ fn a_replay_searches_the_recording_of_a_crash() {
                    var total = 0\n    for i in 0..5 {\n        total += i\n    }\n    unsafe {\n        \
                    nowhere.toPointer[Int]().write(total)\n    }\n}\n";
     std::fs::write(dir.join("crash.to"), program).unwrap();
-    let run = |command: &str| {
-        common::command("sh").args(["-c", &format!("ulimit -c 0; {command}")]).current_dir(&dir).output().unwrap()
-    };
+    let run = |command: &str| common::command("sh").args(["-c", command]).current_dir(&dir).output().unwrap();
     let tondo = env!("CARGO_BIN_EXE_tondo");
     let recorded = run(&format!("{tondo} run --record rec crash.to"));
     assert!(!recorded.status.success(), "{}", String::from_utf8_lossy(&recorded.stderr));

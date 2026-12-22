@@ -20,8 +20,22 @@ pub fn cache() -> PathBuf {
 /// A command the tests run, `tondo`, a program they built or a tool of the
 /// system, that keeps its files in `cache()`: every one goes through here
 /// (`the_tests_start_programs_only_through_common`). One that sets its own
-/// `XDG_CACHE_HOME` after this keeps doing so.
+/// `XDG_CACHE_HOME` after this keeps doing so. None leaves a core: a program
+/// that faults on purpose does not end until the system has read its memory,
+/// which takes one that keeps cores half a minute under load.
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    static NO_CORES: std::sync::Once = std::sync::Once::new();
+    // On this process, whose limits those it starts begin with. Linux still
+    // starts the system's handler of cores under a limit of 0, and the
+    // program waits for it; under one of 1 it starts none.
+    NO_CORES.call_once(|| {
+        let mut cores = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        unsafe {
+            assert_eq!(libc::getrlimit(libc::RLIMIT_CORE, &mut cores), 0);
+            cores.rlim_cur = cores.rlim_max.min(u64::from(cfg!(target_os = "linux")));
+            assert_eq!(libc::setrlimit(libc::RLIMIT_CORE, &cores), 0);
+        }
+    });
     let mut command = std::process::Command::new(program);
     command.env("XDG_CACHE_HOME", cache());
     command

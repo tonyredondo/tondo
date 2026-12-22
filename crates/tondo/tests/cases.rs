@@ -407,13 +407,8 @@ fn run_case(path: &Path, scratch: &Path, extra: &[String], slower: &Mutex<Vec<Sl
         optimized(path, scratch, &expect.optimizations)?;
     }
 
-    // A crash writes no core file, which takes the system a while.
     let program = || {
         let mut command = common::command(&binary);
-        if expect.crash {
-            command = common::command("sh");
-            command.args(["-c", "ulimit -c 0; exec \"$0\""]).arg(&binary);
-        }
         // A case that panics on purpose leaves no dump in the user's cache.
         command.env("TONDO_DUMP", "off");
         command.envs(expect.env.iter().map(|(name, value)| (name, value)));

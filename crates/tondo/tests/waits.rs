@@ -5,6 +5,8 @@
 //! starts by saying so. The tests of the compiler's and the runtime's code,
 //! what `#[cfg(test)]` marks in their sources, are held to it too.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 
 /// What a comment above a sleep starts with.
@@ -197,6 +199,13 @@ fn no_case_waits_for_the_disk() {
          `sql.open` instead. A case of what outlives a crash of the system has a comment that starts with \
          {SURVIVES:?} and says why"
     );
+}
+
+/// A program the tests start leaves no core, however it ends.
+#[test]
+fn the_tests_programs_leave_no_core() {
+    let limit = common::command("sh").args(["-c", "ulimit -c"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&limit.stdout), "0\n");
 }
 
 /// A native whose interrupted wait would give a counted value starts the
