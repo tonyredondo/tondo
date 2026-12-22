@@ -1,0 +1,58 @@
+// `http.proxy` sends the body that a middleware gives on with `withBody`
+// under that body's own length, longer, shorter or empty, also when the
+// request arrived in chunks and said none; a request whose body nobody
+// read passes with the length it said, or with none.
+
+import std.console
+import std.http
+import std.io
+
+fn main(): !http.HttpError {
+    var backend = http.App()
+    backend.post(
+        "/*path",
+        (request) {
+            let length = request.header("content-length") ?? "none"
+            http.Reply.text("length {length} [{request.text()?}]")
+        },
+    )
+    let server = backend.start()?
+
+    var front = http.App()
+    front.use(
+        (request, next) {
+            let given = match request.query("give") ?? "" {
+                "longer" => "{request.text()?} and more"
+                "shorter" => "or"
+                "empty" => ""
+                _ => return next(request)?
+            }
+            next(request.withBody(given.bytes()))?
+        },
+    )
+    front.route("POST", "/*rest", http.proxy(server.url()))
+    let client = front.client()
+    for give in ["nothing", "longer", "shorter", "empty"] {
+        for (arrival, body) in [
+            ("whole", http.Body.text("original")),
+            ("chunked", http.Body.stream(io.reader("original"))),
+        ] {
+            let answer = match client.post("/?give={give}", body: body) {
+                ok(response) => "{response.status()} {response.text()?}"
+                err(http.HttpError.Status(response)) => "{response.status()}"
+                err(error) => "{error}"
+            }
+            console.println("{give}, {arrival}: {answer}")
+        }
+    }
+    server.stop()
+}
+
+// expect-stdout: nothing, whole: 200 length 8 [original]
+// expect-stdout: nothing, chunked: 200 length none [original]
+// expect-stdout: longer, whole: 200 length 17 [original and more]
+// expect-stdout: longer, chunked: 200 length 17 [original and more]
+// expect-stdout: shorter, whole: 200 length 2 [or]
+// expect-stdout: shorter, chunked: 200 length 2 [or]
+// expect-stdout: empty, whole: 200 length 0 []
+// expect-stdout: empty, chunked: 200 length 0 []

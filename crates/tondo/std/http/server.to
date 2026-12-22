@@ -254,7 +254,11 @@ pub fn proxy(
         }
         headers["x-forwarded-host"] = request.host()
         headers["x-forwarded-proto"] = request.scheme()
-        let length = request.header("content-length").andThen(text => Int.parse(text).ok())
+        // A body that a middleware gave on has a length of its own.
+        let length = match request.given {
+            some(bytes) => some(bytes.length())
+            none => request.header("content-length").andThen(text => Int.parse(text).ok())
+        }
         let contentType = request.header("content-type") ?? "application/octet-stream"
         let body: Body? = if request.method() == "GET" or request.method() == "HEAD" {
             none
