@@ -172,9 +172,13 @@ pub fn Database.queryOne[T: __serialization.Decode](self, query: Query): T ! Sql
 /// pool discards the connection and never retries a commit. If this loses
 /// an in-memory SQLite database, open a new one. The old one keeps
 /// returning `ErrorKind.Connection`.
-/// If SQLite ends the transaction itself, on `OR ROLLBACK` or a trigger's
-/// `RAISE(ROLLBACK, ...)`, later statements and the transaction fail with
-/// `ErrorKind.Other`, naming the statement that ended it.
+/// If the database ends the transaction first, later statements and the
+/// transaction fail with `ErrorKind.Other`, naming the statement that ended
+/// it, and nothing they write stays: on SQLite's `OR ROLLBACK` or a
+/// trigger's `RAISE(ROLLBACK, ...)`, on a deadlock in MySQL, or a definition,
+/// as `CREATE` or `ALTER`, which commits there, and on a `COMMIT` or a
+/// `ROLLBACK` of `work`. Do not write `BEGIN` in `work`: MySQL commits what
+/// came before it, unseen. Use a nested transaction instead.
 /// If middleware fails after the driver confirms a commit, the error keeps
 /// its kind and its message says that the transaction was committed.
 ///
@@ -219,6 +223,12 @@ pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T
 /// Applies the `.sql` files of a tree in the order of their names, each once,
 /// whole and in a transaction, keeping which in the table `tondo_migrations`
 /// with a digest of each: a file applied before that changed is an error.
+///
+/// MySQL commits at each definition, as `CREATE` or `ALTER`, and a file may
+/// have a `COMMIT` of its own. If one fails after that, the error says that
+/// part of it stays done, and no later file runs. If the process ends before
+/// the file is recorded, the next run applies it again. Write such a file so
+/// that it can run twice, with `CREATE TABLE IF NOT EXISTS` and the like.
 pub fn Database.migrate(self, files: __fs.FileSystem): !SqlError {
     let ledger: Query =
         "CREATE TABLE IF NOT EXISTS tondo_migrations (name VARCHAR(255) PRIMARY KEY, digest VARCHAR(64) NOT NULL, applied VARCHAR(40) NOT NULL)"

@@ -769,4 +769,5 @@ fn postgres() {
 #[test]
 fn mysql() {
     check("mysql", "TONDO_TEST_MYSQL", PROGRAM, EXPECTED);
+    check("mysql-ends", "TONDO_TEST_MYSQL", ENDS, "");
 }

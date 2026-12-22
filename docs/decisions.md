@@ -15575,6 +15575,70 @@ as any other number (18.7). A binding made from a constant is a variable.
 A constant of a newtype or a `Byte` keeps its type, since what they say is
 that the number is not any number.
 
+## A transaction that the server ended goes on nowhere
+
+Decisions 468, 470 and 471. SQLite's transactions already failed after the
+database ended one under its callback. In MySQL a deadlock undoes the whole
+transaction and a definition commits it, and in the three a callback may
+send a `COMMIT` or a `ROLLBACK` itself. The connection then committed each
+later write alone, and they stayed though the callback failed. The next
+statement and the transaction now fail in the three, naming the statement
+that ended it, and what the statement left open in its place is rolled back.
+
+What tells it is the database's own word and never the text of the
+statement, which a comment, a string or a procedure would fool.
+
+- SQLite says after each statement of a text whether a transaction is open,
+  and the connection keeps until its next run that none was: a `BEGIN` later
+  in the text would hide it. Its commit hook would not do, as SQLite calls it
+  only when the transaction wrote something, and a `COMMIT; BEGIN` after reads
+  went unseen.
+- PostgreSQL says it after each text, and its tags say the rest: a `COMMIT`,
+  so also `COMMIT AND CHAIN`, or a `ROLLBACK` with a `BEGIN` after it that
+  gave no warning that a transaction was open.
+- MySQL says it with each result and nothing with an error. A failure is
+  asked about with a ping, before the next statement, the commit or the
+  return to a savepoint, so that a callback that passes its error on pays
+  nothing. The other way, a list of the errors that end one, changes with the
+  server's settings, as a wait for a lock does. A ping cut short leaves an
+  answer on the way, and the connection is closed. Middleware does not see
+  the ping, which is no statement of the program.
+
+A definition in a MySQL transaction is so an error, that says to run it
+outside. The error of the statement itself arrives as it is: a deadlock that
+is passed on is still a `Conflict`, to be tried again.
+
+`ROLLBACK AND CHAIN` in PostgreSQL and MySQL, and `COMMIT AND CHAIN`, `BEGIN`
+and `START TRANSACTION` in MySQL, begin another transaction with nothing to
+tell it by, and are limits that the specification says. MySQL 8.4 tells them
+with `session_track_transaction_info`, but it takes a `SET` on each
+connection, after which a proxy may stop sharing its own: everyone who uses
+one would pay for that mistake.
+
+sql_tx_commits.to holds SQLite's, sql_tx_mysql.to MySQL's with a server that
+answers as it does and counts the pings, and `tests/sql.rs` both servers'.
+
+## A migration that commits by itself is recorded after it
+
+Decision 469. `migrate` runs a file and writes its row in one transaction,
+which a file with a definition in MySQL, or with a `COMMIT` of its own in any
+of the three, has ended by then. Such files worked, and go on working. The
+row goes in the transaction that the file leaves open, as SQLite's usual
+`COMMIT; PRAGMA foreign_keys = OFF; BEGIN; ...` does, so that both stay or
+neither; and in one of its own when it leaves none. A file that ends with its
+own `ROLLBACK` and no error ran whole as it is written, and is recorded.
+
+One that fails after it committed is not recorded, stops the files after it
+and says that part of it stays. One that committed everything has a window:
+if the process ends before the row is written, the next run applies it again.
+Writing the row first would only turn that around, into a row for a file that
+was never applied. Such a file is written to run twice, as with `CREATE TABLE
+IF NOT EXISTS`, and the specification, the guide and `migrate`'s own
+documentation say so.
+
+sql_migrate_ends.to holds each kind of file, and `a_migration_and_its_row_are_one`
+ends the process between a file and its row.
+
 ## The scheduler says when a test left tasks
 
 Decision 472. A test's end gave the tasks it left a hundred looks, one

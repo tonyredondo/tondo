@@ -86,16 +86,26 @@ fn transfer(db: sql.Database, from: Int, to: Int, amount: Int): !sql.SqlError {
   nested transaction instead. If
   an in-memory SQLite database loses its only connection, open a new
   database. The old handle keeps reporting `ErrorKind.Connection`.
-- SQLite can end the transaction itself, with `OR ROLLBACK` or a trigger's
-  `RAISE(ROLLBACK, ...)`. If the closure handles that error and goes on,
-  its later statements and the transaction fail with `ErrorKind.Other` and
-  a message that names the statement.
+- The database can end the transaction before the closure does: SQLite
+  with `OR ROLLBACK` or a trigger's `RAISE(ROLLBACK, ...)`, MySQL on a
+  deadlock and on a definition (`CREATE`, `ALTER`, `DROP`), which commits
+  there, and all three on a `COMMIT` or a `ROLLBACK` in the closure. Its
+  later statements and the transaction then fail with `ErrorKind.Other` and
+  a message that names the statement. Pass a deadlock on, whose kind is
+  `Conflict`, and run the whole transaction again.
+- Do not write `BEGIN` or `START TRANSACTION` in the closure: MySQL commits
+  what came before it, and no error says so. Use `tx.transaction(...)`.
 - If middleware fails after a confirmed commit, the error keeps its kind
   and says that the transaction was committed. Do not retry it.
 - `migrate(files)` applies the `.sql` files of a tree in the order of
   their names, each once, whole and in a transaction, and fails if one
   applied before changed: add a new file instead. `embed.files("migrations")`
   keeps them in the executable.
+- A migration that commits by itself, with a definition in MySQL or a
+  `COMMIT` of its own, is not all or nothing: if it fails half way, part of
+  it stays and the error says so, and if the process ends before it is
+  recorded, it runs again. Write one so that it can run twice (`CREATE TABLE
+  IF NOT EXISTS`), with one definition in each file in MySQL.
 - `db.use((statement, next) { ... })` wraps every statement, as
   `App.use` wraps requests: time it, trace it, log it, change it. It ends
   with `outcome?`:

@@ -1,0 +1,322 @@
+// MySQL says with each result whether a transaction is open, and nothing
+// with an error. A server that answers as MySQL 8.4 does stands for it
+// here: a definition, a COMMIT and a deadlock end the transaction of a
+// callback, seen with the statement or asked with a ping, which is sent only
+// before something that depends on it and that middleware does not see.
+import std.net
+import std.sql
+import std.sync
+
+type Server = {
+    listener: net.Listener
+    // Every command the server got, and `open` for each connection.
+    log: sync.Mutex[Array[String]]
+}
+
+fn take(stream: net.Stream, count: Int): Array[Byte] ! net.NetError {
+    var out: Array[Byte] = []
+    for out.length() < count {
+        match stream.read(count - out.length())? {
+            some(bytes) => out.extend(bytes)
+            none => return []
+        }
+    }
+    out
+}
+
+fn little(value: Int, count: Int): Array[Byte] {
+    var out: Array[Byte] = []
+    for index in 0..count {
+        out.push(Byte(UInt8.wrapping(value >> (index * 8))))
+    }
+    out
+}
+
+fn received(stream: net.Stream): Array[Byte] ! net.NetError {
+    let head = take(stream, 4)?
+    if head.isEmpty() {
+        return []
+    }
+    take(stream, Int(head[0]) + Int(head[1]) * 256)?
+}
+
+fn framed(sequence: Int, body: Array[Byte]): Array[Byte] {
+    little(body.length(), 3).concat(little(sequence, 1)).concat(body)
+}
+
+fn greeting(): Array[Byte] {
+    let capabilities = 0x200 | 0x2000 | 0x8000 | 0x10000 | 0x80000
+    var out = little(10, 1)
+        .concat("8.4.0\0".bytes())
+        .concat(little(1, 4))
+        .concat(little(0x01010101, 4))
+    out.extend(little(0x01010101, 4).concat(little(0, 1)).concat(little(capabilities & 0xffff, 2)))
+    out.extend(
+        little(45, 1)
+            .concat(little(2, 2))
+            .concat(little(capabilities >> 16, 2))
+            .concat(little(21, 1)),
+    )
+    out.extend(
+        [Byte(0u8)]
+            .repeat(10)
+            .concat("abcdefghijkl\0".bytes())
+            .concat("mysql_native_password\0".bytes()),
+    )
+    out
+}
+
+fn refusal(code: Int, message: String): Array[Byte] {
+    little(255, 1).concat(little(code, 2)).concat("#HY000{message}".bytes())
+}
+
+fn serve(server: Server, stream: net.Stream, unanswered: sync.Mutex[Sender[Unit]]): !net.NetError {
+    stream.writeBytes(framed(0, greeting()))?
+    _ = received(stream)?
+    let accepted = (status: Int): Array[Byte] {
+        little(0, 3).concat(little(status, 2)).concat(little(0, 2))
+    }
+    stream.writeBytes(framed(2, accepted(2)))?
+    var open = 0
+    var silent = false
+    for {
+        let command = received(stream)?
+        let code = Int(command.get(0) ?? Byte(1u8))
+        if code == 1 {
+            return
+        }
+        let text = if code == 14 {
+            "ping"
+        } else {
+            String.fromBytes(command.slice(1, command.length()) ?? []) ?? ""
+        }
+        server.log.update(all => all.push(text))
+        if code == 14 and silent {
+            unanswered.update(told => told.close())
+            _ = received(stream)?
+            return
+        }
+        var results: Array[Array[Byte]] = []
+        let parts = text.split("; ")
+        for (index, part) in parts.iter().enumerate() {
+            let more = if index + 1 < parts.length() { 8 } else { 0 }
+            var failure: Array[Byte]? = none
+            match part {
+                "BEGIN" => open = 1
+                "COMMIT" => open = 0
+                "ROLLBACK" => open = 0
+                "CREATE" => open = 0
+                "CREATE AGAIN" => {
+                    open = 0
+                    failure = refusal(1050, "already exists")
+                }
+                "DEADLOCK" => {
+                    open = 0
+                    failure = refusal(1213, "deadlock found")
+                }
+                "TWICE" => failure = refusal(1062, "duplicate")
+                "SILENCE" => {
+                    silent = true
+                    failure = refusal(1062, "duplicate")
+                }
+                _ => {}
+            }
+            match failure {
+                some(body) => {
+                    results.push(body)
+                    break
+                }
+                none => results.push(accepted(open | more))
+            }
+        }
+        var out: Array[Byte] = []
+        for (index, body) in results.iter().enumerate() {
+            out.extend(framed(index + 1, body))
+        }
+        stream.writeBytes(out)?
+    }
+}
+
+fn accepts(server: Server, unanswered: sync.Mutex[Sender[Unit]]) {
+    var served = Group[!net.NetError]()
+    for {
+        match server.listener.accept() {
+            ok(stream) => {
+                server.log.update(all => all.push("open"))
+                served.add(spawn serve(server, stream, unanswered))
+            }
+            err(_) => break
+        }
+    }
+    _ = served.wait()
+}
+
+fn over[T](result: T ! sql.SqlError, cause: String, advice: Bool) {
+    match result {
+        ok(_) => panic("went on without a transaction after {cause}")
+        err(error) => {
+            assert(error.kind == sql.ErrorKind.Other, "{error}")
+            assert(error.message.contains("already ended the transaction, in `{cause}`"), "{error}")
+            assert(error.message.contains("run it outside") == advice, "{error}")
+        }
+    }
+}
+
+fn main(): !(net.NetError | sql.SqlError) {
+    let (told, asked) = channel[Unit](1)
+    let nothing: Array[String] = []
+    let server = Server { listener: net.listen("127.0.0.1", 0)?, log: sync.Mutex(nothing) }
+    let accepting = spawn accepts(server, sync.Mutex(told))
+    var db = sql.open("mysql://ada@127.0.0.1:{server.listener.address().port}/app", connections: 1)?
+    let seen = sync.Mutex(nothing)
+    db.use(
+        (statement, next) {
+            seen.update(all => all.push(statement.text))
+            next(statement)?
+        },
+    )
+    // What the server got and what middleware saw since the last look.
+    let since = (): (Array[String], Array[String]) {
+        let taken = (log: sync.Mutex[Array[String]]): Array[String] {
+            log.update(
+                (all) {
+                    let found = all
+                    all = []
+                    found
+                },
+            )
+        }
+        (taken(server.log), taken(seen))
+    }
+    let expect = (got: Array[String], without: Array[String]) {
+        let (sent, middleware) = since()
+        assert(sent == got, "{sent}")
+        assert(middleware == without, "{middleware}")
+    }
+    expect(["open"], [])
+
+    // Seen with the statement, so nothing is asked.
+    for text in ["CREATE", "COMMIT", "ROLLBACK", "CREATE; TWICE"] {
+        let result = db.transaction(
+            (tx): !sql.SqlError {
+                _ = tx.execute(sql.raw(text))
+                over(tx.execute("INSERT"), text, true)
+            },
+        )
+        over(result, text, true)
+        expect(["BEGIN", text], ["BEGIN", text, "INSERT"])
+    }
+
+    // One left open in place of ours is undone.
+    let replaced = db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("COMMIT; BEGIN")?
+        },
+    )
+    over(replaced, "COMMIT; BEGIN", true)
+    expect(["BEGIN", "COMMIT; BEGIN", "ROLLBACK"], ["BEGIN", "COMMIT; BEGIN", "ROLLBACK"])
+
+    // An error that is handled is asked about, by the next statement or by
+    // the commit, once.
+    for (text, advice) in [("CREATE AGAIN", true), ("DEADLOCK", false)] {
+        for goesOn in [true, false] {
+            let result = db.transaction(
+                (tx): !sql.SqlError {
+                    assert(tx.execute(sql.raw(text)).isErr())
+                    if goesOn {
+                        over(tx.execute("INSERT"), text, advice)
+                        over(tx.execute("INSERT"), text, advice)
+                    }
+                },
+            )
+            over(result, text, advice)
+            let more = if goesOn { ["INSERT", "INSERT"] } else { [] }
+            expect(["BEGIN", text, "ping"], ["BEGIN", text].concat(more))
+        }
+    }
+    db.transaction(
+        (tx): !sql.SqlError {
+            assert(tx.execute("TWICE").isErr())
+            _ = tx.execute("INSERT")?
+            _ = tx.execute("INSERT")?
+        },
+    )?
+    expect(
+        ["BEGIN", "TWICE", "ping", "INSERT", "INSERT", "COMMIT"],
+        ["BEGIN", "TWICE", "INSERT", "INSERT", "COMMIT"],
+    )
+
+    // One that is passed on is not, and arrives as it is.
+    match db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("DEADLOCK")?
+        },
+    ) {
+        ok(_) => panic("a deadlock was lost")
+        err(error) => assert(error.kind == sql.ErrorKind.Conflict, "{error}")
+    }
+    expect(["BEGIN", "DEADLOCK", "ROLLBACK"], ["BEGIN", "DEADLOCK", "ROLLBACK"])
+
+    // Going back to a savepoint asks if there is one.
+    let nested = db.transaction(
+        (tx): !sql.SqlError {
+            assert(
+                tx
+                    .transaction(
+                        (inner): !sql.SqlError {
+                            _ = inner.execute("DEADLOCK")?
+                        },
+                    )
+                    .isErr(),
+            )
+            over(tx.execute("INSERT"), "DEADLOCK", false)
+        },
+    )
+    over(nested, "DEADLOCK", false)
+    expect(
+        ["BEGIN", "SAVEPOINT tondo_1", "DEADLOCK", "ping"],
+        ["BEGIN", "SAVEPOINT tondo_1", "DEADLOCK", "INSERT"],
+    )
+    db.transaction(
+        (tx): !sql.SqlError {
+            assert(
+                tx
+                    .transaction(
+                        (inner): !sql.SqlError {
+                            _ = inner.execute("TWICE")?
+                        },
+                    )
+                    .isErr(),
+            )
+        },
+    )?
+    let undone = ["ROLLBACK TO SAVEPOINT tondo_1", "RELEASE SAVEPOINT tondo_1", "COMMIT"]
+    expect(
+        ["BEGIN", "SAVEPOINT tondo_1", "TWICE", "ping"].concat(undone),
+        ["BEGIN", "SAVEPOINT tondo_1", "TWICE"].concat(undone),
+    )
+
+    // A ping cut short leaves its answer on the way: the connection ends,
+    // and the rollback that middleware sees is never sent.
+    let pool = db
+    let cut =
+        spawn pool.transaction(
+            (tx): !sql.SqlError {
+                assert(tx.execute("SILENCE").isErr())
+                _ = tx.execute("INSERT")?
+            },
+        )
+    _ = asked.receive()
+    cut.cancel()
+    _ = db.execute("AFTER")?
+    expect(
+        ["BEGIN", "SILENCE", "ping", "open", "AFTER"],
+        ["BEGIN", "SILENCE", "INSERT", "ROLLBACK", "AFTER"],
+    )
+
+    db.close()
+    server.listener.close()
+    accepting.wait()
+}
+
+// expect-exit: 0

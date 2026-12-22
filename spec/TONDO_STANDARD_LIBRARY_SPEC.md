@@ -6998,17 +6998,34 @@ Transacciones y migraciones:
   abierto, da `ErrorKind.Other` con `a savepoint needs exclusive use of the
   transaction`. Cada rollback tiene un plazo propio de cinco segundos,
   también si se debe a un error, una cancelación, el vencimiento del plazo
-  o un pánico. Si SQLite termina la transacción por su cuenta, como con
-  `OR ROLLBACK` o `RAISE(ROLLBACK)`, las operaciones siguientes y la
-  transacción dan `ErrorKind.Other` con la sentencia que la terminó. Una
-  conexión cuyo estado se desconoce se descarta, y un commit de resultado
-  incierto no se reintenta.
+  o un pánico. Si la base de datos termina la transacción antes que
+  `transaction`, las operaciones siguientes y la transacción dan
+  `ErrorKind.Other` con la sentencia que la terminó, y nada de lo que `work`
+  escriba después queda. La terminan, en SQLite, `OR ROLLBACK` o
+  `RAISE(ROLLBACK)`; en MySQL, un interbloqueo o una sentencia de definición,
+  también una que falla, y el error dice entonces que las definiciones van fuera
+  de una transacción; y en los tres, un `COMMIT` o un `ROLLBACK` que ejecute
+  `work`, aunque el mismo texto abra después otra transacción, que se deshace.
+  El error de la sentencia que la terminó llega como es: un interbloqueo que
+  `work` devuelve sigue siendo `ErrorKind.Conflict`. En un texto con varias
+  sentencias, las que siguen a la que terminó la transacción ya se han
+  ejecutado. No se detectan un `ROLLBACK AND CHAIN` en PostgreSQL y MySQL ni,
+  solo en MySQL, un `COMMIT AND CHAIN`, un `BEGIN` o un `START TRANSACTION`, que
+  allí confirman la transacción abierta: todos abren otra al terminar la
+  primera, y lo que `work` escribe después queda en esa otra, que `transaction`
+  termina. Una conexión cuyo estado se desconoce se descarta, y un commit de
+  resultado incierto no se reintenta.
 - `migrate` aplica los archivos `.sql` de un árbol de `std.fs` (10.5) en el
   orden de sus nombres, cada uno una vez, entero y en una transacción, y
   guarda en la tabla `tondo_migrations` su nombre, un SHA-256 y cuándo; un
   archivo aplicado que cambió es un error que pide uno nuevo. En MySQL una
-  sentencia de definición confirma la transacción, así que un archivo que
-  falla a medias deja hechas las anteriores.
+  sentencia de definición confirma la transacción, como en cualquiera de las
+  tres un `COMMIT` del propio archivo. Si un archivo así termina bien, su fila
+  de `tondo_migrations` se escribe en la transacción que el archivo deje
+  abierta, y si no deja ninguna, en una aparte; si falla a medias, no se
+  registra, `migrate` se detiene ahí y el error dice que parte del archivo queda
+  hecha. Si el proceso termina entre un archivo que confirmó por su cuenta y su
+  fila, la siguiente ejecución lo aplica otra vez.
 - Una sentencia sin parámetros que no es una consulta puede tener varias,
   que se ejecutan en orden. PostgreSQL usa el protocolo simple y MySQL,
   `COM_QUERY` con varias sentencias. En SQLite, `affected` y `lastId`

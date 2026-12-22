@@ -23,13 +23,27 @@ fn mysql(): Driver {
 
 /// A connection to MySQL: its wire, the sequence number of the next packet
 /// it sends, its prepared statements by their text, and whether results end
-/// with an OK packet rather than an EOF one.
+/// with an OK packet rather than an EOF one. And what the answers to the
+/// last statement said of the transaction.
 type MySql = {
     wire: Wire
     sequence: __sync.Mutex[Int]
     kept: __sync.Map[String, Kept]
     okEnds: Bool
+    said: __sync.Mutex[Int]
 }
+
+// What the answers to a statement said, a bit each: a result ended the
+// transaction it was in; the last one left a transaction open; an error,
+// which says nothing of the transaction.
+const SaidEnded: Int = 1
+
+const SaidOpen: Int = 2
+
+const SaidError: Int = 4
+
+// The error is one that undoes the transaction, if it ends it.
+const SaidLock: Int = 8
 
 /// A statement the server prepared: its id and how many parameters it has.
 type Kept = {
@@ -70,6 +84,8 @@ const MysqlDeprecateEof: Int = 0x1000000
 
 const MysqlMoreResults: Int = 0x8
 
+const MysqlInTransaction: Int = 0x1
+
 /// utf8mb4_general_ci, which MySQL and MariaDB both know.
 const MysqlCharset: Int = 45
 
@@ -81,6 +97,7 @@ fn connectMySql(url: String): Connection ! SqlError {
         sequence: __sync.Mutex(0)
         kept: __sync.Map[String, Kept]()
         okEnds: false
+        said: __sync.Mutex(0)
     }
     let greeting = first.packet()?
     if greeting.get(0) == Byte(255u8) {
@@ -150,7 +167,59 @@ fn connectMySql(url: String): Connection ! SqlError {
             // COM_QUIT.
             _ = session.command(1, [])
         }
+        left: () => session.left()
+        asked: (): Int ! SqlError { session.asked()? }
+        advice: ". A definition, as CREATE or ALTER, commits the transaction in MySQL: run it outside one"
     }
+}
+
+/// What the last statement did to the transaction: the status of a result
+/// says whether one is open, and an error has no status.
+fn MySql.left(self): Int {
+    let said = self.said.get()
+    if said & SaidEnded != 0 {
+        if said & SaidOpen != 0 { Replaced } else { Ended }
+    } else if said & SaidError != 0 {
+        Doubtful
+    } else {
+        Whole
+    }
+}
+
+/// Whether the transaction is open after an error, by COM_PING, whose
+/// answer has the status.
+fn MySql.asked(self): Int ! SqlError {
+    let undoes = self.said.get() & SaidLock != 0
+    self.said.set(0)
+    self.command(14, [])?
+    _ = self.result(none)?
+    if self.said.get() & SaidEnded == 0 { Whole } else if undoes { Undone } else { Ended }
+}
+
+/// Keeps the status at `at` of a result: 1 is the bit of a transaction.
+fn MySql.told(self, packet: Array[Byte], at: Int): Int {
+    let status = unsigned(packet, at, 2)
+    let says = if status & MysqlInTransaction != 0 { SaidOpen } else { SaidEnded }
+    self.said.update(
+        (said) {
+            said = (said & (SaidEnded | SaidError)) | says
+        },
+    )
+    status
+}
+
+/// The error of a statement.
+fn MySql.refused(self, packet: Array[Byte]): SqlError {
+    let error = mysqlError(packet, connecting: false)
+    // A deadlock, and a wait for a lock where the server is set to do so,
+    // undo the transaction. Another error ends one only by committing it.
+    let says = if error.kind == ErrorKind.Conflict { SaidError | SaidLock } else { SaidError }
+    self.said.update(
+        (said) {
+            said = said | says
+        },
+    )
+    error
 }
 
 /// What starts the answer to the greeting, and is all of the request for
@@ -282,6 +351,7 @@ fn MySql.command(self, code: Int, body: Array[Byte]): !SqlError {
 }
 
 fn MySql.run(self, statement: Statement): Outcome ! SqlError {
+    self.said.set(0)
     // Without parameters, a statement that writes may be several, as a
     // migration is: COM_QUERY runs them.
     if statement.parameters.isEmpty() and not statement.operation.reads() {
@@ -322,7 +392,7 @@ fn MySql.prepare(self, text: String): Kept ! SqlError {
     self.command(22, text.bytes())?
     let answer = self.packet()?
     if answer.get(0) == Byte(255u8) {
-        fail mysqlError(answer, connecting: false)
+        fail self.refused(answer)
     }
     let kept = Kept { id: unsigned(answer, 1, 4), parameters: unsigned(answer, 7, 2) }
     let columns = unsigned(answer, 5, 2)
@@ -389,7 +459,7 @@ fn MySql.result(self, binary: Operation?): (Bool, Outcome) ! SqlError {
             var at = 1
             let affected = lengthEncodedAt(first, var at)
             let lastId = lengthEncodedAt(first, var at)
-            let status = unsigned(first, at, 2)
+            let status = self.told(first, at)
             let reads = binary == Operation.Query or binary == Operation.QueryOne
             return (
                 status & MysqlMoreResults != 0,
@@ -401,7 +471,7 @@ fn MySql.result(self, binary: Operation?): (Bool, Outcome) ! SqlError {
                 },
             )
         }
-        255 => fail mysqlError(first, connecting: false)
+        255 => fail self.refused(first)
         _ => {}
     }
     var at = 0
@@ -425,7 +495,7 @@ fn MySql.result(self, binary: Operation?): (Bool, Outcome) ! SqlError {
             } else {
                 end += 2
             }
-            let status = unsigned(packet, end, 2)
+            let status = self.told(packet, end)
             return (
                 status & MysqlMoreResults != 0,
                 Outcome {
@@ -437,7 +507,7 @@ fn MySql.result(self, binary: Operation?): (Bool, Outcome) ! SqlError {
             )
         }
         if packet.get(0) == Byte(255u8) {
-            fail mysqlError(packet, connecting: false)
+            fail self.refused(packet)
         }
         if binary.isSome() and (binary != Operation.QueryOne or rows.isEmpty()) {
             rows.push(binaryRow(packet, fields))
