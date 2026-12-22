@@ -13764,31 +13764,41 @@ These guarantees cost instructions. Against 158e1b90, before the leases:
 
 | Row | Instructions | More | Microseconds |
 | --- | --- | --- | --- |
-| Pooled SQLite, `SELECT 1` | 19,809 to 21,396 | 8.0% | 7.71–7.97 to 7.63–7.78 |
-| Pooled SQLite, insert with parameters | 21,678 to 23,234 | 7.2% | 8.29–9.29 to 8.29–9.54 |
-| Pooled driver that does nothing, query | 10,153 to 10,493 | 3.3% | 0.76–0.83 to 0.81–0.82 |
-| SQLite in a transaction, `SELECT 1` | 18,618 to 27,428 | 47.3% | 8.51–8.93 to 8.46–9.87 |
-| SQLite in a transaction, insert with parameters | 16,208 to 24,997 | 54.2% | 7.82–8.80 to 8.19–8.96 |
-| Driver that does nothing, query in a transaction | 8,191 to 13,697 | 67.2% | 0.60–0.64 to 1.06–1.10 |
-| SQLite, empty transaction | 21,333 to 55,206 | 158.8% | 12.66–13.41 to 16.70–16.78 |
-| SQLite, transaction of one query | 39,409 to 82,069 | 108.2% | 20.53–20.79 to 25.31–26.35 |
-| Driver that does nothing, empty transaction | 5,933 to 28,916 | 387.4% | 0.37–0.38 to 2.26–2.28 |
-| Driver that does nothing, transaction of one query | 14,037 to 42,536 | 203.0% | 1.03–1.09 to 3.53–3.54 |
+| Pooled SQLite, `SELECT 1` | 19,808 to 19,992 | 0.9% | 7.48–7.56 to 7.39–8.87 |
+| Pooled SQLite, insert with parameters | 21,689 to 21,825 | 0.6% | 8.10–8.16 to 8.22–8.87 |
+| Pooled driver that does nothing, query | 10,154 to 9,821 | 3.3% fewer | 0.81 to 0.73–0.74 |
+| SQLite in a transaction, `SELECT 1` | 18,609 to 21,173 | 13.8% | 7.42–8.39 to 8.64–9.03 |
+| SQLite in a transaction, insert with parameters | 16,237 to 18,749 | 15.5% | 8.38–8.44 to 8.43–8.60 |
+| Driver that does nothing, query in a transaction | 8,191 to 10,402 | 27.0% | 0.59–0.63 to 0.81 |
+| SQLite, empty transaction | 21,336 to 26,614 | 24.7% | 13.61–14.47 to 14.58–15.03 |
+| SQLite, transaction of one query | 39,410 to 47,247 | 19.9% | 19.28–20.33 to 22.01–22.47 |
+| Driver that does nothing, empty transaction | 5,933 to 10,970 | 84.9% | 0.38 to 0.70 |
+| Driver that does nothing, transaction of one query | 14,037 to 21,288 | 51.7% | 1.09 to 1.58–1.69 |
 
 The times are the range of two orders of the code, with SQLite in memory.
-The base ran first, while the machine's load from earlier work was still
-falling, so its times may read high and a small difference of time says
-nothing. The instructions are what to compare.
+They move by more than some of the differences, so the instructions are
+what to compare.
 
 The cost is accepted because of what it buys: a call that outlives its
 callback cannot reach another transaction, a cancelled task gives its
 connection back or closes it, and no commit is taken for done, or for
-undone, when it is not known. It is four to five microseconds in a whole
-transaction of SQLite.
-More than half of what an empty transaction adds is the counting of
-references: a session and a lease are records of ten and fourteen counted
-fields, and each copy counts every one. That is how the code is written
-and not what the guarantees need, so it is to come down.
+undone, when it is not known. With a driver that does nothing it is about
+0.3 microseconds in an empty transaction, and 0.5 to 0.6 in one of a query.
+
+The first form of the leases cost far more, 28,916 instructions in that
+empty transaction, for how it was written and not for what it holds. What
+copies share is now behind one `Ref` each, a session's state, a lease's and
+a database's pool. A copy of a session or a lease counts one thing, where a
+lease's counted fourteen, and one of a database counts three, its pool, its
+middleware and its lease. The pool keeps a connection's session from one
+transaction to the next, as a transaction gives it back only once every
+call it let in has left. A drain makes the channel it waits on only when it
+finds a call.
+
+Without middleware nobody can keep `next`, so BEGIN and COMMIT go to the
+driver without a lease. With it they need one: an empty transaction of
+that driver behind one middleware that only calls `next` runs 19,631
+instructions, where it ran 9,454 before the leases.
 
 ## Canonical JSON can fail
 
