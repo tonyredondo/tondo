@@ -14528,8 +14528,9 @@ threads ending all the time. Nobody may call is said only by two lists that
 agree: the one that ended is in the first or the list was whole, and the
 second does not have it.
 
-When the system gives no list, a program that never called C has no thread
-that may call it, and its deadlock is said as before. One that did waits:
+When the system gives no list, a program that never called C, nor exports a
+function for it to call, has no thread that may call it, and its deadlock is
+said as before. Any other waits:
 not to know is not to know of nobody. After five seconds it says so once on
 its standard error, with the system's error, and goes on waiting, since a
 thread of C may still wake it and to end it would be the fault this mends.
@@ -14719,3 +14720,11 @@ which has a thread of Rosetta's beside the program's.
 
 `a_thread_from_before_the_program_is_waited_for` has a constructor's thread
 serve the program.
+
+**With a function C calls by its symbol.** With no list of the threads, a
+program that never called C was said to be in a deadlock, as only a call
+gives C a function to call. One that exports a function gives it with no
+call: a constructor's thread that was about to call it found the program
+ended in `P0013`. The generated `main` tells the runtime whether the program
+exports any, and such a program waits as one that called C does.
+`a_program_that_exports_a_function_waits_for_c_with_no_call_first` holds it.

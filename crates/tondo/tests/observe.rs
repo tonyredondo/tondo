@@ -4017,6 +4017,59 @@ fn a_program_with_no_descriptor_left_waits_for_a_thread_of_c() {
     assert!(said.contains("(os error 24)") && going, "{said}");
 }
 
+/// A function C calls by its symbol needs no call of C first: a program that
+/// exports one, with no descriptor left and C never called, waits for the
+/// thread of C that calls it.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_program_that_exports_a_function_waits_for_c_with_no_call_first() {
+    const CODE: &str = "#include <pthread.h>
+#include <sys/resource.h>
+#include <unistd.h>
+
+extern void called(void);
+
+static void *serves(void *nothing) {
+    usleep(700000);
+    called();
+    return nothing;
+}
+
+__attribute__((constructor)) static void begins(void) {
+    struct rlimit none = {3, 3};
+    pthread_t thread;
+    pthread_create(&thread, 0, serves, 0);
+    pthread_detach(thread);
+    setrlimit(RLIMIT_NOFILE, &none);
+}
+
+int shape(void) { return 1; }
+";
+    // `shape` is never called: it keeps the library's part in the program.
+    const PROGRAM: &str = "import std.console
+import std.env
+import std.ffi
+import std.process
+import std.sync
+
+extern fn shape(): ffi.CInt
+
+pub extern fn called() {
+    console.println(\"it called, 1\")
+    process.exit(0)
+}
+
+fn main() {
+    if env.get(\"SHAPE\").isSome() {
+        _ = unsafe { shape() }
+    }
+    _ = sync.Barrier(2).wait()
+}
+";
+    let Some(dir) = built_with_c("exports-with-no-descriptor", CODE, PROGRAM, &["--debug"]) else { return };
+    waits_for_c(&dir, &[]);
+}
+
 /// A thread of C whose first call main ended, and that has not run since to
 /// make its second, is waited for under any order: main waits again at once,
 /// before the thread is back from its wait.

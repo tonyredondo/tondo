@@ -780,7 +780,7 @@ impl Rt {
             Rt::CStringFree => ("tondo_rt_c_string_free", &[I64], &[]),
             Rt::CVariadic => ("tondo_rt_c_variadic", &[I64, I64], &[]),
             Rt::Callback => ("tondo_rt_callback", &[I64, I64, I64], &[]),
-            Rt::Main => ("tondo_rt_main", &[I64, I32, I64], &[I32]),
+            Rt::Main => ("tondo_rt_main", &[I64, I32, I64, I8], &[I32]),
             Rt::Live => ("tondo_rt_live", &[I64], &[]),
             Rt::LiveTransfer => ("tondo_rt_live_transfer", &[I64, I64, I64], &[I64]),
             Rt::LiveFree => ("tondo_rt_live_free", &[I64], &[]),

@@ -218,10 +218,12 @@ impl Codegen<'_> {
     }
 
     /// The process's `main`, which C's start calls: the runtime runs
-    /// `tondo_main` and gives its status.
+    /// `tondo_main` and gives its status. It is told whether the program
+    /// `exports` functions.
     pub(super) fn process_main(
         &mut self,
         entry: FuncId,
+        exports: bool,
         bodies: &[Body],
         context: &mut cranelift_codegen::Context,
         fbc: &mut FunctionBuilderContext,
@@ -271,7 +273,8 @@ impl Codegen<'_> {
         // The arguments, which the runtime keeps: a static executable gives
         // them to nothing else.
         let (argc, argv) = (e.fb.block_params(block)[0], e.fb.block_params(block)[1]);
-        let status = e.call_rt(Rt::Main, &[entry, argc, argv]).expect("an exit status");
+        let exports = e.fb.ins().iconst(types::I8, exports as i64);
+        let status = e.call_rt(Rt::Main, &[entry, argc, argv, exports]).expect("an exit status");
         e.fb.ins().return_(&[status]);
         e.fb.seal_all_blocks();
         let config = e.cg.module.isa().frontend_config();

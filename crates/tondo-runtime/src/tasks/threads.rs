@@ -66,14 +66,14 @@ pub(super) fn may_call_back(mut listed: impl FnMut() -> std::io::Result<Vec<u64>
     let nobody = all_known().and_then(|first| Ok(first.is_some() && all_known()? == first));
     match nobody {
         Ok(nobody) => !nobody,
-        // Not to know is not to know of nobody, unless the program never
-        // called C, which only a call gives a function to call back.
+        // Not to know is not to know of nobody, unless C has no function of
+        // the program to call.
         Err(error) => {
-            let called = super::foreign::called_c();
-            if called {
+            let known = super::foreign::known_to_c();
+            if known {
                 waits_unknown(error);
             }
-            called
+            known
         }
     }
 }

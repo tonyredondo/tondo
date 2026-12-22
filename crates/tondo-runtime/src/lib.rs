@@ -250,15 +250,18 @@ pub(crate) fn run_at_exit() {
 
 /// Runs a program: the `main` the compiler generates for an executable
 /// calls it with `tondo_main`, which runs the program's `main` and returns
-/// the process exit status. A library has neither.
+/// the process exit status, and whether the program `exports` functions for
+/// C to call. A library has neither.
 #[cfg(tondo_staticlib)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_main(
     tondo_main: unsafe extern "C" fn() -> i32,
     argc: i32,
     argv: *const *const u8,
+    exports: bool,
 ) -> i32 {
     unsafe { env::keep_arguments(argc, argv) };
+    tasks::EXPORTS.store(exports, Ordering::Relaxed);
     config::config();
     tasks::started_with();
     regions::checked::start();

@@ -41,9 +41,15 @@ pub(super) static MONITOR_LOOKS: AtomicU64 = AtomicU64::new(0);
 /// next is long, and blocks its worker.
 pub(super) const MONITOR_PERIOD: Duration = Duration::from_millis(1);
 
-/// Whether the program ever called C.
-pub(super) fn called_c() -> bool {
-    ENDED_C_CALLS.load(Ordering::SeqCst) > 0 || !CALLERS.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+/// Whether the program exports functions, which C calls by their symbols.
+pub(crate) static EXPORTS: AtomicBool = AtomicBool::new(false);
+
+/// Whether C may have a function of the program to call: one a call of C
+/// gave it, or one it calls by its symbol.
+pub(super) fn known_to_c() -> bool {
+    EXPORTS.load(Ordering::Relaxed)
+        || ENDED_C_CALLS.load(Ordering::SeqCst) > 0
+        || !CALLERS.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
 }
 
 /// This worker's calls of C, if it made any.
