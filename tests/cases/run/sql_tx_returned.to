@@ -99,3 +99,4 @@ fn main(): !sql.SqlError {
 }
 
 // expect-exit: 0
+// expect-no-replay: a recorded run has one thread, and SQLite waiting for the file on it stops the task that lets go of the file
