@@ -8397,17 +8397,22 @@ fn a_held_task_goes_on_when_its_tool_ends() {
         .unwrap();
     let mut said = BufReader::new(tool.stdout.take().unwrap());
     let mut line = String::new();
+    // The tool says the round first, which the line it stands at prints.
+    let mut round = None;
     while !line.contains("stands here") {
         line.clear();
         assert!(said.read_line(&mut line).unwrap() > 0, "a logpoint that holds its task");
+        round = round.or(line.trim().parse::<usize>().ok());
     }
-    let held = lines();
-    // Time is what is under test: a task that went on would print.
+    let round = round.expect("the round the task stands at");
+    // Time is what is under test: a task that went on would print its
+    // round. The lines of the rounds before may come only now, as a program
+    // does not deliver what it prints at once.
     std::thread::sleep(std::time::Duration::from_millis(300));
-    assert_eq!(lines(), held, "the task went on while its tool held it");
+    assert!(lines() < round, "the task went on while its tool held it at round {round}: {} lines", lines());
     unsafe { libc::kill(tool.id() as i32, libc::SIGTERM) };
     tool.wait().unwrap();
-    soon("a line of the task once its tool ended", || lines() > held);
+    soon("the line of its round once its tool ended", || lines() >= round);
     let _ = running.kill();
     let _ = running.wait();
 }
