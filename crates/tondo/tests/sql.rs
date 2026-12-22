@@ -296,19 +296,85 @@ test fiveSecondsAfterAnError {
 }
 "#;
 
-#[test]
-fn a_rollback_waits_for_its_answer() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sql-rollback");
+/// A cancellation that comes before the driver has a boundary. Nothing was
+/// sent, so the connection stays, and a transaction that began rolls back.
+const BOUNDARY: &str = r#"
+import std.sql
+import std.sync
+
+type Seen = {
+    begun: sync.Atomic[Int]
+    ended: sync.Atomic[Int]
+    closed: sync.Atomic[Int]
+    worked: sync.Atomic[Bool]
+}
+
+fn driver(seen: Seen): sql.Driver {
+    sql.Driver {
+        system: "recording"
+        placeholder: _ => "?"
+        identifier: name => name
+        place: _ => ("recording", none)
+        connect: (_: String): sql.Connection ! sql.SqlError {
+            sql.Connection {
+                run: (statement): sql.Outcome ! sql.SqlError {
+                    let begins = statement.operation == sql.Operation.Begin
+                    _ = (if begins { seen.begun } else { seen.ended }).add(1)
+                    sql.Outcome { columns: [], rows: [], affected: 0, lastId: none }
+                }
+                close: () {
+                    _ = seen.closed.add(1)
+                }
+            }
+        }
+    }
+}
+
+fn work(db: sql.Database, seen: Seen) {
+    _ = db.transaction((_: sql.Database): !sql.SqlError { seen.worked.store(true) })
+}
+
+test cancelledBeforeTheDriver {
+    let seen = Seen {
+        begun: sync.Atomic(0)
+        ended: sync.Atomic(0)
+        closed: sync.Atomic(0)
+        worked: sync.Atomic(false)
+    }
+    let db = sql.open("recording:", connections: 1, driver: driver(seen)) ?? panic("open")
+    let job = spawn work(db, seen)
+    job.cancel()
+    assert(seen.begun.load() > 0 or seen.closed.load() == 0, "closed though nothing was sent")
+    assert(not seen.worked.load() or seen.ended.load() > 0, "neither COMMIT nor ROLLBACK was sent")
+}
+"#;
+
+/// Runs the tests of a package, each of which has to pass.
+fn passes(name: &str, program: &str, options: &[&str], tests: &[&str]) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(dir.join("tondo.toml"), "[package]\nname = \"app\"\n").unwrap();
     std::fs::write(dir.join("src/main.to"), "fn main() {}\n").unwrap();
-    std::fs::write(dir.join("src/main_test.to"), ROLLBACK).unwrap();
-    let output = common::command(env!("CARGO_BIN_EXE_tondo")).arg("test").current_dir(&dir).output().unwrap();
+    std::fs::write(dir.join("src/main_test.to"), program).unwrap();
+    let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let output = command.arg("test").args(options).current_dir(&dir).output().unwrap();
     let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert!(output.status.success(), "{stdout}{stderr}");
-    assert!(stdout.contains("cancelledWhileItWaits ... ok"), "{stdout}");
-    assert!(stdout.contains("fiveSecondsAfterAnError ... ok"), "{stdout}");
+    for test in tests {
+        assert!(stdout.contains(&format!("{test} ... ok")), "{stdout}");
+    }
+}
+
+#[test]
+fn a_rollback_waits_for_its_answer() {
+    passes("sql-rollback", ROLLBACK, &[], &["cancelledWhileItWaits", "fiveSecondsAfterAnError"]);
+}
+
+/// In every order of the tasks, as the gap is a few instructions wide.
+#[test]
+fn a_boundary_never_sent_leaves_the_connection() {
+    passes("sql-boundary", BOUNDARY, &["--schedules", "all"], &["cancelledBeforeTheDriver"]);
 }
 
 /// Waits for the server of a URL to take connections, as a container that

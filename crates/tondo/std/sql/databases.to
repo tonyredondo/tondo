@@ -13,11 +13,11 @@ import std.time as __time
 // entry may set it, and clears it before returning the entry.
 type PoolEntry = {
     connection: Connection
-    reply: __sync.Atomic[Reply]
+    reply: __sync.Atomic[Int]
 }
 
 fn poolEntry(connection: Connection): PoolEntry {
-    PoolEntry { connection, reply: __sync.Atomic(Reply.Pending) }
+    PoolEntry { connection, reply: __sync.Atomic(Pending) }
 }
 
 /// A database, through a pool of connections that its copies share: tasks
@@ -348,15 +348,9 @@ fn Database.step(
             let entry = self.take()?
             let connections = self.idle
             defer {
-                let reply = match entry.reply.swap(Reply.Pending) {
-                    Reply.Pending => entry.connection.unwound()
-                    known => known
-                }
-                if reply == Reply.Sent {
-                    entry.connection.discard()
-                } else {
-                    give(connections, entry)
-                }
+                let known = entry.reply.swap(Pending)
+                let reply = if known == Pending { entry.connection.unwound() } else { known }
+                if reply == Sent { entry.connection.discard() } else { give(connections, entry) }
             }
             let outcome = (entry.connection.run)(statement)
             entry.reply.store(replyOf(outcome))

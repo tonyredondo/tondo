@@ -564,7 +564,7 @@ pub type Connection = {
     close: fn()
     /// What the driver answered to a call whose task was cancelled before
     /// it saw the answer. Without it, such a call has no known answer.
-    priv interrupted: (fn(): Reply)? = none
+    priv interrupted: (fn(): Int)? = none
     /// Whether the connection is in no transaction, where it can tell.
     priv ended: (fn(): Bool)? = none
 }

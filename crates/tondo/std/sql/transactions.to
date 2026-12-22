@@ -4,29 +4,35 @@ import std.internal.sql as sqlNative
 import std.sync as __sync
 import std.time as __time
 
+// The states here are integers, as an Atomic of an enum takes a lock. A
+// cancelled task would stop at that lock, or go on without its change.
+
 // The owner and a driver's call agree on who ends the checkout. An owner
 // that could not wait for the call leaves the connection to it.
-enum Checkout {
-    Idle
-    Running
-    Retired
-}
+const Idle: Int = 0
+
+const Running: Int = 1
+
+const Retired: Int = 2
 
 type Session = {
     connection: Connection
-    checkout: __sync.Atomic[Checkout]
+    checkout: __sync.Atomic[Int]
     serial: __sync.Semaphore
     broken: __sync.Atomic[Bool]
-    // The statement with which the database ended the transaction itself.
+    // Whether the database ended the transaction itself, and with which
+    // statement. The statement is written first and read only after.
+    over: __sync.Atomic[Bool]
     ended: __sync.Once[String]
 }
 
 fn Session.of(connection: Connection): Session {
     Session {
         connection
-        checkout: __sync.Atomic(Checkout.Idle)
+        checkout: __sync.Atomic(Idle)
         serial: __sync.Semaphore(1)
         broken: __sync.Atomic(false)
+        over: __sync.Atomic(false)
         ended: __sync.Once[String]()
     }
 }
@@ -35,22 +41,21 @@ fn Session.intact(self): !SqlError {
     if self.broken.load() {
         fail uncertain()
     }
-    match self.ended.get() {
-        some(text) => fail SqlError.of(
+    if self.over.load() {
+        fail SqlError.of(
             ErrorKind.Other,
-            "the database already ended the transaction, in `{text}`",
+            "the database already ended the transaction, in `{self.ended.get() ?? ""}`",
         )
-        none => {}
     }
 }
 
 // Whether the connection is the owner's to return or close.
 fn Session.retire(self): Bool {
-    self.checkout.swap(Checkout.Retired) == Checkout.Idle
+    self.checkout.swap(Retired) == Idle
 }
 
 fn Session.answered(self) {
-    match self.checkout.compareExchange(Checkout.Running, Checkout.Idle) {
+    match self.checkout.compareExchange(Running, Idle) {
         __sync.CompareExchange.Exchanged(_) => {}
         __sync.CompareExchange.Mismatch(_) => self.connection.discard()
     }
@@ -88,28 +93,30 @@ const Savepoint: Int = 2
 
 const Call: Int = 4
 
-enum Reply {
-    Pending
-    Sent
-    Accepted
-    Rejected
-}
+// What a driver answered to a call.
+const Pending: Int = 0
+
+const Sent: Int = 1
+
+const Accepted: Int = 2
+
+const Rejected: Int = 3
 
 // The answer to a call that returned.
-fn replyOf(result: Outcome ! SqlError): Reply {
+fn replyOf(result: Outcome ! SqlError): Int {
     match result {
-        ok(_) => Reply.Accepted
-        err(error) if error.kind == ErrorKind.Connection => Reply.Sent
-        err(_) => Reply.Rejected
+        ok(_) => Accepted
+        err(error) if error.kind == ErrorKind.Connection => Sent
+        err(_) => Rejected
     }
 }
 
 // The answer to a call that a cancellation, a deadline or a panic
 // unwound. SQLite's calls always end, so the driver has it.
-fn Connection.unwound(self): Reply {
+fn Connection.unwound(self): Int {
     match self.interrupted {
         some(reply) => reply()
-        none => Reply.Sent
+        none => Sent
     }
 }
 
@@ -130,7 +137,7 @@ type Lease = {
     finished: __sync.Mutex[Sender[Unit]]
     idle: Receiver[Unit]
     control: Bool
-    reply: __sync.Atomic[Reply]
+    reply: __sync.Atomic[Int]
 }
 
 fn Session.lease(self, depth: Int, control: Bool): Lease {
@@ -142,7 +149,7 @@ fn Session.lease(self, depth: Int, control: Bool): Lease {
         finished: __sync.Mutex(finished)
         idle
         control
-        reply: __sync.Atomic(Reply.Pending)
+        reply: __sync.Atomic(Pending)
     }
 }
 
@@ -218,32 +225,32 @@ fn Lease.run(self, statement: Statement): Outcome ! SqlError {
         permit.release()
     }
     session.intact()?
-    if self.control {
-        match self.reply.compareExchange(Reply.Pending, Reply.Sent) {
-            __sync.CompareExchange.Exchanged(_) => {}
-            __sync.CompareExchange.Mismatch(_) => fail expired()
-        }
-    }
-    match session.checkout.compareExchange(Checkout.Idle, Checkout.Running) {
+    match session.checkout.compareExchange(Idle, Running) {
         __sync.CompareExchange.Exchanged(_) => {}
         __sync.CompareExchange.Mismatch(_) => fail expired()
     }
     defer session.answered()
-    let reply = __sync.Atomic(Reply.Pending)
-    defer {
-        let answer = match reply.load() {
-            Reply.Pending => session.connection.unwound()
-            known => known
+    // From here to the driver nothing can stop a cancelled task.
+    if self.control {
+        match self.reply.compareExchange(Pending, Sent) {
+            __sync.CompareExchange.Exchanged(_) => {}
+            __sync.CompareExchange.Mismatch(_) => fail expired()
         }
-        if answer == Reply.Sent {
+    }
+    let reply = __sync.Atomic(Pending)
+    defer {
+        let known = reply.load()
+        let answer = if known == Pending { session.connection.unwound() } else { known }
+        if answer == Sent {
             session.broken.store(true)
         } else if self.control {
             self.reply.store(answer)
         }
         // Only a boundary that was accepted ends it on purpose.
-        let meant = self.control and answer == Reply.Accepted
+        let meant = self.control and answer == Accepted
         if not meant and session.connection.over() {
             _ = session.ended.getOrInit(() => statement.text)
+            session.over.store(true)
         }
     }
     let result = (session.connection.run)(statement)
@@ -258,7 +265,7 @@ fn Database.control(
     session: Session,
     operation: Operation,
     text: String,
-    phase: __sync.Atomic[Phase]? = none,
+    phase: __sync.Atomic[Int]? = none,
 ): !SqlError {
     let lease = session.lease(0, true)
     // An error or panic from middleware can follow a successful next.
@@ -267,28 +274,31 @@ fn Database.control(
         match phase {
             some(state) => {
                 let opening = operation == Operation.Begin
-                match lease.reply.load() {
-                    Reply.Accepted => state.store(
-                        if opening { Phase.Active } else { Phase.Finished },
-                    )
-                    Reply.Sent => session.broken.store(true)
-                    _ => state.store(if opening { Phase.Finished } else { Phase.Active })
+                let reply = lease.reply.load()
+                if reply == Sent {
+                    session.broken.store(true)
+                } else {
+                    state.store(if opening == (reply == Accepted) { Active } else { Finished })
                 }
             }
             none => {}
         }
     }
     match self.answer(lease, operation, text, phase.isNone()) {
-        err(error) if operation == Operation.Commit => match lease.reply.load() {
-            Reply.Accepted => {
+        err(error) => {
+            let reply = lease.reply.load()
+            if operation == Operation.Commit and reply == Accepted {
                 let what = if text == "COMMIT" { "transaction" } else { "savepoint" }
                 fail error with { message: "{error.message}. The {what} was committed" }
             }
-            Reply.Sent if error.kind != ErrorKind.Connection => fail uncertain()
-            _ => fail error
+            if operation == Operation.Commit and
+                reply == Sent and
+                error.kind != ErrorKind.Connection {
+                fail uncertain()
+            }
+            fail error
         }
-        err(error) => fail error
-        ok(_) if lease.reply.load() != Reply.Accepted => fail uncertain()
+        ok(_) if lease.reply.load() != Accepted => fail uncertain()
         ok(_) => {}
     }
 }
@@ -318,16 +328,18 @@ fn Database.answer(
     lease.drain()
 }
 
-enum Phase {
-    Starting
-    Active
-    Committing
-    Finished
-}
+// How far a transaction or a savepoint went.
+const Starting: Int = 0
+
+const Active: Int = 1
+
+const Committing: Int = 2
+
+const Finished: Int = 3
 
 fn Database.undo(self, lease: Lease, point: String): !SqlError {
     lease.drain()
-    if lease.session.ended.isReady() {
+    if lease.session.over.load() {
         return
     }
     if lease.depth == 0 {
@@ -345,24 +357,24 @@ fn Database.scoped[T: ~Copy](
     work: fn(Database): T ! SqlError,
 ): T ! SqlError {
     let lease = session.lease(depth, false)
-    let phase = __sync.Atomic(Phase.Starting)
+    let phase = __sync.Atomic(Starting)
     let point = "tondo_{depth}"
     let database = self
     // An unconfirmed begin, commit or rollback retires the connection.
     // In particular a commit that may have reached the server is never retried.
     defer {
-        if phase.load() != Phase.Finished {
+        if phase.load() != Finished {
             session.broken.store(true)
         }
     }
     defer {
         lease.seal()
-        if phase.load() == Phase.Active {
+        if phase.load() == Active {
             // Keep the original error, panic or cancellation. A failed
             // cleanup leaves the phase unfinished for the guard above.
             _ = cleaned(
                 () => if database.undo(lease, point).isOk() {
-                    phase.store(Phase.Finished)
+                    phase.store(Finished)
                 },
             )
         }
@@ -374,7 +386,7 @@ fn Database.scoped[T: ~Copy](
     lease.drain()
     session.intact()?
     let commit = if depth == 0 { "COMMIT" } else { "RELEASE SAVEPOINT {point}" }
-    phase.store(Phase.Committing)
+    phase.store(Committing)
     self.control(session, Operation.Commit, commit, phase)?
     value
 }
