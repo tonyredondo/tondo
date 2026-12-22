@@ -84,11 +84,15 @@ pub(super) fn wait_pinned(task: *mut Task) {
     }
     // One worker has no other to run what it waits for: a thread stands in
     // for it meanwhile. A call of C's on that thread's stack needs the
-    // workers to run what it waits for, and its thread is one that waits.
+    // workers to run what it waits for. Either thread may be one of C's,
+    // which cannot call while it waits.
     let standing_in = exploring().is_some().then(|| stand_in(state));
     let native = unsafe { (*task).native };
     if native {
         start_workers();
+    }
+    let of_c = native || standing_in.is_some();
+    if of_c {
         kept().cannot_call();
     }
     // Waiting, the thread runs no Tondo code that a collection could meet.
@@ -118,7 +122,7 @@ pub(super) fn wait_pinned(task: *mut Task) {
         crate::replay::waited();
     }
     drop(outside);
-    if native {
+    if of_c {
         kept().may_call();
     }
     enter_tondo();

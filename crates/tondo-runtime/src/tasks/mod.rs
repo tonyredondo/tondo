@@ -294,8 +294,9 @@ struct ForeignCall {
     state: AtomicU8,
     lock: Mutex<()>,
     finished: Condvar,
-    /// The thread of C's, which cannot call back while it waits.
-    kept: &'static Kept,
+    /// The thread of C's, which cannot call back while it waits: in a drawn
+    /// order or a recording, and not in a library, which judges no deadlock.
+    waits: Option<&'static Kept>,
 }
 
 const CALL_RUNS: u8 = 0;
@@ -313,7 +314,9 @@ impl ForeignCall {
         let _locked = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         // From here on it may call again, before it runs to do so: when it
         // said so itself as it ran, a look before that called a deadlock.
-        self.kept.may_call();
+        if let Some(kept) = self.waits {
+            kept.may_call();
+        }
         self.state.store(CALL_DONE, Ordering::Release);
         self.finished.notify_one();
     }

@@ -563,7 +563,7 @@ pub unsafe extern "C" fn tondo_rt_callback(
         state: AtomicU8::new(CALL_RUNS),
         lock: Mutex::new(()),
         finished: Condvar::new(),
-        kept,
+        waits: exploring().is_some().then_some(kept),
     };
     let task = new_task(
         std::ptr::null_mut(),
@@ -597,7 +597,7 @@ pub unsafe extern "C" fn tondo_rt_callback(
         // The one worker may have ended: this thread runs what it waits for.
         // Nor can it call back until the call ends, which says so and that
         // it is done under the lock. In a library no deadlock is judged.
-        if exploring().is_some() {
+        if let Some(kept) = call.waits {
             let (locked, waits) = wait();
             if waits {
                 kept.cannot_call();

@@ -14688,3 +14688,13 @@ a microsecond where `gettid` takes a quarter of one; from `gettid` where
 that link cannot be read, as before Linux 3.17.
 `a_deadlock_is_said_in_a_namespace_of_other_numbers` gives the threads such
 numbers.
+
+**Held by another task as its call ends.** In a drawn order or a recording,
+the thread of C whose call waits runs the program's tasks meanwhile. One of
+them may call C, be called back and wait there, which holds that thread
+under it; then the thread's own call ended, and that took the thread from
+the known, though it stood there still, and every later look found one of
+C's that may call. A thread now counts the waits that hold it, its call's
+and those of the tasks that wait on it, and may call once none does.
+`a_thread_of_c_held_by_another_task_as_its_call_ends_hides_no_deadlock` runs
+twenty orders of it.

@@ -38,7 +38,7 @@ fn known() -> Option<Vec<u64>> {
     // look has the scheduler's lock.
     known.extend(STARTED_THREADS.try_lock().ok()?.iter().map(|started| started.number.load(Ordering::SeqCst)));
     let every = EVERY_KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    known.extend(every.iter().map(|&kept| unsafe { &*(kept as *const Kept) }.waits_as.load(Ordering::SeqCst)));
+    known.extend(every.iter().map(|&kept| unsafe { &*(kept as *const Kept) }.cannot_call_as()));
     drop(every);
     // Of one that has not begun or does not wait: no thread's, which the
     // system's list may give for one it could not name.
@@ -136,18 +136,27 @@ impl Kept {
         (next, self.shard)
     }
 
-    /// This thread of C's waits for its call's task: it cannot call back
-    /// from now, until `may_call`.
+    /// This thread waits for a task of its own: it cannot call back from
+    /// now, until as many `may_call`.
     pub(super) fn cannot_call(&self) {
-        if self.number.get() == 0 {
-            self.number.set(thread_id());
+        if self.number.load(Ordering::Relaxed) == 0 {
+            self.number.store(thread_id(), Ordering::Relaxed);
         }
-        self.waits_as.store(self.number.get(), Ordering::SeqCst);
+        self.waiting.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Its task was notified or ended, on whichever thread.
+    /// That task was notified or ended, on whichever thread.
     pub(super) fn may_call(&self) {
-        self.waits_as.store(0, Ordering::SeqCst);
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// The number the system lists it under while it cannot call back, and
+    /// 0 otherwise.
+    fn cannot_call_as(&self) -> u64 {
+        match self.waiting.load(Ordering::SeqCst) {
+            0 => 0,
+            _ => self.number.load(Ordering::Relaxed),
+        }
     }
 
     /// This thread's block for a call of C's that runs on its stack, made
@@ -653,11 +662,13 @@ pub(crate) struct Kept {
     pub(super) calling: AtomicBool,
     /// The numbers its calls take next, from a run the others do not.
     ids: Cell<(u64, u64)>,
-    /// The number the system lists it under while it is a thread of C's that
-    /// waits for its call's task, which cannot call back meanwhile
-    /// (`known`), and 0 otherwise; and that number, once it waited.
-    waits_as: AtomicU64,
-    number: Cell<u64>,
+    /// How many waits for a task of its own hold it, during which it cannot
+    /// call back (`known`), and the number the system lists it under, once
+    /// it waited. More than one in a drawn order or a recording, where a
+    /// thread whose call waits runs the others: one of them may wait on it,
+    /// inside C, as that call ends.
+    waiting: AtomicU32,
+    number: AtomicU64,
     /// Its shard of the registry (`native`).
     shard: u8,
     /// What its `Worker` was given as it ran Tondo code, which it gives
@@ -706,8 +717,8 @@ pub(crate) fn kept() -> &'static Kept {
             call: Cell::new(std::ptr::null_mut()),
             calling: AtomicBool::new(false),
             ids: Cell::new((0, 0)),
-            waits_as: AtomicU64::new(0),
-            number: Cell::new(0),
+            waiting: AtomicU32::new(0),
+            number: AtomicU64::new(0),
             shard: (SHARD_TURN.fetch_add(1, Ordering::Relaxed) % SHARDS) as u8,
             // What the thread was given before this.
             runner: Cell::new(worker(|w| w.runner.get())),
@@ -953,13 +964,28 @@ mod tests {
             state: CALL_WAITED.into(),
             lock: Default::default(),
             finished: Default::default(),
-            kept,
+            waits: Some(kept),
         };
         let look = || super::may_call_back(|| Ok(vec![super::thread_id()]));
         kept.cannot_call();
         in_time(|| !look());
         call.end();
         assert!(call.done() && look());
+    }
+
+    /// A thread that waits for its call runs the others in a drawn order,
+    /// and one of them may wait on it inside C: it may call once both waits
+    /// ended, whichever does first.
+    #[test]
+    fn a_thread_that_waits_twice_may_call_once_neither_does() {
+        let kept = super::kept();
+        let look = || super::may_call_back(|| Ok(vec![super::thread_id()]));
+        kept.cannot_call();
+        kept.cannot_call();
+        kept.may_call();
+        in_time(|| !look());
+        kept.may_call();
+        assert!(look());
     }
 
     /// What a thread gave back as it ended is not its own for a call of the

@@ -4040,6 +4040,84 @@ fn main() {
     }
 }
 
+/// In a drawn order the thread of C whose call waits runs the program's
+/// tasks, and one of them calls C, is called back and waits there, on that
+/// thread, as its own call ends: it cannot call back all the same, and the
+/// deadlock the tasks are left in is said.
+#[test]
+fn a_thread_of_c_held_by_another_task_as_its_call_ends_hides_no_deadlock() {
+    const CODE: &str = "#include <pthread.h>
+
+static void (*late)(void *);
+static void *first, *second;
+
+static void *calls(void *given) {
+    late(first);
+    late(second);
+    return given;
+}
+
+void start(void (*call)(void *), void *begun, void *ended) {
+    pthread_t thread;
+    late = call;
+    first = begun;
+    second = ended;
+    pthread_create(&thread, 0, calls, 0);
+    pthread_detach(thread);
+}
+
+void through(void (*call)(void *), void *context) { call(context); }
+";
+    const PROGRAM: &str = "import std.console
+import std.ffi
+import std.sync
+import std.time
+
+extern fn start(call: extern fn(Pointer[ffi.Void]?), begun: Pointer[ffi.Void]?, ended: Pointer[ffi.Void]?)
+extern fn through(call: extern fn(Pointer[ffi.Void]?), context: Pointer[ffi.Void]?)
+
+unsafe fn called(context: Pointer[ffi.Void]?) {
+    match context {
+        some(data) => _ = ffi.fromContext[sync.Barrier](data).wait()
+        none => {}
+    }
+}
+
+fn waits_in_c(never: sync.Barrier) {
+    unsafe { through(called, ffi.context(never)) }
+}
+
+fn main() {
+    let begun = sync.Barrier(2)
+    let ended = sync.Barrier(2)
+    let never = sync.Barrier(100)
+    unsafe { start(called, ffi.context(begun), ffi.context(ended)) }
+    _ = begun.wait()
+    let one = spawn waits_in_c(never)
+    let two = spawn waits_in_c(never)
+    let three = spawn waits_in_c(never)
+    time.sleep(time.milliseconds(50))
+    _ = ended.wait()
+    console.println(\"the call of C ended\")
+    _ = never.wait()
+    _ = one.wait()
+    _ = two.wait()
+    _ = three.wait()
+}
+";
+    let Some(dir) = built_with_c("held-by-another", CODE, PROGRAM, &["--debug"]) else { return };
+    std::thread::scope(|scope| {
+        for first in 0..4 {
+            let dir = &dir;
+            scope.spawn(move || {
+                (0..5).for_each(|n| {
+                    says_a_deadlock(dir, &[("TONDO_RT_SCHEDULE", &format!("{:x}", 7919 * (4 * n + first + 1)))])
+                })
+            });
+        }
+    });
+}
+
 /// A replay whose program writes fewer bytes than the recording says the
 /// call wrote ends there, saying so, where the program cut its buffer at
 /// the recorded count and panicked inside the standard library; the end,
