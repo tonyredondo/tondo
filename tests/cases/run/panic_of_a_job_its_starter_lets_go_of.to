@@ -1,0 +1,40 @@
+// The function that started a job ends, cancelled with the program, while the
+// cleanups of a panic of that job run: they are not cancelled, and whoever
+// waits for the job goes on once they end (language 11.11).
+import std.console
+import std.time
+
+fn fails(stopped: Receiver[Bool]) {
+    defer {
+        // A wait that a cancellation would end at once.
+        time.sleep(time.milliseconds(200))
+        console.println("the job cleaned")
+    }
+    defer {
+        _ = stopped.receive()
+        // What follows has its five seconds, on a slow machine too.
+        _ = within time.minutes(1) { time.sleep(time.milliseconds(1)) }
+    }
+    panic("the first")
+}
+
+fn starts() {
+    let (stops, stopped) = channel[Bool](1)
+    let job = spawn fails(stopped)
+    defer {
+        stops.send(true)
+    }
+    time.sleep(time.hours(1))
+    job.wait()
+}
+
+fn main() {
+    defer {
+        console.println("its starter ended")
+    }
+    starts()
+}
+
+// expect-panic: P0008
+// expect-stdout: the job cleaned
+// expect-stdout: its starter ended

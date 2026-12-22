@@ -177,6 +177,9 @@ pub(crate) struct Task {
     /// of a `recover` left before that, under the grace of a `within`, is
     /// left as if nothing cancelled its task.
     pub(crate) cut: u64,
+    /// Its own panic ends the program: its cleanups have the time that the end
+    /// gives them, and only a signal cancels it (`cancel_task`).
+    pub(crate) ends: AtomicBool,
     /// It shows its contexts for a log: a `Display` of theirs that logs too
     /// shows none. The task's, not the thread's, as one may wait meanwhile.
     pub(crate) showing: bool,
@@ -886,6 +889,7 @@ fn new_task(
         cancelled: AtomicBool::new(false),
         deferring: 0,
         cut: 0,
+        ends: AtomicBool::new(false),
         showing: false,
         again: AtomicBool::new(false),
         waiting: std::ptr::null(),

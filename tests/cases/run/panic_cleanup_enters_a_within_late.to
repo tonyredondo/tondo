@@ -1,0 +1,36 @@
+// A cleanup of the task that panicked waits for what the cleanup of another
+// gives, which that one does once it is cancelled, at five seconds: the next
+// one enters a `within` then, with no other task left, and has all of it
+// (language 11.11). Before, the program ended inside it.
+import std.console
+import std.time
+
+fn other(started: Sender[Bool], stops: Sender[Bool]) {
+    defer {
+        console.println("the other cleaned")
+        stops.send(true)
+    }
+    started.send(true)
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let (stops, stopped) = channel[Bool](1)
+    let (started, starts) = channel[Bool](1)
+    spawn detached other(started, stops)
+    _ = starts.receive()
+    defer {
+        // Time is what is under test: past the second of the tasks that the
+        // end cancels.
+        let sent = within time.minutes(1) { time.sleep(time.seconds(3)) }
+        console.println("flushed: {sent.isOk()}")
+    }
+    defer {
+        _ = stopped.receive()
+    }
+    panic("the first")
+}
+
+// expect-panic: P0008
+// expect-stdout: the other cleaned
+// expect-stdout: flushed: true

@@ -1,7 +1,7 @@
 //! `TONDO_RT_STALLS`, a seed, with `TONDO_CHECK_SCHEDULER` (toolchain 7.17):
 //! one thread at a time stops where the seed says, as a busy machine
 //! deschedules one thread while the others run, where the cases' runner
-//! stops every thread at once (`TONDO_CASES_STALLS`). Thirteen places, none on
+//! stops every thread at once (`TONDO_CASES_STALLS`). Fourteen places, none on
 //! the path a task's wake takes: the monitor before it looks, the monitor
 //! between reading a held worker's count and marking it, a worker that
 //! took a task from the queue every worker takes from, or from another
@@ -15,8 +15,9 @@
 //! breakpoint, once its tool heard of it, before it waits to be told, a
 //! thread of the runtime that did its work, before it leaves their list, one
 //! whose statement SQLite ran, before it asks whether that ended the
-//! transaction, and the worker of a recorded run, once it took the signals
-//! that came, before it takes the queue.
+//! transaction, the main thread, once every task of a program that ends
+//! early ran its cleanups, before it says so, and the worker of a recorded
+//! run, once it took the signals that came, before it takes the queue.
 //! Each thread stops three times at most.
 //!
 //! With `TONDO_RT_STALLS_NOTE`, a directory, the monitor leaves there an
@@ -96,10 +97,14 @@ pub(crate) enum Point {
     /// turn, before it takes the queue's lock, under which it may sleep: one
     /// kept meanwhile finds nobody asleep to wake (`signals::more_come`).
     Turn,
+    /// The main thread, once it saw every task of a program that a panic or a
+    /// signal ends gone, before it says so (`ending::CLEANED`): the thread
+    /// that ends such a program looks meanwhile.
+    Cleaned,
 }
 
 /// Every point, in order.
-const POINTS: [Point; 13] = [
+const POINTS: [Point; 14] = [
     Point::Look,
     Point::Mark,
     Point::Take,
@@ -113,6 +118,7 @@ const POINTS: [Point; 13] = [
     Point::End,
     Point::Ended,
     Point::Turn,
+    Point::Cleaned,
 ];
 
 impl Point {
@@ -124,8 +130,8 @@ impl Point {
     /// the network at a pick now and then, a task takes a place of a limit
     /// now and then, one is woken for a place now and then, one stops at a
     /// breakpoint seldom, a thread ends once, a statement ends in a
-    /// transaction now and then, and a recorded run, whose turns are many,
-    /// draws no stop.
+    /// transaction now and then, a recorded run, whose turns are many, draws
+    /// no stop, and a program ends once.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -141,6 +147,7 @@ impl Point {
             Point::End => 4,
             Point::Ended => 8,
             Point::Turn => 8,
+            Point::Cleaned => 4,
         }
     }
 
@@ -160,6 +167,7 @@ impl Point {
             Point::End => "end",
             Point::Ended => "ended",
             Point::Turn => "turn",
+            Point::Cleaned => "cleaned",
         }
     }
 }

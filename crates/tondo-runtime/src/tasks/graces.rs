@@ -9,9 +9,10 @@
 //! `within` ends it says that time from then on, for the code that follows:
 //! the rest of that cleanup, the next one, or another task's that waited for
 //! this. It runs out by itself, so nothing clears it: whoever takes the slot
-//! next finds it at most `PANIC_GRACE` ahead. In a program that does not end,
-//! what follows is code as any other, and a `within` that ended leaves no
-//! time: a task that goes on, as one that serves, would put the end off.
+//! next finds it at most `PANIC_GRACE` ahead. Only a task that unwinds for
+//! good, cancelled or with the panic that ends the program, leaves that time:
+//! what follows a `within` in the `defer` of one that goes on is code as any
+//! other, and one that serves would put the end off.
 
 use super::*;
 
@@ -36,8 +37,17 @@ fn layout(block: usize) -> std::alloc::Layout {
 
 /// The task's word; made, if it is not, when `make` says so.
 fn word(task: &Task, make: bool) -> Option<&'static AtomicU64> {
-    let (block, at) = place(task.slot);
-    let words = &WORDS[task.shard as usize][block];
+    word_of(slot(task), make)
+}
+
+/// The shard and the slot of a task, which name its word once it is gone.
+pub(super) fn slot(task: &Task) -> (u8, usize) {
+    (task.shard, task.slot)
+}
+
+fn word_of((shard, slot): (u8, usize), make: bool) -> Option<&'static AtomicU64> {
+    let (block, at) = place(slot);
+    let words = &WORDS[shard as usize][block];
     let mut start = words.load(Ordering::Acquire);
     if start.is_null() {
         if !make {
@@ -69,20 +79,43 @@ fn now() -> Instant {
     Instant::now()
 }
 
+/// Whether the task unwinds for good, and does no more than its cleanups.
+fn unwinds(task: &Task) -> bool {
+    task.cancelled.load(Ordering::SeqCst) || task.ends.load(Ordering::SeqCst)
+}
+
 /// A `within` of a cleanup of the task started or ended. One entered past
 /// the deadline of another around it has that one, which is over: the time
 /// after it counts from now, and so never takes back what was given before.
-/// The last one that ends leaves time to what is waited for (`ends_with`).
+/// The last one that ends leaves time to the cleanups of a task that unwinds
+/// for good.
 pub(super) fn say(task: &Task) {
     let last = task.withins.iter().filter(|within| within.gives()).map(|within| within.at).max();
     if let Some(word) = word(task, true) {
         let now = now();
         let said = match last {
-            None if !ends_with(task) => 0,
+            None if !unwinds(task) => 0,
             last => after(last.map_or(now, |last| last.max(now))),
         };
         word.store(said, Ordering::SeqCst);
     }
+}
+
+/// While `wait` waits for the end of the task of `other`, which the running
+/// task cancelled, this one has the time of that one's cleanups besides its
+/// own, if it unwinds for good: as it says as the wait begins, and then what
+/// it left. That is no more than `PANIC_GRACE` from its end, whatever a task
+/// that took its slot since says.
+pub(super) fn waiting_for(other: Option<(u8, usize)>, wait: impl FnOnce()) {
+    let words = other.and_then(|other| {
+        let task = unsafe { current().as_ref() }.filter(|task| unwinds(task))?;
+        Some((word(task, true)?, word_of(other, true)?))
+    });
+    let Some((own, theirs)) = words else { return wait() };
+    let before = own.load(Ordering::SeqCst);
+    own.fetch_max(theirs.load(Ordering::SeqCst), Ordering::SeqCst);
+    wait();
+    own.store(before.max(theirs.load(Ordering::SeqCst).min(after(now()))), Ordering::SeqCst);
 }
 
 /// The task finishes where it is, with no end for the `within`s it runs.

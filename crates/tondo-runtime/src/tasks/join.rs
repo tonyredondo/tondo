@@ -480,11 +480,12 @@ pub(super) unsafe fn cancel_join(join: *mut JoinObject) {
     unsafe {
         let j = &mut *join;
         lock(&j.lock);
-        if !j.done {
+        let running = (!j.done).then(|| {
             cancel_task(j.task);
-        }
+            graces::slot(&*j.task)
+        });
         unlock(&j.lock);
-        finish(join, true);
+        graces::waiting_for(running, || _ = finish(join, true));
     }
 }
 

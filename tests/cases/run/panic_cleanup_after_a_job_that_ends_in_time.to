@@ -1,0 +1,38 @@
+// As panic_cleanup_after_a_job_it_cancelled.to, with a `within` of the job
+// that ends just before the five seconds: what follows it has five seconds
+// more all the same (language 11.11).
+import std.console
+import std.time
+
+fn worker(started: Sender[Bool]) {
+    defer {
+        // Time is what is under test: a little less than the five seconds.
+        let sent = within time.minutes(1) { time.sleep(time.seconds(4)) }
+        console.println("the worker flushed: {sent.isOk()}")
+    }
+    started.send(true)
+    time.sleep(time.hours(1))
+}
+
+fn fails() {
+    defer {
+        time.sleep(time.milliseconds(2500))
+        console.println("the state is saved")
+    }
+    let (started, starts) = channel[Bool](1)
+    let job = spawn worker(started)
+    _ = starts.receive()
+    defer {
+        job.cancel()
+    }
+    panic("the first")
+}
+
+fn main() {
+    spawn detached fails()
+    time.sleep(time.hours(1))
+}
+
+// expect-panic: P0008
+// expect-stdout: the worker flushed: true
+// expect-stdout: the state is saved

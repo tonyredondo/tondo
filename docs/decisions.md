@@ -15071,9 +15071,30 @@ it there.
 
 From when they are cancelled the others have what is left of the five
 seconds, and one second at least, for a cleanup to reach its `within` or do
-what is short. A `within` that they had ended before leaves them nothing:
-what followed it was code as any other. When only the cleanups that had
-their time are left, the program ends at once.
+what is short. One of the task that panicked, which waited for what a
+cleanup of theirs gives, has that second too.
+
+What follows a `within` has its five seconds in a task that unwinds for
+good: cancelled, or with a panic that ends the program. In one that goes on,
+what follows the `within` of a `defer` is code as any other, and leaves no
+time. Nothing cancels a task whose own panic ends the program, but a signal:
+not the end of the function that started it, `main`'s too, nor another
+panic. It unwinds already, and time alone bounds its cleanups, whichever
+task panicked first. So a program in which one of them never ends may last
+five seconds past the last `within` of the others, where it could end as
+soon as they do: from outside, a cleanup that hangs and one that is about to
+go on look the same.
+
+A cleanup that waits for a task it cancelled takes over the time that this
+one leaves, so that a job which the next cleanup starts, and waits for, has
+the five seconds that follow the `within` of that task. Two limits are left.
+The time is taken as the wait begins and as it ends, not in between: a job
+that the cleanup started before the wait, and which still runs at five
+seconds, is cancelled then with the others, though the `within` of the one
+waited for goes on. The `within` that such a cleanup enters itself holds
+both. And a cleanup that waits for the value of a job that the end cancelled
+gets none: that cancels its task, as anywhere (11.15), so the plain waits of
+its cleanups end at once from there, and those in a `within` do not.
 
 The clock does not run while a debugger holds a task of the program: stopped
 in a cleanup for longer than that, one goes on to its end. It ran before
@@ -15097,8 +15118,14 @@ panic_cleanup_that_never_ends.to, panic_cleanups_share_their_time.to,
 panic_of_a_job_whose_waiter_never_ends.to, panic_cleanup_has_its_within.to,
 panic_cleanup_shares_its_work_out.to, panic_ends_a_program_that_goes_on.to,
 panic_cleanup_waits_for_another_s.to, panic_others_clean_after_its_time.to,
+panic_cleanup_after_a_job_it_cancelled.to,
+panic_cleanup_after_a_job_that_ends_in_time.to,
+panic_cleanup_starts_a_job_after_another.to,
+panic_cleanup_enters_a_within_late.to, panic_of_two_tasks_with_a_within.to,
+panic_of_a_job_its_starter_lets_go_of.to,
 panic_no_cleanup_ends.to and panic_cleanup_deadlock.to hold it. For the
 debugger, `a_debugger_holds_the_time_of_the_cleanups` and
 `a_pause_that_stops_no_task_holds_no_time` do, and for the output
-`a_cleanup_that_nobody_reads_does_not_keep_the_program` and
-`the_output_left_after_a_panic_waits_for_its_reader`.
+`a_cleanup_that_nobody_reads_does_not_keep_the_program`,
+`the_output_left_after_a_panic_waits_for_its_reader` and
+`the_output_left_past_the_time_waits_for_its_reader`.

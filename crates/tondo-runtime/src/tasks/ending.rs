@@ -23,9 +23,6 @@ const PACE: Duration = Duration::from_millis(10);
 /// cancels its tasks.
 pub(super) static ENDING: AtomicUsize = AtomicUsize::new(usize::MAX);
 
-/// The task whose panic ends the program, by its id, or 0.
-static ENDED_BY: AtomicU64 = AtomicU64::new(0);
-
 /// When the program that ends cancelled its tasks, in nanoseconds after
 /// `EPOCH`, or 0.
 static CANCELLED_AT: AtomicU64 = AtomicU64::new(0);
@@ -33,12 +30,6 @@ static CANCELLED_AT: AtomicU64 = AtomicU64::new(0);
 /// Every task ran its cleanups. What is left is the end of any program, which
 /// waits for whoever reads its output, and which nothing cuts.
 static CLEANED: AtomicBool = AtomicBool::new(false);
-
-/// Whether what follows a `within` of the task is what a program that ends
-/// waits for: its tasks are cancelled, or its panic ends it.
-pub(super) fn ends_with(task: &Task) -> bool {
-    ENDING.load(Ordering::SeqCst) != usize::MAX || ENDED_BY.load(Ordering::SeqCst) == task.id
-}
 
 /// When a program that ends may stop waiting for its cleanups: `PANIC_GRACE`
 /// after `from`, `LEAST` after it cancelled its tasks, or what the `within`s
@@ -67,11 +58,13 @@ fn wait_until(held: &mut Duration, pace: Duration, by: impl Fn() -> Instant, don
 }
 
 /// After a panic, or a test's skip, ran its task's cleanups (11.11): cancels
-/// every other task, which runs its own `defer`s at its next wait, and
-/// finishes this one. The process then ends with `status` once the main
-/// task has finished and the other tasks with it, or at `cleaned_by`.
+/// every other task, which runs its own `defer`s at its next wait, but for
+/// those whose panic ends it too, and finishes this one. The process then
+/// ends with `status` once the main task has finished and the other tasks
+/// with it, or at `cleaned_by`.
 pub(crate) fn end_all(status: i32) -> ! {
-    abandon(status);
+    ends_now(status);
+    end_others(status);
     let me = current();
     if me.is_null() {
         CLEANED.store(true, Ordering::SeqCst);
@@ -118,12 +111,22 @@ pub(crate) fn end_all(status: i32) -> ! {
     runtime_fault("a finished task resumed")
 }
 
+/// The panic of the running task ends the program: nothing but a signal
+/// cancels the task from here on, and its cleanups, which come next, have
+/// their time (`count_down`).
+pub(crate) fn ends_in_panic() {
+    if let Some(task) = unsafe { current().as_ref() } {
+        task.ends.store(true, Ordering::SeqCst);
+    }
+    count_down(crate::PANIC_EXIT_CODE);
+}
+
 /// The program ends, with `status`: its cleanups have their time from here,
 /// the first call, and the process ends anyway at `cleaned_by`. A panic calls
-/// it before the cleanups of its own task, which come before `abandon`: until
+/// it before the cleanups of its own task, which come before `end_all`: until
 /// then no other task is cancelled, and one where every task waits is told.
 /// Says whether the time runs: with no thread to be had, it does not.
-pub(crate) fn count_down(status: i32) -> bool {
+fn count_down(status: i32) -> bool {
     static STARTED: AtomicBool = AtomicBool::new(false);
     // Read here, a call of the program's, and not first by the thread below,
     // which a replay does not have.
@@ -131,46 +134,48 @@ pub(crate) fn count_down(status: i32) -> bool {
     if STARTED.swap(true, Ordering::SeqCst) {
         return true;
     }
-    let task = unsafe { current().as_ref() };
-    let id = task.map_or(0, |task| task.id);
-    ENDED_BY.store(id, Ordering::SeqCst);
     // The program ends after a while, unless it replays a recording, which
     // ends where the recording does.
     if crate::replay::replaying() {
         return true;
     }
     let _outside = crate::replay::Outside::enter();
-    let own = task.map(graces::of);
+    let own = unsafe { current().as_ref() }.map(graces::of);
     let from = Instant::now();
-    let started = try_spawn_thread(Some(64 * 1024), move || watch(status, id, own, from)).is_ok();
+    let started = try_spawn_thread(Some(64 * 1024), move || watch(status, own, from)).is_ok();
     STARTED.store(started, Ordering::SeqCst);
     started
 }
 
 /// Ends the program when its cleanups have had their time, counted `from`
-/// then. That of the task whose panic ends it, `ended_by`, comes first, with
-/// what its `within`s say in `own`. Once it is over the others are cancelled,
-/// if that task has not ended and done it: from there no task goes on that is
-/// not at its cleanups. Cancelled sooner, a job that a cleanup of that task
-/// started and waits for would be cut.
-fn watch(status: i32, ended_by: u64, own: Option<&'static AtomicU64>, from: Instant) {
+/// then. That of the first task whose panic ends it comes first, with what
+/// its `within`s say in `own`. Once it is over the others are cancelled, if
+/// that task has not ended and done it: from there no task goes on that is
+/// not at its cleanups, and no `within` but theirs gives time. Cancelled
+/// sooner, a job that a cleanup of that task started and waits for would be
+/// cut.
+fn watch(status: i32, own: Option<&'static AtomicU64>, from: Instant) {
     let mut held = Duration::ZERO;
     let its_own = || (from + PANIC_GRACE).max(own.map_or(from, graces::said));
-    let cancelled = || ENDING.load(Ordering::SeqCst) != usize::MAX;
-    wait_until(&mut held, PACE, its_own, cancelled);
-    let over = !cancelled();
-    if over {
-        cancelled_now();
+    let ending = || ENDING.load(Ordering::SeqCst) != usize::MAX;
+    wait_until(&mut held, PACE, its_own, ending);
+    if !ending() {
+        // With no task to cancel nobody has the second that these have, and
+        // that a cleanup which waited for one of theirs has with them.
+        if tasks().iter().any(|&task| unsafe { !(*(task as *mut Task)).ends.load(Ordering::SeqCst) }) {
+            cancelled_now();
+        }
         match crate::replay::on() {
             // As a signal does, which its replay has at the same turn.
             true => crate::signals::ask_for_the_end(),
             false => end_others(status),
         }
     }
-    let others = || tasks().iter().any(|&task| unsafe { (*(task as *mut Task)).id } != ended_by);
-    let done = || CLEANED.load(Ordering::SeqCst) || (over && !others());
+    // With no task left the main thread ends the program, which waits for
+    // whoever reads its output. A library has no such thread.
+    let done = || CLEANED.load(Ordering::SeqCst) || (MAIN_DONE.load(Ordering::SeqCst) && live_tasks() == 0);
     wait_until(&mut held, PACE, || cleaned_by(from), done);
-    if CLEANED.load(Ordering::SeqCst) {
+    if done() {
         return;
     }
     flush_what_goes();
@@ -202,32 +207,40 @@ fn cancelled_now() {
     let _ = CANCELLED_AT.compare_exchange(0, now, Ordering::SeqCst, Ordering::SeqCst);
 }
 
-/// Cancels every task but the one whose panic ends the program, whose cleanups
-/// had their time and still run: the program ends with `status`.
+/// Cancels every task but those whose own panic ends the program, with
+/// `status`: their cleanups still run (`cancel_task`).
 pub(crate) fn end_others(status: i32) {
-    cancel_all_but(status, ENDED_BY.load(Ordering::SeqCst));
+    end_with(status, cancel_task);
 }
 
-fn cancel_all_but(status: i32, id: u64) {
+/// The program ends with `status`: `cancels` every task but the running one.
+fn end_with(status: i32, cancels: unsafe fn(*mut Task)) {
     let _ = ENDING.compare_exchange(usize::MAX, status as usize, Ordering::SeqCst, Ordering::SeqCst);
+    let me = current();
     let all = tasks();
     for task in all.in_start_order() {
-        if unsafe { (*task).id } != id {
-            unsafe { cancel_task(task) };
+        if task != me {
+            unsafe { cancels(task) };
         }
     }
 }
 
-/// Ends the program with `status` once its tasks have run their cleanups:
-/// cancels every task but the running one, and counts their time down, if
-/// nothing did yet.
-pub(crate) fn abandon(status: i32) {
+/// The time of the cleanups runs, if it did not yet, and the program cancels
+/// its tasks now.
+fn ends_now(status: i32) {
     let _ = ENDING.compare_exchange(usize::MAX, status as usize, Ordering::SeqCst, Ordering::SeqCst);
     if !count_down(status) {
         runtime_fault("cannot start a thread");
     }
     cancelled_now();
-    cancel_all_but(status, current_id());
+}
+
+/// Ends the program with `status`, as a signal does, once its tasks have run
+/// their cleanups: cancels every task but the running one, those that a panic
+/// of theirs ends too.
+pub(crate) fn abandon(status: i32) {
+    ends_now(status);
+    end_with(status, cancel_always);
 }
 
 /// Ends the program as a signal nothing listens for does, from a task:
@@ -236,7 +249,7 @@ pub(crate) fn abandon_all(status: i32) {
     abandon(status);
     let me = current();
     if !me.is_null() {
-        unsafe { cancel_task(me) };
+        unsafe { cancel_always(me) };
     }
 }
 
@@ -253,6 +266,7 @@ pub(crate) fn ending() -> Option<i32> {
     let (from, cleaned) = (Instant::now(), || live_tasks() == 0);
     wait_until(&mut Duration::default(), Duration::from_millis(1), || cleaned_by(from), cleaned);
     if cleaned() {
+        super::stalls::here(super::stalls::Point::Cleaned);
         CLEANED.store(true, Ordering::SeqCst);
     }
     Some(status as i32)

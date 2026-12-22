@@ -386,7 +386,7 @@ pub unsafe extern "C" fn tondo_rt_group_cancel(group: *mut GroupObject) {
             unlock(&j.lock);
         }
         for index in 0..(*group).entries.len() {
-            finish((&(*group).entries)[index].join, true);
+            cancel_join((&(*group).entries)[index].join);
         }
     }
 }

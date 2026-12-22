@@ -1339,6 +1339,48 @@ fn a_library_that_stops_ends_a_cleanup_that_waits_for_a_task() {
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
 }
 
+const FAILS: &str = r#"import std.console
+import std.time
+
+fn fails(ready: Sender[Unit]) {
+    defer console.println("the other cleanup")
+    defer {
+        ready.send(())
+        time.sleep(time.hours(1))
+        console.println("not reached")
+    }
+    panic("in a library")
+}
+
+/// Starts a task that panics, and whose first cleanup never ends.
+pub extern fn fails_start() {
+    let (sender, receiver) = channel[Unit](1)
+    spawn detached fails(sender)
+    _ = receiver.receive()
+}
+"#;
+
+/// The end of a library's runtime cancels also a task whose own panic ends
+/// the process, which nothing else but a signal cancels: the cleanup that
+/// waits ends there, the next runs, and the process ends as the panic says,
+/// with the host in the stop.
+#[test]
+fn a_library_that_stops_ends_the_cleanups_of_a_panic() {
+    let dir = project("fails", FAILS);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("leaver.c"), LEAVER.replace("leaves_", "fails_")).unwrap();
+    let compiled = common::command("cc").args(["leaver.c", "-o", "leaver"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let shared = dir.join(if cfg!(target_os = "macos") { "out/libfails.dylib" } else { "out/libfails.so" });
+    let child =
+        common::command(dir.join("leaver")).arg(&shared).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let run = common::ended(child, "a library stopped in the cleanups of a panic");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "the other cleanup\n", "{stderr}");
+    assert_eq!(run.status.code(), Some(101), "{stderr}");
+}
+
 const CHECKED: &str = r#"import std.diagnostics
 import std.time
 

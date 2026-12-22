@@ -37,7 +37,7 @@ pub(crate) fn stop_runtime() {
     // Each task stops at its next wait, as a cancelled one does.
     let all = tasks();
     for task in all.in_start_order() {
-        unsafe { cancel_task(task) };
+        unsafe { cancel_always(task) };
     }
     drop(all);
     // And the processes they started end, as when a program ends.

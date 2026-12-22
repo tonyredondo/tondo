@@ -168,7 +168,7 @@ pub extern "C" fn tondo_rt_cancel_return() {
 pub(super) fn given_nothing() {
     let Some(task) = (unsafe { current().as_mut() }) else { return };
     if !task.cancelled.load(Ordering::Acquire) {
-        unsafe { cancel_task(task) };
+        unsafe { cancel_always(task) };
     }
     task.cut |= u64::from(task.deferring > 0);
 }
@@ -318,10 +318,20 @@ pub(crate) fn cancel_by_id(id: u64) {
     }
 }
 
+/// Cancels a running task, unless its own panic ends the program: it unwinds
+/// already, and only the time that the program has left bounds its cleanups
+/// (11.11), whoever cancels it: the end of the program, that of the function
+/// that started it, or a cleanup of another task, which waits for it.
+pub(super) unsafe fn cancel_task(task: *mut Task) {
+    if unsafe { !(*task).ends.load(Ordering::SeqCst) } {
+        unsafe { cancel_always(task) };
+    }
+}
+
 /// Cancels a running task: marks it and ends the wait it is blocked in,
 /// unless a `within` its cleanup entered gives that wait until its deadline
 /// (11.15), as when the end of `main` cancels a detached task again.
-pub(super) unsafe fn cancel_task(task: *mut Task) {
+pub(super) unsafe fn cancel_always(task: *mut Task) {
     unsafe {
         let t = &mut *task;
         // Attention first: a task that sees itself cancelled, as a lock
