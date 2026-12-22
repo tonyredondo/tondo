@@ -284,8 +284,7 @@ pub fn released_read(body: &Body) -> Option<String> {
             assigning(statement, &mut assigned, &body.points, &maybe);
             let Some(local) = releasing else { continue };
             // A local no path gave a value holds zeros, whose release
-            // releases nothing: as a failing `assert`'s message, made only
-            // on the way that panics, is released on the way that passes.
+            // releases nothing.
             if !assigned.has(local) {
                 continue;
             }

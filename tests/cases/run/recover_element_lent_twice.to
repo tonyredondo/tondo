@@ -1,0 +1,26 @@
+// A call that would lend an element twice panics with a message made on that
+// way alone. In a loop, a `recover` around the call lets it run again: with
+// two elements apart, it has no message to let go of. Before, it let go of
+// the one before again, as an `assert` did.
+import std.console
+
+fn swapped(a: mut Int, b: mut Int) {
+    let was = a
+    a = b
+    b = was
+}
+
+fn main() {
+    var values = [1, 2, 3, 4]
+    var (stopped, passed) = (0, 0)
+    for i in 0..40 {
+        if (recover { swapped(mut values[i % 4], mut values[i / 10]) }).isErr() {
+            stopped += 1
+        } else {
+            passed += 1
+        }
+    }
+    console.println("{stopped} {passed} {values.sum()}")
+}
+
+// expect-stdout: 10 30 10

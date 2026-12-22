@@ -14422,3 +14422,24 @@ that flush.
 cleanup_waits_as_the_program_ends.to, cleanup_waits_after_a_panic.to and
 a test of a library that stops faulted before, and
 cleanup_stops_workers_then_flushes.to holds the flush.
+
+## What only the way that panics makes goes with that way
+
+A failing `assert` makes its message on the way that panics, and so does the
+check that one call lends no element twice. Both kept the message among the
+values of the whole statement, which releases them when it ends, on the way
+that passes too. Without a `recover` nothing shows: the way that passes finds
+no message, and the other ends the program. With a `recover` around it in a
+loop, the statement runs again after a failure, and the turn that passes
+released the message of the one that did not, a second time.
+
+The message now belongs to the way that makes it, as what the right side of
+an `and` or an arm of a `match` makes always did. The other mend was to zero
+such a value once released, a store on the way of every panic for what no
+other way may read; and the way that passes would still release a value it
+never has. Now it does nothing: a loop with an `assert` in it makes no call
+for it any more, where it made one or two a turn.
+
+The check of the MIR refuses both programs as soon as they are lowered, in
+every build of a debug `tondo`. No case had shown it since none ran an
+`assert` that fails under a `recover` in a loop.

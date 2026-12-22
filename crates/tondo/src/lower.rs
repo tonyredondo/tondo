@@ -1135,8 +1135,7 @@ impl Builder<'_> {
 
     /// What the statement made since it started goes, and it starts again.
     /// Each value it made is let go and zeroed: the statement run again may
-    /// take a way that makes it no more, and releases it all the same, as an
-    /// `assert` that passes releases the message it made when it failed.
+    /// take a way that makes it no more, and releases it all the same.
     fn start_again(&mut self, again: Again) {
         let mut temps: Vec<Local> = self.frames[again.frames][again.temps..].to_vec();
         temps.extend(self.frames[again.frames + 1..].iter().flatten());
@@ -2308,13 +2307,16 @@ impl Builder<'_> {
                 let (overlap, next) = (self.new_block(), self.new_block());
                 self.terminate(Terminator::Branch(same, overlap, next));
                 self.switch_to(overlap);
-                let pieces = vec![
-                    Piece::Text("one call cannot lend an element twice: two of its arguments reach index ".into()),
-                    Piece::Value(Operand::local(a), Ty::INT),
-                    Piece::Text(" of the same array".into()),
-                ];
-                let message = self.temp(Ty::STRING, Rvalue::Concat(pieces), span);
-                self.panic_with(4, message, span);
+                // The message goes on this way alone, as an `assert`'s does.
+                self.in_frame(|builder| {
+                    let pieces = vec![
+                        Piece::Text("one call cannot lend an element twice: two of its arguments reach index ".into()),
+                        Piece::Value(Operand::local(a), Ty::INT),
+                        Piece::Text(" of the same array".into()),
+                    ];
+                    let message = builder.temp(Ty::STRING, Rvalue::Concat(pieces), span);
+                    builder.panic_with(4, message, span);
+                });
                 self.switch_to(next);
             }
         }
@@ -3323,19 +3325,24 @@ impl Builder<'_> {
                 let (ok, failed) = (self.new_block(), self.new_block());
                 self.terminate(Terminator::Branch(condition, ok, failed));
                 self.switch_to(failed);
-                // The message, or the condition, then the condition's sides.
-                let mut pieces: Vec<Piece> = if parts.is_empty() {
-                    vec![Piece::Text(source.clone())]
-                } else {
-                    let mut pieces: Vec<Piece> = parts.into_iter().map(|p| Piece::Value(p, Ty::STRING)).collect();
-                    pieces.push(Piece::Text(format!("\n  condition: {source}")));
-                    pieces
-                };
-                if let Some(detail) = detail {
-                    pieces.push(Piece::Value(self.expr(detail), Ty::STRING));
-                }
-                let message = self.temp(Ty::STRING, Rvalue::Concat(pieces), e.span);
-                self.panic_with(7, message, e.span);
+                // What this way alone makes goes with it: released on the
+                // other too, it would be again once a `recover` around a
+                // failure lets the statement run another time, in a loop.
+                self.in_frame(|b| {
+                    // The message, or the condition, then the condition's sides.
+                    let mut pieces: Vec<Piece> = if parts.is_empty() {
+                        vec![Piece::Text(source.clone())]
+                    } else {
+                        let mut pieces: Vec<Piece> = parts.into_iter().map(|p| Piece::Value(p, Ty::STRING)).collect();
+                        pieces.push(Piece::Text(format!("\n  condition: {source}")));
+                        pieces
+                    };
+                    if let Some(detail) = detail {
+                        pieces.push(Piece::Value(b.expr(detail), Ty::STRING));
+                    }
+                    let message = b.temp(Ty::STRING, Rvalue::Concat(pieces), e.span);
+                    b.panic_with(7, message, e.span);
+                });
                 self.switch_to(ok);
                 Operand::Const(Const::Unit)
             }

@@ -1,0 +1,80 @@
+// The message of an `assert` is made only when it fails, and goes on that way
+// alone. In a loop, a `recover` around the `assert` lets it run again after a
+// failure: one that then passes has no message to let go of. Before, it let go
+// of the one before again, and the program ended there, or went on with its
+// memory broken. The same with a constant message, with one that reads texts
+// of its own or what a failed call left, with the condition's own values, and
+// with an `assert` in a function that the loop calls, however deep. An
+// `assert` with no `recover` around it does its loop as before.
+import std.console
+
+fn odd(n: Int): Bool ! String {
+    if n > 50 {
+        fail "too big: {n}"
+    }
+    n % 2 == 1
+}
+
+fn name(n: Int): String {
+    "the number {n}, which is not short"
+}
+
+fn spelled(n: Int): String ! String {
+    if n % 4 == 0 {
+        fail "no spelling of {name(n)}"
+    }
+    name(n)
+}
+
+fn checked(n: Int): Int {
+    assert(odd(n) ?? false, "{name(n)}, is not odd: {name(n + 1)} is")
+    n
+}
+
+fn deeper(n: Int): Int {
+    checked(n) + checked(n + 2)
+}
+
+fn summed(count: Int): Int {
+    var total = 0
+    for n in 0..count {
+        assert(name(n).length() > 30, "{name(n)}, is short")
+        total += n
+    }
+    total
+}
+
+fn main() {
+    var (plain, constant, told, dropped) = (0, 0, 0, 0)
+    var (compared, called, deep) = (0, 0, 0)
+    for n in 0..40 {
+        if (recover { assert(odd(n) ?? false) }).isErr() {
+            plain += 1
+        }
+        if (recover { assert(odd(n) ?? false, "the number is not odd, and this says so") }).isErr() {
+            constant += 1
+        }
+        if (recover { assert(odd(n) ?? false, "{name(n)}, is not odd") }).isErr() {
+            told += 1
+        }
+        if (recover { assert(odd(n + 40) ?? false, spelled(n) ?? "no name, {name(n)}") }).isErr() {
+            dropped += 1
+        }
+        if (recover { assert(name(n % 2) == name(1), name(n)) }).isErr() {
+            compared += 1
+        }
+        if (recover { checked(n) }).isErr() {
+            called += 1
+        }
+        if (recover { deeper(n) }).isErr() {
+            deep += 1
+        }
+    }
+    console.println("{plain} {constant} {told} {dropped}")
+    console.println("{compared} {called} {deep}")
+    console.println("{summed(40)}")
+}
+
+// expect-stdout: 20 20 20 35
+// expect-stdout: 20 20 20
+// expect-stdout: 780
