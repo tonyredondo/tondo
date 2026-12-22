@@ -286,6 +286,13 @@ fn attached() -> bool {
 
 /// Every task stops at its next probe: one stopped, or the debugger asked.
 static HOLD: AtomicBool = AtomicBool::new(false);
+
+/// Whether a debugger holds the program: it asked every task to stop, and has
+/// not let them go on.
+pub(crate) fn holding() -> bool {
+    HOLD.load(Ordering::Relaxed)
+}
+
 /// A frame watches an expression: every probe looks.
 static WATCHING: AtomicBool = AtomicBool::new(false);
 

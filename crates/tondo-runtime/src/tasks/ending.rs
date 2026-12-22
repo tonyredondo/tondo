@@ -4,8 +4,8 @@
 
 use super::*;
 
-/// How long a panic waits for the other tasks to run their cleanups, and
-/// for what is left of them after a `within` of one.
+/// How long a program that ends waits for its cleanups, and for what is left
+/// of them after a `within` of one.
 pub(super) const PANIC_GRACE: Duration = Duration::from_secs(5);
 
 /// What the time that cleanups have is counted from (`graces`).
@@ -15,6 +15,22 @@ pub(super) static EPOCH: std::sync::LazyLock<Instant> = std::sync::LazyLock::new
 /// after `from`, or what the `within`s they entered give (`graces`).
 pub(super) fn cleaned_by(from: Instant) -> Instant {
     (from + PANIC_GRACE).max(graces::last())
+}
+
+/// Waits at a `pace` until the cleanups of a program that ends are `done`,
+/// or have had their time, counted `from` then: asked again each time, as a
+/// `within` may end before its deadline. What a debugger holds the program
+/// for is none of it.
+fn wait_for_cleanups(from: Instant, pace: Duration, done: impl Fn() -> bool) {
+    let (mut held, mut now) = (Duration::ZERO, Instant::now());
+    while !done() && now < cleaned_by(from) + held {
+        let looked = now;
+        std::thread::sleep(pace);
+        now = Instant::now();
+        if crate::debugger::holding() {
+            held += now - looked;
+        }
+    }
 }
 
 /// The exit status of a panic or a test's skip that ends the program.
@@ -89,11 +105,7 @@ pub(crate) fn abandon(status: i32) {
         let _outside = crate::replay::Outside::enter();
         let from = Instant::now();
         spawn_thread(Some(64 * 1024), move || {
-            std::thread::sleep(PANIC_GRACE);
-            // Asked at a pace, as a `within` may end before its deadline.
-            while Instant::now() < cleaned_by(from) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            wait_for_cleanups(from, Duration::from_millis(10), || false);
             flush_stdout();
             crate::terminal::give_back();
             crate::process::cancel_live();
@@ -129,9 +141,6 @@ pub(crate) fn ending() -> Option<i32> {
     }
     // How long this takes is no part of a recording.
     let _outside = crate::replay::Outside::enter();
-    let from = Instant::now();
-    while live_tasks() > 0 && Instant::now() < cleaned_by(from) {
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    wait_for_cleanups(Instant::now(), Duration::from_millis(1), || live_tasks() == 0);
     Some(status as i32)
 }

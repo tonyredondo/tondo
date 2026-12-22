@@ -814,7 +814,8 @@ cancelled, cleaned up: true
   that gives `Unit` lacks nothing: a `defer` that waits for its workers and
   then flushes does both.
 - A program that a panic or a signal ends gives its cleanups five seconds in
-  all, so that one that never ends does not keep it alive. A cleanup that
+  all, so that one that never ends does not keep it alive. They do
+  not go by while a debugger holds the program. A cleanup that
   needs longer says so with a `within`: it has all of it, also while it
   waits for a task it cancelled, as in
   `within time.seconds(30) { job.cancel() }`. When it ends, what is left of

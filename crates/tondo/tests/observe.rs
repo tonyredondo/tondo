@@ -2939,6 +2939,70 @@ fn debugger_stops_at_a_deadlock() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("panic[P0013]: deadlock"));
 }
 
+const HELD: &str = r#"import std.console
+import std.time
+
+fn other(started: Sender[Bool]) {
+    defer {
+        console.println("the other cleans")
+        console.println("the other cleaned")
+    }
+    started.send(true)
+    time.sleep(time.hours(1))
+}
+
+fn fails() {
+    defer {
+        console.println("cleaning")
+        console.println("cleaned")
+    }
+    panic("the first")
+}
+
+fn main() {
+    let (started, starts) = channel[Bool](1)
+    let _other = spawn other(started)
+    _ = starts.receive()
+    spawn detached fails()
+    time.sleep(time.hours(1))
+}
+"#;
+
+/// The five seconds that the cleanups of a program have when a panic ends it
+/// (language 11.11) do not go by while a debugger holds it: stopped for longer
+/// in one of the task that panicked, and then in one of another, each goes on
+/// from there to its end.
+#[test]
+fn a_debugger_holds_the_time_of_the_cleanups() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-held");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("held.to"), HELD).unwrap();
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--json", "held.to"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut commands = child.stdin.take().unwrap();
+    let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok);
+    // It stops at the panic too, before the first.
+    let mut go_on = "break held.to:7\nbreak held.to:16\ncontinue\ncontinue\n";
+    for at in ["held.to:16 in ", "held.to:7 in "] {
+        std::io::Write::write_all(&mut commands, go_on.as_bytes()).unwrap();
+        go_on = "continue\n";
+        assert!(lines.any(|line| line.contains(at)), "it did not stop at {at}");
+        // Time is what is under test: longer than the cleanups have.
+        std::thread::sleep(std::time::Duration::from_secs(6));
+    }
+    std::io::Write::write_all(&mut commands, go_on.as_bytes()).unwrap();
+    drop(commands);
+    let rest: Vec<String> = lines.collect();
+    assert!(rest.iter().any(|line| line.contains("the other cleaned")), "{rest:?}");
+    child.wait().unwrap();
+}
+
 const INTO: &str = r#"fn twice(n: Int): Int {
     n * 2
 }
