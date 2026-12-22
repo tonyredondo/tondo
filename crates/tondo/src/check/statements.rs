@@ -1385,9 +1385,9 @@ impl<'a> Checker<'a> {
                     return;
                 }
             }
-            // A region's bounds run after its steps, as an index after the
-            // steps before it: one that changes the array they reached, or
-            // what holds it, is refused as such an index is.
+            // A region's bounds run after its steps: one that changes the
+            // array they reached, or what holds it, is refused. One that
+            // changes an element of it moves nothing.
             let region = match &arg.kind {
                 hir::ExprKind::Region(place, bounds) => Some((place.clone(), bounds)),
                 hir::ExprKind::Slice(base, bounds) if passed == Passed::Lent => {
@@ -1409,9 +1409,9 @@ impl<'a> Checker<'a> {
                 }
                 if let Some(changed) = changed {
                     let name = self.place_name(cx, &changed);
-                    let held = if changed.path.len() < place.path.len() { "which holds " } else { "" };
+                    let reached = reached(&changed, &place, "its array");
                     let message = format!(
-                        "a bound of this region changes `{name}`, {held}its array; evaluate the bound into a binding first"
+                        "a bound of this region changes `{name}`, {reached}; evaluate the bound into a binding first"
                     );
                     self.diags.error("E1403", arg.span, message);
                     return;
@@ -1535,12 +1535,12 @@ impl<'a> Checker<'a> {
         });
         let Some(origin) = origin else { return false };
         let name = self.place_name(cx, &origin);
-        let held = if origin.path.len() < place.path.len() { "which holds " } else { "" };
-        let reached = match reach {
-            Reach::Place => "which holds the place this `=` writes".to_string(),
-            Reach::Inserted => format!("{held}the map this `=` inserts into"),
-            Reach::Slice(op) => format!("{held}the array this `{}=` writes a slice of", op.map_or("", BinOp::as_str)),
+        let what_for = match reach {
+            Reach::Place => "the place this `=` writes".to_string(),
+            Reach::Inserted => "the map this `=` inserts into".to_string(),
+            Reach::Slice(op) => format!("the array this `{}=` writes a slice of", op.map_or("", BinOp::as_str)),
         };
+        let reached = reached(&origin, place, &what_for);
         let message = format!(
             "the {what} changes `{name}`, {reached}, reached before the {what}; write `let {what} = {}` before it, and use `{what}`",
             self.sources.slice(operand.span)
@@ -1575,12 +1575,16 @@ impl<'a> Checker<'a> {
             }
         });
         let Some(changed) = changed else { return };
-        // A place of as many steps may be the place, or one beside it whose
-        // index or key is not known to differ.
-        let changes = match changed.path.len().cmp(&place.path.len()) {
-            std::cmp::Ordering::Less => format!("`{}`, which holds the place", self.place_name(cx, &changed)),
-            std::cmp::Ordering::Equal => format!("`{}`, which may be the place", self.place_name(cx, &changed)),
-            std::cmp::Ordering::Greater => "part of the place".to_string(),
+        let whole =
+            hir::Place { local: changed.local, path: changed.path.iter().take(place.path.len()).cloned().collect() };
+        let changes = match (changed.path.len() > place.path.len(), bounds) {
+            (true, Some(_)) => {
+                let is = if same_steps(&changed, place) { "is" } else { "may be" };
+                format!("a part of `{}`, whose slice {is} the place", self.place_name(cx, &whole))
+            }
+            (true, None) if same_steps(&changed, place) => "a part of the place".to_string(),
+            (true, None) => format!("a part of `{}`, which may be the place", self.place_name(cx, &whole)),
+            (false, _) => format!("`{}`, {}", self.place_name(cx, &changed), reached(&changed, place, "the place")),
         };
         let message = format!(
             "the value changes {changes} this `{}=` reaches before the value and writes after it; write `let value = {}` before it, and use `value`",
@@ -2403,6 +2407,18 @@ fn overlaps_reserved(reserved: &[(hir::Place, Option<&Bounds>)], root: LocalId, 
                 .zip(path.get(place.path.len()))
                 .is_some_and(|(bounds, step)| matches!(step, hir::PlaceStep::Index(index) if outside(bounds, index)))
     })
+}
+
+/// How a change of `changed` reaches `what`, at `place`, which it holds or
+/// is. Two indices or keys that are not the same constant may name
+/// different parts, so it says no more than that it may.
+fn reached(changed: &hir::Place, place: &hir::Place, what: &str) -> String {
+    match (changed.path.len() < place.path.len(), same_steps(changed, place)) {
+        (true, true) => format!("which holds {what}"),
+        (true, false) => format!("which may hold {what}"),
+        (false, true) => what.to_string(),
+        (false, false) => format!("which may be {what}"),
+    }
 }
 
 /// Whether the steps two overlapping places share name the same part

@@ -69,6 +69,11 @@ fn raise(x: mut Int): Array[Int] {
     [2, 2]
 }
 
+fn shift(xs: mut Array[Int]): Array[Int] {
+    xs[0] = 0
+    [3, 3]
+}
+
 fn mark(xs: mut Array[Int]): Int {
     xs[0] = 0
     1
@@ -106,6 +111,10 @@ fn main() {
     var zs = [1, 2, 3]
     zs[0:2] += refill(var zs)
     zs[0:2] += raise(mut zs[1])
+    zs[0:2] += shift(mut zs[2:3])
+    a[i][0:2] += shift(mut a[j][1:2])
+    a[i] += shift(mut a[j][0:1])
+    a[0] += shift(mut a[0][0:1])
     row(mut a[0][0:shrink(var a)])
     _ = peek(ref xs[0:grow(var xs)])
     _ = zs
@@ -134,11 +143,15 @@ fn main() {
 // expect-error: E1403 an index or key of this place may change what the steps before it reached
 // expect-error: E1403 the value changes `p`, which holds the place this `+=` reaches before the value and writes after it
 // expect-error: E1403 the value changes `zs`, the array this `+=` writes a slice of, reached before the value; write `let value = refill(var zs)` before it, and use `value`
-// expect-error: E1403 the value changes part of the place this `+=` reaches before the value and writes after it; write `let value = raise(mut zs[1])` before it
+// expect-error: E1403 the value changes a part of `zs`, whose slice is the place this `+=` reaches before the value and writes after it; write `let value = raise(mut zs[1])` before it
+// expect-error: E1403 the value changes a part of `zs`, whose slice is the place this `+=` reaches before the value and writes after it; write `let value = shift(mut zs[2:3])` before it
+// expect-error: E1403 the value changes a part of `a[..]`, whose slice may be the place this `+=` reaches before the value and writes after it; write `let value = shift(mut a[j][1:2])` before it
+// expect-error: E1403 the value changes a part of `a[..]`, which may be the place this `+=` reaches before the value and writes after it; write `let value = shift(mut a[j][0:1])` before it
+// expect-error: E1403 the value changes a part of the place this `+=` reaches before the value and writes after it; write `let value = shift(mut a[0][0:1])` before it
 // expect-error: E1403 a bound of this region changes `a`, which holds its array; evaluate the bound into a binding first
 // expect-error: E1403 a bound of this region changes `xs`, its array; evaluate the bound into a binding first
 // expect-error: E1403 the value changes `q`, which holds the place this `+=` reaches before the value and writes after it
 // expect-error: E1403 the value changes `tallies`, which holds the place this `+=` reaches before the value and writes after it; write `let value = wipe(var tallies)` before it
-// expect-error: E1403 the value changes `a[..][..]`, which may be the place this `+=` reaches before the value and writes after it; write `let value = take(mut a[0][0])` before it
+// expect-error: E1403 the value changes `a[..][..]`, the place this `+=` reaches before the value and writes after it; write `let value = take(mut a[0][0])` before it
 // expect-error: E1403 the value changes `xs[..]`, which may be the place this `+=` reaches before the value and writes after it; write `let value = take(mut xs[j])` before it
-// expect-error: E1403 the value changes part of the place this `+=` reaches before the value and writes after it
+// expect-error: E1403 the value changes a part of the place this `+=` reaches before the value and writes after it
