@@ -406,7 +406,7 @@ fn from_repository(url: &str, commit: &str, path: &str) -> Result<Vec<u8>, Strin
     let cache = crate::driver::cache_dir().join("git");
     std::fs::create_dir_all(&cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
     let repository = cache.join(crate::driver::fingerprint(&[url.as_bytes()]));
-    let (address, id) = (Repository::new(url), Commit::new(commit)?);
+    let (address, id) = (Repository::new(url)?, Commit::new(commit)?);
     let unreachable = |e: String| format!("cannot reach {url}: {e}");
     let repository = Clone::of(&address, &["--filter=blob:none"], repository).map_err(unreachable)?;
     if !repository.has(&id) {

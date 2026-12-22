@@ -204,8 +204,15 @@ Cada dependencia es una tabla en línea con exactamente una fuente:
 | Archivo HTTP | `{ url = "<url>" }`, con `sha256 = "<hex>"` opcional | El SHA-256 del archivo. |
 
 - `path` es relativo al directorio del `tondo.toml` que lo declara.
-- `git` acepta cualquier URL que entienda `git`, incluidas las de GitHub y
-  `file://`. `tag`, `branch` y `rev` se excluyen entre sí.
+- `git` acepta una dirección `https://`, `http://`, `ssh://`, `git://` o
+  `file://`, la forma `usuario@host:ruta` de SSH, o la ruta de un repositorio
+  de esta máquina. No acepta una que `git` alcanza con otro programa, como
+  `ext::…` o `s3://…`. `url` acepta `https://`, `http://` y `file://`, y una
+  redirección solo puede llevar a `https://` o `http://`.
+- Una dirección, un tag, una rama o una revisión no están vacíos, no empiezan
+  por `-` ni contienen caracteres de control: otra cosa es un error en su
+  línea, antes de ejecutar ningún programa.
+- `tag`, `branch` y `rev` se excluyen entre sí.
 - `url` acepta `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tar.xz` y `.zip`. Si el
   archivo contiene un único directorio, ese directorio es el paquete; así
   funcionan los archivos de versión de GitHub

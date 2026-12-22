@@ -150,7 +150,8 @@ value, is counted, not followed.
 
 ```text
 tondo add json --git https://example.com/json.git --tag v1.2.0
-tondo add util --path ../util     also --url <archive> --sha256 <hash>, --dev
+tondo add util --path ../util     also --url <archive> --sha256 <hash>, --dev;
+                                  what an address may be: `tondo guide projects`
 tondo remove util
 tondo update                      fetch again and rewrite tondo.lock
 tondo clean --all                 the fetched dependencies too

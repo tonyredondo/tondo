@@ -4,11 +4,11 @@
 //!
 //! What they say may come from anywhere, and those programs read an argument
 //! that starts with `-` as an option of theirs. Such a value reaches them
-//! only as one of the types here, and behind the end of the options or as a
-//! part of an argument that cannot be one: a reference below `refs/` or the
-//! whole name of a commit. Any other argument is `tondo`'s own, a
-//! `&'static str` or a path of its cache. `tests/fetching.rs` holds the
-//! sources to it.
+//! only as one of the types here, which only their checks make, and behind
+//! the end of the options or as a part of an argument that cannot be one: a
+//! reference below `refs/` or the whole name of a commit. Any other argument
+//! is `tondo`'s own, a `&'static str` or a path of its cache.
+//! `tests/fetching.rs` holds the sources to it.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -43,15 +43,60 @@ pub enum Reference {
     Default,
 }
 
+/// The schemes `git` reaches a repository by itself with; any other, as
+/// `ext::` or `s3://`, it gives to a program the address names.
+const REPOSITORIES: [&str; 5] = ["https", "http", "ssh", "git", "file"];
+
+/// The schemes of an archive, and those a server may send `curl` on to: not
+/// `file`, whose files are this machine's.
+const ARCHIVES: [&str; 3] = ["https", "http", "file"];
+const REDIRECTS: &str = "=https,http";
+
+/// `text`, the value of `key`, when it can name something to a program; else
+/// what to write, `instead`.
+fn named(key: &str, text: &str, instead: &str) -> Result<String, String> {
+    let wrong = match text {
+        "" => "is empty",
+        _ if text.starts_with('-') => "starts with `-`, as an option of a program does",
+        _ if text.contains(char::is_control) => "has a control character",
+        _ => return Ok(text.to_string()),
+    };
+    Err(refused(key, text, wrong, instead))
+}
+
+fn refused(key: &str, text: &str, wrong: &str, instead: &str) -> String {
+    format!("`{key} = {}` {wrong}: {instead}", crate::toml::quote(text))
+}
+
+/// The scheme of an address, as `git` reads it, and what follows it.
+fn scheme(text: &str) -> (&str, &str) {
+    let end = text.find(|c: char| !(c.is_ascii_alphanumeric() || "+-.".contains(c))).unwrap_or(text.len());
+    text.split_at(end)
+}
+
 impl Repository {
-    pub fn new(text: &str) -> Repository {
-        Repository(text.to_string())
+    pub fn new(text: &str) -> Result<Repository, String> {
+        let instead = "write the repository's address, as `git = \"https://github.com/acme/http\"`, `git = \"git@github.com:acme/http.git\"` or `git = \"file:///home/me/http\"`";
+        let address = named("git", text, instead)?;
+        let (scheme, rest) = scheme(&address);
+        if rest.starts_with("::") || rest.starts_with("://") && !REPOSITORIES.contains(&scheme) {
+            let wrong = "is reached by a program of its own, not by git itself";
+            return Err(refused("git", text, wrong, instead));
+        }
+        Ok(Repository(address))
     }
 }
 
 impl Archive {
-    pub fn new(text: &str) -> Archive {
-        Archive(text.to_string())
+    pub fn new(text: &str) -> Result<Archive, String> {
+        let instead = "write the archive's address, as `url = \"https://example.com/zlib-1.0.tar.gz\"`";
+        let address = named("url", text, instead)?;
+        let (scheme, rest) = scheme(&address);
+        if !rest.starts_with("://") || !ARCHIVES.contains(&scheme.to_ascii_lowercase().as_str()) {
+            let wrong = "is not an `https://`, `http://` or `file://` address";
+            return Err(refused("url", text, wrong, instead));
+        }
+        Ok(Archive(address))
     }
 
     /// The ending of its last part, as `.zip` or `.gz`, by which `tar` and
@@ -64,8 +109,11 @@ impl Archive {
 }
 
 impl Revision {
-    pub fn new(text: &str) -> Revision {
-        Revision(text.to_string())
+    /// The value of `key`: `tag`, `branch` or `rev`.
+    pub fn new(key: &str, text: &str) -> Result<Revision, String> {
+        let instead =
+            "write its name as git has it, as `tag = \"v1.0.0\"`, `branch = \"main\"` or `rev = \"<commit>\"`";
+        named(key, text, instead).map(Revision)
     }
 }
 
@@ -225,8 +273,10 @@ impl Clone {
 pub fn download(address: &Archive, within: &Path) -> Result<PathBuf, String> {
     let file = within.join(format!("archive{}", address.ending()));
     let mut curl = Command::new("curl");
+    curl.args(["--fail", "--silent", "--show-error", "--location"]);
+    curl.arg("--proto").arg(format!("={}", ARCHIVES.join(","))).args(["--proto-redir", REDIRECTS]);
     // The address is one, not a pattern of several.
-    curl.args(["--fail", "--silent", "--show-error", "--location", "--globoff", "--output"]).arg(&file);
+    curl.args(["--globoff", "--output"]).arg(&file);
     run(curl.arg("--").arg(&address.0))?;
     Ok(file)
 }
@@ -249,5 +299,44 @@ pub fn extract(file: &Path, into: &Path) -> Result<PathBuf, String> {
             single.file_name().display()
         )),
         _ => Ok(into.to_path_buf()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_reaches_a_repository_by_itself() {
+        for address in [
+            "https://github.com/acme/http",
+            "http://localhost:8080/http.git",
+            "ssh://git@github.com:22/acme/http",
+            "git://example.com/http",
+            "file:///home/me/http",
+            "git@github.com:acme/http.git",
+            "host:http",
+            "[::1]:http",
+            "/home/me/http",
+            "../http",
+            "./a::b",
+        ] {
+            assert!(Repository::new(address).is_ok(), "{address}");
+        }
+        for address in
+            ["ext::helper argument", "codecommit::eu-west-1://http", "s3://bucket/http", "HTTPS://x/y", "ftp://x/y"]
+        {
+            assert!(Repository::new(address).unwrap_err().contains("a program of its own"), "{address}");
+        }
+    }
+
+    #[test]
+    fn an_archive_is_at_an_address_curl_may_read() {
+        for address in ["https://example.com/a.zip?token=x", "HTTP://example.com/a.tar.gz", "file:///tmp/a[1].tar.xz"] {
+            assert!(Archive::new(address).is_ok(), "{address}");
+        }
+        for address in ["example.com/a.zip", "ftp://example.com/a.zip", "scp://example.com/a.zip", "/tmp/a.zip"] {
+            assert!(Archive::new(address).unwrap_err().contains("is not an `https://`"), "{address}");
+        }
     }
 }

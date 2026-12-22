@@ -73,6 +73,12 @@ library: `tondo check` and `tondo test` work on it, and only `run` and
 `tondo new app` makes a project; `tondo add units --path libs/units` (or
 `--git <url> --tag v1.2.0`, `--url <url>`) adds a dependency and fetches it,
 and `tondo remove units` takes it out.
+A `git` address is `https://`, `http://`, `ssh://`, `git://` or `file://`,
+`user@host:path`, or the path of a repository of this machine; a `url` is
+`https://`, `http://` or `file://`, and a redirect leads only to the web.
+Any other is an error at its line, as one that git gives to a program of its
+own, `codecommit::` or `s3://`: clone that repository, or copy it into the
+project, and depend on it with `path`.
 `tondo.lock` pins every download; `tondo update` refreshes it. `tondo api
 --list` shows every module of the project, its dependencies and the
 standard library.

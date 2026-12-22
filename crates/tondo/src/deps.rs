@@ -566,24 +566,27 @@ fn dependency(alias: &str, value: &Value) -> Result<Source, String> {
     if let Some(path) = get.remove("path") {
         return Ok(Source::Path(PathBuf::from(path)));
     }
+    let wrong = |e: String| format!("dependency `{alias}`: {e}");
     if let Some(url) = get.remove("git") {
-        let references: Vec<Reference> = [
-            get.remove("tag").map(|tag| Reference::Tag(Revision::new(&tag))),
-            get.remove("branch").map(|branch| Reference::Branch(Revision::new(&branch))),
-            get.remove("rev").map(|rev| Reference::Rev(Revision::new(&rev))),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        if references.len() > 1 {
-            return Err(format!("dependency `{alias}`: give one of `tag`, `branch` or `rev`"));
+        let mut references = Vec::new();
+        for key in ["tag", "branch", "rev"] {
+            let Some(text) = get.remove(key) else { continue };
+            let revision = Revision::new(key, &text).map_err(wrong)?;
+            references.push(match key {
+                "tag" => Reference::Tag(revision),
+                "branch" => Reference::Branch(revision),
+                _ => Reference::Rev(revision),
+            });
         }
-        let reference = references.into_iter().next().unwrap_or(Reference::Default);
-        return Ok(Source::Git { url: Repository::new(&url), reference });
+        if references.len() > 1 {
+            return Err(wrong("give one of `tag`, `branch` or `rev`".into()));
+        }
+        let url = Repository::new(&url).map_err(wrong)?;
+        return Ok(Source::Git { url, reference: references.pop().unwrap_or(Reference::Default) });
     }
-    let url = fetch::Archive::new(&get["url"]);
-    let sha256 = get.get("sha256").map(|hash| Sha256::new(hash)).transpose();
-    Ok(Source::Archive { url, sha256: sha256.map_err(|e| format!("dependency `{alias}`: {e}"))? })
+    let url = fetch::Archive::new(&get["url"]).map_err(wrong)?;
+    let sha256 = get.get("sha256").map(|hash| Sha256::new(hash)).transpose().map_err(wrong)?;
+    Ok(Source::Archive { url, sha256 })
 }
 
 /// Resolves the package graph of the project in `dir`, or of the script
@@ -943,7 +946,7 @@ mod tests {
         let suggested = |line: &str| add_command(line).unwrap();
         let usual = r#"http = { git = "https://github.com/acme/http", tag = "v1.2.0" }"#;
         assert_eq!(suggested(usual), "tondo add http --git https://github.com/acme/http --tag v1.2.0");
-        for value in ["https://x/a.zip?a=1&b=2", "https://x/$(id)", "a; id", "it's", "`id`", ""] {
+        for value in ["https://x/a.zip?a=1&b=2", "https://x/$(id)", "a; id", "it's", "`id`"] {
             let command = suggested(&format!("dep = {{ git = \"file:///r\", branch = {} }}", toml::quote(value)));
             let printed = std::process::Command::new("sh")
                 .args(["-c", &command.replacen("tondo", "printf '%s\\n'", 1)])

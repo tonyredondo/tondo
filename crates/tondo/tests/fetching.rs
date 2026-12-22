@@ -1,8 +1,9 @@
 //! What a manifest, a script's header or a lock gives to the programs that
 //! fetch a package, `git`, `curl`, `tar` and `unzip`, is held here to being
-//! data: a value never reaches one of them where it reads its options. The
-//! sources that start them are held to one module, `src/fetch.rs`, or to a
-//! reason.
+//! data: a value never reaches one of them where it reads its options, and
+//! one that names nothing they reach by themselves is refused before any
+//! starts. The sources that start them are held to one module,
+//! `src/fetch.rs`, or to a reason.
 
 mod common;
 
@@ -130,51 +131,60 @@ fn data(run: &[String], at: usize) -> bool {
         || (matches!(commit.len(), 40 | 64) && commit.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// Every key of a dependency, in a manifest and in a script, with values
-/// that a program would take for one of its options: they name nothing
-/// there, and do nothing.
+/// Addresses that `git` gives to a program they name.
+const HELPER: &str = "ext::helper argument";
+const STORE: &str = "s3://bucket/dep";
+
+/// Every key of a dependency with values that a program could take for one
+/// of its options, or that name nothing: refused at the manifest's line or
+/// the script's, with what to write, before any program starts.
 #[test]
-fn an_option_in_a_dependency_is_only_data() {
+fn an_option_is_no_address_and_no_revision() {
     let place = Place::new("options");
     let planted = place.root.join("planted");
-    // Options of curl's, one of them a file of more, and of git's.
-    let options = [
+    let mut tried = 0;
+    for value in [
+        // curl's option for a file of options, which `write` below leaves there.
         "-Kcurl.conf".to_string(),
         format!("--output={}", planted.display()),
         format!("--upload-pack=touch {};", planted.display()),
         format!("--config=core.sshCommand=touch {}", planted.display()),
         "--help".to_string(),
-    ];
-    let payload = format!("url = \"{}\"\noutput = \"{}\"\n", place.archive("contents"), planted.display());
-    let repository = quote(&place.repository);
-    for (index, option) in options.iter().enumerate() {
-        let value = quote(option);
+        "-".to_string(),
+        String::new(),
+        "https://example.com/\u{1b}[2Jdep".to_string(),
+        "main\n--help".to_string(),
+        HELPER.to_string(),
+        STORE.to_string(),
+    ] {
+        let repository = quote(&place.repository);
         for (key, dep) in [
-            ("url", format!("{{ url = {value} }}")),
-            ("git", format!("{{ git = {value} }}")),
-            ("tag", format!("{{ git = {repository}, tag = {value} }}")),
-            ("branch", format!("{{ git = {repository}, branch = {value} }}")),
-            ("rev", format!("{{ git = {repository}, rev = {value} }}")),
+            ("url", format!("{{ url = {} }}", quote(&value))),
+            ("git", format!("{{ git = {} }}", quote(&value))),
+            ("tag", format!("{{ git = {repository}, tag = {} }}", quote(&value))),
+            ("branch", format!("{{ git = {repository}, branch = {} }}", quote(&value))),
+            ("rev", format!("{{ git = {repository}, rev = {} }}", quote(&value))),
         ] {
-            let project = place.project(&format!("{key}{index}"), &dep, "");
-            let script = place.root.join(format!("script-{key}{index}/run.to"));
-            let text = format!("// tondo: dependency dep = {dep}\n\nimport std.console\n\nconsole.println(\"\")\n");
-            write(script.clone(), &text);
-            for run in [project, script] {
-                let dir = if run.is_dir() { &run } else { run.parent().unwrap() };
-                write(dir.join("curl.conf"), &payload);
+            // An address of a program of its own, which is only text elsewhere.
+            if !["git", "url"].contains(&key) && [HELPER, STORE].contains(&value.as_str()) {
+                continue;
+            }
+            tried += 1;
+            let project = place.project(&format!("project{tried}"), &dep, "");
+            let script = place.root.join(format!("script{tried}/run.to"));
+            write(
+                script.clone(),
+                &format!("// tondo: dependency dep = {dep}\n\nimport std.console\n\nconsole.println(\"\")\n"),
+            );
+            for (run, line) in [(project, "tondo.toml:5: "), (script, "run.to:1: ")] {
+                let payload = format!("url = \"{}\"\noutput = \"{}\"\n", place.archive("contents"), planted.display());
+                write(if run.is_dir() { run.join("curl.conf") } else { run.with_file_name("curl.conf") }, &payload);
                 let (passed, said, started) = place.check(&run);
-                let what = format!("{key} = {value} in {}", run.display());
-                assert!(!passed && said.contains("dependency `dep`"), "{what}: {said}");
+                let what = format!("{key} = {value:?} in {}", run.display());
+                assert!(!passed && started.is_empty(), "{what}: started {started:?}, and said {said}");
+                let refused = format!("{line}dependency `dep`: `{key} = {}`", quote(&value));
+                assert!(said.contains(&refused) && said.contains(": write "), "{what}: {said}");
                 assert!(!planted.exists(), "{what} wrote a file");
-                let mut given = 0;
-                for run in &started {
-                    for (at, _) in run.iter().enumerate().skip(1).filter(|(_, argument)| argument.contains(option)) {
-                        given += 1;
-                        assert!(data(run, at), "{what}: {} reads it as an option: {run:?}", run[0]);
-                    }
-                }
-                assert!(given > 0, "{what}: no program was given it: {started:?}");
             }
         }
     }
@@ -254,6 +264,27 @@ fn every_value_reaches_its_program_as_data() {
         assert!(given >= 2, "{dep}: its values are in what the programs were given: {fetched:?}");
     }
     assert!(["git", "curl", "tar"].iter().all(|program| programs.contains(*program)), "{programs:?}");
+}
+
+/// A server sends `curl` on to `https://` and `http://` alone.
+#[test]
+fn a_redirect_leads_to_the_web_alone() {
+    use std::io::{Read, Write};
+    let place = Place::new("redirect");
+    let listen = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (server, elsewhere) = (listen(), listen());
+    let to = format!("ftp://{}/dep.tar.gz", elsewhere.local_addr().unwrap());
+    let url = format!("http://{}/dep.tar.gz", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut asked, _) = server.accept().unwrap();
+        let _ = asked.read(&mut [0; 4096]);
+        let answer = format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        asked.write_all(answer.as_bytes()).unwrap();
+    });
+    let (passed, said, _) = place.check(&place.project("project", &format!("{{ url = {} }}", quote(&url)), ""));
+    assert!(!passed && said.contains("`curl` failed"), "{said}");
+    elsewhere.set_nonblocking(true).unwrap();
+    assert!(elsewhere.accept().is_err(), "curl followed it: {said}");
 }
 
 /// An archive whose one entry is a link holds no package: the link may lead

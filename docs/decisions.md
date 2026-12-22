@@ -14623,3 +14623,30 @@ link is refused, as the link would be taken for the package's directory.
 write down what they are given, and checks that no value of a manifest, a
 script or a lock is where one reads its options. It also holds every start
 of the four in the sources to `fetch.rs` or to a reason.
+
+## A dependency's address is one git or curl reaches by itself
+
+Some addresses, as `codecommit::…` or `s3://…`, `git` gives to a helper
+program that the address names, and `curl` reads the schemes it was built
+with. The addresses a dependency may have are a closed list. A `git`
+address is `https://`, `http://`, `ssh://`, `git://` or `file://`,
+`user@host:path`, or the path of a repository of this machine. A `url` is
+`https://`, `http://` or `file://`, and a redirect leads to `https://` or
+`http://` alone. An address or a revision that is empty, starts with `-`
+or has a control character is refused too. Each is an error at its line
+that says what to write, before any program starts.
+
+Someone else writes the address of a dependency, and of the dependencies
+of that one, and a helper program on `PATH` is code that the person who
+builds did not choose to run for it. A closed list can be opened later
+without breaking anyone, while the reverse cannot. The maintainer's
+delegate took it, with the sentences of section 4.1 of the toolchain's
+specification, on 2026-12-22.
+
+What it refuses that worked: a `url` with no scheme, or by `ftp` or `scp`,
+and a repository by `git+ssh://`, `ftp://` or a helper of git's. For
+`git+ssh://`, write `ssh://`. With a repository that only a helper
+reaches, as AWS CodeCommit's `codecommit::` or one in `s3://`, clone it, or
+vendor it in the project, and depend on it with `path`. The sources that a
+dump names are brought through the same check, so one in such a repository
+is not fetched.
