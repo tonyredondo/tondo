@@ -5,6 +5,7 @@
 
 mod annotations;
 mod calls;
+mod constants;
 mod contexts;
 mod declarations;
 mod expressions;
@@ -27,6 +28,8 @@ mod simd;
 mod statements;
 mod std_checks;
 mod traits;
+
+use constants::{NotConstant, constant, evaluate};
 
 use crate::ast::{self, BinOp, UnaryOp};
 use crate::diag::Diagnostics;
@@ -726,10 +729,6 @@ struct Reading {
     reads: Vec<(u32, u32)>,
 }
 
-fn constant(value: &mut hir::Expr) -> bool {
-    constant_parts(value).is_some_and(|parts| parts.into_iter().all(constant))
-}
-
 /// What has field defaults: a record, or a generic one.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Defaulted {
@@ -754,90 +753,6 @@ fn literal(value: &hir::Expr) -> Option<hir::Literal> {
         hir::ExprKind::Char(c) => Some(hir::Literal::Char(*c)),
         _ => None,
     }
-}
-
-/// The float a constant expression of floats evaluates to.
-fn fold_float(types: &Types, value: &hir::Expr) -> Option<f64> {
-    if !matches!(types.kind(types.repr(value.ty)), TyKind::Float(_)) {
-        return None;
-    }
-    match &value.kind {
-        hir::ExprKind::Float(x) => Some(*x),
-        hir::ExprKind::Convert(inner) => match inner.kind {
-            hir::ExprKind::Int(n) => Some(n as f64),
-            _ => fold_float(types, inner),
-        },
-        hir::ExprKind::Unary(UnaryOp::Neg, inner) => Some(-fold_float(types, inner)?),
-        hir::ExprKind::Binary(op, left, right) => {
-            let (a, b) = (fold_float(types, left)?, fold_float(types, right)?);
-            match op {
-                BinOp::Add => Some(a + b),
-                BinOp::Sub => Some(a - b),
-                BinOp::Mul => Some(a * b),
-                BinOp::Div => Some(a / b),
-                BinOp::Rem => Some(a % b),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
-/// The integer an expression of integers evaluates to, an error where
-/// running it would panic, or `None` for anything else.
-fn fold(types: &Types, value: &hir::Expr) -> Option<Result<i128, &'static str>> {
-    let int = types.as_int(types.repr(value.ty))?;
-    // A `UInt128` computes with its bits as `u128`, every other type exactly.
-    let wide = int == IntTy::U128;
-    let fits = |n: Option<i128>| match n {
-        Some(n) if int.holds(n) => Ok(n),
-        _ => Err("the result does not fit in its type"),
-    };
-    let unsigned = |n: Option<u128>| fits(n.map(|n| n as i128));
-    let result = match &value.kind {
-        hir::ExprKind::Int(n) => Ok(*n),
-        hir::ExprKind::Convert(inner) | hir::ExprKind::Retype(inner) => fold(types, inner)?,
-        hir::ExprKind::Unary(UnaryOp::Neg, inner) => fold(types, inner)?.and_then(|n| match wide {
-            true => unsigned((n as u128).checked_neg()),
-            false => fits(n.checked_neg()),
-        }),
-        hir::ExprKind::Unary(UnaryOp::BitNot, inner) => fold(types, inner)?.map(|n| int.wrap(!n)),
-        hir::ExprKind::Binary(op, left, right) => {
-            let (a, b) = (fold(types, left)?, fold(types, right)?);
-            let (a, b) = match (a, b) {
-                (Ok(a), Ok(b)) => (a, b),
-                (Err(e), _) | (_, Err(e)) => return Some(Err(e)),
-            };
-            let (x, y) = (a as u128, b as u128);
-            // The count of a shift is in its own type, which may be another.
-            let count =
-                types.as_int(types.repr(right.ty)).map_or(b, |of| if of == IntTy::U128 && b < 0 { -1 } else { b });
-            match op {
-                BinOp::Add if wide => unsigned(x.checked_add(y)),
-                BinOp::Sub if wide => unsigned(x.checked_sub(y)),
-                BinOp::Mul if wide => unsigned(x.checked_mul(y)),
-                BinOp::Add => fits(a.checked_add(b)),
-                BinOp::Sub => fits(a.checked_sub(b)),
-                BinOp::Mul => fits(a.checked_mul(b)),
-                BinOp::Div | BinOp::Rem if b == 0 => Err("it divides by zero"),
-                BinOp::Div if wide => unsigned(Some(x / y)),
-                BinOp::Rem if wide => unsigned(Some(x % y)),
-                BinOp::Div => fits(a.checked_div(b)),
-                BinOp::Rem => Ok(a.checked_rem(b).unwrap_or(0)),
-                BinOp::Shl | BinOp::Shr if count < 0 || count >= int.bits() as i128 => {
-                    Err("the shift count is out of range")
-                }
-                BinOp::Shl => Ok(int.wrap(a << count)),
-                BinOp::Shr => Ok(if int.signed() { a >> count } else { (x >> count) as i128 }),
-                BinOp::BitAnd => Ok(a & b),
-                BinOp::BitOr => Ok(a | b),
-                BinOp::BitXor => Ok(a ^ b),
-                _ => return None,
-            }
-        }
-        _ => return None,
-    };
-    Some(result)
 }
 
 /// The function other languages' names for a standard operation mean.

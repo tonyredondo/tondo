@@ -33,12 +33,12 @@ impl<'a> Checker<'a> {
                 let default = field.default.as_ref().map(|default| {
                     let value = self.expr(&mut cx, default, Some(field_ty));
                     let mut value = self.coerce(value, field_ty);
-                    if !self.types.has_error(value.ty) && !constant(&mut value) {
+                    if !self.types.has_error(value.ty) {
                         let message = format!(
                             "the value of the field `{name}` of the annotation `{}` is not a constant: write a literal, a `const`, a variant or an array of them",
                             decl.name.name
                         );
-                        self.diags.error("E1618", default.span, message);
+                        self.evaluated(&mut value, "E1618", &message);
                     }
                     value
                 });
@@ -225,11 +225,11 @@ impl<'a> Checker<'a> {
                 inits.push(ast::FieldInit { name, value: Some(written) });
             }
             let mut value = self.record_literal(&mut cx, &annotation.path, &[], &inits, Some(ty), annotation.span);
-            if !self.types.has_error(value.ty) && !constant(&mut value) {
+            if !self.types.has_error(value.ty) {
                 let message = format!(
                     "the arguments of `@{shown}` are constants: write literals, `const`s, variants or arrays of them"
                 );
-                self.diags.error("E1619", annotation.span, message);
+                self.evaluated(&mut value, "E1619", &message);
             }
             if self.module_paths.get(decl.module as usize).is_some_and(|p| p == &["std", "validate"])
                 && let Some(field) = self.annotated_field(annotated)

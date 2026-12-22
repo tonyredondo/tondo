@@ -1013,9 +1013,9 @@ impl<'a> Checker<'a> {
             let default = field.default.as_ref().map(|default| {
                 let value = self.expr(&mut cx, default, Some(field_ty));
                 let mut value = self.coerce(value, field_ty);
-                if !self.types.has_error(value.ty) && !constant(&mut value) {
-                    let message = "a field's default value is a constant: a literal, `none`, `[]`, or a variant, tuple or record of constants";
-                    self.diags.error("E1102", default.span, message);
+                if !self.types.has_error(value.ty) {
+                    let message = "a field's default value is a constant: a literal, `none`, `[]`, a named function, or a variant, tuple or record of constants";
+                    self.default_value(&mut value, message);
                 }
                 value
             });
@@ -1181,6 +1181,10 @@ impl<'a> Checker<'a> {
             return;
         }
         let module = std::mem::replace(&mut self.module, f.module);
+        // `same[T]` in a default names the function's own parameter.
+        let scope = &self.fn_scopes[id.0 as usize];
+        let outer_types = std::mem::replace(&mut self.type_params, scope.types.clone());
+        let outer_self = std::mem::replace(&mut self.self_type, scope.self_type);
         let mut defaults = Vec::new();
         for (index, param) in f.params.iter().enumerate() {
             let Some(default) = &param.default else {
@@ -1201,12 +1205,14 @@ impl<'a> Checker<'a> {
             let mut cx = self.new_cx(Ty::UNIT);
             let value = self.expr(&mut cx, default, Some(ty));
             let mut value = self.coerce(value, ty);
-            if !constant(&mut value) && !self.types.has_error(value.ty) {
-                let message = "a default value is a constant: a literal, `none`, `[]`, or a variant, tuple or record of constants";
-                self.diags.error("E1102", default.span, message);
+            if !self.types.has_error(value.ty) {
+                let message = "a default value is a constant: a literal, `none`, `[]`, a named function, or a variant, tuple or record of constants";
+                self.default_value(&mut value, message);
             }
             defaults.push(Some(value));
         }
+        self.type_params = outer_types;
+        self.self_type = outer_self;
         self.module = module;
         self.signatures[id.0 as usize].defaults = defaults;
     }

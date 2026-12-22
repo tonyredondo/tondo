@@ -206,20 +206,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// An array of a constant given to a C array of another count, which
-    /// would panic as it is made (`P0006`): the count and the elements.
-    fn fixed_mismatch(&self, value: &hir::Expr) -> Option<(u32, usize)> {
-        if let hir::ExprKind::Fixed(inner) = &value.kind
-            && let (&TyKind::CArray(_, count), hir::ExprKind::Array(items)) = (self.types.kind(value.ty), &inner.kind)
-            && items.len() != count as usize
-        {
-            return Some((count, items.len()));
-        }
-        let mut copy = value.clone();
-        let parts = hir::constant_parts(&mut copy)?;
-        parts.into_iter().find_map(|part| self.fixed_mismatch(part))
-    }
-
     /// A literal text of `ffi.Guid.parse` is read when the program builds:
     /// one that is not a GUID is `E1708`.
     pub(super) fn check_guid_literal(&mut self, id: FnId, args: &[ast::Arg]) {
@@ -710,8 +696,34 @@ impl<'a> Checker<'a> {
         hir::Block { stmts, tail: None, ty }
     }
 
-    /// The value of a constant, evaluated on first use (6.5): integer
-    /// arithmetic is done now, so what would panic is an error (`E1903`).
+    /// Puts its value in the place of a constant expression. What cannot be
+    /// one is `code`, with `message`, and what would panic is `E1903`, each
+    /// where it is.
+    pub(super) fn evaluated(&mut self, value: &mut hir::Expr, code: &'static str, message: &str) {
+        match evaluate(&self.types, value.clone()) {
+            Ok(evaluated) => {
+                *value = evaluated;
+                return;
+            }
+            Err(NotConstant::Unsupported(span)) => self.diags.error(code, span, message),
+            Err(NotConstant::Panics(span, problem)) => {
+                self.diags.error("E1903", span, format!("evaluating the constant would panic: {problem}"))
+            }
+        }
+        // Said once, not again by each constant made of this one.
+        value.kind = hir::ExprKind::Error;
+    }
+
+    /// Puts its value in the place of a default. One that would panic stays as
+    /// it is written: it does so in each use that leaves it out (11.3).
+    pub(super) fn default_value(&mut self, value: &mut hir::Expr, message: &str) {
+        if !matches!(evaluate(&self.types, value.clone()), Err(NotConstant::Panics(..))) {
+            self.evaluated(value, "E1102", message);
+        }
+    }
+
+    /// The value of a constant, evaluated on first use (6.5), so what would
+    /// panic is an error (`E1903`).
     pub(super) fn const_value(&mut self, id: usize, span: Span) -> hir::Expr {
         if let Some(value) = &self.consts[id].value {
             let mut value = value.clone();
@@ -748,25 +760,8 @@ impl<'a> Checker<'a> {
             None => value,
         };
         if !self.types.has_error(value.ty) {
-            match fold(&self.types, &value) {
-                Some(Ok(number)) => value.kind = hir::ExprKind::Int(number),
-                Some(Err(problem)) => {
-                    let message = format!("evaluating the constant would panic: {problem}");
-                    self.diags.error("E1903", decl.value.span, message);
-                }
-                None if !constant(&mut value) => {
-                    let message = "a constant is evaluated in compilation: build it from literals, other constants, their operators and constructors";
-                    self.diags.error("E1901", decl.value.span, message);
-                }
-                None => {
-                    if let Some((count, given)) = self.fixed_mismatch(&value) {
-                        let message = format!(
-                            "evaluating the constant would panic: a C array of {count} elements is given {given}"
-                        );
-                        self.diags.error("E1903", decl.value.span, message);
-                    }
-                }
-            }
+            let message = "a constant is evaluated in compilation: build it from literals, other constants, named functions, their operators and constructors";
+            self.evaluated(&mut value, "E1901", message);
         }
         self.module = module;
         self.type_params = outer_types;

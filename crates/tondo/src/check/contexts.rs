@@ -80,7 +80,7 @@ impl<'a> Checker<'a> {
                 let value = self.expr(&mut own, default, Some(field_ty));
                 let reads = self.initial_reads.take().unwrap_or_default();
                 let mut value = self.coerce(value, field_ty);
-                if self.types.has_error(value.ty) || (own.error.is_none() && constant(&mut value)) {
+                if self.types.has_error(value.ty) || (own.error.is_none() && constant(&self.types, &mut value)) {
                     values.push((index as u32, value));
                     continue;
                 }

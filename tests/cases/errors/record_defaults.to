@@ -14,6 +14,6 @@ fn main() {
     let _bad = Bad {}
 }
 
-// expect-error: E1102 a field's default value is a constant: a literal, `none`, `[]`, or a variant, tuple or record of constants
+// expect-error: E1102 a field's default value is a constant: a literal, `none`, `[]`, a named function, or a variant, tuple or record of constants
 // expect-error: E1102 expected `String`, found `Int`
 // expect-error: E1102 this value is missing the field `name: String`

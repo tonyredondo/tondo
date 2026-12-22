@@ -1,0 +1,32 @@
+// What a constant cannot be made of, wherever it is (6.5): the calls of a
+// function, a closure and a generic function without its types.
+fn now(): Int {
+    1
+}
+
+fn same[T](value: T): T {
+    value
+}
+
+const InTuple = (1, now())
+
+const InBranch = 1 == 2 and now() == 1
+
+const Closure = (x: Int): Int { x + 1 }
+
+fn apply(change: fn(Int): Int = (x) { x + 1 }): Int {
+    change(1)
+}
+
+const Unspecialized = same
+
+const Called = same[Int](1)
+
+fn main() {}
+
+// expect-error: E1901 a constant is evaluated in compilation: build it from literals, other constants, named functions, their operators and constructors
+// expect-error: E1901 a constant is evaluated in compilation: build it from literals, other constants, named functions, their operators and constructors
+// expect-error: E1901 a constant is evaluated in compilation: build it from literals, other constants, named functions, their operators and constructors
+// expect-error: E1102 a default value is a constant: a literal, `none`, `[]`, a named function, or a variant, tuple or record of constants
+// expect-error: E1101 `same` is generic: specialize it, as in `same[Int]`, or give the expected `fn(...)` type
+// expect-error: E1901 a constant is evaluated in compilation: build it from literals, other constants, named functions, their operators and constructors

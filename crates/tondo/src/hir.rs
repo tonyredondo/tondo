@@ -87,7 +87,9 @@ impl FieldDefaults {
 pub fn constant_parts(value: &mut Expr) -> Option<Vec<&mut Expr>> {
     use ExprKind as K;
     Some(match &mut value.kind {
-        K::Int(_) | K::Float(_) | K::Char(_) | K::Bool(_) | K::Str(_) | K::Bytes(_) | K::Unit => Vec::new(),
+        K::Int(_) | K::Float(_) | K::Char(_) | K::Bool(_) | K::Str(_) | K::Bytes(_) | K::Unit | K::FnValue(..) => {
+            Vec::new()
+        }
         K::Unary(_, inner) | K::Retype(inner) | K::Convert(inner) | K::Fixed(inner) => vec![inner],
         K::Binary(_, left, right) => vec![left, right],
         K::Aggregate(items) | K::Array(items) | K::Set(items) => items.iter_mut().collect(),
@@ -110,6 +112,9 @@ pub fn locate_constant(value: &mut Expr, span: Span) {
 /// A constant of generic types with the arguments `map` gives them.
 pub fn instantiate_constant(types: &mut Types, value: &mut Expr, map: &HashMap<Ty, Ty>) {
     value.ty = types.subst(value.ty, map);
+    if let ExprKind::FnValue(_, args) = &mut value.kind {
+        args.iter_mut().for_each(|arg| *arg = types.subst(*arg, map));
+    }
     for part in constant_parts(value).unwrap_or_default() {
         instantiate_constant(types, part, map);
     }

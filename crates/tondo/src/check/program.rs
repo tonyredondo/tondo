@@ -134,6 +134,10 @@ impl<'a> Checker<'a> {
             }
         }
         self.index_functions(&bodies);
+        // Closure bodies are numbered after every declared function, the
+        // script's `main` and the root of a test build's tree.
+        let testing = module.test_package.is_some();
+        self.closure_base = bodies.len() as u32 + u32::from(!module.statements.is_empty()) + u32::from(testing);
         for (index, f) in fns.iter().enumerate() {
             self.defaults(f, FnId(index as u32));
         }
@@ -161,9 +165,6 @@ impl<'a> Checker<'a> {
             }
         }
 
-        // Closure bodies are numbered after every declared function, the
-        // script's `main` and the root of a test build's tree.
-        let testing = module.test_package.is_some();
         for statement in &module.statements {
             if let ast::StmtKind::Let { pattern, .. } = &statement.kind {
                 let mut names = Vec::new();
@@ -171,7 +172,6 @@ impl<'a> Checker<'a> {
                 self.script_bindings.extend(names.into_iter().map(|name| name.name.clone()));
             }
         }
-        self.closure_base = bodies.len() as u32 + u32::from(!module.statements.is_empty()) + u32::from(testing);
         // The program's bodies, then those of the standard library they reach.
         let mut reach = Reach::new(bodies.len());
         for (f, i) in bodies.iter().zip(0..) {
@@ -373,8 +373,19 @@ impl<'a> Checker<'a> {
     /// The field defaults of the program's records, for live builds to
     /// give a new field of a value alive.
     pub(super) fn exported_defaults(&mut self) -> hir::FieldDefaults {
+        // A function is another instance in the program compiled, which only
+        // what the program calls names: a default that holds one stays out.
+        fn holds_function(value: &mut hir::Expr) -> bool {
+            matches!(value.kind, hir::ExprKind::FnValue(..))
+                || constant_parts(value).is_some_and(|parts| parts.into_iter().any(holds_function))
+        }
         let mut exported = hir::FieldDefaults::default();
-        for (key, defaults) in std::mem::take(&mut self.field_defaults) {
+        for (key, mut defaults) in std::mem::take(&mut self.field_defaults) {
+            for default in &mut defaults {
+                if default.as_mut().is_some_and(holds_function) {
+                    *default = None;
+                }
+            }
             match key {
                 Defaulted::Record(ty) => exported.records.insert(ty, defaults),
                 Defaulted::Template(template) => exported.templates.insert(template, defaults),

@@ -1076,16 +1076,33 @@ impl<'a> Checker<'a> {
         if let Some(expected) = expected {
             self.unify(&mut inference, generic, expected);
         }
-        let Some(ty) = self.inferred(&inference, generic) else {
-            let message = format!(
-                "`{}` is generic: specialize it, as in `{}[Int]`, or give the expected `fn(...)` type",
-                signature.name, signature.name
-            );
-            self.diags.error("E1101", span, message);
-            return Self::error_expr(span);
+        let ty = self.inferred(&inference, generic);
+        // A type parameter that the signature does not mention is known only
+        // when it is written.
+        let type_args: Option<Vec<Ty>> = signature.generics.iter().map(|g| inference.map.get(g).copied()).collect();
+        if let (Some(ty), Some(type_args)) = (ty, type_args) {
+            return Self::mk(hir::ExprKind::FnValue(id, type_args), ty, span);
+        }
+        let name = &signature.name;
+        let known = |g: &Ty| self.types.display(*inference.map.get(g).unwrap_or(&Ty::INT));
+        let written = signature.generics.iter().map(known).collect::<Vec<_>>().join(", ");
+        let message = match ty {
+            None => {
+                format!(
+                    "`{name}` is generic: specialize it, as in `{name}[{written}]`, or give the expected `fn(...)` type"
+                )
+            }
+            Some(_) => {
+                let missing = signature.generics.iter().filter(|g| !inference.map.contains_key(g));
+                let missing =
+                    missing.map(|&g| format!("`{}`", self.types.display(g))).collect::<Vec<_>>().join(" and ");
+                format!(
+                    "`{name}` is generic and its type does not say {missing}: specialize it, as in `{name}[{written}]`"
+                )
+            }
         };
-        let type_args = signature.generics.iter().map(|g| inference.map[g]).collect();
-        Self::mk(hir::ExprKind::FnValue(id, type_args), ty, span)
+        self.diags.error("E1101", span, message);
+        Self::error_expr(span)
     }
 
     /// `value(args)` for a `fn(...)`, a closure or a type parameter with a
@@ -2292,7 +2309,9 @@ impl<'a> Checker<'a> {
             return self.call_value(cx, value, args, expected, span);
         };
         let names: Vec<&str> = segments.iter().map(|s| s.name.as_str()).collect();
-        if self.lookup(cx, names[0]).is_some() || self.visible_capture(cx, names[0]) {
+        // A constant may be a function (6.5).
+        let constant = names.len() == 1 && matches!(self.names.get(names[0]), Some(ModuleName::Const(_)));
+        if self.lookup(cx, names[0]).is_some() || self.visible_capture(cx, names[0]) || constant {
             let value = self.expr(cx, callee, None);
             return self.call_value(cx, value, args, expected, span);
         }

@@ -1,0 +1,61 @@
+// What would panic as a constant is evaluated is an error where it is
+// (6.5), used or not, and however deep.
+type Point = { x: Int, y: Int }
+
+type Meters = Int8
+
+enum Shape {
+    Dot
+    Box(Int)
+}
+
+const InTuple = (1, 10 / (5 - 5))
+
+const InArray: Array[Int8] = [1, 100 * 2]
+
+const InRecord = Point { x: 1, y: 7 % 0 }
+
+const InVariant = Shape.Box(1 << 64)
+
+const InOption: Int8? = -(-127 - 1)
+
+const InResult: Int ! String = ok(Int.Max + 1)
+
+const InKey = [1 / 0: "a"]
+
+const InValue = ["a": 2 / 0]
+
+const InSet = Set[3 / 0]
+
+const InNewtype = Meters(64 * 2)
+
+const Lengths = [1, 2] + [1, 2, 3]
+
+const Element: Array[Int8] = [100, 1] * [2, 1]
+
+const Taken = 1 == 1 and 4 / 0 == 1
+
+const Shapes = [[1], [2]] / [[1], [1, 2]]
+
+const Below: UInt8 = 1 - 2
+
+// Said once, not again of what is made of it.
+const Again = (InTuple, 1)
+
+fn main() {}
+
+// expect-error: E1903 evaluating the constant would panic: it divides by zero
+// expect-error: E1903 evaluating the constant would panic: the result does not fit in its type
+// expect-error: E1903 evaluating the constant would panic: it divides by zero
+// expect-error: E1903 evaluating the constant would panic: the shift count is out of range
+// expect-error: E1903 evaluating the constant would panic: the result does not fit in its type
+// expect-error: E1903 evaluating the constant would panic: the result does not fit in its type
+// expect-error: E1903 evaluating the constant would panic: it divides by zero
+// expect-error: E1903 evaluating the constant would panic: it divides by zero
+// expect-error: E1903 evaluating the constant would panic: it divides by zero
+// expect-error: E1903 evaluating the constant would panic: the result does not fit in its type
+// expect-error: E1903 evaluating the constant would panic: arrays of lengths 2 and 3 cannot go element by element
+// expect-error: E1903 evaluating the constant would panic: the result does not fit in its type
+// expect-error: E1903 evaluating the constant would panic: it divides by zero
+// expect-error: E1903 evaluating the constant would panic: arrays of lengths 1 and 2 cannot go element by element
+// expect-error: E1903 evaluating the constant would panic: the result does not fit in its type

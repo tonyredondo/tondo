@@ -2030,8 +2030,9 @@ let config = ServerConfig { host: "localhost" }
 ~~~
 
 El valor por defecto es una constante, como el de un parámetro (11.3): un
-literal, `none`, `[]`, `[:]`, una `const`, o una variante, tuple o record cuyos
-componentes también lo son; otra expresión es `E1102`. Se comprueba contra el
+literal, `none`, `[]`, `[:]`, una `const`, una función nombrada completamente
+especializada, o una variante, tuple o record cuyos componentes también lo son;
+otra expresión es `E1102`. Se comprueba contra el
 tipo del campo donde se declara el record, en el scope de su módulo y con sus
 parámetros de tipo, y en un record genérico se instancia con los argumentos del
 literal. El literal que omite el campo escribe ese valor como si lo nombrara. Al
@@ -3357,11 +3358,12 @@ remove("cache")
 remove("cache", recursive: true)
 ~~~
 
-El valor por defecto es una constante: un literal, `none`, `[]`, `[:]`, o una
-variante, tuple o record cuyos componentes también lo son, con operadores
-aritméticos entre ellos. Se evalúa en cada llamada que lo usa, después de todos
-los argumentos escritos y en el orden de los parámetros (5.12), en el scope del
-módulo de la función, y no puede nombrar otros parámetros. Los parámetros con
+El valor por defecto es una constante: un literal, `none`, `[]`, `[:]`, una
+función nombrada completamente especializada, o una variante, tuple o record
+cuyos componentes también lo son, con operadores aritméticos entre ellos. Se
+evalúa en cada llamada que lo usa, después de todos los argumentos escritos y en
+el orden de los parámetros (5.12), en el scope del módulo de la función, y no
+puede nombrar otros parámetros. Los parámetros con
 valor por defecto pueden ir en cualquier posición, pero solo los que siguen al
 último argumento posicional pueden omitirse; los demás se dan por nombre. Un
 parámetro `ref`, `mut`, `var` o variádico no tiene valor por defecto, y

@@ -1,0 +1,28 @@
+// A generic function is a default once each of its type parameters is
+// known: written, or said by the type expected (11.3, 9.2).
+fn tagged[T, U](value: T): T {
+    value
+}
+
+fn made[T, U, V](): Int {
+    1
+}
+
+fn apply(value: Int, change: fn(Int): Int = tagged): Int {
+    change(value)
+}
+
+fn count(size: fn(): Int = made): Int {
+    size()
+}
+
+type Step = { run: fn(String): String = tagged }
+
+fn main() {
+    let loose = tagged
+}
+
+// expect-error: E1101 `tagged` is generic and its type does not say `U`: specialize it, as in `tagged[Int, Int]`
+// expect-error: E1101 `made` is generic and its type does not say `T` and `U` and `V`: specialize it, as in `made[Int, Int, Int]`
+// expect-error: E1101 `tagged` is generic and its type does not say `U`: specialize it, as in `tagged[String, Int]`
+// expect-error: E1101 `tagged` is generic: specialize it, as in `tagged[Int, Int]`, or give the expected `fn(...)` type

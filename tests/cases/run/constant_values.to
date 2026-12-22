@@ -1,0 +1,126 @@
+// The value of a constant is found in compilation wherever its operators are
+// (6.5): inside tuples, records, variants and collections too.
+import std.console
+
+type Point = { x: Int, y: Int }
+
+type Meters = Int
+
+enum Shape {
+    Dot
+    Box(Int, Int)
+}
+
+type Step = { name: String, run: fn(Int): Int }
+
+fn twice(value: Int): Int {
+    value * 2
+}
+
+fn same[T](value: T): T {
+    value
+}
+
+const Pair = (2 + 3, "a" < "b")
+
+const Corner = Point { y: 4 * 5, x: -(1 + 1) }
+
+const Area: Shape = Shape.Box(2 * 3, 1 << 4)
+
+const Far = Meters(10 - 3)
+
+const Limits: Array[Int8] = [100 + 27, -(100 + 27) - 1, 7 % 4]
+
+const Grown = [1, 2, 3] * 2 + [10, 20, 30]
+
+const Named = ["one": 1 + 0, "two": 1 + 1]
+
+const Few: Int? = 9 / 2
+
+const Whole: Int ! String = ok(6 * 7)
+
+// A checked conversion that fails is a value, not a panic.
+const Small = Int8(300)
+
+const Fits = Int8(100 + 20)
+
+const Parts = (Int(2.5), Int(1.0 / 0.0), Int(4.0), UInt8(-1))
+
+// The right operand of a short circuit does not run.
+const Short = 1 == 2 and 1 / 0 == 1
+
+const Long = 1 == 1 or 1 / 0 == 1
+
+const Same = (1, [2, 3]) == (0 + 1, [1 + 1, 3])
+
+const Sets = Set[1, 2] == Set[2, 1]
+
+const NotSame = Float.NaN == Float.NaN
+
+const Third: Float32 = 1.0 / 3.0
+
+const Flags: UInt8 = ~1 & 0xF0 | 1 << 2
+
+const Top: UInt128 = UInt128.Max - 1
+
+const Above = Top > 1
+
+// A function is a value: naming it does not run it.
+const Doubles = twice
+
+const Kept: fn(String): String = same
+
+const Exact = same[Int]
+
+const Steps = [Step { name: "twice", run: twice }, Step { name: "same", run: same }]
+
+fn apply(value: Int, change: fn(Int): Int = twice): Int {
+    change(value)
+}
+
+// A default is evaluated by what leaves it out, so one that would panic does
+// so there (11.3).
+type Sized = { size: Int8 = 100 + 100 }
+
+type Rule[T] = { value: T, check: fn(T): T = same }
+
+fn main() {
+    console.println("{Pair.0} {Pair.1} {Corner.x} {Corner.y} {Far.value}")
+    match Area {
+        Shape.Box(width, height) => console.println("box {width} {height}")
+        Shape.Dot => console.println("dot")
+    }
+    console.println("{Limits} {Grown} {Named} {Few} {Whole}")
+    console.println("{Small} {Fits} {Parts.0} {Parts.1} {Parts.2} {Parts.3}")
+    console.println("{Short} {Long} {Same} {Sets} {NotSame}")
+    console.println("{Third} {Flags} {Top} {Above}")
+    let one: Float32 = 1.0
+    let three: Float32 = 3.0
+    console.println("{Third == one / three}")
+    console.println("{Doubles(4)} {Kept("kept")} {Exact(5)}")
+    for step in Steps {
+        console.println("{step.name} {step.run(3)}")
+    }
+    let rule = Rule { value: 8 }
+    console.println("{apply(6)} {apply(6, change: Exact)} {(rule.check)(rule.value)}")
+    console.println("{Sized { size: 1 }.size}")
+    match recover { Sized {} } {
+        ok(_) => console.println("missed panic")
+        err(problem) => console.println(problem.code)
+    }
+}
+
+// expect-stdout: 5 true -2 20 7
+// expect-stdout: box 6 16
+// expect-stdout: [127, -128, 3] [12, 24, 36] [one: 1, two: 2] some(4) ok(42)
+// expect-stdout: err(OutOfRange) ok(120) err(NotIntegral) err(NotFinite) ok(4) err(OutOfRange)
+// expect-stdout: false true true true false
+// expect-stdout: 0.33333334 244 340282366920938463463374607431768211454 true
+// expect-stdout: true
+// expect-stdout: 8 kept 5
+// expect-stdout: twice 6
+// expect-stdout: same 3
+// expect-stdout: 12 6 8
+// expect-stdout: 1
+// expect-stdout: P0005
+// expect-warning: W1008 NaN is not equal to any value

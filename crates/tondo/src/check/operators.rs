@@ -353,7 +353,12 @@ impl<'a> Checker<'a> {
 
     /// Warns of a comparison with a constant that is NaN (`W1008`).
     pub(super) fn nan_comparison(&mut self, left: &hir::Expr, right: &hir::Expr, span: Span) {
-        if [left, right].into_iter().any(|side| fold_float(&self.types, side).is_some_and(f64::is_nan)) {
+        let nan = |side: &hir::Expr| {
+            matches!(self.types.kind(self.types.repr(side.ty)), TyKind::Float(_))
+                && evaluate(&self.types, side.clone())
+                    .is_ok_and(|value| matches!(value.kind, hir::ExprKind::Float(x) if x.is_nan()))
+        };
+        if nan(left) || nan(right) {
             let message = "NaN is not equal to any value, itself included, nor less or greater than one: test it with `value.isNaN()`";
             self.diags.warning("W1008", span, message);
         }

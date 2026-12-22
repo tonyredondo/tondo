@@ -15458,3 +15458,30 @@ would tell them apart, but zeros are also a value, as `none` is, and
 Running the `let` again was the other way out, as a reload does for a
 binding the old code lacks. It would make a second channel or a second
 task that the rest of the program does not know.
+
+## A constant is evaluated where it is declared, whatever it is inside
+
+A tuple, record, variant or collection is a constant when its parts are
+(6.5), so what would panic in one of them is `E1903` as it is alone, at
+the operation that would panic and whether the program reads the constant
+or not. The arguments of annotations are evaluated the same way. A checked
+conversion that fails gives its `err`, which is a value: `Int8(300)` is a
+constant.
+
+The default of a parameter or a field is evaluated too, but one that would
+panic stays as it is written, and panics in each call or literal that
+leaves it out: a default runs there, after the arguments written (11.3).
+
+The checker evaluates the typed expression as the program would run it: a
+`Float32` rounds as one, and the right side of `and` or `or` is evaluated
+only when the left asks for it, though it must be made of what a constant
+can be. A named function with its type arguments is a value, and naming it
+does not run it. The maintainer allowed one as the default of a parameter
+and of a field too (decision 444). A generic one needs every type parameter
+known, written or said by the type expected, and the error writes the
+missing ones out. A closure is no constant. One without captures passed for
+one, an empty record in the checker, and calling it ran the body of
+another function (`constant_unsupported`).
+
+A live build does not give a new field of a value alive a default that
+holds a function: the function's number is another in the compiled program.

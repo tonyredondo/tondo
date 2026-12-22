@@ -2662,3 +2662,87 @@ fn main() {
         }
     }
 }
+
+#[test]
+fn the_operation_that_panics_in_a_constant_is_named_even_inside_an_unused_value() {
+    let dir = scratch("nested-constants");
+    let mut source = String::from("type Entry = { n: Int }\nenum Kind { Number(Int) }\n");
+    let mut spans = Vec::new();
+    for (index, template) in
+        ["$", "($, 1)", "[$]", "Entry { n: $ }", "Kind.Number($)", "some($)", "ok($)", "[1: $]", "[$: 1]"]
+            .iter()
+            .enumerate()
+    {
+        for (case, expression) in ["1 / 0", "1 << 64", "Int.Max + 1", "3 + 4"].iter().enumerate() {
+            let ty = if *template == "ok($)" { ": Int ! String" } else { "" };
+            let line = format!("const N{index}x{case}{ty} = {}\n", template.replace('$', expression));
+            if case < 3 {
+                let start = source.len() + line.find(expression).unwrap();
+                spans.push((start, start + expression.len()));
+            }
+            source.push_str(&line);
+        }
+        let short = template.replace('$', "false and 1 / 0 == 0");
+        if !matches!(*template, "Entry { n: $ }" | "Kind.Number($)" | "ok($)") {
+            source.push_str(&format!("const Safe{index} = {short}\n"));
+        }
+    }
+    source.push_str("fn main() {}\n");
+    std::fs::write(dir.join("values.to"), &source).unwrap();
+    let (report, status) = json(&dir, &["check", "--json", "values.to"]);
+    assert_eq!(status, 1, "{report}");
+    let errors = report["diagnostics"].as_array().unwrap();
+    assert_eq!(errors.len(), spans.len(), "{report}");
+    for (error, (start, end)) in errors.iter().zip(spans) {
+        assert_eq!(error["code"], "E1903", "{error}");
+        assert_eq!(error["range"]["start"]["byte"], start, "{error}");
+        assert_eq!(error["range"]["end"]["byte"], end, "{error}");
+    }
+}
+
+#[test]
+fn function_constants_and_defaults_keep_their_type_arguments_across_modules() {
+    let dir = scratch("function-constants");
+    std::fs::create_dir_all(dir.join("src/ops")).unwrap();
+    std::fs::write(
+        dir.join("tondo.toml"),
+        r#"[package]
+name = "callbacks"
+version = "0.1.0"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/ops/ops.to"),
+        r#"fn identity[T: ~Copy](x: T): T { x }
+
+pub const Id: fn(Int): Int = identity[Int]
+
+pub type Box[T] = {
+    call: fn(T): T = identity[T]
+}
+
+pub fn apply[T](x: T, f: fn(T): T = identity[T]): T { f(x) }
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/main.to"),
+        r#"import std.console
+import callbacks.ops
+
+fn main() {
+    let v = ops.Id(4)
+    let pair = ops.Box[String] {}
+    let f = pair.call
+    console.println("{v} {ops.apply(5)} {ops.apply("test")} {f("ok")}")
+}
+"#,
+    )
+    .unwrap();
+    for args in [&["run"][..], &["run", "--debug"]] {
+        let (stdout, stderr, status) = tondo(&dir, args);
+        assert_eq!(status, 0, "{stderr}");
+        assert_eq!(stdout, "4 5 test ok\n");
+    }
+}

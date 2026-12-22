@@ -1,0 +1,47 @@
+// The default of a parameter or of a field may be a named function, with its
+// type arguments written or taken from the type expected (11.3, 9.2).
+import std.console
+
+fn twice(value: Int): Int {
+    value * 2
+}
+
+fn same[T](value: T): T {
+    value
+}
+
+// `U` is only known where it is written.
+fn tagged[T, U](value: T): T {
+    value
+}
+
+fn apply(value: Int, change: fn(Int): Int = twice): Int {
+    change(value)
+}
+
+fn keep(value: String, change: fn(String): String = same[String]): String {
+    change(value)
+}
+
+fn pick[T](value: T, change: fn(T): T = tagged[T, Bool]): T {
+    change(value)
+}
+
+type Step = {
+    name: String
+    run: fn(Int): Int = twice
+    after: fn(Int): Int = tagged[Int, String]
+    all: Array[fn(Int): Int] = [twice, same]
+}
+
+fn main() {
+    console.println("{apply(4)} {apply(4, change: same)} {keep("kept")} {pick(5)} {pick("five")}")
+    let step = Step { name: "first" }
+    console.println("{step.name} {step.run(3)} {step.after(3)} {step.all.length()} {(step.all[0])(6)} {(step.all[1])(6)}")
+    let other = Step { name: "second", run: same }
+    console.println("{other.name} {other.run(3)}")
+}
+
+// expect-stdout: 8 4 kept 5 five
+// expect-stdout: first 6 3 2 12 6
+// expect-stdout: second 3
