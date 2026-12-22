@@ -10193,6 +10193,8 @@ fn reads_a_core_with_the_tasks_that_waited() {
     let refused = common::command(env!("CARGO_BIN_EXE_tondo")).args(args).current_dir(&dir).output().unwrap();
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("--executable"), "{refused:?}");
+    // Over a gigabyte, which only a failure is read from.
+    std::fs::remove_file(core).unwrap();
 }
 
 /// A text in each of its forms, which `text_layout` describes: what the
@@ -10292,7 +10294,7 @@ fn a_dump_and_a_core_show_every_form_of_a_text() {
         ("sharedPiece", "foxtrot-six"),
     ];
     let mut read = vec![dump];
-    read.extend(cored.map(|()| core));
+    read.extend(cored.map(|()| core.clone()));
     for file in read {
         let locals = tondo(&["dump", "read", file.to_str().unwrap(), "locals", "1", "--json"]);
         let bindings = locals["locals"]["bindings"].as_array().unwrap();
@@ -10300,6 +10302,10 @@ fn a_dump_and_a_core_show_every_form_of_a_text() {
             let shown = bindings.iter().find(|b| b["name"] == name).map(|b| b["value"].clone());
             assert_eq!(shown, Some(json!(format!("{text:?}"))), "{name} in {}: {locals}", file.display());
         }
+    }
+    if cored.is_some() {
+        // Over a gigabyte, which only a failure is read from.
+        std::fs::remove_file(core).unwrap();
     }
 }
 
