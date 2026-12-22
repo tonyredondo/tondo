@@ -1,7 +1,7 @@
 // `App.uploads` writes the body that a middleware gives on with
 // `withBody`, whether it read the request's own or not, from the byte that
-// `Content-Range` says; the request's limit is on what arrives, not on
-// those bytes. A body read already and not given on is a panic that says
+// `Content-Range` says; the request's limit is on what arrives, more of
+// which is 413, and not on those bytes. A body read already and not given on is a panic that says
 // so, answered with 500, and the file that was there keeps its content, as
 // it does when the offset is past its end.
 
@@ -25,6 +25,10 @@ fn main(): !(http.HttpError | fs.FsError) {
                 next(request)?
             }
             "limited" => next(request.limitBody(4))?
+            "limited-read" => {
+                _ = request.limitBody(4).bytes()
+                next(request.withBody("given".bytes()))?
+            }
             "limited-replaced" => next(request.limitBody(4).withBody("given".bytes()))?
             _ => next(request)?
         },
@@ -43,6 +47,7 @@ fn main(): !(http.HttpError | fs.FsError) {
         ("there-past", "replaced", "bytes 30-34/35"),
         ("over", "limited", ""),
         ("over-given", "limited-replaced", ""),
+        ("there-over", "limited-read", "bytes 30-34/35"),
     ] {
         let file = path.join(directory, name)
         if name.startsWith("there") {
@@ -71,6 +76,7 @@ fn main(): !(http.HttpError | fs.FsError) {
 // expect-stdout: 500 {"status":500,"detail":"internal server error"}, [before and after]
 // expect-stdout: 200 [{"path":"there-resumed","size":20}], [before 7 bytes given]
 // expect-stdout: 409 {"status":409,"detail":"the file has 16 bytes, fewer than the offset 30"}, [before and after]
-// expect-stdout: 409 {"status":409,"detail":"length limit exceeded"}, []
+// expect-stdout: 413 {"status":413,"detail":"the body is larger than 4 bytes, the most `ServerLimits.maxBodyBytes` allows: raise it with `limits: http.ServerLimits.Default with { maxBodyBytes: … }`, or for one route with `request.limitBody(bytes)`"}, []
 // expect-stdout: 201 [{"path":"over-given","size":5}], [given]
+// expect-stdout: 409 {"status":409,"detail":"the file has 16 bytes, fewer than the offset 30"}, [before and after]
 // expect-stderr: panic[P0008]: explicit-panic: the body of this request was read already: a middleware that reads it gives it on with `next(request.withBody(bytes))`

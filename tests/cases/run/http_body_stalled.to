@@ -1,8 +1,8 @@
 // A request's body that stops arriving for longer than `bodyTimeout`
 // fails, and stays failed: of two tasks that read it, the second fails at
 // once after the first, rather than wait as long again. A reader of
-// `body()` fails with `IoError.Host`, and `saveTo`, `json`, `uploads` and
-// an upload's `saveTo` answer a 408.
+// `body()` fails with `IoError.Host`, and `saveTo`, `json`, `uploads`, an
+// upload's `saveTo` and a `PUT` to `App.uploads` answer a 408.
 import std.console
 import std.fs
 import std.http
@@ -28,9 +28,15 @@ fn failedAt(body: io.Reader): time.Instant {
 // A request that promises more than it sends, and the status and first
 // line of the body of its answer, which the connection, waiting for the
 // rest, does not end.
-fn post(port: Int, path: String, head: String, sent: String): String ! net.NetError {
+fn send(
+    port: Int,
+    path: String,
+    head: String,
+    sent: String,
+    method: String = "POST",
+): String ! net.NetError {
     let client = net.connect("127.0.0.1", port)?
-    client.write("POST {path} HTTP/1.1\r\nHost: a\r\n{head}\r\n{sent}")?
+    client.write("{method} {path} HTTP/1.1\r\nHost: a\r\n{head}\r\n{sent}")?
     let status = client.readLine()? ?? ""
     for {
         match client.readLine()? {
@@ -43,6 +49,7 @@ fn post(port: Int, path: String, head: String, sent: String): String ! net.NetEr
 
 fn main(): !(http.HttpError | net.NetError | fs.FsError) {
     let saved = fs.createTemporaryFile()?
+    let directory = fs.createTemporaryDirectory()?
     var app = http.App()
     app.post(
         "/two",
@@ -89,6 +96,7 @@ fn main(): !(http.HttpError | net.NetError | fs.FsError) {
             http.Reply.text("saved\n")
         },
     )
+    app.uploads("/files", directory)
     let limits = http.ServerLimits.Default with { bodyTimeout: time.seconds(1) }
     let server = app.start(limits: limits)?
     let port = (Int.parse(server.address().split(":").last() ?? "0") ?? 0)
@@ -96,18 +104,20 @@ fn main(): !(http.HttpError | net.NetError | fs.FsError) {
     let form = "Content-Type: multipart/form-data; boundary=X\r\nContent-Length: 200\r\n"
     let part = "--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\"f.txt\"\r\n\r\nabc"
     let answers = [
-        spawn post(port, "/two", promised, "abc\n"),
-        spawn post(port, "/body", promised, "abc"),
-        spawn post(port, "/save", promised, "abc"),
-        spawn post(port, "/json", promised, "[1, 2"),
-        spawn post(port, "/uploads", form, part),
-        spawn post(port, "/upload", form, part),
+        spawn send(port, "/two", promised, "abc\n"),
+        spawn send(port, "/body", promised, "abc"),
+        spawn send(port, "/save", promised, "abc"),
+        spawn send(port, "/json", promised, "[1, 2"),
+        spawn send(port, "/uploads", form, part),
+        spawn send(port, "/upload", form, part),
+        spawn send(port, "/files/part", promised, "abc", method: "PUT"),
     ]
     for answer in answers {
         console.println(answer.wait()?)
     }
     server.stop()
     fs.remove(saved)?
+    fs.remove(directory, recursive: true)?
 }
 
 // expect-stdout: HTTP/1.1 200 OK: the second at once
@@ -116,3 +126,4 @@ fn main(): !(http.HttpError | net.NetError | fs.FsError) {
 // expect-stdout: HTTP/1.1 408 Request Timeout: {"status":408,"detail":"the body stopped arriving for longer than this server waits, `ServerLimits.bodyTimeout`"}
 // expect-stdout: HTTP/1.1 408 Request Timeout: {"status":408,"detail":"the part `f` stopped arriving for longer than this server waits, `ServerLimits.bodyTimeout`"}
 // expect-stdout: HTTP/1.1 408 Request Timeout: {"status":408,"detail":"the part `f` stopped arriving for longer than this server waits, `ServerLimits.bodyTimeout`"}
+// expect-stdout: HTTP/1.1 408 Request Timeout: {"status":408,"detail":"the body stopped arriving for longer than this server waits, `ServerLimits.bodyTimeout`"}

@@ -871,26 +871,25 @@ pub fn Request.body(self): __io.Reader {
 
 /// Writes the body, or the one given on, to a file from `offset` on, making
 /// the directories it is in: the file's length, or -1 with the failure in
-/// the request.
-fn Request.saved(self, path: String, offset: Int): Int {
+/// the request when it is the file's, and not the body's.
+fn Request.saved(self, path: String, offset: Int): Int ! Problem {
     match self.given {
-        some(bytes) => httpNative.saveGiven(self.native, path, offset, bytes)
-        none => {
-            self.unread()
-            httpNative.saveBody(self.native, path, offset)
-        }
+        some(bytes) => return httpNative.saveGiven(self.native, path, offset, bytes)
+        none => self.unread()
     }
+    let size = httpNative.saveBody(self.native, path, offset)
+    let ended = httpNative.requestExceeded(self.native) or httpNative.requestStalled(self.native)
+    if size < 0 and ended {
+        fail bodyProblem(self.native, "the body", httpNative.failure(self.native))
+    }
+    size
 }
 
 /// Writes the body to a file as it arrives; how many bytes.
 pub fn Request.saveTo(self, path: String): Int ! Problem {
-    let size = self.saved(path, 0)
+    let size = self.saved(path, 0)?
     if size < 0 {
-        let failure = httpNative.failure(self.native)
-        if httpNative.requestExceeded(self.native) or httpNative.requestStalled(self.native) {
-            fail bodyProblem(self.native, "the body", failure)
-        }
-        fail Problem.from(failure.removePrefix("body\t"))
+        fail Problem.from(httpNative.failure(self.native).removePrefix("body\t"))
     }
     size
 }

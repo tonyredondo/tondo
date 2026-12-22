@@ -421,7 +421,7 @@ pub fn App.uploads(mut self, prefix: String, directory: String) {
                 some(range) => rangeStart(range)?
                 none => 0
             }
-            let size = request.saved(path, offset)
+            let size = request.saved(path, offset)?
             if size < 0 {
                 fail Problem.conflict(httpNative.failure(request.native).removePrefix("body\t"))
             }
