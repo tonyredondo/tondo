@@ -29,7 +29,8 @@ fn frees(limit: tasks.Limit) {
 fn main(): !sql.SqlError {
     _ = fs.remove(Path)
     _ = fs.remove(Held)
-    let db = sql.open("sqlite:{Path}")?
+    let db = sql.open("sqlite:{Path}", connections: 1)?
+    _ = db.execute("PRAGMA synchronous = OFF")?
     _ = db.execute("CREATE TABLE t(v INTEGER UNIQUE)")?
     _ = db.execute("INSERT INTO t VALUES (1)")?
     let result = db.transaction(
