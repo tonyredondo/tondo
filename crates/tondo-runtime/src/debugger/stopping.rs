@@ -1504,17 +1504,14 @@ pub(super) fn periodic(table: &Table, mut here: Stop, every: u64) -> Option<Stop
         return None;
     }
     let (now, tick) = (std::time::Instant::now(), crate::replay::ticks());
-    {
-        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-        let due = |(at, probe): (std::time::Instant, u64)| {
-            now.duration_since(at).as_millis() >= every as u128 || tick - probe >= PROBES
-        };
-        if last.is_some_and(|last| !due(last)) {
-            return None;
-        }
-        *last = Some((now, tick));
+    let due = |(at, probe): (std::time::Instant, u64)| {
+        now.duration_since(at).as_millis() >= every as u128 || tick - probe >= PROBES
+    };
+    if LAST.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|last| !due(last)) {
+        return None;
     }
-    let busy = idle_debugger()?;
+    let busy = idle_tools()?;
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, tick));
     let state = state();
     let client = CLIENT.lock().unwrap_or_else(|e| e.into_inner());
     // A debugger that left would never hear of it.
@@ -1537,17 +1534,26 @@ pub(super) fn periodic(table: &Table, mut here: Stop, every: u64) -> Option<Stop
     }
 }
 
-/// While the debugger's thread runs a command it may hold the table, which
-/// a copy could never have back: a copy waits for one that does not run,
-/// and a command for a copy that is being taken. Not a lock: the copy that
-/// a command itself asks for has to be able to clear it.
+/// While the tools' thread does anything but wait for a request, it may hold
+/// the table, or a lock of what it answers with, which a copy could never
+/// have back: a copy waits for it to be idle, and it for a copy that is being
+/// taken. The copy says it is taken (`COPYING`), then looks whether the
+/// thread works; the thread says it works (`COMMANDING`), then waits while a
+/// copy is taken: whichever comes second sees the other. The copy passes
+/// first, and only then takes `state`, `CLIENT` and the locks of `fork_copy`;
+/// the thread waits here with no lock. Not a lock: the copy that a command
+/// itself asks for has to be able to clear it. That one is taken as the
+/// thread waits for the stopped task (`on_task`), in the middle of the
+/// command: it holds none there but `state`, `WORKED` and `WORK`, which
+/// `checkpoint` holds as it forks; the trace's session it takes only between
+/// two requests, and for the requests of a trace.
 pub(super) static COMMANDING: AtomicBool = AtomicBool::new(false);
 pub(super) static COPYING: AtomicBool = AtomicBool::new(false);
 
-pub(super) struct Commanding;
+pub(crate) struct Commanding;
 
 impl Commanding {
-    pub(super) fn enter() -> Commanding {
+    pub(crate) fn enter() -> Commanding {
         COMMANDING.store(true, Ordering::SeqCst);
         while COPYING.load(Ordering::SeqCst) {
             std::thread::yield_now();
@@ -1570,10 +1576,35 @@ impl Drop for Copying {
     }
 }
 
-pub(super) fn idle_debugger() -> Option<Copying> {
-    COPYING.store(true, Ordering::SeqCst);
-    let copying = Copying;
-    (!COMMANDING.load(Ordering::SeqCst)).then_some(copying)
+/// How long a copy waits for the tools' thread, which ends what it does in
+/// microseconds when it just told the program to go on. One that answers for
+/// longer, as with a dump, may wait for this thread: the copy is for later,
+/// looked for again once ten times this went by, so that a program which
+/// passes many probes meanwhile does not wait at each.
+const IDLE: std::time::Duration = std::time::Duration::from_millis(20);
+/// When a copy was last put off.
+static PUT_OFF: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+pub(super) fn idle_tools() -> Option<Copying> {
+    let mut put_off = PUT_OFF.lock().unwrap_or_else(|e| e.into_inner());
+    if put_off.is_some_and(|at| at.elapsed() < 10 * IDLE) {
+        return None;
+    }
+    let until = std::time::Instant::now() + IDLE;
+    loop {
+        COPYING.store(true, Ordering::SeqCst);
+        let copying = Copying;
+        if !COMMANDING.load(Ordering::SeqCst) {
+            *put_off = None;
+            return Some(copying);
+        }
+        drop(copying);
+        if std::time::Instant::now() >= until {
+            *put_off = Some(until);
+            return None;
+        }
+        std::thread::yield_now();
+    }
 }
 
 /// Stands a copy at its checkpoint, without the table its caller read: a
@@ -1596,7 +1627,7 @@ pub(super) fn copied(site: usize, frame: usize, addresses: usize, alive: usize) 
     let table = table()?;
     let _outside = crate::replay::Outside::enter();
     let task = crate::tasks::current_id();
-    let busy = idle_debugger()?;
+    let busy = idle_tools()?;
     let state = state();
     let client = CLIENT.lock().unwrap_or_else(|e| e.into_inner());
     let mut parent = Some((busy, client, state));
@@ -2828,4 +2859,25 @@ pub(super) fn resume(mode: Mode) {
     STOPPED.store(false, Ordering::Relaxed);
     state.resumed += 1;
     RESUMED.notify_all();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No copy is taken while the tools' thread does something, whose locks
+    /// it would have for good; one is once it waits for a request.
+    #[test]
+    fn a_copy_waits_for_the_tools_thread() {
+        let working = Commanding::enter();
+        assert!(idle_tools().is_none());
+        drop(working);
+        // Put off to a while after, which the test moves instead of waiting.
+        let last = |at| PUT_OFF.lock().unwrap_or_else(|e| e.into_inner()).replace(at);
+        let now = std::time::Instant::now();
+        assert!(last(now + std::time::Duration::from_secs(3600)).is_some());
+        assert!(idle_tools().is_none());
+        last(now - 10 * IDLE);
+        assert!(idle_tools().is_some());
+    }
 }

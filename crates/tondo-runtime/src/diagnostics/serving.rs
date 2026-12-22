@@ -181,6 +181,8 @@ pub(super) fn serve(listener: UnixListener) {
     retire_here();
     let _ = listener.set_nonblocking(true);
     let mut clients: Vec<(UnixStream, Vec<u8>)> = Vec::new();
+    // Until it waits for a request, no copy of the program is taken.
+    let mut working = crate::debugger::Commanding::enter();
     loop {
         let descriptors = std::iter::once(listener.as_raw_fd()).chain(clients.iter().map(|(c, _)| c.as_raw_fd()));
         let mut polled: Vec<libc::pollfd> =
@@ -189,7 +191,10 @@ pub(super) fn serve(listener: UnixListener) {
         // second.
         let tracing = SESSION.lock().unwrap_or_else(|e| e.into_inner()).is_some();
         let timeout = if tracing { 100 } else { -1 };
-        if unsafe { libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, timeout) } < 0 {
+        drop(working);
+        let ready = unsafe { libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, timeout) };
+        working = crate::debugger::Commanding::enter();
+        if ready < 0 {
             continue;
         }
         // A library's end, which connects to wake it.

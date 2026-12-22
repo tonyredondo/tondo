@@ -92,7 +92,6 @@ pub(crate) fn command(line: &str) -> Option<String> {
     if line == "sources" {
         return Some(format!("{{\"sources\":{}}}", quoted(&crate::diagnostics::roots())));
     }
-    let _commanding = Commanding::enter();
     let table = table()?;
     let table = &*table;
     let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
