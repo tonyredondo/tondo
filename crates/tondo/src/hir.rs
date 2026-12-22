@@ -1913,6 +1913,7 @@ pub const NATIVES: &[Native] = {
         sql("open", &[String], Object, "tondo_rt_sqlite_open"),
         sql("failure", &[Object], String, "tondo_rt_sqlite_failure"),
         sql("run", &[Object, String, Bytes, Bool, Bool], Bytes, "tondo_rt_sqlite_run"),
+        sql("close", &[Object], Unit, "tondo_rt_sqlite_close"),
         // `std.internal.image`: images, for `std.image`.
         image("read", &[Bytes, Int], Object, "tondo_rt_image_read"),
         image("tooLarge", &[Object], Bool, "tondo_rt_image_too_large"),

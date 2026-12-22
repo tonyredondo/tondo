@@ -34,7 +34,7 @@ fn connectSqlite(url: String): Connection ! SqlError {
     }
     Connection {
         run: (statement): Outcome ! SqlError { runSqlite(opened, statement)? }
-        close: () {}
+        close: () => sqlNative.close(opened)
     }
 }
 

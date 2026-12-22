@@ -16,9 +16,9 @@ fn text(s: *const Str) -> String {
     unsafe { crate::str_text(&s) }.to_owned()
 }
 
-/// A connection, or why there is none.
+/// A connection, until it is closed, or why there is none.
 enum Database {
-    Open(Mutex<Connection>),
+    Open(Mutex<Option<Connection>>),
     Failed(String),
 }
 
@@ -165,7 +165,7 @@ pub unsafe extern "C" fn tondo_rt_sqlite_open(path: *const Str) -> *mut NativeOb
         Connection::new(connection)
     });
     native::new(match opened {
-        Ok(connection) => Database::Open(Mutex::new(connection)),
+        Ok(connection) => Database::Open(Mutex::new(Some(connection))),
         Err(error) => Database::Failed(error.to_string()),
     })
 }
@@ -198,16 +198,30 @@ pub unsafe extern "C" fn tondo_rt_sqlite_run(
     };
     let (sql, parameters) = (text(sql), unsafe { array_items::<u8>(parameters) }.to_vec());
     // The connection outlives the work, which the program waits for.
-    let connection: &'static Mutex<Connection> = unsafe { &*(connection as *const _) };
+    let connection: &'static Mutex<Option<Connection>> = unsafe { &*(connection as *const _) };
     let out = crate::io::host(true, move || {
         let mut connection = connection.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(connection) = connection.as_mut() else { return failed(CONNECTION, "the database is closed", "", "") };
         let done = match batch != 0 {
             true => connection.batch(&sql).map(|done| outcome(done, &[], 0, Vec::new())),
-            false => run(&mut connection, &sql, &parameters, first_only != 0),
+            false => run(connection, &sql, &parameters, first_only != 0),
         };
         done.unwrap_or_else(|error| refused(&error))
     });
     crate::arrays::byte_array_in(region, &out)
+}
+
+/// Closes the database, however many handles the program keeps: a
+/// transaction left open rolls back and lets go of the file's locks.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_sqlite_close(object: *mut NativeObject) {
+    let Some(Database::Open(connection)) = native::get::<Database>(object) else { return };
+    // As in a run, the program waits for the work.
+    let connection: &'static Mutex<Option<Connection>> = unsafe { &*(connection as *const _) };
+    crate::io::host(true, move || {
+        let closed = connection.lock().unwrap_or_else(|e| e.into_inner()).take();
+        drop(closed);
+    });
 }
 
 fn run(connection: &mut Connection, sql: &str, parameters: &[u8], first_only: bool) -> rusqlite::Result<Vec<u8>> {
