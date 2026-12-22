@@ -45,7 +45,7 @@ tr '\n' '\0' < "$work/order" | xargs -0 -n 1 -P "$at_once" sh -c '
     echo "started $name"
     start=$(date +%s)
     if [ -n "$share" ]; then
-        (cd "$dir" && exec setsid "$test") > "$work/$name.log" 2>&1 &
+        (cd "$dir" && exec setsid "$test") >> "$work/$name.log" 2>&1 &
         pid=$!
         page=$(($(getconf PAGESIZE) / 1024))
         # The processes of its group: the id, parent, state and KiB held of
