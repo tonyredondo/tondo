@@ -25,6 +25,11 @@ fn job(running: sync.Atomic[Int], peak: sync.Atomic[Int], n: Int): Int {
             sync.CompareExchange.Mismatch(seen) => best = seen
         }
     }
+    // The first jobs wait for one another: a slow machine might not run three
+    // at once in the time a job sleeps, which is there for a fourth to show.
+    for peak.load() < 3 {
+        time.sleep(time.milliseconds(1))
+    }
     time.sleep(time.milliseconds(5))
     _ = running.add(-1)
     n * n
