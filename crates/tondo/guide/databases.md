@@ -79,6 +79,8 @@ fn transfer(db: sql.Database, from: Int, to: Int, amount: Int): !sql.SqlError {
   the result before trying again. The pool discards that connection. If
   an in-memory SQLite database loses its only connection, open a new
   database. The old handle keeps reporting `ErrorKind.Connection`.
+- If middleware fails after a confirmed commit, the error keeps its kind
+  and says that the transaction was committed. Do not retry it.
 - `migrate(files)` applies the `.sql` files of a tree in the order of
   their names, each once, whole and in a transaction, and fails if one
   applied before changed: add a new file instead. `embed.files("migrations")`

@@ -1,0 +1,60 @@
+// A refusal before next leaves the old state. An error after next cannot
+// erase the acknowledgement that the driver already gave.
+import std.sql
+
+fn write(tx: sql.Database): !sql.SqlError {
+    _ = tx.execute("INSERT INTO t VALUES (1)")?
+}
+
+fn main(): !sql.SqlError {
+    for late in [false, true] {
+        for nested in [true, false] {
+            for opening in [true, false] {
+                var db = sql.open("sqlite::memory:")?
+                _ = db.execute("CREATE TABLE t(v INTEGER)")?
+                db.use(
+                    (st, next): sql.Outcome ! sql.SqlError {
+                        let op = if opening { sql.Operation.Begin } else { sql.Operation.Commit }
+                        if st.operation == op and st.text.contains("SAVEPOINT") == nested {
+                            if late {
+                                _ = next(st)?
+                            }
+                            fail sql.SqlError.of(sql.ErrorKind.Other, "refused")
+                        }
+                        next(st)?
+                    },
+                )
+                let testBoundary = (outer: sql.Database): !sql.SqlError {
+                    match outer.transaction(write) {
+                        ok(_) => panic("missing refusal")
+                        err(error) => {
+                            assert(error.kind == sql.ErrorKind.Other, "{error}")
+                            assert(error.message.contains("refused"))
+                            assert(error.message.contains("committed") == (late and not opening))
+                        }
+                    }
+                    write(outer)?
+                }
+                if nested {
+                    db.transaction(testBoundary)?
+                } else {
+                    testBoundary(db)?
+                }
+                let expected = if late and not opening { 2 } else { 1 }
+                assert(db.queryOne[Int]("SELECT count(*) FROM t")? == expected)
+                db.close()
+            }
+        }
+    }
+    let fk = sql.open("sqlite::memory:")?
+    _ = fk.execute("CREATE TABLE p(id INTEGER PRIMARY KEY)")?
+    _ = fk.execute("CREATE TABLE t(i INTEGER REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED)")?
+    match fk.transaction(write) {
+        err(error) => assert(error.kind == sql.ErrorKind.ForeignKey)
+        ok(_) => panic("commit should fail")
+    }
+    assert(fk.queryOne[Int]("SELECT count(*) FROM t")? == 0)
+    fk.close()
+}
+
+// expect-exit: 0

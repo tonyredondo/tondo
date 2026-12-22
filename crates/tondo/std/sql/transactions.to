@@ -19,6 +19,13 @@ const Savepoint: Int = 2
 
 const Call: Int = 4
 
+enum Reply {
+    Pending
+    Sent
+    Accepted
+    Rejected
+}
+
 type Lease = {
     session: Session
     depth: Int
@@ -28,8 +35,7 @@ type Lease = {
     finished: __sync.Mutex[Sender[Unit]]
     idle: Receiver[Unit]
     control: Bool
-    sent: __sync.Atomic[Bool]
-    confirmed: __sync.Atomic[Bool]
+    reply: __sync.Atomic[Reply]
 }
 
 fn Session.lease(self, depth: Int, control: Bool): Lease {
@@ -41,8 +47,7 @@ fn Session.lease(self, depth: Int, control: Bool): Lease {
         finished: __sync.Mutex(finished)
         idle
         control
-        sent: __sync.Atomic(false)
-        confirmed: __sync.Atomic(false)
+        reply: __sync.Atomic(Reply.Pending)
     }
 }
 
@@ -118,8 +123,11 @@ fn Lease.run(self, statement: Statement): Outcome ! SqlError {
     if session.broken.load() {
         fail uncertain()
     }
-    if self.control and self.sent.swap(true) {
-        fail expired()
+    if self.control {
+        match self.reply.compareExchange(Reply.Pending, Reply.Sent) {
+            __sync.CompareExchange.Exchanged(_) => {}
+            __sync.CompareExchange.Mismatch(_) => fail expired()
+        }
     }
     let finished = __sync.Atomic(false)
     defer {
@@ -132,25 +140,53 @@ fn Lease.run(self, statement: Statement): Outcome ! SqlError {
         err(error) if error.kind == ErrorKind.Connection => {}
         _ => finished.store(true)
     }
-    let outcome = result?
-    if self.control {
-        self.confirmed.store(true)
+    if self.control and finished.load() {
+        self.reply.store(if result.isOk() { Reply.Accepted } else { Reply.Rejected })
     }
-    outcome
+    result?
 }
 
 // A middleware may retain next. The permission to issue BEGIN, COMMIT
 // or ROLLBACK ends with this call, independently of the callback lease.
-fn Database.control(self, session: Session, operation: Operation, text: String): !SqlError {
+fn Database.control(
+    self,
+    session: Session,
+    operation: Operation,
+    text: String,
+    phase: __sync.Atomic[Phase]? = none,
+): !SqlError {
     let lease = session.lease(0, true)
+    // An error or panic from middleware can follow a successful next.
+    // The driver's answer determines what there is left to undo.
     defer {
         lease.seal()
+        match phase {
+            some(state) => {
+                let opening = operation == Operation.Begin
+                match lease.reply.load() {
+                    Reply.Accepted => state.store(if opening { Phase.Active } else { Phase.Finished })
+                    Reply.Sent => session.broken.store(true)
+                    _ => state.store(if opening { Phase.Finished } else { Phase.Active })
+                }
+            }
+            none => {}
+        }
     }
     let pinned = self with { pinned: lease }
-    _ = pinned.run(operation, raw(text))?
-    lease.drain()
-    if not lease.confirmed.load() {
-        fail uncertain()
+    let result = pinned.run(operation, raw(text))
+    if result.isOk() {
+        lease.drain()
+    }
+    match result {
+        err(error) => {
+            if operation == Operation.Commit and lease.reply.load() == Reply.Accepted {
+                let what = if text == "COMMIT" { "transaction" } else { "savepoint" }
+                fail error with { message: "{error.message}. The {what} was committed" }
+            }
+            fail error
+        }
+        ok(_) if lease.reply.load() != Reply.Accepted => fail uncertain()
+        ok(_) => {}
     }
 }
 
@@ -207,8 +243,7 @@ fn Database.scoped[T: ~Copy](
         }
     }
     let begin = if depth == 0 { "BEGIN" } else { "SAVEPOINT {point}" }
-    self.control(session, Operation.Begin, begin)?
-    phase.store(Phase.Active)
+    self.control(session, Operation.Begin, begin, phase)?
     let inner = self with { pinned: lease }
     let value = work(inner)?
     lease.drain()
@@ -217,7 +252,6 @@ fn Database.scoped[T: ~Copy](
     }
     let commit = if depth == 0 { "COMMIT" } else { "RELEASE SAVEPOINT {point}" }
     phase.store(Phase.Committing)
-    self.control(session, Operation.Commit, commit)?
-    phase.store(Phase.Finished)
+    self.control(session, Operation.Commit, commit, phase)?
     value
 }
