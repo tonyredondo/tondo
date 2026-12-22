@@ -24,7 +24,30 @@ fn work(tx: sql.Database, cause: String): !sql.SqlError {
     over(tx.transaction((_: sql.Database): !sql.SqlError {}), cause)
 }
 
+// The error names a long statement by the start of its first line.
+fn long(): !sql.SqlError {
+    let db = sql.open("sqlite::memory:")?
+    _ = db.execute("CREATE TABLE t(v INTEGER UNIQUE)")?
+    _ = db.execute("INSERT INTO t VALUES (1)")?
+    let head = "INSERT OR ROLLBACK INTO t VALUES (1)"
+    for (text, named) in [
+        ("{head} -- {"é".repeat(300)}", "{head} -- {"é".repeat(200 - head.length() - 4)}…"),
+        ("\n{head}\n-- the rest\n", "{head}…"),
+        ("  {head}\n", head),
+    ] {
+        let result = db.transaction(
+            (tx): !sql.SqlError { assert(tx.execute(sql.raw(text)).isErr()) },
+        )
+        match result {
+            ok(_) => panic("went on without a transaction")
+            err(error) => assert(error.message.endsWith("in `{named}`"), "{error}")
+        }
+    }
+    db.close()
+}
+
 fn main(): !sql.SqlError {
+    long()?
     let causes = ["INSERT OR ROLLBACK INTO t VALUES (1)", "INSERT INTO guarded VALUES (1)"]
     for cause in causes {
         for nested in [false, true] {

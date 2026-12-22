@@ -157,6 +157,15 @@ fn expired(): SqlError {
     SqlError.of(ErrorKind.Other, "transaction expired")
 }
 
+// A statement as an error names it: its first line, or the start of one,
+// as a migration is a whole file.
+fn brief(statement: String): String {
+    let text = statement.trim()
+    let line = text.lines().first() ?? ""
+    let start = line.slice(0, line.length().min(200)) ?? line
+    if start.byteLength() < text.byteLength() { "{start}…" } else { start }
+}
+
 fn uncertain(): SqlError {
     SqlError.of(
         ErrorKind.Connection,
@@ -249,7 +258,7 @@ fn Lease.run(self, statement: Statement): Outcome ! SqlError {
         // Only a boundary that was accepted ends it on purpose.
         let meant = self.control and answer == Accepted
         if not meant and session.connection.over() {
-            _ = session.ended.getOrInit(() => statement.text)
+            _ = session.ended.getOrInit(() => brief(statement.text))
             session.over.store(true)
         }
     }

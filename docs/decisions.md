@@ -13698,8 +13698,9 @@ ROLLBACK` or from a trigger. Each later write would then commit by
 itself, and stay if the callback failed. After each statement the
 transaction asks SQLite whether it is still open. Once it is not, no
 statement runs, there is nothing to commit or roll back, and the error
-names the statement that ended it. The connection is sound and returns to
-the pool.
+names the statement that ended it. It gives the start of its first line,
+as a migration is one statement and a whole file. The connection is sound
+and returns to the pool.
 
 ## Canonical JSON can fail
 
