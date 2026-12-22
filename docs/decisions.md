@@ -15850,3 +15850,33 @@ The snapshot of a stopped world is taken once and waits for no worker.
 Refused: a word for a task taken and not run. The snapshot would tell it
 from one ready only by a store at each switch, which every program would pay
 for a moment only a tool sees.
+
+## A thread that leaves the loop wakes another for whatever it leaves
+
+One turn in 61, a worker puts the next task of its own in the queue that
+every worker takes from, and tells nobody: it looks there next. The main
+thread leaves the loop instead when it finds that the program ended. It
+woke another worker then only if it sought work or came back from a wait,
+so a task it had put there itself stayed, with every other worker asleep.
+A program whose `main` returns lost nothing: it waits for its detached
+tasks first, and that wait runs what the queue holds. After a panic that no
+`recover` stops, the end only waits for the others: the cleanup of that task
+never ran, and the end took its five seconds. With two workers and `main`
+panicking 30 turns after it started the task, 18 of 50 runs in Debug and
+21 of 50 in Release ended so.
+
+It now wakes another while anything waits, whatever it did before: its own
+task, one that yielded, those that a timer or a poll of the network made
+ready as it looked, or a timer whose end it kept. That is one wake at most
+as a thread leaves, and none when nothing waits. Telling another at every
+61st turn would have cost each program a wake that is almost never needed.
+
+The checker of the scheduler had told it once, under load, as a task of
+cycles_through_groups.to ready for 500 looks. The model of the wakes
+(testing/models/tests/wake.to) let the main thread leave only from its
+wait; it leaves from its look too now, and the rule as it was fails there
+from each of its starts. `TONDO_RT_STALLS_HOLD` holds a worker at that push
+(`own`), and `main_leaves_no_task_it_put_in_the_queue` in
+crates/tondo/tests/scheduler.rs ends a program there. How many turns `main`
+takes decides whether it is caught, so it is a test with a hold and not a
+case.

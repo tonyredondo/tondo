@@ -34,8 +34,10 @@
 //   wake's `waking` as it comes back and looks. A thread that works until
 //   something, which leaves instead of looking, is here only as `leaves`
 //   says, and `main`'s once the program ended leaves as it does
-//   (`program_ended`); one whose end has not come waits a RECHECK at a time
-//   (`rechecks`), back under the lock with no wake, counted meanwhile and
+//   (`program_ended`), back from a wait or at its look, when it may leave a
+//   task it put in the queue itself, or some still its own; one whose end
+//   has not come waits a RECHECK at a time (`rechecks`), back under the
+//   lock with no wake, counted meanwhile and
 //   reached by none. What comes from outside the workers wakes one too,
 //   not asking whether one looks (`wake_one`): a stray wake, a timer set, a
 //   task a worker that retires left, a future of the host made ready by a
@@ -103,9 +105,9 @@
 //   queues a future wakes one either way. The model checks both.
 // - Left out: a second domain (wake_domains.to); the look at the network's
 //   events every 61 picks (workers_timer_network.to); stray wakes but those
-//   of `outside`; the wake of a worker that retires leaving nothing; a
-//   leave but back from a wait, and `leaves` or `rechecks` with the
-//   network; the monitor's sleep (next.to's) and the network's watcher;
+//   of `outside`; the wake of a worker that retires leaving nothing, while
+//   `main`'s is there; `leaves` or `rechecks` with the network; the
+//   monitor's sleep (next.to's) and the network's watcher;
 //   and a worker that seeks or was told and rests a moment while a next
 //   holds a task too young to take (`waited`), which here looks on.
 import std.model
@@ -145,6 +147,9 @@ enum Phase {
     Turns
     // Apart, its turns done, and not yet back under the lock.
     Turned
+    // With `leaves`, one turn in 61: `hand`, its own or its next, taken from
+    // there and not yet in the queue.
+    Puts
 }
 
 type Worker = {
@@ -174,6 +179,8 @@ type Worker = {
     // Apart, a turn of its left a future of the host queued, whose wake went
     // to nobody: it wakes one that sleeps as its turns end (`turn_host`).
     wakes: Bool = false
+    // With `Phase.Puts`, the task it holds, which nobody sees.
+    hand: Task? = none
 }
 
 type Pool = {
@@ -245,6 +252,9 @@ type Change = {
     // as `main`'s leave did until "Pass on the wake main took as it leaves
     // once the program ended".
     seekerPasses: Bool = false
+    // With `leaves`, back from no wait it wakes nobody, as the code did until
+    // "Wake another for what a thread that leaves the loop leaves".
+    looksSilent: Bool = false
     // Apart, `main`'s worker works until something that does not come in the
     // run: it waits a RECHECK at a time when it sleeps with no end.
     rechecks: Bool = false
@@ -501,6 +511,43 @@ fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
             continue
         }
         match it.phase {
+            // `main`'s worker with its program ended, back from no wait: it
+            // runs what is next to it and its own, and one turn in 61 puts
+            // one in the queue, where it means to look next. Then it leaves,
+            // and wakes one for whatever waits.
+            Phase.Look if change.leaves and w == 0 => {
+                var turns: Array[(Task, Worker)] = []
+                match it.next {
+                    some(task) => turns.push((task, it with { next: none }))
+                    none => {
+                        for task in it.own.items() {
+                            turns.push((task, it with { own: it.own.remove(task) }))
+                        }
+                        let gone = changed(pool, w, it with { phase: Phase.Gone, seeker: false })
+                        let after = if it.seeker { gone with { seeking: false } } else { gone }
+                        let passes = it.seeker or not change.looksSilent
+                        let left = if passes and anythingWaits(after, change) {
+                            wakeOne(after, change)
+                        } else {
+                            [after]
+                        }
+                        for each in left {
+                            next.push(model.step("leave", each))
+                        }
+                    }
+                }
+                for (task, rest) in turns {
+                    let taken = changed(pool, w, rest)
+                    next.push(model.step("take its own", found(taken, w, task, false, change)))
+                    let held = rest with { phase: Phase.Puts, hand: task }
+                    next.push(model.step("turn", changed(pool, w, held)))
+                }
+            }
+            Phase.Puts => {
+                let queue = union(pool.queue, it.hand.map(task => [task]) ?? [])
+                let put = changed(pool, w, it with { phase: Phase.Look, hand: none })
+                next.push(model.step("put", put with { queue }))
+            }
             Phase.Look => {
                 for task in it.own.items() {
                     // A task of its own, which it runs.
@@ -526,6 +573,10 @@ fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
                         some(task) => left.push(task)
                         none => {}
                     }
+                    // One that leaves nothing wakes nobody for it, which the
+                    // code's wake would find with nothing; but for the tasks
+                    // of `main`'s worker, gone.
+                    let orphans = change.leaves and waiting(pool)
                     let after = it with {
                         own: model.Bag([])
                         next: none
@@ -533,7 +584,10 @@ fn steps(pool: Pool, change: Change): Array[model.Step[Pool]] {
                         unkept: false
                         back: false
                         told: false
-                        phase: if pool.queue.isEmpty() and left.isEmpty() and not it.unkept {
+                        phase: if pool.queue.isEmpty() and
+                            left.isEmpty() and
+                            not it.unkept and
+                            not orphans {
                             Phase.Spare
                         } else {
                             Phase.Retiring
@@ -1068,6 +1122,26 @@ fn besideThen(outside: Array[Outside]): Pool {
     }
 }
 
+// `main`'s worker as its program ends, with tasks `next` to it and its `own`,
+// and one the program was given or, `added`, one the runtime added: asleep,
+// as after a wake that the rationing left out, or `called` to look, as the
+// first of its own made it.
+fn endedWith(next: Task?, own: Array[Task], added: Bool, called: Bool): Pool {
+    Pool {
+        workers: [
+            notStarted() with { phase: Phase.Look, next, own: model.Bag(own) },
+            notStarted() with { phase: if called { Phase.Woken } else { Phase.Asleep }, added },
+            notStarted(),
+        ]
+        queue: model.Bag([])
+        parked: model.Bag([])
+        todo: model.Bag([])
+        seeking: called
+        surplus: 0
+        waking: called
+    }
+}
+
 fn check(change: Change, start: Pool): model.Checked ! model.Violation {
     // A task runs on one worker at a time.
     let oneWorker = model.always(
@@ -1095,7 +1169,8 @@ fn check(change: Change, start: Pool): model.Checked ! model.Violation {
             (not pool.host or full(pool)) and
             not pool.signal and
             pool.workers.all(
-                each => each.current.isNone() or not change.cEnds and each.phase == Phase.C or
+                each => each.hand.isNone() and each.current.isNone() or
+                    not change.cEnds and each.phase == Phase.C or
                     each.phase == Phase.Computes,
             )
     }
@@ -1176,6 +1251,29 @@ test aThreadThatLeavesPassesOnTheWakeItTook {
     let before = leaves with { seekerPasses: true }
     assert(counts(before, [strayThen(Outside.Arrives), strayThen(Outside.Timer)]) == [12, 22])
     eachBreaks(before, [strayThen(Outside.Left), strayThen(Outside.Host)])
+}
+
+// `main`'s thread, its program ended, leaves from its look as well, back from
+// no wait. One turn in 61 it puts its next, or a task of its own, in the
+// queue and tells nobody, as it looks there next: the others may have looked
+// and slept while it had the task in hand, or sleep since before, as the
+// wakes for a next are rationed. It wakes one for what it leaves there, and
+// for tasks still its own. As the code was before, it woke one only back from
+// a wait or as the seeker, and the task stayed in the queue with every other
+// worker asleep: after a panic, its cleanup never ran
+// (tests/cases/run/cycles_through_groups.to, on 2026-12-22).
+test mainLeavesNoTaskItPutInTheQueue {
+    let leaves = Change { cEnds: true, retiringWakes: true, apart: true, leaves: true }
+    let starts = [false, true].flatMap(
+        added => [
+            endedWith(Task.A, [], added, false),
+            endedWith(none, [Task.A], added, true),
+            endedWith(Task.B, [Task.A], added, true),
+            endedWith(none, [Task.A, Task.B], added, true),
+        ],
+    )
+    assert(counts(leaves, starts) == [12, 51, 1084, 1453, 12, 51, 1650, 2283])
+    eachBreaks(leaves with { looksSilent: true }, starts)
 }
 
 // A thread whose end has not come sleeps with no end a RECHECK at a time,

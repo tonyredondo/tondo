@@ -13,6 +13,8 @@
 //! Held where it took its places of limits (`TONDO_RT_STALLS_HOLD`), a
 //! spawn whose deadline passed or whose task was cancelled meanwhile starts
 //! nothing and gives the places to the next task that waits.
+//! Held as it puts a task in the queue while the program ends, main's
+//! thread leaves none there that nobody was told of.
 //! Given its choices, a run asks one of the clock at each pick, whether the
 //! network's poller is there or not.
 
@@ -766,6 +768,109 @@ fn a_task_in_c_is_shown_where_it_called_with_no_tool() {
         common::command(dir.join("called")).env_remove("TONDO_DIAGNOSTICS").env_remove("TONDO_DUMP").output().unwrap();
     let said = String::from_utf8_lossy(&run.stdout).into_owned() + &String::from_utf8_lossy(&run.stderr);
     assert!(run.status.success() && said == "in the function that called C: true\n", "{said}");
+}
+
+/// `main` panics on its own thread as a task waits, whose cleanup the end
+/// of the program waits for: once cancelled, that task is next to `main`'s
+/// worker, which runs it, or one turn in 61 puts it in the queue. The other
+/// worker computes until `main` ends, so that the turns of `main`'s thread
+/// are those of the tasks it starts and waits for, two for each of `turns`.
+const LEFT: &str = r#"import std.console
+import std.env
+import std.sync
+
+fn nothing() {}
+
+fn holds(began: sync.Atomic[Bool], over: sync.Atomic[Bool]) {
+    began.store(true)
+    for not over.load() {}
+}
+
+fn waits(from: Receiver[Int], ready: sync.Atomic[Bool]) {
+    defer console.println("its cleanup ran")
+    ready.store(true)
+    _ = from.receive()
+}
+
+fn main() {
+    let turns = Int.parse(env.args().get(0) ?? "") ?? 0
+    let (began, over, ready) = (sync.Atomic(false), sync.Atomic(false), sync.Atomic(false))
+    let (to, from) = channel[Int]()
+    let waiting = spawn waits(from, ready)
+    let other = spawn holds(began, over)
+    for not began.load() {}
+    for _ in 0..turns {
+        (spawn nothing()).wait()
+    }
+    waiting.detach()
+    other.detach()
+    over.store(true)
+    if ready.load() {
+        panic("main panics")
+    }
+    to.send(1)
+}
+"#;
+
+/// Held with the task in hand, one turn in 61, until the program ended and
+/// the other worker slept, `main`'s thread puts it in the queue and leaves:
+/// it wakes the other for it, and the cleanup runs. As it left before, with
+/// nobody told, the checker ended the program with `P0020`, and without it
+/// the end took the whole grace with the cleanup not run.
+#[test]
+fn main_leaves_no_task_it_put_in_the_queue() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-left");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("left.to"), LEFT).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "left.to", "--output", "left"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut held = false;
+    // The 61st turn of `main`'s thread is its last with 30, or with fewer if
+    // the scheduler takes more turns for the rest of the program; with more,
+    // it comes while the program still runs. One run in ten or so gives the
+    // other worker the task that waits first, a turn less.
+    for turns in (24..=30).rev().cycle().take(210) {
+        let notes = dir.join("notes");
+        let _ = std::fs::remove_dir_all(&notes);
+        std::fs::create_dir_all(&notes).unwrap();
+        let stderr = notes.join("stderr");
+        let mut child = common::command(dir.join("left"))
+            .arg(turns.to_string())
+            .env("TONDO_WORKERS", "2")
+            .env("TONDO_CHECK_SCHEDULER", "1")
+            .env("TONDO_RT_STALLS_HOLD", "own 1")
+            .env("TONDO_RT_STALLS_NOTE", &notes)
+            .env("TONDO_DIAGNOSTICS", "1")
+            .env("TONDO_DUMP", "off")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::fs::File::create(&stderr).unwrap())
+            .spawn()
+            .unwrap();
+        let note = notes.join("own");
+        held = common::until("the hold, or the program's end", || {
+            if note.exists() { Some(true) } else { child.try_wait().unwrap().map(|_| false) }
+        });
+        if held {
+            let pid = child.id().to_string();
+            common::until("the other worker's sleep, the program ended", || {
+                let output = common::command(tondo).args(["blocked", &pid]).current_dir(&dir).output().unwrap();
+                String::from_utf8_lossy(&output.stdout).contains("1 asleep").then_some(())
+            });
+            std::fs::remove_file(&note).unwrap();
+        }
+        let run = common::ended(child, "left");
+        let stderr = std::fs::read_to_string(&stderr).unwrap();
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(stderr.contains("main panics") && !stderr.contains("P0020"), "{turns} turns: {stderr}");
+        assert_eq!(stdout.trim(), "its cleanup ran", "{turns} turns: {stderr}");
+        if held {
+            break;
+        }
+    }
+    assert!(held, "no count of turns ended the program with a task in hand");
 }
 
 /// A worker held while `main` waits beside it, which ends its task and

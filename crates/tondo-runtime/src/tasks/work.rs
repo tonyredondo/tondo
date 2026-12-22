@@ -183,6 +183,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     run(task);
                     continue;
                 }
+                super::stalls::here(super::stalls::Point::Own);
                 queue().runnable.push_back(task);
             }
             // Then the tasks its tasks started.
@@ -191,6 +192,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     run(task);
                     continue;
                 }
+                super::stalls::here(super::stalls::Point::Own);
                 queue().runnable.push_back(task);
             }
         }
@@ -199,24 +201,21 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
         let mut unkept = false;
         let (task, more, back) = {
             let mut queue = queue();
-            // `rested`: back from a wait, it has not looked since; `back`: its
-            // last wait since it took a task was a sleep, not the network's.
-            let (mut looked, mut stealing, mut rested, mut back) = (false, false, false, false);
+            // `back`: its last wait since it took a task was a sleep, not the
+            // network's.
+            let (mut looked, mut stealing, mut back) = (false, false, false);
             loop {
-                // Back from a wait, either may hold a wake sent to it for
-                // another, as a task's or a timer's (`asleep_in`), which goes
-                // on while anything waits (testing/models/tests/wake.to):
-                // main, once the program ended, while the ending waits for
-                // the other tasks' cleanups, as much as a thread with an end.
+                // Either leaves what waits to another (`leaves`): main, once
+                // the program ended, while the ending waits for the other
+                // tasks' cleanups, as much as a thread with an end.
                 if main && program_ended(&queue) {
-                    leaves(queue, seeker.take(), rested, unkept);
+                    leaves(queue, seeker.take());
                     return Some(MAIN_STATUS.load(Ordering::SeqCst) as i32);
                 }
                 if until.is_some_and(|until| until()) {
-                    leaves(queue, seeker.take(), rested, unkept);
+                    leaves(queue, seeker.take());
                     return Some(0);
                 }
-                rested = false;
                 // Only a worker the runtime added retires, or every worker as
                 // the runtime stops (`unload`).
                 if !main && queue.surplus > 0 && (added || stopping()) {
@@ -473,7 +472,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     if let Some(next) = own {
                         next.free.store(false, Ordering::Relaxed);
                     }
-                    (looked, rested, back, unkept) = (false, true, false, back_from_wait(&mut queue, next));
+                    (looked, back, unkept) = (false, false, back_from_wait(&mut queue, next));
                     // With none asleep, the task it may take leaves the
                     // timer to nobody: the monitor is told, as by the last
                     // worker back from a sleep.
@@ -543,7 +542,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 if std::mem::take(&mut queue.waking[sleeps_in]) {
                     seeker = Some(sleeps_in);
                 }
-                (looked, rested, back, unkept) = (false, true, true, back_from_wait(&mut queue, next));
+                (looked, back, unkept) = (false, true, back_from_wait(&mut queue, next));
             }
         };
         // Found: the next worker looks, if more wait anywhere, the host's
@@ -598,11 +597,15 @@ fn anything_waits(queue: &Queue) -> bool {
 }
 
 /// A thread that leaves the loop: the main thread once the program ended, or
-/// one whose `until` came. It lets another look for what it looked for, as
-/// a `SEEKING` left set wakes nobody again; back from a wait (`rested`), it
-/// passes on a wake that may have been for another, while anything waits;
-/// or, back from a wait that left the first timer unkept, it wakes one to
-/// keep it, as it fires nothing.
+/// one whose `until` came. It wakes another while anything waits, as it may
+/// be the one that was to look: for what it sought, as a `SEEKING` left set
+/// wakes nobody again; back from a wait, for a wake that may have been for
+/// another (`asleep_in`), or for a timer whose end it kept; and, back from
+/// none, for a task it put in the queue itself with nobody told, as it looks
+/// there next: one turn in 61 its own, one that yielded, or those a poll at
+/// a pick made ready. Main left that one with every other worker asleep, and
+/// after a panic its cleanup never ran and the end took the whole grace
+/// (crates/tondo/tests/scheduler.rs).
 /// Threads with an `until` run beside one worker alone, where orders are
 /// explored or a run is recorded or replayed (`exploring`): a thread of C
 /// whose call waits (foreign.rs) and the stand-in for a worker that waits
@@ -613,14 +616,12 @@ fn anything_waits(queue: &Queue) -> bool {
 /// may wake the other, whose call the first ends before it leaves, and
 /// which then leaves as it comes back, with the worker asleep with no end
 /// (testing/models/tests/wake_domains.to, whose leave is both ways out).
-fn leaves(queue: MutexGuard<'static, Queue>, sought: Option<usize>, rested: bool, unkept: bool) {
+fn leaves(queue: MutexGuard<'static, Queue>, sought: Option<usize>) {
     if let Some(domain) = sought {
         SEEKING[domain].store(false, Ordering::SeqCst);
     }
-    if (sought.is_some() || rested) && anything_waits(&queue) {
+    if anything_waits(&queue) {
         wake_one(queue);
-    } else if unkept {
-        keep_timers(queue);
     }
 }
 
