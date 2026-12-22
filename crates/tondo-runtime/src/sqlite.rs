@@ -109,6 +109,8 @@ struct Connection {
     db: rusqlite::Connection,
     evidence: Arc<Mutex<Observations>>,
     writes: std::collections::VecDeque<(String, Write)>,
+    /// Whether the last run did what it was asked, once it ended.
+    answer: Option<bool>,
 }
 
 impl Connection {
@@ -128,7 +130,7 @@ impl Connection {
                 current.latest.inserted(db, table, id);
             }
         }))?;
-        Ok(Self { db, evidence, writes: Default::default() })
+        Ok(Self { db, evidence, writes: Default::default(), answer: None })
     }
 
     fn current(&self) -> std::sync::MutexGuard<'_, Observations> {
@@ -202,13 +204,28 @@ pub unsafe extern "C" fn tondo_rt_sqlite_run(
     let out = crate::io::host(true, move || {
         let mut connection = connection.lock().unwrap_or_else(|e| e.into_inner());
         let Some(connection) = connection.as_mut() else { return failed(CONNECTION, "the database is closed", "", "") };
+        connection.answer = None;
         let done = match batch != 0 {
             true => connection.batch(&sql).map(|done| outcome(done, &[], 0, Vec::new())),
             false => run(connection, &sql, &parameters, first_only != 0),
         };
+        connection.answer = Some(done.is_ok());
         done.unwrap_or_else(|error| refused(&error))
     });
     crate::arrays::byte_array_in(region, &out)
+}
+
+/// How the last run ended, for a task cancelled while it waited, which
+/// never sees what the run gave: 0 when it did not end, 1 when it did what
+/// it was asked, 2 when SQLite refused it.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_sqlite_answer(object: *mut NativeObject) -> i64 {
+    let Some(Database::Open(connection)) = native::get::<Database>(object) else { return 0 };
+    match connection.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|connection| connection.answer) {
+        None => 0,
+        Some(true) => 1,
+        Some(false) => 2,
+    }
 }
 
 /// Closes the database, however many handles the program keeps: a

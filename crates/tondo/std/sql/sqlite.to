@@ -35,6 +35,13 @@ fn connectSqlite(url: String): Connection ! SqlError {
     Connection {
         run: (statement): Outcome ! SqlError { runSqlite(opened, statement)? }
         close: () => sqlNative.close(opened)
+        interrupted: (): Reply {
+            match sqlNative.answer(opened) {
+                1 => Reply.Accepted
+                2 => Reply.Rejected
+                _ => Reply.Sent
+            }
+        }
     }
 }
 

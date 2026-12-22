@@ -4219,6 +4219,7 @@ pub fn raw(text: String): Query
 pub type Connection = {
     run: fn(Statement): Outcome ! SqlError
     close: fn()
+    // private fields
 }
 pub type Database = {
     // private fields

@@ -79,6 +79,24 @@ enum Reply {
     Rejected
 }
 
+// The answer to a call that returned.
+fn replyOf(result: Outcome ! SqlError): Reply {
+    match result {
+        ok(_) => Reply.Accepted
+        err(error) if error.kind == ErrorKind.Connection => Reply.Sent
+        err(_) => Reply.Rejected
+    }
+}
+
+// The answer to a call that a cancellation, a deadline or a panic
+// unwound. SQLite's calls always end, so the driver has it.
+fn Connection.unwound(self): Reply {
+    match self.interrupted {
+        some(reply) => reply()
+        none => Reply.Sent
+    }
+}
+
 type Lease = {
     session: Session
     depth: Int
@@ -187,20 +205,20 @@ fn Lease.run(self, statement: Statement): Outcome ! SqlError {
         __sync.CompareExchange.Mismatch(_) => fail expired()
     }
     defer session.answered()
-    let finished = __sync.Atomic(false)
+    let reply = __sync.Atomic(Reply.Pending)
     defer {
-        if not finished.load() {
+        let answer = match reply.load() {
+            Reply.Pending => session.connection.unwound()
+            known => known
+        }
+        if answer == Reply.Sent {
             session.broken.store(true)
+        } else if self.control {
+            self.reply.store(answer)
         }
     }
     let result = (session.connection.run)(statement)
-    match result {
-        err(error) if error.kind == ErrorKind.Connection => {}
-        _ => finished.store(true)
-    }
-    if self.control and finished.load() {
-        self.reply.store(if result.isOk() { Reply.Accepted } else { Reply.Rejected })
-    }
+    reply.store(replyOf(result))
     result?
 }
 

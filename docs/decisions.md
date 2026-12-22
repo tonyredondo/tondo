@@ -13681,6 +13681,12 @@ and leaves. The call closes the connection when it returns. SQLite's
 connection closes explicitly, because an expired handle can keep the
 native object, its transaction and its file lock alive.
 
+Cancellation cannot interrupt SQLite's own calls. The task sees it only
+once the call returned, so the connection keeps the last answer for the
+cleanup, and a cancellation no longer costs the database in memory. A
+wire driver interrupted in an exchange has no answer to give, and its
+connection is discarded.
+
 ## Canonical JSON can fail
 
 Signing a document requires the same bytes from every writer. In

@@ -560,6 +560,9 @@ pub type Done = {
 pub type Connection = {
     run: fn(Statement): Outcome ! SqlError
     close: fn()
+    /// What the driver answered to a call whose task was cancelled before
+    /// it saw the answer. Without it, such a call has no known answer.
+    priv interrupted: (fn(): Reply)? = none
 }
 
 /// What speaks to a kind of database, as a package gives one for another:
