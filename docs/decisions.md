@@ -15197,6 +15197,13 @@ followed this rule, and it holds for arrays, maps and records alike. The
 repair is the one the message gives: compute the operand that changes the
 value into a binding first.
 
+A `mut` loan of a region changes elements of its array, which keeps its
+length, and moves none, so it counts as the change of an element at an
+unknown index and not of the array: `xs[0:2] = shift(mut xs[2:4])` and
+`bump(mut xs[0:mark(mut xs[1:2])])` are valid, while a region that may
+overlap a reserved one, or the target of an `op=`, is still `E1403`
+(`region_loans`).
+
 A whole binding's `op=` is not reserved: its location does not depend on
 its value (13.8), and the operator reads it before the value (5.12), so
 with `n` at 1 and a `bump` that sets it to 10 and gives 2,

@@ -207,7 +207,7 @@ impl Checker<'_> {
             // The cleanup takes what it uses now and consumes it at the end
             // of the scope.
             Stmt::Defer { closure, .. } => self.consume(closure, flow),
-            Stmt::Lend { local, place, argument } => {
+            Stmt::Lend { local, place, argument, .. } => {
                 if argument.is_some() {
                     self.argument_roots.insert(*local, place.local);
                 }

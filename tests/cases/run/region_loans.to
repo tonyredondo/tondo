@@ -41,6 +41,38 @@ fn next(counter: var Int): Int {
     counter
 }
 
+// A `mut` region changes elements of its array and moves none, so it can
+// be lent while a slice of the array, or a bound, is evaluated (13.8, 16.3).
+fn shift(values: mut Array[Int]): Array[Int] {
+    values[0] = 9
+    [7, 8]
+}
+
+fn mark(values: mut Array[Int]): Int {
+    values[0] = 5
+    1
+}
+
+fn addEnds(left: mut Array[Int], right: ref Array[Int]): Int {
+    left[0] + right[0]
+}
+
+fn besides() {
+    var xs = [1, 2, 3, 4]
+    xs[0:2] = shift(mut xs[2:4])
+    console.println("{xs}")
+    var ys = [1, 2, 3]
+    bump(mut ys[0:mark(mut ys[1:2])])
+    console.println("{ys}")
+    xs[0] = mark(mut xs[1:2])
+    console.println("{xs}")
+    // A `ref` region is only read, by name too.
+    var grid = [[1, 2], [3, 4]]
+    grid[0][0] = addEnds(mut grid[1][0:1], ref grid[0][0:1])
+    grid[0][0] = addEnds(right: ref grid[0][0:1], left: mut grid[1][0:1])
+    console.println("{grid}")
+}
+
 fn main() {
     var numbers = [1.0, 2.0, 3.0, 4.0]
     let before = numbers
@@ -61,6 +93,7 @@ fn main() {
     var calls = 0
     scaleBy(values: mut ints[next(var calls):next(var calls) + 1], factor: next(var calls) * 10)
     console.println("{ints} {calls} {count(ref ["a", "b", "c"][1:])}")
+    besides()
 }
 
 // expect-stdout: [1.0, 20.0, 30.0, 4.0] [1.0, 2.0, 3.0, 4.0]
@@ -69,3 +102,7 @@ fn main() {
 // expect-stdout: [[101, 2], [3, 104, 105]]
 // expect-stdout: [204, 202, 3, 1, 5, 106]
 // expect-stdout: [204, 6060, 90, 1, 5, 106] 3 2
+// expect-stdout: [7, 8, 9, 4]
+// expect-stdout: [101, 5, 3]
+// expect-stdout: [1, 5, 9, 4]
+// expect-stdout: [[7, 2], [3, 4]]

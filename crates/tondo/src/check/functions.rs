@@ -938,7 +938,7 @@ impl<'a> Checker<'a> {
         // The loans a `defer` block keeps, lent from its captures.
         for &(index, lent) in cx.loans_kept.iter().rev() {
             let place = hir::Place { local: env, path: vec![hir::PlaceStep::Field(index)] };
-            body.stmts.insert(0, hir::Stmt::Lend { local: lent, place, argument: None });
+            body.stmts.insert(0, hir::Stmt::Lend { local: lent, place, argument: None, lends: hir::Lends::Place });
         }
         if let Some(outer) = outer_naming {
             self.naming = outer;

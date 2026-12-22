@@ -4028,6 +4028,11 @@ impl<'a> Checker<'a> {
     ) -> Option<hir::Stmt> {
         use hir::ExprKind as E;
         let borrowed = shared && !self.types.is_copy(value.ty);
+        let lends = match &value.kind {
+            E::SharedRegion(..) => hir::Lends::Shared,
+            E::Region(..) => hir::Lends::Region,
+            _ => hir::Lends::Place,
+        };
         match &mut value.kind {
             E::Loan(place) | E::Region(place, _) | E::SharedRegion(place, _) => {
                 // Keep the place itself for overlap checks and writeback.
@@ -4035,7 +4040,7 @@ impl<'a> Checker<'a> {
                 let check = (!place.path.is_empty()).then(|| {
                     let local = self.hidden_local(cx, value.ty);
                     let place = std::mem::replace(place, hir::Place { local, path: Vec::new() });
-                    stmts.push(hir::Stmt::Lend { local, place, argument: Some(value.span) });
+                    stmts.push(hir::Stmt::Lend { local, place, argument: Some(value.span), lends });
                     hir::Stmt::CheckLent(local)
                 });
                 if let E::Region(_, bounds) | E::SharedRegion(_, bounds) = &mut value.kind {

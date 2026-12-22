@@ -2518,7 +2518,7 @@ impl Builder<'_> {
                     self.scopes.last_mut().unwrap().push(Exit::Release(local));
                 }
             }
-            hir::Stmt::Lend { local, place, argument } => {
+            hir::Stmt::Lend { local, place, argument, .. } => {
                 let place = self.place(place.local, &place.path);
                 if argument.is_some() {
                     self.argument_places.insert(*local, place);

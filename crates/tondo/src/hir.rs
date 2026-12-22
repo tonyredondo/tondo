@@ -349,6 +349,7 @@ pub enum Stmt {
         /// A reordered argument records the path now, and takes the
         /// address only at the call, after all arguments have run.
         argument: Option<Span>,
+        lends: Lends,
     },
     /// Checks the bounds of a reordered argument's place, which its `Lend`
     /// recorded: a region's own bounds run in between (5.12).
@@ -624,6 +625,17 @@ impl Place {
                 })
                 .any(|apart| apart)
     }
+}
+
+/// What a `Lend` gives of its place.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Lends {
+    /// The place itself.
+    Place,
+    /// A `mut` region of the array there.
+    Region,
+    /// Nothing that the call may change: a `ref` region of it.
+    Shared,
 }
 
 #[derive(Clone)]
@@ -2534,7 +2546,7 @@ pub fn written(e: &Expr, out: &mut dyn FnMut(LocalId, &[PlaceStep])) {
         }
         ExprKind::Region(place, bounds) | ExprKind::SharedRegion(place, bounds) => {
             if matches!(e.kind, ExprKind::Region(..)) {
-                out(place.local, &place.path);
+                written_region(place.local, &place.path, out);
             }
             written_path(&place.path, out);
             bounds.iter().flatten().for_each(|bound| written(bound, out));
@@ -2647,6 +2659,15 @@ pub fn written(e: &Expr, out: &mut dyn FnMut(LocalId, &[PlaceStep])) {
     }
 }
 
+/// A region changes elements of its array, which keeps its length, so
+/// nothing that holds an element moves (16.3): it is written as an element
+/// at an index that nobody knows.
+fn written_region(local: LocalId, path: &[PlaceStep], out: &mut dyn FnMut(LocalId, &[PlaceStep])) {
+    let mut path = path.to_vec();
+    path.push(PlaceStep::Index(Expr { kind: ExprKind::Unit, ty: Ty::INT, span: Span::default() }));
+    out(local, &path);
+}
+
 fn written_block(block: &Block, out: &mut dyn FnMut(LocalId, &[PlaceStep])) {
     for statement in &block.stmts {
         match statement {
@@ -2661,14 +2682,18 @@ fn written_block(block: &Block, out: &mut dyn FnMut(LocalId, &[PlaceStep])) {
                 written(value, out);
             }
             Stmt::AssignSlice { local, path, bounds, value, .. } => {
-                out(*local, path);
+                written_region(*local, path, out);
                 written_path(path, out);
                 bounds.iter().flatten().for_each(|bound| written(bound, out));
                 written(value, out);
             }
             Stmt::Defer { closure, .. } => written(closure, out),
-            Stmt::Lend { place, .. } => {
-                out(place.local, &place.path);
+            Stmt::Lend { place, lends, .. } => {
+                match lends {
+                    Lends::Place => out(place.local, &place.path),
+                    Lends::Region => written_region(place.local, &place.path, out),
+                    Lends::Shared => {}
+                }
                 written_path(&place.path, out);
             }
             Stmt::LockSync { handle, .. } => written(handle, out),
