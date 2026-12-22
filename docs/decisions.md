@@ -10905,7 +10905,11 @@ as `fs.exists` would not. So the hold ends inside the stop whenever the
 monitor's due look comes, and the worker is asleep when the monitor takes
 the lock. With the question under the lock taken out, the first round
 broke the eighth rule; with it, the monitor leaves a second file, of a
-refusal, and adds no worker, as ten runs by hand did each. A round whose
+refusal, and adds no worker, as ten runs by hand did each. A thread of
+its own makes each file: made by the monitor itself, one held it in the
+kernel for over 400 ms on a busy disk, and the checker, after its five
+hundred looks, blamed the watcher. A file that comes late only makes the
+hold outlive the stop, or a refusal go unseen. A round whose
 hold outlives the stop, as a busy machine may make it, adds one rightly
 and the checker judges it: the test asks a refusal of one round in three.
 A test of the checker's own counts the marks both ways.

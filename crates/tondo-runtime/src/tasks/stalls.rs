@@ -106,7 +106,10 @@ pub(crate) fn note(what: &str) {
     if ON.load(Ordering::Relaxed)
         && let Some(dir) = NOTES.get()
     {
-        let _ = std::fs::File::create(dir.join(what));
+        // By a thread of its own: a busy disk may hold the one that makes a
+        // file for longer than the checker lets the monitor go without a look.
+        let file = dir.join(what);
+        let _ = try_spawn_thread(Some(64 * 1024), move || drop(std::fs::File::create(file)));
     }
 }
 
