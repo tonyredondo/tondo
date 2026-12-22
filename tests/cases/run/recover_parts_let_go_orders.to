@@ -1,0 +1,111 @@
+// Records let go inside a `recover`, each with a part that holds the join of
+// a task that failed. A release build lets go of a record's parts one after
+// another and asks once, after the last, whether one of them gave a panic
+// (15.9): so it does when the last part, a text, can give none, as when it
+// can, in either order. The block stops there, and never says "went on".
+import std.console
+
+type TextLast = {
+    held: fn(): Int
+    name: String
+}
+
+type TextFirst = {
+    name: String
+    held: fn(): Int
+}
+
+type FailsFirst = {
+    fails: fn(): Int
+    ends: fn(): Int
+}
+
+type FailsLast = {
+    ends: fn(): Int
+    fails: fn(): Int
+}
+
+fn fails(go: Receiver[Unit]) {
+    _ = go.receive()
+    panic("the task failed")
+}
+
+fn ends() {}
+
+/// A function that holds the join of a task that fails, started inside a
+/// `recover` that has ended, so that its panic waits for who lets go of it.
+fn failing(): fn(): Int {
+    let (go, gate) = channel[Unit](1)
+    let jobs = match recover { [spawn fails(gate)] } {
+        ok(started) => started
+        err(stopped) => stopped.resume()
+    }
+    go.send(())
+    () => jobs.length()
+}
+
+/// One that holds the join of a task that ends with no panic.
+fn ending(): fn(): Int {
+    let jobs = [spawn ends()]
+    () => jobs.length()
+}
+
+fn told(order: String, result: !Panic) {
+    match result {
+        ok(_) => console.println("{order}: no panic")
+        err(stopped) => console.println("{order}: recovered: {stopped.message}")
+    }
+}
+
+fn main() {
+    let name = "a text"
+    told(
+        "text last",
+        recover {
+            if name.length() > 0 {
+                let parts = TextLast { held: failing(), name: "{name} last" }
+                console.println("{parts.name}: {parts.held()}")
+            }
+            console.println("went on")
+        },
+    )
+    told(
+        "text first",
+        recover {
+            if name.length() > 0 {
+                let parts = TextFirst { name: "{name} first", held: failing() }
+                console.println("{parts.name}: {parts.held()}")
+            }
+            console.println("went on")
+        },
+    )
+    told(
+        "fails first",
+        recover {
+            if name.length() > 0 {
+                let parts = FailsFirst { fails: failing(), ends: ending() }
+                console.println("two tasks: {parts.fails() + parts.ends()}")
+            }
+            console.println("went on")
+        },
+    )
+    told(
+        "fails last",
+        recover {
+            if name.length() > 0 {
+                let parts = FailsLast { ends: ending(), fails: failing() }
+                console.println("two tasks: {parts.fails() + parts.ends()}")
+            }
+            console.println("went on")
+        },
+    )
+}
+
+// expect-stdout: a text last: 1
+// expect-stdout: text last: recovered: the task failed
+// expect-stdout: a text first: 1
+// expect-stdout: text first: recovered: the task failed
+// expect-stdout: two tasks: 2
+// expect-stdout: fails first: recovered: the task failed
+// expect-stdout: two tasks: 2
+// expect-stdout: fails last: recovered: the task failed

@@ -83,7 +83,9 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
 
 /// Drops the checks for a panic after statements the optimizations made
 /// unable to panic, as a subtraction proved exact (15.9); not after one
-/// that may give a panic another task ended with.
+/// that may give a panic another task ended with, nor after the releases of
+/// a value's parts, which `split` writes before the value's one check, when
+/// any of them may.
 pub fn drop_dead_checks(bodies: &mut [Body], types: &Types) {
     let held = crate::verify::holders(bodies, types);
     for body in bodies {
@@ -97,11 +99,14 @@ pub fn drop_dead_checks(bodies: &mut [Body], types: &Types) {
             // A `defer` run as code goes on may end with its own panic.
             let ends_defer = matches!(statement, Statement::Assign(_, rvalue, _)
                 if matches!(**rvalue, Rvalue::Call(hir::Callee::Std(hir::StdFn::DeferEnd), _)));
+            let rethrows = |s: &Statement| crate::verify::rethrower(types, held, s, &place_ty).is_some();
+            let mut parts = block.stmts.iter().rev().skip(1).take_while(|s| matches!(s, Statement::Release(_)));
             if !matches!(**rvalue, Rvalue::Unwinding | Rvalue::UnwindingOwn)
                 || condition != asked
                 || may_panic(types, &place_ty, statement)
                 || ends_defer
-                || crate::verify::rethrower(types, held, statement, &place_ty).is_some()
+                || rethrows(statement)
+                || parts.any(rethrows)
             {
                 continue;
             }
