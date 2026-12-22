@@ -7303,7 +7303,10 @@ corre lo que promete esta sección, en miradas propias de un milisegundo, de mod
 que un proceso que el sistema detiene no rompe ninguna regla:
 
 - una tarea lista, o un temporizador vencido, no sigue así quinientas miradas
-  mientras un worker duerme o espera los eventos de la red;
+  mientras un worker duerme o espera los eventos de la red, si nadie lo ha
+  llamado; ni cinco mil, si ya se lo llamó o pasó la hora a la que debía
+  despertar y aún no ha vuelto, como cuando el sistema tarda en dar un núcleo a
+  su thread;
 - un worker que lleva quinientas miradas en la misma tarea mientras otras esperan
   y ninguno duerme tiene otro a su lado, salvo que él mismo esté al lado de otro
   o el programa tenga ya el doble de sus workers;
@@ -7320,11 +7323,14 @@ que un proceso que el sistema detiene no rompe ninguna regla:
   más de los que el programa tiene;
 - una retirada que se debe no sigue debida quinientas miradas mientras un worker
   de los que el runtime añadió, que son los que se retiran, duerme o espera los
-  eventos de la red, ni mientras lo hacen todos los workers;
+  eventos de la red, ni mientras lo hacen todos los workers, si nadie ha llamado
+  a uno de los añadidos; ni cinco mil, si ya se llamó a uno o pasó la hora a la
+  que debía despertar y aún no ha vuelto;
 - el monitor no deja de mirar quinientas miradas mientras una tarea despertada
   por la que corre en un worker sigue lista junto a él;
 - un dominio marcado como buscado no sigue así quinientas miradas mientras todos
-  los workers duermen.
+  los workers duermen, si nadie ha llamado a ninguno; ni cinco mil, si ya se
+  llamó a uno o pasó la hora a la que debía despertar y aún no ha vuelto.
 
 Una regla rota termina el programa con el pánico `P0020`, que dice cuál, de qué
 tarea y de qué worker, con el estado del planificador debajo. `P0020` es del

@@ -253,23 +253,26 @@ panic[P0020]: scheduler-rule: task 43 has been ready for 500 looks in the shared
 
 Under that line come each worker with what it runs, and whether its thread
 left as the program ended; the queue; how many workers a wake was sent to
-that are not back yet; the monitor; and the timers, with whether a worker at
-rest was to wake for the one that is due. The program leaves a dump. What it
-holds is what the language promises of tasks: a task that is ready, or a
-timer that is due, is not left while a worker sleeps or waits for the
-network's events; a worker one task has held for long while others wait gets
-another beside it, and one held as long in a call of C gets another in its
-place; the workers never pass twice their number, nor fall below it, nor
-stay above it but for those owed retirement, standing in or beside a held
-one; a retirement owed is not left while a worker the runtime added, one of
-those that retire, sleeps or waits for the network's events, nor while every
-worker does; the monitor goes on looking while a task waits beside a worker;
-no part of the machine counts as searched for tasks while every worker
-sleeps; and the counts a wake for tasks goes by, of the workers asleep and
-of the added ones among them, agree with the workers at rest. It judges by
-what it sees, tasks ready and workers asleep, and takes no word of the
-scheduler's for it. It counts in looks of its own, a millisecond apart, so a
-machine that stops the whole process for a while breaks no rule. It has no
+that are not back yet, or whether one is past its time to wake; the monitor;
+and the timers, with whether a worker at rest was to wake for the one that
+is due. The program leaves a dump. What it holds is what the language
+promises of tasks: a task that is ready, or a timer that is due, is not left
+while a worker sleeps or waits for the network's events; a worker one task
+has held for long while others wait gets another beside it, and one held as
+long in a call of C gets another in its place; the workers never pass twice
+their number, nor fall below it, nor stay above it but for those owed
+retirement, standing in or beside a held one; a retirement owed is not left
+while a worker the runtime added, one of those that retire, sleeps or waits
+for the network's events, nor while every worker does; the monitor goes on
+looking while a task waits beside a worker; no part of the machine counts as
+searched for tasks while every worker sleeps; and the counts a wake for
+tasks goes by, of the workers asleep and of the added ones among them, agree
+with the workers at rest. It judges by what it sees, tasks ready and workers
+asleep. A worker that was called, or whose time to wake came, may only be
+late, as when the machine gives its thread no core: the task, the timer, the
+retirement or the search may then last 5,000 looks, and the headline says
+that one was called. It counts in looks of its own, a millisecond apart, so
+a machine that stops the whole process for a while breaks no rule. It has no
 effect under `tondo test --schedules` or in a recorded run and its replay,
 where one task runs at a time by design, and a program started without the
 variable pays nothing for it. A `P0020` is a defect of Tondo's to report,

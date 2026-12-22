@@ -8,12 +8,17 @@
 use super::*;
 use std::collections::HashMap;
 
-/// Looks a task may stay ready, or a timer due, while a worker sleeps. A
-/// worker told to look takes it within a look, whatever says it was told:
-/// the checker judges by what it sees, as a flag of the scheduler's left
-/// set once hid a wake lost. One the system runs late has not looked yet
-/// either, so the rule waits as long as `HELD_LOOKS` does.
+/// Looks a task may stay ready, or a timer due, while a worker sleeps that
+/// nobody called: a wake lost, but for a worker the system runs late between
+/// making the task ready and waking for it, so the rule waits as long as
+/// `HELD_LOOKS` does.
 const READY_LOOKS: u64 = 500;
+/// Looks what a worker at rest is to put right may stay so while one is to
+/// come back by itself (`Look::coming`): the system may run that one thread
+/// late for longer than `READY_LOOKS`, as on a core it shares with others
+/// that compute. It has a limit all the same, as a wake that reached nobody
+/// leaves its worker called for good.
+const CALLED_LOOKS: u64 = 5000;
 /// Looks a worker may stay on one task while others wait and none sleeps,
 /// with none beside it: past the watcher's two intervals, ten and a hundred
 /// milliseconds, with room for a monitor the system runs late.
@@ -22,11 +27,6 @@ const HELD_LOOKS: u64 = 500;
 /// while a task woken beside a worker waits: asleep, or run late by the
 /// system, which the bound must leave room for, as `HELD_LOOKS` does.
 const STILL_LOOKS: u64 = 500;
-/// Looks a domain may stay marked as sought while every worker sleeps: a
-/// seeker finds a task, or none and stops seeking before it sleeps, so a
-/// mark with every worker asleep is one with no worker behind it, but for a
-/// seeker the system runs late.
-const SOUGHT_LOOKS: u64 = 500;
 /// Looks the workers may be past their bound, as one starts or retires.
 const OVER_LOOKS: u64 = 2;
 /// Looks a worker may stay in one call of C while others wait and none
@@ -79,10 +79,14 @@ pub(super) struct Look {
     /// Whether a worker at rest waits until an end no later than that
     /// timer's (`Queue::ends`): its end passed, and it is not back.
     pub(super) kept: bool,
+    /// Whether the end of any worker at rest passed.
+    pub(super) past: bool,
     /// The workers asleep a wake was sent to that are not back, and whether
     /// the one in the network's wait is another such (`called_in`).
     pub(super) called: usize,
     pub(super) poller_called: bool,
+    /// Whether one of those is a worker the runtime added.
+    pub(super) added_called: bool,
     /// Workers asleep, and whether one was told to look or one looks.
     pub(super) idle: usize,
     pub(super) told: bool,
@@ -130,6 +134,58 @@ impl Look {
     fn added_at_rest(&self) -> usize {
         self.resting_added.min(self.idle + usize::from(self.polling))
     }
+
+    /// Whether a worker at rest is to come back and look, one of those the
+    /// runtime `added` or any: a wake was sent to it, or its end passed. Not
+    /// what says that one looks (`told`), which may be left set with nobody
+    /// behind it.
+    fn coming(&self, added: bool) -> bool {
+        let called = if added { self.added_called } else { self.called > 0 || self.poller_called || self.poller_told };
+        called || self.past
+    }
+}
+
+/// Since which look the workers at rest have left something to be put right,
+/// and since which with none of them to come back. Every rule that counts
+/// looks while workers rest goes by it, so that one called and late is taken
+/// for a wake lost by none of them.
+#[derive(Clone, Copy)]
+struct Left {
+    since: u64,
+    uncalled: Option<u64>,
+}
+
+/// Why something was left too long: nobody was called for it, or one was
+/// and did not come back.
+#[derive(Clone, Copy, PartialEq)]
+enum Late {
+    Uncalled,
+    Called,
+}
+
+impl Late {
+    fn limit(self) -> u64 {
+        match self {
+            Late::Uncalled => READY_LOOKS,
+            Late::Called => CALLED_LOOKS,
+        }
+    }
+}
+
+impl Left {
+    /// At the look `now`, after what the one before saw.
+    fn at(before: Option<Left>, coming: bool, now: u64) -> Left {
+        let before = before.unwrap_or(Left { since: now, uncalled: None });
+        Left { uncalled: if coming { None } else { before.uncalled.or(Some(now)) }, ..before }
+    }
+
+    /// Whether it lasted past its limit, at the look `now`.
+    fn late(self, now: u64) -> Option<Late> {
+        let past = |since: Option<u64>, late: Late| since.is_some_and(|since| now - since + 1 >= late.limit());
+        [(self.uncalled, Late::Uncalled), (Some(self.since), Late::Called)]
+            .into_iter()
+            .find_map(|(since, late)| past(since, late).then_some(late))
+    }
 }
 
 /// What the looks before saw, by rule.
@@ -140,14 +196,14 @@ pub(super) struct Watch {
     ready: HashMap<usize, (u64, Place)>,
     /// Since which look the earliest timer, by when it falls, has been due.
     due: Option<(Instant, u64)>,
-    /// Since which look a worker has slept.
-    sleeping: Option<u64>,
+    /// Since which look a worker has slept or waited for the network.
+    resting: Option<Left>,
     /// The monitor's count of its looks, and since which look it has not
     /// moved.
     still: Option<(u64, u64)>,
     /// Since which look each domain has been marked as sought while every
     /// worker slept.
-    sought: HashMap<usize, u64>,
+    sought: HashMap<usize, Left>,
     /// Since which look each slot has run one task while others waited and
     /// none slept, with none beside it, and its count then.
     held: HashMap<usize, (u64, u64)>,
@@ -166,7 +222,7 @@ pub(super) struct Watch {
     /// Since which look a retirement has been owed while a worker the
     /// runtime added, or every worker, slept or waited for the network's
     /// events.
-    owed: Option<u64>,
+    owed: Option<Left>,
 }
 
 /// A rule broken: its headline, and the state under it.
@@ -204,7 +260,7 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
     // The worker in the network's wait rests as one asleep does: only a wake
     // through the poller ends that wait for a task.
     let resting = look.idle > 0 || look.polling;
-    watch.sleeping = if resting { watch.sleeping.or(Some(now)) } else { None };
+    watch.resting = resting.then(|| Left::at(watch.resting, look.coming(false), now));
     watch.still = match watch.still {
         Some((count, since)) if count == look.monitor_looks => Some((count, since)),
         _ => Some((look.monitor_looks, now)),
@@ -214,7 +270,7 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
         .sought
         .iter()
         .filter(|_| all_asleep)
-        .map(|&domain| (domain, watch.sought.get(&domain).copied().unwrap_or(now)))
+        .map(|&domain| (domain, Left::at(watch.sought.get(&domain).copied(), look.coming(false), now)))
         .collect();
     let looks = |since: u64| now - since + 1;
     let oldest =
@@ -222,27 +278,36 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
     let shown = shown;
 
     // A ready task, or a due timer, while a worker sleeps or waits for the
-    // network's events.
-    if let Some(sleeping) = watch.sleeping.filter(|&since| looks(since) >= READY_LOOKS) {
-        let waiting = match (oldest, watch.due) {
-            (Some((task, since, place)), _) if looks(since) >= READY_LOOKS => {
-                Some(format!("{} has been ready for {} looks {}", name(task), looks(since), shown(place)))
-            }
-            (_, Some((_, since))) if looks(since) >= READY_LOOKS => {
-                Some(format!("a timer has been due for {} looks", looks(since)))
-            }
-            _ => None,
-        };
-        if let Some(waiting) = waiting {
-            return Some(Broken {
-                rule: "ready-while-idle",
-                headline: format!(
-                    "{waiting}, while a worker has {} for {} looks: a wake the scheduler lost, not the program's (16.14)",
-                    if look.idle > 0 { "slept" } else { "waited for the network's events" },
-                    looks(sleeping)
-                ),
-            });
+    // network's events: soon when nobody called one, and late when one was,
+    // whose thread the system may have run late.
+    let waiting = |most: u64| match (oldest, watch.due) {
+        (Some((task, since, place)), _) if looks(since) >= most => {
+            Some(format!("{} has been ready for {} looks {}", name(task), looks(since), shown(place)))
         }
+        (_, Some((_, since))) if looks(since) >= most => {
+            Some(format!("a timer has been due for {} looks", looks(since)))
+        }
+        _ => None,
+    };
+    if let Some(resting) = watch.resting
+        && let Some(late) = resting.late(now)
+        && let Some(waiting) = waiting(late.limit())
+    {
+        let (rule, why) = match late {
+            Late::Uncalled => ("ready-while-idle", ": a wake the scheduler lost, not the program's (16.14)"),
+            Late::Called => (
+                "called-while-idle",
+                ", though one was called or its time came: its thread did not run, or the wake did not reach it (16.14)",
+            ),
+        };
+        return Some(Broken {
+            rule,
+            headline: format!(
+                "{waiting}, while a worker has {} for {} looks{why}",
+                if look.idle > 0 { "slept" } else { "waited for the network's events" },
+                looks(resting.since)
+            ),
+        });
     }
 
     // A worker held past the watcher's intervals, with none beside it.
@@ -367,15 +432,22 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
 
     // A domain marked as sought while every worker sleeps: no worker behind
     // the mark, and a task made ready from outside wakes nobody. Where a
-    // worker is awake the first rule sees what is left of it.
-    if let Some((&domain, &since)) = watch.sought.iter().min_by_key(|(_, since)| **since)
-        && looks(since) >= SOUGHT_LOOKS
-    {
+    // worker is awake the first rule sees what is left of it. One called, or
+    // whose end passed, may be the one behind it, late, as for a ready task.
+    let sought = watch.sought.iter().filter_map(|(&domain, &left)| Some((domain, left, left.late(now)?)));
+    if let Some((domain, left, late)) = sought.min_by_key(|&(domain, left, _)| (left.since, domain)) {
+        let (rule, why) = match late {
+            Late::Uncalled => ("sought-while-asleep", "no worker looks for its tasks"),
+            Late::Called => (
+                "called-while-sought",
+                "one was called, or its time came: its thread did not run, or the wake did not reach it",
+            ),
+        };
         return Some(Broken {
-            rule: "sought-while-asleep",
+            rule,
             headline: format!(
-                "domain {domain} has been marked as sought for {} looks while every worker slept: no worker looks for its tasks, and nothing wakes one for a task made ready from outside (16.14)",
-                looks(since)
+                "domain {domain} has been marked as sought for {} looks while every worker slept: {why}, and nothing wakes one for a task made ready from outside (16.14)",
+                looks(left.since)
             ),
         });
     }
@@ -387,28 +459,35 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
     // makes one owed wakes the added workers asleep, which sleep apart, and
     // the one in the network's wait if it is one, under the same hold, so
     // in a run without fault this lasts only until the woken one takes the
-    // lock. Or while every worker rests,
-    // which is implied while the count of added workers is right, as one is
-    // alive for each retirement owed. A worker woken late by the system is
-    // not a wake lost, so this waits as long as the rule above.
+    // lock. Or while every worker rests, which is implied while the count
+    // of added workers is right, as one is alive for each retirement owed.
+    // One of them called, or whose end passed, may be late, as for a ready
+    // task above.
     let resting = look.idle + usize::from(look.polling);
     let unpaid = look.surplus > 0 && look.workers > 0 && (look.added_at_rest() > 0 || resting >= look.workers);
-    watch.owed = if unpaid { watch.owed.or(Some(now)) } else { None };
-    if let Some(since) = watch.owed
-        && looks(since) >= SOUGHT_LOOKS
+    watch.owed = unpaid.then(|| Left::at(watch.owed, look.coming(true), now));
+    if let Some(owed) = watch.owed
+        && let Some(late) = owed.late(now)
     {
+        let (rule, why) = match late {
+            Late::Uncalled => ("owed-while-asleep", "none was woken to pay it, and the worker stays (16.14)"),
+            Late::Called => (
+                "called-while-owed",
+                "one was called to pay it, or its time came: its thread did not run, or the wake did not reach it (16.14)",
+            ),
+        };
         let who = match look.added_at_rest() {
             0 => "every worker".to_string(),
             1 => "a worker the runtime added, one of those that retire,".to_string(),
             added => format!("{added} workers the runtime added, of those that retire,"),
         };
         return Some(Broken {
-            rule: "owed-while-asleep",
+            rule,
             headline: format!(
-                "{} retirement{} owed for {} looks while {who} slept or waited for the network's events: none was woken to pay it, and the worker stays (16.14)",
+                "{} retirement{} owed for {} looks while {who} slept or waited for the network's events: {why}",
                 look.surplus,
                 if look.surplus == 1 { " has been" } else { "s have been" },
-                looks(since)
+                looks(owed.since)
             ),
         });
     }
@@ -472,7 +551,7 @@ pub(super) fn start() {
             CHECKS.fetch_add(1, Ordering::Relaxed);
             if let Some(broken) = judge(&mut watch, &look, given, &named) {
                 // What it counted of each ready task, which its dump shows.
-                if broken.rule == "ready-while-idle" {
+                if matches!(broken.rule, "ready-while-idle" | "called-while-idle") {
                     let looks = |since: u64| watch.look - since + 1;
                     super::views::judged(watch.ready.iter().map(|(&task, &(since, _))| (task, looks(since))).collect());
                 }
@@ -508,10 +587,14 @@ pub(super) fn looked() -> Look {
     {
         let queue = queue();
         look.ready.extend(queue.runnable.iter().map(|&task| (task as usize, Place::Shared)));
-        look.due = queue.timers.peek().map(|timer| timer.at).filter(|&at| at <= clock_now());
+        let now = clock_now();
+        look.due = queue.timers.peek().map(|timer| timer.at).filter(|&at| at <= now);
+        look.past = queue.ends.iter().any(|&end| end <= now);
         look.kept = look.due.is_some_and(|at| queue.ends.iter().any(|&end| end <= at));
         look.called = queue.called_in.iter().flatten().sum();
         look.poller_called = queue.poller_called;
+        look.added_called =
+            queue.called_in.iter().any(|&[_, added]| added > 0) || queue.poller_called && queue.poller_added;
         look.idle = queue.idle;
         look.polling = queue.polling;
         look.poller_told = super::workers::POLLER_TOLD.load(Ordering::SeqCst);
@@ -611,7 +694,7 @@ fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> 
         report.push_str(&format!("\nready: {} {}", name(task), shown(place)));
     }
     report.push_str(&format!(
-        "\nworkers: {} started, {} asleep{}{}{}, {} added at rest, {} retirement{} owed, {} standing in, {} beside a held one",
+        "\nworkers: {} started, {} asleep{}{}{}{}, {} added at rest, {} retirement{} owed, {} standing in, {} beside a held one",
         look.workers,
         look.idle,
         match (look.polling, look.poller_told) {
@@ -624,6 +707,7 @@ fn report_text(broken: &Broken, look: &Look, name: &dyn Fn(usize) -> String) -> 
             0 => ", none called and not back".to_string(),
             called => format!(", {called} called and not back"),
         },
+        if look.past { ", one past its time to wake" } else { "" },
         look.added_at_rest(),
         look.surplus,
         plural(look.surplus as u64),
@@ -755,6 +839,38 @@ mod tests {
         assert_eq!(run(&look, 600, 2).map(|b| b.rule), Some("ready-while-idle"));
     }
 
+    /// A worker called, or whose end passed, may be late, as the system
+    /// runs its thread late: 900 looks break nothing, asleep or in the
+    /// network's wait, and it may be called at any of them. One called for
+    /// ever is told, in words of its own, as a wake that reached nobody.
+    #[test]
+    fn a_worker_called_has_a_limit_of_its_own() {
+        let ready = Look { ready: vec![(7, Place::Shared)], idle: 1, workers: 2, ..Look::default() };
+        let due = Look { due: Some(Instant::now()), ready: Vec::new(), ..ready.clone() };
+        for look in [
+            Look { called: 1, ..ready.clone() },
+            Look { past: true, ..ready.clone() },
+            Look { past: true, kept: true, ..due.clone() },
+            Look { idle: 0, polling: true, poller_called: true, ..due.clone() },
+            Look { idle: 0, polling: true, poller_told: true, ..ready.clone() },
+        ] {
+            assert_eq!(run(&look, 900, 2), None, "{look:?}");
+            assert_eq!(run(&look, 4999, 2), None, "{look:?}");
+            let broken = run(&look, 5000, 2).expect("no rule broke");
+            assert_eq!(broken.rule, "called-while-idle", "{look:?}");
+            assert!(broken.headline.contains(" for 5000 looks"), "{broken:?}");
+            assert!(broken.headline.contains(", though one was called or its time came: "), "{broken:?}");
+        }
+        // Called at the 400th look, and back at the 900th to take nothing: a
+        // wake lost from there on.
+        let mut watch = Watch::default();
+        let at = (1..=2000u64).find(|&at| {
+            let called = usize::from((400..900).contains(&at));
+            judge(&mut watch, &Look { called, monitor_looks: at, ..ready.clone() }, 2, &name).is_some()
+        });
+        assert_eq!(at, Some(1399));
+    }
+
     /// The second path: one worker, held by a computation while a task waits,
     /// and none put beside it.
     #[test]
@@ -819,6 +935,13 @@ mod tests {
         // A worker awake, or within the bound, as a seeker run late: nothing.
         assert_eq!(run(&Look { idle: 1, ..look.clone() }, 600, 2), None);
         assert_eq!(run(&look, 400, 2), None);
+        // One called, or whose time came, may be the one that seeks, late.
+        for look in [Look { called: 1, ..look.clone() }, Look { past: true, ..look.clone() }] {
+            assert_eq!(run(&look, 4999, 2), None, "{look:?}");
+            let broken = run(&look, 5000, 2).expect("no rule broke");
+            assert_eq!(broken.rule, "called-while-sought", "{look:?}");
+            assert!(broken.headline.starts_with("domain 1 has been marked as sought for 5000 looks"), "{broken:?}");
+        }
     }
 
     /// A retirement owed while every worker sleeps, or one waits for the
@@ -878,6 +1001,23 @@ mod tests {
         assert_eq!(run(&Look { idle: 0, ..look.clone() }, 600, 2), None);
         assert_eq!(run(&Look { surplus: 0, workers: 2, ..look.clone() }, 600, 2), None);
         assert_eq!(run(&look, 400, 2), None);
+    }
+
+    /// An added worker called to pay it, or whose end passed, may be late: it
+    /// has the limit of a called worker, and words of its own. A given one
+    /// called pays nothing, and leaves the limit as it is.
+    #[test]
+    fn an_added_worker_called_to_retire_has_a_limit_of_its_own() {
+        let look = Look { idle: 2, workers: 3, surplus: 1, resting_added: 1, monitor_looks: 3, ..Look::default() };
+        for look in [Look { called: 1, added_called: true, ..look.clone() }, Look { past: true, ..look.clone() }] {
+            assert_eq!(run(&look, 900, 2), None, "{look:?}");
+            assert_eq!(run(&look, 4999, 2), None, "{look:?}");
+            let broken = run(&look, 5000, 2).expect("no rule broke");
+            assert_eq!(broken.rule, "called-while-owed", "{look:?}");
+            assert!(broken.headline.starts_with("1 retirement has been owed for 5000 looks"), "{broken:?}");
+            assert!(broken.headline.contains(": one was called to pay it, or its time came: "), "{broken:?}");
+        }
+        assert_eq!(run(&Look { called: 1, ..look }, 600, 2).map(|b| b.rule), Some("owed-while-asleep"));
     }
 
     /// A task that moves, as two tasks that hand work to each other, never
@@ -969,9 +1109,9 @@ mod tests {
             "timers: one due, which no worker at rest wakes for",
         ];
         assert_eq!(report.lines().skip(1).collect::<Vec<_>>(), expected);
-        let called = Look { kept: true, called: 1, polling: true, poller_called: true, ..look };
+        let called = Look { kept: true, past: true, called: 1, polling: true, poller_called: true, ..look };
         let report = report_text(&broken, &called, &name);
-        assert!(report.contains(", 2 called and not back,"), "{report}");
+        assert!(report.contains(", 2 called and not back, one past its time to wake,"), "{report}");
         assert!(report.ends_with("\ntimers: one due, which a worker at rest was to wake for"), "{report}");
     }
 
