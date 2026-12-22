@@ -1111,7 +1111,8 @@ qué llamada viene. `dump_test` lo ofrece con `function` y `at`.
 
 `tondo dump trend <dir>` lee los volcados del último proceso de un directorio, tres
 por lo menos, y da la memoria y las tareas del primero al último, y qué sitios
-crecen: los que suben en cuatro de cada cinco pasos, de más a menos, con su ritmo.
+crecen: los que suben en cuatro de cada cinco pasos entre los volcados en que corre
+`main`, sin contar la bajada del final, de más a menos, con su ritmo.
 Lo mismo de las tareas por el lugar donde están: una fuga de tareas es un sitio que
 se llena. `tondo dump redact <archivo> <salida>` deja un volcado que se puede
 compartir: sin valores, contextos, argumentos, peticiones, eventos, textos de objetos
