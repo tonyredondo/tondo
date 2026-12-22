@@ -330,11 +330,14 @@ pub(crate) fn shape_digest(types: &crate::types::Types, tys: &[crate::types::Ty]
     if adts.is_empty() {
         return String::new();
     }
-    let text: Vec<String> = adts
+    let mut text: Vec<String> = adts
         .into_iter()
         .map(crate::types::AdtId)
         .map(|id| format!("{} {}", adt_name(types, id), adt_shape(types, id)))
         .collect();
+    // Whatever their order in the program: a patch rebuilds an old type
+    // from the outside in, and its values are found by this.
+    text.sort();
     let text = text.join("\n");
     crate::driver::fingerprint(&[text.as_bytes()])[..8].to_string()
 }

@@ -532,6 +532,64 @@ fn values_kept_in_a_ref_convert_in_place() {
     server.stop();
 }
 
+const INSIDE: &str = r#"import std.console
+import std.sync
+
+type In = { q: Int }
+
+type State = { n: Int, ins: In }
+
+context Work = {
+    ins: In = In { q: 50 }
+}
+
+fn made(n: Int): State {
+    State { n, ins: In { q: n * 10 } }
+}
+
+fn shown(state: State): String {
+    "{state.n}:{state.ins.q}"
+}
+
+let one = Ref(made(1))
+let many = [Ref(made(2))]
+let locked = sync.Mutex(made(3))
+let captured = Ref(made(4))
+let read = () => shown(captured.value)
+for {
+    match console.readLine() {
+        some(line) => {
+            let held = "{shown(one.value)} {shown(many[0].value)} {shown(locked.get())} {read()}"
+            console.println("{line} {held} {Work.ins.q}")
+        }
+        none => break
+    }
+}
+"#;
+
+/// What a `Ref`, a `Mutex`, a closure's capture or a context holds converts
+/// when only a type inside it changed, wherever the program declares the two:
+/// the old code's names for them do not depend on the order.
+#[test]
+fn values_in_place_convert_when_a_type_inside_them_changes() {
+    let inner = "type In = { q: Int }\n\n";
+    let state = "type State = { n: Int, ins: In }\n\n";
+    let other = INSIDE.replace(inner, "").replace(state, &format!("{state}{inner}"));
+    for (name, program) in [("live_inside", INSIDE), ("live_outside", other.as_str())] {
+        let dir = dir(name);
+        let file = dir.join("inside.to");
+        std::fs::write(&file, program).unwrap();
+        let mut server = Running::start(&dir, &["run", "inside.to", "--live"]);
+        assert_eq!(server.answer("a"), "a 1:10 2:20 3:30 4:40 50");
+        edit(&file, "type In = { q: Int }", "type In = { tags: Array[Int] = [], limit: Int = 5, q: Int }");
+        edit(&file, "{state.ins.q}", "{state.ins.q}:{state.ins.limit}:{state.ins.tags.length()}");
+        let (done, said) = reload(&dir, &server.pid());
+        assert!(done && said.contains("`In.limit` is new: values alive get its default"), "{said}");
+        assert_eq!(server.answer("b"), "b 1:10:5:0 2:20:5:0 3:30:5:0 4:40:5:0 50");
+        server.stop();
+    }
+}
+
 const CHANNEL: &str = r#"import std.console
 import std.sync
 
