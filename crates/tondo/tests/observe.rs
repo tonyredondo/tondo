@@ -8489,6 +8489,34 @@ impl StopHere {
     }
 }
 
+/// A program that computes in a loop with no safe point does not stop for a
+/// logpoint, and the tool says that reason and what gives the loop one, as
+/// asking again does not help while it runs.
+#[test]
+fn a_loop_without_a_safe_point_says_why_it_takes_no_logpoint() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let program = "import std.console\nimport std.time\n\n\
+        fn main() {\n    console.eprintln(\"ready\")\n    let start = time.now()\n    var turns = 0\n    \
+        for start.elapsed() < time.seconds(3600) {\n        turns += 1\n    }\n    \
+        console.println(\"{turns}\") // here\n}\n";
+    let stops = StopHere::start(&StopHere::build("stop-never", program), "4", Stdio::null());
+    let pid = stops.program.id().to_string();
+    let line = format!("stops.to:{}", stops.line);
+    // The tool may come before the loop starts, and then waits for a hit.
+    let refused = until("the refusal", || {
+        let said = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["logpoint", &pid, &line, "--for", "1"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&said.stderr).into_owned();
+        said.contains("did not stop for the logpoint").then_some(said)
+    });
+    assert!(refused.contains("a thread ran on without a safe point"), "{refused}");
+    assert!(refused.contains("`tasks.checkpoint()` in it is one"), "{refused}");
+}
+
 /// What a program printed before a breakpoint is out when the tool hears of
 /// the stop, with another task at work, which leaves no worker idle to
 /// deliver it (decision 464).

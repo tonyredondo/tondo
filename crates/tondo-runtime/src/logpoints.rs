@@ -309,7 +309,11 @@ pub(crate) fn set(request: &str, client: &UnixStream) -> String {
     };
     let writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     if !super::tasks::stop_world(std::time::Duration::from_secs(2)) {
-        return error("the program did not stop for the logpoint: try again");
+        return error(&format!(
+            "the program did not stop for the logpoint within 2 s: {}; a loop that only computes has none, and \
+             `tasks.checkpoint()` in it is one",
+            super::diagnostics::RAN_ON
+        ));
     }
     let mut all = places.clone();
     all.extend(follows.iter().map(|follow| (follow.next, follow.length)));

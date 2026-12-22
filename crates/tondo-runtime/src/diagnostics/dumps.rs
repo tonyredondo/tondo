@@ -225,6 +225,9 @@ pub(crate) fn missing_text(why: String, later: bool) -> String {
 /// How long a dump of a debug build waits for the program to stop.
 const OBJECTS_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Why a program does not stop for what needs all of it to stand.
+pub(crate) const RAN_ON: &str = "a thread ran on without a safe point, or the machine was too busy to run it";
+
 /// A dump of the program, as JSON: its counters, every task and where it
 /// is, and the samples of its live memory. The workers stop for it a while
 /// when `wait` says, so that the running tasks show where they are; `here`
@@ -392,8 +395,8 @@ fn written(reason: &str, message: &str, gathered: Gathered) -> String {
         let _ = write!(out, "],\"edges\":[{}],\"roots\":[{}]}}", edges.join(","), roots.join(","));
     } else if crate::heap::tracks_objects() {
         let why = format!(
-            "the program did not stop for the dump within {} s, as reading its objects needs: a thread ran on without \
-             a safe point, or the machine was too busy to run it; take another dump",
+            "the program did not stop for the dump within {} s, as reading its objects needs: {RAN_ON}; take another \
+             dump",
             OBJECTS_WAIT.as_secs()
         );
         let _ = write!(out, ",\"objects_missing\":{}", quoted(&why));
