@@ -6977,7 +6977,8 @@ Transacciones y migraciones:
   ejecuta esa llamada, también desde otras tareas. Cuando `work` termina,
   por éxito, error, cancelación, vencimiento del plazo o pánico, deja de
   admitir operaciones y se espera a las ya empezadas antes de terminar la
-  transacción. Usarlo después, también mediante un `next` de middleware
+  transacción. Una operación es la llamada pública completa, con su
+  middleware y la lectura de sus filas. Usarlo después, también mediante un `next` de middleware
   guardado, da `ErrorKind.Other` con `transaction expired`. Un savepoint
   sigue la misma regla con su propio `work`; abrirlo mientras otra
   operación está en curso, o usar la transacción exterior mientras está
