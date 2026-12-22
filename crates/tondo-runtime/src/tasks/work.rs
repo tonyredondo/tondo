@@ -30,6 +30,9 @@ pub(super) fn stalled(queue: &Queue) -> Stalled {
     if !queue.runnable.is_empty()
         || queue.timers.peek().is_some()
         || queue.idle + pinned.count() + usize::from(queue.polling) < queue.workers
+        // A future of the host listed for a worker's turn, whose wake may
+        // still wait for this lock: its turn may wake a task.
+        || host_waits()
         // A library's tasks are its host's to wake, by a call from any of
         // its threads at any time: no deadlock is judged there.
         || crate::library()
@@ -1220,6 +1223,27 @@ mod tests {
         drop(held);
         wake.join().unwrap();
         drop_host_ready();
+    }
+
+    /// A future of the host listed for a worker's turn may wake a task, so
+    /// a look for a deadlock that comes before its wake has the queue finds
+    /// none. It lists one with no worker to turn it, so it runs alone in a
+    /// process of its own.
+    #[test]
+    fn a_future_of_the_host_listed_is_no_deadlock() {
+        if !crate::passes_alone("tasks::work::tests::a_future_of_the_host_listed_is_no_deadlock", None) {
+            return;
+        }
+        struct Ready;
+        impl Turned for Ready {
+            fn turn(self: Arc<Self>) {}
+        }
+        poll_soon(Arc::new(Ready));
+        // The one worker the queue counts sleeps.
+        queue().idle = 1;
+        assert!(matches!(stalled(&queue()), Stalled::No), "a look took a future listed for nothing to wait for");
+        drop_host_ready();
+        assert!(!matches!(stalled(&queue()), Stalled::No), "with none listed the look found something to wait for");
     }
 
     /// A library's end lets go of the host's futures still listed for the

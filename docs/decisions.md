@@ -14728,3 +14728,10 @@ call: a constructor's thread that was about to call it found the program
 ended in `P0013`. The generated `main` tells the runtime whether the program
 exports any, and such a program waits as one that called C does.
 `a_program_that_exports_a_function_waits_for_c_with_no_call_first` holds it.
+
+**A future of the host's listed.** One that is ready is listed for a
+worker's turn, and its wake then takes the scheduler's lock to wake a
+worker. A look that had the lock meanwhile, or one from a task that waits in
+C, which never read the list, could say a deadlock with that turn owed. A
+look finds none while any is listed.
+`a_future_of_the_host_listed_is_no_deadlock` holds it.
