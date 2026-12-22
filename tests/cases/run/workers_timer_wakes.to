@@ -16,9 +16,15 @@
 // one that runs the echo, and the round trips cost a switch each until one
 // of them sleeps again: a firing's cost, not a pending timer's, which
 // failed the case on CI's arm64 with musl, where a turn outlasted a sleep
-// of 100 ms. Each sleep lasts three times the pair's turn with no timer,
-// 100 ms at least, and twice as many turns after a pair in which a sleep
-// ended, which is dropped, 48 at most.
+// of 100 ms. Each sleep lasts three times the shortest turn with no timer so
+// far, 100 ms at least, and twice as many turns after a pair in which a
+// sleep ended, which is dropped, 48 at most, and half as many after a pair
+// that counts. By the pair's own turn, a stop of the machine of 2 s in it
+// made a sleep of 25 s, with 12 turns, and a recorded run took over a minute
+// at a load near 100. By the shortest, a stop lengthens the sleeps only
+// until a turn passes without one; and one in a timed turn, which drops the
+// pair, only for the few pairs after it. Where a timed turn always outlasts
+// the shorter sleep, every other pair counts still.
 //
 // A loaded machine adds switches to turns of either kind. Beside four loops
 // spinning on its four cores, about half the turns of each kind took 100 or
@@ -105,7 +111,10 @@ const Turns: Int = 10
 /// The pairs of turns run at most.
 const Pairs: Int = 40
 
-/// The sleep, in turns with no timer, at most: it doubles after a firing.
+/// The sleep, in shortest turns with no timer, at first and at most: it
+/// doubles after a firing, and halves after a pair that counts.
+const LeastSleepTurns: Int = 3
+
 const MostSleepTurns: Int = 48
 
 /// The switches over the round trips, and the milliseconds they took.
@@ -133,12 +142,14 @@ fn main() {
     _ = roundTrips(stream, 100) ?? panic("the echo failed")
     var untimed: Array[Int] = []
     var timed: Array[Int] = []
-    var sleepTurns = 3
+    var sleepTurns = LeastSleepTurns
+    var shortest = Int.Max
     var pairs = 0
     for pairs < Pairs and not (timed.length() >= Turns and holds(timed, untimed)) {
         pairs += 1
         let (alone, took) = counted(stream)
-        let sleep = if sleepTurns * took > 100 { sleepTurns * took } else { 100 }
+        shortest = shortest.min(took)
+        let sleep = (sleepTurns * shortest).max(100)
         let stop = sync.Atomic(false)
         let ended = sync.Atomic(0)
         let sleeper = spawn keepsATimer(stop, ended, sleep)
@@ -152,6 +163,9 @@ fn main() {
         if ended.load() == 0 and timerPending() {
             untimed.push(alone)
             timed.push(beside)
+            if sleepTurns > LeastSleepTurns {
+                sleepTurns /= 2
+            }
         } else if sleepTurns < MostSleepTurns {
             sleepTurns *= 2
         }
