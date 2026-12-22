@@ -54,7 +54,18 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
             let functions = debug.then_some(&program.functions[..]);
             let entries = catch_ups.and_then(|plan| plan.get(&(f.name.clone(), f.span.start)));
             let unwinding = recovering.then_some(held);
-            lower_function(&program.types, f, functions, waits, restart(i, f), unwinding, &computed, entries, &level)
+            lower_function(
+                &program.types,
+                f,
+                functions,
+                waits,
+                live,
+                restart(i, f),
+                unwinding,
+                &computed,
+                entries,
+                &level,
+            )
         })
     };
     let plain = lower_all(None, false, crate::verify::Holders::default());
@@ -654,6 +665,8 @@ struct Builder<'a> {
     /// How many waits it lowered, each followed by its check, which an
     /// entry of a live build cannot run again (`Point::waits`).
     waited: usize,
+    /// Whether the build is a live one.
+    live: bool,
     /// In a live build, the function itself, which a restarted frame calls
     /// again; and its parameters.
     restart: Option<hir::FnId>,
@@ -715,6 +728,7 @@ fn lower_function(
     function: &hir::Function,
     functions: Option<&[hir::Function]>,
     waits: Option<&Waits>,
+    live: bool,
     restart: Option<hir::FnId>,
     unwinding: Option<crate::verify::Holders>,
     computed: &[u64],
@@ -741,6 +755,7 @@ fn lower_function(
         waits,
         cleaning: 0,
         waited: 0,
+        live,
         restart,
         params: Vec::new(),
         points: Vec::new(),
@@ -989,7 +1004,8 @@ impl Builder<'_> {
     fn unwind_check(&mut self) {
         // Asked before the unwinding's way is made, from the scopes and
         // frames it releases.
-        let unowned = self.gives_unowned() || self.undone_later() || self.lets_go_of_a_copy();
+        let unowned =
+            self.gives_unowned() || self.undone_later() || self.lets_go_of_a_copy() || self.returned_in_a_live_build();
         let unwind = self.unwind_target();
         let unwind = self.held_panic(unwind);
         let asked = self.new_local(Ty::BOOL);
@@ -1021,6 +1037,19 @@ impl Builder<'_> {
             }
             _ => false,
         }
+    }
+
+    /// Whether the statement just made is a call of compiled code in a live
+    /// build. In the others such a call that returns needs no check, as its
+    /// panic goes to the unwinding itself (`try_call`): that of a task of the
+    /// `recover` waits for the next statement that asks, by when the caller
+    /// has registered the `defer` that undoes what the function did. A live
+    /// build calls through the function's place, and its check says the same:
+    /// only whether the callee unwinds.
+    fn returned_in_a_live_build(&self) -> bool {
+        self.live
+            && matches!(self.blocks[self.current.0 as usize].0.last(), Some(Statement::Assign(_, rvalue, _))
+                if matches!(**rvalue, Rvalue::Call(hir::Callee::Fn(_), _) | Rvalue::CallIndirect(..) | Rvalue::CallOsr(..)))
     }
 
     /// Whether the statement just made let go of a counted copy, as of a

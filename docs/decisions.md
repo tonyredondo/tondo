@@ -14178,6 +14178,13 @@ stays whole: `spawn` has none, so in a loop that only starts tasks and
 lets them go it is the only one. A loop that lets go of copies alone
 asks no longer, as it never did in a program without such a closure.
 
+A call of a function has no gap in a build that ships: a panic of the
+callee goes to the unwinding itself, and a call that returns is followed
+by no check. A live build calls through the function's place and needs
+one, which took the other task's panic as the function returned, with its
+count made and the caller's `defer` still to come. It asks only whether
+the callee unwinds now, for a deadline that passed as for a panic.
+
 A panic still stops the block as soon as it can, at the latest at its next
 wait or its end. recover_atomic_then_defer.to has the panic there at each
 of these operations, in the block and in a function it calls, and
