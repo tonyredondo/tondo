@@ -7469,7 +7469,11 @@ otra para `P0013`. Mientras todas esperan, el programa solo está bloqueado si
 nada de C puede despertarlo: ningún worker ejecuta C y no existe ningún thread
 que el runtime no haya creado. Si existe, C podría llamar a una función que
 guarda, como hace un timer o una librería con threads propios, y el runtime
-vuelve a mirar cada poco en lugar de terminar el programa.
+vuelve a mirar cada poco en lugar de terminar el programa. Si el sistema no da
+la lista de threads, como en el límite de descriptores, el runtime no puede
+saberlo: un programa que llamó a C, o que le da funciones por su símbolo,
+sigue esperando y lo dice una vez en la salida de error a los cinco segundos,
+y cualquier otro termina con `P0013`.
 
 #### Funciones que C llama por su símbolo
 
