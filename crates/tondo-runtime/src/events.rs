@@ -80,6 +80,8 @@ pub(crate) fn add(what: What) {
 /// Keeps what a task did.
 #[cold]
 pub(crate) fn add_of(task: u64, what: What) {
+    // Both readings of the clock are the tools', as `replay::clock`'s.
+    let _outside = crate::replay::Outside::enter();
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if last.len() == KEPT {
         last.pop_front();

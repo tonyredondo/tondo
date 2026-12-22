@@ -230,6 +230,7 @@ fn interval() -> i64 {
     SEED.with(|seed| {
         let mut x = seed.get();
         if x == 0 {
+            let _outside = super::replay::Outside::enter();
             x = (seed as *const Cell<u64> as u64 ^ super::recorder::now()) | 1;
         }
         x ^= x << 13;

@@ -446,6 +446,14 @@ impl Drop for Outside {
     }
 }
 
+/// The time for what the runtime tells the tools alone, as when an event
+/// came or how long a request took: whether it is told is of each run, by
+/// its environment, so a recording holds no such reading.
+pub(crate) fn clock() -> std::time::Instant {
+    let _outside = Outside::enter();
+    std::time::Instant::now()
+}
+
 /// Reads the settings, before the program's first call: the file to record
 /// to, or the recording to replay. Gives whether either is on.
 pub(crate) fn start() -> bool {

@@ -209,11 +209,16 @@ pub(crate) fn step(flight: u64, task: u64, did: Did, at: At) {
     if let Some(flight) = flights.iter_mut().find(|found| found.id + 1 == flight)
         && flight.steps.len() < STEPS
     {
-        flight.steps.push(Step { ms: flight.since.elapsed().as_millis(), task, did, at });
+        flight.steps.push(Step { ms: flight.took(), task, did, at });
     }
 }
 
 impl Flight {
+    /// How long it has taken, in milliseconds.
+    fn took(&self) -> u128 {
+        super::replay::clock().duration_since(self.since).as_millis()
+    }
+
     fn text(&self) -> String {
         format!("{} {}", self.method, self.path)
     }
@@ -232,7 +237,7 @@ impl Flown {
         enabled().then(|| {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let (method, path) = (method.to_string(), path.to_string());
-            let flight = Flight { id, method, path, since: Instant::now(), task: 0, steps: Vec::new() };
+            let flight = Flight { id, method, path, since: super::replay::clock(), task: 0, steps: Vec::new() };
             FLIGHTS.lock().unwrap_or_else(|e| e.into_inner()).push(flight);
             Flown(id)
         })
@@ -270,7 +275,7 @@ impl Drop for Flown {
         if let Some(index) = flights.iter().position(|flight| flight.id == self.0) {
             let flight = flights.swap_remove(index);
             drop(flights);
-            let took = flight.since.elapsed().as_millis();
+            let took = flight.took();
             if super::events::on() {
                 super::events::add(super::events::What::Answered(flight.text(), took as u64));
             }
@@ -326,7 +331,7 @@ fn flight_json(flight: &Flight, ms: u128, frames: &mut Frames) -> String {
 fn flights_json(frames: &mut Frames) -> String {
     let Ok(flights) = FLIGHTS.try_lock() else { return String::new() };
     let Ok(answered) = ANSWERED.try_lock() else { return String::new() };
-    let now: Vec<String> = flights.iter().map(|f| flight_json(f, f.since.elapsed().as_millis(), frames)).collect();
+    let now: Vec<String> = flights.iter().map(|f| flight_json(f, f.took(), frames)).collect();
     let served: Vec<String> = answered.iter().map(|(f, took)| flight_json(f, *took, frames)).collect();
     format!(",\"requests\":[{}],\"served\":[{}]", now.join(","), served.join(","))
 }

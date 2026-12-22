@@ -175,9 +175,9 @@ impl Wait {
             return self.parked();
         }
         let on = super::wakes::waiting_on(task.blocked_kind.load(Ordering::Acquire));
-        let since = Instant::now();
+        let since = crate::replay::clock();
         let fired = self.parked();
-        let took = since.elapsed().as_millis();
+        let took = crate::replay::clock().duration_since(since).as_millis();
         if took >= 1 {
             flight_step(|| crate::diagnostics::Did::Waited(on, took));
         }

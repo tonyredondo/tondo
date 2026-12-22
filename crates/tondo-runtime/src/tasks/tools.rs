@@ -164,8 +164,7 @@ pub(super) fn waiting() -> Option<Instant> {
 #[cold]
 #[inline(never)]
 fn started() -> Option<Instant> {
-    let _outside = crate::replay::Outside::enter();
-    Some(Instant::now())
+    Some(crate::replay::clock())
 }
 
 /// The running task waited on an object since `since`.

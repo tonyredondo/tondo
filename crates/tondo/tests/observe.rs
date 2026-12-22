@@ -4708,6 +4708,58 @@ fn a_replay_of_a_shorter_write_ends_there() {
     assert!(!said.contains("panicked"), "{said}");
 }
 
+/// Builds `source` as `name` in `dir`, and records and replays it with its
+/// dumps off and in a directory, which has the tools watch it, in each of
+/// the two: every replay goes to the end, where the program prints `last`.
+fn replays_watched_or_not(dir: &Path, name: &str, source: &str, last: &str) {
+    std::fs::write(dir.join(format!("{name}.to")), source).unwrap();
+    let mut build = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let built = build.args(["build", "--debug", &format!("{name}.to"), "-o", name]).current_dir(dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let calls = dir.join(format!("{name}.calls"));
+    let run = |mode: &str, place: &str| {
+        let mut program = common::command(dir.join(name));
+        program.current_dir(dir).env("TONDO_RT_SCHEDULE", "1f").env("TONDO_DUMP", place).env(mode, &calls);
+        let output = program.output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+    };
+    for recorded in ["off", "dumps"] {
+        let said = run("TONDO_RT_RECORD", recorded);
+        assert!(said.contains(last), "{name}, recorded with {recorded}:\n{said}");
+        for replayed in ["off", "dumps"] {
+            let said = run("TONDO_RT_REPLAY", replayed);
+            let shown = format!("{name}, recorded with {recorded}, replayed with {replayed}:\n{said}");
+            assert!(said.contains(last) && !said.contains("the replay ends here"), "{shown}");
+        }
+    }
+}
+
+/// A program that its tools watch reads the clock for them: for its last
+/// events, for the requests in flight and their steps, and to begin to
+/// sample its memory. Whether they watch is of each run, by its
+/// environment, so no recording holds those readings.
+#[test]
+fn a_replay_is_whole_whether_the_tools_watch_or_not() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-tools");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let events = "import std.console\n\nfn double(value: Int): Int {\n    value * 2\n}\n\nfn main() {\n    \
+                  let doubled = spawn double(2)\n    console.println(\"the double is {doubled.wait()}\")\n}\n";
+    replays_watched_or_not(&dir, "events", events, "the double is 4");
+    let served = "import std.console\nimport std.http\nimport std.time\n\nfn main(): !http.HttpError {\n    \
+                  var app = http.App()\n    app.get(\n        \"/slow\",\n        (_) {\n            \
+                  time.sleep(time.milliseconds(5))\n            http.Reply.text(\"served\")\n        },\n    )\n    \
+                  let server = app.start()?\n    console.println(http.get(\"{server.url()}/slow\")?.text()?)\n    \
+                  server.stop()\n}\n";
+    replays_watched_or_not(&dir, "served", served, "served");
+    let sampled = "import std.console\nimport std.profile\n\nfn main() {\n    profile.startMemory(every: 1)\n    \
+                   console.println(\"none sampled: {profile.memory().folded().isEmpty()}\")\n}\n";
+    replays_watched_or_not(&dir, "sampled", sampled, "none sampled: false");
+}
+
 /// A replay whose program reads into less room than the recording says the
 /// call filled ends there, saying so, before it copies the recorded bytes
 /// past the program's buffer: a recording may come from another program,
