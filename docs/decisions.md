@@ -15711,3 +15711,41 @@ something loses it from both sides, and only the compiler can tell.
 It reads the text of one target and resolves no names. What needs that waits
 for the versioned model of the API that the issue asks for, in
 [what is pending](pending.md).
+
+## The compiler's digests are the `sha2` crate's
+
+The compiler names with SHA-256 its diagnostics, the archives of
+dependencies, the `tondo` a comparison is made with, a test's shard, what
+the store of tests keeps and the pages of a Mach-O's signature. The code
+was its own, fifty lines of plain Rust, right and slow: a debug `tondo`
+does not optimize its own code, and took 42 seconds of processor over
+its own 465 MB, which each comparison of two compilers reads. Seven tests
+that compare them spent nearly all their time so.
+
+`crates/tondo/src/hash.rs` now calls `sha2`, which the runtime uses for
+`std.hash` already, at the version the lock had: `tondo` links ten crates
+more, and the lock gains none. The profile of a debug build optimizes
+every dependency, so the same file takes a quarter of a second. The
+maintainer chose it on 2026-12-22 (decision 474), as cryptography is used
+here and not written anew.
+
+The digests are the same bytes, and so every name and format made from
+them. The old code and the crate were set against each other over every
+length up to 1,100 bytes, the lengths around larger blocks and `tondo`
+itself before the old code went, and a test holds known digests on both
+sides of a block's edge and of a million bytes. The seven tests, one at
+a time on a shared machine, went from 720 seconds to 57.
+
+A release `tondo` goes from 91,200,576 bytes to 91,632,472: 17 thousand
+of them are code, and nearly all the rest is one more copy of the
+guide's text, of which it held three, as a constant is written again in
+each part of the compiler that uses it. Its clean build takes as long as
+it did, 1,112 seconds of processor against 1,185.
+
+- Optimizing the compiler's own crate in a debug build, or its module
+  alone, was not taken: a profile's setting is of a whole crate, and each
+  change to the compiler would then take longer to build.
+- Reading a file by parts into the digest, rather than whole, was left
+  out for now: the time went to the digest, not to the reading.
+- The key of the runtime's build in `build.rs` stays a 64-bit FNV. It
+  names a directory of this machine and is not a digest of SHA-256.
