@@ -6202,15 +6202,17 @@ fn a_dump_says_who_waits_for_whom() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("dump-why");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("dumps")).unwrap();
-    // One task holds a lock while it waits, and five wait for the lock.
+    // One task holds a lock while it waits, and five wait for the lock. The
+    // program goes on at a line of its input, once the test saw them wait.
     let waits = "import std.console\nimport std.sync\nimport std.time\n\n\
         fn hold(lock: sync.Mutex[Int], gate: Receiver[Int]) {\n    lock.update((value) {\n        \
         _ = gate.receive()\n        value = value + 1\n    })\n}\n\n\
         fn want(lock: sync.Mutex[Int]) {\n    lock.update((value) { value = value + 1 })\n}\n\n\
         fn main() {\n    let order = \"order-77\"\n    let lock = sync.Mutex(0)\n    \
         let (sender, gate) = channel[Int]()\n    let holder = spawn hold(lock, gate)\n    \
-        time.sleep(time.milliseconds(50))\n    var group = Group[Unit]()\n    for _ in 0..5 {\n        \
-        group.add(spawn want(lock))\n    }\n    time.sleep(time.milliseconds(200))\n    \
+        _ = console.readLine()\n    var group = Group[Unit]()\n    for _ in 0..5 {\n        \
+        group.add(spawn want(lock))\n    }\n    _ = console.readLine()\n    \
+        time.sleep(time.milliseconds(200))\n    \
         console.println(\"ready\")\n    if order != \"\" {\n        panic(\"look now\")\n    }\n    \
         sender.close()\n    holder.wait()\n    group.wait()\n}\n";
     std::fs::write(dir.join("waits.to"), waits).unwrap();
@@ -6221,7 +6223,40 @@ fn a_dump_says_who_waits_for_whom() {
         .output()
         .unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    common::command(dir.join("waits")).env("TONDO_DUMP", dir.join("dumps")).output().unwrap();
+    // The program with its five tasks at the lock, and its input. The holder
+    // waits before them, as the longest wait below is its own.
+    let standing = |dumps: &Path| {
+        let mut child = Started::new(
+            common::command(dir.join("waits"))
+                .env("TONDO_DIAGNOSTICS", "1")
+                .env("TONDO_DUMP", dumps)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let mut input = child.stdin.take().unwrap();
+        let pid = child.id().to_string();
+        let blocked = |what: &str, there: fn(&Value) -> bool| {
+            until(what, || {
+                let asked = common::command(tondo_bin).args(["blocked", &pid, "--json"]).output().unwrap();
+                let graph = serde_json::from_slice(&asked.stdout).ok().filter(|_| asked.status.success())?;
+                there(&graph).then_some(())
+            })
+        };
+        blocked("the holder's wait", |graph| graph["longest"]["task"] == 2);
+        std::io::Write::write_all(&mut input, b"\n").unwrap();
+        blocked("five waits for the lock", |graph| {
+            graph["holding"][0]["holds_up"].as_array().is_some_and(|tasks| tasks.len() == 5)
+        });
+        (child, input)
+    };
+    // Time is what is under test: the program waits 200 ms more before it
+    // panics, which the longest wait counts.
+    let (mut child, input) = standing(&dir.join("dumps"));
+    drop(input);
+    child.wait().unwrap();
     let dump = std::fs::read_dir(dir.join("dumps")).unwrap().next().unwrap().unwrap().path();
     let read = |view: &[&str]| tondo(&[&["dump", "read", dump.to_str().unwrap()], view, &["--json"]].concat());
     let why = &read(&["why"])["why"];
@@ -6250,20 +6285,29 @@ fn a_dump_says_who_waits_for_whom() {
     let cycle = why["why"]["cycles"][0].as_array().unwrap();
     assert_eq!((cycle.len(), &cycle[0]["task"], &cycle[1]["task"]), (2, &json!(1), &json!(2)), "{why}");
     // The debugger shows the same of a program that stands still.
-    let mut child = common::command(tondo_bin)
-        .args(["debug", "waits.to"])
-        .current_dir(&dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let (mut child, input) = standing(Path::new("off"));
+    let mut debugger = Started::new(
+        common::command(tondo_bin)
+            .args(["debug", &child.id().to_string()])
+            .current_dir(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
     let line = waits.lines().position(|l| l.contains("panic(")).unwrap() + 1;
     let script = format!("break waits.to:{line}\ncontinue\nblocked\nquit\n");
-    std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
-    drop(child.stdin.take());
-    let output = child.wait_with_output().unwrap();
-    let text = String::from_utf8_lossy(&output.stdout);
+    std::io::Write::write_all(debugger.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
+    let mut said = BufReader::new(debugger.stdout.take().unwrap());
+    let mut text = String::new();
+    said.read_line(&mut text).unwrap();
+    assert!(text.contains("breakpoint 1 at"), "{text}");
+    // The breakpoint is in place: the program goes on to it.
+    drop(input);
+    std::io::Read::read_to_string(&mut said, &mut text).unwrap();
+    debugger.wait().unwrap();
+    child.wait().unwrap();
     assert!(text.contains("task 2 holds up 5 tasks (3, 4, 5, 6, 7)"), "{text}");
 }
 
