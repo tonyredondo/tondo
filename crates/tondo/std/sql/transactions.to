@@ -173,6 +173,21 @@ fn uncertain(): SqlError {
     )
 }
 
+// Middleware gave as done a boundary that the database refused, or that
+// it never passed on.
+fn undone(operation: Operation, text: String): SqlError {
+    let what = if text.contains("SAVEPOINT") { "savepoint" } else { "transaction" }
+    let state = match operation {
+        Operation.Begin => "did not begin"
+        Operation.Commit => "was not committed"
+        _ => "was not rolled back"
+    }
+    SqlError.of(
+        ErrorKind.Other,
+        "the {what} {state}: middleware gave `{text}` as done, but the database did not accept it",
+    )
+}
+
 // Counts a whole public call, through middleware and the reading of its
 // rows, and each next, which can outlive the middleware it was given to.
 // While its statement runs, the end of the callback waits for that call,
@@ -307,8 +322,15 @@ fn Database.control(
             }
             fail error
         }
-        ok(_) if lease.reply.load() != Accepted => fail uncertain()
-        ok(_) => {}
+        ok(_) => {
+            let reply = lease.reply.load()
+            if reply == Sent {
+                fail uncertain()
+            }
+            if reply != Accepted {
+                fail undone(operation, text)
+            }
+        }
     }
 }
 

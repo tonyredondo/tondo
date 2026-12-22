@@ -1,12 +1,58 @@
 // A refusal before next leaves the old state. An error after next cannot
-// erase the acknowledgement that the driver already gave.
+// erase the acknowledgement that the driver already gave. An answer of
+// its own cannot stand for one: what the database did not accept is not
+// done, and nothing is uncertain about it.
 import std.sql
 
 fn write(tx: sql.Database): !sql.SqlError {
     _ = tx.execute("INSERT INTO t VALUES (1)")?
 }
 
+// The middleware gives the boundary as done, before next or after the
+// database refused it.
+fn pretend(op: sql.Operation, refused: Bool): !sql.SqlError {
+    var db = sql.open("sqlite::memory:")?
+    _ = db.execute("CREATE TABLE p(id INTEGER PRIMARY KEY)")?
+    _ = db.execute("CREATE TABLE t(v INTEGER REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED)")?
+    let plain = db
+    db.use(
+        (st, next): sql.Outcome ! sql.SqlError {
+            if st.operation != op {
+                return next(st)?
+            }
+            if refused {
+                assert(next(st).isErr())
+            }
+            sql.Outcome { columns: [], rows: [], affected: 0, lastId: none }
+        },
+    )
+    match db.transaction(write) {
+        ok(_) => panic("a transaction without its boundary succeeded")
+        err(error) => {
+            assert(error.kind == sql.ErrorKind.Other, "{error}")
+            let state = if op == sql.Operation.Begin {
+                "did not begin"
+            } else {
+                "was not committed"
+            }
+            assert(error.message.startsWith("the transaction {state}"), "{error}")
+        }
+    }
+    // The same connection goes on, with nothing left open.
+    assert(plain.queryOne[Int]("SELECT count(*) FROM t")? == 0)
+    plain.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO p VALUES (1)")?
+            write(tx)?
+        },
+    )?
+    plain.close()
+}
+
 fn main(): !sql.SqlError {
+    pretend(sql.Operation.Begin, false)?
+    pretend(sql.Operation.Commit, false)?
+    pretend(sql.Operation.Commit, true)?
     for late in [false, true] {
         for nested in [true, false] {
             for opening in [true, false] {
@@ -35,11 +81,7 @@ fn main(): !sql.SqlError {
                     }
                     write(outer)?
                 }
-                if nested {
-                    db.transaction(testBoundary)?
-                } else {
-                    testBoundary(db)?
-                }
+                if nested { db.transaction(testBoundary)? } else { testBoundary(db)? }
                 let expected = if late and not opening { 2 } else { 1 }
                 assert(db.queryOne[Int]("SELECT count(*) FROM t")? == expected)
                 db.close()
