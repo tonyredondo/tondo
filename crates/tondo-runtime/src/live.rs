@@ -220,7 +220,10 @@ pub(crate) fn patch(request: &str) -> String {
         return answer(apply(path));
     }
     if !super::tasks::stop_world(std::time::Duration::from_secs(2)) {
-        return error("the program did not stop for the patch: reload again");
+        return error(&format!(
+            "the program did not stop for the patch within 2 s: {}; reload again",
+            super::diagnostics::RAN_ON
+        ));
     }
     let mut alive = Vec::new();
     for shot in super::tasks::snapshot(None) {

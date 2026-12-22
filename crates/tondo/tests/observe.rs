@@ -6382,7 +6382,10 @@ fn a_step_asked_for_as_a_stop_is_told_finds_its_task_standing() {
     until("the hold", || hold.exists().then_some(()));
     adapter.ask("next", json!({ "threadId": thread }));
     let refused = adapter.until("output");
-    assert!(refused["output"].as_str().unwrap().contains("the program did not stop for the step"), "{refused}");
+    let why = refused["output"].as_str().unwrap();
+    assert!(why.contains("the program did not stop for the step"), "{refused}");
+    assert!(why.contains("a thread ran on without a safe point"), "{refused}");
+    assert!(why.contains("`tasks.checkpoint()` in it is one"), "{refused}");
     // It stands where it stood, and the editor hears so.
     let stack = adapter.ask("stackTrace", json!({ "threadId": thread }));
     assert_eq!(stack["stackFrames"][0]["line"], 5, "{stack}");

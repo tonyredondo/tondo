@@ -142,7 +142,7 @@ pub(crate) fn step(rest: &str, client: &UnixStream) -> String {
     // would take this one's out too.
     let ended = lock().iter().filter(|logpoint| logpoint.step.is_some() && logpoint.left == 0).map(|l| l.id).collect();
     if !super::tasks::stop_world(std::time::Duration::from_secs(2)) {
-        return error("the program did not stop for the step: try again");
+        return error(&ran_on("step"));
     }
     take_out(ended);
     // Its time may have ended by now; while the program is stopped it stays
@@ -229,6 +229,16 @@ fn held(id: u64, seconds: u64) {
     }
 }
 
+/// Why the program did not stop to change its code for `what`, and what to
+/// write in it when that is a loop.
+fn ran_on(what: &str) -> String {
+    format!(
+        "the program did not stop for the {what} within 2 s: {}; a loop that only computes has none, and \
+         `tasks.checkpoint()` in it is one",
+        super::diagnostics::RAN_ON
+    )
+}
+
 /// `logpoint <max> <file:line>[\t<condition>[\t<dump>[\t<seconds>[\t<request>[\t<hits>]]]]]`: tells
 /// the tool its number and how many places the line has, or gives why not.
 pub(crate) fn set(request: &str, client: &UnixStream) -> String {
@@ -309,11 +319,7 @@ pub(crate) fn set(request: &str, client: &UnixStream) -> String {
     };
     let writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     if !super::tasks::stop_world(std::time::Duration::from_secs(2)) {
-        return error(&format!(
-            "the program did not stop for the logpoint within 2 s: {}; a loop that only computes has none, and \
-             `tasks.checkpoint()` in it is one",
-            super::diagnostics::RAN_ON
-        ));
+        return error(&ran_on("logpoint"));
     }
     let mut all = places.clone();
     all.extend(follows.iter().map(|follow| (follow.next, follow.length)));

@@ -58,9 +58,15 @@ struct Running {
 
 impl Running {
     fn start(dir: &Path, args: &[&str]) -> Running {
+        Running::with(dir, args, &[])
+    }
+
+    /// With variables in its environment.
+    fn with(dir: &Path, args: &[&str], variables: &[(&str, &std::ffi::OsStr)]) -> Running {
         let mut group = common::Group::start(
             common::command(env!("CARGO_BIN_EXE_tondo"))
                 .args(args)
+                .envs(variables.iter().copied())
                 .current_dir(dir)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -351,6 +357,72 @@ fn closures_and_types_change() {
     assert_eq!(server.answer("b"), "v2 b 2?");
     server.stop();
 }
+
+/// A change of a type that a frame may keep in a task needs the whole
+/// program to stand while it goes in: a thread that runs on meanwhile, held
+/// in the runtime here, refuses it, and the reload says so. Asked for again
+/// once it stops, it goes in.
+#[test]
+fn a_program_that_does_not_stop_for_a_patch_says_why() {
+    let dir = dir("live_held");
+    let notes = dir.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let file = dir.join("held.to");
+    std::fs::write(&file, HELD).unwrap();
+    // The hold comes with the scheduler's checker.
+    let held = [
+        ("TONDO_CHECK_SCHEDULER", "1".as_ref()),
+        ("TONDO_RT_STALLS_HOLD", "place 1".as_ref()),
+        ("TONDO_RT_STALLS_NOTE", notes.as_os_str()),
+    ];
+    let mut server = Running::with(&dir, &["run", "held.to", "--live"], &held);
+    assert_eq!(server.answer("a"), "v1 a");
+    let hold = notes.join("place");
+    common::until("the hold", || hold.exists().then_some(()));
+    edit(&file, "type Reply = { text: String }", "type Reply = { text: String, size: Int }");
+    edit(&file, "text: \"v1 {line}\"", "text: \"v2 {line}\", size: 2");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(!done && said.contains("the program did not stop for the patch"), "{said}");
+    assert!(said.contains("a thread ran on without a safe point") && said.contains("reload again"), "{said}");
+    std::fs::remove_file(&hold).unwrap();
+    // A machine that takes over two seconds to stop refuses it again.
+    common::until("a reload that goes in", || reload(&dir, &server.pid()).0.then_some(()));
+    // The loop's frame ends the call it is in with the old code.
+    common::until("the new code", || (server.answer("b") == "v2 b").then_some(()));
+    server.stop();
+}
+
+const HELD: &str = r#"import std.console
+import std.tasks
+
+type Reply = { text: String }
+
+fn made(line: String): Reply {
+    Reply { text: "v1 {line}" }
+}
+
+fn reply(line: String): String {
+    let task = spawn made(line)
+    task.wait().text
+}
+
+fn noop() {}
+
+fn limited() {
+    within tasks.limit(1) {
+        let one = spawn noop()
+        one.wait()
+    }
+}
+
+spawn detached limited()
+for {
+    match console.readLine() {
+        some(line) => console.println(reply(line))
+        none => break
+    }
+}
+"#;
 
 const HOLDER: &str = r#"import std.console
 
