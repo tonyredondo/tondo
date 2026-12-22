@@ -15213,7 +15213,11 @@ environment. Lowering copies the old value first where the value
 writes the binding, and where the place has an index and the value may
 act or fail, so that `xs[5] += mark()` fails with `P0001` before `mark`
 runs, as `xs[5] = xs[5] + mark()` does; every other `op=` compiles as
-before (`compound_whole_binding`, `indexed_operand_turn`).
+before (`compound_whole_binding`, `indexed_operand_turn`). An `op=` that a
+trait computes, as `wallets[next(var at)] += fee` with `Additive`, reads its
+place and then writes it, so it holds every index and key of the place
+first, in order: each runs once (17.10), and none reads what the value
+changes.
 
 A plain `=` into a field, an element or a map's entry reaches its place
 before its value runs too (13.8), so the value, and the key of an entry the

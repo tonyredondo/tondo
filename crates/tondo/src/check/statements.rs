@@ -1059,8 +1059,9 @@ impl<'a> Checker<'a> {
                 if !changes_itself {
                     self.check_compound_target(cx, (&target, None), op, &value);
                 }
-                // The key of a map's entry, read and then written, once.
-                let (mut stmts, path) = self.hoisted_keys(cx, path);
+                // The indices and keys of the place, read and then written,
+                // each once (17.10).
+                let (mut stmts, path) = self.held_steps(cx, path);
                 let read = self.place_read(cx, &hir::Place { local, path: path.clone() }, span);
                 let call = hir::ExprKind::Call(Callee::Trait(trait_id, index), vec![ty], vec![read, value]);
                 let value = Self::mk(call, ty, span);
@@ -2262,26 +2263,26 @@ impl<'a> Checker<'a> {
         self.diags.error("E1403", span, message);
     }
 
-    /// A path whose map entries have their keys in hidden bindings, and the
-    /// statements that bind them: a place that is read and then written
-    /// evaluates each key once.
-    pub(super) fn hoisted_keys(
-        &mut self,
-        cx: &mut FnCx,
-        path: Vec<hir::PlaceStep>,
-    ) -> (Vec<hir::Stmt>, Vec<hir::PlaceStep>) {
+    /// A path whose indices and keys are in hidden bindings, and the
+    /// statements that bind them, from left to right: a place that is read
+    /// and then written evaluates each once, before a value that may change
+    /// what it reads.
+    fn held_steps(&mut self, cx: &mut FnCx, path: Vec<hir::PlaceStep>) -> (Vec<hir::Stmt>, Vec<hir::PlaceStep>) {
         let mut stmts = Vec::new();
+        let mut held = |step: hir::Expr| {
+            if matches!(step.kind, hir::ExprKind::Int(_) | hir::ExprKind::Str(_)) {
+                return step;
+            }
+            let (ty, span) = (step.ty, step.span);
+            let local = self.hidden_local(cx, ty);
+            stmts.push(hir::Stmt::Let(local, step));
+            Self::mk(hir::ExprKind::Local(local), ty, span)
+        };
         let path = path
             .into_iter()
             .map(|step| match step {
-                hir::PlaceStep::Entry { key, default }
-                    if !matches!(key.kind, hir::ExprKind::Local(_) | hir::ExprKind::Int(_) | hir::ExprKind::Str(_)) =>
-                {
-                    let (ty, span) = (key.ty, key.span);
-                    let local = self.hidden_local(cx, ty);
-                    stmts.push(hir::Stmt::Let(local, *key));
-                    hir::PlaceStep::Entry { key: Box::new(Self::mk(hir::ExprKind::Local(local), ty, span)), default }
-                }
+                hir::PlaceStep::Index(index) => hir::PlaceStep::Index(held(index)),
+                hir::PlaceStep::Entry { key, default } => hir::PlaceStep::Entry { key: Box::new(held(*key)), default },
                 step => step,
             })
             .collect();
