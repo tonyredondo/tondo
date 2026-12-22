@@ -416,8 +416,7 @@ fn Database.answer(
             }
         }
     }
-    let pinned = self with { pinned: lease }
-    _ = pinned.run(operation, raw(text))?
+    _ = self.run(operation, raw(text), lease)?
     lease.drain()
 }
 

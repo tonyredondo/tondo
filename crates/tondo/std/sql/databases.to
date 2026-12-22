@@ -124,7 +124,7 @@ pub fn Database.use(
 pub fn Database.execute(self, query: Query): Done ! SqlError {
     self.enter()?
     defer self.leave()
-    let outcome = self.run(Operation.Execute, query)?
+    let outcome = self.run(Operation.Execute, query, self.pinned)?
     Done { affected: outcome.affected, lastId: outcome.lastId }
 }
 
@@ -134,7 +134,7 @@ pub fn Database.execute(self, query: Query): Done ! SqlError {
 pub fn Database.query[T: __serialization.Decode](self, query: Query): Array[T] ! SqlError {
     self.enter()?
     defer self.leave()
-    let outcome = self.run(Operation.Query, query)?
+    let outcome = self.run(Operation.Query, query, self.pinned)?
     var rows: Array[T] = []
     for row in outcome.rows {
         rows.push(rowAs[T](outcome.columns, row)?)
@@ -150,7 +150,7 @@ pub fn Database.query[T: __serialization.Decode](self, query: Query): Array[T] !
 pub fn Database.queryOne[T: __serialization.Decode](self, query: Query): T ! SqlError {
     self.enter()?
     defer self.leave()
-    let outcome = self.run(Operation.QueryOne, query)?
+    let outcome = self.run(Operation.QueryOne, query, self.pinned)?
     match outcome.rows.get(0) {
         some(row) => rowAs[T](outcome.columns, row)?
         none => match __serialization.Decode.decode[T](Row.of([], []), __serialization.Event.Null) {
@@ -290,7 +290,8 @@ fn Database.leave(self) {
     }
 }
 
-fn Database.run(self, operation: Operation, query: Query): Outcome ! SqlError {
+// A control statement runs under a lease of its own, not the callback's.
+fn Database.run(self, operation: Operation, query: Query, lease: Lease?): Outcome ! SqlError {
     let (text, parameters) = rendered(query, self.driver)
     let statement = Statement {
         text
@@ -300,29 +301,30 @@ fn Database.run(self, operation: Operation, query: Query): Outcome ! SqlError {
         database: self.name
         host: self.host
     }
-    if self.pinned.isNone() or self.layers.isEmpty() {
-        return self.step(statement, 0, none)?
+    if lease.isNone() or self.layers.isEmpty() {
+        return self.step(statement, 0, lease, none)?
     }
     let running = __sync.Atomic(true)
     defer {
         running.store(false)
     }
-    self.step(statement, 0, running)?
+    self.step(statement, 0, lease, running)?
 }
 
 fn Database.through(
     self,
     statement: Statement,
     layer: Int,
+    lease: Lease?,
     running: __sync.Atomic[Bool]?,
 ): Outcome ! SqlError {
-    match self.pinned {
-        some(lease) => {
-            lease.enter(running: running)?
-            defer lease.leave()
-            self.step(statement, layer, running)?
+    match lease {
+        some(held) => {
+            held.enter(running: running)?
+            defer held.leave()
+            self.step(statement, layer, lease, running)?
         }
-        none => self.step(statement, layer, none)?
+        none => self.step(statement, layer, none, none)?
     }
 }
 
@@ -330,18 +332,19 @@ fn Database.step(
     self,
     statement: Statement,
     layer: Int,
+    lease: Lease?,
     running: __sync.Atomic[Bool]?,
 ): Outcome ! SqlError {
     if layer < self.layers.length() {
         let database = self
         let next = (inner: Statement): Outcome ! SqlError {
-            database.through(inner, layer + 1, running)?
+            database.through(inner, layer + 1, lease, running)?
         }
         let middleware = self.layers[layer]
         return middleware(statement, next)?
     }
-    match self.pinned {
-        some(lease) => lease.run(statement)?
+    match lease {
+        some(held) => held.run(statement)?
         none => {
             let permit = self.permits.acquire()
             defer {
