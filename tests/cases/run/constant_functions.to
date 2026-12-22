@@ -1,5 +1,5 @@
-// A method, a variant, a newtype or `some` named where a function is expected
-// (11.7) is a constant, and so a default (6.5, 9.2, 11.3).
+// A method, a variant, a newtype, `some`, `ok` or `err` named where a function
+// is expected (11.7) is a constant, and so a default (6.5, 9.2, 11.3).
 import std.console
 
 type Code = Int
@@ -26,6 +26,12 @@ const Show: fn(Point): String = Point.show
 const Codes: fn(Int): Code = Code
 
 const Maybe: (fn(Int): Int?)? = some
+
+const Good: fn(Int): Int ! String = ok
+
+const Bad: fn(String): Int ! String = err
+
+const Shown: fn(Int): String = Display.display
 
 // Not used: its body is compiled no less.
 const Lower: fn(String): String = String.toLower
@@ -66,6 +72,11 @@ fn main() {
         some(form) => console.println("{form(7) ?? 0}")
         none => console.println("none")
     }
+    let failed = match Bad("no") {
+        ok(value) => "{value}"
+        err(error) => error
+    }
+    console.println("{Good(1) ?? 0} {failed} {Shown(3)}")
 }
 
 // expect-stdout: yes UP at 1 8
@@ -73,3 +84,4 @@ fn main() {
 // expect-stdout: at 2 3 four
 // expect-stdout: 5 SIX
 // expect-stdout: 7
+// expect-stdout: 1 no 3
