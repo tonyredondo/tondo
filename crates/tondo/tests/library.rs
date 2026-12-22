@@ -1263,6 +1263,77 @@ fn a_library_stopped_as_its_host_calls_it_ends_every_call() {
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
 }
 
+const LEAVES: &str = r#"import std.console
+import std.time
+
+fn computes(): String {
+    time.sleep(time.hours(1))
+    "computed"
+}
+
+fn cleans(job: Join[String]) {
+    _ = within time.seconds(60) { console.println("the task gave {job.wait()}") }
+    console.println("not reached")
+}
+
+fn keeps(ready: Sender[Unit]) {
+    let job = spawn computes()
+    defer console.println("the other cleanup")
+    defer cleans(job)
+    ready.send(())
+    time.sleep(time.hours(1))
+}
+
+/// Starts a task whose cleanup waits for another of its own.
+pub extern fn leaves_start() {
+    let (sender, receiver) = channel[Unit](1)
+    spawn detached keeps(sender)
+    _ = receiver.receive()
+}
+"#;
+
+const LEAVER: &str = r#"#include <dlfcn.h>
+#include <stdio.h>
+
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    void (*start)(void) = (void (*)(void))dlsym(library, "leaves_start");
+    void (*stop)(void) = (void (*)(void))dlsym(library, "leaves_stop");
+    for (int life = 0; life < 2; life++) {
+        start();
+        stop();
+        printf("stopped\n");
+    }
+    return 0;
+}
+"#;
+
+/// The end of a library's runtime cancels every task, also one that the
+/// cleanup of another waits for, inside a `within`, which goes on until its
+/// deadline: that task gives no value, so the cleanup ends there and the
+/// next runs (language 11.15).
+#[test]
+fn a_library_that_stops_ends_a_cleanup_that_waits_for_a_task() {
+    let dir = project("leaves", LEAVES);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("leaver.c"), LEAVER).unwrap();
+    let compiled = common::command("cc").args(["leaver.c", "-o", "leaver"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let shared = dir.join(if cfg!(target_os = "macos") { "out/libleaves.dylib" } else { "out/libleaves.so" });
+    let child =
+        common::command(dir.join("leaver")).arg(&shared).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let run = common::ended(child, "a library whose cleanup waits for a task");
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "the other cleanup\nstopped\nthe other cleanup\nstopped\n",
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+}
+
 const CHECKED: &str = r#"import std.diagnostics
 import std.time
 

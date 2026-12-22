@@ -310,6 +310,11 @@ its deadline: a library's `stop()` that sends what it has left wraps the
 send in `within time.seconds(5) { ... }`, and `defer tracer.stop()` is all
 its caller writes.
 
+The end of the program cancels every task, also one that a cleanup waits
+for. A task cut short so has no value to give, and a wait for it ends that
+`defer`; one that gives `Unit` lacks none, so its wait goes on, and
+`worker.wait()` followed by `flush()` does both.
+
 ```tondo
 import std.console
 import std.time

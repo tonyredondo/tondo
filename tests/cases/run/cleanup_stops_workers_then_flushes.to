@@ -1,0 +1,51 @@
+// A cleanup that waits for its workers and then flushes does both as the program
+// ends, which cancels the workers (11.15): a task that gives `Unit` lacks no
+// value when it is cancelled, so its wait says that it ended and the cleanup
+// goes on, for one task, an array and a tuple of them, and a group.
+import std.console
+import std.env
+import std.process
+import std.sync
+import std.time
+
+fn works(stopped: sync.Atomic[Int]) {
+    defer {
+        _ = stopped.add(1)
+    }
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let stopped = sync.Atomic(0)
+    let one = spawn works(stopped)
+    let many = [spawn works(stopped), spawn works(stopped)]
+    let pair = (spawn works(stopped), spawn works(stopped))
+    var group = Group[Unit]()
+    group.add(spawn works(stopped))
+    group.add(spawn works(stopped))
+    defer {
+        _ =
+            within time.seconds(20) {
+                one.wait()
+                console.println("the task ended")
+                _ = many.wait()
+                console.println("the array's ended")
+                _ = pair.wait()
+                console.println("the tuple's ended")
+                _ = group.wait()
+                console.println("the group's ended")
+                console.println("flushed, {stopped.load()} stopped")
+            }
+        console.println("closed")
+    }
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    time.sleep(time.hours(1))
+}
+
+// expect-stdout: the task ended
+// expect-stdout: the array's ended
+// expect-stdout: the tuple's ended
+// expect-stdout: the group's ended
+// expect-stdout: flushed, 7 stopped
+// expect-stdout: closed
+// expect-exit: 143

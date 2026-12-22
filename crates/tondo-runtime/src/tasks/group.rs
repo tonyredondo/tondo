@@ -24,6 +24,8 @@ pub struct GroupObject {
     /// finished, and count none again when they find none.
     panics: usize,
     errors: usize,
+    /// How many ended with no value.
+    empty: usize,
     pub(super) waiter: Option<(*const Wait, usize)>,
 }
 
@@ -100,6 +102,7 @@ pub extern "C" fn tondo_rt_group_new() -> *mut GroupObject {
         first_left: 0,
         running: 0,
         panics: 0,
+        empty: 0,
         errors: 0,
         waiter: None,
     };
@@ -206,6 +209,8 @@ pub(super) unsafe fn group_completed(group: *mut GroupObject, index: usize) -> O
         let join = g.entries[index].join;
         if (*join).panic.is_some() {
             g.panics += 1;
+        } else if (*join).empty {
+            g.empty += 1;
         } else if g.entries[index].fallible && *(*join).result != 0 {
             g.errors += 1;
         }
@@ -332,6 +337,11 @@ pub unsafe extern "C" fn tondo_rt_group_settle(group: *mut GroupObject, on_error
                     }
                     _ => {}
                 }
+            }
+            if g.empty > 0 {
+                unlock(&g.lock);
+                given_nothing();
+                return -2;
             }
             if g.running == 0 {
                 unlock(&g.lock);

@@ -16,10 +16,13 @@ pub(crate) fn cancelled_itself() -> bool {
 }
 
 /// Whether a task's waits end at once: it is cancelled, but for those of a
-/// `within` its cleanup entered, or a deadline of its passed (11.15).
+/// `within` its cleanup entered, or a deadline of its passed (11.15). Where
+/// a `defer` of it is cut short, that one's end too, inside a `within`.
 pub(super) fn halted(task: &Task) -> bool {
-    let cancelled = task.cancelled.load(Ordering::Acquire) || task.alarm.load(Ordering::Acquire);
-    (cancelled && task.grace.is_none()) || task.expired
+    let cancelled = task.cancelled.load(Ordering::Acquire);
+    ((cancelled || task.alarm.load(Ordering::Acquire)) && task.grace.is_none())
+        || (cancelled && task.cut)
+        || task.expired
 }
 
 /// A `within` starts at `level` among the task's: in a `defer` of a
@@ -36,6 +39,8 @@ pub(crate) fn within_starts(task: &mut Task, level: usize) {
 pub(crate) fn cleanup_grace(task: &mut Task, level: usize) {
     if task.deferring > 0 && task.grace.is_none() {
         task.grace = Some(level);
+        // Code that enters it was not cut short: what a `recover` ended was.
+        task.cut = false;
         let until = task.withins[level].0.saturating_duration_since(*EPOCH);
         GRACED.fetch_max(until.as_nanos().min(u64::MAX as u128) as u64, Ordering::SeqCst);
     }
@@ -79,14 +84,33 @@ pub(crate) fn defer_ends() {
 }
 
 /// A function that unwinds because its task is cancelled returns: inside
-/// a `defer`, its caller unwinds too, up to the `defer`.
+/// a `defer`, its caller unwinds too, up to the `defer`. Outside one the
+/// whole task does, which ends with no value.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_cancel_return() {
-    if let Some(task) = unsafe { current().as_mut() }
-        && task.deferring > 0
-    {
+    let Some(task) = (unsafe { current().as_mut() }) else { return };
+    if task.deferring > 0 {
         task.cut = true;
+    } else if let Some(join) = unsafe { task.join.as_mut() } {
+        join.empty = join.size > 0;
     }
+}
+
+/// The running task waited for one that ended with no value: the wait ends
+/// as one a cancellation ended, also under the grace of a `within`, so the
+/// `defer` it is in ends there (11.15); a `within` around that `defer`, in
+/// another, keeps its time. As a rule this task is cancelled too, or is
+/// about to be, by the end of the program or of a library's runtime. One
+/// that is not, as a task a `defer` started since, or one whose task was
+/// cancelled by its number, is cancelled here: the code after the wait has
+/// no value to go on with.
+#[cold]
+pub(super) fn given_nothing() {
+    let Some(task) = (unsafe { current().as_mut() }) else { return };
+    if !task.cancelled.load(Ordering::Acquire) {
+        unsafe { cancel_task(task) };
+    }
+    task.cut = task.deferring > 0;
 }
 
 /// Checked by compiled code after every call that may wait: a cancelled
@@ -100,7 +124,7 @@ pub extern "C" fn tondo_rt_cancelled() -> u8 {
     }
     let Some(task) = (unsafe { current().as_ref() }) else { return 0 };
     // In a `defer`, only after a wait that ended at once.
-    if task.cancelled.load(Ordering::Acquire) && task.grace.is_none() && (task.deferring == 0 || task.cut) {
+    if task.cancelled.load(Ordering::Acquire) && (task.cut || (task.grace.is_none() && task.deferring == 0)) {
         return 1;
     }
     // A panic unwinds to a `recover` (language 15.9).

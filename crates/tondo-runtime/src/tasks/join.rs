@@ -62,6 +62,11 @@ pub struct JoinObject {
     /// The task ended in a panic that went to a `recover` it belongs to,
     /// rather than to `panic`.
     pub(super) delivered: bool,
+    /// The task ended with no value: a cancellation ended it, or the end of
+    /// the program. `result` holds zeros, which are no value of its type;
+    /// a `Unit`, of no bytes, lacks nothing, and its wait says that the task
+    /// ended, as it did.
+    pub(super) empty: bool,
     /// Visits the result for the cycle collector, when it may refer back
     /// to the join, which is then registered with it.
     pub(super) visit: Option<Visit>,
@@ -297,6 +302,7 @@ pub unsafe extern "C" fn tondo_rt_spawn(
             task: std::ptr::null_mut(),
             detached: false,
             delivered: false,
+            empty: false,
             visit,
             holders: AtomicU8::new(2),
             panic: None,
@@ -493,22 +499,26 @@ pub(super) enum Gave {
     /// Zeros: its panic went to a `recover` of the task that waits, which
     /// the check after the wait takes.
     Delivered,
+    /// Zeros: it ended with no value.
+    Nothing,
 }
 
 impl Gave {
     /// The panic goes on in the task that waited, once it holds no lock;
-    /// in a cleanup, it ends that cleanup (`panics::rethrow`).
+    /// in a cleanup, it ends that cleanup (`panics::rethrow`). The wait for
+    /// a task that ended with no value ends as one a cancellation ended.
     pub(super) fn go_on(self) {
         match self {
             Gave::Value => {}
             Gave::Panic(panic) => crate::panics::rethrow(panic, true),
             Gave::Delivered => crate::panics::delivered_in_cleanup(),
+            Gave::Nothing => given_nothing(),
         }
     }
 }
 
 /// Moves the result out of a finished task into `out`, or zeros for one
-/// that ended in a panic.
+/// that ended in a panic or with no value.
 pub(super) unsafe fn take(join: *mut JoinObject, out: *mut u8) -> Gave {
     unsafe {
         (*join).taken = true;
@@ -519,6 +529,10 @@ pub(super) unsafe fn take(join: *mut JoinObject, out: *mut u8) -> Gave {
         if (*join).delivered {
             std::ptr::write_bytes(out, 0, (*join).size);
             return Gave::Delivered;
+        }
+        if (*join).empty {
+            std::ptr::write_bytes(out, 0, (*join).size);
+            return Gave::Nothing;
         }
         if (*join).size > 0 {
             std::ptr::copy_nonoverlapping((*join).result, out, (*join).size);

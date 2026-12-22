@@ -14388,3 +14388,30 @@ for a second of its own rather than run its jobs on the drain's thread at
 once, where one that waits on a job queued with it would wait for good.
 The tests hold and move the clock of the end rather than wait the second
 out.
+
+## A wait for a task that ended with no value ends too
+
+A `within` in a `defer` of a cancelled task gives its waits until its
+deadline (11.15). The end of the program cancels every task, so also the
+one such a cleanup waits for, which then ends with no value. The wait
+gave zeros for it, with nothing to say that they were none, and the code
+after it went on: a text of them was a fault, on `SIGTERM`, after a
+panic that no `recover` stops and as a library stops. An `Int` was 0, and
+a `Unit ! E` said `ok`.
+
+A join now says that its task ended with no value, and a wait that finds
+it so, for a task, an array or a tuple of them, a group or a `select`,
+ends as one that a cancellation ended, within the grace too: that `defer`
+ends there and the next ones run. The waiter is most often cancelled as
+well; one that is not, as a task that the `defer` started, is cancelled
+by it, since the code after the wait has nothing to go on with.
+
+A task that gives `Unit` lacks nothing when it is cancelled. Its wait says
+that it ended, which is so, and the cleanup goes on: waiting for the
+workers and then flushing is the common way to stop. The other way, the
+same for every type, would have been simpler to say and would have lost
+that flush.
+
+cleanup_waits_as_the_program_ends.to, cleanup_waits_after_a_panic.to and
+a test of a library that stops faulted before, and
+cleanup_stops_workers_then_flushes.to holds the flush.

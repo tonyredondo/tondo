@@ -1,0 +1,141 @@
+// A cleanup may wait inside a `within` while the program ends, which cancels
+// every task (11.15), also the one that the cleanup waits for. That one has no
+// value to give, so the wait ends as one that a cancellation ended, and the
+// `defer` with it, whatever waits: a task, one that can fail, an array or a
+// tuple of them, a group, a `select`, or a task that the `defer` started. The
+// next `defer`s run. Before, the code after the wait went on with zeros for the
+// value, and a text of them ended the program with a fault. What a task that
+// gives `Unit` does is in cleanup_stops_workers_then_flushes.to: here the one
+// the `defer` started ends, and the `defer` goes on. So does the code around a
+// `defer` that such a wait ended, inside the `within`, which keeps its time.
+import std.console
+import std.env
+import std.process
+import std.time
+
+fn text(): String {
+    time.sleep(time.hours(1))
+    "computed"
+}
+
+fn number(): Int {
+    time.sleep(time.hours(1))
+    7
+}
+
+fn fallible(): String ! String {
+    time.sleep(time.hours(1))
+    "computed"
+}
+
+fn saves(): !String {
+    time.sleep(time.hours(1))
+}
+
+fn reads(job: Join[String]) {
+    console.println("got {job.wait()}")
+}
+
+fn leavesItToADefer(job: Join[String]) {
+    defer reads(job)
+}
+
+fn cleans[W: ~Copy + CallOnce[fn()]](name: String, work: W) {
+    defer console.println("{name}: its own defer ran")
+    _ = within time.seconds(20) { work() }
+    console.println("{name}: went on")
+}
+
+fn main() {
+    let one = spawn text()
+    let many = [spawn text(), spawn text()]
+    let pair = (spawn text(), spawn number())
+    let either = [spawn fallible(), spawn fallible()]
+    var group = Group[String]()
+    group.add(spawn text())
+    var nexts = Group[String]()
+    nexts.add(spawn text())
+    var selected = Group[String]()
+    selected.add(spawn text())
+    let saved = spawn saves()
+    let timed = spawn text()
+    let handed = spawn text()
+    let nested = spawn text()
+    let bare = spawn text()
+    defer console.println("the last cleanup")
+    defer {
+        cleans("join", () => console.println("got {one.wait()}"))
+    }
+    defer {
+        cleans("array", () => console.println("got {many.wait()}"))
+    }
+    defer {
+        cleans("tuple", () => console.println("got {pair.wait()}"))
+    }
+    defer {
+        cleans("array or cancel", () => console.println("got {either.waitOrCancel() ?? []}"))
+    }
+    defer {
+        cleans("group", () => console.println("got {group.wait()}"))
+    }
+    defer {
+        cleans("next", () => console.println("got {nexts.next() ?? "none"}"))
+    }
+    defer {
+        cleans(
+            "select",
+            () => select {
+                let got = selected.next() => console.println("got {got ?? "none"}")
+                time.sleep(time.seconds(20)) => console.println("late")
+            },
+        )
+    }
+    defer {
+        cleans("a task that can fail", () => console.println("saved {saved.wait().isOk()}"))
+    }
+    defer {
+        cleans(
+            "timeout",
+            () => console.println("got {timed.wait(timeout: time.seconds(10)) ?? "none"}"),
+        )
+    }
+    defer {
+        cleans("a task of the defer", () => (spawn reads(handed)).wait())
+    }
+    defer {
+        cleans(
+            "a defer inside",
+            () {
+                leavesItToADefer(nested)
+                time.sleep(time.milliseconds(1))
+                console.println("the time of the within is still there")
+            },
+        )
+    }
+    defer {
+        console.println("no within")
+        console.println("got {bare.wait()}")
+    }
+    console.println("used")
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    time.sleep(time.hours(1))
+}
+
+// expect-stdout: used
+// expect-stdout: no within
+// expect-stdout: the time of the within is still there
+// expect-stdout: a defer inside: went on
+// expect-stdout: a defer inside: its own defer ran
+// expect-stdout: a task of the defer: went on
+// expect-stdout: a task of the defer: its own defer ran
+// expect-stdout: timeout: its own defer ran
+// expect-stdout: a task that can fail: its own defer ran
+// expect-stdout: select: its own defer ran
+// expect-stdout: next: its own defer ran
+// expect-stdout: group: its own defer ran
+// expect-stdout: array or cancel: its own defer ran
+// expect-stdout: tuple: its own defer ran
+// expect-stdout: array: its own defer ran
+// expect-stdout: join: its own defer ran
+// expect-stdout: the last cleanup
+// expect-exit: 143

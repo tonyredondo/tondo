@@ -1,0 +1,39 @@
+// A panic that no `recover` stops ends the program, and cancels every other
+// task (11.11). A cleanup of one of them waits, inside a `within`, for a task
+// that ends so too: it has no value to give, so that `defer` ends at the wait,
+// the others run, and the program ends as a panic does. Before, the cleanup
+// went on with zeros for the text, and the program ended with a fault.
+import std.console
+import std.time
+
+fn computes(): String {
+    time.sleep(time.hours(1))
+    "computed"
+}
+
+fn crashes(go: Receiver[Unit]) {
+    _ = go.receive()
+    panic("nobody recovers it")
+}
+
+fn finishes(job: Join[String]) {
+    defer console.println("a defer of the cleanup")
+    _ = within time.seconds(20) { console.println("last: {job.wait()}") }
+    console.println("not reached")
+}
+
+fn main() {
+    let (go, gate) = channel[Unit](1)
+    let job = spawn computes()
+    let _crash = spawn crashes(gate)
+    defer console.println("the last cleanup")
+    defer finishes(job)
+    defer console.println("the first cleanup")
+    go.send(())
+    time.sleep(time.hours(1))
+}
+
+// expect-stdout: the first cleanup
+// expect-stdout: a defer of the cleanup
+// expect-stdout: the last cleanup
+// expect-panic: P0008
