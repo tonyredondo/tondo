@@ -34,16 +34,21 @@ import std.time as __time
 /// db.close()
 /// ```
 pub type Database = {
-    priv driver: Driver
-    priv url: String
-    priv name: String
-    priv host: String?
-    priv idle: __sync.Mutex[Array[Session]]
-    priv inMemory: Bool
-    priv permits: __sync.Semaphore
+    priv pool: Ref[Pool]
     priv layers: Array[fn(Statement, fn(Statement): Outcome ! SqlError): Outcome ! SqlError]
     /// The connection of a transaction, and how deep it is.
     priv pinned: Lease?
+}
+
+// What every copy of a database shares, in one object as a lease's state.
+type Pool = {
+    driver: Driver
+    url: String
+    name: String
+    host: String?
+    idle: __sync.Mutex[Array[Session]]
+    inMemory: Bool
+    permits: __sync.Semaphore
 }
 
 /// The database of a URL, with up to `connections` at once:
@@ -63,13 +68,17 @@ pub fn open(url: String, connections: Int = 10, driver: Driver? = none): Databas
     let inMemory = chosen.system == "sqlite" and sqliteInMemory(name)
     let most = if inMemory or connections < 1 { 1 } else { connections }
     Database {
-        driver: chosen
-        url
-        name
-        host
-        idle: __sync.Mutex([Session.of(first)])
-        inMemory
-        permits: __sync.Semaphore(most)
+        pool: Ref(
+            Pool {
+                driver: chosen
+                url
+                name
+                host
+                idle: __sync.Mutex([Session.of(first)])
+                inMemory
+                permits: __sync.Semaphore(most)
+            },
+        )
         layers: []
         pinned: none
     }
@@ -95,7 +104,7 @@ fn driverOf(url: String): Driver ! SqlError {
 /// `std.graphql` holds one.
 impl __reflect.Reflect for Database {
     fn reflectShow(self, _inner: Bool): String {
-        "sql.Database({self.driver.system})"
+        "sql.Database({self.pool.value.driver.system})"
     }
 }
 
@@ -187,12 +196,12 @@ pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T
             self.scoped(parent.state.value.session, parent.state.value.depth + 1, work)?
         }
         none => {
-            let permit = self.permits.acquire()
+            let permit = self.pool.value.permits.acquire()
             defer {
                 permit.release()
             }
             let session = self.take()?
-            let connections = self.idle
+            let connections = self.pool.value.idle
             defer {
                 if session.retire() {
                     if session.state.value.broken.load() {
@@ -252,7 +261,7 @@ pub fn Database.close(self) {
     if self.pinned.isSome() {
         return
     }
-    for session in self.idle.update(
+    for session in self.pool.value.idle.update(
         (idle) {
             let all = idle
             idle = []
@@ -279,14 +288,14 @@ fn Database.leave(self) {
 }
 
 fn Database.statement(self, operation: Operation, query: Query): Statement {
-    let (text, parameters) = rendered(query, self.driver)
+    let (text, parameters) = rendered(query, self.pool.value.driver)
     Statement {
         text
         parameters
         operation
-        system: self.driver.system
-        database: self.name
-        host: self.host
+        system: self.pool.value.driver.system
+        database: self.pool.value.name
+        host: self.pool.value.host
     }
 }
 
@@ -338,12 +347,12 @@ fn Database.step(
     match lease {
         some(held) => held.state.value.session.run(statement, held.state.value.control)?
         none => {
-            let permit = self.permits.acquire()
+            let permit = self.pool.value.permits.acquire()
             defer {
                 permit.release()
             }
             let session = self.take()?
-            let connections = self.idle
+            let connections = self.pool.value.idle
             defer {
                 let known = session.state.value.reply.swap(Pending)
                 let connection = session.state.value.connection
@@ -386,13 +395,13 @@ fn giveWhenBusy(connections: __sync.Mutex[Array[Session]], session: Session) {
 fn Database.take(self): Session ! SqlError {
     // We hold the only permit of a memory pool. Its connection opened
     // with the pool, so an empty slot means the database was lost.
-    match self.idle.update(idle => idle.pop()) {
+    match self.pool.value.idle.update(idle => idle.pop()) {
         some(session) => session
-        none if self.inMemory => fail SqlError.of(
+        none if self.pool.value.inMemory => fail SqlError.of(
             ErrorKind.Connection,
             "the in-memory SQLite connection was lost. Open a new database",
         )
-        none => Session.of((self.driver.connect)(self.url)?)
+        none => Session.of((self.pool.value.driver.connect)(self.pool.value.url)?)
     }
 }
 
