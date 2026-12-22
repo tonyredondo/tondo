@@ -611,7 +611,10 @@ pub unsafe extern "C" fn tondo_rt_callback(
             drop(locked);
             queue().workers += 1;
             work_until(false, Some(&|| call.done()));
-            queue().workers -= 1;
+            let mut queue = queue();
+            queue.workers -= 1;
+            // The worker that slept meanwhile saw this one at work.
+            look_again(queue);
         }
         // Waited for from now, unless it ended meanwhile; its end stores
         // that it is done under the lock, so this thread sees it there.

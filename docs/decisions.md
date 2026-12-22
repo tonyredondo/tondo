@@ -14749,3 +14749,13 @@ tokio's threads.
   client's idle connection is open, as in any run, or while a child process
   lives that the program detached, whose end is waited for there too: any
   other run says that one, as it waits for the child on a thread of its own.
+
+**As the thread of C stops running the tasks.** In a drawn order or a
+recording, the thread of C whose call waits is one worker more while it
+runs the program's tasks. A worker that looked meanwhile saw one at work and
+slept, and nobody looked once that thread left, so a deadlock was now and
+then never said: in 117 of 1,080 runs of the test below on three cores
+under load, and in none now. The thread has a worker look again as it
+leaves, as the end of the host's work does.
+`a_thread_of_c_held_by_another_task_as_its_call_ends_hides_no_deadlock`
+runs it.

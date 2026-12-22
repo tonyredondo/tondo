@@ -558,7 +558,12 @@ pub(crate) fn host_work_ended() {
     {
         return;
     }
-    let queue = queue();
+    look_again(queue());
+}
+
+/// What kept the program from standing still ended: has a worker look for a
+/// deadlock, if there may be one, as those asleep looked before.
+pub(super) fn look_again(queue: MutexGuard<'static, Queue>) {
     if !matches!(super::work::stalled(&queue), super::work::Stalled::No) {
         wake_one(queue);
     }
