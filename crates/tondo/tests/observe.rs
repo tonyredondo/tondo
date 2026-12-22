@@ -6370,18 +6370,28 @@ fn a_signal_asks_for_a_dump_and_dumps_show_what_grows() {
     assert!(first.contains("leaks.to:8"), "{trend}");
     // Tasks left behind pile up in one place too.
     let piling = "import std.console\nimport std.time\n\nfn forgotten() {\n    time.sleep(time.seconds(60))\n}\n\n\
-        fn main() {\n    for _ in 0..150 {\n        spawn detached forgotten()\n        \
-        time.sleep(time.milliseconds(20))\n    }\n    console.println(\"end\")\n}\n";
+        fn pile() {\n    for true {\n        spawn detached forgotten()\n        \
+        time.sleep(time.milliseconds(20))\n    }\n}\n\n\
+        fn main() {\n    spawn detached pile()\n    _ = console.readLine()\n}\n";
     std::fs::write(dir.join("piles.to"), piling).unwrap();
     let built =
         common::command(tondo_bin).args(["build", "piles.to", "--output", "piles"]).current_dir(&dir).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     std::fs::create_dir_all(dir.join("piled")).unwrap();
-    common::command(dir.join("piles"))
-        .env("TONDO_DUMP", dir.join("piled"))
-        .env("TONDO_DUMP_WHEN", "every=300ms,keep=100")
-        .output()
-        .unwrap();
+    let mut child = Started::new(
+        common::command(dir.join("piles"))
+            .env("TONDO_DUMP", dir.join("piled"))
+            .env("TONDO_DUMP_WHEN", "every=300ms,keep=100")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    // They pile up until there are the three dumps a trend takes, and one
+    // more as the first may come before `main`: a slow machine takes seconds
+    // for each.
+    until("four dumps of the pile", || (dumps_in(&dir.join("piled")).len() >= 4).then_some(()));
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
     let trend = tondo(&["dump", "trend", dir.join("piled").to_str().unwrap(), "--json"]);
     let place = trend["tasks"]["piling"][0]["place"].as_str().unwrap_or_else(|| panic!("{trend}"));
     assert!(place.contains("piles.to:5 in forgotten"), "{trend}");
