@@ -479,7 +479,7 @@ pub(crate) fn resume_world() {
 /// name a lock that is not the one it kept. Those that stop the world
 /// against a timeout also take these locks.
 #[cfg(test)]
-pub(super) static COPY_TESTS: Mutex<()> = Mutex::new(());
+pub(crate) static COPY_TESTS: Mutex<()> = Mutex::new(());
 
 /// The count of attention a copy had as it was made, before it let go of
 /// the stop it inherited, which a test reads in the copy.

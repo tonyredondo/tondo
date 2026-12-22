@@ -86,6 +86,7 @@ fn waiters_changed() {
 /// Where a logpoint holds its task: its number, how long, the task, its frame,
 /// its stack's bounds and the code of the calls it is in, innermost first;
 /// and the tool that holds it, which may go before the logpoint does.
+#[derive(Clone)]
 struct Holding {
     id: u64,
     seconds: u64,
@@ -97,17 +98,21 @@ struct Holding {
 
 static HOLDING: Mutex<Option<Holding>> = Mutex::new(None);
 
+const NOBODY_STANDS: &str = "no task stands at this breakpoint";
+
 /// `step <id> next|out|in`: the task logpoint `id` holds goes on to the next
 /// line of its function or of those that called it, of those alone, or of
 /// any of the program's, which goes into its calls. What this writes it writes
-/// when asked: the code as compiled stays as it is.
+/// when asked: the code as compiled stays as it is. A step refused leaves the
+/// task held as it was, for another step or `go`.
 pub(crate) fn step(rest: &str, client: &UnixStream) -> String {
     use super::diagnostics::quoted;
     let error = |message: &str| format!("{{\"error\":{}}}", quoted(message));
     let mut words = rest.split_whitespace();
     let (id, how) = (words.next().and_then(|id| id.parse::<u64>().ok()), words.next());
-    let held = HOLDING.lock().unwrap_or_else(|e| e.into_inner()).take_if(|held| Some(held.id) == id);
-    let Some(held) = held else { return error("no task stands at this breakpoint") };
+    let stands = |held: &Holding| Some(held.id) == id;
+    let held = HOLDING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|held| stands(held)).cloned();
+    let Some(held) = held else { return error(NOBODY_STANDS) };
     let Ok(client) = client.try_clone() else { return error("the tool went away") };
     // The functions of the code it is in, by where each starts.
     let sites = super::debugger::latent_sites();
@@ -140,7 +145,13 @@ pub(crate) fn step(rest: &str, client: &UnixStream) -> String {
         return error("the program did not stop for the step: try again");
     }
     take_out(ended);
-    let written = write_calls(&places);
+    // Its time may have ended by now; while the program is stopped it stays
+    // as it is, held or not.
+    let still = HOLDING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(stands);
+    let written = if still { write_calls(&places) } else { Err(NOBODY_STANDS.to_string()) };
+    if written.is_ok() {
+        HOLDING.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
     super::tasks::resume_world();
     drop(writing);
     let sites = match written {
@@ -899,4 +910,29 @@ pub(crate) use keeping_every_register;
 #[unsafe(naked)]
 pub unsafe extern "C" fn tondo_rt_site() {
     keeping_every_register!(hit)
+}
+
+/// A step the program does not stop for leaves the task held: the next one
+/// takes it on.
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn a_refused_step_leaves_the_task_held() {
+    let _one = super::tasks::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (client, _tool) = UnixStream::pair().unwrap();
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let holding = Holding { id, seconds: 1, task: 1, fp: 0, code: Vec::new(), tool: None };
+    *HOLDING.lock().unwrap() = Some(holding);
+    // This thread is in Tondo code and reaches no safe point meanwhile.
+    super::tasks::enter_tondo();
+    let refused = step(&format!("{id} next"), &client);
+    super::tasks::pause_here();
+    let stood = HOLDING.lock().unwrap().as_ref().map(|held| held.id);
+    let taken = step(&format!("{id} next"), &client);
+    let left = HOLDING.lock().unwrap().take().is_some();
+    let went = GOING.lock().unwrap().contains(&id);
+    GOING.lock().unwrap().retain(|&other| other != id);
+    lock().retain(|logpoint| logpoint.step.is_none_or(|(from, ..)| from != id));
+    assert!(refused.contains("did not stop for the step"), "{refused}");
+    assert_eq!(stood, Some(id), "the refused step let go of the task");
+    assert_eq!((taken.as_str(), left, went), ("", false, true));
 }
