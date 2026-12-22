@@ -2746,3 +2746,24 @@ fn main() {
         assert_eq!(stdout, "4 5 test ok\n");
     }
 }
+
+#[test]
+fn each_repeated_constant_key_names_the_first_occurrence() {
+    let dir = scratch("map-key-sites");
+    let keys = ["(2, 1 + 1)", "(1 + 1, 2)", "(2, 2)"];
+    let entries = keys.map(|key| format!("{key}: 0")).join(", ");
+    let source = format!("fn main() {{\n    _ = [{entries}]\n}}\n");
+    std::fs::write(dir.join("keys.to"), &source).unwrap();
+    let (report, status) = json(&dir, &["check", "--json", "keys.to"]);
+    assert_eq!(status, 1, "{report}");
+    let errors = report["diagnostics"].as_array().unwrap();
+    assert_eq!(errors.len(), 2, "{report}");
+    for (error, key) in errors.iter().zip(&keys[1..]) {
+        assert_eq!(error["code"], "E1116", "{error}");
+        for (site, text) in [(error, *key), (&error["related"][0], keys[0])] {
+            let start = source.find(text).unwrap();
+            assert_eq!(site["range"]["start"]["byte"], start, "{error}");
+            assert_eq!(site["range"]["end"]["byte"], start + text.len(), "{error}");
+        }
+    }
+}

@@ -29,7 +29,7 @@ mod statements;
 mod std_checks;
 mod traits;
 
-use constants::{NotConstant, constant, evaluate};
+use constants::{NotConstant, constant, constant_key, evaluate};
 
 use crate::ast::{self, BinOp, UnaryOp};
 use crate::diag::Diagnostics;
@@ -742,17 +742,6 @@ fn has_field_defaults(decl: &ast::TypeDecl) -> bool {
     !decl.context
         && !decl.annotation
         && matches!(&decl.body, ast::TypeBody::Record(fields) if fields.iter().any(|f| f.default.is_some()))
-}
-
-/// The literal an expression is, if it is one.
-fn literal(value: &hir::Expr) -> Option<hir::Literal> {
-    match &value.kind {
-        hir::ExprKind::Int(v) => Some(hir::Literal::Int(*v)),
-        hir::ExprKind::Str(s) => Some(hir::Literal::Str(s.clone())),
-        hir::ExprKind::Bool(b) => Some(hir::Literal::Bool(*b)),
-        hir::ExprKind::Char(c) => Some(hir::Literal::Char(*c)),
-        _ => None,
-    }
 }
 
 /// The function other languages' names for a standard operation mean.

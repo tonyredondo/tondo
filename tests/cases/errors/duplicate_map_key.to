@@ -1,5 +1,41 @@
-fn main() {
-    let m = ["a": 1, "a": 2]
+// Two keys of a literal are the same when their values are (10.12),
+// however they are written; what is known only as the program runs is not
+// compared.
+type Point = { x: Int, y: Int }
+
+type Id = Int
+
+enum Kind {
+    Plain
+    Named(String)
 }
 
-// expect-error: E1116
+const Two = 2
+
+fn two(): Int {
+    2
+}
+
+fn main() {
+    let _plain = ["a": 1, "a": 2]
+    let _sum = [2: "a", 1 + 1: "b", Two: "c", 3: "d", two(): "e"]
+    let _tuple = [(1, 2): "a", (1, 1 + 1): "b", (2, 1): "c"]
+    let _record = [Point { x: 1, y: 2 }: "a", Point { y: 2, x: 1 }: "b", Point { x: 2, y: 1 }: "c"]
+    let _newtype = [Id(1): "a", Id(3 - 2): "b", Id(2): "c"]
+    let _variant = [Kind.Named("a"): 1, Kind.Named("a"): 2, Kind.Named("b"): 3, Kind.Plain: 4, Kind.Plain: 5]
+    let _bool = [1 < 2: "a", true: "b", false: "c"]
+    let _option: Map[Int?, Int] = [1: 1, none: 2, 2 - 1: 3]
+    // A key that would panic does so as the program runs, not here.
+    let _panics = [1 / 0: "a", 1 / 0: "b"]
+}
+
+// expect-error: E1116 this key appears more than once in the literal
+// expect-error: E1116 this key appears more than once in the literal
+// expect-error: E1116 this key appears more than once in the literal
+// expect-error: E1116 this key appears more than once in the literal
+// expect-error: E1116 this key appears more than once in the literal
+// expect-error: E1116 this key appears more than once in the literal
+// expect-error: E1116 this key appears more than once in the literal
+// expect-error: E1116 this key appears more than once in the literal
+// expect-error: E1116 this key appears more than once in the literal
+// expect-error: E1116 this key appears more than once in the literal

@@ -1,6 +1,7 @@
 //! `?`, collection literals, numbers, templates, display, strings and paths.
 
 use super::*;
+use std::collections::hash_map::Entry;
 
 impl<'a> Checker<'a> {
     /// `value?` propagates `none` or an error out of the enclosing function
@@ -197,7 +198,7 @@ impl<'a> Checker<'a> {
         };
         let inferring = u32::from(key.is_none());
         let mut entries = Vec::new();
-        let mut constants: Vec<(hir::Literal, Span)> = Vec::new();
+        let mut constants = HashMap::new();
         for (k, v) in pairs {
             self.inferring += inferring;
             let k = self.expr(cx, k, key);
@@ -209,11 +210,16 @@ impl<'a> Checker<'a> {
                     k
                 }
             };
-            if let Some(constant) = literal(&k) {
-                if constants.iter().any(|(c, _)| *c == constant) {
-                    self.diags.error("E1116", k.span, "this key appears more than once in the literal");
+            if let Some(constant) = constant_key(&self.types, &k) {
+                match constants.entry(constant) {
+                    Entry::Occupied(first) => {
+                        self.diags.error("E1116", k.span, "this key appears more than once in the literal");
+                        self.diags.related(*first.get(), "the same key is here");
+                    }
+                    Entry::Vacant(first) => {
+                        first.insert(k.span);
+                    }
                 }
-                constants.push((constant, k.span));
             }
             self.inferring += inferring;
             let v = self.expr(cx, v, value);
@@ -249,7 +255,7 @@ impl<'a> Checker<'a> {
         };
         let inferring = u32::from(element.is_none());
         let mut values = Vec::new();
-        let mut constants = Vec::new();
+        let mut constants = HashSet::new();
         for item in items {
             self.inferring += inferring;
             let value = self.expr(cx, item, element);
@@ -261,11 +267,10 @@ impl<'a> Checker<'a> {
                     value
                 }
             };
-            if let Some(constant) = literal(&value) {
-                if constants.contains(&constant) {
-                    self.diags.warning("W1011", value.span, "this entry appears earlier in the set: remove it");
-                }
-                constants.push(constant);
+            if let Some(constant) = constant_key(&self.types, &value)
+                && !constants.insert(constant)
+            {
+                self.diags.warning("W1011", value.span, "this entry appears earlier in the set: remove it");
             }
             values.push(value);
         }

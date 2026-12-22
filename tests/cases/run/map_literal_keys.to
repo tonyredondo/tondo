@@ -1,0 +1,15 @@
+// Keys of a literal that are only the same as the program runs: the last
+// value stays, in the place of the first (10.12).
+import std.console
+
+fn two(): Int {
+    2
+}
+
+fn main() {
+    console.println("{[2: "first", 3: "other", two(): "last"]}")
+    console.println("{[(1, 2): "first", (2, 1): "other", (1, two()): "last"]}")
+}
+
+// expect-stdout: [2: last, 3: other]
+// expect-stdout: [(1, 2): last, (2, 1): other]

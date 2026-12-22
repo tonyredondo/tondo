@@ -15485,3 +15485,13 @@ another function (`constant_unsupported`).
 
 A live build does not give a new field of a value alive a default that
 holds a function: the function's number is another in the compiled program.
+
+## Two keys of a literal are the same when their values are
+
+A map literal that repeats a constant key is `E1116` however the keys are
+written (10.12): `[2: a, 1 + 1: b]`, a tuple, a record with its fields in
+another order, a variant or a newtype. The error points to the first of
+them too. Before, only two literals written as numbers, texts, characters
+or booleans were compared, and the last value stayed without a word. What
+is known only as the program runs is left to it, as is a key that would
+panic. `W1011`, for a set, compares the same way.

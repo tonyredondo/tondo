@@ -397,13 +397,18 @@ fn entries(items: &[(hir::Expr, hir::Expr)]) -> Option<HashMap<Key, &hir::Expr>>
 /// A value of a type that is `Key`, equal to another's of its type when the
 /// values are.
 #[derive(PartialEq, Eq, Hash)]
-enum Key {
+pub(super) enum Key {
     Int(i128),
     Char(char),
     Bool(bool),
     Str(String),
     Unit,
     Parts(u32, Vec<Key>),
+}
+
+/// The key a literal's entry is known to have in compilation, if it is.
+pub(super) fn constant_key(types: &Types, value: &hir::Expr) -> Option<Key> {
+    key(value).or_else(|| key(&evaluate(types, value.clone()).ok()?))
 }
 
 fn key(value: &hir::Expr) -> Option<Key> {

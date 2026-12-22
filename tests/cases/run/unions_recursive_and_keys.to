@@ -23,3 +23,4 @@ fn main() {
 }
 
 // expect-stdout: 3 1 10 2 true 2 true
+// expect-warning: W1011 this entry appears earlier in the set: remove it
