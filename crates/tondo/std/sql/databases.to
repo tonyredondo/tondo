@@ -195,7 +195,7 @@ pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T
         some(parent) => {
             parent.enter(savepoint: true)?
             defer parent.leave(Savepoint)
-            self.scoped(parent.session, parent.depth + 1, work)?
+            self.scoped(parent.state.value.session, parent.state.value.depth + 1, work)?
         }
         none => {
             let permit = self.permits.acquire()
@@ -207,7 +207,7 @@ pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T
             let session = Session.of(entry.connection)
             defer {
                 if session.retire() {
-                    if session.broken.load() {
+                    if session.state.value.broken.load() {
                         entry.connection.discard()
                     } else {
                         give(connections, entry)
