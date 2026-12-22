@@ -1,0 +1,53 @@
+// The closures of a driver and of middleware may hold the database they
+// are of. That is a cycle through the database's pool, its connection and
+// its middleware, and it is collected once nothing else holds it. The run
+// checks that nothing leaks.
+import std.sql
+import std.sync
+
+fn driver(home: sync.Mutex[sql.Database?], closed: sync.Atomic[Int]): sql.Driver {
+    sql.Driver {
+        system: "recording"
+        placeholder: _ => "?"
+        identifier: name => name
+        place: _ => ("recording", none)
+        connect: (_: String): sql.Connection ! sql.SqlError {
+            sql.Connection {
+                run: (_): sql.Outcome ! sql.SqlError {
+                    assert(home.get().isSome())
+                    sql.Outcome { columns: [], rows: [], affected: 0, lastId: none }
+                }
+                close: () {
+                    _ = closed.add(1)
+                }
+            }
+        }
+    }
+}
+
+fn round(closed: sync.Atomic[Int]): !sql.SqlError {
+    let nowhere: sql.Database? = none
+    let home = sync.Mutex(nowhere)
+    var db = sql.open("recording:", connections: 1, driver: driver(home, closed))?
+    db.use(
+        (statement, next) {
+            assert(home.get().isSome())
+            next(statement)?
+        },
+    )
+    home.set(db)
+    db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("write")?
+        },
+    )?
+}
+
+fn main(): !sql.SqlError {
+    let closed = sync.Atomic(0)
+    for _ in 0..3000 {
+        round(closed)?
+    }
+}
+
+// expect-exit: 0
