@@ -14767,3 +14767,23 @@ it, found the deadlock reported and stayed with it: the run said `P0013` and
 never ended, its recording lost, in 66 of 736 runs on one core. It lets the
 baton go first. The test of a thread held by another task records twenty
 runs of it on one core.
+
+**The host's threads stay unnamed.** After one request over HTTP no
+deadlock is said, on Linux as on macOS: tokio's threads stay, and a look
+takes them for ones that may call. To name them was written, and refused by
+its review: it judges a program by what is counted of the host's work, and
+not all of it is. A handler of a server that `stop` cancels tells `main` as
+it goes, and `main`, waiting for that, ended in `P0013` in 26 of 40 runs of
+a gRPC server and 6 of 20 of an HTTP one, on one core in all 20. The two
+errors are not alike: a deadlock left unsaid leaves waiting a program that
+was lost already, and one said of a server that works kills it as it stops.
+`docs/pending.md` has what must be counted first;
+`a_server_that_stops_is_no_deadlock` runs both servers.
+
+- The thread that lets a reload's barrier go after thirty seconds stays
+  unnamed too: it wakes the tasks held there after it says that the barrier
+  is gone, and nothing counts the moment between.
+- The thread that watches a fuzzing worker's inputs wakes no task, so to
+  name it would judge nothing wrongly. But an input that waits for good
+  would end the worker in `P0013`, which `tondo test` reports as a crash
+  with no input, where the watch's `TIMEOUT` keeps the one that did it.
