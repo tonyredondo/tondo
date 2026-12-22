@@ -204,7 +204,7 @@ pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T
             }
             let entry = self.take()?
             let connections = self.idle
-            let session = Session.of(entry.connection)
+            let session = Session.of(entry)
             defer {
                 if session.retire() {
                     if session.state.value.broken.load() {

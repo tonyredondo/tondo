@@ -23,6 +23,8 @@ type Session = {
 
 type SessionState = {
     connection: Connection
+    // The pool's own, which holds the answer of the call that runs.
+    reply: __sync.Atomic[Int]
     checkout: __sync.Atomic[Int]
     serial: __sync.Semaphore
     broken: __sync.Atomic[Bool]
@@ -32,11 +34,12 @@ type SessionState = {
     ended: __sync.Once[String]
 }
 
-fn Session.of(connection: Connection): Session {
+fn Session.of(entry: PoolEntry): Session {
     Session {
         state: Ref(
             SessionState {
-                connection
+                connection: entry.connection
+                reply: entry.reply
                 checkout: __sync.Atomic(Idle)
                 serial: __sync.Semaphore(1)
                 broken: __sync.Atomic(false)
@@ -151,8 +154,8 @@ type LeaseState = {
     traffic: __sync.Atomic[Int]
     // Made only by a drain that finds a call still running.
     departure: __sync.Once[Departure]
-    control: Bool
-    reply: __sync.Atomic[Int]
+    // The answer to the control statement this lease is for.
+    control: __sync.Atomic[Int]?
 }
 
 // How the last call tells a drain that it left.
@@ -168,7 +171,7 @@ fn Departure.of(): Departure {
     Departure { finished: __sync.Mutex(finished), idle }
 }
 
-fn Session.lease(self, depth: Int, control: Bool): Lease {
+fn Session.lease(self, depth: Int, control: __sync.Atomic[Int]? = none): Lease {
     Lease {
         state: Ref(
             LeaseState {
@@ -177,7 +180,6 @@ fn Session.lease(self, depth: Int, control: Bool): Lease {
                 traffic: __sync.Atomic(0)
                 departure: __sync.Once[Departure]()
                 control
-                reply: __sync.Atomic(Pending)
             },
         )
     }
@@ -311,30 +313,33 @@ fn Lease.run(self, statement: Statement): Outcome ! SqlError {
     }
     defer session.answered()
     // From here to the driver nothing can stop a cancelled task.
-    if self.state.value.control {
-        match self.state.value.reply.compareExchange(Pending, Sent) {
+    match self.state.value.control {
+        some(control) => match control.compareExchange(Pending, Sent) {
             __sync.CompareExchange.Exchanged(_) => {}
             __sync.CompareExchange.Mismatch(_) => fail expired()
         }
+        none => {}
     }
-    let reply = __sync.Atomic(Pending)
     defer {
-        let known = reply.load()
+        let known = session.state.value.reply.swap(Pending)
         let answer = if known == Pending { session.state.value.connection.unwound() } else { known }
         if answer == Sent {
             session.state.value.broken.store(true)
-        } else if self.state.value.control {
-            self.state.value.reply.store(answer)
+        } else {
+            match self.state.value.control {
+                some(control) => control.store(answer)
+                none => {}
+            }
         }
         // Only a boundary that was accepted ends it on purpose.
-        let meant = self.state.value.control and answer == Accepted
+        let meant = self.state.value.control.isSome() and answer == Accepted
         if not meant and session.state.value.connection.over() {
             _ = session.state.value.ended.getOrInit(() => brief(statement.text))
             session.state.value.over.store(true)
         }
     }
     let result = (session.state.value.connection.run)(statement)
-    reply.store(replyOf(result))
+    session.state.value.reply.store(replyOf(result))
     result?
 }
 
@@ -347,14 +352,15 @@ fn Database.control(
     text: String,
     phase: __sync.Atomic[Int]? = none,
 ): !SqlError {
-    let lease = session.lease(0, true)
+    let answered = __sync.Atomic(Pending)
+    let lease = session.lease(0, answered)
     // An error or panic from middleware can follow a successful next.
     // The driver's answer determines what there is left to undo.
     defer {
         match phase {
             some(state) => {
                 let opening = operation == Operation.Begin
-                let reply = lease.state.value.reply.load()
+                let reply = answered.load()
                 if reply == Sent {
                     session.state.value.broken.store(true)
                 } else {
@@ -366,7 +372,7 @@ fn Database.control(
     }
     match self.answer(lease, operation, text, phase.isNone()) {
         err(error) => {
-            let reply = lease.state.value.reply.load()
+            let reply = answered.load()
             if operation == Operation.Commit and reply == Accepted {
                 let what = if text == "COMMIT" { "transaction" } else { "savepoint" }
                 fail error with { message: "{error.message}. The {what} was committed" }
@@ -379,7 +385,7 @@ fn Database.control(
             fail error
         }
         ok(_) => {
-            let reply = lease.state.value.reply.load()
+            let reply = answered.load()
             if reply == Sent {
                 fail uncertain()
             }
@@ -443,7 +449,7 @@ fn Database.scoped[T: ~Copy](
     depth: Int,
     work: fn(Database): T ! SqlError,
 ): T ! SqlError {
-    let lease = session.lease(depth, false)
+    let lease = session.lease(depth)
     let phase = __sync.Atomic(Starting)
     let point = "tondo_{depth}"
     let database = self
