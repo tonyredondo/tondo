@@ -1,0 +1,77 @@
+// What an operation was given and could not keep is dropped by the panic it
+// gives (15.9): a process is ended (19.2 of the library) and a task
+// cancelled, not waited for, whether the operation finds out at once or
+// after a wait, and in a `select`. Each would last an hour here: a drop that
+// waited would not come back, and the runner's timeout would say so.
+import std.console
+import std.process
+import std.sync
+import std.time
+
+fn started(id: sync.Atomic[Int]): process.Process {
+    match process.command("sleep", "3600").start() {
+        ok(running) => {
+            id.store(running.id())
+            running
+        }
+        err(problem) => panic("{problem}")
+    }
+}
+
+fn slow(): Int {
+    time.sleep(time.seconds(3600))
+    1
+}
+
+/// Closes the channel once the send that fills it waits.
+fn close(out: Sender[process.Process], id: sync.Atomic[Int]) {
+    for id.load() == 0 {
+        time.sleep(time.milliseconds(1))
+    }
+    out.close()
+}
+
+/// Whether the process `id` is gone, asked as recover_ends_a_dropped_process
+/// asks it.
+fn gone(id: Int): String {
+    match process.command("sh", "-c", "kill -0 {id} 2>/dev/null").status() {
+        ok(status) => "{not status.success}"
+        err(error) => "could not ask: {error}"
+    }
+}
+
+fn told(what: String, outcome: !Panic, id: sync.Atomic[Int]) {
+    let shown = match outcome {
+        ok(_) => "ran"
+        err(stopped) => stopped.code
+    }
+    console.println("{what}: {shown}, the process gone {gone(id.load())}")
+}
+
+fn main() {
+    let id = sync.Atomic(0)
+    let (out, _inbox) = channel[process.Process](1)
+    out.close()
+    told("send", recover { out.send(started(id)) }, id)
+    let chosen = recover {
+        select {
+            out.send(started(id)) => {}
+        }
+    }
+    told("select", chosen, id)
+    let (full, _rest) = channel[process.Process](0)
+    let later = sync.Atomic(0)
+    let closer = spawn close(full.copy(), later)
+    told("a send that waits", recover { full.send(started(later)) }, later)
+    closer.wait()
+    let (tasks, _done) = channel[Join[Int]](1)
+    tasks.close()
+    let sent = recover { tasks.send(spawn slow()) }
+    console.println("a task: err {sent.isErr()}")
+}
+
+// expect-stdout: send: P0012, the process gone true
+// expect-stdout: select: P0012, the process gone true
+// expect-stdout: a send that waits: P0012, the process gone true
+// expect-stdout: a task: err true
+// expect-no-replay: a recorded run has one worker, and runs a process's wait on it, where nothing ends it

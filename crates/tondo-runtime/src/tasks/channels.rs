@@ -494,8 +494,10 @@ pub unsafe extern "C" fn tondo_rt_channel_send(sender: *mut SenderObject, value:
         lock(&c.lock);
         if c.closed {
             unlock(&c.lock);
-            drop_unsent(c, value);
+            // The panic first, so that what the value holds is dropped by it:
+            // a task is cancelled and a process ended, not waited for.
             crate::raise(12, CLOSED_MESSAGE, location);
+            drop_unsent(c, value);
             return;
         }
         if discarding(c) {
@@ -523,8 +525,8 @@ pub unsafe extern "C" fn tondo_rt_channel_send(sender: *mut SenderObject, value:
         }
         match std::ptr::read_volatile(&waiter.state) {
             CLOSED => {
-                drop_unsent(c, value);
                 crate::raise(12, CLOSED_MESSAGE, location);
+                drop_unsent(c, value);
             }
             DISCARDED => drop_unsent(c, value),
             _ => {}

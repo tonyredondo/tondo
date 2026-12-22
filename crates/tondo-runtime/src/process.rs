@@ -1408,9 +1408,12 @@ pub unsafe extern "C" fn tondo_rt_process_release(process: *mut ProcessObject) {
             LIVE_OBJECTS.gone();
             return;
         }
+        // An operation that panics lets go of what it was given before the
+        // way of the panic begins, which is a drop by the panic too.
+        let dropped = super::panics::cleaning_up() || super::panics::unwinds();
         // No count is left, and no job runs: `settle` gives its job the
         // only one, whose end lets go of the process.
-        let _ = settle(process, false, super::panics::cleaning_up(), finish);
+        let _ = settle(process, false, dropped, finish);
     }
 }
 
