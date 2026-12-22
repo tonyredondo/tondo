@@ -18,6 +18,15 @@ fi
 # half's process runs every test, the second one these alone. `workflows.rs`
 # holds the list to the tests that do.
 shared="cases projects vectors_at_the_level_of_avx2"
+# The disk left where the tests write, as this starts and as it ends however
+# it does: how far a run is from filling it. The tests' scratch stays until
+# the end, so the last figure is about the least there was.
+disk_left() {
+    echo "disk as tests.sh $1:"
+    df -h . "${TMPDIR:-/tmp}"
+}
+disk_left starts
+trap 'disk_left ends' EXIT
 work=$(mktemp -d)
 cargo test --workspace --no-run --message-format=json-render-diagnostics > "$work/built" || exit 1
 jq -r 'select(.profile.test == true and .executable != null)
