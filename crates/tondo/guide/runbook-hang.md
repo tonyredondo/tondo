@@ -122,9 +122,12 @@ A program no tool can reach, without `TONDO_DIAGNOSTICS`, still answers
 
 A hang that comes only now and then, under load, is most often a wake lost: a
 task waits, and what should wake it never reaches it. With `TONDO_WAKES=1` in
-the program's environment, `blocked` and a dump give each waiting task's last
-waits and wakes: when it parked, for what and where, which task handed it a
-value, and what ended each wait. A task whose wait was claimed but that is
+the program's environment, `dump` and then `dump_read` with `tasks` give each
+task's last waits and wakes: when it parked, for what and where, which task
+handed it a value, and what ended each wait. `blocked` gives them too, of a
+task that waits for a lock, a channel, a task to end or a place of a
+`tasks.limit`, or whose wake was lost: one that hangs in a `select`, a group's
+`wait()`, a semaphore or a barrier shows only in the dump. A task whose wait was claimed but that is
 still parked lost its wake on the way; one whose last wait nothing claimed was
 never woken. Without it the program pays nothing.
 

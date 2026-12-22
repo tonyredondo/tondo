@@ -403,9 +403,11 @@ holds to these rules:
   heap's checks fault otherwise.
 
 `TONDO_WAKES=1` in the environment of a program keeps each task's last
-waits and wakes, which `tondo blocked` and a dump show: a task whose wait
-was claimed but that is still parked lost the notification; one whose last
-wait nothing claimed lost the wake before it.
+waits and wakes, which a dump shows, and `tondo blocked` for a task that
+waits for a lock, a channel, a task to end or a place of a `tasks.limit`,
+or whose wake was lost: a task whose wait was claimed but that is still
+parked lost the notification; one whose last wait nothing claimed lost the
+wake before it.
 
 Such a hang is found under load, as the benchmarks of `bench/tondo` give,
 by counting with atomics and printing from a thread of its own what stops

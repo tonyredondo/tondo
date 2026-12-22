@@ -1152,11 +1152,13 @@ espera, las tareas que pueden acabar la espera y cuánto lleva. Una tarea parada
 en una espera dice además si algo la reclamó para despertarla (`woken`): parada
 y reclamada, su despertar se perdió, salvo que vaya de camino. Con
 `TONDO_WAKES=1` en el entorno del programa, el runtime guarda de cada tarea sus
-últimas 16 esperas y despertares (`wakes`), que dan `dump read tasks` y `tondo
-blocked`: cuándo se paró, qué esperaba y dónde; qué tarea le pasó un valor por
-un canal sin búfer; y cuándo volvió a correr y qué acabó la espera, un
-despertar, una cancelación o su plazo. Los oye por los enganches del
-depurador, así que un programa sin ella no paga nada. `why` diagnostica
+últimas 16 esperas y despertares (`wakes`), que dan `dump read tasks` y, de las
+tareas que esperan un lock, un canal, a que acabe otra tarea o un sitio de un
+`tasks.limit`, y de las que perdieron un despertar, `tondo blocked`: cuándo se
+paró, qué esperaba y dónde; qué tarea le pasó un valor por un canal sin búfer; y
+cuándo volvió a correr y qué acabó la espera, un despertar, una cancelación o su
+plazo. Los oye por los enganches del depurador, así que un programa sin ella no
+paga nada. `why` diagnostica
 con eso: el mensaje, las tareas que acabaron con un error que su handle guarda y
 nadie leyó, con dónde se lanzaron y el error, que `tasks` lista también y que a
 menudo es lo que otra espera; las tareas que se esperan en ciclo, las que retienen a otras
@@ -2536,7 +2538,7 @@ significan lo de siempre.
 | `TONDO_HEAP_RATE` | Quien lo ejecuta | Los bytes entre dos muestras del heap. |
 | `TONDO_CHECKS` | Quien ejecuta el programa o `tondo test --checks` | Al arrancar, `1` activa `TONDO_HEAP_CHECK=1`, `TONDO_CHECK_LIFETIMES=1`, `TONDO_CHECK_SCHEDULER=1`, `TONDO_WAKES=1` y `TONDO_LOCK_ORDER=fail` sin recompilar. Prevalece sobre los valores individuales y conserva el límite de `TONDO_HEAP_CHECK_BLOCKS`. El planificador no se comprueba cuando se elige el orden de las tareas, se graba la ejecución o se reproduce. Los demás controles siguen activos. La opción no introduce pausas ni elige un orden ni inicia una grabación. |
 | `TONDO_LOCK_ORDER` | Quien lo ejecuta | Si mira en qué orden toman las tareas los locks: `fail` falla donde se cierra un ciclo, `off` no mira, otro valor lo dice en stderr. |
-| `TONDO_WAKES` | Quien lo ejecuta | `1` guarda las últimas esperas y despertares de cada tarea para un volcado y `tondo blocked`. |
+| `TONDO_WAKES` | Quien lo ejecuta | `1` guarda las últimas esperas y despertares de cada tarea para un volcado y, si espera un lock, un canal, a que acabe otra tarea o un sitio de un `tasks.limit`, o perdió un despertar, para `tondo blocked`. |
 | `TONDO_VERSIONS` | Quien lo ejecuta | `0` corre el código del nivel del build y no las versiones de sus funciones para uno mayor (7.8), como en un procesador sin ese nivel. |
 | `TONDO_WORKERS` | Quien lo ejecuta, y `tondo test --workers` | Cuántos workers corren a la vez el código del programa, de 1 a 1024, en vez de uno por procesador; como siempre, uno que espera una llamada larga de C se reemplaza, y junto a uno que lleva más de dos intervalos cortos en la misma tarea mientras otras esperan se pone otro hasta que la suelta (lenguaje 16.14). |
 | `TONDO_CACHE_DOMAINS` | Quien lo ejecuta | `0` toma todos los núcleos como un dominio: los workers no se quedan entre los núcleos que comparten una caché. Un número de 2 a 16 reparte los núcleos en tantos dominios de números consecutivos, como en una máquina de tantas cachés: los casos que necesitan varios dominios lo dan en cualquier máquina. |

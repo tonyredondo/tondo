@@ -197,10 +197,13 @@ task 2 at <std>/http/server.to:53 in http.drainWhenAsked has waited 7.6 s for a 
 the longest wait: task 2, 7.6 s at <std>/http/server.to:53 in http.drainWhenAsked, for a value of a channel that holds 0 of 16
 ```
 
-Every task that waits, where, for how long, and for what: a value of a
-channel, a lock and the task that holds it, a `Join`, a timer. Here the one
-waiting task is the server's own, waiting to be told to shut down, which is
-what an idle server should show.
+Every task that waits for a channel, a lock and the task that holds it, a
+task to end or a place of a `tasks.limit`: where, for how long, and for
+what; and any task whose wake was lost. Here the one waiting task is the
+server's own, waiting to be told to shut down, which is what an idle server
+should show. A task that waits for time or input, or in a `select`, a
+group's `wait()`, a semaphore or a barrier, is not listed: `tasks` of a
+[dump](#everything-at-once-dump) has every one.
 
 It says who waits for whom, so a deadlock reads off as a chain that comes
 back to where it started. A program whose every task waits does not hang:

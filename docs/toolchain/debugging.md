@@ -421,7 +421,8 @@ test --checks`. That turns on together the checks of the runtime that need
 no other build: the heap's and the regions' lifetimes, above, the
 scheduler's, and the order in which tasks take locks, where a cycle fails
 with `P0019` even under `TONDO_LOCK_ORDER=off`. Each task also keeps its
-last waits and wakes, which `tondo blocked` and a dump show.
+last waits and wakes, which a dump shows, and `tondo blocked` for the
+tasks it lists ([What it waits for](observing.md#what-it-waits-for-blocked)).
 `TONDO_HEAP_CHECK_BLOCKS` still bounds the heap's check, and a line on
 standard error says when blocks or regions went unchecked. An order of
 tasks chosen with `--schedules`, a recording or a replay leaves the
