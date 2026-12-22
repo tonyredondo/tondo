@@ -65,3 +65,4 @@ console.println(json.encode(sent).expect("JSON text"))
 // expect-stdout: 0 2 0
 // expect-stdout: 8080 []
 // expect-stdout: {"host":"h","port":1}
+// expect-no-twice: a script, with no `main`

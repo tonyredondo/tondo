@@ -10,3 +10,4 @@ console.println("never")
 // A script infers its error type from `fail` and `?` (20.3).
 // expect-stdout: start
 // expect-exit: 1
+// expect-no-twice: a script, with no `main`

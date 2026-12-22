@@ -45,3 +45,4 @@ console.println(
 )
 
 // expect-stdout: -5 {"a":1} 1 true {"user":"-5","payload":{"a":1},"labels":[{"name":"x"}],"severity":"High"}
+// expect-no-twice: a script, with no `main`

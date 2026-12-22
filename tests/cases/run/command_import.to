@@ -7,3 +7,4 @@ import std.process
 console.println($(printf ok).text() ?? "no")
 
 // expect-stdout: ok
+// expect-no-twice: a script, with no `main`

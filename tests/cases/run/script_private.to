@@ -11,3 +11,4 @@ let account = Account { name: "ada", secret: "tea" }
 console.println("{account.name} {account.secret}")
 
 // expect-stdout: ada tea
+// expect-no-twice: a script, with no `main`

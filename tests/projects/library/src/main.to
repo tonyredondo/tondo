@@ -24,3 +24,4 @@ match kind {
 // expect-stdout: 13 6
 // expect-stdout: area 6
 // expect-stdout: large 3
+// expect-no-twice: a script, with no `main`

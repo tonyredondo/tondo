@@ -27,7 +27,7 @@
 //! - `// expect-no-static: <why>` — with `TONDO_CASES_STATIC`, it is built
 //!   as ever, for the reason given, as one that loads libraries.
 //! - `// expect-no-twice: <why>` — with `TONDO_CASES_TWICE`, it is not
-//!   built, for the reason given.
+//!   built, for the reason given, as one that has no `main`.
 //! - `// expect-optimization: <line>:<column> <kind> [text]` — `tondo
 //!   optimizations` tells, at that place of the case, a remark of that
 //!   kind whose text contains `text` when given: what a release build
@@ -64,7 +64,8 @@
 //! `main` run twice, each turn under a `recover`: a statement then runs again
 //! after a panic left it halfway, and the check of the MIR that a debug
 //! `tondo` makes refuses one that lets go twice of what only one way through
-//! it makes. A case that expects errors or has no `main` is not built.
+//! it makes. A case that expects errors is not built, and one whose `main`
+//! is not found fails, so that no case drops out of the mode unseen.
 //! With `TONDO_CASES_CPU=<level>`, builds are for that level of processor.
 //! With `TONDO_CASES_ONLY=<text>`, only the cases whose path holds it, as
 //! `framed_texts`, run: one case in each mode at once is a loop over the
@@ -309,8 +310,12 @@ fn run_case(path: &Path, scratch: &Path, extra: &[String], slower: &Mutex<Vec<Sl
     let binary = scratch.join(own(path)).join(path.file_stem().unwrap());
     std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
     if std::env::var_os("TONDO_CASES_TWICE").is_some() {
-        let twice = if expect.no_twice || !expect.errors.is_empty() { None } else { twice(path, &binary) };
-        let Some(path) = twice else { return Ok(()) };
+        if expect.no_twice || !expect.errors.is_empty() {
+            return Ok(());
+        }
+        let Some(path) = twice(path, &binary) else {
+            return Err("no `fn main(` to run twice: say why with `// expect-no-twice: <why>`".into());
+        };
         let mut build = case_build(Path::new(compiler), &path, &binary, scratch, extra, expect.no_static);
         let build = run_with_timeout(&mut build, 1200, &[]).map_err(|e| format!("its build: {e}"))?;
         return match build.status.success() {

@@ -10,3 +10,4 @@ for i in 1..=3 {
 console.println("{name}: {count}")
 
 // expect-stdout: Tondo: 6
+// expect-no-twice: a script, with no `main`
