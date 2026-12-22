@@ -1,7 +1,7 @@
 //! `TONDO_RT_STALLS`, a seed, with `TONDO_CHECK_SCHEDULER` (toolchain 7.17):
 //! one thread at a time stops where the seed says, as a busy machine
 //! deschedules one thread while the others run, where the cases' runner
-//! stops every thread at once (`TONDO_CASES_STALLS`). Eleven places, none on
+//! stops every thread at once (`TONDO_CASES_STALLS`). Thirteen places, none on
 //! the path a task's wake takes: the monitor before it looks, the monitor
 //! between reading a held worker's count and marking it, a worker that
 //! took a task from the queue every worker takes from, or from another
@@ -12,9 +12,11 @@
 //! worker that claimed the network's wait at a pick, before it polls, a
 //! task that starts another under limits, once it took their places, one
 //! woken for such a place, before it tries again, a task that stops at a
-//! breakpoint, once its tool heard of it, before it waits to be told, and one
+//! breakpoint, once its tool heard of it, before it waits to be told, a
+//! thread of the runtime that did its work, before it leaves their list, one
 //! whose statement SQLite ran, before it asks whether that ended the
-//! transaction.
+//! transaction, and the worker of a recorded run, once it took the signals
+//! that came, before it takes the queue.
 //! Each thread stops three times at most.
 //!
 //! With `TONDO_RT_STALLS_NOTE`, a directory, the monitor leaves there an
@@ -29,7 +31,8 @@
 //! point and stands still until a test takes the file away, its task aside
 //! as one a tool holds, so that the others run: a window held open for as
 //! long as the test needs to act in it, with no time guessed, and no stop
-//! drawn but those of a seed given too.
+//! drawn but those of a seed given too. A recorded run, which has no checker,
+//! has its hold all the same.
 //!
 //! With or without a seed, a library's end leaves `draining-first` or
 //! `draining-last` as its first or last drain first waits for the pool's
@@ -89,10 +92,14 @@ pub(crate) enum Point {
     /// a panic may reach a `recover` of the task meanwhile, or a cancel come
     /// (`tondo_rt_sqlite_ended`).
     Ended,
+    /// The worker of a recorded run, once it took the signals kept for its
+    /// turn, before it takes the queue's lock, under which it may sleep: one
+    /// kept meanwhile finds nobody asleep to wake (`signals::more_come`).
+    Turn,
 }
 
 /// Every point, in order.
-const POINTS: [Point; 12] = [
+const POINTS: [Point; 13] = [
     Point::Look,
     Point::Mark,
     Point::Take,
@@ -105,6 +112,7 @@ const POINTS: [Point; 12] = [
     Point::Told,
     Point::End,
     Point::Ended,
+    Point::Turn,
 ];
 
 impl Point {
@@ -115,8 +123,9 @@ impl Point {
     /// and then, a task ends a process's stages seldom, a worker looks at
     /// the network at a pick now and then, a task takes a place of a limit
     /// now and then, one is woken for a place now and then, one stops at a
-    /// breakpoint seldom, a thread ends once, and a statement ends in a
-    /// transaction now and then.
+    /// breakpoint seldom, a thread ends once, a statement ends in a
+    /// transaction now and then, and a recorded run, whose turns are many,
+    /// draws no stop.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -131,6 +140,7 @@ impl Point {
             Point::Told => 4,
             Point::End => 4,
             Point::Ended => 8,
+            Point::Turn => 8,
         }
     }
 
@@ -149,6 +159,7 @@ impl Point {
             Point::Told => "told",
             Point::End => "end",
             Point::Ended => "ended",
+            Point::Turn => "turn",
         }
     }
 }
@@ -180,7 +191,7 @@ const LONGEST_MS: u64 = 50;
 const STOPS: u32 = 3;
 
 /// Turns the stops on when the checker starts, with a seed given, and the
-/// hold, with a point, a pass and a directory given.
+/// hold (`start_hold`).
 pub(super) fn start() {
     let config = crate::config::config();
     let given = config.stalls.as_deref().and_then(|seed| seed.to_str()?.trim().parse::<u64>().ok());
@@ -189,6 +200,13 @@ pub(super) fn start() {
         SEEDED.store(true, Ordering::Relaxed);
         ON.store(true, Ordering::Relaxed);
     }
+    start_hold();
+}
+
+/// Turns the hold on, with a point, a pass and a directory given: with the
+/// checker, or as a recorded run begins.
+pub(crate) fn start_hold() {
+    let config = crate::config::config();
     if let Some(held) = config.stalls_hold.as_deref().and_then(|hold| held(hold.to_str()?))
         && notes().is_some()
     {
@@ -293,6 +311,8 @@ fn stop(point: Point) {
 #[cold]
 fn hold(point: Point) {
     let Some(dir) = notes() else { return };
+    // None of it is the program's, for a recorded run.
+    let _outside = crate::replay::Outside::enter();
     let file = dir.join(point.name());
     if std::fs::File::create(&file).is_err() {
         return;

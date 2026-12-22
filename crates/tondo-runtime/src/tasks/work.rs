@@ -238,9 +238,17 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 // and it does the work that blocks its runtime meanwhile.
                 if crate::replay::on() {
                     drop(queue);
-                    crate::signals::at_turn();
-                    crate::http::deferred();
-                    queue = self::queue();
+                    let turn = crate::signals::next_turn();
+                    loop {
+                        crate::signals::come(turn);
+                        crate::http::deferred();
+                        super::stalls::here(super::stalls::Point::Turn);
+                        queue = self::queue();
+                        if !crate::signals::more_come(turn) {
+                            break;
+                        }
+                        drop(queue);
+                    }
                     // The program may have ended meanwhile, on a thread of
                     // C that ran its task, with nobody asleep to hear it.
                     if main && program_ended(&queue) {

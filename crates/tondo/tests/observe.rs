@@ -3783,6 +3783,59 @@ fn recorded_and_replayed(dir: &Path, held: &[(&str, &Path)]) -> (std::process::O
     (recorded, took)
 }
 
+/// A signal of a recorded run, kept once its worker took those that came and
+/// before it takes the queue again (`stalls::Point::Turn`), wakes nobody, as
+/// nobody sleeps yet: the worker, about to, sees it, and the program ends.
+/// Each of the turns before the worker's sleep is held in a run of its own:
+/// before the task runs, once it waits, and with nothing left to look for,
+/// where the signal was lost. The replay has it at the same turn.
+#[test]
+fn a_signal_kept_as_a_recorded_worker_goes_to_sleep_ends_the_program() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("recorded-signal");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = "import std.console\nimport std.time\n\nfn main() {\n    defer {\n        \
+        console.println(\"cleaned\")\n    }\n    time.sleep(time.hours(1))\n}\n";
+    std::fs::write(dir.join("app.to"), program).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "--debug", "app.to", "--output", "app"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for pass in 1..=3 {
+        let (notes, calls) = (dir.join(format!("notes{pass}")), dir.join(format!("calls{pass}")));
+        std::fs::create_dir_all(&notes).unwrap();
+        let start = |mode: &str| {
+            let mut command = common::command(dir.join("app"));
+            command.env(mode, &calls).env("TONDO_RT_SCHEDULE", "1").env("TONDO_DUMP", "off");
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            command
+        };
+        let child = Started::new(
+            start("TONDO_RT_RECORD")
+                .env("TONDO_RT_STALLS_HOLD", format!("turn {pass}"))
+                .env("TONDO_RT_STALLS_NOTE", &notes)
+                .spawn()
+                .unwrap(),
+        );
+        let held = notes.join("turn");
+        common::until(&format!("the hold of turn {pass}"), || held.exists().then_some(()));
+        assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+        common::until("the signal kept", || notes.join("kept").exists().then_some(()));
+        std::fs::remove_file(&held).unwrap();
+        let recorded = common::ended(child.take(), "the recorded run");
+        assert_eq!(recorded.status.code(), Some(143), "turn {pass}: {}", String::from_utf8_lossy(&recorded.stderr));
+        assert_eq!(String::from_utf8_lossy(&recorded.stdout), "cleaned\n", "turn {pass}");
+        let replayed = common::ended(start("TONDO_RT_REPLAY").spawn().unwrap(), "the replay");
+        assert_eq!(replayed.status, recorded.status, "turn {pass}: {}", String::from_utf8_lossy(&replayed.stderr));
+        assert_eq!(replayed.stdout, recorded.stdout, "turn {pass}");
+    }
+}
+
 /// A thread of the runtime that the system has made and that takes long to
 /// begin is taken for one of C's that may call back, so a run where every
 /// task waits looks again and again before it says the deadlock. The

@@ -147,6 +147,19 @@ thread_local! {
     static MADE: Cell<u64> = const { Cell::new(0) };
 }
 
+/// Whether this thread has the baton, read as `inside_now` is: the loop of a
+/// worker asks as its turn begins, after calls that may switch a task.
+#[inline(never)]
+fn holds() -> bool {
+    HOLDS.get()
+}
+
+/// Sets whether this thread has the baton, and gives what it was.
+#[inline(never)]
+fn set_holds(holds: bool) -> bool {
+    HOLDS.replace(holds)
+}
+
 fn baton() -> std::sync::MutexGuard<'static, Baton> {
     BATON.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -181,7 +194,7 @@ fn next_hand(log: &Log) -> Option<Hand> {
 
 /// This thread takes the baton, when it is its turn.
 fn take() {
-    if HOLDS.get() {
+    if holds() {
         return;
     }
     crate::tasks::none_undelivered("a thread waits for the baton");
@@ -259,13 +272,13 @@ fn take() {
         }
     }
     baton.held = true;
-    HOLDS.set(true);
+    set_holds(true);
     MOVED.notify_all();
 }
 
 /// This thread lets go of the baton, if it has it.
 fn let_go(how: u8) {
-    if HOLDS.replace(false) {
+    if set_holds(false) {
         let mut baton = baton();
         baton.held = false;
         baton.serving += 1;
@@ -292,7 +305,7 @@ pub(crate) fn held() -> Held {
     if !on() {
         return Held(false);
     }
-    let had = HOLDS.get();
+    let had = holds();
     if had && replaying() && next_hand(&log()).is_some() {
         let_go(ANY);
     }
@@ -503,12 +516,15 @@ pub(crate) fn begin() {
     if on() {
         set_program(true);
         NUMBER.set(1);
-        HOLDS.set(true);
+        set_holds(true);
         // The keys of the thread's hash maps, which the Rust library draws
         // from the system the first time it makes one: here, a call the
         // recording has, and not where the program, or the debugger at its
         // probes, first makes one.
         let _ = std::collections::hash_map::RandomState::new();
+        if !replaying() {
+            super::tasks::stalls::start_hold();
+        }
     }
 }
 
@@ -552,6 +568,17 @@ pub(crate) fn signal_at(turn: u64) -> Option<i32> {
     {
         let _ = turn;
         None
+    }
+}
+
+/// Whether the recording has another signal at the worker's turn `turn`.
+pub(crate) fn signal_waits(turn: u64) -> bool {
+    #[cfg(all(tondo_staticlib, any(target_os = "linux", target_os = "macos")))]
+    return calls::signal_waits(turn);
+    #[cfg(not(all(tondo_staticlib, any(target_os = "linux", target_os = "macos"))))]
+    {
+        let _ = turn;
+        false
     }
 }
 

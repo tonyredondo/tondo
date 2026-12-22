@@ -98,13 +98,16 @@ fn handle(signal: i32) {
     }
 }
 
-/// The worker's turn, in a recorded run: the signals that came since
-/// arrive here, where the recording keeps them, and a replay gives them at
-/// the same turn (toolchain 7.6).
-pub(crate) fn at_turn() {
+/// The worker's turn, in a recorded run, by its number.
+pub(crate) fn next_turn() -> u64 {
     static TURNS: AtomicU64 = AtomicU64::new(0);
-    let turn = TURNS.fetch_add(1, Ordering::Relaxed);
     super::replay::turn();
+    TURNS.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The signals that came since arrive here, where the recording keeps them,
+/// and a replay gives them at the same turn (toolchain 7.6).
+pub(crate) fn come(turn: u64) {
     if super::replay::replaying() {
         while let Some(signal) = super::replay::signal_at(turn) {
             handle(signal);
@@ -114,6 +117,16 @@ pub(crate) fn at_turn() {
     for signal in take_kept() {
         super::replay::signal_came(turn, signal);
         handle(signal);
+    }
+}
+
+/// Whether more came at this turn since `come`, asked under the queue's lock,
+/// which the worker holds from then until it sleeps: the wake of one kept
+/// before found nobody asleep, and nothing else would tell the worker of it.
+pub(crate) fn more_come(turn: u64) -> bool {
+    match super::replay::replaying() {
+        true => super::replay::signal_waits(turn),
+        false => pending(),
     }
 }
 
@@ -288,6 +301,7 @@ pub(crate) fn watch() -> bool {
                 if !super::replay::replaying() {
                     keep(signal);
                     super::tasks::wake_worker();
+                    super::tasks::stalls::note_now("kept");
                 }
                 continue;
             }

@@ -86,9 +86,10 @@ pub(crate) struct Config {
     /// for the pool's jobs (`tasks::stalls::note_now`).
     pub(crate) stalls_note: Option<OsString>,
     /// `TONDO_RT_STALLS_HOLD`, set by the toolchain's tests, a point's name
-    /// and a pass, as `place 3`: with `check_scheduler` and `stalls_note`,
-    /// the thread that makes that pass over the point stands there until
-    /// the test takes away the file it leaves (`tasks::stalls`).
+    /// and a pass, as `place 3`: with `stalls_note` and, but for a recorded
+    /// run, `check_scheduler`, the thread that makes that pass over the point
+    /// stands there until the test takes away the file it leaves
+    /// (`tasks::stalls`).
     pub(crate) stalls_hold: Option<OsString>,
     /// `TONDO_RT_CHECK_LEAKS`, set by the tests of the toolchain: counts the
     /// objects alive as the program ends.

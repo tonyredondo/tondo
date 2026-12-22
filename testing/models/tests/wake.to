@@ -70,8 +70,9 @@
 //   wait, as a turn queues one after the three tasks took the three: the
 //   monitor would start a fourth, which the model has not, and it ends there.
 // - Apart, a recorded run's signals wait for a worker's turn, which takes
-//   them at its next look once it did not retire (`signals::at_turn`); a
-//   worker looks before it sleeps, and their wake goes as any other. They
+//   them at its next look once it did not retire (`signals::come`); a
+//   worker looks before it sleeps, once more under the queue's lock
+//   (`signals::more_come`), and their wake goes as any other. They
 //   are work for a worker that passes a wake on or looks again
 //   (`anything_waits`), not for the monitor (`tasks_wait`). A recorded run
 //   adds no worker; the model lets them come as the other wakes from

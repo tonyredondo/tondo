@@ -367,15 +367,18 @@ pub(super) fn signal_came(turn: u64, signal: i32) {
     record(id("signal"), turn as i64, &[(&mut byte, 1)]);
 }
 
-pub(super) fn signal_at(turn: u64) -> Option<i32> {
+pub(super) fn signal_waits(turn: u64) -> bool {
     let log = log();
-    let head = log.recorded.get(log.at..log.at + 25)?;
+    let Some(head) = log.recorded.get(log.at..log.at + 25) else { return false };
     let called = u32::from_le_bytes(head[0..4].try_into().expect("4 bytes"));
     let at = i64::from_le_bytes(head[12..20].try_into().expect("8 bytes"));
-    if called != id("signal") || at != turn as i64 {
+    called == id("signal") && at == turn as i64
+}
+
+pub(super) fn signal_at(turn: u64) -> Option<i32> {
+    if !signal_waits(turn) {
         return None;
     }
-    drop(log);
     let mut byte = 0u8;
     replay(id("signal"), "signal", |_| vec![(&mut byte, 1)]);
     Some(byte as i32)
