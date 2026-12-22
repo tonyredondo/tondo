@@ -347,7 +347,9 @@ fn elide_once(body: &mut Body, types: &Types) -> bool {
                 copy += 1;
                 continue;
             };
-            if types.needs_drop(ty) && statements[made + 1..copy].iter().any(crate::lower::may_panic) {
+            let place_ty = |place: &Place| body.place_ty(types, place);
+            let may_panic = |statement| crate::lower::may_panic(types, &place_ty, statement);
+            if types.needs_drop(ty) && statements[made + 1..copy].iter().any(may_panic) {
                 copy += 1;
                 continue;
             }

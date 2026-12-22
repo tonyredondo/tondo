@@ -1058,7 +1058,10 @@ pub unsafe extern "C" fn tondo_rt_array_arith(
 ) -> *mut ArrayHeader {
     unsafe {
         check_shape(a, da, b, db, location);
-        if panics::unwinding() {
+        // Only the panic of the shape's check: the one of another task waits
+        // for the check that takes it, where the program lets go of what it
+        // holds (15.9).
+        if panics::unwinds() {
             return std::ptr::null_mut();
         }
         let mut result: *mut ArrayHeader = std::ptr::null_mut();

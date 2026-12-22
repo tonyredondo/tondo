@@ -958,12 +958,6 @@ pub(crate) fn frames_of(stack: &str) -> String {
     out
 }
 
-/// Whether the running task unwinds from a panic, as a function of the
-/// runtime asks after a call that may have raised one.
-pub(crate) fn unwinding() -> bool {
-    tondo_rt_unwinding() != 0
-}
-
 /// The stack of a panic `panic.resume()` raises again, as its report wrote
 /// it, while it is staged.
 pub(crate) fn resumed_stack() -> Option<String> {

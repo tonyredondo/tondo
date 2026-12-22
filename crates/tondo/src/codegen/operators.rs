@@ -405,8 +405,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         let ty = self.operand_ty(left);
         let right_ty = self.operand_ty(right);
         self.compared(op, left, right, ty);
-        let is_array = |ty: Ty| matches!(self.e.cg.types().kind(self.e.cg.types().repr(ty)), TyKind::Array(_));
-        if !matches!(op, BinOp::Eq | BinOp::Ne) && (is_array(ty) || is_array(right_ty)) {
+        if crate::mir::element_wise(self.e.cg.types(), op, ty, right_ty) {
             return self.array_arithmetic(op, left, right, span);
         }
         if matches!(op, BinOp::Eq | BinOp::Ne) {

@@ -99,7 +99,7 @@ pub fn drop_dead_checks(bodies: &mut [Body], types: &Types) {
                 if matches!(**rvalue, Rvalue::Call(hir::Callee::Std(hir::StdFn::DeferEnd), _)));
             if !matches!(**rvalue, Rvalue::Unwinding | Rvalue::UnwindingOwn)
                 || condition != asked
-                || may_panic(statement)
+                || may_panic(types, &place_ty, statement)
                 || ends_defer
                 || crate::verify::rethrower(types, held, statement, &place_ty).is_some()
             {
@@ -229,7 +229,7 @@ fn statement_waits(statement: &Statement, waits: &[bool]) -> bool {
 /// Whether a statement may panic and return, when a `recover` stops it:
 /// a call, an operation of the runtime, checked arithmetic or a read or
 /// write by an index (15.9).
-pub(crate) fn may_panic(statement: &Statement) -> bool {
+pub(crate) fn may_panic(types: &Types, place_ty: &dyn Fn(&Place) -> Ty, statement: &Statement) -> bool {
     let checked = |place: &Place| place.path.iter().any(|p| matches!(p, Proj::Index(..)));
     let read = |operand: &Operand| matches!(operand, Operand::Copy(place) if checked(place));
     match statement {
@@ -238,13 +238,19 @@ pub(crate) fn may_panic(statement: &Statement) -> bool {
                 || match &**rvalue {
                     Rvalue::Use(o) | Rvalue::Length(o) | Rvalue::Convert(o) => read(o),
                     Rvalue::Unary(op, o) => *op == crate::ast::UnaryOp::Neg || read(o),
-                    // A quotient or a remainder by a constant other than 0
-                    // and -1 cannot fail.
+                    // A quotient or a remainder of a number by a constant
+                    // other than 0 and -1 cannot fail. One of an array is a
+                    // call of the runtime, which the check follows.
                     Rvalue::Binary(
-                        crate::ast::BinOp::Div | crate::ast::BinOp::Rem,
+                        op @ (crate::ast::BinOp::Div | crate::ast::BinOp::Rem),
                         a,
-                        Operand::Const(Const::Int(divisor, _)),
-                    ) if *divisor != 0 && *divisor != -1 => read(a),
+                        Operand::Const(Const::Int(divisor, ty)),
+                    ) if *divisor != 0
+                        && *divisor != -1
+                        && !matches!(a, Operand::Copy(place) if element_wise(types, *op, place_ty(place), *ty)) =>
+                    {
+                        read(a)
+                    }
                     Rvalue::Binary(op, a, b) => {
                         use crate::ast::BinOp::*;
                         !matches!(op, Eq | Ne | Lt | Le | Gt | Ge | BitAnd | BitOr | BitXor) || read(a) || read(b)
@@ -919,7 +925,7 @@ impl Builder<'_> {
     fn push(&mut self, stmt: Statement) {
         let check = self.recovering
             && self.cleaning == 0
-            && (may_panic(&stmt) || self.rethrows(&stmt))
+            && (may_panic(self.types, &|place| self.place_ty(place), &stmt) || self.rethrows(&stmt))
             && !self.computes_floats(&stmt);
         self.blocks[self.current.0 as usize].0.push(stmt);
         if check {

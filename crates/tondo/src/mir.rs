@@ -105,6 +105,14 @@ impl Place {
     }
 }
 
+/// Whether `op` computes whole arrays, element by element (10.6): a call of
+/// the runtime, whose operands an array's one pointer does not tell apart
+/// from numbers.
+pub fn element_wise(types: &Types, op: BinOp, left: Ty, right: Ty) -> bool {
+    let array = |ty| matches!(types.kind(types.repr(ty)), TyKind::Array(_));
+    !matches!(op, BinOp::Eq | BinOp::Ne) && (array(left) || array(right))
+}
+
 /// The type of the component a projection selects inside `ty`.
 pub fn project(types: &Types, ty: Ty, proj: Proj) -> Ty {
     match proj {
