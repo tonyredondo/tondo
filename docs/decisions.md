@@ -13691,6 +13691,14 @@ cleanup, and a cancellation no longer costs the database in memory. A
 wire driver interrupted in an exchange has no answer to give, and its
 connection is discarded.
 
+SQLite can end a transaction under the callback, on a conflict with `OR
+ROLLBACK` or from a trigger. Each later write would then commit by
+itself, and stay if the callback failed. After each statement the
+transaction asks SQLite whether it is still open. Once it is not, no
+statement runs, there is nothing to commit or roll back, and the error
+names the statement that ended it. The connection is sound and returns to
+the pool.
+
 ## Canonical JSON can fail
 
 Signing a document requires the same bytes from every writer. In

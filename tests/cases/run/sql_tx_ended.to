@@ -1,0 +1,72 @@
+// SQLite can end a transaction by itself, on a conflict or from a trigger.
+// A callback that handles the error is in no transaction any more. What
+// it tries next fails instead of committing by itself, and so does the
+// end of the callback. The database in memory survives it.
+import std.sql
+
+fn over[T](result: T ! sql.SqlError, cause: String) {
+    match result {
+        ok(_) => panic("went on without a transaction after {cause}")
+        err(error) => {
+            assert(error.kind == sql.ErrorKind.Other, "{error}")
+            assert(error.message.contains(cause), "{error}")
+        }
+    }
+}
+
+fn work(tx: sql.Database, cause: String): !sql.SqlError {
+    _ = tx.execute("INSERT INTO t VALUES (2)")?
+    match tx.execute(sql.raw(cause)) {
+        ok(_) => panic("missing conflict")
+        err(error) => assert(not error.message.contains(cause), "{error}")
+    }
+    over(tx.execute("INSERT INTO t VALUES (3)"), cause)
+    over(tx.transaction((_: sql.Database): !sql.SqlError {}), cause)
+}
+
+fn main(): !sql.SqlError {
+    let causes = ["INSERT OR ROLLBACK INTO t VALUES (1)", "INSERT INTO guarded VALUES (1)"]
+    for cause in causes {
+        for nested in [false, true] {
+            for fails in [false, true] {
+                let db = sql.open("sqlite::memory:")?
+                _ = db.execute("CREATE TABLE t(v INTEGER UNIQUE)")?
+                _ = db.execute("CREATE TABLE guarded(v INTEGER)")?
+                _ =
+                    db.execute(
+                        "CREATE TRIGGER guard BEFORE INSERT ON guarded BEGIN SELECT RAISE(ROLLBACK, 'refused'); END",
+                    )?
+                _ = db.execute("INSERT INTO t VALUES (1)")?
+                let result = db.transaction(
+                    (tx): !sql.SqlError {
+                        if nested {
+                            _ = tx.execute("INSERT INTO t VALUES (4)")?
+                            over(
+                                tx.transaction((inner): !sql.SqlError { work(inner, cause)? }),
+                                cause,
+                            )
+                            over(tx.execute("INSERT INTO t VALUES (5)"), cause)
+                        } else {
+                            work(tx, cause)?
+                        }
+                        if fails {
+                            fail sql.SqlError.of(sql.ErrorKind.Other, "stop after {cause}")
+                        }
+                    },
+                )
+                over(result, cause)
+                assert(db.query[Int]("SELECT v FROM t")? == [1])
+                // The connection is as good as before.
+                db.transaction(
+                    (tx): !sql.SqlError {
+                        _ = tx.execute("INSERT INTO t VALUES (6)")?
+                    },
+                )?
+                assert(db.queryOne[Int]("SELECT count(*) FROM t")? == 2)
+                db.close()
+            }
+        }
+    }
+}
+
+// expect-exit: 0

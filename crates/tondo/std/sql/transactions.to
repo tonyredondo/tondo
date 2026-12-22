@@ -17,6 +17,8 @@ type Session = {
     checkout: __sync.Atomic[Checkout]
     serial: __sync.Semaphore
     broken: __sync.Atomic[Bool]
+    // The statement with which the database ended the transaction itself.
+    ended: __sync.Once[String]
 }
 
 fn Session.of(connection: Connection): Session {
@@ -25,12 +27,20 @@ fn Session.of(connection: Connection): Session {
         checkout: __sync.Atomic(Checkout.Idle)
         serial: __sync.Semaphore(1)
         broken: __sync.Atomic(false)
+        ended: __sync.Once[String]()
     }
 }
 
 fn Session.intact(self): !SqlError {
     if self.broken.load() {
         fail uncertain()
+    }
+    match self.ended.get() {
+        some(text) => fail SqlError.of(
+            ErrorKind.Other,
+            "the database already ended the transaction, in `{text}`",
+        )
+        none => {}
     }
 }
 
@@ -100,6 +110,14 @@ fn Connection.unwound(self): Reply {
     match self.interrupted {
         some(reply) => reply()
         none => Reply.Sent
+    }
+}
+
+// Whether no transaction is open, for a driver that can tell.
+fn Connection.over(self): Bool {
+    match self.ended {
+        some(ended) => ended()
+        none => false
     }
 }
 
@@ -222,6 +240,11 @@ fn Lease.run(self, statement: Statement): Outcome ! SqlError {
         } else if self.control {
             self.reply.store(answer)
         }
+        // Only a boundary that was accepted ends it on purpose.
+        let meant = self.control and answer == Reply.Accepted
+        if not meant and session.connection.over() {
+            _ = session.ended.getOrInit(() => statement.text)
+        }
     }
     let result = (session.connection.run)(statement)
     reply.store(replyOf(result))
@@ -304,6 +327,9 @@ enum Phase {
 
 fn Database.undo(self, lease: Lease, point: String): !SqlError {
     lease.drain()
+    if lease.session.ended.isReady() {
+        return
+    }
     if lease.depth == 0 {
         self.control(lease.session, Operation.Rollback, "ROLLBACK")?
     } else {

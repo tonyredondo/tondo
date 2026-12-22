@@ -83,6 +83,10 @@ fn transfer(db: sql.Database, from: Int, to: Int, amount: Int): !sql.SqlError {
   nested transaction instead. If
   an in-memory SQLite database loses its only connection, open a new
   database. The old handle keeps reporting `ErrorKind.Connection`.
+- SQLite can end the transaction itself, with `OR ROLLBACK` or a trigger's
+  `RAISE(ROLLBACK, ...)`. If the closure handles that error and goes on,
+  its later statements and the transaction fail with `ErrorKind.Other` and
+  a message that names the statement.
 - If middleware fails after a confirmed commit, the error keeps its kind
   and says that the transaction was committed. Do not retry it.
 - `migrate(files)` applies the `.sql` files of a tree in the order of

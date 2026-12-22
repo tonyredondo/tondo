@@ -42,6 +42,7 @@ fn connectSqlite(url: String): Connection ! SqlError {
                 _ => Reply.Sent
             }
         }
+        ended: () => sqlNative.ended(opened)
     }
 }
 

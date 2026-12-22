@@ -658,6 +658,9 @@ with a separate five-second deadline. If the result is uncertain the
 pool discards the connection and never retries a commit. If this loses
 an in-memory SQLite database, open a new one. The old one keeps
 returning `ErrorKind.Connection`.
+If SQLite ends the transaction itself, on `OR ROLLBACK` or a trigger's
+`RAISE(ROLLBACK, ...)`, later statements and the transaction fail with
+`ErrorKind.Other`, naming the statement that ended it.
 If middleware fails after the driver confirms a commit, the error keeps
 its kind and its message says that the transaction was committed.
 
