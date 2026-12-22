@@ -501,14 +501,13 @@ not stand still for its picture, and the command said so.
 
 ```text
 $ tondo dump todo --output live.dump.json
-todo (pid 962902), dumped on request, after 24.1 s
-built from github.com/tonyredondo/tondo at 9e7b747b8f
+todo (pid 2086191), dumped on request, after 25.2 s
+built from github.com/tonyredondo/tondo at 158e1b9060
 signature: 04dbb707bf2a
-3 of its files are not here as it was built: `dump read <file> sources`
-memory: 96.9 KiB held, 57 objects, 24.2 MiB resident
+memory: 120.1 KiB held, 128.0 KiB in regions, 42 objects, 24.3 MiB resident
 tasks: 2 (2 waits)
   1 waits <std>/http/server.to:166 in http.askedOrEnded
-  1 waits <std>/http/server.to:377 in http.serve
+  1 waits <std>/http/server.to:376 in http.serve
 live memory, sampled: about 0 B
 tondo: the dump is in live.dump.json; `tondo dump read live.dump.json` shows it
 
@@ -519,9 +518,9 @@ task 1 (main) waits at <std>/http/server.to:166 in http.askedOrEnded
     <std>/http/server.to:30 in http.App.listen
     src/main.to:14 in main
 
-task 2 (http.serve) waits at <std>/http/server.to:377 in http.serve
-    <std>/http/server.to:377 in http.serve
-    <std>/http/server.to:370 in http.serveThenSignal
+task 2 (http.serve) waits at <std>/http/server.to:376 in http.serve
+    <std>/http/server.to:376 in http.serve
+    <std>/http/server.to:369 in http.serveThenSignal
     <std>/http/server.to:45 in spawn http.serveThenSignal
   spawned at <std>/http/server.to:45 in http.App.start
 ```
