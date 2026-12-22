@@ -39,8 +39,8 @@ run_output {"session": "<session>", "wait": 10}
 
 Each line of a session comes as it is written: `run_start` gives those so far,
 and `run_output` what came after. A Release build writing to a pipe sends its
-output when a buffer fills or it has nothing to do: while it computes, it may
-have gone further than what shows.
+output when a buffer fills, it has nothing to do or a task stops at a
+breakpoint: while it computes, it may have gone further than what shows.
 
 `blocked` says at once what the tasks wait for and where, with who can wake
 them.

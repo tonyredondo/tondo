@@ -5270,6 +5270,19 @@ stands where it stood, and its stop is told again. The other way, letting the ta
 would lose the place someone was looking at, and waiting for as long as it takes would
 hold up what the tools ask meanwhile, as one thread answers them all.
 
+What the program printed before it stops is out when the tool hears of the stop
+(decision 464). A release build delivers its output once it has nothing left to do, so
+with another task at work the last lines stayed in the buffer for the whole stop, and
+who read them took the program to be somewhere else. The stop does not wait for the
+output's reader, who may be the tool that waits for the stop: it delivers what the
+output takes at once, and the rest goes first in the next delivery. `poll` before each
+write is not enough, as another writer of the same pipe may fill it in between; nor may
+the output's own flag change, which every process that has it shares. So a socket is
+told not to wait at each write, and a pipe or a terminal is opened again with a flag of
+its own, or the write alone is told so where it may not be opened. Where neither is
+allowed, as with the terminal of another user, the output waits for the next delivery,
+as it did.
+
 ## A request is followed by inheritance
 
 A task works for the request of the task that started it, and the request keeps what

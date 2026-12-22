@@ -652,6 +652,13 @@ extern "C" fn hit(saved: *const usize) {
     let (shown, stepped) = step.map_or((id, ""), |(from, ..)| (from, ",\"step\":true"));
     let line =
         format!("{{\"hit\":{shown},\"task\":{task}{stepped}{dumped}{stack},\"values\":[{}]}}\n", values.join(","));
+    // What the program printed before it stops, before the tool hears of the
+    // stop: with another task at work, it would show only once that ends.
+    // Only Linux has a stop here.
+    #[cfg(target_os = "linux")]
+    if stop.is_some() {
+        super::console::flush_stdout_ready();
+    }
     // Before the tool hears of it, which may answer at once with a step: a
     // step that found no task here would leave this one standing until its
     // time ended.

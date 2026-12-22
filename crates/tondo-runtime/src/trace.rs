@@ -1354,7 +1354,9 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
         crate::fuzz::faulted();
         // The output the program wrote so far comes first.
         if let Some(mut stdout) = crate::try_stdout() {
+            write_all(1, &stdout.late);
             write_all(1, &stdout.buffer);
+            stdout.late.clear();
             stdout.buffer.clear();
         }
         let mut out = Stderr { buffer: [0; 512], len: 0 };

@@ -5,7 +5,7 @@ mod common;
 
 use common::{Started, until, until_showing};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -8415,6 +8415,140 @@ fn a_held_task_goes_on_when_its_tool_ends() {
     soon("the line of its round once its tool ended", || lines() >= round);
     let _ = running.kill();
     let _ = running.wait();
+}
+
+/// A program for a stop on the line that ends with `// here`, and that stop.
+/// The program says on its standard error that its `main` runs, as it serves
+/// the tools from before, when it does not know its places yet. It starts
+/// what it does once told on its standard input, which `stopped` tells it
+/// when the tool said that the logpoint is in place, and that returns when
+/// the tool said that the task stands there.
+struct StopHere {
+    dir: PathBuf,
+    program: Started,
+    line: usize,
+}
+
+impl StopHere {
+    fn build(name: &str, program: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("stops.to"), program).unwrap();
+        let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["build", "stops.to", "--output", "stops"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        dir
+    }
+
+    fn start(dir: &Path, workers: &str, output: Stdio) -> StopHere {
+        let started = common::command(dir.join("stops"))
+            .env("TONDO_DIAGNOSTICS", "1")
+            .env("TONDO_WORKERS", workers)
+            .stdin(Stdio::piped())
+            .stdout(output)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut started = Started::new(started);
+        let mut said = String::new();
+        BufReader::new(started.stderr.take().unwrap()).read_line(&mut said).unwrap();
+        assert_eq!(said, "ready\n");
+        let program = std::fs::read_to_string(dir.join("stops.to")).unwrap();
+        let line = program.lines().position(|line| line.ends_with("// here")).unwrap() + 1;
+        StopHere { dir: dir.into(), program: started, line }
+    }
+
+    fn stopped(&mut self) -> Started {
+        let pid = self.program.id();
+        let mut tool = Started::new(
+            common::command(env!("CARGO_BIN_EXE_tondo"))
+                .args(["logpoint", &pid.to_string(), &format!("stops.to:{}", self.line), "--stop", "300"])
+                .args(["--for", "300"])
+                .current_dir(&self.dir)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut line = String::new();
+        BufReader::new(tool.stderr.take().unwrap()).read_line(&mut line).unwrap();
+        assert!(line.contains("a logpoint on stops.to"), "{line}");
+        self.program.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+        let mut said = BufReader::new(tool.stdout.take().unwrap());
+        while !line.contains("stands here") {
+            line.clear();
+            assert!(said.read_line(&mut line).unwrap() > 0, "a task that stands");
+        }
+        tool.stdout = Some(said.into_inner());
+        tool
+    }
+}
+
+/// What a program printed before a breakpoint is out when the tool hears of
+/// the stop, with another task at work, which leaves no worker idle to
+/// deliver it (decision 464).
+#[test]
+fn what_was_printed_before_a_stop_is_out_when_its_tool_hears_of_it() {
+    // Only Linux lets a program change its code.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let program = "import std.console\nimport std.tasks\n\n\
+        fn works() {\n    for true {\n        tasks.checkpoint()\n    }\n}\n\n\
+        fn main() {\n    console.eprintln(\"ready\")\n    let _ = console.readLine()\n    spawn detached works()\n    console.print(\"before the stop\")\n    \
+        console.println(\", after it\") // here\n}\n";
+    let dir = &StopHere::build("stop-printed", program);
+    std::thread::scope(|scope| {
+        for workers in ["1", "4"] {
+            scope.spawn(move || {
+                let printed = dir.join(format!("printed-{workers}"));
+                let output = std::fs::File::create(&printed).unwrap();
+                let mut stops = StopHere::start(dir, workers, output.into());
+                let _tool = stops.stopped();
+                assert_eq!(std::fs::read_to_string(&printed).unwrap(), "before the stop", "{workers} workers");
+            });
+        }
+    });
+}
+
+/// A stop does not wait for whoever reads the program's output, who may be
+/// waiting for the stop: with a pipe nobody reads, nearly full as the task
+/// stops, the tool hears of it, and what the program printed comes whole
+/// once read, in order, whichever delivery each part went with.
+#[test]
+fn a_stop_does_not_wait_for_the_reader_of_the_output() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    // A pipe holds 64 KiB: the first lines go whole, and the next, short of
+    // what the buffer delivers by itself, do not fit.
+    let program = "import std.console\nimport std.tasks\n\n\
+        fn works() {\n    for true {\n        tasks.checkpoint()\n    }\n}\n\n\
+        fn lines(from: Int, to: Int) {\n    for line in from..to {\n        \
+        console.println(\"line {line} of what the program printed before it stops\")\n    }\n}\n\n\
+        fn main() {\n    console.eprintln(\"ready\")\n    let _ = console.readLine()\n    spawn detached works()\n    lines(0, 1000)\n    \
+        let _ = console.flush()\n    lines(1000, 2000)\n    \
+        console.println(\"after it\") // here\n}\n";
+    let dir = &StopHere::build("stop-unread", program);
+    std::thread::scope(|scope| {
+        for workers in ["1", "4"] {
+            scope.spawn(move || {
+                let mut stops = StopHere::start(dir, workers, Stdio::piped());
+                let mut tool = stops.stopped();
+                let _ = tool.kill();
+                let mut read = String::new();
+                stops.program.stdout.take().unwrap().read_to_string(&mut read).unwrap();
+                let lines = (0..2000).map(|line| format!("line {line} of what the program printed before it stops\n"));
+                let whole = lines.chain(["after it\n".to_string()]).collect::<String>();
+                assert!(read == whole, "{workers} workers: {} bytes of {}", read.len(), whole.len());
+            });
+        }
+    });
 }
 
 /// A replay's debugger ended by a signal ends the copies it made, and

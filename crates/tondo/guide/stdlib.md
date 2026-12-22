@@ -1059,8 +1059,9 @@ each thread says the request it works for. `why` says what holds each one up.
 A Release build that runs with `TONDO_DIAGNOSTICS=1`, on Linux, is debugged too:
 `tondo debug <pid|name>`, `attach` in an editor, or `debug_start`. A breakpoint
 stops only the task that reaches it, for 300 seconds at most, and the rest of the
-program goes on; the stack, `locals`, `print` and `children` show it as it was
-there, `next`, `step` and `finish` go on line by line, `continue`
+program goes on; what the program printed before it is out by then, unless
+nobody reads a full output; the stack, `locals`, `print` and `children` show it
+as it was there, `next`, `step` and `finish` go on line by line, `continue`
 lets it go, and `pause` gives a picture of the program. What needs probes says so.
 
 In a live build, `tondo debug app.to --live`, a condition is compiled, and
