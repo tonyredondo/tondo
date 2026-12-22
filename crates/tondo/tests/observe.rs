@@ -6144,10 +6144,28 @@ fn a_signal_asks_for_a_dump_and_dumps_show_what_grows() {
     let asked = dumps.iter().find(|d| d.to_string_lossy().contains("-quit-1.dump.json.gz"));
     let asked = asked.unwrap_or_else(|| panic!("{dumps:?}"));
     let summary = tondo(&["dump", "read", asked.to_str().unwrap(), "--json"]);
-    assert!(summary["summary"].as_str().unwrap().contains("dumped on a signal"), "{summary}");
+    let summary = summary["summary"].as_str().unwrap();
+    assert!(summary.contains("dumped on a signal"), "{summary}");
     let trend = tondo(&["dump", "trend", dir.join("dumps").to_str().unwrap(), "--json"]);
     assert!(trend["dumps"].as_u64().unwrap() >= 3, "{trend}");
-    assert_eq!(trend["held"]["rising"], true, "{trend}");
+    // What it keeps lies in the region of `main`, which `held`, the heap's
+    // alone, does not count.
+    assert_eq!(trend["regions"]["rising"], true, "{trend}");
+    let trend_text = |dumps: &str| {
+        let shown = common::command(tondo_bin).args(["dump", "trend"]).arg(dir.join(dumps)).output().unwrap();
+        String::from_utf8(shown.stdout).unwrap()
+    };
+    let text = trend_text("dumps");
+    let regions = text.lines().find(|line| line.starts_with("memory regions: ")).unwrap_or_else(|| panic!("{text}"));
+    assert!(regions.contains(", up ") && regions.ends_with(" a minute"), "{text}");
+    // A dump's summary says it too, of any dump taken while `main` ran.
+    let says_regions = |dump: &std::path::PathBuf| {
+        tondo(&["dump", "read", dump.to_str().unwrap(), "--json"])["summary"]
+            .as_str()
+            .unwrap()
+            .contains(" in regions, ")
+    };
+    assert!(dumps.iter().any(says_regions), "{dumps:?}");
     let first = trend["memory"][0]["place"].as_str().unwrap_or_else(|| panic!("{trend}"));
     assert!(first.contains("leaks.to:8"), "{trend}");
     // Tasks left behind pile up in one place too.
@@ -6200,6 +6218,10 @@ fn a_signal_asks_for_a_dump_and_dumps_show_what_grows() {
     }
     let trend = tondo(&["dump", "trend", dir.join("over").to_str().unwrap(), "--json"]);
     assert_eq!((&trend["held"]["rising"], &trend["held"]["last"]), (&json!(true), &json!(0.0)), "{trend}");
+    // Nothing of it lay in regions, and the trend says nothing of them.
+    assert_eq!(trend["regions"], Value::Null, "{trend}");
+    let text = trend_text("over");
+    assert!(text.contains("memory held: 0 B to 0 B, up ") && !text.contains("memory regions"), "{text}");
     assert_eq!(trend["tasks"]["rising"], false, "{trend}");
     // Fewer dumps than `keep` fit in the room they are given.
     let ran = common::command(dir.join("leaks"))

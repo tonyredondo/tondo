@@ -30,7 +30,9 @@ TONDO_DUMP=dumps TONDO_DUMP_WHEN=every=200ms,keep=100 ./keeps
 ```
 
 `dump_trend` compares them: what keeps growing, by the line that made it, how
-fast, and which requests grow slower and where tasks pile up.
+fast, and which requests grow slower and where tasks pile up. `held` is the
+heap's level and `regions` that of the regions, where a release build puts what
+goes when a scope ends: a leak in a scope that never ends grows there.
 
 ```mcp
 dump_trend {"dir": "dumps"}

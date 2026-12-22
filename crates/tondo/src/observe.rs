@@ -2072,6 +2072,10 @@ fn trends(dumps: &[Value]) -> Value {
         let grew = grown(&series);
         json!({ "first": series[0], "last": series[series.len() - 1], "per_minute": per_minute(grew), "rising": rose(&series) })
     };
+    // `memory.held` is the heap's alone: what regions hold is a level of its
+    // own, when they held something in a dump.
+    let in_regions = dumps.iter().any(|dump| counter(dump, "memory.regions").is_some_and(|held| held > 0.0));
+    let regions = in_regions.then(|| level("memory.regions"));
     let tasks: Vec<f64> = dumps.iter().map(|dump| dump["tasks"].as_array().map_or(0.0, |t| t.len() as f64)).collect();
     // The tasks by where they are: a leak of them is a place that fills up.
     let mut places: std::collections::BTreeMap<String, Vec<f64>> = Default::default();
@@ -2118,7 +2122,8 @@ fn trends(dumps: &[Value]) -> Value {
     let task_count = |count: f64| count as u64;
     json!({
         "program": program_name(&last["info"]), "pid": last["info"]["pid"], "dumps": dumps.len(), "seconds": seconds,
-        "held": level("memory.held"), "resident": level("os.resident"), "memory": memory, "slowing": slowing,
+        "held": level("memory.held"), "regions": regions, "resident": level("os.resident"),
+        "memory": memory, "slowing": slowing,
         "tasks": {
             "first": task_count(tasks[0]), "last": task_count(tasks[tasks.len() - 1]), "rising": rose(&tasks),
             "piling": piling,
@@ -2134,9 +2139,12 @@ fn trend_text(found: &Value) -> String {
         found["pid"],
         duration(seconds)
     );
-    for (key, title) in [("held", "memory held"), ("resident", "resident memory")] {
+    for (key, title) in [("held", "memory held"), ("regions", "memory regions"), ("resident", "resident memory")] {
         let level = &found[key];
         let number = |name: &str| level[name].as_f64().unwrap_or(0.0);
+        if level.is_null() {
+            continue;
+        }
         let goes = if level["rising"] == true {
             format!(", up {} a minute", bytes(number("per_minute")))
         } else {
@@ -3850,9 +3858,12 @@ fn summary(dump: &Value) -> String {
     let counter = |name: &str| {
         dump["counters"].as_array().into_iter().flatten().find(|c| c["name"] == name).and_then(|c| c["value"].as_f64())
     };
+    // What regions hold, which `held` does not count, when they hold something.
+    let regions = counter("memory.regions").filter(|&held| held > 0.0);
     out.push_str(&format!(
-        "memory: {} held, {} objects, {} resident\n",
+        "memory: {} held, {}{} objects, {} resident\n",
         bytes(counter("memory.held").unwrap_or(0.0)),
+        regions.map_or(String::new(), |held| format!("{} in regions, ", bytes(held))),
         counter("memory.objects").unwrap_or(0.0),
         bytes(counter("os.resident").unwrap_or(0.0))
     ));

@@ -563,7 +563,10 @@ in regions: about 1.5 MiB
 
 Two dumps a while apart answer the question about a leak: `tondo dump diff
 before.json after.json` says what grew, by place, and `tondo dump trend
-<dir>` does it over many.
+<dir>` does it over many. The trend gives the level of the heap, `memory
+held`, and that of the regions, `memory regions`, when the program has
+any: what a function that never returns keeps adding to can lie in its
+region, and grows there alone.
 
 ## A timeline: trace
 

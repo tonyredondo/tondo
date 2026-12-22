@@ -7609,7 +7609,8 @@ be seen wherever it goes, as an algorithm is made better by seeing where it make
 and that the two be told apart. A benchmark's row says `0 allocs/op +21845 in regions`, and the
 bytes alike; a memory profile has `region_objects` and `region_space`; the counters have
 `memory.regions`, `memory.regions_kept` and `memory.region_allocations`; and a dump says what
-regions hold, by site. `testing.allocations` counts both, as what it guards is how much a
+regions hold, by site. A dump's summary and the trend over many give the level of the regions
+beside the heap's, as a cache that `main` fills can lie in its region and leave `held` flat. `testing.allocations` counts both, as what it guards is how much a
 function allocates, which does not change when the optimizer moves a value from the heap to a
 region; `testing.heapAllocations` counts the heap alone, the row's `allocs/op`. The table against
 Go keeps its column of the heap, which compares with Go's, and Tondo's figure in regions beside
