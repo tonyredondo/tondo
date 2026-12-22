@@ -77,7 +77,10 @@ fn transfer(db: sql.Database, from: Int, to: Int, amount: Int): !sql.SqlError {
   the inner database until it ends.
 - Success commits. Failure, cancellation, a deadline or a panic starts a
   rollback with five seconds of its own. If a commit is uncertain, check
-  the result before trying again. The pool discards that connection. If
+  the result before trying again. The pool discards that connection. In
+  PostgreSQL a statement that failed spoils its transaction, so committing
+  after catching the error fails and leaves nothing: catch it around a
+  nested transaction instead. If
   an in-memory SQLite database loses its only connection, open a new
   database. The old handle keeps reporting `ErrorKind.Connection`.
 - If middleware fails after a confirmed commit, the error keeps its kind

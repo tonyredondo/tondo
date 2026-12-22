@@ -231,7 +231,7 @@ fn Postgres.run(self, statement: Statement): Outcome ! SqlError {
     // Without parameters, a statement that writes may be several, as a
     // migration is: the simple protocol runs them.
     if statement.parameters.isEmpty() and not statement.operation.reads() {
-        return self.simple(statement.text)?
+        return self.simple(statement)?
     }
     let kept = self.prepared.get(statement.text)
     let prepared = match kept {
@@ -280,14 +280,25 @@ fn Postgres.settle(self): !SqlError {
     }
 }
 
-fn Postgres.simple(self, text: String): Outcome ! SqlError {
-    self.wire.send(framed('Q', cstring(text)))?
+fn Postgres.simple(self, statement: Statement): Outcome ! SqlError {
+    self.wire.send(framed('Q', cstring(statement.text)))?
     var affected = 0
     var failure: SqlError? = none
     for {
         let (kind, body) = self.next()?
         match kind {
-            'C' => affected += affectedBy(cstringOf(body))
+            'C' => {
+                let tag = cstringOf(body)
+                affected += affectedBy(tag)
+                // The server answers so to the COMMIT of a transaction one
+                // of whose statements failed, and it is no error of its own.
+                if statement.operation == Operation.Commit and tag == "ROLLBACK" {
+                    failure = SqlError.of(
+                        ErrorKind.Other,
+                        "the server rolled the transaction back, because one of its statements had failed",
+                    )
+                }
+            }
             'E' => if failure.isNone() {
                 failure = postgresError(body, connecting: false)
             }

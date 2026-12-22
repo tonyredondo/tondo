@@ -165,6 +165,20 @@ fn main(): !sql.SqlError {
     }
     console.println("{crashed.isErr()} {count(db)?} {db.queryOne[String]("SELECT name FROM users WHERE id = {1}")?}")
 
+    if postgres {
+        // The server answers ROLLBACK to a COMMIT after an error the
+        // callback handled, which is no error of the protocol.
+        let spoiled = db.transaction((tx): !sql.SqlError {
+            _ = tx.execute("DELETE FROM users")?
+            assert(tx.execute("SELEC 1").isErr())
+        })
+        match spoiled {
+            ok(_) => panic("a rolled back transaction succeeded")
+            err(error) => assert(error.kind == sql.ErrorKind.Other and error.message.contains("rolled"), "{error}")
+        }
+        assert(count(db)? == 2)
+    }
+
     var group = Group[Int]()
     for index in 0..20 {
         group.add(spawn plus(db, index))
