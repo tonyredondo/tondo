@@ -4157,7 +4157,7 @@ informa el pánico, ejecuta los `defer` pendientes de esa tarea y cancela todas
 las demás (11.15),
 que ejecutan los suyos al llegar a su siguiente espera. El proceso termina
 cuando la tarea principal y las demás han acabado, o a los cinco segundos si
-alguna sigue calculando sin esperar. Los cinco segundos cuentan desde el
+alguna no ha acabado. Los cinco segundos cuentan desde el
 pánico, también para los `defer` de la tarea que lo tuvo, y son los mismos
 para todas. Un `within` en el que entra un `defer` tiene todo su plazo
 (11.15), también más allá de esos cinco segundos y mientras espera a que
