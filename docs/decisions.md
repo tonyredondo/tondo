@@ -16086,8 +16086,8 @@ the parameters its types hold; a list of what is new carries it to the
 callers. The error is at the call that gives the type that cannot be, with a
 note for each function on the way to the one that asks.
 
-Where a use does not say which body runs, the need is written, and an error
-says where and what: a type parameter of an `impl`, of a trait or of a trait's
+Where a use does not say which body runs, the need is written (decision 496),
+and an error says where and what: a type parameter of an `impl`, of a trait or of a trait's
 method, and `Self` in a method's default. An `impl` result has what it
 publishes and no more, as 12.8 says. A function value needs nothing special:
 the types are known where the function is named. The function of

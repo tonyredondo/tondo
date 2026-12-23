@@ -7248,6 +7248,10 @@ genérica y de las funciones a las que llama, aunque las use como valores. Los
 propaga a quien la usa y comprueba cada sustitución concreta. Los requisitos
 deducidos forman parte de la firma pública igual que los escritos.
 
+Donde el uso no dice qué cuerpo se ejecuta, el requisito se escribe: en los
+parámetros de un `impl`, de un trait y de sus métodos. Un resultado opaco
+cumple solo las capacidades que publica (12.8). Omitirlo es `E1105`.
+
 ### 16.14 Tareas, threads y estado compartido
 
 Las tareas creadas por `spawn` (11.11) se reparten entre varios threads del
