@@ -575,7 +575,7 @@ pub unsafe extern "C" fn tondo_rt_channel_offer(sender: *mut SenderObject, value
         let mut waiter = Waiter::new(Arc::as_ptr(&blocked), 0, value);
         c.sending.push(&mut waiter);
         unlock(&c.lock);
-        if blocked.block_on_task() == CANCELLED {
+        if blocked_in(SENDING, c as *const ChannelObject as usize, || blocked.block_on_task()) == CANCELLED {
             lock(&c.lock);
             c.sending.remove(&mut waiter);
             unlock(&c.lock);
@@ -1004,7 +1004,7 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
             }
         }
         unlock_all(locks);
-        let won = wait.block_on_task();
+        let won = blocked_in(SELECT, counted(cases), || wait.block_on_task());
         // Leave every queue the wait is still in.
         lock_all(locks);
         for (index, case) in cases.iter().enumerate() {
@@ -1057,6 +1057,37 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
         gave.go_on();
         won as i64
     }
+}
+
+/// How many of the operations of a `select` are of each kind, a byte for
+/// each kind, for a tool to say what the task waits for: the operations are
+/// on its stack, where another thread cannot read them.
+fn counted(cases: &[Case]) -> usize {
+    cases.iter().fold(0, |counts, case| match counts >> (case.kind * 8) & 0xff {
+        0xff => counts,
+        _ => counts + (1 << (case.kind * 8)),
+    })
+}
+
+/// What a task in a `select` waits for, in words, from what `counted` gave:
+/// also a wait with a timeout, which is one of two operations.
+pub(crate) fn awaited(counts: usize) -> String {
+    let kinds = [
+        (RECEIVE, "a value of a channel", "a value of one of", "channels"),
+        (SEND, "room in a channel", "room in one of", "channels"),
+        (WAIT, "a task to end", "the end of one of", "tasks"),
+        (NEXT, "the next task of a group", "the next task of one of", "groups"),
+        (SLEEP, "a time", "the first of", "times"),
+    ];
+    let parts: Vec<String> = kinds
+        .iter()
+        .filter_map(|(kind, one, some, of)| match counts >> (kind * 8) & 0xff {
+            0 => None,
+            1 => Some(one.to_string()),
+            count => Some(format!("{some} {count} {of}")),
+        })
+        .collect();
+    parts.join(" or ")
 }
 
 /// Completes one operation of a `select` if it is ready, with its object

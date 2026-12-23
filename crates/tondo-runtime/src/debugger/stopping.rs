@@ -2621,7 +2621,7 @@ pub(crate) fn waited(task: u64, waited: std::time::Duration) {
         Some((JOIN, object)) => {
             crate::tasks::joined(object).map_or("for a task to end".into(), |t| format!("for task {t} to end"))
         }
-        _ => "in a wait".to_string(),
+        _ => waits_for(task).map_or("in a wait".into(), |(text, _)| format!("for {text}")),
     };
     stop_here(format!("waited {} ms {what}", waited.as_millis()));
 }
@@ -2685,9 +2685,12 @@ pub(super) fn stop_here(why: String) -> bool {
 }
 
 /// What a task waits for, in words, and the tasks that keep it waiting:
-/// those that hold the lock it wants, or the one it waits to finish.
+/// those that hold the lock it wants, or that it waits to finish, each of
+/// which must do its part.
 pub(crate) fn waits_for(task: u64) -> Option<(String, Vec<u64>)> {
-    use crate::tasks::{JOIN, LOCK, PLACE, RECEIVING, SENDING};
+    use crate::tasks::{
+        BARRIER, CHANGE, GROUP, GROUP_NEXT, INITIAL, JOIN, LOCK, PERMIT, PLACE, RECEIVING, SELECT, SENDING,
+    };
     let (kind, object) = crate::tasks::blocked_of(task)?;
     let filled = |object: usize| {
         let (count, capacity) = crate::tasks::channel_fill(object);
@@ -2710,36 +2713,71 @@ pub(crate) fn waits_for(task: u64) -> Option<(String, Vec<u64>)> {
             Some(joined) => (format!("task {joined} to end"), vec![joined]),
             None => ("a task to end".to_string(), Vec::new()),
         },
+        SELECT => (crate::tasks::awaited(object), Vec::new()),
+        GROUP | GROUP_NEXT => {
+            let left = crate::tasks::grouped(object);
+            let next = if kind == GROUP_NEXT && left.len() > 1 { "the first of " } else { "" };
+            let text = format!("{next}{} of a group to end", counted(&left));
+            // Any of them may be the next to end, and none keeps it alone.
+            (text, if next.is_empty() { left } else { Vec::new() })
+        }
+        PERMIT => ("a permit of a semaphore, all taken".to_string(), Vec::new()),
+        BARRIER => {
+            let (arrived, parties) = crate::sync::barrier_fill(object);
+            (format!("a barrier that {arrived} of {parties} tasks reached"), Vec::new())
+        }
+        CHANGE => ("a std.sync value to change, in `updateWhen`".to_string(), Vec::new()),
+        INITIAL => match crate::contexts::computing(object) {
+            (name, Some(task)) => (format!("the initial value of `{name}`, which task {task} computes"), vec![task]),
+            (name, None) => (format!("the initial value of `{name}`"), Vec::new()),
+        },
         _ => return None,
     })
 }
 
-/// A cycle of tasks that wait for each other, through locks and joins, in
-/// words: a deadlock's cause.
+/// Some tasks by their numbers, the first of many.
+fn counted(tasks: &[u64]) -> String {
+    const SHOWN: usize = 5;
+    let ids: Vec<String> = tasks.iter().take(SHOWN).map(u64::to_string).collect();
+    match tasks {
+        [] => "the tasks".to_string(),
+        [one] => format!("task {one}"),
+        _ if tasks.len() > SHOWN => format!("tasks {} and {} more", ids.join(", "), tasks.len() - SHOWN),
+        _ => format!("tasks {} and {}", ids[..ids.len() - 1].join(", "), ids[ids.len() - 1]),
+    }
+}
+
+/// A cycle of tasks that wait for each other, through locks, joins and
+/// groups, in words: a deadlock's cause.
 pub(crate) fn cycle(tasks: &[u64]) -> Option<String> {
     // From the lowest task, so that the same cycle reads the same.
     let mut tasks = tasks.to_vec();
     tasks.sort_unstable();
-    let edges: Vec<(u64, String, Vec<u64>)> =
-        tasks.iter().filter_map(|&t| waits_for(t).map(|(text, on)| (t, text, on))).collect();
-    for &(start, ..) in &edges {
-        let mut path = vec![start];
-        let mut at = start;
-        while let Some((_, _, on)) = edges.iter().find(|(t, ..)| *t == at) {
-            let Some(&next) = on.first() else { break };
-            if next == start {
-                let told: Vec<String> = path
-                    .iter()
-                    .filter_map(|t| edges.iter().find(|(e, ..)| e == t))
-                    .map(|(t, text, _)| format!("task {t} waits for {text}"))
-                    .collect();
+    let edges: std::collections::BTreeMap<u64, (String, Vec<u64>)> =
+        tasks.iter().filter_map(|&t| waits_for(t).map(|waits| (t, waits))).collect();
+    // Each path from a task, as far as a task seen before: one on the path
+    // closes a cycle. With no recursion, as this runs on any stack.
+    let mut seen = std::collections::BTreeSet::new();
+    for &start in edges.keys() {
+        let mut path = vec![(start, 0)];
+        seen.insert(start);
+        while let Some((at, tried)) = path.last_mut() {
+            let next = edges.get(at).and_then(|(_, on)| on.get(*tried)).copied();
+            *tried += 1;
+            let Some(next) = next else {
+                path.pop();
+                continue;
+            };
+            if let Some(from) = path.iter().position(|&(t, _)| t == next) {
+                let mut cycle: Vec<u64> = path[from..].iter().map(|&(t, _)| t).collect();
+                let lowest = cycle.iter().enumerate().min_by_key(|(_, t)| **t).map_or(0, |(i, _)| i);
+                cycle.rotate_left(lowest);
+                let told: Vec<String> = cycle.iter().map(|t| format!("task {t} waits for {}", edges[t].0)).collect();
                 return Some(told.join("; "));
             }
-            if path.contains(&next) {
-                break;
+            if seen.insert(next) {
+                path.push((next, 0));
             }
-            path.push(next);
-            at = next;
         }
     }
     None

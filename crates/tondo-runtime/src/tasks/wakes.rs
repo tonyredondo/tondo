@@ -123,6 +123,13 @@ pub(crate) fn waiting_on(kind: u8) -> &'static str {
         SENDING => "room in a channel",
         JOIN => "a task",
         PLACE => "a place of a tasks.limit",
+        SELECT => "the first of several things",
+        GROUP => "the tasks of a group",
+        GROUP_NEXT => "the next task of a group",
+        PERMIT => "a permit of a semaphore",
+        BARRIER => "a barrier",
+        CHANGE => "a change of a value",
+        INITIAL => "a context's initial value",
         _ => "time or input",
     }
 }

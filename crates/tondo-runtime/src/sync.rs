@@ -2,7 +2,10 @@
 //! park tasks instead of blocking threads, semaphores and barriers.
 
 use super::cycles::{self, Kind, Taken, Visit, Visitor};
-use super::tasks::{CANCELLED, Claim, Task, Wait, current, deliver_all, lock, stops, stops_task, unlock};
+use super::tasks::{
+    BARRIER, CANCELLED, CHANGE, Claim, LOCK, PERMIT, Task, Wait, blocked_in, current, deliver_all, lock, stops,
+    stops_task, unlock,
+};
 use super::{LIVE_OBJECTS, Release, Str};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -470,7 +473,7 @@ unsafe fn waited(object: *mut SyncObject, task: *mut Task, mode: u8, location: *
         }
         unlock(&o.queue);
         super::debugger::lock_taken(object as usize);
-        match super::tasks::blocked_in(super::tasks::LOCK, object as usize, || wait.block_on_task()) {
+        match blocked_in(LOCK, object as usize, || wait.block_on_task()) {
             CANCELLED => {
                 lock(&o.queue);
                 o.waiting.retain(|&(w, ..)| w != Arc::as_ptr(&wait));
@@ -677,7 +680,7 @@ pub unsafe extern "C" fn tondo_rt_sync_await(guard: usize) -> usize {
         if !delay.is_zero() {
             super::profiling::contended(delay);
         }
-        if wait.block_on_task() == CANCELLED {
+        if blocked_in(CHANGE, object as usize, || wait.block_on_task()) == CANCELLED {
             lock(&o.queue);
             o.changes.retain(|&w| w != Arc::as_ptr(&wait));
             unlock(&o.queue);
@@ -820,7 +823,7 @@ pub unsafe extern "C" fn tondo_rt_semaphore_acquire(
         let wait = Wait::new();
         s.waiting.push_back(Arc::as_ptr(&wait));
         unlock(&s.lock);
-        if wait.block_on_task() == CANCELLED {
+        if blocked_in(PERMIT, semaphore as usize, || wait.block_on_task()) == CANCELLED {
             lock(&s.lock);
             s.waiting.retain(|&w| w != Arc::as_ptr(&wait));
             unlock(&s.lock);
@@ -928,7 +931,7 @@ pub unsafe extern "C" fn tondo_rt_barrier_wait(barrier: *mut BarrierObject) -> u
         let wait = Wait::new();
         b.arrived.push(Arc::as_ptr(&wait));
         unlock(&b.lock);
-        if wait.block_on_task() == CANCELLED {
+        if blocked_in(BARRIER, barrier as usize, || wait.block_on_task()) == CANCELLED {
             lock(&b.lock);
             b.arrived.retain(|&w| w != Arc::as_ptr(&wait));
             unlock(&b.lock);
@@ -936,6 +939,13 @@ pub unsafe extern "C" fn tondo_rt_barrier_wait(barrier: *mut BarrierObject) -> u
         }
         0
     }
+}
+
+/// How many tasks of the round wait at the barrier `object`, and how many
+/// it needs, for a tool to say.
+pub(crate) fn barrier_fill(object: usize) -> (usize, usize) {
+    let barrier = unsafe { &*(object as *const BarrierObject) };
+    (barrier.arrived.len(), barrier.parties)
 }
 
 #[unsafe(no_mangle)]

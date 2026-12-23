@@ -513,7 +513,7 @@ pub fn serve(builds: Builds) -> Result<(), String> {
                     { "filter": "spawn", "label": "Task Starts", "description": "Stop a task at its first line", "default": false },
                     { "filter": "send", "label": "Channel Sends", "description": "Stop a task as it sends on a channel", "default": false },
                     { "filter": "receive", "label": "Channel Receives", "description": "Stop a task as it receives from a channel", "default": false },
-                    { "filter": "wait", "label": "Long Waits", "description": "Stop a task that waited long for a lock, a channel or a task", "default": false,
+                    { "filter": "wait", "label": "Long Waits", "description": "Stop a task that waited long for something of the program's, as a lock, a channel or a task", "default": false,
                       "supportsCondition": true, "conditionDescription": "Milliseconds, 100 by default" }
                 ],
                 }))

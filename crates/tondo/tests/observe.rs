@@ -7947,6 +7947,96 @@ fn a_dump_keeps_each_task_s_waits_and_wakes() {
     assert!(!text.contains("its last waits and wakes"), "{text}");
 }
 
+/// `blocked` lists a task in any wait for something of the program's, not
+/// only for a lock, a channel, a task or a place of a limit, and says what
+/// each waits for, and which task computes a context's initial value.
+#[test]
+fn blocked_says_what_each_kind_of_wait_is_for() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("blocked-kinds");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Each function waits for a thing that does not come, until the program
+    // ends at a line of its input.
+    let waits = "import std.console\nimport std.sync\nimport std.time\n\n\
+        context Shared = {\n    opened: sync.Mutex[Bool] = sync.Mutex(false)\n    size: Int = measured()\n}\n\n\
+        fn measured(): Int {\n    Shared.opened.updateWhen((open) { open }, (_) {})\n    1\n}\n\n\
+        fn reads() {\n    _ = Shared.size\n}\n\n\
+        fn acquires(places: sync.Semaphore) {\n    _ = places.acquire()\n}\n\n\
+        fn meets(meeting: sync.Barrier) {\n    meeting.wait()\n}\n\n\
+        fn receives(values: Receiver[Int]) {\n    _ = values.receive()\n}\n\n\
+        fn chooses(values: Receiver[Int], others: Receiver[Int]) {\n    select {\n        \
+        let _ = values.receive() => {}\n        let _ = others.receive() => {}\n        \
+        time.sleep(time.minutes(60)) => {}\n    }\n}\n\n\
+        fn waitsAll(values: Receiver[Int]) {\n    var group = Group[Unit]()\n    \
+        group.add(spawn receives(values))\n    group.add(spawn receives(values))\n    \
+        group.wait()\n}\n\n\
+        fn waitsNext(values: Receiver[Int]) {\n    var group = Group[Unit]()\n    \
+        group.add(spawn receives(values))\n    group.add(spawn receives(values))\n    \
+        _ = group.next()\n}\n\n\
+        fn main() {\n    let (_sender, values) = channel[Int]()\n    let places = sync.Semaphore(1)\n    \
+        let _taken = places.acquire()\n    spawn detached reads()\n    spawn detached reads()\n    spawn detached acquires(places)\n    \
+        spawn detached meets(sync.Barrier(3))\n    spawn detached chooses(values, values)\n    \
+        spawn detached waitsAll(values)\n    spawn detached waitsNext(values)\n    console.println(\"ready\")\n    \
+        _ = console.flush()\n    _ = console.readLine()\n}\n";
+    std::fs::write(dir.join("kinds.to"), waits).unwrap();
+    let tondo_bin = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo_bin).args(["build", "kinds.to", "--output", "kinds"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut child = Started::new(
+        common::command(dir.join("kinds"))
+            .env("TONDO_DIAGNOSTICS", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+    assert_eq!(line, "ready\n");
+    let pid = child.id().to_string();
+    let last = std::cell::RefCell::new(String::new());
+    // The function that waits, and what its line ends with, less the
+    // numbers of the tasks, which their start decides.
+    let expected = [
+        ("measured", "for a std.sync value to change, in `updateWhen`"),
+        ("reads", "for the initial value of `Shared.size`, which task # computes"),
+        ("acquires", "for a permit of a semaphore, all taken"),
+        ("meets", "for a barrier that 1 of 3 tasks reached"),
+        ("chooses", "for a value of one of 2 channels or a time"),
+        ("waitsAll", "for tasks # and # of a group to end"),
+        ("waitsNext", "for the first of tasks # and # of a group to end"),
+    ];
+    let asking = || {
+        let asked = common::command(tondo_bin).args(["blocked", &pid]).output().unwrap();
+        let said = String::from_utf8_lossy(&asked.stdout).into_owned();
+        last.replace(said.clone());
+        let all = expected.iter().all(|(function, end)| {
+            said.lines().any(|line| {
+                let words: Vec<&str> = line.split(' ').collect();
+                let plain: Vec<&str> = words
+                    .iter()
+                    .enumerate()
+                    .map(|(at, word)| match word.parse::<u64>() {
+                        Ok(_) if at > 0 && ["task", "tasks"].contains(&words[at - 1]) => "#",
+                        Ok(_) if at > 1 && words[at - 1] == "and" => "#",
+                        _ => word,
+                    })
+                    .collect();
+                line.contains(&format!(" in {function} ")) && plain.join(" ").ends_with(end)
+            })
+        });
+        all.then_some(())
+    };
+    until_showing("each task's wait", asking, || last.borrow().clone());
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"\n").unwrap();
+    let ended = until("the program's end", || child.try_wait().unwrap());
+    assert!(ended.success(), "{ended}");
+}
+
 #[test]
 fn a_dump_says_who_waits_for_whom() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {

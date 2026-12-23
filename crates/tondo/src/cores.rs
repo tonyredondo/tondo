@@ -1055,6 +1055,14 @@ impl Task {
             2 => "a value of a channel",
             3 => "room in a channel",
             4 => "a task to end",
+            5 => "a place of a tasks.limit",
+            6 => "the first of several things",
+            7 => "the tasks of a group to end",
+            8 => "the next task of a group to end",
+            9 => "a permit of a semaphore",
+            10 => "a barrier",
+            11 => "a std.sync value to change",
+            12 => "a context's initial value",
             _ => return None,
         };
         Some(json!({ "for": what, "on": [], "object": format!("{:#x}", self.blocked.1), "ms": 0 }))

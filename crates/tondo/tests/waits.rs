@@ -234,8 +234,8 @@ fn a_wait_for_another_task_accounts_for_its_interruption() {
     // finish(join, true) waits even when cancelled.
     let mut callers = vec![
         ("tondo_rt_join_wait", "finish(join, false)"),
-        ("tondo_rt_group_next", "group_block(g)"),
-        ("tondo_rt_group_settle", "group_block(g)"),
+        ("tondo_rt_group_next", "group_block(g, GROUP_NEXT)"),
+        ("tondo_rt_group_settle", "group_block(g, GROUP)"),
         ("tondo_rt_spawn", "take_places()"),
     ];
     let mut helpers = vec!["finish", "group_block", "taken"];

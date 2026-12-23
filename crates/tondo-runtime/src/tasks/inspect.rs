@@ -498,6 +498,18 @@ pub(crate) const RECEIVING: u8 = 2;
 pub(crate) const SENDING: u8 = 3;
 pub(crate) const JOIN: u8 = 4;
 pub(crate) const PLACE: u8 = 5;
+/// The first of several operations, which its object counts by kind
+/// (`channels::counted`).
+pub(crate) const SELECT: u8 = 6;
+/// Every task of a group, and the next of one to end.
+pub(crate) const GROUP: u8 = 7;
+pub(crate) const GROUP_NEXT: u8 = 8;
+pub(crate) const PERMIT: u8 = 9;
+pub(crate) const BARRIER: u8 = 10;
+/// A change of a cell's value, in `updateWhen`.
+pub(crate) const CHANGE: u8 = 11;
+/// The initial value of a field of a context, which another task computes.
+pub(crate) const INITIAL: u8 = 12;
 
 /// Blocks the running task as `block` does, on `object` of the kind
 /// `kind`, which the debugger shows while it waits.
@@ -564,6 +576,19 @@ pub(crate) fn holders(object: usize) -> Vec<(u64, bool, String)> {
 pub(crate) fn joined(object: usize) -> Option<u64> {
     let all: Vec<*mut Task> = tasks().iter().map(|&t| t as *mut Task).collect();
     all.into_iter().map(|t| unsafe { &*t }).find(|t| t.join as usize == object).map(|t| t.id)
+}
+
+/// The tasks of the group `object` that have not ended.
+pub(crate) fn grouped(object: usize) -> Vec<u64> {
+    // A task holds its join for as long as it is among these.
+    let all = tasks();
+    let joins = all.iter().map(|&t| unsafe { ((*(t as *mut Task)).id, (*(t as *mut Task)).join.as_ref()) });
+    let mut out: Vec<u64> = joins
+        .filter(|(_, join)| join.is_some_and(|j| j.group as usize == object && !j.done))
+        .map(|(id, _)| id)
+        .collect();
+    out.sort_unstable();
+    out
 }
 
 /// How many values the channel `object` holds, and how many it takes,

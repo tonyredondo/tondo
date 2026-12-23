@@ -221,12 +221,13 @@ pub(super) unsafe fn group_completed(group: *mut GroupObject, index: usize) -> O
 }
 
 /// Waits, with the group locked, until a task finishes; returns locked,
-/// and false if the waiting task is cancelled.
-pub(super) unsafe fn group_block(g: &mut GroupObject) -> bool {
+/// and false if the waiting task is cancelled. `kind` says whether it waits
+/// for every task (`GROUP`) or for the next (`GROUP_NEXT`).
+pub(super) unsafe fn group_block(g: &mut GroupObject, kind: u8) -> bool {
     let wait = Wait::new();
     g.waiter = Some((Arc::as_ptr(&wait), 0));
     unlock(&g.lock);
-    let fired = wait.block_on_task();
+    let fired = blocked_in(kind, g as *const GroupObject as usize, || wait.block_on_task());
     lock(&g.lock);
     if g.waiter.is_some_and(|(w, _)| w == Arc::as_ptr(&wait)) {
         g.waiter = None;
@@ -289,7 +290,7 @@ pub unsafe extern "C" fn tondo_rt_group_next(group: *mut GroupObject, out: *mut 
                 gave.go_on();
                 return found as u8;
             }
-            if stops() || !group_block(g) {
+            if stops() || !group_block(g, GROUP_NEXT) {
                 unlock(&g.lock);
                 crate::panics::start_noted();
                 return 0;
@@ -347,7 +348,7 @@ pub unsafe extern "C" fn tondo_rt_group_settle(group: *mut GroupObject, on_error
                 unlock(&g.lock);
                 return -1;
             }
-            if !group_block(g) {
+            if !group_block(g, GROUP) {
                 unlock(&g.lock);
                 crate::panics::start_noted();
                 return -2;

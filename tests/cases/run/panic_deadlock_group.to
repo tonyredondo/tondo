@@ -1,0 +1,40 @@
+// A deadlock through a group: `main` holds a lock while it waits for the
+// tasks of a group, and one of them wants that lock. The report follows
+// each task of the group, not only the first, which waits for something
+// else, and says which waits for which.
+
+import std.sync
+
+fn receives(gate: Receiver[Int]) {
+    _ = gate.receive()
+}
+
+fn adds(count: sync.Mutex[Int], going: Receiver[Bool]) {
+    _ = going.receive()
+    count.update(
+        (n) {
+            n += 1
+        },
+    )
+}
+
+fn main() {
+    let count = sync.Mutex(0)
+    let (sender, gate) = channel[Int]()
+    let (go, going) = channel[Bool](1)
+    var group = Group[Unit]()
+    group.add(spawn receives(gate))
+    group.add(spawn adds(count, going))
+    count.update(
+        (n) {
+            go.send(true)
+            group.wait()
+            n += 1
+        },
+    )
+    sender.close()
+}
+
+// expect-panic: P0013
+// expect-stderr: panic[P0013]: deadlock: every task waits and none of them can wake the others
+// expect-stderr: task 1 waits for tasks 2 and 3 of a group to end; task 3 waits for a std.sync lock task 1 holds, taken at panic_deadlock_group.to:28:5

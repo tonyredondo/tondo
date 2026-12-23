@@ -16155,3 +16155,24 @@ wait ends and its `defer`s run.
 
 `http_stop_websocket.to` stops a server with a handler that ends within the
 grace, and with one that does not.
+
+## `tondo blocked` lists every wait for something of the program's
+
+`tondo blocked` listed a task that waits for a lock, a channel, a task or a
+place of a `tasks.limit`. One that hung in a `select`, a group, a semaphore, a
+barrier, an `updateWhen` or a context's initial value was in a dump alone,
+and a program that hung there showed nothing. Each now says what it waits
+for, as the wait marks its task: how many channels, tasks or times a `select`
+has, which tasks of a group are left, how many reached a barrier, and which
+task computes the initial value.
+
+- A `select`'s operations are on its task's stack, where another thread may
+  not read them, so its mark is a count of each kind.
+- A wait for time or for input stays out, as nothing in the program holds it.
+- A deadlock's report follows a cycle through any of the tasks that hold one
+  up, where it followed the first: through a group whose first task waits
+  for something else, too.
+- `break on wait` stops at these waits as well, as it goes by the same mark.
+
+`blocked_says_what_each_kind_of_wait_is_for` and `panic_deadlock_group.to`
+hold them.

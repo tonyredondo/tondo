@@ -113,7 +113,8 @@ break <place> request <text> ...                the same in the tasks of a reque
 break <place> ... capture                       capture the stack and the bindings there, and go on: a running
                                                 server's state, without stopping it (hits 1: the first time only)
 break on spawn|send|receive|wait <ms>           stop a task as it starts, sends or receives on a channel, or once
-                                                it waited longer than that for a lock, a channel or a task
+                                                it waited longer than that for something of the program's, as a
+                                                lock, a channel or a task
 freeze <task>, thaw <task>                      the task stays held while the others go on, or goes on again
 retainers <path>                                what keeps a value of the heap alive: the stacks that point to it,
                                                 and the shortest chains of objects from a stack to it

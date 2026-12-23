@@ -72,7 +72,7 @@ impl Computed {
     /// the others wait; none if computing it failed, panicked or was
     /// cancelled, which the next read tries again.
     fn value(&self, location: *const Str) -> Option<*mut RefHeader> {
-        use crate::tasks::{CANCELLED, Wait, current_id, deliver_all};
+        use crate::tasks::{CANCELLED, INITIAL, Wait, blocked_in, current_id, deliver_all};
         let me = current_id();
         loop {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -88,7 +88,8 @@ impl Computed {
                     let wait = Wait::new();
                     waiting.push(wait.clone());
                     drop(state);
-                    if wait.block_on_task() == CANCELLED {
+                    let field = self as *const Computed as usize;
+                    if blocked_in(INITIAL, field, || wait.block_on_task()) == CANCELLED {
                         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                         if let State::Computing { waiting, .. } = &mut *state {
                             waiting.retain(|other| !Arc::ptr_eq(other, &wait));
@@ -112,6 +113,19 @@ impl Computed {
             }
         }
     }
+}
+
+/// The name of the field whose initial value a task waits for, by the object
+/// it is blocked on (`INITIAL`), and the task that computes it, where its
+/// state is free to read: a dump of a crash waits for no lock.
+pub(crate) fn computing(object: usize) -> (&'static str, Option<u64>) {
+    // The fields of a program's contexts live as long as it does.
+    let computed = unsafe { &*(object as *const Computed) };
+    let task = computed.state.try_lock().ok().and_then(|state| match &*state {
+        State::Computing { task, .. } => Some(*task),
+        _ => None,
+    });
+    (&computed.name, task)
 }
 
 /// A `with` that changed fields of a context, for the tools (toolchain
