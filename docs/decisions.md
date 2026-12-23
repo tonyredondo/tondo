@@ -15981,3 +15981,20 @@ collector's cells, may then go in another order in the replay.
   for nothing to remember where one is made, and none of them is large.
 - Refusing hash maps in the whole runtime, with a lint, was not taken:
   those the program's own work makes are the same in both.
+
+## The code after a `recover` is reached from anywhere in its block
+
+The analysis of what has moved took the block of a `recover` as any other: the
+state after it was the state at its end. A block that never ends, as
+`recover { panic("x") }`, left none, and the rest of the function was taken as
+code no way reaches: no use of a moved value was refused there, and no move
+was told to the lowering, so a channel closed later in a debug build than in a
+release one. A value that the block had moved before it panicked could be used
+after it: safe code that sent on such a `Sender` ended in a fault. So did one
+that a block moved back only past the place where it panicked.
+
+What the block gave away, anywhere in it, may be gone in the code after it,
+and what was gone before it may still be, as the block stops where a panic
+finds it. A `within` that catches its deadline is the same. It is `E1401`, as
+on any other way that joins, and the rule of 8.10 that asks for it is the one
+already written: a binding is there on every way that reaches its use.

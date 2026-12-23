@@ -1,0 +1,192 @@
+// A `recover`, or a `within` that catches its deadline, goes on after
+// whatever place its block stopped at: what the block gave away may be
+// gone there, even when the block never ends, and what it gave back may
+// not be back. The code after it is checked as any other.
+import std.console
+import std.time
+
+fn risky(n: Int): Int {
+    if n > 0 {
+        panic("stopped")
+    }
+    n
+}
+
+fn sent(out: Sender[Int]) {
+    out.send(1)
+}
+
+// Moved into what the block starts or calls.
+fn handedOn() {
+    let (task, _) = channel[Int](2)
+    let started =
+        recover {
+            spawn detached sent(task)
+            panic("stopped")
+        }
+    task.send(2)
+    let (held, _) = channel[Int](2)
+    let called =
+        recover {
+            let send = () {
+                _ = held
+            }
+            send()
+            panic("stopped")
+        }
+    held.send(2)
+    let (late, _) = channel[Int](2)
+    let deferred =
+        recover {
+            defer {
+                _ = late
+            }
+            panic("stopped")
+        }
+    late.send(2)
+    console.println("{started.isErr()} {called.isErr()} {deferred.isErr()}")
+}
+
+// Gone after the inner `recover`, and after the outer one.
+fn nested() {
+    let (inner, _) = channel[Int](2)
+    let (outer, _) = channel[Int](2)
+    let caught =
+        recover {
+            let first =
+                recover {
+                    _ = inner
+                    panic("stopped")
+                }
+            inner.send(1)
+            _ = outer
+            panic("{first.isErr()}")
+        }
+    inner.send(2)
+    outer.send(2)
+    console.println("{caught.isErr()}")
+}
+
+// The next turn finds what this one's block moved.
+fn turns() {
+    let (turn, _) = channel[Int](2)
+    for n in 0..2 {
+        turn.send(n)
+        let caught =
+            recover {
+                _ = turn
+                panic("stopped")
+            }
+        console.println("{caught.isErr()}")
+    }
+}
+
+// The ways out of the block other than its end.
+fn returns(n: Int): Int {
+    let (left, _) = channel[Int](2)
+    let caught =
+        recover {
+            _ = left
+            return risky(n)
+        }
+    left.send(1)
+    if caught.isErr() { 1 } else { 0 }
+}
+
+fn breaks(n: Int) {
+    let (out, _) = channel[Int](2)
+    for {
+        let caught =
+            recover {
+                _ = out
+                _ = risky(n)
+                break
+            }
+        console.println("{caught.isErr()}")
+        break
+    }
+    out.send(1)
+}
+
+fn fails(text: String): Int? {
+    let (tried, _) = channel[Int](2)
+    let caught =
+        recover {
+            _ = tried
+            let n = Int.parse(text).ok()?
+            risky(n)
+        }
+    tried.send(1)
+    caught.ok()
+}
+
+// A closure's captures are followed as its bindings are.
+fn captured() {
+    let (kept, _) = channel[Int](2)
+    let send = () {
+        let caught =
+            recover {
+                _ = kept
+                panic("stopped")
+            }
+        kept.send(1)
+        console.println("{caught.isErr()}")
+    }
+    send()
+}
+
+fn main() {
+    handedOn()
+    nested()
+    turns()
+    console.println("{returns(1)} {fails("1")}")
+    breaks(1)
+    captured()
+    let (a, inbox) = channel[Int](2)
+    let caught =
+        recover {
+            _ = a
+            panic("stopped")
+        }
+    a.send(1)
+    var (b, other) = channel[Int](2)
+    _ = b
+    let stopped =
+        recover {
+            _ = risky(1)
+            let (c, d) = channel[Int](2)
+            b = c
+            other = d
+        }
+    b.send(1)
+    let (e, last) = channel[Int](2)
+    let late =
+        within time.milliseconds(1) {
+            _ = e
+            inbox.receive()
+        }
+    e.send(1)
+    let (f, end) = channel[Int](2)
+    _ = f
+    f.send(1)
+    console.println(
+        "{caught.isErr()} {stopped.isErr()} {late.isErr()} {other.isClosed()} {last.isClosed()} {end.isClosed()}",
+    )
+}
+
+// expect-error: E1401 `task` was moved on some paths before this use
+// expect-error: E1401 `held` was moved on some paths before this use
+// expect-error: E1401 `late` was moved on some paths before this use
+// expect-error: E1401 `inner` was moved on some paths before this use
+// expect-error: E1401 `inner` was moved on some paths before this use
+// expect-error: E1401 `outer` was moved on some paths before this use
+// expect-error: E1401 `turn` was moved on some paths before this use
+// expect-error: E1401 `turn` was moved on some paths before this use
+// expect-error: E1401 `left` was moved on some paths before this use
+// expect-error: E1401 `out` was moved on some paths before this use
+// expect-error: E1401 `tried` was moved on some paths before this use
+// expect-error: E1401 the closure gave its capture `kept` away on some paths before this use
+// expect-error: E1401 `a` was moved on some paths before this use
+// expect-error: E1401 `b` was moved on some paths before this use
+// expect-error: E1401 `e` was moved on some paths before this use
+// expect-error: E1401 `f` was moved before this use, since its type `Sender[Int]` is not `Copy`; use it before passing it on

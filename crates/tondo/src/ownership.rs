@@ -106,6 +106,7 @@ pub fn check(
         reported: HashSet::new(),
         argument_roots: HashMap::new(),
         saved_moves: Vec::new(),
+        caught: Vec::new(),
         moves: HashSet::new(),
         quiet: false,
         gives: false,
@@ -130,6 +131,9 @@ struct Checker<'a> {
     /// The origins the saved operands of a call written in another order
     /// than its parameters moved, with where, for the call that follows.
     saved_moves: Vec<(Origin, Span)>,
+    /// What each open block that a panic or a deadline may stop, and go on
+    /// after, has given away so far.
+    caught: Vec<HashSet<Origin>>,
     moves: HashSet<(LocalId, Span)>,
     /// Inside the operations of a `select`, which take their values only in
     /// the arm that wins: such moves are not recorded for lowering.
@@ -162,6 +166,27 @@ impl Checker<'_> {
         match &block.tail {
             Some(tail) => self.consume(tail, flow),
             None => Some(flow),
+        }
+    }
+
+    /// The block of a `recover`, or of a `within` that catches its deadline:
+    /// the code after it is reached from any place of it, even when it never
+    /// ends. What it gave away may be gone there, and what was gone before
+    /// it may still be.
+    fn stopped(&mut self, block: &Block, flow: Flow) -> Option<Flow> {
+        self.caught.push(HashSet::new());
+        let end = self.block(block, flow.clone());
+        let given = self.caught.pop().expect("pushed above");
+        let mut after = merge(end, Some(flow))?;
+        after.moved.extend(given.into_iter().map(|origin| (origin, Moved::Maybe)));
+        Some(after)
+    }
+
+    /// Notes that the value of `origin` moves.
+    fn give_away(&mut self, flow: &mut Flow, origin: Origin) {
+        flow.moved.insert(origin, Moved::Surely);
+        for given in &mut self.caught {
+            given.insert(origin);
         }
     }
 
@@ -527,7 +552,7 @@ impl Checker<'_> {
                         );
                         self.error("E1406", expr.span, message);
                     } else {
-                        flow.moved.insert((*local).into(), Moved::Surely);
+                        self.give_away(&mut flow, (*local).into());
                         if !self.quiet {
                             self.moves.insert((*local, expr.span));
                         }
@@ -540,7 +565,7 @@ impl Checker<'_> {
             ExprKind::Field(base, index) if !copy && let Some(capture) = self.capture(base, *index) => {
                 self.use_origin(capture, expr.span, &flow);
                 let mut flow = flow;
-                flow.moved.insert(capture, Moved::Surely);
+                self.give_away(&mut flow, capture);
                 self.gives = true;
                 Some(flow)
             }
@@ -684,12 +709,14 @@ impl Checker<'_> {
                 merge(then, otherwise)
             }
             ExprKind::Arguments(block) => self.arguments(block, flow),
-            ExprKind::Block(block) | ExprKind::Template(block, _) | ExprKind::Recover(block, _) => {
-                self.block(block, flow)
-            }
-            ExprKind::Within(limit, block, _) => {
+            ExprKind::Block(block) | ExprKind::Template(block, _) => self.block(block, flow),
+            ExprKind::Recover(block, _) => self.stopped(block, flow),
+            ExprKind::Within(limit, block, caught) => {
                 let flow = self.consume(limit, flow)?;
-                self.block(block, flow)
+                match caught {
+                    Some(_) => self.stopped(block, flow),
+                    None => self.block(block, flow),
+                }
             }
             ExprKind::Call(..) => {
                 let operands = self.call_takes(expr);
@@ -829,7 +856,7 @@ impl Checker<'_> {
         if let ExprKind::Field(base, index) = &callee.kind
             && let Some(capture) = self.capture(base, *index)
         {
-            flow.moved.insert(capture, Moved::Surely);
+            self.give_away(&mut flow, capture);
             self.gives = true;
             return flow;
         }
@@ -839,7 +866,7 @@ impl Checker<'_> {
             self.error("E1407", callee.span, message);
         } else {
             self.gives |= root.capture.is_some();
-            flow.moved.insert(root, Moved::Surely);
+            self.give_away(&mut flow, root);
         }
         flow
     }

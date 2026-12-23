@@ -1,0 +1,72 @@
+// What a `recover` leaves to use after it: a value its block moved and the
+// code after it gave back, in a loop too, and one the block did not touch.
+import std.console
+import std.time
+
+fn risky(n: Int): Int {
+    if n % 2 == 1 {
+        panic("stopped at {n}")
+    }
+    n
+}
+
+// Each turn's block moves `out`, whether it panics or not, and the code
+// after it gives another back.
+fn turns(): Int {
+    var (out, inbox) = channel[Int](1)
+    var told = 0
+    for n in 0..4 {
+        out.send(n)
+        told += inbox.receive() ?? 100
+        let caught =
+            recover {
+                let mine = out
+                mine.send(risky(n))
+            }
+        console.println("{n} {caught.isErr()} {inbox.receive()} {inbox.isClosed()}")
+        let (next, other) = channel[Int](1)
+        out = next
+        inbox = other
+    }
+    out.send(10)
+    told + (inbox.receive() ?? 100)
+}
+
+fn main() {
+    var (a, inbox) = channel[Int](2)
+    let (kept, other) = channel[Int](2)
+    let caught =
+        recover {
+            _ = a
+            panic("stopped")
+        }
+    console.println("{caught.isErr()} {inbox.isClosed()}")
+    let (again, back) = channel[Int](2)
+    a = again
+    inbox = back
+    a.send(1)
+    kept.send(2)
+    console.println("{inbox.receive()} {other.receive()}")
+    let late =
+        within time.milliseconds(1) {
+            _ = a
+            other.receive()
+        }
+    let (last, end) = channel[Int](2)
+    a = last
+    a.send(3)
+    console.println("{late.isErr()} {inbox.isClosed()} {end.receive()}")
+    console.println("{turns()}")
+    kept.send(4)
+    console.println("{other.receive()}")
+}
+
+// expect-stdout: true true
+// expect-stdout: some(1) some(2)
+// expect-stdout: true true some(3)
+// expect-stdout: 0 false some(0) true
+// expect-stdout: 1 true none true
+// expect-stdout: 2 false some(2) true
+// expect-stdout: 3 true none true
+// expect-stdout: 16
+// expect-stdout: some(4)
