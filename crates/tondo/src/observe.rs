@@ -3898,10 +3898,12 @@ fn summary(dump: &Value) -> String {
             *places.entry(format!("{} {at}", task["state"].as_str().unwrap_or_default())).or_default() += 1;
         }
     }
-    // A program has one task at least: a dump with none did not read them.
+    // A dump that could not read them has no view of the scheduler either.
+    // One that did may have none, as at a fault once `main` has ended.
     let states: Vec<String> = states.iter().map(|(state, n)| format!("{n} {state}")).collect();
     match tasks.is_empty() {
-        true => out.push_str("tasks: not read\n"),
+        true if dump["scheduler"].is_null() => out.push_str("tasks: not read\n"),
+        true => out.push_str("tasks: none\n"),
         false => out.push_str(&format!("tasks: {} ({})\n", tasks.len(), states.join(", "))),
     }
     let mut places: Vec<(String, usize)> = places.into_iter().collect();
@@ -4204,6 +4206,8 @@ mod tests {
         let mut dump = serde_json::json!({ "reason": "fault", "tasks": [], "counters": [] });
         let said = super::summary(&dump);
         assert!(!said.contains("memory") && said.ends_with("\ntasks: not read\n"), "{said}");
+        dump["scheduler"] = serde_json::json!({ "workers": [] });
+        assert!(super::summary(&dump).ends_with("\ntasks: none\n"));
         dump["counters"] = serde_json::json!([{ "name": "memory.held", "value": 0 }]);
         assert!(super::summary(&dump).contains("\nmemory: 0 B held, 0 objects, 0 B resident\n"));
     }
