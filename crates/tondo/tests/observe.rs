@@ -3087,18 +3087,39 @@ fn a_cleanup_that_nobody_reads_does_not_keep_the_program() {
     drop(unread);
 }
 
+/// A panic whose cleanup writes more than a pipe holds, 64 KiB: the first part
+/// fits, and the end of the program waits to write the second. With a task,
+/// which ends before, come the workers, and with them a hold
+/// (`TONDO_RT_STALLS_HOLD`).
+#[cfg(target_os = "linux")]
+const READ_LATE: &str = r#"import std.console
+
+fn lines() {
+    for _ in 0..1000 {
+        console.println("0123456789012345678901234567890123456789")
+    }
+}
+
+fn starts() {}
+
+fn main() {
+    let job = spawn starts()
+    job.wait()
+    defer {
+        lines()
+        _ = console.flush()
+        lines()
+    }
+    panic("the first")
+}
+"#;
+
 /// Once the cleanups have run, the output that is left waits for its reader as
 /// in any program, however long after the panic it reads, as in a pager.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_output_left_after_a_panic_waits_for_its_reader() {
-    // A pipe holds 64 KiB: the first part fits, the end of the program waits
-    // to write the second.
-    let source = "import std.console\n\nfn lines() {\n    for _ in 0..1000 {\n        \
-                  console.println(\"0123456789012345678901234567890123456789\")\n    }\n}\n\nfn main() {\n    \
-                  defer {\n        lines()\n        _ = console.flush()\n        lines()\n    }\n    \
-                  panic(\"the first\")\n}\n";
-    let mut child = piped("read-late", source, &[]);
+    let mut child = piped("read-late", READ_LATE, &[]);
     let mut report = BufReader::new(child.stderr.take().unwrap()).lines().map_while(Result::ok);
     assert!(report.any(|line| line.contains("the first")));
     // Time is what is under test: past that of the cleanups.
@@ -3108,20 +3129,15 @@ fn the_output_left_after_a_panic_waits_for_its_reader() {
     assert_eq!(ended.status.code(), Some(101));
 }
 
-/// The same when the cleanups end past the five seconds, and the thread that
-/// ends the program looks after the last task is gone and before the main
-/// thread says so, where that one is held (`stalls::Point::Cleaned`).
+/// The same when the time of the cleanups ends once the last task is gone and
+/// before the main thread says so, where that one is held
+/// (`stalls::Point::Cleaned`): the thread that ends the program looks then. No
+/// other task is left at the panic, so that one worker gets to that point too:
+/// with a task that waits it would have nothing to do, deliver the output and
+/// wait there for its reader.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_output_left_past_the_time_waits_for_its_reader() {
-    let source = "import std.console\nimport std.time\n\nfn lines() {\n    for _ in 0..1000 {\n        \
-                  console.println(\"0123456789012345678901234567890123456789\")\n    }\n}\n\n\
-                  fn other(started: Sender[Bool]) {\n    defer {\n        \
-                  _ = within time.seconds(20) { time.sleep(time.milliseconds(400)) }\n    }\n    \
-                  started.send(true)\n    time.sleep(time.hours(1))\n}\n\nfn main() {\n    \
-                  let (started, starts) = channel[Bool](1)\n    spawn detached other(started)\n    \
-                  _ = starts.receive()\n    defer {\n        time.sleep(time.milliseconds(5150))\n        \
-                  lines()\n        _ = console.flush()\n        lines()\n    }\n    panic(\"the first\")\n}\n";
     let notes = Path::new(env!("CARGO_TARGET_TMPDIR")).join("read-past-notes");
     let _ = std::fs::remove_dir_all(&notes);
     std::fs::create_dir_all(&notes).unwrap();
@@ -3130,11 +3146,12 @@ fn the_output_left_past_the_time_waits_for_its_reader() {
         ("TONDO_RT_STALLS_HOLD", Path::new("cleaned 1")),
         ("TONDO_RT_STALLS_NOTE", notes.as_path()),
     ];
-    let child = Started::new(piped("read-past", source, &given));
+    let child = Started::new(piped("read-past", READ_LATE, &given));
     let held = notes.join("cleaned");
     until("the end of the last task", || held.exists().then_some(()));
-    // Time is what is under test: past the second that output held has.
-    std::thread::sleep(Duration::from_secs(3));
+    // Time is what is under test: past the five seconds of the cleanups, and
+    // the second that output held has.
+    std::thread::sleep(Duration::from_secs(8));
     std::fs::remove_file(&held).unwrap();
     let ended = common::ended(child.take(), "a program whose output is read past its time");
     assert_eq!(ended.stdout.len(), 2 * 1000 * 41);
