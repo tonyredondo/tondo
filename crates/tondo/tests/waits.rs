@@ -243,6 +243,8 @@ fn a_wait_for_another_task_accounts_for_its_interruption() {
         "waited",
         "tondo_rt_sync_await",
         "tondo_rt_semaphore_acquire",
+        // `sync::TaskLock`'s.
+        "wait",
         "value",
         "tondo_rt_channel_receive",
         "select",
