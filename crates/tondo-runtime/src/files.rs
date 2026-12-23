@@ -7,7 +7,7 @@ use super::confined::Root;
 use super::native::{self, NativeObject};
 use super::{ArrayHeader, Str};
 use crate::http::strings;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -546,12 +546,15 @@ struct Watch {
     changes: Option<tokio::sync::mpsc::UnboundedReceiver<Seen>>,
     roots: Vec<(String, PathBuf)>,
     settle: std::time::Duration,
-    existing: HashMap<PathBuf, Stamp>,
+    /// In the order of the paths, as each set here: it is the order the files
+    /// are read in, which a replay of a recorded run has to repeat, and that of
+    /// Rust's hash maps moves with how many the thread made before.
+    existing: BTreeMap<PathBuf, Stamp>,
     /// Whether the system says each file that was written, as inotify does.
     told: bool,
     /// When it does not, the content of each file whose stamp may not show
     /// its next write, as `content` gives it.
-    racy: HashMap<PathBuf, Option<u64>>,
+    racy: BTreeMap<PathBuf, Option<u64>>,
 }
 
 /// A path the system says changed, and whether it said the file itself was
@@ -618,7 +621,7 @@ fn content(path: &Path, size: u64) -> Option<u64> {
 }
 
 /// The content of each entry whose stamp, read after `now`, is racy.
-fn racy_contents(existing: &HashMap<PathBuf, Stamp>, now: i64) -> HashMap<PathBuf, Option<u64>> {
+fn racy_contents(existing: &BTreeMap<PathBuf, Stamp>, now: i64) -> BTreeMap<PathBuf, Option<u64>> {
     let racy = existing.iter().filter(|(_, stamp)| racy(now, stamp));
     racy.map(|(path, stamp)| (path.clone(), content(path, stamp.size))).collect()
 }
@@ -626,7 +629,7 @@ fn racy_contents(existing: &HashMap<PathBuf, Stamp>, now: i64) -> HashMap<PathBu
 /// The entries under a directory, `depth` levels deep or all of them, with
 /// their stamps, into `out`; a directory below it that cannot be read is
 /// not watched, and the rest is.
-fn stamps(directory: &Path, depth: Option<usize>, out: &mut HashMap<PathBuf, Stamp>) {
+fn stamps(directory: &Path, depth: Option<usize>, out: &mut BTreeMap<PathBuf, Stamp>) {
     let mut entries = Vec::new();
     if walk(&directory.to_string_lossy(), depth, true, &mut entries).is_ok() {
         for (entry, _) in entries {
@@ -942,7 +945,7 @@ pub unsafe extern "C" fn tondo_rt_files_watch(paths: *mut ArrayHeader, settle: i
         // An event says which paths changed; what became of each is read
         // when its batch ends.
         let mut watcher = watcher(send)?;
-        let (mut roots, mut existing) = (Vec::new(), HashMap::new());
+        let (mut roots, mut existing) = (Vec::new(), BTreeMap::new());
         let started = now();
         for path in paths {
             let real = io(std::fs::canonicalize(&path))?;
@@ -959,7 +962,7 @@ pub unsafe extern "C" fn tondo_rt_files_watch(paths: *mut ArrayHeader, settle: i
         // file's stamp can stay as it was through a write, and its content
         // decides while it can.
         let told = cfg!(target_os = "linux");
-        let racy = if told { HashMap::new() } else { racy_contents(&existing, started) };
+        let racy = if told { BTreeMap::new() } else { racy_contents(&existing, started) };
         let watch = Watch { watcher: Some(watcher), changes: Some(changes), roots, settle, existing, told, racy };
         Ok(Done { watch: Some(Mutex::new(watch)), ..Done::default() })
     })
@@ -1033,18 +1036,15 @@ async fn batch<T>(
 /// takes what it held with it; a directory itself is only made or removed,
 /// as what it holds changes on its own. A file whose stamp was racy and is
 /// the same is compared by its content, where the system does not say that
-/// it was written. Never inlined: its sets read the keys of Rust's hash
-/// maps, a thread-local, whose address the watch's loop, which waits before
-/// it, would take once, for the thread its task left.
-#[inline(never)]
+/// it was written.
 fn settled(watch: &mut Watch, roots: &[(String, PathBuf)], changes: Vec<Seen>) -> Vec<String> {
     let read = now();
     // A file the system said was written changed, though a write of the
     // same size in the same tick of its clock leaves its stamp as it was.
-    let written: HashSet<PathBuf> =
+    let written: BTreeSet<PathBuf> =
         changes.iter().filter(|(_, written)| *written).map(|(path, _)| path.clone()).collect();
     let mut pending: Vec<PathBuf> =
-        changes.into_iter().map(|(path, _)| path).collect::<HashSet<_>>().into_iter().collect();
+        changes.into_iter().map(|(path, _)| path).collect::<BTreeSet<_>>().into_iter().collect();
     for path in pending.clone() {
         let held = |watch: &Watch, deep: bool| -> Vec<PathBuf> {
             let known = watch.existing.keys();
@@ -1052,7 +1052,7 @@ fn settled(watch: &mut Watch, roots: &[(String, PathBuf)], changes: Vec<Seen>) -
         };
         match stamp(&path) {
             Some(found) if found.directory && watch.existing.contains_key(&path) => {
-                let mut now = HashMap::new();
+                let mut now = BTreeMap::new();
                 stamps(&path, Some(1), &mut now);
                 pending.extend(now.into_keys().chain(held(watch, false)));
             }
@@ -1083,7 +1083,7 @@ fn settled(watch: &mut Watch, roots: &[(String, PathBuf)], changes: Vec<Seen>) -
         let letter = match (before, after) {
             (None, Some(made)) => {
                 if made.directory {
-                    let mut inner = HashMap::new();
+                    let mut inner = BTreeMap::new();
                     stamps(&path, None, &mut inner);
                     pending.extend(inner.into_keys());
                 }
@@ -1140,10 +1140,10 @@ mod tests {
     /// was written, as inotify does, or not, as kqueue.
     fn watching(dir: &Path, told: bool) -> Watch {
         let started = now();
-        let mut existing = HashMap::new();
+        let mut existing = BTreeMap::new();
         stamps(dir, None, &mut existing);
         let roots = vec![(dir.to_string_lossy().into_owned(), dir.to_path_buf())];
-        let racy = if told { HashMap::new() } else { racy_contents(&existing, started) };
+        let racy = if told { BTreeMap::new() } else { racy_contents(&existing, started) };
         Watch { watcher: None, changes: None, roots, settle: std::time::Duration::ZERO, existing, told, racy }
     }
 

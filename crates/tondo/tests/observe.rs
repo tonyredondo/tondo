@@ -4724,7 +4724,9 @@ fn with_dumps_in(dir: &Path, place: Option<&str>, args: &[&str]) -> (String, Str
 
 /// Builds `source` as `name` in `dir`, and records and replays it with its
 /// dumps off and in a directory, which has the tools watch it, in each of
-/// the two: every replay goes to the end, where the program prints `last`.
+/// the two: every replay goes to the end, where the program prints `last`,
+/// and writes all that the run wrote. What the order of locks shows is of the
+/// one that looks at it.
 fn replays_watched_or_not(dir: &Path, name: &str, source: &str, last: &str) {
     std::fs::write(dir.join(format!("{name}.to")), source).unwrap();
     let mut build = common::command(env!("CARGO_BIN_EXE_tondo"));
@@ -4735,15 +4737,15 @@ fn replays_watched_or_not(dir: &Path, name: &str, source: &str, last: &str) {
         let mut program = common::command(dir.join(name));
         program.current_dir(dir).env("TONDO_RT_SCHEDULE", "1f").env("TONDO_DUMP", place).env(mode, &calls);
         let output = program.output().unwrap();
-        format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
+        let said = [&output.stdout, &output.stderr].map(|bytes| String::from_utf8_lossy(bytes).into_owned()).concat();
+        said.lines().filter(|line| !line.contains("locks taken in orders")).map(|line| format!("{line}\n")).collect()
     };
     for recorded in ["off", "dumps"] {
-        let said = run("TONDO_RT_RECORD", recorded);
+        let said: String = run("TONDO_RT_RECORD", recorded);
         assert!(said.contains(last), "{name}, recorded with {recorded}:\n{said}");
         for replayed in ["off", "dumps"] {
-            let said = run("TONDO_RT_REPLAY", replayed);
-            let shown = format!("{name}, recorded with {recorded}, replayed with {replayed}:\n{said}");
-            assert!(said.contains(last) && !said.contains("the replay ends here"), "{shown}");
+            let again = run("TONDO_RT_REPLAY", replayed);
+            assert_eq!(again, said, "{name}, recorded with {recorded}, replayed with {replayed}");
         }
     }
 }
@@ -4797,6 +4799,40 @@ fn a_replay_is_whole_whether_the_order_of_locks_is_watched_or_not() {
     let shown = format!("{out}{err}");
     assert!(shown.contains("both orders") && shown.contains("locks taken in orders that can deadlock"), "{shown}");
     assert!(!shown.contains("the replay ends here"), "{shown}");
+}
+
+/// A watch reads the files that changed in the order of their paths. In that
+/// of a hash map of Rust's it moves with how many the thread made before, and
+/// a dump, or a look at the order of locks, makes some in the run or in its
+/// replay alone: each file then got what the recording read of another.
+#[test]
+fn a_replay_reads_the_files_of_a_watch_in_the_same_order() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-watch");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let imports = "import std.console\nimport std.fs\nimport std.sync\nimport std.time\n\n";
+    let watches = "fn watches() {\n    _ = fs.remove(\"watched\", recursive: true)\n    \
+                   _ = fs.createDirectory(\"watched\")\n    for i in 0..8 {\n        \
+                   _ = fs.writeText(\"watched/old{i}\", \"x\")\n    }\n    \
+                   match fs.watch([\"watched\"], time.milliseconds(200)) {\n        ok(changes) => {\n            \
+                   for i in 0..8 {\n                _ = fs.remove(\"watched/old{i}\")\n                \
+                   _ = fs.writeText(\"watched/new{i}\", \"y\")\n            }\n            \
+                   for change in changes.receive() ?? [] {\n                console.println(\"{change}\")\n            \
+                   }\n        }\n        err(error) => console.println(\"{error}\")\n    }\n    \
+                   console.println(\"watched\")\n}\n\n";
+    let locks = format!(
+        "{imports}{watches}fn main() {{\n    let a = sync.Mutex(0)\n    let b = sync.Mutex(0)\n    \
+         a.update((_) {{ b.update((y) {{ y += 1 }}) }})\n    watches()\n}}\n"
+    );
+    replays_watched_or_not(&dir, "locks", &locks, "watched\n");
+    let dumps = format!(
+        "{imports}{watches}fn main() {{\n    defer {{\n        _ = within time.seconds(60) {{ watches() }}\n    }}\n    \
+         panic(\"the panic\")\n}}\n"
+    );
+    replays_watched_or_not(&dir, "dumps", &dumps, "watched\n");
 }
 
 /// The dump of a panic nothing recovers, or of a deadlock, is another in
