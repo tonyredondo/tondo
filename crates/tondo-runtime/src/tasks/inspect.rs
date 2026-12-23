@@ -621,6 +621,17 @@ pub(crate) fn waiting() -> Vec<(u64, &'static str, usize, (usize, usize))> {
     out
 }
 
+/// What a dump calls the lock at `address` that `copy_locks` did not get.
+pub(crate) fn lock_name(address: usize) -> String {
+    lock_named(address).unwrap_or_else(|| format!("the lock at {address:#x}"))
+}
+
+/// The scheduler's queue held, as by a thread that faults with it.
+#[cfg(test)]
+pub(crate) fn hold_queue() -> impl Sized {
+    queue()
+}
+
 /// The runtime's lock at `address`, of those a copy of the process may wait
 /// for (`crate::debugger::copy`): those `copy_locks` takes.
 pub(crate) fn lock_named(address: usize) -> Option<String> {

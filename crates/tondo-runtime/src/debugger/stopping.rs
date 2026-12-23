@@ -793,7 +793,7 @@ pub(crate) enum Missing {
 }
 
 /// How long the locks a copy of a dump takes may keep it from being made.
-const COPY_LOCKS: std::time::Duration = std::time::Duration::from_millis(50);
+pub(crate) const COPY_LOCKS: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// What the frame at the site `pc` holds, for a logpoint: as `values`, of
 /// that frame alone, whose registers are all known.
@@ -935,8 +935,7 @@ pub(super) fn rendered(
             Ok(held) => held,
             Err(lock) => {
                 unsafe { (libc::close(ends[0]), libc::close(ends[1])) };
-                let lock = crate::tasks::lock_named(lock).unwrap_or_else(|| format!("the lock at {lock:#x}"));
-                let why = crate::diagnostics::held_text(&lock, COPY_LOCKS);
+                let why = crate::diagnostics::held_text(&crate::tasks::lock_name(lock), COPY_LOCKS);
                 missing = Some(Missing::LeftOut(crate::diagnostics::missing_text(why, skipped > 0)));
                 break;
             }

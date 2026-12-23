@@ -11616,6 +11616,13 @@ and the dump says at once in `values_left_out` which one, rather than
 three seconds later nothing; after a value that broke a copy, which gave
 the values before it, it says that those after it are missing.
 
+The dump of a fault asks for the same locks before it reads the tasks, and
+lets them go: the thread that faulted may hold one itself, and would wait
+for itself until the report's 30 s ended, with no dump. When one does not
+come, the dump goes without the tasks and the counters, which take the
+same locks, `scheduler` is `null`, and `values_left_out` names the lock
+(2026-12-23).
+
 A copy that is made and still does not end in three seconds is ended as
 before, but first the parent reads what it was doing: on Linux its state
 and the processor time it took, in `/proc/<pid>/stat`, and in
