@@ -152,15 +152,36 @@ fn main() {
 ```
 
 A constant belongs to its module and is computed when the program compiles.
-It is made of literals, other constants, operators on them, and tuples,
-records, enums and collections of those. It cannot call the program's
-functions, read a file, the clock or the environment, with one exception:
+It is made of literals, other constants, operators on them, functions by
+their name, and tuples, records, enums and collections of those. It cannot
+call the program's functions, read a file, the clock or the environment, with
+one exception:
 `embed.text`, `embed.bytes` and `embed.files` read files of the package while
 it compiles, which is how a page or a migration ends up inside the
 executable.
 
 A `pub` constant states its type, as everything public does. An expression
 that would panic, as a division by zero, is a compile error in a constant.
+
+An integer constant is taken as its literal would be: where another integer
+type is expected it is of that type, if its value fits.
+
+```tondo
+import std.console
+
+const Port = 8080
+
+const Loud: fn(String): String = String.toUpper
+
+fn main() {
+    let port: UInt16 = Port
+    console.println("{Loud("listening on")} {port}")
+}
+```
+
+```text output
+LISTENING ON 8080
+```
 
 A constant can belong to a type instead: `const Point.Origin: Point = ...`
 is read as `Point.Origin`, as `Int.Max` is

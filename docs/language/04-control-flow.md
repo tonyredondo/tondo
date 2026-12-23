@@ -447,6 +447,9 @@ left early
   and the call is made when the block ends.
 - What is deferred cannot fail and gives nothing: an operation that may
   fail is handled inside a `defer { ... }` block.
+- A block takes a copy of each value it uses when the `defer` runs, so
+  `defer { count += 1 }` is a compile error (`E1410`): write the change where
+  the block ends, or keep the count in a `sync.Atomic`, which is shared.
 - `defer` is not a destructor. It puts the cleanup next to what it cleans
   up, and nothing runs that the code does not show.
 

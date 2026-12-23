@@ -149,6 +149,11 @@ Methods lend their receiver the same way: `self` is a `ref`, `mut self` a
 `numbers.push(1.0)` needs no keyword at the call and does need `numbers` to
 be a `var`.
 
+A call holds the place it changes from the moment it reaches it, so a later
+argument cannot replace it: `items.push(grow(var items))` is a compile error
+(`E1403`), and `let size = grow(var items)` before the call is the way to
+write it.
+
 A function that swaps a value for another can be written once, for any type:
 
 ```tondo

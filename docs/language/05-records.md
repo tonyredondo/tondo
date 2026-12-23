@@ -88,7 +88,8 @@ db 8080 [sql]
 ```
 
 A default is a constant, as a parameter's is: a literal, `none`, `[]`,
-`[:]`, a constant of the module, or a variant or record made of those. A
+`[:]`, a constant of the module, a function by its name, or a variant or
+record made of those. A
 record with a default for every setting is the way to give a function many
 options: the call names only what differs.
 

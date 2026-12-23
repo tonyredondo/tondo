@@ -100,8 +100,8 @@ http://db:5432
   named.
 - A name is the parameter's, exactly, so the parameters' names of a public
   function are part of its API.
-- A default is a constant: a literal, `none`, `[]`, `[:]`, a variant or a
-  record of those. A parameter with a default can be left out only after the
+- A default is a constant: a literal, `none`, `[]`, `[:]`, a function by its
+  name, a variant or a record of those. A parameter with a default can be left out only after the
   last positional argument; elsewhere it is given by name.
 - Arguments are evaluated in the order they are written, not in the order of
   the parameters.
