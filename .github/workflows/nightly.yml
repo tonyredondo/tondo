@@ -16,28 +16,17 @@ permissions:
 
 jobs:
   # The tests built across for the other architecture, with zig as the C
-  # compiler and linker, and run under qemu's emulation, as
-  # `docker run --platform` runs them.
-  emulated:
+  # compiler and linker, once for every share of `emulated`.
+  emulated-build:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            arch: aarch64
-            platform: linux/arm64
-          - os: ubuntu-24.04-arm
-            arch: x86_64
-            platform: linux/amd64
+          - { os: ubuntu-latest, arch: aarch64 }
+          - { os: ubuntu-24.04-arm, arch: x86_64 }
     runs-on: ${{ matrix.os }}
-    # A hang under emulation fails the job instead of holding it for hours,
-    # with room for the second try of `emulated.sh`.
-    timeout-minutes: 270
+    timeout-minutes: 60
     steps:
-      # Its tests end, saying what runs, 25 minutes before the job's limit
-      # would cut them with nothing said.
-      - name: Note when the job's time ends
-        run: echo "EMULATED_DEADLINE=$(( $(date +%s) + 245 * 60 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
@@ -48,35 +37,93 @@ jobs:
         with:
           version: 0.17.0
           use-cache: false
-      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: ./.github/actions/runtime
         with:
           label: emulated-${{ matrix.os }}-${{ matrix.arch }}
+      # By name, so that a binary is in the same share each night, whatever
+      # the order cargo builds them in. The cases go last, as what a share
+      # has left when its time ends, and `testing`, an hour and a half in one
+      # binary, in two parts.
       - name: Build the tests for ${{ matrix.arch }}
         run: |
           set -o pipefail
           . .github/scripts/across.sh ${{ matrix.arch }}
           mkdir -p target
           cargo test --workspace --target ${{ matrix.arch }}-unknown-linux-gnu --no-run --message-format=json-render-diagnostics |
-            jq -r 'select(.profile.test == true and .executable != null)
-              | (.manifest_path | rtrimstr("Cargo.toml")) + " " + .executable' > target/emulated
+            jq -rs 'map(select(.profile.test == true and .executable != null))
+              | sort_by(.target.name == "cases", .manifest_path, .target.name, .target.kind) | .[]
+              | (.manifest_path | rtrimstr("Cargo.toml")) + " " + .executable
+                + (if .target.name == "testing" then " 1/2", " 2/2" else "" end)' > target/emulated
       - if: ${{ !cancelled() }}
         uses: ./.github/actions/runtime
         with:
           label: emulated-${{ matrix.os }}-${{ matrix.arch }}
           save: true
+      # The binaries, the `tondo` they run and the directory cargo makes for
+      # what they write: with the tree, all that they read. In a `tar`, as an
+      # artifact does not keep that a file may be executed.
+      - name: Pack the tests
+        run: |
+          out=target/${{ matrix.arch }}-unknown-linux-gnu
+          mkdir -p "$out/tmp"
+          tar --zstd --no-recursion -cf emulated.tar.zst target/emulated "$out/tmp" "$out/debug/tondo" \
+            $(cut -d ' ' -f 2 target/emulated | sed "s|^$PWD/||" | sort -u)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: emulated-${{ matrix.arch }}
+          path: emulated.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  # Those tests under qemu's emulation, as `docker run --platform` runs
+  # them, in shares: one that hangs or fails leaves the others' answers, and
+  # an architecture whose build failed the other's.
+  emulated:
+    needs: emulated-build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, x86_64]
+        share: [1, 2, 3, 4, 5, 6]
+        include:
+          - { arch: aarch64, os: ubuntu-latest, platform: linux/arm64 }
+          - { arch: x86_64, os: ubuntu-24.04-arm, platform: linux/amd64 }
+    runs-on: ${{ matrix.os }}
+    # By the times of December's nights, the longest share has an hour and a
+    # half of binaries and then its sixth of the cases: the rest is room for
+    # one that hangs, which `emulated.sh` says and runs again.
+    timeout-minutes: 240
+    steps:
+      # The tests end, saying what runs and what is left, 25 minutes before
+      # the job's limit would cut them with nothing said.
+      - name: Note when the job's time ends
+        run: echo "EMULATED_DEADLINE=$(( $(date +%s) + 215 * 60 ))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: emulated-${{ matrix.arch }}
+      - run: tar --zstd -xf emulated.tar.zst && rm emulated.tar.zst
+      # The longest builds of the cases, tests/projects/discovery the first,
+      # take 45 s of a processor natively and up to 20 minutes and more here.
       - name: Test under emulation
         run: >
           docker run --rm --platform ${{ matrix.platform }} -v "$PWD:$PWD" -w "$PWD"
           -e OWNER="$(id -u):$(id -g)" -e TONDO_CI_DUMPS="$PWD/target/dumps" -e EMULATED_DEADLINE
+          -e TONDO_CASES_SHARD=${{ matrix.share }}/6 -e TONDO_CASES_BUILD_LIMIT=2700
           debian:stable-slim .github/scripts/emulated.sh
-      # What hung said of itself, to open with `tondo dump serve`.
+      # What hung said of itself, to open with `tondo dump serve`, and the
+      # dumps of the programs that ended by a fault.
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: dumps-${{ matrix.arch }}
-          path: target/dumps
+          name: dumps-${{ matrix.arch }}-${{ matrix.share }}
+          path: |
+            target/dumps
+            target/${{ matrix.arch }}-unknown-linux-gnu/tmp/tondo-cache/tondo/dumps
           if-no-files-found: ignore
 
   # Debugging and post-mortems where programs run (containers.sh): on each

@@ -68,6 +68,8 @@
 //! `tondo` makes refuses one that lets go twice of what only one way through
 //! it makes. A case that expects errors is not built, and one whose `main`
 //! is not found fails, so that no case drops out of the mode unseen.
+//! `TONDO_CASES_BUILD_LIMIT` is the seconds a case's build may take, 1200
+//! without it, for a job under an emulator.
 //! With `TONDO_CASES_CPU=<level>`, builds are for that level of processor.
 //! With `TONDO_CASES_ONLY=<text>`, only the cases whose path holds it, as
 //! `framed_texts`, run: one case in each mode at once is a loop over the
