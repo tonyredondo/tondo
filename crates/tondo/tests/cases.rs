@@ -72,8 +72,9 @@
 //! without it, for a job under an emulator.
 //! With `TONDO_CASES_CPU=<level>`, builds are for that level of processor.
 //! With `TONDO_CASES_ONLY=<text>`, only the cases whose path holds it, as
-//! `framed_texts`, run: one case in each mode at once is a loop over the
-//! variables of the modes. With `TONDO_CASES_STALLS`, a seed, the runner
+//! `framed_texts`, or one of several with a comma between them, run: one
+//! case in each mode at once is a loop over the variables of the modes.
+//! With `TONDO_CASES_STALLS`, a seed, the runner
 //! stops each case's program, every thread at once, three times in its
 //! first second, for 50 to 150 ms each, at moments that the seed, the case
 //! and the round pick, as a busy machine stops a process: the clock runs on
@@ -1082,7 +1083,7 @@ fn run_all(mut paths: Vec<PathBuf>, name: &str, extra: &[String]) {
         "TONDO_CASES_BUILD_AGAINST compares release compilers: run `cargo test --release`"
     );
     if let Some(only) = std::env::var("TONDO_CASES_ONLY").ok().filter(|only| !only.is_empty()) {
-        paths.retain(|path| path.to_string_lossy().contains(&only));
+        paths.retain(|path| only.split(',').any(|only| !only.is_empty() && path.to_string_lossy().contains(only)));
     }
     // Empty, as a workflow gives a value its job does not have, it shares
     // nothing out.

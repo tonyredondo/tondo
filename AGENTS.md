@@ -122,9 +122,10 @@ aarch64-apple-darwin -- -D warnings` and the same for `x86_64-apple-darwin`
 before it is pushed, with a C compiler for the target in
 `CC_<arch>_apple_darwin`.
 
-`TONDO_CASES_ONLY=<text>` runs only the cases whose path holds it, in the
-mode the other variables of `crates/tondo/tests/cases.rs` choose: one
-case in every mode is a loop over them.
+`TONDO_CASES_ONLY=<text>` runs only the cases whose path holds it, or one of
+several with a comma between them, in the mode the other variables of
+`crates/tondo/tests/cases.rs` choose: one case in every mode is a loop over
+them.
 
 `TONDO_CASES_TWICE=1 cargo test -p tondo --test cases -- cases projects`
 builds every case with the body of its `main` run twice, each turn under a
