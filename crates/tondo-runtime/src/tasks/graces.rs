@@ -8,11 +8,12 @@
 //! `within`, as its task wakes a moment after the deadline. When the
 //! `within` ends it says that time from then on, for the code that follows:
 //! the rest of that cleanup, the next one, or another task's that waited for
-//! this. It runs out by itself, so nothing clears it: whoever takes the slot
-//! next finds it at most `PANIC_GRACE` ahead. Only a task that unwinds for
-//! good, cancelled or with the panic that ends the program, leaves that time:
-//! what follows a `within` in the `defer` of one that goes on is code as any
-//! other, and one that serves would put the end off.
+//! this. As its task lets go of the slot, what is left of it, no more than
+//! `PANIC_GRACE`, goes to one place for all (`REST`): whoever takes the slot
+//! next finds a word that says nothing. Only a task that unwinds for good,
+//! cancelled or with the panic that ends the program, leaves that time: what
+//! follows a `within` in the `defer` of one that goes on is code as any other,
+//! and one that serves would put the end off.
 //!
 //! A task that cancelled another and waits for its end has that one's time
 //! besides its own: its word names whom it follows, whose own is read while
@@ -33,6 +34,9 @@ pub(super) struct Word {
 /// from word to word reads it before and after: a task that ended meanwhile
 /// may have left its time where it had looked, and its slot to another.
 static LEFT: AtomicU64 = AtomicU64::new(0);
+
+/// The last moment that the word of a task that ended said.
+static REST: AtomicU64 = AtomicU64::new(0);
 
 /// The words of a shard's slots, in blocks each twice the one before: made
 /// when a task of theirs first gives a cleanup time, and never moved, so
@@ -115,6 +119,7 @@ pub(super) fn say(task: &Task) {
             None if !unwinds(task) => 0,
             last => after(last.map_or(now, |last| last.max(now))),
         };
+        task.says.store(said != 0, Ordering::Relaxed);
         word.until.store(said, Ordering::SeqCst);
     }
 }
@@ -138,13 +143,29 @@ pub(super) fn leave(task: &Task, waiter: *mut Task) {
         return;
     };
     if unwinds(waiter)
-        && let Some(own) = word(task, false)
+        && let Some(own) = word_said(task)
     {
         let left = own.until.load(Ordering::SeqCst).min(after(now()));
+        // It waits until this one lets go of the lock.
+        waiter.says.store(true, Ordering::Relaxed);
         theirs.until.fetch_max(left, Ordering::SeqCst);
         LEFT.fetch_add(1, Ordering::SeqCst);
     }
     theirs.follows.store(0, Ordering::SeqCst);
+}
+
+/// The task's word, when it says a time.
+fn word_said(task: &Task) -> Option<&'static Word> {
+    if task.says.load(Ordering::Relaxed) { word(task, false) } else { None }
+}
+
+/// The task lets go of its slot, and its word says nothing from here on: what
+/// it left is in `REST` before that, where `last` looks after the words.
+pub(super) fn end(task: &Task) {
+    if let Some(word) = word_said(task) {
+        REST.fetch_max(word.until.load(Ordering::SeqCst).min(after(now())), Ordering::SeqCst);
+        word.until.store(0, Ordering::SeqCst);
+    }
 }
 
 /// The task finishes where it is, with no end for the `within`s it runs.
@@ -187,7 +208,9 @@ pub(super) fn said(word: &Word) -> Instant {
     }
 }
 
-/// The last moment that a word says, or `EPOCH` when none does.
+/// The last moment that a word says, or said as its task ended, or `EPOCH`
+/// when none does. `REST` comes after the words: a task whose word says
+/// nothing by the time it is read has left its time there.
 pub(super) fn last() -> Instant {
     let mut last = 0;
     for shard in &WORDS {
@@ -199,11 +222,12 @@ pub(super) fn last() -> Instant {
             }
         }
     }
-    *EPOCH + Duration::from_nanos(last)
+    *EPOCH + Duration::from_nanos(last.max(REST.load(Ordering::SeqCst)))
 }
 
 /// Frees the words, at the end of a library's runtime: no task is left.
 pub(super) fn give_back() {
+    REST.store(0, Ordering::SeqCst);
     for (block, words) in WORDS.iter().flat_map(|shard| shard.iter().enumerate()) {
         let start = words.swap(std::ptr::null_mut(), Ordering::AcqRel);
         if !start.is_null() {
@@ -261,5 +285,22 @@ mod tests {
             word.until.store(0, Ordering::SeqCst);
             word.follows.store(0, Ordering::SeqCst);
         }
+    }
+
+    /// A task that lets go of its slot takes its time out of the word, for
+    /// `last` alone: whoever has the slot next says nothing by it.
+    #[test]
+    fn a_slot_let_go_of_says_nothing() {
+        std::sync::LazyLock::force(&EPOCH);
+        let null = std::ptr::null_mut();
+        let task = new_task(null, None, null.cast(), std::ptr::null(), ResultKind::Nothing, null.cast(), null, None);
+        let word = of(unsafe { &*task });
+        let until = after(now());
+        word.until.store(until, Ordering::SeqCst);
+        unsafe { (*task).says.store(true, Ordering::Relaxed) };
+        unregister(task);
+        drop(unsafe { Box::from_raw(task) });
+        assert!(word.until.load(Ordering::SeqCst) < until, "the slot kept the time of a task that ended");
+        assert!(last() >= *EPOCH + Duration::from_nanos(until), "the time of a task that ended was lost");
     }
 }

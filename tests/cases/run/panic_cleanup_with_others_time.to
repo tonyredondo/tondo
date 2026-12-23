@@ -1,0 +1,53 @@
+// The cleanup of the task that panicked waits again and again for jobs that it
+// cancels and that enter no `within`, while others serve requests whose
+// `defer` has a short one (language 11.11): the time of those requests is not
+// that of the task that panicked, and the others are cancelled once its own is
+// over. Before, a job took the place of a request that had ended with the time
+// it had left, and gave it to the task that waited: the program went on.
+import std.console
+import std.time
+
+fn request(): Int {
+    defer {
+        _ = within time.milliseconds(1) { time.sleep(time.hours(1)) }
+    }
+    time.sleep(time.hours(1))
+    1
+}
+
+fn serves() {
+    for {
+        let job = spawn request()
+        _ = job.wait(timeout: time.milliseconds(1))
+    }
+}
+
+fn asks(): Int {
+    time.sleep(time.hours(1))
+    1
+}
+
+fn fails() {
+    defer {
+        for {
+            let job = spawn asks()
+            _ = job.wait(timeout: time.milliseconds(1))
+        }
+    }
+    time.sleep(time.milliseconds(500))
+    panic("the first")
+}
+
+fn main() {
+    for _ in 0..32 {
+        spawn detached serves()
+    }
+    spawn detached fails()
+    // Time is what is under test: only so long that the case fails, rather
+    // than hangs, when nothing ends the program.
+    time.sleep(time.minutes(1))
+    console.println("nothing ended the program")
+}
+
+// expect-panic: P0008
+// expect-no-replay: the end cuts it as it waits, which its recording does not say

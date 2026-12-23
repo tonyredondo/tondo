@@ -187,6 +187,9 @@ pub(crate) struct Task {
     /// Its own panic ends the program: its cleanups have the time that the end
     /// gives them, and only a signal cancels it (`cancel_task`).
     pub(crate) ends: AtomicBool,
+    /// Its word says a time for its cleanups (`graces`), which it takes out
+    /// as it lets go of its slot.
+    pub(crate) says: AtomicBool,
     /// It shows its contexts for a log: a `Display` of theirs that logs too
     /// shows none. The task's, not the thread's, as one may wait meanwhile.
     pub(crate) showing: bool,
@@ -905,6 +908,7 @@ fn new_task(
         deferring: 0,
         cut: 0,
         ends: AtomicBool::new(false),
+        says: AtomicBool::new(false),
         showing: false,
         again: AtomicBool::new(false),
         waiting: std::ptr::null(),

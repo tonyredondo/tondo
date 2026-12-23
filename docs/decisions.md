@@ -15191,7 +15191,9 @@ seconds that follow the `within` of the task waited for. The word that says
 the time of the waiting task names the other, whose own is read each time,
 rather than a copy: a `within` of half an hour that ends after a second
 leaves five seconds, whatever its task does next. As a task ends it leaves
-that rest to whoever follows it, before its place is given to another.
+that rest to whoever follows it, and to the end of the program, and takes it
+out of its place, which another task has next: in a server that goes on
+serving, the time of its requests is not that of the task that panicked.
 
 Three limits are left. When two tasks panic, the jobs that a cleanup of one
 started are cancelled with the other tasks once the cleanups of either have
@@ -15199,9 +15201,13 @@ ended, or those of the first have had their time, also the jobs that it waits
 for in a `within`: the `within` holds its own waits and not the tasks it
 waits for. To leave out what these cleanups started would leave a detached
 job of theirs with nobody to cancel it, and cut one that computes with no
-second to clean up. A cleanup that cancels several tasks waits for them one
-after another, and what is left of the time of one that ended before its turn
-is lost. And a cleanup that waits for the value of a job that the end
+second to clean up. A cleanup that cancels several tasks, as those of a
+group, waits for them one after another, and has the time of the one whose
+turn it is: not that of another still in its `within`, nor what is left of
+one that ended before its turn. A `within` of its own around them holds what
+it waits for there. To follow all of them would take a list of tasks in each
+word, which the thread that ends the program would read while it changes, for
+a cleanup that also has a job in flight. And a cleanup that waits for the value of a job that the end
 cancelled gets none: that cancels its task, as anywhere (11.15), so the plain
 waits of its cleanups end at once from there, and those in a `within` do not.
 
@@ -15234,6 +15240,7 @@ panic_cleanup_enters_a_within_late.to, panic_of_two_tasks_with_a_within.to,
 panic_of_a_job_its_starter_lets_go_of.to,
 panic_cleanup_has_a_job_in_flight.to,
 panic_cleanup_after_a_within_that_ended.to,
+panic_cleanup_with_others_time.to,
 panic_no_cleanup_ends.to and panic_cleanup_deadlock.to hold it. For the
 debugger, `a_debugger_holds_the_time_of_the_cleanups` and
 `a_pause_that_stops_no_task_holds_no_time` do, and for the output

@@ -130,6 +130,7 @@ pub(super) fn register(task: *mut Task) {
 }
 
 pub(super) fn unregister(task: *mut Task) {
+    graces::end(unsafe { &*task });
     let mut shard = TASKS[unsafe { (*task).shard } as usize].0.lock().unwrap_or_else(|e| e.into_inner());
     let slot = unsafe { (*task).slot };
     shard.slots[slot] = 0;
