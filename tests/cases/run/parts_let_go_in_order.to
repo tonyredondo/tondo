@@ -1,0 +1,208 @@
+// The order in which a value lets go of its parts (8.10): the fields of a
+// record and what a variant holds as they are declared, whatever order the
+// literal writes them in; a tuple, an array and a deque from the first to the
+// last; a map as it is walked. It holds however the value ends: with its
+// scope, taken apart, by an assignment over it, by an error or by a panic.
+import std.console
+
+// Each task prints when it ends, and its `Join`, let go, waits for it. The first
+// of two fields to be let go is seen by what a receiver let go tells a task.
+type Told = {
+    name: String
+    items: Receiver[Int]
+    task: Join[Unit]
+}
+
+type Pair = {
+    first: Told
+    second: Told
+}
+
+type Outer = {
+    inner: Pair
+    last: Told
+}
+
+enum Held {
+    One(Told, Told)
+    Named { a: Told, b: Told }
+}
+
+fn told(name: String): Told {
+    let (sender, items) = channel[Int](1, discardWhenAbandoned: true)
+    let task = spawn report(name, sender)
+    Told { name, items, task }
+}
+
+// It ends only once its receiver was let go, or its `Join` as a panic
+// unwinds, which cancels it and waits for it.
+fn report(name: String, sender: Sender[Int]) {
+    defer console.println("  {name}")
+    for not sender.isAbandoned() {
+        sender.send(1)
+    }
+}
+
+fn scope() {
+    let first = told("first binding")
+    let second = told("second binding")
+    console.println("scope {first.name}, {second.name}")
+}
+
+fn record() {
+    let pair = Pair { second: told("field second"), first: told("field first") }
+    console.println("record {pair.first.name}")
+}
+
+fn tuple() {
+    let pair = (told("item 0"), told("item 1"))
+    console.println("tuple {pair.0.name}")
+}
+
+fn array() {
+    let all = [told("element 0"), told("element 1"), told("element 2")]
+    console.println("array {all.length()}")
+}
+
+fn variant() {
+    let held = Held.One(told("payload 0"), told("payload 1"))
+    console.println("variant")
+    _ = held
+    let named = Held.Named { b: told("payload b"), a: told("payload a") }
+    console.println("variant with names")
+    _ = named
+}
+
+fn moved() {
+    let Pair { first, second } = Pair { first: told("bound first"), second: told("bound second") }
+    console.println("taken apart {first.name} {second.name}")
+}
+
+fn ignored() {
+    console.println("taken apart, first left out")
+    let Pair { second, .. } = Pair { first: told("left out"), second: told("bound") }
+    console.println("  after the pattern {second.name}")
+}
+
+fn overwritten() {
+    var pair = Pair { first: told("old first"), second: told("old second") }
+    console.println("overwritten")
+    pair = Pair { first: told("new first"), second: told("new second") }
+    console.println("  after the assignment {pair.first.name}")
+}
+
+fn fails(): Int ! String {
+    let pair = Pair { first: told("failed first"), second: told("failed second") }
+    console.println("fails {pair.first.name}")
+    fail "x"
+}
+
+fn panics() {
+    let pair = Pair { first: told("panicked first"), second: told("panicked second") }
+    console.println("panics {pair.first.name}")
+    panic("x")
+}
+
+fn map() {
+    let entries: Map[Int, Told] = [2: told("key 2, put first"), 1: told("key 1, put second")]
+    console.println("map {entries.length()}")
+}
+
+fn deque() {
+    var queue = Deque[Told]()
+    queue.push(told("first in the deque"))
+    queue.push(told("second in the deque"))
+    console.println("deque {queue.length()}")
+}
+
+fn nested() {
+    let outer = Outer {
+        last: told("last")
+        inner: Pair { second: told("inner second"), first: told("inner first") }
+    }
+    console.println("nested {outer.last.name}")
+}
+
+fn shared() {
+    let held = Ref(Pair { first: told("ref first"), second: told("ref second") })
+    console.println("ref {held.value.first.name}")
+}
+
+fn option() {
+    let held = some((told("option 0"), told("option 1")))
+    console.println("option")
+    _ = held
+}
+
+fn main() {
+    scope()
+    record()
+    tuple()
+    array()
+    variant()
+    moved()
+    ignored()
+    overwritten()
+    map()
+    deque()
+    nested()
+    shared()
+    option()
+    _ = fails()
+    _ = recover { panics() }
+}
+
+// expect-stdout: scope first binding, second binding
+// expect-stdout:   second binding
+// expect-stdout:   first binding
+// expect-stdout: record field first
+// expect-stdout:   field first
+// expect-stdout:   field second
+// expect-stdout: tuple item 0
+// expect-stdout:   item 0
+// expect-stdout:   item 1
+// expect-stdout: array 3
+// expect-stdout:   element 0
+// expect-stdout:   element 1
+// expect-stdout:   element 2
+// expect-stdout: variant
+// expect-stdout:   payload 0
+// expect-stdout:   payload 1
+// expect-stdout: variant with names
+// expect-stdout:   payload a
+// expect-stdout:   payload b
+// expect-stdout: taken apart bound first bound second
+// expect-stdout:   bound second
+// expect-stdout:   bound first
+// expect-stdout: taken apart, first left out
+// expect-stdout:   left out
+// expect-stdout:   after the pattern bound
+// expect-stdout:   bound
+// expect-stdout: overwritten
+// expect-stdout:   old first
+// expect-stdout:   old second
+// expect-stdout:   after the assignment new first
+// expect-stdout:   new first
+// expect-stdout:   new second
+// expect-stdout: map 2
+// expect-stdout:   key 2, put first
+// expect-stdout:   key 1, put second
+// expect-stdout: deque 2
+// expect-stdout:   first in the deque
+// expect-stdout:   second in the deque
+// expect-stdout: nested last
+// expect-stdout:   inner first
+// expect-stdout:   inner second
+// expect-stdout:   last
+// expect-stdout: ref ref first
+// expect-stdout:   ref first
+// expect-stdout:   ref second
+// expect-stdout: option
+// expect-stdout:   option 0
+// expect-stdout:   option 1
+// expect-stdout: fails failed first
+// expect-stdout:   failed first
+// expect-stdout:   failed second
+// expect-stdout: panics panicked first
+// expect-stdout:   panicked first
+// expect-stdout:   panicked second

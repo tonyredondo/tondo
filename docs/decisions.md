@@ -17281,3 +17281,18 @@ the program that it started too.
   started, and the message names both.
 - The adapter reads what the editor sends as it waits: a `disconnect`, or the
   end of its input, ends the wait and the program.
+
+## A value lets go of its parts in the order they are declared
+
+Approved by the maintainer. 8.10 said that a compound runs the exit
+actions of its parts, and gave an order only for the bindings of a scope.
+The compiler always had one, the same in Debug and in Release: a record's
+fields and what a variant holds as they are declared, whatever order the
+literal writes them in, the elements of a tuple, an array and a deque from
+the first to the last, and a map's entries as it is walked. Code comes to
+lean on it, as a value whose first field ends what its second waits for,
+and it costs nothing to keep, as the release of a value walks its type. So
+the specification now says it, and `parts_let_go_in_order` holds it for
+values that end with their scope, taken apart, by an assignment, by an
+error and by a panic. The order of what a closure captured stays unsaid,
+as nothing needs it.

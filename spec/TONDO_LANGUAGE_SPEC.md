@@ -1802,14 +1802,17 @@ definen además una **acción de salida**, que se ejecuta entonces:
 - Un `cli.Terminal` devuelve la terminal como estaba (14.32 de la librería
   estándar).
 
-Un compuesto ejecuta las acciones de sus componentes; las de un scope se
-ejecutan en orden inverso al de declaración de sus bindings, intercaladas con
-sus `defer` (13.7). Durante un pánico o una cancelación se ejecutan las mismas
-acciones, salvo que un handle de proceso cancela sus procesos en lugar de
-esperarlos. Los errores de una acción de salida se pierden: cada recurso ofrece
-una operación explícita —`close()`, `wait()`, `cancel()`— que lo libera antes y
-devuelve sus errores. `detach()` suelta una tarea o un proceso que no debe
-esperarse (11.11, 20.9).
+Un compuesto ejecuta las acciones de sus componentes en orden: los campos de un
+record y los datos de una variante, en el que se declaran, también si el
+literal los escribe en otro; los elementos de una tupla, un array o un deque,
+del primero al último; y las entradas de un map, en el de su recorrido. Las
+acciones de un scope se ejecutan en orden inverso al de declaración de sus
+bindings, intercaladas con sus `defer` (13.7). Durante un pánico o una
+cancelación se ejecutan las mismas acciones, salvo que un handle de proceso
+cancela sus procesos en lugar de esperarlos. Los errores de una acción de
+salida se pierden: cada recurso ofrece una operación explícita —`close()`,
+`wait()`, `cancel()`— que lo libera antes y devuelve sus errores. `detach()`
+suelta una tarea o un proceso que no debe esperarse (11.11, 20.9).
 
 Cumplen `Copy` automáticamente:
 
