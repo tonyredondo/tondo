@@ -641,7 +641,15 @@ impl Session<'_> {
                         let error_type = parts.next().unwrap_or_default().to_string();
                         let message = parts.next().unwrap_or_default().to_string();
                         let location = parts.next().filter(|l| !l.is_empty()).map(str::to_string);
-                        outcome.status = Status::Error { message, error_type, location };
+                        outcome.status = match outcome.status {
+                            // A task of it panicked before: the panic is why it
+                            // fails (7.4), and what it ended with comes after.
+                            Status::Panic(first, data) => {
+                                let at = location.map_or(String::new(), |at| format!("\n --> {at}"));
+                                Status::Panic(format!("{first}\nerror: {message}{at}"), data)
+                            }
+                            _ => Status::Error { message, error_type, location },
+                        };
                     }
                     outcome.teardown = reached && kind == "error";
                     self.done.push((Note::Ended(Box::new(outcome)), sequence));

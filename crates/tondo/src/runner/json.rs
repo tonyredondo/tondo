@@ -818,6 +818,8 @@ fn frames(text: &str) -> Vec<Value> {
                     ("times", Value::Int(times)),
                 ]));
             }
+            // What follows the first report, as a suppressed panic's.
+            _ if task.is_some() => break,
             _ => {}
         }
     }

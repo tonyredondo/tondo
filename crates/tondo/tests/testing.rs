@@ -2701,6 +2701,68 @@ test endsAsItsTasksDo {
     assert!(stood > 0, "no run stood still");
 }
 
+/// A task that panicked runs its cleanups while its test goes on, and may
+/// not have ended when the test does: the panic is told, as why the test
+/// fails (testing 7.4), with what the test then ended with after it.
+#[test]
+fn a_test_that_ends_before_the_cleanups_of_a_panic_tells_the_panic() {
+    let tests = "\
+// Its cleanup says that it began and never ends: it keeps a sender of the
+// channel it reads.
+fn panics(begun: Sender[Bool], keep: Sender[Bool], ends: Receiver[Bool]) {
+    defer {
+        begun.send(true)
+        for _ in ends {}
+        keep.close()
+    }
+    panic(\"in a task\", code: \"order.lost\", data: [\"id\": 7])
+}
+
+fn starts() {
+    let (begun, begins) = channel[Bool]()
+    let (keep, ends) = channel[Bool]()
+    spawn detached panics(begun, keep, ends)
+    _ = begins.receive()
+}
+
+test passes {
+    starts()
+}
+
+test fails {
+    starts()
+    fail \"the test's own\"
+}
+";
+    let dir = project("ends-before-a-panic", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--report", "json=report.json"]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("report.json")).unwrap()).unwrap();
+    let ends = [
+        ("passes", "error: the test left 1 task running; wait for it, cancel it, or close what it waits on"),
+        ("fails", "error: the test's own"),
+    ];
+    for (name, end) in ends {
+        let shown =
+            stdout.split(&format!("--- app::unit::app::{name}\n")).nth(1).unwrap_or_else(|| panic!("{stdout}{stderr}"));
+        let shown = shown.split("\n--- ").next().unwrap();
+        assert!(shown.starts_with("panic[order.lost]: in a task\n  id: 7\n --> src/main_test.to:9:5\n"), "{stdout}");
+        assert!(shown.contains(&format!("\n{end}\n")), "{stdout}");
+        let id = format!("app::unit::app::{name}");
+        let test = report["tests"].as_array().unwrap().iter().find(|test| test["id"] == id.as_str()).expect(&stdout);
+        let failure = &test["attempts"][0]["failure"];
+        assert_eq!(test["status"], "failed-panic", "{test}");
+        assert_eq!(
+            (&failure["code"], &failure["data"]["id"]),
+            (&serde_json::json!("order.lost"), &serde_json::json!(7)),
+            "{test}"
+        );
+        // The frames of the panic alone, not those of the task it left.
+        let frames = failure["stack"].as_array().unwrap();
+        assert!(frames.iter().filter(|frame| frame["function"] == "panics").count() == 1, "{test}");
+    }
+}
+
 #[test]
 fn dev_dependencies_are_for_tests() {
     let tests = "import helpers\n\ntest usesHelpers {\n    assert(helpers.twice(3) == 6)\n}\n";

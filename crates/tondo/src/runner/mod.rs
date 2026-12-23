@@ -298,7 +298,8 @@ pub enum Status {
         location: Option<String>,
     },
     /// The panic's report, as the runtime prints it, with any suppressed
-    /// while unwinding after it; and its data, as JSON, when it has any.
+    /// while unwinding after it, and the error the entry then ended with,
+    /// as the tasks it left; and its data, as JSON, when it has any.
     Panic(String, Option<String>),
     /// Past `--timeout`, with where its tasks were when it was ended.
     Timeout(String),
