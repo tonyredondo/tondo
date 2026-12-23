@@ -2,7 +2,8 @@
 // gives on and one of a form: a name as long as the system takes, through a
 // link to nothing in the file it names, the last whole of two, and in a file
 // of a folder where nothing can be made, which it still replaces only once
-// it is whole. A name that is a folder's is refused, and makes nothing.
+// it is whole. A name that is a folder's is refused, and makes nothing, as
+// is a link to one.
 
 import std.console
 import std.fs
@@ -115,6 +116,11 @@ fn main(): !(http.HttpError | fs.FsError | io.IoError) {
         console.println("{folder}/{name}: {sent(folder, name, "sent")?}")
     }
     console.println("slashed/: {saved("slashed/", "saved")?}")
+    for (link, target) in [("toFolder", "none/"), ("toDot", "none/.")] {
+        fs.createSymlink(target, path.join(directory, link))?
+        console.println("a link to {target}: {saved(link, "saved")?} {sent("", link, "sent")?}")
+        fs.remove(path.join(directory, link))?
+    }
     console.println("at the end: {fs.list(directory)?}")
     fs.remove(directory, recursive: true)?
 }
@@ -138,4 +144,6 @@ fn main(): !(http.HttpError | fs.FsError | io.IoError) {
 // expect-stdout: new/.: 500
 // expect-stdout: new/slashed/: 500
 // expect-stdout: slashed/: 500
+// expect-stdout: a link to none/: 500 500
+// expect-stdout: a link to none/.: 500 500
 // expect-stdout: at the end: [again, link]

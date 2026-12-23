@@ -17922,7 +17922,8 @@ at once the last one whole stays.
   program names by `/dev/fd` or `/proc`.
 - The temporary name keeps as much of the file's as fits in 255 bytes. A
   path that ends as a directory's, in `/`, `.` or `..`, is refused before
-  any directory is made, as the system refuses to make such a file.
+  any directory is made, as the system refuses to make such a file. So is a
+  link to nothing whose target ends so.
 - A part of a form is read once. Saving one that was read or saved already,
   or whose save failed, is an error that leaves the file: it wrote an empty
   one over it, and said that it had saved it. Reading its bytes again is the

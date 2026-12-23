@@ -2382,24 +2382,14 @@ fn given(
 
 /// Makes the folders the file at `path` is in.
 fn make_folders(path: &str) -> std::io::Result<()> {
-    names_file(path)?;
+    confined::names_file(path.as_ref())?;
     std::path::Path::new(path).parent().map_or(Ok(()), std::fs::create_dir_all)
-}
-
-/// Refuses a path that names a directory by how it ends, `a/`, `a/.` or
-/// `a/..`, as the system does when it makes a file: `Path` reads the first
-/// two as `a`.
-fn names_file(path: &str) -> std::io::Result<()> {
-    match path.rsplit('/').next() {
-        Some("" | "." | "..") if !path.is_empty() => Err(ErrorKind::IsADirectory.into()),
-        _ => Ok(()),
-    }
 }
 
 /// The directory `root`, which is made, held open, with the directories
 /// that `path` is in below it made too.
 fn folders_below(root: &str, path: &str) -> std::io::Result<Root> {
-    names_file(path)?;
+    confined::names_file(path.as_ref())?;
     // The directory the program gave, made as it gave it.
     std::fs::create_dir_all(root)?;
     let tree = Root::open(root)?;

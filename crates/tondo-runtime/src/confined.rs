@@ -266,14 +266,15 @@ pub fn write_beside(directory: &Dir, name: &OsStr, data: &[u8], permissions: Opt
 
 /// The path of the file that a write to `path` lands in: that of the file
 /// there, with its links followed, and where there is none, `path`, or what
-/// a link there to nothing names, which the file may be made as.
+/// a link there to nothing names, which the file may be made as, unless it
+/// names a directory by how it ends (`names_file`).
 /// `canonicalize` and `read_link` are those of what `path` is below.
 pub fn settled(
     path: &Path,
     canonicalize: impl Fn(&Path) -> io::Result<PathBuf>,
     read_link: impl Fn(&Path) -> io::Result<PathBuf>,
 ) -> io::Result<PathBuf> {
-    let mut path = path.to_path_buf();
+    let (mut path, mut named) = (path.to_path_buf(), Ok(()));
     // As many links as the system follows on one path.
     for _ in 0..40 {
         match canonicalize(&path) {
@@ -282,14 +283,27 @@ pub fn settled(
         }
         match read_link(&path) {
             // From the directory that the link is in.
-            Ok(target) => path = path.parent().unwrap_or(Path::new("")).join(target),
+            Ok(target) => {
+                named = names_file(&target);
+                path = path.parent().unwrap_or(Path::new("")).join(target);
+            }
             Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidInput) => {
-                return Ok(path);
+                return named.map(|()| path);
             }
             Err(error) => return Err(error),
         }
     }
     Err(io::Error::from_raw_os_error(libc::ELOOP))
+}
+
+/// Refuses a path that names a directory by how it ends, `a/`, `a/.` or
+/// `a/..`, as the system does when it makes a file: `Path` reads the first
+/// two as `a`.
+pub fn names_file(path: &Path) -> io::Result<()> {
+    match path.as_os_str().as_bytes().rsplit(|&byte| byte == b'/').next() {
+        Some(b"" | b"." | b"..") if !path.as_os_str().is_empty() => Err(io::ErrorKind::IsADirectory.into()),
+        _ => Ok(()),
+    }
 }
 
 /// Whether a failure of a `Root` is a path that would leave it, which the
