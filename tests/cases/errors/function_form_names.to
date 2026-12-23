@@ -1,0 +1,85 @@
+// What an error says of a name given where a function goes is code that
+// compiles: a trait by the name this file's import gives its module. And a
+// name that no trait gives a generic type is a variant misspelt, or a method
+// that it does not have (11.7). A binding of type `Never` goes anywhere, and
+// nothing is said of it.
+import std.console
+import std.validate as rules
+
+trait Area {
+    fn area(self): Int
+}
+
+type Pair = {
+    x: Int
+}
+
+type Other = {
+    x: Int
+}
+
+impl Area for Pair {
+    fn area(self): Int {
+        self.x
+    }
+}
+
+impl rules.Rules for Pair {
+    fn violations(self): Array[rules.Violation] {
+        []
+    }
+}
+
+impl rules.Rules for Other {
+    fn violations(self): Array[rules.Violation] {
+        []
+    }
+}
+
+enum Tree[T] {
+    Leaf
+    Area(T)
+}
+
+type Box[T] = {
+    held: T
+}
+
+enum Sized[T] {
+    None
+    Some(T)
+}
+
+impl Area for Sized[Int] {
+    fn area(self): Int {
+        1
+    }
+}
+
+fn later(on: Bool): Int {
+    let handler = if on {
+        panic("not yet")
+    } else {
+        return 7
+    }
+    // tondo: allow W1006: the call is what is under test
+    called(handler, 1)
+}
+
+fn called(function: fn(Int): Int, value: Int): Int {
+    function(value)
+}
+
+fn main() {
+    console.println("{later(false)}")
+    let others = [Other { x: 1 }]
+    console.println("{others.map(Pair.violations).length()}")
+    console.println("{[1].map(Tree.area)} {[1].map(Box.area)}")
+    console.println("{[1].map(Sized.area)} {[1].map(Tree.display)}")
+}
+
+// expect-error: E1102 `Pair.violations` as a function takes a value of `Pair` first, and here it is given one of `Other`: write `rules.Rules.violations`
+// expect-error: E1001 enum `Tree` has no variant `area`; did you mean `Area`?
+// expect-error: E1001 `Int` has no method `area`: `tondo api Int` shows the methods it has
+// expect-error: E1102 `Sized.area` as a function takes a value of `Sized` first, and here it is given one of `Int`: write a closure, `(value) { ... }`, that makes the `Sized` it takes
+// expect-error: E1102 `Tree.display` as a function takes a value of `Tree` first, and here it is given one of `Int`: write `Display.display`

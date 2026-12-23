@@ -2178,8 +2178,7 @@ un enum, y no pasa, y lo dice la salida de errores del programa, cuando tiene
 un valor de una variante que ya no está o un número que no cabe en su tipo
 nuevo, hasta una sentencia donde sus valores se convierten. Tampoco pasa, y lo
 dice `reload`, cuando el valor por defecto de un campo nuevo o de otro tipo
-contiene una función. Un valor de un tipo que no se convierte nunca se cambia
-por uno vacío dentro de otro: lo que lo contiene tampoco se convierte.
+contiene una función.
 
 Lo que guarda un valor con identidad de un tipo que cambió de forma —un
 `Ref`, un canal o un valor de `std.sync` con estado, como un `Mutex`—, que

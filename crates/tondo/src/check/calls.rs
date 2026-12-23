@@ -3189,16 +3189,20 @@ impl<'a> Checker<'a> {
     /// How the method that a path names takes its `self`, of those a trait
     /// gives the type, as `display`. One without `self` is no method. Whether
     /// a generic type has a trait depends on its arguments, which the name
-    /// does not say.
+    /// does not say: one that an `impl` gives to some of them counts, and
+    /// `Display`, which needs none.
     fn given_method(&mut self, segments: &[ast::Ident]) -> Option<ast::Mode> {
         let (owner, name) = (self.owner_named(segments)?, &segments.last()?.name);
         let mut open = Vec::new();
         self.types.params_in(owner, &mut open);
-        let givers: Vec<usize> = match open.is_empty() {
-            true => self.traits_with(owner, name).into_iter().map(|(giver, _)| giver.0 as usize).collect(),
-            false => (0..self.traits.len()).collect(),
+        let givers: Vec<TraitId> = match open.is_empty() {
+            true => self.traits_with(owner, name).into_iter().map(|(giver, _)| giver).collect(),
+            false => (0..self.traits.len() as u32)
+                .map(TraitId)
+                .filter(|&giver| giver == DISPLAY || !self.impl_candidates(giver, owner).is_empty())
+                .collect(),
         };
-        let method = |giver: usize| self.traits[giver].methods.iter().find(|m| m.name == *name);
+        let method = |giver: TraitId| self.traits[giver.0 as usize].methods.iter().find(|m| m.name == *name);
         givers.into_iter().find_map(|giver| method(giver)?.signature.receiver)
     }
 
@@ -3428,10 +3432,9 @@ impl<'a> Checker<'a> {
         }
         let (written, owner) = (Self::path_text(segments), Self::path_text(path));
         let givers = self.traits_with(first, &method.name);
-        let mut named = givers.into_iter().map(|(giver, _)| (giver, self.traits[giver.0 as usize].name.clone()));
-        let named = named.find(|(giver, name)| self.trait_names.get(name) == Some(giver));
+        let named = givers.into_iter().find_map(|(giver, _)| self.written_trait(giver, span));
         let instead = match &named {
-            Some((_, giver)) => format!("write `{giver}.{}`", method.name),
+            Some(giver) => format!("write `{giver}.{}`", method.name),
             None => format!("write a closure, `(value) {{ ... }}`, that makes the `{owner}` it takes"),
         };
         let message = format!(
@@ -3439,11 +3442,28 @@ impl<'a> Checker<'a> {
             self.display(first)
         );
         self.diags.error("E1102", span, message);
-        if let Some((_, giver)) = named {
+        if let Some(giver) = named {
             let fix = format!("{giver}.{}", method.name);
             self.diags.fix(format!("write `{fix}`"), false, vec![(span, fix)]);
         }
         Some(ast::Expr { kind: ast::ExprKind::Error, span })
+    }
+
+    /// A trait as the file of `at` names it, when it may.
+    fn written_trait(&self, id: TraitId, at: Span) -> Option<String> {
+        let definition = &self.traits[id.0 as usize];
+        let name = definition.name.rsplit('.').next()?;
+        // The compiler's own have no module.
+        let Some(&module) = self.trait_modules.get(&id) else { return Some(name.to_string()) };
+        if module == self.module {
+            return Some(name.to_string());
+        }
+        let path = self.module_paths.get(module as usize)?.join(".");
+        match Some(module) == self.prelude {
+            _ if !definition.public => None,
+            true => Some(name.to_string()),
+            false => self.imported(at, &path).then(|| format!("{}.{name}", self.imported_as(at, &path))),
+        }
     }
 
     /// E1102: a value that is no function, given by its name where one goes:
@@ -3808,6 +3828,7 @@ impl<'a> Checker<'a> {
                     && self.wants_function(ty)
                     && !self.wants_function(value.ty)
                     && !self.types.has_error(value.ty)
+                    && value.ty != Ty::NEVER
                     && self.callable(value.ty).is_none()
                 {
                     let first = self.known_first(&inference, ty).flatten().map(|(first, _)| first);

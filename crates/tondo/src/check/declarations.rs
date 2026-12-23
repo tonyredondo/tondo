@@ -23,6 +23,7 @@ impl<'a> Checker<'a> {
             TraitMethod { name: "display".into(), signature, default: None, span: Span::default(), outside: false };
         self.traits.push(TraitDef {
             name: "Display".into(),
+            public: true,
             self_param,
             params: Vec::new(),
             methods: vec![display],
@@ -49,6 +50,7 @@ impl<'a> Checker<'a> {
         let next = TraitMethod { name: "next".into(), signature, default: None, span: Span::default(), outside: false };
         self.traits.push(TraitDef {
             name: "Iterator".into(),
+            public: true,
             self_param,
             params: vec![element],
             methods: vec![next],
@@ -1015,7 +1017,7 @@ impl<'a> Checker<'a> {
                 let value = self.expr(&mut cx, default, Some(field_ty));
                 let mut value = self.coerce(value, field_ty);
                 if !self.types.has_error(value.ty) {
-                    let message = "a field's default value is a constant: a literal, `none`, `[]`, a named function, or a variant, tuple or record of constants";
+                    let message = "a field's default value is a constant: a literal, `none`, `[]`, the name of a function, method, variant with data or newtype, or a variant, tuple or record of constants";
                     self.default_value(&mut value, message);
                 }
                 value
@@ -1210,7 +1212,7 @@ impl<'a> Checker<'a> {
             let value = self.expr(&mut cx, default, Some(ty));
             let mut value = self.coerce(value, ty);
             if !self.types.has_error(value.ty) {
-                let message = "a default value is a constant: a literal, `none`, `[]`, a named function, or a variant, tuple or record of constants";
+                let message = "a default value is a constant: a literal, `none`, `[]`, the name of a function, method, variant with data or newtype, or a variant, tuple or record of constants";
                 self.default_value(&mut value, message);
             }
             defaults.push(Some(value));

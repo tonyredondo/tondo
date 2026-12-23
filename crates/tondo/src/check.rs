@@ -585,6 +585,7 @@ const PRELUDE_TRAITS: u32 = 2;
 /// `Self`, the trait's parameters and their own.
 struct TraitDef {
     name: String,
+    public: bool,
     self_param: Ty,
     params: Vec<Ty>,
     methods: Vec<TraitMethod>,

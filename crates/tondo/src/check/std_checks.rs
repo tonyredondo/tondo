@@ -761,7 +761,7 @@ impl<'a> Checker<'a> {
             None => value,
         };
         if !self.types.has_error(value.ty) {
-            let message = "a constant is evaluated in compilation: build it from literals, other constants, named functions, their operators and constructors";
+            let message = "a constant is evaluated in compilation: build it from literals, other constants, their operators and constructors, and the names of functions, methods, variants with data and newtypes";
             self.evaluated(&mut value, "E1901", message);
         }
         self.module = module;

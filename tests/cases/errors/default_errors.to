@@ -31,7 +31,7 @@ fn main() {
 }
 
 // expect-error: E1102 a trait method's parameters have no default values; declare an inherent method `fn Type.name(...)` with them
-// expect-error: E1102 a default value is a constant: a literal, `none`, `[]`, a named function, or a variant, tuple or record of constants
+// expect-error: E1102 a default value is a constant: a literal, `none`, `[]`, the name of a function, method, variant with data or newtype, or a variant, tuple or record of constants
 // expect-error: E1102 a loan parameter has no default value: it lends the caller's place
 // expect-error: E1102 a variadic parameter has no default value: omitted, it is empty
 // expect-error: E1102 expected `Int`, found `String`

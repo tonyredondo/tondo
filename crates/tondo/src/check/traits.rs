@@ -121,7 +121,14 @@ impl<'a> Checker<'a> {
                 }
                 _ => name.name.clone(),
             };
-            self.traits.push(TraitDef { name: shown, self_param, params, methods: Vec::new(), requires: Vec::new() });
+            self.traits.push(TraitDef {
+                name: shown,
+                public: decl.public,
+                self_param,
+                params,
+                methods: Vec::new(),
+                requires: Vec::new(),
+            });
             self.trait_names.insert(name.name.clone(), id);
         }
         // The prelude's arithmetic (18.10).

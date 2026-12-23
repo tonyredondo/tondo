@@ -24,9 +24,9 @@ const Called = same[Int](1)
 
 fn main() {}
 
-// expect-error: E1901 a constant is evaluated in compilation: build it from literals, other constants, named functions, their operators and constructors
-// expect-error: E1901 a constant is evaluated in compilation: build it from literals, other constants, named functions, their operators and constructors
-// expect-error: E1901 a constant is evaluated in compilation: build it from literals, other constants, named functions, their operators and constructors
-// expect-error: E1102 a default value is a constant: a literal, `none`, `[]`, a named function, or a variant, tuple or record of constants
+// expect-error: E1901 a constant is evaluated in compilation: build it from literals, other constants, their operators and constructors, and the names of functions, methods, variants with data and newtypes
+// expect-error: E1901 a constant is evaluated in compilation: build it from literals, other constants, their operators and constructors, and the names of functions, methods, variants with data and newtypes
+// expect-error: E1901 a constant is evaluated in compilation: build it from literals, other constants, their operators and constructors, and the names of functions, methods, variants with data and newtypes
+// expect-error: E1102 a default value is a constant: a literal, `none`, `[]`, the name of a function, method, variant with data or newtype, or a variant, tuple or record of constants
 // expect-error: E1101 `same` is generic: specialize it, as in `same[Int]`, or give the expected `fn(...)` type
-// expect-error: E1901 a constant is evaluated in compilation: build it from literals, other constants, named functions, their operators and constructors
+// expect-error: E1901 a constant is evaluated in compilation: build it from literals, other constants, their operators and constructors, and the names of functions, methods, variants with data and newtypes
