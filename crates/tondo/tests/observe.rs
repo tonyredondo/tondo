@@ -9225,7 +9225,8 @@ const ENDLESS: &str = "import std.console\nimport std.time\n\nfn main() {\n    l
 /// A debugger ended by SIGTERM or SIGHUP, as a script, an editor or a
 /// closed terminal ends it, ends the program it started, as `quit` does,
 /// which would otherwise run on alone in a group of its own; and so does
-/// the editor's adapter. A program the adapter attached to goes on.
+/// the editor's adapter, and when its input ends with no `disconnect`, as
+/// when the editor is killed. A program the adapter attached to goes on.
 #[test]
 fn a_debugger_ended_by_a_signal_ends_its_program() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-ended");
@@ -9254,14 +9255,21 @@ fn a_debugger_ended_by_a_signal_ends_its_program() {
         assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(signal), "{status}");
         soon(&format!("the program's end after signal {signal}"), || ended(program));
     }
-    // The editor's adapter, with what it launched.
-    let mut adapter = Adapter::start();
-    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
-    adapter.ask("launch", json!({ "program": "endless", "cwd": dir }));
-    adapter.ask("configurationDone", json!({}));
-    let program = until("the adapter's program", || children(adapter.id()).first().copied());
-    assert!(adapter.terminate(), "the adapter never ended after SIGTERM");
-    soon("the end of the adapter's program", || ended(program));
+    type End = fn(&mut Adapter) -> bool;
+    let ends: [(&str, End); 2] = [("SIGTERM", Adapter::terminate), ("the end of its input", Adapter::leave)];
+    // The editor's adapter, with what it launched, which writes nothing: a
+    // write would end it, as nobody reads its output once the adapter ends.
+    std::fs::write(dir.join("quiet.to"), "import std.time\n\nfn main() {\n    time.sleep(time.minutes(5))\n}\n")
+        .unwrap();
+    for (how, end) in ends {
+        let mut adapter = Adapter::start();
+        adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+        adapter.ask("launch", json!({ "program": "quiet.to", "cwd": dir }));
+        adapter.ask("configurationDone", json!({}));
+        let program = until("the adapter's program", || children(adapter.id()).first().copied());
+        assert!(end(&mut adapter), "the adapter never ended after {how}");
+        soon(&format!("the end of the adapter's program after {how}"), || ended(program));
+    }
     // A program it attached to, stopped at a breakpoint, goes on.
     let printed = dir.join("printed");
     let mut running = Started::new(
@@ -9273,25 +9281,27 @@ fn a_debugger_ended_by_a_signal_ends_its_program() {
     );
     let lines = || std::fs::read_to_string(&printed).unwrap_or_default().lines().count();
     soon("a line of the program", || lines() > 0);
-    let mut adapter = Adapter::start();
-    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
-    adapter.ask("attach", json!({ "processId": running.id(), "cwd": dir }));
-    let source = dir.join("endless.to");
-    adapter.ask("setBreakpoints", json!({ "source": { "path": source }, "breakpoints": [{ "line": 9 }] }));
-    adapter.ask("configurationDone", json!({}));
-    let stop = adapter.until("stopped");
-    assert_eq!(stop["reason"], "breakpoint", "{stop}");
-    // Time is what is under test: a line written before the stop may reach
-    // the file after it, on a machine with little CPU, and what counts is
-    // that no more come meanwhile.
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    let stopped = lines();
-    // Time is what is under test: a program that went on would print.
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    assert_eq!(lines(), stopped, "the program went on at its breakpoint");
-    assert!(adapter.terminate(), "the adapter never ended after SIGTERM");
-    soon("a line of the program once its debugger is gone", || lines() > stopped);
-    assert!(running.try_wait().unwrap().is_none(), "the program the adapter attached to ended");
+    for (how, end) in ends {
+        let mut adapter = Adapter::start();
+        adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+        adapter.ask("attach", json!({ "processId": running.id(), "cwd": dir }));
+        let source = dir.join("endless.to");
+        adapter.ask("setBreakpoints", json!({ "source": { "path": source }, "breakpoints": [{ "line": 9 }] }));
+        adapter.ask("configurationDone", json!({}));
+        let stop = adapter.until("stopped");
+        assert_eq!(stop["reason"], "breakpoint", "{stop}");
+        // Time is what is under test: a line written before the stop may reach
+        // the file after it, on a machine with little CPU, and what counts is
+        // that no more come meanwhile.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let stopped = lines();
+        // Time is what is under test: a program that went on would print.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(lines(), stopped, "the program went on at its breakpoint");
+        assert!(end(&mut adapter), "the adapter never ended after {how}");
+        soon("a line of the program once its debugger is gone", || lines() > stopped);
+        assert!(running.try_wait().unwrap().is_none(), "the program the adapter attached to ended");
+    }
     let _ = running.kill();
     let _ = running.wait();
 }
@@ -10559,7 +10569,8 @@ fn debugger_logs_counts_changes_and_stops_at_panics() {
 struct Adapter {
     /// The adapter, until it is waited for.
     child: Option<Started>,
-    input: std::process::ChildStdin,
+    /// Its input, until it is closed.
+    input: Option<std::process::ChildStdin>,
     output: BufReader<std::process::ChildStdout>,
     seq: u64,
     events: Vec<Value>,
@@ -10591,7 +10602,7 @@ impl Adapter {
                 .spawn()
                 .unwrap(),
         );
-        let input = child.stdin.take().unwrap();
+        let input = child.stdin.take();
         let output = BufReader::new(child.stdout.take().unwrap());
         Adapter { child: Some(child), input, output, seq: 0, events: Vec::new() }
     }
@@ -10619,8 +10630,8 @@ impl Adapter {
         self.seq += 1;
         let text =
             json!({ "seq": self.seq, "type": "request", "command": command, "arguments": arguments }).to_string();
-        std::io::Write::write_all(&mut self.input, format!("Content-Length: {}\r\n\r\n{text}", text.len()).as_bytes())
-            .unwrap();
+        let input = self.input.as_mut().expect("the adapter's input, before it was closed");
+        std::io::Write::write_all(input, format!("Content-Length: {}\r\n\r\n{text}", text.len()).as_bytes()).unwrap();
     }
 
     fn response(&mut self, command: &str) -> Value {
@@ -10750,6 +10761,13 @@ impl Adapter {
             // Until it is waited for, its pid is no other process's.
             unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
         }
+        self.ended()
+    }
+
+    /// Closes the adapter's input with no `disconnect`, as the system does
+    /// when the editor is killed, and waits for it: whether it ended.
+    fn leave(&mut self) -> bool {
+        self.input = None;
         self.ended()
     }
 

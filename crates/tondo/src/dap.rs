@@ -416,7 +416,7 @@ pub(crate) fn test_frame(header: &str, stream: &mut impl BufRead, tested: Option
     }
 }
 
-/// Serves an editor until it disconnects.
+/// Serves an editor until it disconnects or its end of the input closes.
 pub fn serve(builds: Builds) -> Result<(), String> {
     // A program that ended, or an editor that went away, fails a write,
     // which the session answers, instead of ending the adapter.
@@ -580,25 +580,32 @@ pub fn serve(builds: Builds) -> Result<(), String> {
             editor.event("stopped", stop);
         }
         if ending {
-            if let Some(mut program) = debuggee.take() {
-                // The editor ends the session itself.
-                program.pumped.current.store(0, std::sync::atomic::Ordering::SeqCst);
-                let _ = program.writer.shutdown(std::net::Shutdown::Both);
-                if let Some(child) = program.child.as_mut() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    crate::debug::disown(-(child.id() as i32));
-                }
-                program.adopt();
-                if let Some(replaying) = program.replaying.as_mut() {
-                    replaying.end();
-                }
-            }
+            end(debuggee.take());
             editor.event("terminated", json!({}));
-            break;
+            return Ok(());
         }
     }
+    // Its input ended with no `disconnect`, as when an editor is killed.
+    end(debuggee);
     Ok(())
+}
+
+/// Ends the session of `debuggee`, and the program if the adapter started it:
+/// one it attached to goes on.
+fn end(debuggee: Option<Debuggee>) {
+    let Some(mut program) = debuggee else { return };
+    // The editor ends the session itself.
+    program.pumped.current.store(0, std::sync::atomic::Ordering::SeqCst);
+    let _ = program.writer.shutdown(std::net::Shutdown::Both);
+    if let Some(child) = program.child.as_mut() {
+        let _ = child.kill();
+        let _ = child.wait();
+        crate::debug::disown(-(child.id() as i32));
+    }
+    program.adopt();
+    if let Some(replaying) = program.replaying.as_mut() {
+        replaying.end();
+    }
 }
 
 /// The reference to the bytes of a part of a binding, when they are
