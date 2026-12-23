@@ -50,7 +50,9 @@ impl<'a> Checker<'a> {
                     self.diags.error("E1104", owner.span, message);
                     return Ty::ERROR;
                 }
-                self.types.instantiate(template, binders.to_vec())
+                let ty = self.types.instantiate(template, binders.to_vec());
+                self.written_types.push((ty, owner.span));
+                ty
             }
             None if !binders.is_empty() => {
                 let message = format!("`{}` is not generic", owner.name);
@@ -353,7 +355,9 @@ impl<'a> Checker<'a> {
                             self.diags.error("E1104", t.span, message);
                             return Ty::ERROR;
                         }
-                        return self.types.instantiate(template, args);
+                        let ty = self.types.instantiate(template, args);
+                        self.written_types.push((ty, t.span));
+                        return ty;
                     }
                     return match (segments[0].name.as_str(), args.as_slice()) {
                         ("Option", [inner]) if segments.len() == 1 => self.types.intern(TyKind::Option(*inner)),

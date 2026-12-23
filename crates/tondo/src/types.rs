@@ -1400,14 +1400,24 @@ impl Types {
 
     /// The type parameters `ty` mentions.
     pub fn params_in(&self, ty: Ty, out: &mut Vec<Ty>) {
+        self.each_part(ty, &mut |part| {
+            if let TyKind::Param(_) = self.kind(part) {
+                out.push(part);
+            }
+        });
+    }
+
+    /// Calls `f` on `ty` and on every type written in it, the arguments of
+    /// generic types included.
+    pub fn each_part(&self, ty: Ty, f: &mut impl FnMut(Ty)) {
+        f(ty);
         match self.kind(ty) {
-            TyKind::Param(_) => out.push(ty),
             TyKind::Tuple(items) | TyKind::Union(items) | TyKind::Opaque(_, items) => {
-                items.iter().for_each(|&t| self.params_in(t, out))
+                items.iter().for_each(|&t| self.each_part(t, f))
             }
             TyKind::Fn(params, result, ..) | TyKind::CFn(params, result, _) => {
-                params.iter().for_each(|&t| self.params_in(t, out));
-                self.params_in(*result, out);
+                params.iter().for_each(|&t| self.each_part(t, f));
+                self.each_part(*result, f);
             }
             TyKind::Option(t)
             | TyKind::Array(t)
@@ -1415,14 +1425,14 @@ impl Types {
             | TyKind::Set(t)
             | TyKind::Handle(_, t)
             | TyKind::CArray(t, _)
-            | TyKind::Pointer(t) => self.params_in(*t, out),
+            | TyKind::Pointer(t) => self.each_part(*t, f),
             TyKind::Result(a, b) | TyKind::Map(a, b) => {
-                self.params_in(*a, out);
-                self.params_in(*b, out);
+                self.each_part(*a, f);
+                self.each_part(*b, f);
             }
             TyKind::Adt(id) => {
                 if let Some((_, args)) = &self.adts[id.0 as usize].instance {
-                    args.iter().for_each(|&t| self.params_in(t, out));
+                    args.iter().for_each(|&t| self.each_part(t, f));
                 }
             }
             _ => {}

@@ -4875,6 +4875,12 @@ La resolución aplica las implicaciones cerradas de 11.8, incluidas
 `Call[S] => CallMut[S]` y `CallMut[S] => CallOnce[S]`; no inventa
 otras relaciones entre firmas.
 
+Los bounds de los parámetros de un tipo forman parte de su declaración:
+`Box[X]` solo es un tipo cuando `X` los cumple. Se comprueban donde se escribe
+el tipo con sus argumentos y donde una expresión crea un valor suyo con
+argumentos inferidos. El código genérico que nombra `Box[T]` declara en su `T`
+los mismos bounds; los de `Send` y `Share` de una función se deducen (16.13).
+
 `Iterator[T]` es distinto: su contrato está predefinido por el lenguaje, pero los
 tipos de usuario sí pueden implementarlo. Se somete a coherencia, terminación y a
 la unicidad funcional adicional de 10.17. También puede publicarse como bound de

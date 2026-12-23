@@ -1,0 +1,55 @@
+// A generic type whose parameters have bounds, made and written with types
+// that have them, and by generic code that says so (language 12.5); what a
+// function needs of `Send` for it is found (16.13).
+import std.console
+
+type Shelf[T: Ordered + Display] = {
+    items: Array[T]
+}
+
+enum Slot[T: Display] {
+    Full(T)
+    Empty
+}
+
+type Sent[T: Send] = {
+    value: T
+    then: (fn(T): T)? = none
+}
+
+type Boxes[T: Ordered + Display] = {
+    shelves: Array[Shelf[T]]
+}
+
+fn Shelf[T: Ordered + Display].top(self): T? {
+    self.items.max()
+}
+
+impl[T: Display] Display for Slot[T] {
+    fn display(self): String {
+        match self {
+            Slot.Full(value) => "full of {value}"
+            Slot.Empty => "empty"
+        }
+    }
+}
+
+fn sent[T](x: T): Sent[T] {
+    Sent { value: x }
+}
+
+fn shelved[T: Display + Ordered](items: Array[T]): Boxes[T] {
+    Boxes { shelves: [Shelf { items }, Shelf { items: [] }] }
+}
+
+fn main() {
+    let boxes = shelved([3, 9, 4])
+    console.println("{boxes.shelves[0].top()} {boxes.shelves[1].top()}")
+    let bare: Slot[String] = Slot.Empty
+    console.println("{bare} {Slot.Full(7)}")
+    console.println("{sent("text").value} {sent([1, 2]).value}")
+}
+
+// expect-stdout: some(9) none
+// expect-stdout: empty full of 7
+// expect-stdout: text [1, 2]

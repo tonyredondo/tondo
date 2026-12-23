@@ -1,0 +1,100 @@
+// What a generic type asks of its parameters is asked of each argument
+// where the type is written, and where an expression makes one with
+// arguments inferred (language 12.5).
+import std.ffi
+
+trait Named {
+    fn name(self): String
+}
+
+impl Named for Bool {
+    fn name(self): String {
+        "{self}"
+    }
+}
+
+type Team[T: Named] = {
+    members: Array[T]
+}
+
+enum Slot[T: Display] {
+    Full(T)
+    Empty
+}
+
+type Sent[T: Send] = {
+    value: T
+}
+
+fn Team[T: Named].names(self): Array[String] {
+    self.members.map(member => member.name())
+}
+
+fn made[T: Named](x: T): Team[T] {
+    Team { members: [x] }
+}
+
+fn one(): Int {
+    1
+}
+
+// Written: a parameter, a field, the arguments of another type, an alias.
+fn takes(_: Team[Int]) {}
+
+type Club = {
+    teams: Array[Team[String]]
+}
+
+alias Slots = Array[Slot[fn(): Int]]
+
+// Made: a literal, a variant, the result of a call.
+fn makes() {
+    _ = Team { members: [1.5] }
+    _ = Slot.Full(makes)
+    _ = made('a')
+    _ = Team { members: [true] }
+    _ = Slot.Full(1)
+}
+
+// Generic code writes the bound too.
+fn wrapped[T](x: T): Int {
+    let team = Team { members: [x] }
+    team.members.length()
+}
+
+type Pair[A] = {
+    left: Team[A]
+}
+
+impl[T] Display for Slot[T] {
+    fn display(self): String {
+        "slot"
+    }
+}
+
+// What a function needs of `Send` is found, and a type's is written.
+fn sent[T](x: T): Sent[T] {
+    Sent { value: x }
+}
+
+type Both[A] = {
+    left: Sent[A]
+}
+
+fn main() {
+    makes()
+    _ = sent(1)
+    _ = sent(ffi.allocate[Int](1))
+}
+
+// expect-error: E1105 `Int` does not implement `Named`, which `Team` requires of its `T`
+// expect-error: E1105 `String` does not implement `Named`, which `Team` requires of its `T`
+// expect-error: E1105 `fn(): Int` does not implement `Display`, which `Slot` requires of its `T`
+// expect-error: E1105 `Float` does not implement `Named`, which `Team` requires of its `T`
+// expect-error: E1105 `fn()` does not implement `Display`, which `Slot` requires of its `T`
+// expect-error: E1105 `Char` does not implement `Named`, which `made` requires of `T`
+// expect-error: E1105 `T` does not implement `Named`, which `Team` requires of its `T`: write `T: Named`
+// expect-error: E1105 `A` does not implement `Named`, which `Team` requires of its `T`: write `A: Named`
+// expect-error: E1105 `T` does not implement `Display`, which `Slot` requires of its `T`: write `T: Display`
+// expect-error: E1105 this needs `A` to be `Send`, which a type's declaration says: write `Both[A: Send]` there
+// expect-error: E1105 `Pointer[Int]` does not implement `Send`, which `sent` requires of `T`

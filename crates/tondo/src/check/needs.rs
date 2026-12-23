@@ -80,6 +80,24 @@ enum Written {
     Trait(String),
     /// `Self`, with the trait's parameters.
     Implementer(String, Vec<Ty>),
+    Type(String),
+}
+
+/// What the generic type `ty` asks of an argument that lacks it.
+#[derive(Clone)]
+struct Unmet {
+    ty: Ty,
+    param: Ty,
+    actual: Ty,
+    missing: String,
+}
+
+/// An expression whose type holds one that lacks something, and whether it
+/// is a literal of that type.
+struct Made {
+    unmet: Unmet,
+    here: bool,
+    span: Span,
 }
 
 pub(super) fn capability(share: bool) -> &'static str {
@@ -124,13 +142,14 @@ impl Checker<'_> {
             needs.add(asked, span, None, |_| why.into());
             self.rely(relied, span, &by, &mut needs);
         }
+        let made = self.type_bounds(functions, &mut needs);
         let derived = self.derived_parameters();
         let written = self.written_parameters(&derived);
         for function in functions {
             each_expr(&function.body, &mut |e| self.needs_of(e, &mut needs));
         }
         let (mut next, mut relied) = (0, false);
-        let (mut refused, mut told) = (HashSet::new(), HashSet::new());
+        let (mut lacking, mut refused, mut told) = (HashSet::new(), HashSet::new(), HashSet::new());
         while let Some(&asked) = needs.order.get(next) {
             next += 1;
             let (param, share) = asked;
@@ -167,6 +186,7 @@ impl Checker<'_> {
                                 given.callee
                             );
                             self.diags.error("E1105", given.span, message);
+                            lacking.insert(given.span);
                             self.tell_needs(asked, &needs);
                         }
                         Some((ty, By(code, by))) => {
@@ -192,6 +212,8 @@ impl Checker<'_> {
             let def = self.types.param_mut(param);
             if share { def.share = true } else { def.send = true }
         }
+        refused.extend(lacking);
+        self.tell_made(&made, &refused);
         self.index_needs(&needs, &written);
     }
 
@@ -279,6 +301,119 @@ impl Checker<'_> {
             }
             _ => String::new(),
         }
+    }
+
+    /// Checks what generic types ask of their arguments (12.5) where one is
+    /// written, and gives the expressions of a type that lacks something for
+    /// `tell_made`, but for the types already told.
+    fn type_bounds(&mut self, functions: &[hir::Function], needs: &mut Needs) -> Vec<Made> {
+        let (mut places, mut told) = (HashSet::new(), HashSet::new());
+        for (ty, span) in std::mem::take(&mut self.written_types) {
+            if places.insert((ty, span))
+                && let Some(unmet) = self.unmet(ty, span, needs)
+            {
+                self.tell_unmet(&unmet, span);
+                told.insert(ty);
+            }
+        }
+        let mut lacking: HashMap<Ty, Vec<Unmet>> = HashMap::new();
+        let mut found = Vec::new();
+        for function in functions {
+            each_expr(&function.body, &mut |e| {
+                let lacking = lacking.entry(e.ty).or_insert_with(|| {
+                    let mut parts = Vec::new();
+                    self.types.each_part(e.ty, &mut |part| parts.push(part));
+                    parts.retain(|part| !told.contains(part));
+                    parts.into_iter().filter_map(|part| self.unmet(part, e.span, needs)).collect()
+                });
+                found.extend(lacking.iter().map(|unmet| Made {
+                    unmet: unmet.clone(),
+                    here: unmet.ty == e.ty && matches!(e.kind, hir::ExprKind::Record(_) | hir::ExprKind::Variant(..)),
+                    span: e.span,
+                }));
+            });
+        }
+        found
+    }
+
+    /// Tells of a type that lacks something at each literal that makes one,
+    /// or else where it first shows, but where `refused` says it already.
+    fn tell_made(&mut self, found: &[Made], refused: &HashSet<Span>) {
+        let mut told: HashSet<Ty> = found.iter().filter(|m| refused.contains(&m.span)).map(|m| m.unmet.ty).collect();
+        for made in found.iter().filter(|m| m.here && !refused.contains(&m.span)) {
+            self.tell_unmet(&made.unmet, made.span);
+            told.insert(made.unmet.ty);
+        }
+        for made in found {
+            if told.insert(made.unmet.ty) {
+                self.tell_unmet(&made.unmet, made.span);
+            }
+        }
+    }
+
+    /// The first argument of a generic type that lacks what the type asks.
+    /// What depends on type parameters is asked of them.
+    fn unmet(&mut self, ty: Ty, span: Span, needs: &mut Needs) -> Option<Unmet> {
+        let (template, args) = self.types.instance_of(ty)?;
+        let args = args.to_vec();
+        if self.types.has_error(ty) {
+            return None;
+        }
+        let declared = self.types.template(template);
+        let (params, name) = (declared.params.clone(), declared.name.clone());
+        let map: HashMap<Ty, Ty> = params.iter().copied().zip(args.iter().copied()).collect();
+        for (param, actual) in params.into_iter().zip(args) {
+            self.ask();
+            let missing = self.bound_holds(param, actual, &map, 0);
+            let relied = self.relied.take().unwrap_or_default();
+            if let Some(missing) = missing {
+                return Some(Unmet { ty, param, actual, missing });
+            }
+            let of = self.types.display(param);
+            needs.add(std::mem::take(&mut self.asked), span, None, |(_, share)| {
+                format!("`{name}` requires `{}` of its `{of}`", capability(share))
+            });
+            self.rely(relied, span, &By("E1105", format!("`{name}` requires of its `{of}`")), needs);
+        }
+        None
+    }
+
+    fn tell_unmet(&mut self, unmet: &Unmet, span: Span) {
+        let &Unmet { ty, param, actual, ref missing } = unmet;
+        let (template, _) = self.types.instance_of(ty).expect("a generic type");
+        let name = self.types.template(template).name.clone();
+        let shown = self.display(actual);
+        let mut message = format!(
+            "{shown} does not implement {missing}, which `{name}` requires of its `{}`",
+            self.types.display(param)
+        );
+        // Generic code writes the bound, unless it gave up `Copy`.
+        let bound = missing.trim_start_matches('`').split('`').next().unwrap_or_default().to_string();
+        let affine = |&span: &Span| bound == "Copy" && self.sources.slice(span).contains("~Copy");
+        let writes = self.types.param(actual).is_some() && self.param_decls.get(&actual).is_some_and(|s| !affine(s));
+        let fix = writes.then(|| self.with_bound(actual, &bound));
+        match &fix {
+            Some((bounded, _)) => message.push_str(&format!(": write `{bounded}`")),
+            None => message.push_str(&self.unpublished(actual, missing == "`Share`")),
+        }
+        self.diags.error("E1105", span, message);
+        if let Some(&declared) = self.param_decls.get(&param) {
+            self.diags.related(declared, format!("`{name}` asks it here"));
+        }
+        if let Some((_, Some(edit))) = fix {
+            self.diags.fix(format!("require `{bound}` of {shown}"), false, vec![edit]);
+        }
+    }
+
+    /// The declaration of a type parameter with one bound more, and the edit
+    /// that writes it where the program may be changed.
+    fn with_bound(&self, param: Ty, bound: &str) -> (String, Option<(Span, String)>) {
+        let declared = self.param_decls.get(&param).copied();
+        let text = declared.map_or(self.types.display(param), |span| self.sources.slice(span).to_string());
+        let added = if text.contains(':') { format!(" + {bound}") } else { format!(": {bound}") };
+        let edit =
+            declared.filter(|&span| self.editable(span)).map(|span| (Span::new(span.end, span.end), added.clone()));
+        (format!("{text}{added}"), edit)
     }
 
     /// Points the diagnostic reported last to the places that ask, from the
@@ -383,6 +518,13 @@ impl Checker<'_> {
     /// The parameters whose bounds must be written.
     fn written_parameters(&self, derived: &HashSet<Ty>) -> HashMap<Ty, Written> {
         let mut written = HashMap::new();
+        for named in self.type_names.values() {
+            if let &TypeName::Template(template) = named {
+                let declared = self.types.template(template);
+                let owner = || Written::Type(declared.name.clone());
+                written.extend(declared.params.iter().map(|&param| (param, owner())));
+            }
+        }
         for def in &self.traits {
             written.insert(def.self_param, Written::Implementer(def.name.clone(), def.params.clone()));
             written.extend(def.params.iter().map(|&param| (param, Written::Trait(def.name.clone()))));
@@ -416,11 +558,7 @@ impl Checker<'_> {
     fn unwritten(&mut self, asked: Asked, place: &Written, needs: &Needs) {
         let (param, share) = asked;
         let (name, capability) = (self.types.display(param), capability(share));
-        // The bounds it has, with the one it lacks.
-        let declared = self.param_decls.get(&param).copied();
-        let text = declared.map_or(name.clone(), |span| self.sources.slice(span).to_string());
-        let added = if text.contains(':') { format!(" + {capability}") } else { format!(": {capability}") };
-        let bounded = format!("{text}{added}");
+        let (bounded, edit) = self.with_bound(param, capability);
         let message = match place {
             Written::Impl => format!(
                 "this needs `{name}` to be `{capability}`, and what uses a trait does not see the body of its `impl`: write `impl[{bounded}]`"
@@ -433,6 +571,9 @@ impl Checker<'_> {
             ),
             Written::Trait(owner) => format!(
                 "this needs `{name}` to be `{capability}`, and what uses `{owner}` does not see this body: write `trait {owner}[{bounded}]`"
+            ),
+            Written::Type(owner) => format!(
+                "this needs `{name}` to be `{capability}`, which a type's declaration says: write `{owner}[{bounded}]` there"
             ),
             Written::Implementer(owner, params) => {
                 let names: Vec<String> = params.iter().map(|&p| self.types.display(p)).collect();
@@ -448,12 +589,10 @@ impl Checker<'_> {
         };
         let need = &needs.found[&asked];
         self.diags.error("E1105", need.span, message);
-        if let Some(span) = declared
-            && self.editable(span)
+        if let Some(edit) = edit
             && !matches!(place, Written::Method(_, false))
         {
-            let end = Span::new(span.end, span.end);
-            self.diags.fix(format!("require `{capability}` of `{name}`"), false, vec![(end, added)]);
+            self.diags.fix(format!("require `{capability}` of `{name}`"), false, vec![edit]);
         }
         self.tell_needs(asked, needs);
     }

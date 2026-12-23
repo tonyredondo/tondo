@@ -1,7 +1,8 @@
 // What a derived implementation needs is found after the bodies are checked,
 // and asked of every use of its trait: of the type that an `impl` result
-// hides, of a trait that another requires, of each use for what it lacks
-// itself, and through the functions that take a parameter (language 16.13).
+// hides, of a trait that another requires, of the parameter of a type, of
+// each use for what it lacks itself, and through the functions that take a
+// parameter (language 16.13).
 import std.console
 import std.ffi
 import std.json
@@ -87,7 +88,14 @@ impl Kept for Outer[Int] {
     }
 }
 
+type Holder[T: serialization.Encode] = {
+    value: T
+}
+
+fn holds(_: Holder[Outer[Place]]) {}
+
 fn main() {
+    _ = Holder { value: Top { outer: outer(place()), many: [] } }
     console.println(json.encode(hidden()) ?? "no")
     console.println(json.encode(nested()) ?? "no")
     console.println(json.encode(kept(1)) ?? "no")
@@ -102,3 +110,5 @@ fn main() {
 // expect-error: E1105 `Place` does not implement `Send`, which `kept` requires of `T`
 // expect-error: E1105 `Outer[Place]` does not implement `serialization.Encode`, which `json.encode` requires: its `Place` is not `Send`
 // expect-error: E1105 `Second[Place]` does not implement `serialization.Encode`, which `json.encode` requires: its `Place` is not `Share`
+// expect-error: E1105 `Outer[Place]` does not implement `serialization.Encode`, which `Holder` requires of its `T`: its `Place` is not `Send`
+// expect-error: E1105 `Top[Place]` does not implement `serialization.Encode`, which `Holder` requires of its `T`: its `Place` is not `Send`

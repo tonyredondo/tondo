@@ -285,6 +285,20 @@ bound; `tondo api` shows it as `T: Send`. It is written in an `impl[T: Send]`,
 in a trait's method and in an `impl ... + Send` result, whose users do not see
 the body; the error says where.
 
+A bound on a type's parameter is asked of each argument it is given, where the
+type is written and where an expression makes one. Generic code that names the
+type writes the same bound, here `sealed[T: Display]`:
+
+```tondo error E1105
+type Box[T: Display] = {
+    value: T
+}
+
+fn sealed[T](value: T): Box[T] {
+    Box { value }
+}
+```
+
 ## Arithmetic on your types and generic numbers
 
 A type that adds, as an amount or a vector, implements `Additive` (`zero`,

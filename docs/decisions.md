@@ -16153,6 +16153,23 @@ quarter of that is finding what each body needs and another quarter the sets
 in which the walks over types remember what they saw, so that a type with
 many paths to its parts is walked once; no one place has the rest.
 
+## What a type asks of its parameters is checked
+
+`type Box[T: Display]` said something that nothing checked: `Box { value: one }`,
+with `one` a function, compiled, and so did `Box[fn(): Int]` in a signature.
+The bounds of a type's parameters are now part of what makes `Box[X]` a type
+(decision 497). They are checked where a program writes the type with its
+arguments, and where an expression makes one with arguments inferred: a
+literal, a variant, the result of a call. Checking only where one is made
+would accept a signature that nobody can call, and put the error far from the
+mistake.
+
+It is done at the end, over the checked program, as a type is written before
+the implementations that its bounds ask for are known. Generic code writes the
+same bound on its own parameter, and the error gives it with its edit; what a
+function needs of `Send` and `Share` is found, as for a call, and a type or an
+`impl` writes it.
+
 ## A count goes only where nothing between it and its release could need it
 
 A release build dropped the count of what is copied out of an array or a

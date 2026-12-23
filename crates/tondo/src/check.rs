@@ -116,6 +116,7 @@ fn check_with<'a>(
         askers: HashMap::new(),
         callables: HashSet::new(),
         param_decls: HashMap::new(),
+        written_types: Vec::new(),
         template_default: false,
         errors_counted: std::cell::Cell::new((0, 0)),
         bounds: HashMap::new(),
@@ -963,6 +964,9 @@ struct Checker<'a> {
     callables: HashSet<FnId>,
     /// Where each type parameter is declared, its name and its bounds.
     param_decls: HashMap<Ty, Span>,
+    /// The generic types written with their arguments, and where: what they
+    /// ask of them is checked once every implementation is known.
+    written_types: Vec<(Ty, Span)>,
     /// Whether the default of a field of a generic record is being checked.
     template_default: bool,
     /// How many diagnostics were counted for `error_count`, and how many of
