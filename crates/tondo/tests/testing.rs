@@ -457,15 +457,19 @@ test failsNow {
 #[test]
 fn a_skip_treats_the_panic_of_a_job_the_same_before_and_after() {
     let tests = "\
+import std.sync
 import std.testing
+import std.time
 
-fn failsWhenTold(told: Receiver[Bool]): Int {
-    _ = told.receive()
+fn failsWhenTold(told: sync.Atomic[Bool]): Int {
+    for not told.load() {
+        time.sleep(time.milliseconds(1))
+    }
     panic(\"of a job\")
 }
 
-fn waitsFor(job: Join[Int], tell: Sender[Bool], recovers: Bool) {
-    tell.send(true)
+fn waitsFor(job: Join[Int], told: sync.Atomic[Bool], recovers: Bool) {
+    told.store(true)
     if recovers {
         _ = recover { job.wait() }
     } else {
@@ -476,14 +480,15 @@ fn waitsFor(job: Join[Int], tell: Sender[Bool], recovers: Bool) {
 fn body(before: Bool, recovers: Bool) {
     _ =
         recover {
-            let (tell, told) = channel[Bool](2)
+            let told = sync.Atomic(false)
             let job = spawn failsWhenTold(told)
-            defer waitsFor(job, tell.copy(), recovers)
+            defer waitsFor(job, told, recovers)
+            // Neither this nor what follows waits or calls, which could take
+            // the panic: the job has this long to end. One that needs longer
+            // panics after the skip.
             if before {
-                tell.send(true)
+                told.store(true)
             }
-            // No wait nor call, which would take the panic: the job has this
-            // long to end. One that needs longer panics after the skip.
             var turns = 0
             for n in 0..60_000_000 {
                 turns = (turns + n) % 1_000_003
