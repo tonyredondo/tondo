@@ -5819,6 +5819,53 @@ fn a_recorded_run_that_listens_for_signals_goes_on() {
     assert_eq!((again, &shown), (Some(7), &printed), "{said}");
 }
 
+/// `kill -QUIT` of a recorded run does what it does in any run: with
+/// `TONDO_DUMP`, a dump, and the program goes on and replays whole, as the dump
+/// is no part of its recording; without, it says where the tasks are and ends
+/// the program, and the recording has all until there.
+#[test]
+fn a_recorded_run_answers_a_quit() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-quit");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("dumps")).unwrap();
+    let source = "import std.console\nimport std.time\n\nfn ticks(): Int {\n    var turns = 0\n    \
+        for n in 0..300000 {\n        turns = (turns + n) % 1000003\n        if n % 100000 == 0 {\n            \
+        time.sleep(time.milliseconds(1))\n        }\n    }\n    turns\n}\n\nfn main() {\n    \
+        console.println(\"printed\")\n    console.eprintln(\"ready\")\n    let job = spawn ticks()\n    \
+        let counted = ticks() + job.wait()\n    console.println(\"counted {counted}\")\n    \
+        let line = console.readLine() ?? \"nothing\"\n    console.println(\"read {line}\")\n}\n";
+    let dumps = dir.join("dumps");
+    let (mut tondo, mut errors, program) = recording_ready(&dir, "dumped", source, dumps.to_str().unwrap());
+    for _ in 0..3 {
+        assert_eq!(unsafe { libc::kill(program, libc::SIGQUIT) }, 0);
+        let mut said = String::new();
+        while !said.contains("a dump of the program is in ") {
+            assert!(errors.read_line(&mut said).unwrap() > 0, "no dump: {said}");
+        }
+    }
+    let _ = std::io::Write::write_all(&mut tondo.stdin.take().unwrap(), b"on\n");
+    let ran = common::ended(tondo.take(), "tondo run --record");
+    let printed = String::from_utf8_lossy(&ran.stdout).into_owned();
+    assert_eq!(ran.status.code(), Some(0), "{printed}");
+    assert!(printed.ends_with("read on\n"), "{printed}");
+    assert_eq!(std::fs::read_dir(&dumps).unwrap().count(), 3);
+    let (again, shown, said) = replayed_alone(&dir, "dumped");
+    assert_eq!((again, &shown), (Some(0), &printed), "{said}");
+    let (tondo, mut errors, program) = recording_ready(&dir, "asked", source, "off");
+    assert_eq!(unsafe { libc::kill(program, libc::SIGQUIT) }, 0);
+    let ran = common::ended(tondo.take(), "tondo run --record");
+    let mut told = String::new();
+    errors.read_to_string(&mut told).unwrap();
+    let printed = String::from_utf8_lossy(&ran.stdout).into_owned();
+    assert_eq!(ran.status.code(), Some(131), "{printed}{told}");
+    assert!(told.contains("SIGQUIT: where the tasks are") && printed.starts_with("printed\n"), "{printed}{told}");
+    let (again, shown, said) = replayed_alone(&dir, "asked");
+    assert_eq!((again, &shown), (Some(131), &printed), "{said}");
+}
+
 /// A stop in the middle of a line the program prints takes nothing from its
 /// recording nor from its replay (decision 464): a run stopped there while
 /// it was recorded replays to its end, and so does one stopped there as it

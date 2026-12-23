@@ -3443,9 +3443,11 @@ fn record_run(
         .envs(hold.as_ref().map(|(ms, _)| ("TONDO_RT_RECORD_HOLD", ms.to_string())))
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", program.display()))?;
-    // Ctrl-C is the program's to handle; the recording ends with it, and
-    // with SIGTERM or SIGHUP of `tondo`, which reach the program too.
-    unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+    // Ctrl-C and Ctrl-\ are the program's to handle; the recording ends with
+    // it, and with SIGTERM or SIGHUP of `tondo`, which reach the program too.
+    for signal in [libc::SIGINT, libc::SIGQUIT] {
+        unsafe { libc::signal(signal, libc::SIG_IGN) };
+    }
     pass_endings_on(&child);
     let status = child.wait().map_err(|e| e.to_string())?;
     RUNNING.store(0, std::sync::atomic::Ordering::SeqCst);

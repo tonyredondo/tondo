@@ -17155,3 +17155,6 @@ others, which the recording has at the worker's turn.
 - A flag of its own for "one came", which "End a recorded run at once on a
   second signal" had, was taken out with it: a first signal that a channel
   took, or one nobody read any more, made it wrong.
+- `kill -QUIT` is caught in a recorded run too. With `TONDO_DUMP` the dump is
+  made on a thread of the runtime, whose calls no recording has, and the run
+  goes on; without, the recording is written before the program ends.

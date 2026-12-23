@@ -325,11 +325,13 @@ pub(crate) fn watch() -> bool {
             }
             // `kill -QUIT` asks a program that dumps for one, and it
             // goes on; another says where its tasks are, and ends.
-            if signal == libc::SIGQUIT && !routed(signal) {
+            let quits = || if super::replay::on() { cancels(signal) } else { !routed(signal) };
+            if signal == libc::SIGQUIT && quits() {
                 if super::diagnostics::asked_dump().is_some() {
                     super::diagnostics::dump_on_signal();
                     continue;
                 }
+                super::replay::cut(128 + signal, true);
                 super::diagnostics::tasks_to_stderr();
                 super::terminal::give_back();
                 super::flush_stdout();
@@ -353,9 +355,7 @@ pub(crate) fn watch() -> bool {
     });
     if watching.is_ok() {
         started.watches = true;
-        if !super::replay::on() {
-            catch(libc::SIGQUIT);
-        }
+        catch(libc::SIGQUIT);
     } else {
         unsafe {
             libc::close(reader);
