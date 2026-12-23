@@ -1092,7 +1092,8 @@ impl Generator<'_> {
                         ));
                     } else {
                         out.push_str(&format!(
-                            "        let __value = {name} {{\n{}        }}\n",
+                            "        let __value: {} = {name} {{\n{}        }}\n",
+                            self.target(),
                             self.fields(fields, "            ")
                         ));
                         out.push_str(&format!(
@@ -1105,7 +1106,8 @@ impl Generator<'_> {
                 }
                 ast::TypeBody::Newtype(inner) if self.ruled => {
                     out.push_str(&format!(
-                        "        let __value = {name}({s}.Decode.decode[{}](__input, __first)?)\n",
+                        "        let __value: {} = {name}({s}.Decode.decode[{}](__input, __first)?)\n",
+                        self.target(),
                         self.text(inner)
                     ));
                     out.push_str(&format!("        let __violations = __rules.found([]){}\n", self.own_rules()));
@@ -1151,9 +1153,11 @@ impl Generator<'_> {
                 out.push_str(&format!(
                     "                let __variant = match __input.nextKey()? {{\n                    some(__key) => __key\n                    none => fail __input.failure({s}.ErrorKind.Type, \"expected a variant of `{name}`\")\n                }}\n"
                 ));
-                out.push_str(
-                    "                let __event = __input.value()?\n                let __value = match __variant {\n",
-                );
+                // A variant need not hold every type parameter.
+                out.push_str(&format!(
+                    "                let __event = __input.value()?\n                let __value: {} = match __variant {{\n",
+                    self.target()
+                ));
                 for variant in &e.variants {
                     let path = format!("{name}.{}", variant.name.name);
                     let key = format!("{:?}", variant_wire(variant));

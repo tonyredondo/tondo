@@ -1,0 +1,27 @@
+// A derived `Decode` of an enum with several type parameters, whose variants
+// hold some of them, or none.
+import std.console
+import std.json
+
+enum Either[A, B] {
+    Left(A)
+    Right { other: B, more: Array[B] }
+    Both(A, B)
+    Neither
+}
+
+fn main(): !Failure {
+    let all: Array[Either[Int, String]] = [
+        Either.Left(1),
+        Either.Right { other: "a", more: ["b"] },
+        Either.Both(2, "c"),
+        Either.Neither,
+    ]
+    let text = json.encode(all).context("write")?
+    console.println(text)
+    let read = json.decode[Array[Either[Int, String]]](text).context("read")?
+    console.println("{read == all}")
+}
+
+// expect-stdout: [{"Left":1},{"Right":{"other":"a","more":["b"]}},{"Both":[2,"c"]},"Neither"]
+// expect-stdout: true
