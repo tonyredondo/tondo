@@ -440,8 +440,10 @@ pub type Decimal = {
 
 A decimal number, exact, of any size: money, measures, what a `Float`
 rounds. `+`, `-` and `*` are exact; `/` gives 34 significant digits,
-rounded half to even, and `divide` as many decimals as asked. A literal
-where one is expected is exact: `let price: math.Decimal = 19.99`.
+rounded half to even, and `divide` as many decimals as asked. A result
+whose scale does not fit in an `Int` is a panic, as an `Int` that
+overflows is; `round` between operations bounds it. A literal where one
+is expected is exact: `let price: math.Decimal = 19.99`.
 
 ```tondo
 import std.console

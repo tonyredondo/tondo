@@ -70,7 +70,9 @@ std.testing    what a test tells the runner (`tondo guide testing`)
 ## Exact decimals
 
 Use `let price: math.Decimal = 19.99` for an exact decimal. For text,
-`math.Decimal.parse("1.2e-3")?` gives `0.0012`. Each sign can appear once.
+`math.Decimal.parse("1.2e-3")?` gives `0.0012`. `+`, `-` and `*` keep every
+digit, so a long chain of products grows: `round` between them bounds it, and
+a scale past `Int` is a panic. Each sign can appear once.
 A single underscore may separate digits. The exponent must be between
 -10000 and 10000, inclusive. For a larger shift, write the number in full.
 An invalid literal gives `E1102` and invalid text gives `MathError.NotANumber`.

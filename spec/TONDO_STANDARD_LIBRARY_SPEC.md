@@ -3174,7 +3174,8 @@ pub fn Decimal.toFloat(self): Float
   −10 000 y 10 000, ambos incluidos. El límite no se aplica al número de
   dígitos del coeficiente. Un texto inválido o fuera de rango falla con
   `MathError.NotANumber(text)`.
-- `+`, `-` y `*` de un `Decimal` son exactos; `/` da 34 cifras
+- `+`, `-` y `*` de un `Decimal` son exactos; un resultado cuya escala no cabe
+  en un `Int` es un pánico, y `round` entre operaciones la acota. `/` da 34 cifras
   significativas, redondeadas la mitad al par, o menos si el cociente acaba
   antes (`1 / 4` es `0.25`), y `divide` los decimales que se pidan con el
   redondeo que se elija. Un `Decimal` no guarda ceros que sobran: `1.50` es

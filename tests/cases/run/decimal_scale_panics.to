@@ -1,0 +1,42 @@
+// A decimal's scale is an `Int`. A result whose scale does not fit in one,
+// with too many decimals or too many zeros before the point, is a panic, as
+// an `Int` that overflows is, and says how to bound it. `round` between the
+// operations does.
+import std.console
+import std.math
+
+fn squared(times: Int, decimals: Int? = none): math.Decimal {
+    var value: math.Decimal = 0.1
+    for _ in 0..times {
+        value = value * value
+        match decimals {
+            some(kept) => value = value.round(kept)
+            none => {}
+        }
+    }
+    value
+}
+
+fn main() {
+    let one: math.Decimal = 1
+    console.println("{squared(62).scale() == 1 << 62}")
+    let unit = one.round(Int.Min, mode: math.Rounding.Up)
+    let operations: Array[fn(): math.Decimal] = [
+        () => squared(63),
+        () => unit * 10,
+        () => unit + one,
+    ]
+    for operation in operations {
+        match recover { operation() } {
+            ok(_) => console.println("a value")
+            err(stopped) => console.println("{stopped.code} {stopped.message}")
+        }
+    }
+    console.println("{squared(63, decimals: 34)}")
+}
+
+// expect-stdout: true
+// expect-stdout: P0008 this Decimal operation needs a scale that `Int` cannot hold: `round` its numbers to the decimals they need, as `value.round(34)`, before it
+// expect-stdout: P0008 this Decimal operation needs a scale that `Int` cannot hold: `round` its numbers to the decimals they need, as `value.round(34)`, before it
+// expect-stdout: P0008 this Decimal operation needs a scale that `Int` cannot hold: `round` its numbers to the decimals they need, as `value.round(34)`, before it
+// expect-stdout: 0

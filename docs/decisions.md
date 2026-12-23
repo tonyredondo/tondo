@@ -17928,3 +17928,12 @@ the way from the top, by device and number, and a link to one of them is
 `E1904`, naming the link and where it leads. To pass it by would leave out,
 without a word, files that the path names. A directory reached by two ways,
 neither from itself, is read by each.
+
+## A decimal whose scale leaves `Int` is a panic
+
+Decision 489. An operation whose result needs a scale that `Int` cannot hold
+stays a panic, as an integer that overflows and a division by zero are. The
+operators are `Number`'s and give a value of the type, so they have no
+`MathError` to give; a tighter bound on the scale would only move the same
+question; and to round would break that they are exact. The panic now says
+what the program can write: `round` between the operations.
