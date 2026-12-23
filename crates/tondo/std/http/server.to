@@ -268,9 +268,10 @@ pub fn proxy(
         }
         headers["x-forwarded-host"] = request.host()
         headers["x-forwarded-proto"] = request.scheme()
-        // Only those a middleware changed: HTTP carried the others here.
+        // Only those a middleware changed: HTTP carried the others here. Of
+        // one it took out nothing is sent.
         for (name, value) in request.changed {
-            if not httpNative.headerFits(name, value ?? "") {
+            if value != none and not httpNative.headerFits(name, value ?? "") {
                 fail Problem(500, "the proxy cannot send `{name}`: HTTP carries no such header")
             }
         }
