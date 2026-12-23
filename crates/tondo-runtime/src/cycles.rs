@@ -345,8 +345,17 @@ pub(crate) fn collect() -> Option<usize> {
 }
 
 fn count_and_free() -> Option<usize> {
-    if registry().cells.is_empty() {
-        return Some(0);
+    {
+        let mut registry = registry();
+        if registry.cells.is_empty() {
+            // A collection as any other: the next comes a threshold of cells
+            // from here. Only the cell that reaches it asks for one, so with
+            // the count left past it none ever came, and each new cell waited
+            // for one.
+            registry.created = 0;
+            registry.threshold = SMALLEST_THRESHOLD;
+            return Some(0);
+        }
     }
     // Stopped workers are never inside `forget`, which waits for the lock.
     if !super::tasks::stop_world(STOP_TIMEOUT) {

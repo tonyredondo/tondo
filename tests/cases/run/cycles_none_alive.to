@@ -1,0 +1,22 @@
+// Cells that could be in a cycle, let go of one by one: a collection may
+// come when none is alive, and the ones after it still come, with no cell
+// waiting for one that nobody asked for (language 16.7).
+import std.console
+import std.sync
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+}
+
+fn main() {
+    var alone = 0
+    for _ in 0..300000 {
+        let node = Ref(Node { next: sync.Mutex(none) })
+        if node.value.next.get().isNone() {
+            alone += 1
+        }
+    }
+    console.println("{alone} nodes, none in a cycle")
+}
+
+// expect-stdout: 300000 nodes, none in a cycle
