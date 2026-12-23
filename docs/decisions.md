@@ -15761,13 +15761,19 @@ the replayed `write` gave back the recorded one. The cases record with
 `TONDO_DUMP=off`, which makes none, and a memory fault's dump was apart
 from the recording already, so nothing showed it.
 
-The recorded run makes the dump apart, and the recording keeps what the
-run says of it in the error output, as it keeps a profile: where the dump
-is, why there is none, or the dump itself with `TONDO_DUMP=stderr`. The
-replay says the same, leaves no dump and does not run
-`TONDO_DUMP_COMMAND`. What it says is kept even with `off`, as nothing, so
-a recording replays under any `TONDO_DUMP`, which `tondo debug` takes from
-its own environment and not from the recorded one.
+The recorded run makes the dump apart (decision 482), and the recording
+keeps what the run says of it in the error output, as it keeps a profile:
+where the dump is, why there is none, or the dump itself with
+`TONDO_DUMP=stderr`. The replay says the same, leaves no dump and does not
+run `TONDO_DUMP_COMMAND`. What it says is kept even with `off`, as
+nothing, so a recording replays under any `TONDO_DUMP`, which
+`tondo debug` takes from its own environment and not from the recorded
+one.
+
+Two things of a crash show in the run alone: what `TONDO_DUMP_COMMAND`
+prints, and the runtime's line when that command cannot start, fails or
+takes too long. The command runs apart from the recording, and the replay
+does not run it.
 
 - Leaving the dump out of the recording, and out of the replay with what
   is said of it, would have been smaller, and the replay would then not

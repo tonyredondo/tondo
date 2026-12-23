@@ -1700,7 +1700,9 @@ ve. Un hijo que es un build de depuración de Tondo graba su propia
 ejecución en `children/<pid>` del directorio, que se reproduce igual, y así
 sus hijos. Del perfilador por muestreo, cuyas señales llegan cuando dice el
 tiempo de procesador, se graban las muestras que el programa recibe, y la
-reproducción las da sin muestrear. Un solo thread ejecuta el código del
+reproducción las da sin muestrear. El volcado de un pánico o de un deadlock no
+se hace otra vez: la reproducción dice lo que dijo la ejecución y no deja otro.
+Un solo thread ejecuta el código del
 programa a la vez: un thread de C que llama al programa espera su turno, que
 llega cuando el programa está en C, espera o cambia de tarea, y cada vez que
 el turno cambia de thread la grabación lo dice. En la reproducción el código
