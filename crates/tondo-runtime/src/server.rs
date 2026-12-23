@@ -2464,10 +2464,16 @@ impl Landing {
     /// no name, so that nothing is left of it however the program ends.
     fn over(there: std::fs::File) -> std::io::Result<Landing> {
         use std::os::unix::fs::OpenOptionsExt;
-        let path = std::env::temp_dir().join(confined::temporary_name("body".as_ref()));
-        let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path);
-        let file = file.and_then(|file| std::fs::remove_file(&path).map(|()| file)).map_err(elsewhere)?;
-        Ok(Landing { file: Disk(Some(file)), place: Place::Over(there) })
+        loop {
+            let path = std::env::temp_dir().join(confined::temporary_name("body".as_ref()));
+            let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path);
+            match file.and_then(|file| std::fs::remove_file(&path).map(|()| file)) {
+                Ok(file) => return Ok(Landing { file: Disk(Some(file)), place: Place::Over(there) }),
+                // Another's, as `Beside::new` may find one: the next count.
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(elsewhere(error)),
+            }
+        }
     }
 
     async fn write(&mut self, data: Bytes) -> std::io::Result<()> {
@@ -3113,6 +3119,26 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A temporary file goes on to the next name while others are taken, as
+    /// by a process of the same number that died before it took its own out.
+    /// It runs alone, as the names count the process's files.
+    #[test]
+    fn a_temporary_name_taken_goes_on_to_the_next() {
+        if !crate::passes_alone("server::tests::a_temporary_name_taken_goes_on_to_the_next", None) {
+            return;
+        }
+        let taken: Vec<_> = (0..50)
+            .map(|count| std::env::temp_dir().join(format!(".body.tondo-{}-{count}", std::process::id())))
+            .collect();
+        for path in &taken {
+            std::fs::write(path, "another's").unwrap();
+        }
+        let there = std::fs::File::open("/dev/null").unwrap();
+        let landing = super::Landing::over(there).map(|landing| landing.file.0.unwrap().metadata().unwrap().len());
+        let left = taken.iter().filter(|path| std::fs::remove_file(path).is_ok()).count();
+        assert_eq!((landing.unwrap(), left), (0, 50), "it took another's file");
     }
 
     /// Bodies copied over one file go one at a time; one over another file
