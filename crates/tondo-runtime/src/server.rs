@@ -2387,7 +2387,8 @@ fn below(root: String, path: String) -> impl FnOnce(u64) -> std::io::Result<Land
 
 /// A file that takes the place of the one at `path` below the directory
 /// `root` once it is whole, with the directories it is in made. The one
-/// there must be one that may be written.
+/// there must be a regular file that may be written: a device or a pipe is
+/// refused.
 fn whole_below(root: &str, path: &str) -> std::io::Result<Landing> {
     let tree = folders_below(root, path)?;
     let mut options = cap_std::fs::OpenOptions::new();
@@ -2874,6 +2875,32 @@ mod tests {
         assert!(crate::http::running().is_none(), "the turn started another runtime");
         assert!(connection.done.load(SeqCst), "the connection did not end");
         assert!(super::lock(&connection.future).is_none() && super::lock(&connection.held).is_none());
+    }
+
+    /// A pipe where a body goes takes no file's place: an upload below a
+    /// directory is refused, whether or not something reads the pipe, and a
+    /// path the program gave is written in the pipe itself.
+    #[test]
+    fn a_pipe_where_a_body_goes_is_not_replaced() {
+        use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+        let root = std::env::temp_dir().join(format!("tondo-pipe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir(&root).unwrap();
+        let (directory, pipe) = (root.to_str().unwrap(), root.join("pipe"));
+        let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o644) }, 0, "{}", std::io::Error::last_os_error());
+        let refused = |when: &str| assert!(super::whole_below(directory, "pipe").is_err(), "taken {when}");
+        refused("with no reader");
+        // Open to read without waiting for who writes, so that a write
+        // does not wait either.
+        let reader = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&pipe).unwrap();
+        refused("with a reader");
+        let (_, beside) = super::whole(pipe.to_str().unwrap()).unwrap();
+        assert!(beside.is_none(), "it would take the pipe's place");
+        drop(reader);
+        let left: Vec<_> = std::fs::read_dir(&root).unwrap().map(|entry| entry.unwrap()).collect();
+        assert!(left.len() == 1 && left[0].file_type().unwrap().is_fifo(), "{left:?}");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// A future that ended, as one a library's end ended and its wake left

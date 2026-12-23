@@ -17898,8 +17898,14 @@ at once the last one whole stays.
   old file keeps the old content, as after `fs.writeBytes`.
 - A link is followed to the file it names. Below `App.uploads`' directory
   the temporary file is made, and renamed, from the file's own directory
-  held open, so a parent replaced meanwhile takes neither out. A device, a
-  pipe, or what a link to nothing names, is written in place, as before.
+  held open, so a parent replaced meanwhile takes neither out. What a link
+  to nothing names is written in place.
+- No body takes the place of a device or a pipe, and each goes on as it
+  was. `Upload.saveTo`, whose path is the program's, writes in it;
+  `Request.saveTo` fails, as the system does not cut one to a length; and
+  below `App.uploads`' directory, where the client names the path, it is
+  refused. A body that a middleware gives on replaces it, as
+  `fs.writeBytes` does.
 - While the body arrives, the directory holds the temporary file too, and
   so does a listing that `App.files` shows of it.
 - A body that fails, or whose task is cancelled, takes its temporary file
