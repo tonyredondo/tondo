@@ -1,0 +1,69 @@
+// A task that waits inside a function that C called back is shown there, on
+// its thread, with the functions of the program on both sides of the call of
+// C: `qsort` may be built without frame pointers, which a walk cannot cross.
+import std.console
+import std.ffi
+import std.profile
+import std.sync
+import std.time
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+context Gate = {
+    started: sync.Mutex[Bool] = sync.Mutex(false)
+    over: sync.Mutex[Bool] = sync.Mutex(false)
+}
+
+fn waits() {
+    Gate.started.update(
+        (started) {
+            started = true
+        },
+    )
+    Gate.over.updateWhen(over => over, (_) {})
+}
+
+unsafe fn compare(_: Pointer[ffi.Void], _: Pointer[ffi.Void]): ffi.CInt {
+    waits()
+    0
+}
+
+fn sorts() {
+    unsafe {
+        let values = ffi.allocate[Int](2)
+        values.write(1)
+        values.offset(1).write(2)
+        qsort(values.cast[ffi.Void](), 2u64, 8u64, compare)
+        ffi.free(values)
+    }
+}
+
+fn shown(line: String): Bool {
+    let frames = line.split(";")
+    match (frames.findIndex(f => f == "sorts"), frames.findIndex(f => f == "waits")) {
+        (some(outer), some(inner)) => outer < inner and frames.contains("compare")
+        _ => false
+    }
+}
+
+fn main() {
+    let job = spawn sorts()
+    Gate.started.updateWhen(started => started, (_) {})
+    // Time for it to wait.
+    time.sleep(time.milliseconds(50))
+    let found = profile.tasks().folded().lines().any(shown)
+    Gate.over.update(
+        (over) {
+            over = true
+        },
+    )
+    job.wait()
+    console.println("on both sides of the call of C: {found}")
+}
+
+// expect-stdout: on both sides of the call of C: true

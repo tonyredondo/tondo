@@ -924,7 +924,7 @@ pub(super) fn rendered(
         }
         // What the copy takes before its first line or at a free, held
         // while it is made so that it finds them free. A logpoint's copy
-        // shows its own frame alone, and takes none of the lists: what it
+        // shows its own frame alone, and waits for none of the lists: what it
         // shows runs while the other threads run, as the program at that
         // line would. What a free takes it does take, as a debug build's
         // frees each take a shard of the objects: one held by another
@@ -1105,7 +1105,13 @@ pub(super) fn render(
                 registers = crate::unwinding::restored(address, frame, &saved, bounds);
             }
             let (kept_at, kept_pc, kept) = PANIC_REGISTERS.get();
-            for (fp, address) in top.into_iter().chain(crate::trace::callers(frame, bounds)) {
+            let callers = crate::tasks::callers(frame, bounds)
+                .into_iter()
+                .map(|caller| (caller.fp, caller.address, caller.apart));
+            for (fp, address, apart) in top.into_iter().map(|(fp, address)| (fp, address, false)).chain(callers) {
+                if apart {
+                    registers = [None; 32];
+                }
                 // The runtime's frames saved what the program's code had.
                 let Some((function, start)) = crate::trace::function_at(address) else {
                     registers = crate::unwinding::restored(address, fp, &registers, bounds);

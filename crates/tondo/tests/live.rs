@@ -956,6 +956,86 @@ fn a_task_taken_and_not_run_keeps_a_type_as_it_is() {
     server.stop();
 }
 
+/// `sleeper` keeps a `State` in its frame as in `KEPT`, inside a function
+/// that `qsort` calls back, `nest` functions of C deep, where it sleeps on its
+/// thread.
+const KEPT_IN_C: &str = r#"import std.console
+import std.ffi
+import std.time
+
+type State = { count: Int }
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+fn made(): State {
+    State { count: 7 }
+}
+
+fn sleeper(other: Join[State]) {
+    console.println("sleeps")
+    for {
+        time.sleep(time.milliseconds(1))
+        if time.unixTime().seconds() < 0 {
+            _ = other.wait().count
+            return
+        }
+    }
+}
+
+unsafe fn compare(left: Pointer[ffi.Void], _: Pointer[ffi.Void]): ffi.CInt {
+    let deep = left.cast[Int]().read()
+    if deep > 1 {
+        nest(deep - 1)
+    } else {
+        sleeper(spawn made())
+    }
+    0
+}
+
+fn nest(deep: Int) {
+    unsafe {
+        let values = ffi.allocate[Int](2)
+        values.write(deep)
+        values.offset(1).write(deep)
+        qsort(values.cast[ffi.Void](), 2u64, 8u64, compare)
+        ffi.free(values)
+    }
+}
+
+fn main() {
+    nest(DEEP)
+}
+"#;
+
+/// Reloads `KEPT_IN_C`, `deep` calls of C deep, with another shape of its
+/// `State`: what the reload says as it refuses.
+fn refused_in_c(name: &str, deep: &str) -> String {
+    let dir = dir(name);
+    let file = dir.join("kept.to");
+    std::fs::write(&file, KEPT_IN_C.replace("DEEP", deep)).unwrap();
+    let server = Running::start(&dir, &["run", "kept.to", "--live"]);
+    assert_eq!(server.lines.recv_timeout(BUILDING).expect("the program's line"), "sleeps");
+    edit(&file, "type State = { count: Int }", "type State = { more: Bool, count: Int }");
+    edit(&file, "State { count: 7 }", "State { more: true, count: 7 }");
+    let (done, said) = reload(&dir, &server.pid());
+    server.stop();
+    assert!(!done, "{said}");
+    said
+}
+
+/// A task that waits inside a function C called back stands there, and not
+/// where it called C: a reload finds what its frames keep.
+#[test]
+fn a_wait_under_a_call_of_c_keeps_a_type_as_it_is() {
+    let said = refused_in_c("live_in_c", "1");
+    assert!(said.contains("`sleeper` (kept.to:") && said.contains("may keep values of the old shape"), "{said}");
+}
+
 #[test]
 fn a_stopped_frame_restarts() {
     let dir = dir("live_restart");

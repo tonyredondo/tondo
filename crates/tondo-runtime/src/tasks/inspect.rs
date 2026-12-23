@@ -161,6 +161,7 @@ struct Places {
 }
 
 /// Where a task is that did not switch out.
+#[derive(Clone, Copy)]
 enum Place {
     /// Its thread stands still in it, at this frame.
     Stands(usize),
@@ -168,6 +169,14 @@ enum Place {
     InC(usize, usize),
     /// Waiting on its thread, at this frame.
     Waits(usize),
+}
+
+impl Place {
+    fn frame(self) -> usize {
+        match self {
+            Place::Stands(frame) | Place::InC(frame, _) | Place::Waits(frame) => frame,
+        }
+    }
 }
 
 impl Places {
@@ -186,19 +195,62 @@ impl Places {
         self.runners.iter().copied().find(|r| r.task.load(Ordering::SeqCst) == task && stands(r))
     }
 
+    /// Where `task` is, whose stack has these bounds. It may be at more than
+    /// one place, as when it waits or stands still inside a function that C
+    /// called back: the innermost, the lowest on its stack, is where it is.
     fn of(&self, task: *mut Task, bounds: (usize, usize)) -> Option<Place> {
-        if let Some(runner) = self.runner(task) {
-            let frame = runner.frame.load(Ordering::SeqCst);
-            return within(frame, bounds).then_some(Place::Stands(frame));
-        }
-        if let Some((frame, from)) = self.callers.iter().find_map(|caller| caller.call_on(bounds)) {
-            return Some(Place::InC(frame, from));
-        }
+        let stands = self.runner(task).map(|runner| Place::Stands(runner.frame.load(Ordering::SeqCst)));
+        let called = self.callers.iter().find_map(|caller| caller.calls_on(bounds).next());
         let waits = |&&(pinned, _): &&(*mut Task, usize)| {
             pinned == task && (self.stopped || unsafe { (*task).state.load(Ordering::Acquire) } == PINNED)
         };
-        self.pinned.iter().find(waits).map(|&(_, frame)| Place::Waits(frame))
+        let waits = self.pinned.iter().find(waits).map(|&(_, frame)| Place::Waits(frame));
+        [stands, called.map(|(frame, from)| Place::InC(frame, from)), waits]
+            .into_iter()
+            .flatten()
+            .filter(|place| within(place.frame(), bounds))
+            .min_by_key(|place| place.frame())
     }
+}
+
+/// A frame of a task's stack (`callers`).
+pub(crate) struct Caller {
+    /// Its frame pointer.
+    pub fp: usize,
+    /// The return address into it.
+    pub address: usize,
+    /// Whether it is known by its call of C and not by the frames below it,
+    /// which say nothing of its registers.
+    pub apart: bool,
+}
+
+/// The callers on a task's stack from the frame `fp` on, innermost first, as
+/// `trace::callers` gives them, through the functions of C that called the
+/// program back: C built without frame pointers ends that walk, or takes it
+/// past the function that called C, which its thread keeps. A copy that shows
+/// values may be made with the threads' list held, which it does not wait
+/// for.
+pub(crate) fn callers(fp: usize, bounds: (usize, usize)) -> Vec<Caller> {
+    let threads = soon(&CALLERS).map_or(Vec::new(), |threads| threads.clone());
+    callers_through(&threads, fp, bounds)
+}
+
+fn callers_through(threads: &[&InC], fp: usize, bounds: (usize, usize)) -> Vec<Caller> {
+    let function = |address| crate::trace::function_at(address).map(|(function, _)| function);
+    let caller = |(fp, address)| Caller { fp, address, apart: false };
+    let (mut out, mut at): (Vec<Caller>, _) = (Vec::new(), fp);
+    let calls = threads.iter().flat_map(|thread| thread.calls_on(bounds)).filter(|&(frame, _)| frame > fp);
+    for (frame, from) in calls {
+        out.extend(crate::trace::callers(at, bounds).take_while(|&(fp, _)| fp != 0 && fp <= frame).map(caller));
+        // C with frame pointers returns into the function that called it.
+        let reached = out.last().is_some_and(|last| last.fp == frame && function(last.address) == function(from));
+        if !reached {
+            out.push(Caller { fp: frame, address: from, apart: true });
+        }
+        at = frame;
+    }
+    out.extend(crate::trace::callers(at, bounds).map(caller));
+    out
 }
 
 /// Every task and where it is, for a dump: best while the world stands
@@ -253,6 +305,7 @@ fn snapshot_once(here: Option<Vec<usize>>) -> Vec<Shot> {
             if places.stopped && place.is_none() && (*task).native && known.is_ok() && task != me {
                 return None;
             }
+            let walk = |frame| callers_through(&places.callers, frame, bounds).into_iter().map(|caller| caller.address);
             let shown = &*task;
             let answered = answers.iter().find(|(t, ..)| *t == task);
             let runner = match task == me {
@@ -264,13 +317,13 @@ fn snapshot_once(here: Option<Vec<usize>>) -> Vec<Shot> {
             let (state, stack): (&str, Vec<usize>) = if task == me {
                 ("runs", here.take().unwrap_or_default())
             } else if let Some(Place::Stands(frame)) = place {
-                ("runs", crate::trace::walk(frame, bounds).collect())
+                ("runs", walk(frame).collect())
             } else if let Some((_, stack, _)) = answered {
                 ("runs", stack.clone())
             } else if let Some(Place::InC(frame, from)) = place {
-                ("in C", std::iter::once(from).chain(crate::trace::walk(frame, bounds)).collect())
+                ("in C", std::iter::once(from).chain(walk(frame)).collect())
             } else if let Some(Place::Waits(frame)) = place {
-                ("waits", crate::trace::walk(frame, bounds).collect())
+                ("waits", walk(frame).collect())
             } else {
                 match shown.state.load(Ordering::Acquire) {
                     // A call of C's whose stack's bounds the system did not
@@ -406,7 +459,7 @@ pub(crate) fn standing() -> Vec<Standing> {
     for task in living().into_iter().filter(|&task| task != me && unsafe { !(*task).native }) {
         let Ok(Some(bounds)) = bounds_of(task) else { continue };
         let (frame, saved) = match places.of(task, bounds) {
-            Some(Place::Stands(frame) | Place::InC(frame, _) | Place::Waits(frame)) => (frame, None),
+            Some(place) => (place.frame(), None),
             None => match unsafe { switched_out(task) } {
                 Some((frame, _)) => (frame, Some(unsafe { switched_registers(task) })),
                 None => continue,
@@ -511,21 +564,27 @@ pub(crate) fn channel_fill(object: usize) -> (usize, Option<usize>) {
     (channel.count, (channel.capacity != usize::MAX).then_some(channel.capacity))
 }
 
-/// The tasks inside a call of C, which run no line of Tondo until it
-/// returns: each one's number, the frame of the code that called C, where
-/// in it it called, and its stack's bounds, for the debugger to show where
-/// each is.
-pub(crate) fn calling_c() -> Vec<(u64, usize, usize, (usize, usize))> {
-    let callers: Vec<&InC> = CALLERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+/// A task that stays on its thread: its number, `in a call of C` or `waits`,
+/// its frame, where in it it called C or 0, and its stack's bounds.
+pub(crate) type Staying = (u64, &'static str, usize, usize, (usize, usize));
+
+/// The tasks that stay on their thread and run no line of Tondo, for the
+/// debugger to show where each is: inside a call of C until it returns, or
+/// waiting in a function C called back.
+pub(crate) fn staying() -> Vec<Staying> {
+    let places = Places::now();
     // While the set is locked no task in it is freed.
     let all = tasks();
     let mut out = Vec::new();
-    for task in all.iter().map(|&t| unsafe { &*(t as *mut Task) }) {
-        let Some(stack) = task.stack.as_ref() else { continue };
+    for task in all.iter().map(|&t| t as *mut Task) {
+        let Some(stack) = (unsafe { (*task).stack.as_ref() }) else { continue };
         let bounds = (stack.base as usize + GUARD, stack.top() as usize);
-        if let Some((frame, called)) = callers.iter().find_map(|caller| caller.call_on(bounds)) {
-            out.push((task.id, frame, called, bounds));
-        }
+        let (why, frame, called) = match places.of(task, bounds) {
+            Some(Place::InC(frame, called)) => ("in a call of C", frame, called),
+            Some(Place::Waits(frame)) => ("waits", frame, 0),
+            Some(Place::Stands(_)) | None => continue,
+        };
+        out.push((unsafe { (*task).id }, why, frame, called, bounds));
     }
     out.sort_by_key(|(id, ..)| *id);
     out

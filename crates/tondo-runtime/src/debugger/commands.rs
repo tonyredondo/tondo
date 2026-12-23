@@ -794,8 +794,8 @@ pub(crate) fn command(line: &str) -> Option<String> {
             // ready to run again, too: where in the program each is.
             let mut waiting = Vec::new();
             if state.stopped.is_some() {
-                let calling = crate::tasks::calling_c().into_iter().map(|(task, ..)| task);
-                for task in crate::tasks::waiting().into_iter().map(|(task, ..)| task).chain(calling) {
+                let staying = crate::tasks::staying().into_iter().map(|(task, ..)| task);
+                for task in crate::tasks::waiting().into_iter().map(|(task, ..)| task).chain(staying) {
                     let Some(stop) = stop_of(&state, task).filter(|s| s.site == WAITING) else { continue };
                     let at = frames(table, &stop).first().map_or(String::new(), |f| f.place.clone());
                     let (at, why) = (quoted(&at), quoted(&stop.why));
@@ -1275,7 +1275,7 @@ fn settle() {
             state.held.iter().map(|held| held.task).collect()
         };
         still.extend(crate::tasks::waiting().into_iter().map(|(id, ..)| id));
-        still.extend(crate::tasks::calling_c().into_iter().map(|(id, ..)| id));
+        still.extend(crate::tasks::staying().into_iter().map(|(id, ..)| id));
         let running = crate::tasks::alive_ids().into_iter().any(|id| !still.contains(&id));
         if !running || std::time::Instant::now() >= deadline {
             return;
@@ -1283,9 +1283,6 @@ fn settle() {
         std::thread::sleep(std::time::Duration::from_micros(200));
     }
 }
-
-/// Why `tasks` says a task inside a call of C stands where it is.
-const CALLING_C: &str = "in a call of C";
 
 pub(super) fn stop_of(state: &State, task: u64) -> Option<Stop> {
     if let Some(held) = state.held.iter().chain(&state.stopped).find(|h| h.task == task) {
@@ -1297,10 +1294,10 @@ pub(super) fn stop_of(state: &State, task: u64) -> Option<Stop> {
         .find(|(id, ..)| *id == task)
         .map(|(_, why, frame, bounds)| (why, frame, 0, bounds));
     let (why, frame, pc, bounds) = found.or_else(|| {
-        crate::tasks::calling_c()
+        crate::tasks::staying()
             .into_iter()
             .find(|(id, ..)| *id == task)
-            .map(|(_, frame, called, bounds)| (CALLING_C, frame, called, bounds))
+            .map(|(_, why, frame, called, bounds)| (why, frame, called, bounds))
     })?;
     Some(Stop { task, site: WAITING, frame, bounds, addresses: 0, alive: 0, pc, why: why.into() })
 }

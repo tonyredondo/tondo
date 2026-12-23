@@ -32,7 +32,8 @@ pub(super) fn frames(table: &Table, held: &Stop) -> Vec<Frame> {
     // A task inside a call of C is in its frame where it called C, and its
     // callers are above it.
     let called = (held.pc != 0).then_some((held.frame, held.pc));
-    for (fp, address) in called.into_iter().chain(crate::trace::callers(held.frame, held.bounds)) {
+    let callers = crate::tasks::callers(held.frame, held.bounds).into_iter().map(|caller| (caller.fp, caller.address));
+    for (fp, address) in called.into_iter().chain(callers) {
         let Some(described) = crate::trace::describe(address) else { continue };
         let Some((file, line)) = described.at else { continue };
         if described.function.starts_with("spawn") {

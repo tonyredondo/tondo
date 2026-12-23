@@ -11644,8 +11644,8 @@ nor named, so that a cut copy says only the address its call waits on:
 the locks inside the allocators, mimalloc's and the system's, the
 collector's, which an allocation that finds no memory waits for, and
 whatever else a `debug.View` takes. The copy a logpoint makes takes
-none of the lists: it shows its own frame alone, without `standing()`,
-and what it shows runs while the other threads run, as the program at
+none of the lists: it shows its own frame alone, without `standing()`
+(for the calls of C on its stack it tries CALLERS for 50 ms at most), and what it shows runs while the other threads run, as the program at
 that line would. What a free or an allocation takes is held for it as
 for a dump's copy, since in a debug build every free takes a shard of the
 objects: one that another thread held as the copy was made kept the copy,
@@ -15819,6 +15819,17 @@ The snapshot of a stopped world is taken once and waits for no worker.
   program took of itself showed that task nowhere. The call already leaves
   the frame that made it, which lies on its task's stack: that says whose it
   is, and no call writes it.
+- **The innermost place.** Inside a function that C called back a task may
+  wait, stand still or call C again, and is at two places at once: the lowest
+  on its stack is where it is. Before, the call of C was taken first, so a
+  wait under `qsort` was shown at `qsort`, and a reload did not see the
+  frames below it.
+- **Through C.** A walk by frame pointers ends at, or passes, the function
+  that called C where C was built without them, as most Linux systems build
+  their library. The walk of a task's stack goes on there at the call its
+  thread keeps, for a profile, a reload, a dump and the debugger alike. The
+  registers of a frame found so are not known, and a dump leaves out the
+  values that were in them.
 - **What a reload still refuses.** A call from a thread of C whose stack's
   bounds the system does not tell, or whose thread was not found in time as
   another kept the list. The reload refuses each saying which, and `tondo run --watch` starts the program again as on

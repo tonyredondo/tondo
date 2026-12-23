@@ -24,17 +24,14 @@ pub(super) struct InC {
 }
 
 impl InC {
-    /// The innermost call in progress: the frame of the code that called C,
-    /// and where in it it called.
-    pub(super) fn call(&self) -> Option<(usize, usize)> {
-        let deepest = (self.depth.load(Ordering::SeqCst).checked_sub(1)?).min(self.frames.len() - 1);
-        Some((self.frames[deepest].load(Ordering::Relaxed), self.returns[deepest].load(Ordering::Relaxed)))
-    }
-
-    /// That call, when the task whose stack has these bounds made it: the
-    /// frame says whose it is, so no call pays to say it.
-    pub(super) fn call_on(&self, bounds: (usize, usize)) -> Option<(usize, usize)> {
-        self.call().filter(|&(frame, _)| within(frame, bounds))
+    /// The calls in progress that the task whose stack has these bounds
+    /// made, innermost first: the frame of the code that called C, which
+    /// says whose the call is, so that no call pays to say it, and where in
+    /// it it called.
+    pub(super) fn calls_on(&self, bounds: (usize, usize)) -> impl Iterator<Item = (usize, usize)> {
+        let kept = self.depth.load(Ordering::SeqCst).min(self.frames.len());
+        let call = |at: usize| (self.frames[at].load(Ordering::Relaxed), self.returns[at].load(Ordering::Relaxed));
+        (0..kept).rev().map(call).filter(move |&(frame, _)| within(frame, bounds))
     }
 }
 
