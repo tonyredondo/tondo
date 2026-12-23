@@ -149,10 +149,11 @@ fn the_tests_start_programs_only_through_common() {
 fn synced(case: &str) -> usize {
     let lines: Vec<&str> = case.lines().map(str::trim_start).collect();
     let code = || lines.iter().filter(|line| !line.starts_with("//"));
+    let in_memory = |place: &str| place.contains(":memory:") || place.contains("mode=memory");
     let in_file = |line: &&str| {
         line.match_indices("sqlite:").any(|(at, _)| {
             let place = line[at + "sqlite:".len()..].split('"').next().unwrap();
-            !place.is_empty() && !place.contains(":memory:") && !place.contains("mode=memory")
+            !place.is_empty() && !in_memory(place)
         })
     };
     if !code().any(in_file) || lines.iter().any(|line| line.starts_with(SURVIVES)) {
@@ -160,7 +161,8 @@ fn synced(case: &str) -> usize {
     }
     let count = |text: &str| code().filter(|line| line.contains(text)).count();
     let reads = lines.windows(2).filter(|two| two[0].starts_with(READS) && two[1].contains("sql.open(")).count();
-    count("sql.open(").saturating_sub(reads + count("PRAGMA synchronous = OFF"))
+    let opened = code().filter(|line| line.contains("sql.open(") && !in_memory(line)).count();
+    opened.saturating_sub(reads + count("PRAGMA synchronous = OFF"))
 }
 
 #[test]
@@ -173,7 +175,10 @@ fn a_connection_to_a_file_is_told_not_to_sync() {
     assert_eq!(synced(&format!("{open}{off}    {READS}.\n{open}")), 0);
     assert_eq!(synced(&format!("    {SURVIVES}: a commit.\n{open}")), 0);
     for memory in ["sqlite::memory:", "sqlite:file::memory:?cache=private", "sqlite:file:db?mode=memory"] {
-        assert_eq!(synced(&open.replace("sqlite:{dir}/a.db", memory)), 0, "{memory}");
+        let memory = open.replace("sqlite:{dir}/a.db", memory);
+        assert_eq!(synced(&memory), 0, "{memory}");
+        assert_eq!(synced(&[&memory, open, off].concat()), 0, "{memory}");
+        assert_eq!(synced(&[&memory, open].concat()), 1, "{memory}");
     }
 }
 
