@@ -8145,6 +8145,10 @@ fn a_signal_asks_for_a_dump_and_dumps_show_what_grows() {
     let leaks = |dumps: &str, when: &str| {
         let mut leaks = common::command(dir.join("leaks"));
         leaks.current_dir(&dir).env("TONDO_DUMP", dir.join(dumps)).env("TONDO_DUMP_WHEN", when);
+        // The places come from samples, one in 512 KiB unless told: between
+        // the first dump and the last a program with slow rounds grows by
+        // some 800 KiB, which one run in four had no sample of.
+        leaks.env("TONDO_HEAP_RATE", "16384");
         Started::new(leaks.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap())
     };
     let child = leaks("dumps", "every=200ms,keep=100");

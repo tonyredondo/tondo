@@ -26,13 +26,18 @@ fn main() {
 ```sh
 tondo build keeps.to --output keeps
 mkdir dumps
-TONDO_DUMP=dumps TONDO_DUMP_WHEN=every=200ms,keep=100 ./keeps &
+TONDO_HEAP_RATE=16384 TONDO_DUMP=dumps TONDO_DUMP_WHEN=every=200ms,keep=100 ./keeps &
 while kill -0 $! && [ "$(ls dumps | wc -l)" -lt 4 ]; do sleep 0.1; done
 kill $!
 ```
 
 A trend takes three dumps of a program that runs, and the first may come before
 `main` starts: let it run until there are four.
+
+The places come from samples, one in every 512 KiB, so growth of less than a
+few megabytes may show at no place. This program grows by one or two in that
+time: `TONDO_HEAP_RATE=16384` samples it every 16 KiB. A service that dumps
+every few minutes does without it.
 
 `dump_trend` compares them: what keeps growing, by the line that made it, how
 fast, and which requests grow slower and where tasks pile up. `held` is the
