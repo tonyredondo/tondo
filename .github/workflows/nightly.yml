@@ -41,10 +41,11 @@ jobs:
       - uses: ./.github/actions/runtime
         with:
           label: emulated-${{ matrix.os }}-${{ matrix.arch }}
-      # By name, so that a binary is in the same share each night, whatever
-      # the order cargo builds them in. The cases go last, as what a share
-      # has left when its time ends, and `testing`, an hour and a half in one
-      # binary, in two parts.
+      # The longest go first, each to a share of its own, in the order that
+      # came out most even with the times of 2026-12-23, and the rest by name,
+      # so that a binary is in the same share each night, whatever the order
+      # cargo builds them in. The cases go last, as what a share has left when
+      # its time ends, and `testing`, two hours in one binary, in two parts.
       - name: Build the tests for ${{ matrix.arch }}
         run: |
           set -o pipefail
@@ -52,7 +53,9 @@ jobs:
           mkdir -p target
           cargo test --workspace --target ${{ matrix.arch }}-unknown-linux-gnu --no-run --message-format=json-render-diagnostics |
             jq -rs 'map(select(.profile.test == true and .executable != null))
-              | sort_by(.target.name == "cases", .manifest_path, .target.name, .target.kind) | .[]
+              | sort_by(.target.name == "cases",
+                  (.target.name as $name | ["docs", "testing", "examples", "cli", "observe"] | index($name) // length),
+                  .manifest_path, .target.name, .target.kind) | .[]
               | (.manifest_path | rtrimstr("Cargo.toml")) + " " + .executable
                 + (if .target.name == "testing" then " 1/2", " 2/2" else "" end)' > target/emulated
       - if: ${{ !cancelled() }}
@@ -92,9 +95,9 @@ jobs:
           - { arch: aarch64, os: ubuntu-latest, platform: linux/arm64 }
           - { arch: x86_64, os: ubuntu-24.04-arm, platform: linux/amd64 }
     runs-on: ${{ matrix.os }}
-    # By the times of December's nights, the longest share has an hour and a
-    # half of binaries and then its sixth of the cases: the rest is room for
-    # one that hangs, which `emulated.sh` says and runs again.
+    # By the times of 2026-12-23, the longest share has an hour and three
+    # quarters of binaries and then 40 minutes of the cases: the rest is room
+    # for one that hangs, which `emulated.sh` says and runs again.
     timeout-minutes: 240
     steps:
       # The tests end, saying what runs and what is left, 25 minutes before
