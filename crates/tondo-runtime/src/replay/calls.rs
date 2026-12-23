@@ -223,8 +223,27 @@ fn inside<T>(real: impl FnOnce() -> T) -> T {
     result
 }
 
+/// A write to the standard output or error (`Printing`), if a call of `name`
+/// whose first argument is `fd` is one.
+fn printing(name: &str, fd: i64) -> Option<Printing> {
+    (matches!(name, "write" | "writev") && (fd == 1 || fd == 2)).then(Printing::begin)
+}
+
+/// The first argument of a call, as `printing` takes it.
+macro_rules! first {
+    () => {
+        0
+    };
+    ($first:expr $(, $rest:expr)*) => {
+        $first as i64
+    };
+}
+
 /// `inside`, for a function that may wait for long: meanwhile a thread
-/// of C may run the program, which may be what it waits for.
+/// of C may run the program, which may be what it waits for. Not while it
+/// prints, with the lock of the standard output or error: another thread that
+/// prints would wait for that lock with the baton, which this one waits for
+/// before it lets the lock go.
 fn waiting_inside<T>(name: &str, real: impl FnOnce() -> T) -> T {
     const WAIT: &[&str] = &[
         "accept",
@@ -459,7 +478,11 @@ macro_rules! wrap {
                 match here() {
                     Here::Pass => unsafe { real($($arg),*) },
                     Here::Record => {
-                        let result = waiting_inside(stringify!($name), || unsafe { real($($arg),*) });
+                        let printing = printing(stringify!($name), first!($($arg),*));
+                        let result = match printing {
+                            Some(_) => inside(|| unsafe { real($($arg),*) }),
+                            None => waiting_inside(stringify!($name), || unsafe { real($($arg),*) }),
+                        };
                         let _outside = Outside::enter();
                         record(ID, result as i64, &outs(result as i64));
                         result

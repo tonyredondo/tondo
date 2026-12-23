@@ -156,11 +156,15 @@ pub(crate) fn copy(copied: impl FnOnce(u32)) {
         held.push(Copied { tick: 0, pid: 0, segment: 0, at: now });
     }
     let segment = held.last().map_or(1, |last| last.segment + 1);
+    let mut log = log();
+    // The run ended meanwhile, and its recording with it.
+    if log.cut {
+        return;
+    }
     let Ok(mut file) = std::fs::File::create(segment_path(&calls, segment)) else { return };
     if std::io::Write::write_all(&mut file, MAGIC).is_err() {
         return;
     }
-    let mut log = log();
     let baton = baton();
     // No copy this time when one cannot be made safely; the next is due soon.
     let Ok(pid) = crate::tasks::fork_copy() else { return };
@@ -168,6 +172,8 @@ pub(crate) fn copy(copied: impl FnOnce(u32)) {
         drop(baton);
         drop(file);
         log.file = None;
+        // The run may be about to end, which is not where this copy does.
+        END_AT.store(u64::MAX, Ordering::Relaxed);
         drop(log);
         drop(held);
         unsafe { libc::setsid() };

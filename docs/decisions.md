@@ -17127,14 +17127,21 @@ The end is the last entry of the recording now: the probe the program was at,
 the exit status, and whether the output that was left was delivered. A replay
 ends there with that status: at the probe that would come next, at a call or
 at a wait, and, in a query of SQLite or in C, where no probe passes, by a
-thread a second later. With a debugger it stops there and says so. In the run
-the program's thread passes no other probe once the entry is written, so that
-it prints nothing that its replay would not.
+thread a second later. With a debugger it stops there and says so. In the run the program's thread passes no other probe from
+when that end begins, and the entry waits for the write to the standard output
+or error under way, so that the replay prints what the run did. It waits for a
+second at most: a write that nobody reads is not in the recording, though a
+part of it may have been taken.
 
 - The entry is written by a thread that does not hold the turn of the
   program's, which the program may keep for as long as it runs. It waits for
   the recording's lock for a second at most, as a disk that takes no more may
   keep it: then the run ends all the same, and its recording has no end.
+- A thread that writes to the standard output or error keeps the turn of the
+  program's meanwhile. It let go of it, as in any call that waits, while it
+  held the output's lock: another that had the turn and printed waited for that
+  lock, and the first for the turn, for good. So no other thread of the program
+  runs while a reader takes nothing, which a recorded run accepts.
 - The format has one more kind of entry and the same mark at its start. A
   recording holds its own program, whose runtime reads it, so one of before
   replays as it did, with no error, and nothing reads the new entry with an

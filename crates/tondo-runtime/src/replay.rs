@@ -84,12 +84,24 @@ struct Log {
     buffer: Vec<u8>,
     /// Its end is in it (`cut`), after which it holds nothing.
     cut: bool,
+    /// The writes to the standard output or error made or being made that it
+    /// does not have yet (`Printing`).
+    printing: u32,
     /// While replaying, the recording and where the next call is.
     recorded: Vec<u8>,
     at: usize,
 }
 
-static LOG: Mutex<Log> = Mutex::new(Log { file: None, buffer: Vec::new(), cut: false, recorded: Vec::new(), at: 0 });
+static LOG: Mutex<Log> = Mutex::new(Log {
+    file: None,
+    buffer: Vec::new(),
+    cut: false,
+    printing: 0,
+    recorded: Vec::new(),
+    at: 0,
+});
+/// A write counted in `Log::printing` is in the recording.
+static PRINTED: std::sync::Condvar = std::sync::Condvar::new();
 
 fn log() -> std::sync::MutexGuard<'static, Log> {
     LOG.lock().unwrap_or_else(|e| e.into_inner())
@@ -144,7 +156,8 @@ const HAND: u32 = 0x4841_4e44;
 /// delivered.
 const END: u32 = 0x454e_4421;
 /// The probe the run ended at: in a replay, once nothing else of its recording
-/// is left, and in a recorded run, once `cut`. The program passes no other.
+/// is left, and in a recorded run, from when `cut` begins. The program passes
+/// no other.
 static END_AT: AtomicU64 = AtomicU64::new(u64::MAX);
 /// The exit status of that end, and whether it delivers the output.
 static END_STATUS: AtomicI32 = AtomicI32::new(0);
@@ -447,8 +460,11 @@ pub(crate) fn replaying() -> bool {
 /// A probe the program's thread passed.
 #[inline]
 pub(crate) fn tick() {
-    if program() && TICKS.fetch_add(1, Ordering::Relaxed) >= END_AT.load(Ordering::Relaxed) {
-        past_the_end();
+    if program() {
+        if ticks() >= END_AT.load(Ordering::Relaxed) {
+            past_the_end();
+        }
+        TICKS.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -538,6 +554,16 @@ pub(crate) fn cut(status: i32, delivers: bool) {
     // Whoever adds to it, or writes it, does in a moment; its end does not
     // wait for a disk that takes no more.
     let Some(mut log) = log_soon() else { return };
+    let by = std::time::Instant::now() + SOON;
+    if !log.cut {
+        // The program goes no further than its next probe, and what it prints
+        // now is in the recording first, unless nobody reads it.
+        END_AT.store(ticks(), Ordering::Relaxed);
+    }
+    while !log.cut && log.printing > 0 {
+        let Some(left) = by.checked_duration_since(std::time::Instant::now()) else { break };
+        log = PRINTED.wait_timeout(log, left).unwrap_or_else(|e| e.into_inner()).0;
+    }
     if log.cut {
         drop(log);
         loop {
@@ -556,9 +582,40 @@ pub(crate) fn cut(status: i32, delivers: bool) {
     store_in(&mut log, false);
 }
 
+/// How long the end of a run waits for what another thread does in a moment.
+const SOON: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// The recording, unless whoever has it keeps it for a second.
 fn log_soon() -> Option<std::sync::MutexGuard<'static, Log>> {
-    crate::tasks::soon_until(&LOG, std::time::Instant::now() + std::time::Duration::from_secs(1))
+    crate::tasks::soon_until(&LOG, std::time::Instant::now() + SOON)
+}
+
+/// A write of the program's to its standard output or error, from before it is
+/// made until the recording has it: the end of the run waits for it, as its
+/// replay prints what the recording has, and none begins after that end.
+struct Printing;
+
+impl Printing {
+    fn begin() -> Printing {
+        let _outside = Outside::enter();
+        let mut log = log();
+        if log.cut {
+            drop(log);
+            loop {
+                std::thread::park();
+            }
+        }
+        log.printing += 1;
+        Printing
+    }
+}
+
+impl Drop for Printing {
+    fn drop(&mut self) {
+        let _outside = Outside::enter();
+        log().printing -= 1;
+        PRINTED.notify_all();
+    }
 }
 
 /// The probes the program's thread passed so far.

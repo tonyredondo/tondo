@@ -5744,13 +5744,25 @@ fn recording_ready(
     dumps: &str,
 ) -> (Started, BufReader<std::process::ChildStderr>, i32) {
     std::fs::write(dir.join(format!("{name}.to")), source).unwrap();
+    recording_of(dir, name, &format!("{name}.to"), dumps, Stdio::piped())
+}
+
+/// `recording_ready` of the program or the package at `path`, which prints to
+/// `printed`.
+fn recording_of(
+    dir: &Path,
+    name: &str,
+    path: &str,
+    dumps: &str,
+    printed: Stdio,
+) -> (Started, BufReader<std::process::ChildStderr>, i32) {
     let mut tondo = Started::new(
         common::command(env!("CARGO_BIN_EXE_tondo"))
-            .args(["run", "--record", &format!("{name}.rec"), &format!("{name}.to")])
+            .args(["run", "--record", &format!("{name}.rec"), path])
             .current_dir(dir)
             .env("TONDO_DUMP", dumps)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdout(printed)
             .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
@@ -6013,6 +6025,55 @@ fn a_quit_ends_a_program_whose_output_nobody_reads() {
         assert_eq!(ran.status.signal(), Some(libc::SIGQUIT), "{said}");
         assert!(said.contains("SIGQUIT: where the tasks are"), "recorded: {recorded}: {said}");
         drop(reader);
+    }
+}
+
+/// Threads of C that print and a program that prints too do not wait for each
+/// other in a recorded run, one with the output and the other with the turn,
+/// and its replay prints the same until `main` ends: from there the threads go
+/// on for as long as the process takes to end.
+#[test]
+fn threads_of_c_that_print_record_and_replay_whole() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    const CODE: &str = "#include <pthread.h>
+#include <unistd.h>
+
+static void (*called)(void *);
+
+static void *calls(void *given) {
+    for (int turn = 0;; turn++) {
+        usleep(50 * (1 + ((long)given + turn) % 5));
+        called(0);
+    }
+}
+
+/// A run that a signal ends as it prints replays all that it printed, to its
+/// last line: the recording has the write under way as the signal came.
+#[test]
+fn a_run_cut_as_it_prints_replays_its_last_line() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-prints");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "import std.console\n\nfn main() {\n    console.eprintln(\"ready\")\n    var n = 0\n    for {\n        \
+        n += 1\n        console.println(\"line {n}\")\n    }\n}\n";
+    std::fs::write(dir.join("prints.to"), source).unwrap();
+    for round in 0..8 {
+        let (name, printed) = (format!("prints{round}"), dir.join(format!("printed{round}")));
+        let output = std::fs::File::create(&printed).unwrap();
+        let (tondo, _errors, program) = recording_of(&dir, &name, "prints.to", "off", output.into());
+        // The first by its turn or not, and the second as it prints.
+        soon("the end of the run", || ended(program) || unsafe { libc::kill(program, libc::SIGINT) } != 0);
+        assert_eq!(common::ended(tondo.take(), "tondo run --record").status.code(), Some(130), "{name}");
+        let printed = std::fs::read_to_string(&printed).unwrap();
+        let (again, shown, said) = replayed_alone(&dir, &name);
+        assert_eq!(again, Some(130), "{name}: {said}");
+        let last = |text: &str| text.lines().last().map(str::to_string);
+        assert!(shown == printed, "{name}: the run ended at {:?}, its replay at {:?}", last(&printed), last(&shown));
     }
 }
 
