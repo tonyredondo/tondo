@@ -279,6 +279,11 @@ The prelude's traits: `Display`, `Ordered` (`compare`), `Iterator[T]`
 (`next`), and the arithmetic. A type that implements `Ordered`, and a
 `T: Ordered`, gets `<`, `<=`, `>` and `>=`, which compare by it. `Copy`, `Equatable`, `Key`, `Send` and `Share`
 are capabilities the compiler works out: a type has them when its parts do.
+What a body needs of `Send` and `Share` is worked out too, and asked of the
+types its callers give, so `fn later[T](x: T): fn(): T { () => x }` writes no
+bound; `tondo api` shows it as `T: Send`. It is written in an `impl[T: Send]`,
+in a trait's method and in an `impl ... + Send` result, whose users do not see
+the body; the error says where.
 
 ## Arithmetic on your types and generic numbers
 

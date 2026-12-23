@@ -1,0 +1,53 @@
+// Where a use does not say which body runs, or hides the type, what is
+// needed of `Send` and `Share` has to be written: in an `impl`, in a
+// trait's method and its default, and in an opaque result (language
+// 16.13, 12.8).
+fn needs[T: ~Copy + Share](x: T): T {
+    x
+}
+
+type Holder[V] = {
+    value: V
+}
+
+trait Named {
+    fn name(self): String
+
+    fn keep[U](self, other: U): U
+
+    fn all[U](self, other: U): U {
+        needs(other)
+    }
+}
+
+impl[V] Named for Holder[V] {
+    fn name(self): String {
+        _ = needs(self.value)
+        "holder"
+    }
+
+    fn keep[U](self, other: U): U {
+        needs(other)
+    }
+}
+
+fn one(): Int {
+    1
+}
+
+fn hidden(): impl Call[fn(): Int] {
+    let n = 1
+    () => n
+}
+
+fn main() {
+    _ = needs(hidden())
+    let job = spawn hidden()()
+    _ = job.wait()
+}
+
+// expect-error: E1105 write `impl[V: Share]`
+// expect-error: E1105 write `U: Share` where the trait declares it, and in its implementations
+// expect-error: E1105 write `U: Share` where the trait declares it, and in its implementations
+// expect-error: E1105 if what it hides is, declare the result `impl Call[fn(): Int] + Share`
+// expect-error: E1605 if what it hides is, declare the result `impl Call[fn(): Int] + Send`

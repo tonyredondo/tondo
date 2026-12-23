@@ -147,11 +147,7 @@ impl<'a> Checker<'a> {
             let (self_param, params) =
                 (self.traits[id.0 as usize].self_param, self.traits[id.0 as usize].params.clone());
             self.enter_generics(&decl.generics, &params);
-            for (generic, &param) in decl.generics.iter().zip(&params) {
-                for bound in &generic.bounds {
-                    self.apply_bound(param, bound);
-                }
-            }
+            self.apply_bounds(&decl.generics, &params);
             let requires: Vec<(TraitId, Vec<Ty>)> = decl.requires.iter().filter_map(|r| self.trait_ref(r)).collect();
             self.traits[id.0 as usize].requires = requires;
             self.leave_generics(&decl.generics);
@@ -764,7 +760,9 @@ impl<'a> Checker<'a> {
             let map: HashMap<Ty, Ty> = def.params.iter().copied().zip(trait_args).collect();
             for (required, args) in def.requires.clone() {
                 let args: Vec<Ty> = args.iter().map(|&a| self.types.subst(a, &map)).collect();
+                self.asked.clear();
                 if self.satisfies(target, required, &args) {
+                    self.open(span, "an implementation of a trait this one requires asks for it");
                     continue;
                 }
                 let (name, required_name) =
@@ -1153,10 +1151,10 @@ impl<'a> Checker<'a> {
         if copy && !self.types.is_copy(actual) {
             return Some("`Copy` (type parameters are `Copy` unless declared `~Copy`)".into());
         }
-        if send && !self.types.is_send(actual) {
+        if send && self.types.capability(actual, false, &mut self.asked).is_some() {
             return Some("`Send`".into());
         }
-        if share && !self.types.is_share(actual) {
+        if share && self.types.capability(actual, true, &mut self.asked).is_some() {
             return Some("`Share`".into());
         }
         if key && !self.types.is_key(actual) {
@@ -1383,6 +1381,7 @@ impl<'a> Checker<'a> {
             self.diags.error("E1117", span, "an `impl` result needs a path that returns a value; use `Never` instead");
         }
         let carrier = self.types.opaque(opaque).unwrap().0.carrier;
+        self.asked.clear();
         if !self.types.has_error(witness)
             && witness != Ty::NEVER
             && let Some(missing) = self.bound_holds(carrier, witness, &HashMap::new(), 0)
@@ -1391,6 +1390,7 @@ impl<'a> Checker<'a> {
                 format!("{} does not implement {missing}, which the `impl` result publishes", self.display(witness));
             self.diags.error("E1117", span, message);
         }
+        self.open(span, "the `impl` result publishes it");
         self.types.set_witness(opaque, witness);
     }
 

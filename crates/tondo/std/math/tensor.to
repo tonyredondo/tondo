@@ -206,7 +206,11 @@ pub fn Tensor[T: Fractional].mean(self): T {
 pub fn Tensor[T: Fractional].meanAlong(self, axis: Int): Tensor[T] {
     let sums = self.sumAlong(axis)
     let size = Number.fromInt[T](self.sizes[axis])
-    Tensor { sizes: sums.sizes, items: sums.items.map(sum => sum.dividedBy(size)) }
+    var means: Array[T] = []
+    for sum in sums.items {
+        means.push(sum.dividedBy(size))
+    }
+    Tensor { sizes: sums.sizes, items: means }
 }
 
 /// The smallest value, the first of equal ones, or `none` when it has none.
@@ -333,9 +337,10 @@ fn shown[T: Number + Display](values: Array[T], shape: Array[Int], axis: Int, st
         return "{values[start]}"
     }
     let inner = counted(shape[axis + 1:])
-    let parts = (0..shape[axis])
-        .map(index => shown(values, shape, axis + 1, start + index * inner))
-        .collect()
+    var parts: Array[String] = []
+    for index in 0..shape[axis] {
+        parts.push(shown(values, shape, axis + 1, start + index * inner))
+    }
     "[{parts.join(", ")}]"
 }
 

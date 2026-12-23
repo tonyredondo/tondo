@@ -5,9 +5,12 @@
 
 use crate::ast;
 use crate::diag::Diagnostics;
+use crate::driver::Analysis;
 use crate::lexer::{Tok, Token};
 use crate::source::{SourceMap, Span};
-use std::path::Path;
+use std::cell::OnceCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 /// The declarations of the standard modules the compiler implements.
 const INTRINSIC: &[(&str, &str)] = &[
@@ -398,6 +401,67 @@ pub fn shown(name: &str) -> Option<String> {
     }
     let source = crate::stdlib::text(name).filter(|_| !hidden(name))?;
     Some(format!("{}{}", heading(&format!("std.{name}")), render(&source, false)))
+}
+
+/// Said when a program with errors shows its API.
+pub const PARTIAL: &str = "the program has errors, which `tondo check` shows, so what its functions need of `Send` and `Share` without saying it is not all here";
+
+/// The files of a project, or one of their own, as `tondo api` shows them:
+/// what a function's body needs of its type parameters is part of its
+/// signature (language 16.13), so it is written there as if the source did.
+pub struct Files {
+    root: PathBuf,
+    /// The text of each file that needs something written, once one is asked
+    /// for, and whether all of the program could be checked.
+    bounded: OnceCell<(HashMap<PathBuf, String>, bool)>,
+}
+
+impl Files {
+    pub fn of(root: &Path) -> Files {
+        Files { root: root.to_path_buf(), bounded: OnceCell::new() }
+    }
+
+    /// The text of the file at `path`.
+    pub fn text(&self, path: &Path) -> Result<String, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        // Only a function with type parameters has anything to find.
+        let generic =
+            |line: &str| line.split_once("fn ").is_some_and(|(_, f)| f.split('(').next().unwrap().contains('['));
+        if !text.lines().any(generic) {
+            return Ok(text);
+        }
+        let (bounded, _) = self.bounded.get_or_init(|| self.check());
+        let shown = path.canonicalize().ok().and_then(|path| bounded.get(&path).cloned());
+        Ok(shown.unwrap_or(text))
+    }
+
+    /// Whether what the bodies need could be found: a program with errors
+    /// is not checked whole.
+    pub fn whole(&self) -> bool {
+        self.bounded.get().is_none_or(|(_, whole)| *whole)
+    }
+
+    fn check(&self) -> (HashMap<PathBuf, String>, bool) {
+        let Ok(root) = self.root.canonicalize() else { return Default::default() };
+        // A file of a project is checked with it; another, on its own.
+        let project = if root.is_file() { crate::lsp::root_of(&root).0 } else { root.clone() };
+        let holds = |analysis: &Analysis| root.is_dir() || analysis.sources.files().any(|file| same(&file.path, &root));
+        let analyzed = |path: &Path| crate::driver::analyze_for_editor(path, false, HashMap::new()).ok();
+        let Some(analysis) = analyzed(&project).filter(holds).or_else(|| analyzed(&root)) else {
+            return Default::default();
+        };
+        let Some(index) = &analysis.index else { return Default::default() };
+        let bounded = analysis.sources.files().filter_map(|file| {
+            let span = Span::new(file.base, file.base + file.text.len() as u32);
+            let text = index.bounded(file, span);
+            (text != file.text).then(|| Some((file.path.canonicalize().ok()?, text))).flatten()
+        });
+        (bounded.collect(), !analysis.diags.has_errors())
+    }
+}
+
+fn same(path: &Path, canonical: &Path) -> bool {
+    path.canonicalize().is_ok_and(|path| path == canonical)
 }
 
 /// The declarations of a module's source: the public ones, or every one

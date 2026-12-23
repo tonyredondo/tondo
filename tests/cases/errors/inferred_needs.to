@@ -1,0 +1,127 @@
+// A type that is not `Send` or `Share` is refused where it is given to a
+// generic function whose body needs it, however many functions away
+// (language 16.13), as it is by one that declares the bound.
+import std.ffi
+
+fn one(): Int {
+    1
+}
+
+fn needs[T: ~Copy + Share](x: T): T {
+    x
+}
+
+fn forward[T: ~Copy](x: T): T {
+    needs(x)
+}
+
+fn relay[T: ~Copy](x: T): T {
+    forward(x)
+}
+
+fn first[T: ~Copy](x: T, left: Int): T {
+    if left == 0 { x } else { second(x, left - 1) }
+}
+
+fn second[T: ~Copy](x: T, left: Int): T {
+    if left == 0 { needs(x) } else { first(x, left - 1) }
+}
+
+type Holder[V] = {
+    value: V
+}
+
+fn held[T: ~Copy](x: T): Holder[T] {
+    needs(Holder { value: x })
+}
+
+fn listed[T: ~Copy](x: T): Array[T] {
+    needs([x])
+}
+
+fn asValue[T: ~Copy](x: T): T {
+    let f = needs[T]
+    f(x)
+}
+
+fn hand[T: Send](x: T): T {
+    x
+}
+
+fn mapped[T](values: Array[T]): Array[T] {
+    values.map(value => hand(value))
+}
+
+fn captured[T](x: T) {
+    let f = () => x
+    _ = hand(f)
+}
+
+fn later[T](x: T): fn(): T {
+    () => x
+}
+
+fn passed[T](x: T): T {
+    let job = spawn echo(x)
+    job.wait()
+}
+
+fn made[T](): Array[T] {
+    let job = spawn empty[T]()
+    job.wait()
+}
+
+fn sent[T]() {
+    let (_a, _b) = channel[T]()
+}
+
+fn echo[T](x: T): T {
+    x
+}
+
+fn empty[T](): Array[T] {
+    []
+}
+
+type Rule[T] = {
+    value: T
+    later: fn(T): fn(): T = later
+}
+
+fn main() {
+    let p = ffi.allocate[Int](1)
+    _ = needs(spawn one())
+    _ = forward(spawn one())
+    _ = relay(spawn one())
+    _ = first(spawn one(), 3)
+    _ = held(spawn one())
+    _ = listed(spawn one())
+    _ = asValue(spawn one())
+    _ = relay[Join[Int]]
+    _ = mapped([p])
+    captured(p)
+    _ = later(p)
+    _ = passed(p)
+    _ = made[Pointer[Int]]()
+    sent[Pointer[Int]]()
+    _ = Rule { value: p }
+    // Good types, in the same functions.
+    _ = relay(1)
+    _ = later("text")
+}
+
+// expect-error: E1105 `Join[Int]` does not implement `Share`, which `needs` requires of `T`
+// expect-error: E1105 `Join[Int]` does not implement `Share`, which `forward` requires of `T`
+// expect-error: E1105 `Join[Int]` does not implement `Share`, which `relay` requires of `T`
+// expect-error: E1105 `Join[Int]` does not implement `Share`, which `first` requires of `T`
+// expect-error: E1105 `Join[Int]` does not implement `Share`, which `held` requires of `T`
+// expect-error: E1105 `Join[Int]` does not implement `Share`, which `listed` requires of `T`
+// expect-error: E1105 `Join[Int]` does not implement `Share`, which `asValue` requires of `T`
+// expect-error: E1105 `Join[Int]` does not implement `Share`, which `relay` requires of `T`
+// expect-error: E1105 `Pointer[Int]` does not implement `Send`, which `mapped` requires of `T`
+// expect-error: E1105 `Pointer[Int]` does not implement `Send`, which `captured` requires of `T`
+// expect-error: E1105 `Pointer[Int]` does not implement `Send`, which `later` requires of `T`
+// expect-error: E1105 `Pointer[Int]` does not implement `Send`, which `passed` requires of `T`
+// expect-error: E1105 `Pointer[Int]` does not implement `Send`, which `made` requires of `T`
+// expect-error: E1105 `Pointer[Int]` does not implement `Send`, which `sent` requires of `T`
+// expect-error: E1105 `Pointer[Int]` does not implement `Send`, which `later` requires of `T`

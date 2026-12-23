@@ -213,7 +213,7 @@ with `each`, each step of that name, as `weak` says.
 #### check
 
 ```tondo
-pub fn check[S: reflect.Reflect + serialization.Encode + serialization.Decode](
+pub fn check[S: reflect.Reflect + serialization.Encode + serialization.Decode + Send](
     start: S,
     steps: fn(S): Array[Step[S]],
     holds: Array[Property[S]] = [],
@@ -259,8 +259,8 @@ match model.check(0, steps, holds: holds) {
 
 ```tondo
 pub fn machine[
-    S: reflect.Reflect + serialization.Encode + serialization.Decode,
-    E: reflect.Reflect + serialization.Decode,
+    S: reflect.Reflect + serialization.Encode + serialization.Decode + Send,
+    E: reflect.Reflect + serialization.Decode + Send,
     X,
 ](
     start: S,
@@ -378,7 +378,7 @@ _ = grant(1)
 #### follows
 
 ```tondo
-pub fn follows[S: reflect.Reflect + serialization.Encode + serialization.Decode](
+pub fn follows[S: reflect.Reflect + serialization.Encode + serialization.Decode + Send](
     start: S,
     steps: fn(S): Array[Step[S]],
     code: fn(),
@@ -415,7 +415,7 @@ match model.follows(false, steps, door) {
 #### watch
 
 ```tondo
-pub fn watch[S: reflect.Reflect](
+pub fn watch[S: reflect.Reflect + Send](
     observe: fn(): S,
     holds: Array[Property[S]],
     code: fn(),

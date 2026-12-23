@@ -1,0 +1,29 @@
+// What a library offers as a plugin is called from any task of the program
+// that loads it, so its type is `Send` and `Share` though the function does
+// not write them (standard library 14.48, language 16.13).
+import std.ffi
+import std.plugin
+
+@plugin.Contract
+pub trait Counter {
+    fn count(self, text: String): Int ! plugin.Error
+}
+
+type Words = {
+    place: Pointer[Int]
+}
+
+impl Counter for Words {
+    fn count(self, text: String): Int ! plugin.Error {
+        text.length()
+    }
+}
+
+@plugin.Export
+fn counter(): impl Counter {
+    Words { place: ffi.allocate[Int](1) }
+}
+
+fn main() {}
+
+// expect-error: E1117 `Words` does not implement `Send`, which the `impl` result publishes

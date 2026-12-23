@@ -46,7 +46,7 @@ capacity is an error.
 #### actor
 
 ```tondo
-pub fn actor[S, M, E](
+pub fn actor[S: Send, M: Send, E](
     state: S,
     capacity: Int,
     handle: fn(var S, M): !E,
@@ -174,7 +174,7 @@ pool.shutdown()
 #### Pool.submit
 
 ```tondo
-pub fn Pool.submit[T](self, job: fn(): T): Join[T] ! SubmitError
+pub fn Pool.submit[T: Send](self, job: fn(): T): Join[T] ! SubmitError
 ```
 
 Starts `job` as a task that runs once a worker is free, waiting first
@@ -183,7 +183,7 @@ while the pool is full: its `Join`.
 #### Pool.trySubmit
 
 ```tondo
-pub fn Pool.trySubmit[T](self, job: fn(): T): Join[T] ! SubmitError
+pub fn Pool.trySubmit[T: Send](self, job: fn(): T): Join[T] ! SubmitError
 ```
 
 Like `submit`, without waiting: `SubmitError.Saturated` while the pool

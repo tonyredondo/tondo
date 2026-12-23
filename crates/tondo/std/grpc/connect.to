@@ -125,8 +125,8 @@ pub fn unary[
 
 /// A method that sends a stream: one request, and replies as it sends them.
 pub fn serverStream[
-    In: __protobuf.Message + __reflect.Reflect,
-    Out: __protobuf.Message + __reflect.Reflect,
+    In: __protobuf.Message + __reflect.Reflect + Send,
+    Out: __protobuf.Message + __reflect.Reflect + Send,
 ](exchange: ServerCall, method: fn(In, Sender[Out]): !Status): !Status {
     let request = match exchange.receive[In]()? {
         some(request) => request
@@ -147,7 +147,7 @@ pub fn clientStream[
 /// A method that receives a stream and sends one.
 pub fn bidiStream[
     In: __protobuf.Message + __reflect.Reflect,
-    Out: __protobuf.Message + __reflect.Reflect,
+    Out: __protobuf.Message + __reflect.Reflect + Send,
 ](exchange: ServerCall, method: fn(Stream[In], Sender[Out]): !Status): !Status {
     let (sender, replies) = channel[Out](capacity: 16, discardWhenAbandoned: true)
     forward(exchange, replies, spawn method(Stream[In] { source: Source.Server(exchange) }, sender))?

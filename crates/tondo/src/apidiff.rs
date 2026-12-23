@@ -2,9 +2,12 @@
 //! lost, changed or gained since a commit, and which of it breaks who uses
 //! it.
 
+use crate::api::Files;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
+
+type Api = BTreeMap<(String, String, String), Public>;
 
 /// A public declaration: its text, what it asks of who uses it, and where
 /// it is.
@@ -15,16 +18,16 @@ struct Public {
     line: usize,
 }
 
-/// The public declarations of the project at `dir`, by module, kind and name.
-fn public(dir: &Path) -> Result<BTreeMap<(String, String, String), Public>, String> {
+/// The public declarations of the project at `dir`, by module, kind and name,
+/// from the text `read` gives of each file.
+fn public(dir: &Path, read: impl Fn(&Path) -> Result<String, String>) -> Result<Api, String> {
     let packages = crate::deps::resolve(dir, None)?;
     let package = packages.first().ok_or("the project has no package")?;
     let (files, _) = package.sources(Some(crate::driver::target()))?;
     let mut found = BTreeMap::new();
     // What is internal is the package's own, to change at will.
     for file in files.into_iter().filter(|file| !file.module.iter().skip(1).any(|part| part == "internal")) {
-        let text =
-            std::fs::read_to_string(&file.path).map_err(|e| format!("cannot read {}: {e}", file.path.display()))?;
+        let text = read(&file.path)?;
         let module = file.module.join(".");
         let path = file.path.strip_prefix(&package.dir).unwrap_or(&file.path).display().to_string();
         for shown in crate::api::render_each(&text, false) {
@@ -43,13 +46,28 @@ fn public(dir: &Path) -> Result<BTreeMap<(String, String, String), Public>, Stri
     Ok(found)
 }
 
+/// The public API of two versions of a project. What the bodies need of type
+/// parameters is compared when both could be checked, or else one would seem
+/// to have lost it.
+fn both(now: &Path, before: &Path) -> Result<(Api, Api), String> {
+    let (new, old) = (Files::of(now), Files::of(before));
+    let found = (public(now, |path| new.text(path))?, public(before, |path| old.text(path))?);
+    if new.whole() && old.whole() {
+        return Ok(found);
+    }
+    let which = if new.whole() { "the version compared with" } else { "the project" };
+    eprintln!("{which} has errors, so what functions need of `Send` and `Share` without saying it is not compared");
+    let written =
+        |path: &Path| std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()));
+    Ok((public(now, written)?, public(before, written)?))
+}
+
 /// Says what changed; gives whether anything that breaks did.
 pub fn diff(root: &Path, rev: &str, json: bool) -> Result<bool, String> {
-    let now = public(root)?;
     let (worktree, project) = crate::bisect::Worktree::at(root, rev)?;
-    let before = public(&project);
+    let compared = both(root, &project);
     drop(worktree);
-    let before = before?;
+    let (now, before) = compared?;
     let item = |(module, _, name): &(String, String, String)| format!("{module}.{name}");
     let (mut removed, mut changed, mut added) = (Vec::new(), Vec::new(), Vec::new());
     for (key, old) in &before {

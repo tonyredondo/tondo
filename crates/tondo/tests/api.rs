@@ -641,6 +641,101 @@ fn the_standard_library_has_no_warnings() {
     assert!(own.is_empty(), "{own:#?}");
 }
 
+/// What the body of a public function of the library needs of its type
+/// parameters is written in its signature, as its API is read from the text
+/// (language 16.13). An editor's analysis finds what is not.
+#[test]
+fn the_standard_library_writes_what_its_functions_need() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("std-needs");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let modules = tondo::api::standard_modules();
+    let imported = modules.iter().filter(|name| !matches!(name.as_str(), "prelude" | "std.testing"));
+    let here = |name: &&String| match name.rsplit('.').next() {
+        Some(last @ ("linux" | "macos")) => last == std::env::consts::OS,
+        Some("x64") => cfg!(target_arch = "x86_64"),
+        Some("arm64") => cfg!(target_arch = "aarch64"),
+        _ => true,
+    };
+    let imports: String = imported.filter(here).map(|name| format!("import {name}\n")).collect();
+    std::fs::write(dir.join("all.to"), format!("{imports}\nfn main() {{}}\n")).unwrap();
+    let analysis = tondo::driver::analyze_for_editor(&dir.join("all.to"), false, HashMap::new()).unwrap();
+    assert!(!analysis.diags.has_errors(), "{}", analysis.diags.render(&analysis.sources));
+    let index = analysis.index.as_ref().unwrap();
+    let mut missing = Vec::new();
+    let mut read = 0;
+    for file in analysis.sources.files().filter(|file| file.logical.starts_with("<std>/")) {
+        read += 1;
+        let whole = tondo::source::Span::new(file.base, file.base + file.text.len() as u32);
+        let written = tondo::api::render(&file.text, false);
+        let needed = tondo::api::render(&index.bounded(file, whole), false);
+        let lines = needed.lines().zip(written.lines()).filter(|(needed, written)| needed != written);
+        missing.extend(lines.map(|(needed, _)| format!("{}: {needed}", file.logical)));
+    }
+    assert!(read > 50, "only {read} files of the library were read");
+    assert!(missing.is_empty(), "these public functions do not write what they need:\n{}", missing.join("\n"));
+}
+
+/// What a body needs of `Send` and `Share` is part of a function's public
+/// signature, written or not: `tondo api` shows it, and its `--diff` says
+/// when a body starts to need it.
+#[test]
+fn what_a_body_needs_is_part_of_the_api() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("needs");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("tondo.toml"), "[package]\nname = \"kept\"\nversion = \"0.1.0\"\n").unwrap();
+    let source = dir.join("src/kept.to");
+    let before = "pub fn keep[T: ~Copy](x: T): T {\n    x\n}\n\nfn share[T: ~Copy + Share](x: T): T {\n    x\n}\n\n\
+        pub fn later[T](x: T): fn(): T {\n    () => x\n}\n\nfn private[T: ~Copy](x: T): T {\n    share(x)\n}\n";
+    std::fs::write(&source, before).unwrap();
+    let git = |args: &[&str]| {
+        let status = common::command("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&dir)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "-A"]);
+    git(&["commit", "--quiet", "-m", "one"]);
+    let (out, err, code) = tondo(&dir, &["api"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(
+        out.contains("pub fn later[T: Send](x: T): fn(): T") && out.contains("pub fn keep[T: ~Copy](x: T)"),
+        "{out}"
+    );
+    // A file of the project, and what its module keeps to itself.
+    let (out, _, _) = tondo(&dir, &["api", "src/kept.to", "--private"]);
+    assert!(out.contains("fn private[T: ~Copy + Share](x: T): T"), "{out}");
+
+    std::fs::write(&source, before.replacen("    x\n", "    private(x)\n", 1)).unwrap();
+    let (out, err, code) = tondo(&dir, &["api", "--diff", "HEAD", "--json"]);
+    assert_eq!((code, err.as_str()), (1, ""), "{out}");
+    let found: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(found["changed"].as_array().unwrap().len(), 1, "{out}");
+    assert_eq!(found["changed"][0]["was"], "pub fn keep[T: ~Copy](x: T): T", "{out}");
+    assert_eq!(found["changed"][0]["is"], "pub fn keep[T: ~Copy + Share](x: T): T", "{out}");
+    assert_eq!(found["changed"][0]["line"], 1, "{out}");
+    // Said in words or found in the body, it is the same signature.
+    let written = before.replace("later[T]", "later[T: Send]");
+    std::fs::write(&source, written).unwrap();
+    let (out, err, code) = tondo(&dir, &["api", "--diff", "HEAD"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+
+    // With an error, only what is written is compared, and it says so.
+    std::fs::write(&source, format!("{before}\nfn wrong(): Int {{\n    true\n}}\n")).unwrap();
+    let (out, err, code) = tondo(&dir, &["api", "--diff", "HEAD"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(err.contains("the project has errors"), "{err}");
+    let (_, err, code) = tondo(&dir, &["api"]);
+    assert_eq!(code, 0);
+    assert!(err.contains("the program has errors"), "{err}");
+}
+
 /// The public API of the standard library, every declaration of every
 /// module, as recorded in `tests/snapshots/std-api.txt`: a change to it, as
 /// the refactoring's moves could make by mistake, shows here

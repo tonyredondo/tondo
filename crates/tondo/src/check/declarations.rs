@@ -853,13 +853,20 @@ impl<'a> Checker<'a> {
         }
         // A bound may mention any parameter of the list.
         self.enter_generics(generics, &params);
-        for (generic, &param) in generics.iter().zip(&params) {
+        self.apply_bounds(generics, &params);
+        self.leave_generics(generics);
+        params
+    }
+
+    /// Records the bounds of each parameter of a generic declaration.
+    pub(super) fn apply_bounds(&mut self, generics: &[ast::GenericParam], params: &[Ty]) {
+        for (generic, &param) in generics.iter().zip(params) {
+            let end = generic.bounds.last().map_or(generic.name.span.end, |bound| bound.span.end);
+            self.param_decls.insert(param, Span::new(generic.name.span.start, end));
             for bound in &generic.bounds {
                 self.apply_bound(param, bound);
             }
         }
-        self.leave_generics(generics);
-        params
     }
 
     /// Records what a bound lets generic code do with `param` (12.5).

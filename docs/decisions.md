@@ -1427,7 +1427,8 @@ takes and gives back, a channel's values, a closure that becomes a
 `fn(...)` value, which any task may call, and a type argument for a
 parameter declared `T: Send`. Only a `Pointer` and what holds one fail it
 in 0.1, and a type parameter without the bound is taken as `Send`, so
-generic code instantiated with a pointer is not caught.
+generic code instantiated with a pointer is not caught. (It is now: "What a
+generic body needs of `Send` and `Share` is found from it", below.)
 
 ## 2026-10-24 — The `core` warnings
 
@@ -16064,6 +16065,50 @@ and what was gone before it may still be, as the block stops where a panic
 finds it. A `within` that catches its deadline is the same. It is `E1401`, as
 on any other way that joins, and the rule of 8.10 that asks for it is the one
 already written: a binding is there on every way that reaches its use.
+
+## What a generic body needs of `Send` and `Share` is found from it
+
+A function that gives its `x: T` to one that asks `T: Share` compiled
+without saying anything, and so did what called it with a `Join`: the bound
+was checked of the type given where it is written, and one wrapper was enough
+to lose it (issue 64, L02). The maintainer chose (decision 409) that the
+compiler finds what a body needs, takes it to those that call the function,
+or name it as a value, and checks each type given. Writing the bound in every
+function between the one that needs it and the one that knows the type is the
+kind of note the toolchain can work out.
+
+It is done over the checked program, in `check/needs.rs`, and not as each
+call is checked: a closure's body asks of the parameters of the function
+around it, two functions that call each other ask of each other, and what is
+found must reach a caller checked before. Each call, function named as a value,
+`spawn`, channel and closure that becomes a `fn(...)` says what it asks of
+the parameters its types hold; a list of what is new carries it to the
+callers. The error is at the call that gives the type that cannot be, with a
+note for each function on the way to the one that asks.
+
+Where a use does not say which body runs, the need is written, and an error
+says where and what: a type parameter of an `impl`, of a trait or of a trait's
+method, and `Self` in a method's default. An `impl` result has what it
+publishes and no more, as 12.8 says. A function value needs nothing special:
+the types are known where the function is named. The function of
+`@plugin.Export` cannot write more than its contract, `impl api.Exporter`, and
+the host calls what it gives from any task: the compiler holds it to `Send`
+and `Share` itself.
+
+What is found is part of the signature, so `tondo api` shows it as if it
+were written, `tondo api --diff` says that a body started to need it, and an
+editor shows it over the function. When one of the two versions has errors
+`--diff` compares only what is written, and says so. The standard library's
+API is read from its text, so its public functions write what they need, and
+a test says which does not. Nine say it since: `Pool.submit` and `trySubmit`
+and `executor.actor`, `grpc.serverStream` and `bidiStream`, and `check`,
+`machine`, `follows` and `watch` of `std.model`, whose values do go to other
+tasks. Where only a closure in the body asked it, as in the means of a
+`Tensor` or a `Bag`'s `count`, the body is a loop now and asks nothing.
+
+The compiler checks once more, as it makes each instance of a function, that
+the types have what was found: a use this forgets stops there and never
+becomes a race.
 
 ## A count goes only where nothing between it and its release could need it
 

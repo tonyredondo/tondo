@@ -22,7 +22,7 @@ pub fn derive(modules: &mut [ModuleSource], sources: &mut SourceMap, diags: &mut
             let Some(plugin) = crate::derive::alias_of(file, "plugin") else { continue };
             let mut text = String::new();
             let mut exported: Option<crate::source::Span> = None;
-            for item in &file.items {
+            for item in &mut file.items {
                 if let ast::Item::Fn(f) = item
                     && f.uses.iter().any(
                         |u| matches!(u.path.as_slice(), [alias, name] if alias.name == plugin && name.name == "Export"),
@@ -38,7 +38,20 @@ pub fn derive(modules: &mut [ModuleSource], sources: &mut SourceMap, diags: &mut
                     }
                     exported = Some(f.name.span);
                     match entries(f, &plugin, sources) {
-                        Ok(written) => text.push_str(&written),
+                        Ok(written) => {
+                            text.push_str(&written);
+                            let Some(ast::TypeExpr { kind: ast::TypeKind::Opaque(bounds), span }) = &mut f.result
+                            else {
+                                continue;
+                            };
+                            // The host calls it from any task, so its type
+                            // is held to both without the author writing it.
+                            for name in ["Send", "Share"] {
+                                let segments = vec![ast::Ident { name: name.into(), span: *span }];
+                                let kind = ast::TypeKind::Path { segments, args: Vec::new() };
+                                bounds.push(ast::TypeExpr { kind, span: *span });
+                            }
+                        }
                         Err(message) => diags.error("E1119", f.name.span, message),
                     }
                 }

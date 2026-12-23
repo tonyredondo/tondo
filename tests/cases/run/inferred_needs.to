@@ -1,0 +1,116 @@
+// What a generic body needs of `Send` and `Share` is found from it and
+// asked of the types it is given (language 16.13): these have it, so each
+// wrapper compiles without writing a bound.
+import std.console
+
+fn one(): Int {
+    1
+}
+
+fn needs[T: ~Copy + Share](x: T): T {
+    x
+}
+
+fn forward[T: ~Copy](x: T): T {
+    needs(x)
+}
+
+fn relay[T: ~Copy](x: T): T {
+    forward(x)
+}
+
+// A bound written is the same as one found.
+fn written[T: ~Copy + Share](x: T): T {
+    needs(x)
+}
+
+fn first[T: ~Copy](x: T, left: Int): T {
+    if left == 0 { x } else { second(x, left - 1) }
+}
+
+fn second[T: ~Copy](x: T, left: Int): T {
+    if left == 0 { needs(x) } else { first(x, left - 1) }
+}
+
+fn hand[T: Send](x: T): T {
+    x
+}
+
+fn later[T](x: T): fn(): T {
+    () => x
+}
+
+fn mapped[T](values: Array[T]): Array[T] {
+    values.map(value => hand(value))
+}
+
+fn asValue[T: ~Copy](x: T): T {
+    let f = needs[T]
+    f(x)
+}
+
+fn passed[T](x: T): T {
+    let job = spawn echo(x)
+    job.wait()
+}
+
+fn echo[T](x: T): T {
+    x
+}
+
+fn sent[T](x: T): T? {
+    let (sender, receiver) = channel[T]()
+    sender.send(x)
+    receiver.receive()
+}
+
+/// The function is known where a literal leaves the field out.
+type Rule[T] = {
+    value: T
+    keep: fn(T): T = forward
+}
+
+fn hidden[T](x: T): impl Call[fn(): T] + Send {
+    () => x
+}
+
+trait Named {
+    fn name(self): String
+}
+
+type Holder[V] = {
+    value: V
+}
+
+impl[V: Share] Named for Holder[V] {
+    fn name(self): String {
+        _ = needs(self.value)
+        "holder"
+    }
+}
+
+fn named[V](value: V): String {
+    Holder { value }.name()
+}
+
+fn main() {
+    console.println("{needs(1)} {forward(2)} {relay(3)} {written(4)} {first(5, 3)}")
+    console.println("{later(6)()} {mapped([7, 8])} {asValue(9)} {passed(10)} {sent(11)}")
+    console.println("{hand(hidden(12))()} {named(13)} {forward(some("text"))}")
+    let rule = Rule { value: 14 }
+    console.println("{(rule.keep)(rule.value)}")
+    // The ends of a channel ask `Send` of what they carry, and no more.
+    let (a, b) = channel[Join[Int]]()
+    let (into, from) = (relay(a), relay(b))
+    into.send(spawn one())
+    match from.receive() {
+        some(job) => console.println("{job.wait()}")
+        none => console.println("lost")
+    }
+}
+
+// expect-stdout: 1 2 3 4 5
+// expect-stdout: 6 [7, 8] 9 10 some(11)
+// expect-stdout: 12 holder some(text)
+// expect-stdout: 14
+// expect-stdout: 1

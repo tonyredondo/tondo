@@ -89,8 +89,8 @@ A unary method: one request, one reply.
 
 ```tondo
 pub fn serverStream[
-    In: protobuf.Message + reflect.Reflect,
-    Out: protobuf.Message + reflect.Reflect,
+    In: protobuf.Message + reflect.Reflect + Send,
+    Out: protobuf.Message + reflect.Reflect + Send,
 ](exchange: ServerCall, method: fn(In, Sender[Out]): !Status): !Status
 ```
 
@@ -112,7 +112,7 @@ A method that receives a stream: the requests, and one reply.
 ```tondo
 pub fn bidiStream[
     In: protobuf.Message + reflect.Reflect,
-    Out: protobuf.Message + reflect.Reflect,
+    Out: protobuf.Message + reflect.Reflect + Send,
 ](exchange: ServerCall, method: fn(Stream[In], Sender[Out]): !Status): !Status
 ```
 

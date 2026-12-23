@@ -358,6 +358,15 @@ impl Mono<'_> {
             !self.unchecked.contains(&id),
             "`{name}` is compiled but its body was not checked: check/reach.rs misses what reaches it"
         );
+        for (&param, &arg) in self.functions[id.0 as usize].generics.iter().zip(&args) {
+            let Some(def) = self.types.param(param) else { continue };
+            assert!(
+                (!def.send || self.types.is_send(arg)) && (!def.share || self.types.is_share(arg)),
+                "`{name}` is compiled with {} for `{}`, which it cannot take: check/needs.rs misses what gives it",
+                self.types.display(arg),
+                def.name
+            );
+        }
         let instance = FnId(self.out.len() as u32);
         if args.iter().any(|&a| self.types.depth(a) > MAX_DEPTH) {
             self.runaway.get_or_insert_with(|| self.functions[id.0 as usize].name.clone());

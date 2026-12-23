@@ -248,13 +248,13 @@ pub fn Queue[T: Equatable].contains(self, item: T): Bool {
 /// The queue without the first `item` in it.
 pub fn Queue[T: Equatable].without(self, item: T): Queue[T] {
     var items = self.items()
-    match items.findIndex(other => other == item) {
-        some(at) => {
+    for (at, other) in items.enumerate() {
+        if other == item {
             _ = items.removeAt(at)
-            Queue(items)
+            return Queue(items)
         }
-        none => self
     }
+    self
 }
 
 /// A collection whose order says nothing, which a state can hold: the same
@@ -322,7 +322,13 @@ pub fn Bag[T].items(self): Array[T] {
 
 /// How many times `item` is in it.
 pub fn Bag[T: Equatable].count(self, item: T): Int {
-    self.items().count(other => other == item)
+    var count = 0
+    for other in self.items() {
+        if other == item {
+            count += 1
+        }
+    }
+    count
 }
 
 /// Whether `item` is in it.
@@ -678,7 +684,7 @@ fn eachState[S: serialization.Decode, T](graph: Graph[S], of: fn(S): T): Array[T
 ///     err(broken) => console.println("{broken}")
 /// }
 /// ```
-pub fn check[S: reflect.Reflect + serialization.Encode + serialization.Decode](
+pub fn check[S: reflect.Reflect + serialization.Encode + serialization.Decode + Send](
     start: S,
     steps: fn(S): Array[Step[S]],
     holds: Array[Property[S]] = [],
@@ -818,8 +824,8 @@ fn properties[S: reflect.Reflect + serialization.Decode](
 /// }
 /// ```
 pub fn machine[
-    S: reflect.Reflect + serialization.Encode + serialization.Decode,
-    E: reflect.Reflect + serialization.Decode,
+    S: reflect.Reflect + serialization.Encode + serialization.Decode + Send,
+    E: reflect.Reflect + serialization.Decode + Send,
     X,
 ](
     start: S,
@@ -1998,7 +2004,7 @@ fn marked(code: fn(), observe: fn(String)) {
 ///     err(broken) => console.println("{broken}")
 /// }
 /// ```
-pub fn follows[S: reflect.Reflect + serialization.Encode + serialization.Decode](
+pub fn follows[S: reflect.Reflect + serialization.Encode + serialization.Decode + Send](
     start: S,
     steps: fn(S): Array[Step[S]],
     code: fn(),
@@ -2085,7 +2091,7 @@ fn following[S: reflect.Reflect + serialization.Encode + serialization.Decode](
 ///     err(broken) => console.println("{broken}")
 /// }
 /// ```
-pub fn watch[S: reflect.Reflect](
+pub fn watch[S: reflect.Reflect + Send](
     observe: fn(): S,
     holds: Array[Property[S]],
     code: fn(),

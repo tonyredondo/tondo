@@ -7243,6 +7243,11 @@ Reglas relevantes:
 - Ningún préstamo cruza a otra tarea: `spawn` recibe sus argumentos por valor
   (11.11).
 
+El compilador deduce los requisitos de `Send` y `Share` del cuerpo de una función
+genérica y de las funciones a las que llama, aunque las use como valores. Los
+propaga a quien la usa y comprueba cada sustitución concreta. Los requisitos
+deducidos forman parte de la firma pública igual que los escritos.
+
 ### 16.14 Tareas, threads y estado compartido
 
 Las tareas creadas por `spawn` (11.11) se reparten entre varios threads del

@@ -166,7 +166,7 @@ pub fn pool(workers: Int, capacity: Int): Pool ! ExecutorError {
 
 /// Starts `job` as a task that runs once a worker is free, waiting first
 /// while the pool is full: its `Join`.
-pub fn Pool.submit[T](self, job: fn(): T): Join[T] ! SubmitError {
+pub fn Pool.submit[T: Send](self, job: fn(): T): Join[T] ! SubmitError {
     if self.closed.load() {
         fail SubmitError.Closed
     }
@@ -179,7 +179,7 @@ pub fn Pool.submit[T](self, job: fn(): T): Join[T] ! SubmitError {
 
 /// Like `submit`, without waiting: `SubmitError.Saturated` while the pool
 /// is full.
-pub fn Pool.trySubmit[T](self, job: fn(): T): Join[T] ! SubmitError {
+pub fn Pool.trySubmit[T: Send](self, job: fn(): T): Join[T] ! SubmitError {
     if self.closed.load() {
         fail SubmitError.Closed
     }
@@ -258,7 +258,7 @@ pub type ActorRef[M] = {
 /// An actor that starts with `state` and changes it with `handle`, one
 /// message at a time, keeping at most `capacity` messages waiting. An
 /// error of `handle` stops it, and `stop` gives that error.
-pub fn actor[S, M, E](
+pub fn actor[S: Send, M: Send, E](
     state: S,
     capacity: Int,
     handle: fn(var S, M): !E,

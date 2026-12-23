@@ -1944,7 +1944,7 @@ impl Server {
             DefKind::Parameter if def.name == "self" => format!("self: {ty}"),
             DefKind::Parameter => format!("{}: {ty}", def.name),
             DefKind::Module => format!("module {}", file.module),
-            DefKind::Function | DefKind::Method => header(text),
+            DefKind::Function | DefKind::Method => header(&index.bounded(file, def.decl_span)),
             DefKind::Type | DefKind::Enum | DefKind::Trait => {
                 let lines: Vec<&str> = text.lines().collect();
                 match lines.len() > 24 {
@@ -4802,7 +4802,7 @@ fn target_key(target: crate::project::Target) -> String {
     format!("#{}-{}", target.system.name(), target.arch.name())
 }
 
-fn root_of(path: &Path) -> (PathBuf, bool) {
+pub(crate) fn root_of(path: &Path) -> (PathBuf, bool) {
     let ancestors = || path.ancestors().skip(1);
     if let Some(dir) = ancestors().find(|dir| dir.join("tondo.toml").is_file()) {
         return (dir.to_path_buf(), true);

@@ -2,7 +2,7 @@
 //! and every place a name refers to one. The checker fills it only when the
 //! language server asks for it.
 
-use crate::source::Span;
+use crate::source::{SourceFile, Span};
 use std::collections::HashMap;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -95,6 +95,10 @@ pub struct Index {
     /// Each `return`, `fail` and `?` that leaves a function, by the name of
     /// the function.
     pub exits: Vec<(Span, Span)>,
+    /// What the bodies of functions need of type parameters that do not say
+    /// it (16.13), in the order of the source: where the declaration of each
+    /// ends, and the bound to write there, as `: Send`.
+    pub needs: Vec<(u32, String)>,
     keys: HashMap<Key, usize>,
 }
 
@@ -128,6 +132,17 @@ impl Index {
         if span != Span::default() {
             self.uses.push((span, def));
         }
+    }
+
+    /// The text of `span`, a part of `file`, with what the bodies of its
+    /// functions need of their type parameters written where they are
+    /// declared, as if it were there.
+    pub fn bounded(&self, file: &SourceFile, span: Span) -> String {
+        let mut text = file.slice(span).to_string();
+        for (at, bound) in self.needs.iter().rev().filter(|(at, _)| span.start < *at && *at <= span.end) {
+            text.insert_str((at - span.start) as usize, bound);
+        }
+        text
     }
 
     /// The declaration a name at `offset` refers to.

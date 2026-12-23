@@ -937,9 +937,9 @@ pub fn ActorRef[M].trySend(self, message: M): !SendError
 pub fn Actor[M, E].reference(self): ActorRef[M]
 pub fn Actor[M, E].stop(self): !E
 pub fn Pool.shutdown(self)
-pub fn Pool.submit[T](self, job: fn(): T): Join[T] ! SubmitError
-pub fn Pool.trySubmit[T](self, job: fn(): T): Join[T] ! SubmitError
-pub fn actor[S, M, E](
+pub fn Pool.submit[T: Send](self, job: fn(): T): Join[T] ! SubmitError
+pub fn Pool.trySubmit[T: Send](self, job: fn(): T): Join[T] ! SubmitError
+pub fn actor[S: Send, M: Send, E](
     state: S,
     capacity: Int,
     handle: fn(var S, M): !E,
@@ -1338,7 +1338,7 @@ pub fn Upload[
 ].send(self, message: In): !Status
 pub fn bidiStream[
     In: protobuf.Message + reflect.Reflect,
-    Out: protobuf.Message + reflect.Reflect,
+    Out: protobuf.Message + reflect.Reflect + Send,
 ](exchange: ServerCall, method: fn(Stream[In], Sender[Out]): !Status): !Status
 pub fn call(): Call
 pub fn clientStream[
@@ -1356,8 +1356,8 @@ pub fn connect(
 ): Channel ! Status
 pub fn reflection(services: Array[Service], limits: GrpcLimits = GrpcLimits.Default): Service
 pub fn serverStream[
-    In: protobuf.Message + reflect.Reflect,
-    Out: protobuf.Message + reflect.Reflect,
+    In: protobuf.Message + reflect.Reflect + Send,
+    Out: protobuf.Message + reflect.Reflect + Send,
 ](exchange: ServerCall, method: fn(In, Sender[Out]): !Status): !Status
 pub fn setHeader(name: String, value: String)
 pub fn setTrailer(name: String, value: String)
@@ -2608,7 +2608,7 @@ pub fn Queue[T].rest(self): Queue[T]
 pub fn allOf[S](first: Formula[S], rest: ...Formula[S]): Formula[S]
 pub fn always[S](predicate: fn(S): Bool, name: String = "what must always hold"): Property[S]
 pub fn anyOf[S](first: Formula[S], rest: ...Formula[S]): Formula[S]
-pub fn check[S: reflect.Reflect + serialization.Encode + serialization.Decode](
+pub fn check[S: reflect.Reflect + serialization.Encode + serialization.Decode + Send](
     start: S,
     steps: fn(S): Array[Step[S]],
     holds: Array[Property[S]] = [],
@@ -2625,7 +2625,7 @@ pub fn eventually[S](
 ): Property[S]
 pub fn every[T: reflect.Reflect + serialization.Decode](): Array[T] ! String
 pub fn expect(checked: Checked ! Violation): Checked
-pub fn follows[S: reflect.Reflect + serialization.Encode + serialization.Decode](
+pub fn follows[S: reflect.Reflect + serialization.Encode + serialization.Decode + Send](
     start: S,
     steps: fn(S): Array[Step[S]],
     code: fn(),
@@ -2640,8 +2640,8 @@ pub fn leadsTo[S](
     name: String = "what must follow",
 ): Property[S]
 pub fn machine[
-    S: reflect.Reflect + serialization.Encode + serialization.Decode,
-    E: reflect.Reflect + serialization.Decode,
+    S: reflect.Reflect + serialization.Encode + serialization.Decode + Send,
+    E: reflect.Reflect + serialization.Decode + Send,
     X,
 ](
     start: S,
@@ -2663,7 +2663,7 @@ pub fn state[S](predicate: fn(S): Bool): Formula[S]
 pub fn step[S](name: String, next: S): Step[S]
 pub fn strong(name: String, each: Bool = false): Fair
 pub fn temporal[S](formula: Formula[S], name: String = "the formula"): Property[S]
-pub fn watch[S: reflect.Reflect](
+pub fn watch[S: reflect.Reflect + Send](
     observe: fn(): S,
     holds: Array[Property[S]],
     code: fn(),

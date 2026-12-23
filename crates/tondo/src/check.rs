@@ -16,6 +16,7 @@ mod indexing;
 mod interfaces;
 mod literals;
 mod natives;
+mod needs;
 mod operators;
 mod owners;
 mod patterns;
@@ -108,6 +109,9 @@ fn check_with<'a>(
         impl_heads: HashMap::new(),
         heads_indexed: 0,
         showing: HashSet::new(),
+        asked: Vec::new(),
+        opened: Vec::new(),
+        param_decls: HashMap::new(),
         template_default: false,
         errors_counted: std::cell::Cell::new((0, 0)),
         bounds: HashMap::new(),
@@ -942,6 +946,13 @@ struct Checker<'a> {
     /// The records and enums whose parts are being asked for `Display`,
     /// which a part that holds one of them again takes for granted.
     showing: HashSet<Ty>,
+    /// The type parameters without `Send` or `Share` that `bound_holds`
+    /// found where one is required, for `check_needs`, which clears it.
+    asked: Vec<needs::Asked>,
+    /// Those that a signature, and no expression, asks for.
+    opened: Vec<needs::Opened>,
+    /// Where each type parameter is declared, its name and its bounds.
+    param_decls: HashMap<Ty, Span>,
     /// Whether the default of a field of a generic record is being checked.
     template_default: bool,
     /// How many diagnostics were counted for `error_count`, and how many of

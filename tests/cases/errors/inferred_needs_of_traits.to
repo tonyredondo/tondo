@@ -1,0 +1,76 @@
+// A trait used without a call that names it, by an operator, a loop or a
+// text, asks what the bounds of its `impl` ask (language 16.13).
+import std.ffi
+
+type Box[T] = {
+    value: T
+    left: Int
+}
+
+impl[T: Send] Additive for Box[T] {
+    fn zero(): Box[T] {
+        panic("no box is empty")
+    }
+
+    fn plus(self, other: Box[T]): Box[T] {
+        Box { value: self.value, left: self.left + other.left }
+    }
+
+    fn minus(self, other: Box[T]): Box[T] {
+        Box { value: self.value, left: self.left - other.left }
+    }
+}
+
+impl[T: Send] Ordered for Box[T] {
+    fn compare(self, other: Box[T]): Int {
+        self.left - other.left
+    }
+}
+
+impl[T: Send] Display for Box[T] {
+    fn display(self): String {
+        "box of {self.left}"
+    }
+}
+
+impl[T: Send] Iterator[Int] for Box[T] {
+    fn next(mut self): Int? {
+        self.left -= 1
+        if self.left < 0 { none } else { self.left }
+    }
+}
+
+fn added[T](a: Box[T]): Box[T] {
+    a + a
+}
+
+fn before[T](a: Box[T], b: Box[T]): Bool {
+    a < b
+}
+
+fn shown[T](a: Box[T]): String {
+    "{[some(a)]}"
+}
+
+fn counted[T](a: Box[T]): Int {
+    var count = 0
+    for left in a {
+        count += left
+    }
+    count
+}
+
+fn main() {
+    let good = Box { value: 1, left: 2 }
+    _ = "{added(good)} {before(good, good)} {shown(good)} {counted(good)}"
+    let bad = Box { value: ffi.allocate[Int](1), left: 2 }
+    _ = added(bad)
+    _ = before(bad, bad)
+    _ = shown(bad)
+    _ = counted(bad)
+}
+
+// expect-error: E1105 `Pointer[Int]` does not implement `Send`, which `added` requires of `T`
+// expect-error: E1105 `Pointer[Int]` does not implement `Send`, which `before` requires of `T`
+// expect-error: E1105 `Pointer[Int]` does not implement `Send`, which `shown` requires of `T`
+// expect-error: E1105 `Pointer[Int]` does not implement `Send`, which `counted` requires of `T`

@@ -1380,8 +1380,9 @@ impl<'a> Checker<'a> {
                 for value in crossing {
                     if let Some(part) = self.types.not_send(value.ty) {
                         let message = format!(
-                            "`spawn` moves this value into another task, but it holds {}, which is not `Send`: it stays in the task that has it",
-                            self.display(part)
+                            "`spawn` moves this value into another task, but it holds {}, which is not `Send`: it stays in the task that has it{}",
+                            self.display(part),
+                            self.unpublished(part, false)
                         );
                         self.diags.error("E1605", value.span, message);
                         return Self::error_expr(span);
@@ -1389,8 +1390,9 @@ impl<'a> Checker<'a> {
                 }
                 if let Some(part) = self.types.not_send(call.ty) {
                     let message = format!(
-                        "the task's result goes back to its `Join`, but it holds {}, which is not `Send`",
-                        self.display(part)
+                        "the task's result goes back to its `Join`, but it holds {}, which is not `Send`{}",
+                        self.display(part),
+                        self.unpublished(part, false)
                     );
                     self.diags.error("E1605", span, message);
                     return Self::error_expr(span);

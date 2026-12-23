@@ -396,6 +396,21 @@ fn arrows_have_hints_hover_and_signatures() {
     editor.stop();
 }
 
+const NEEDS: &str =
+    "fn later[T](x: T): fn(): T {\n    () => x\n}\n\nfn main() {\n    let kept = later(1)\n    _ = kept()\n}\n";
+
+/// A function's signature has what its body needs of `Send` and `Share`,
+/// written or not (language 16.13).
+#[test]
+fn a_hover_shows_what_a_body_needs() {
+    let dir = project("lsp-needs", &[("main.to", NEEDS)]);
+    let mut editor = Editor::start();
+    let uri = editor.open(&dir.join("main.to"));
+    let hover = editor.at("textDocument/hover", &uri, NEEDS, "let kept = later(1)", "later", json!({}));
+    assert_eq!(hover["contents"]["value"], "```tondo\nfn later[T: Send](x: T): fn(): T\n```", "{hover}");
+    editor.stop();
+}
+
 const NUMBERS: &str = "import std.console\n\nfn main() {\n    let word: UInt16 = 0x1234\n    console.println(\"{word.reverseBytes()}\")\n}\n";
 
 #[test]
