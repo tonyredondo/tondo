@@ -334,7 +334,7 @@ pub(crate) fn watch() -> bool {
                 super::replay::cut(128 + signal, true);
                 super::diagnostics::tasks_to_stderr();
                 super::terminal::give_back();
-                super::flush_stdout();
+                super::tasks::flush_what_goes();
                 unsafe {
                     libc::signal(libc::SIGQUIT, libc::SIG_DFL);
                     libc::raise(libc::SIGQUIT);

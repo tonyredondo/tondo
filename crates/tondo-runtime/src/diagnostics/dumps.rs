@@ -974,9 +974,17 @@ fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// `kill -QUIT` without `TONDO_DUMP`: where each task is, for whoever asks a
-/// program that seems stuck, with nothing set up beforehand.
+/// program that seems stuck, with nothing set up beforehand. It may be stuck as
+/// it prints where nobody reads, holding the output or the error output: what
+/// it left to print and this wait for neither, or the program would not end,
+/// whose signals come one after the other.
 pub(crate) fn tasks_to_stderr() {
-    crate::console::flush_before_errors();
+    // What the reader has not taken goes after this, where no order shows.
+    if crate::console::errors_come_after() {
+        crate::tasks::flush_what_goes();
+    } else {
+        crate::console::flush_before_errors();
+    }
     let tasks = crate::cycles::without_collections(|| {
         let stopped = crate::tasks::stop_world(std::time::Duration::from_millis(200));
         let tasks = crate::tasks::snapshot(None);
@@ -991,7 +999,24 @@ pub(crate) fn tasks_to_stderr() {
         let title = format!("task {}{main} {}", task.id, task.state);
         crate::trace::write_stack(&mut report, &title, || task.stack.iter().copied(), None);
     }
-    let _ = writeln!(std::io::stderr(), "{report}");
+    report.push('\n');
+    let written = report.clone();
+    let writes = move |steps: &std::sync::atomic::AtomicUsize| {
+        for mut part in written.as_bytes().chunks(4096) {
+            while !part.is_empty() {
+                // Straight to the descriptor, without the lock.
+                match unsafe { libc::write(2, part.as_ptr().cast(), part.len()) } {
+                    count @ 1.. => part = &part[count as usize..],
+                    -1 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => {}
+                    _ => return,
+                }
+            }
+            steps.fetch_add(1, Ordering::SeqCst);
+        }
+    };
+    if !crate::tasks::while_it_goes(writes) {
+        crate::console::write_asking(2, report.as_bytes());
+    }
 }
 
 /// `kill -QUIT`, with `TONDO_DUMP`: a dump of the program, which goes on.

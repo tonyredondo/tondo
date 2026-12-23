@@ -346,19 +346,38 @@ pub(crate) fn ends_untaken(status: i32, taken: impl Fn() -> bool + Send + 'stati
     });
 }
 
-/// Delivers the output that is left, for no longer than `LEAST`: a cleanup may
-/// hold it as it writes where nobody reads, which a write here would wait for
-/// too.
+/// Delivers the output that is left, unless that waits (`while_it_goes`): a
+/// cleanup may hold it as it writes where nobody reads, which a write here
+/// would wait for too.
 pub(crate) fn flush_what_goes() {
-    static FLUSHED: AtomicBool = AtomicBool::new(false);
-    let flush = || {
-        flush_stdout();
-        FLUSHED.store(true, Ordering::SeqCst);
+    while_it_goes(|_| flush_stdout());
+}
+
+/// Has a thread do `work`, which counts the steps it does, and waits for it
+/// until it is done or has done no other step for `LEAST`: it may wait for a
+/// reader that never comes. Says whether there was a thread to be had.
+pub(crate) fn while_it_goes(work: impl FnOnce(&AtomicUsize) + Send + 'static) -> bool {
+    const DONE: usize = usize::MAX;
+    let steps = std::sync::Arc::new(AtomicUsize::new(0));
+    let counted = steps.clone();
+    let works = move || {
+        work(&counted);
+        counted.store(DONE, Ordering::SeqCst);
     };
-    if try_spawn_thread(Some(64 * 1024), flush).is_ok() {
-        let by = Instant::now() + LEAST;
-        wait_until(&mut Duration::default(), Duration::from_millis(1), || by, || FLUSHED.load(Ordering::SeqCst));
+    if try_spawn_thread(Some(64 * 1024), works).is_err() {
+        return false;
     }
+    let mut seen = 0;
+    while seen != DONE {
+        let by = Instant::now() + LEAST;
+        let goes = || steps.load(Ordering::SeqCst) != seen;
+        wait_until(&mut Duration::default(), Duration::from_millis(1), || by, goes);
+        match steps.load(Ordering::SeqCst) {
+            same if same == seen => break,
+            now => seen = now,
+        }
+    }
+    true
 }
 
 /// The program cancels its tasks now, if it had not.

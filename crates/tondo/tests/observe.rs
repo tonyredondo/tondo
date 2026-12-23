@@ -5970,6 +5970,52 @@ fn a_recorded_run_answers_a_quit() {
     assert_eq!((again, &shown), (Some(131), &printed), "{said}");
 }
 
+/// `kill -QUIT` ends a program whose output nobody reads, recorded or not:
+/// what it left to print is waited for no longer than its report is.
+#[test]
+fn a_quit_ends_a_program_whose_output_nobody_reads() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("quit-unread");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "import std.console\n\nfn main() {\n    console.eprintln(\"ready\")\n    var n = 0\n    for {\n        \
+        n += 1\n        console.println(\"line {n}\")\n    }\n}\n";
+    std::fs::write(dir.join("unread.to"), source).unwrap();
+    let mut build = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let built = build.args(["build", "unread.to", "--debug", "--output", "unread"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for recorded in [false, true] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let mut command = common::command(dir.join("unread"));
+        command.env("TONDO_DUMP", "off").stdout(writer).stderr(Stdio::piped());
+        if recorded {
+            command.env("TONDO_RT_RECORD", dir.join("calls")).env("TONDO_RT_SCHEDULE", "7");
+        }
+        let program = Started::new(command.spawn().unwrap());
+        // It holds the pipe's other end until here.
+        drop(command);
+        // Full: no write of a line is taken any more.
+        soon("a full output", || {
+            let mut held = 0;
+            unsafe { libc::ioctl(std::os::fd::AsRawFd::as_raw_fd(&reader), libc::FIONREAD, &mut held) };
+            let before = held;
+            // Time is what is under test: nothing more goes in meanwhile.
+            std::thread::sleep(Duration::from_millis(50));
+            unsafe { libc::ioctl(std::os::fd::AsRawFd::as_raw_fd(&reader), libc::FIONREAD, &mut held) };
+            held > 0 && held == before
+        });
+        assert_eq!(unsafe { libc::kill(program.id() as i32, libc::SIGQUIT) }, 0);
+        let ran = common::ended(program.take(), &format!("the program, recorded: {recorded}"));
+        let said = String::from_utf8_lossy(&ran.stderr);
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(ran.status.signal(), Some(libc::SIGQUIT), "{said}");
+        assert!(said.contains("SIGQUIT: where the tasks are"), "recorded: {recorded}: {said}");
+        drop(reader);
+    }
+}
+
 /// A stop in the middle of a line the program prints takes nothing from its
 /// recording nor from its replay (decision 464): a run stopped there while
 /// it was recorded replays to its end, and so does one stopped there as it

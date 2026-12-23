@@ -16809,7 +16809,9 @@ line keeps its place. Otherwise the output delivers what its reader takes
 without waiting, the errors are written at once, and what is left goes after
 the report, as the program ends. The end still waits for it, as decided for
 the cleanups of a panic ("the output that is left waits for its reader"):
-only when the report goes out has changed.
+only when the report goes out has changed. `kill -QUIT` is left out of that:
+it is what one sends to a program that is stuck, so it waits for no longer
+than a second in which nothing is taken.
 
 - **They are compared at each write**, and no answer is kept: C may put
   another file at either descriptor while the program runs.
@@ -17158,6 +17160,10 @@ others, which the recording has at the worker's turn.
 - `kill -QUIT` is caught in a recorded run too. With `TONDO_DUMP` the dump is
   made on a thread of the runtime, whose calls no recording has, and the run
   goes on; without, the recording is written before the program ends.
+- That report, in any run, waits for nobody who does not read: neither for the
+  output that is left nor for its own lines, which go straight to the error
+  output, for longer than a second in which nothing is taken. The thread that
+  writes it is the one that reads the signals, and none would be read after.
 
 ## A replay gives the metrics of its run
 
