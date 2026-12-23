@@ -88,7 +88,13 @@ impl Kind {
 // ---------------------------------------------------------------------------
 
 struct Registry {
-    cells: HashMap<usize, Kind, std::hash::BuildHasherDefault<AddressHasher>>,
+    /// By address, its kind in the low byte and above it its serial.
+    cells: HashMap<usize, u64, std::hash::BuildHasherDefault<AddressHasher>>,
+    /// Cells ever registered, the serial of the next one: the order that a
+    /// program gives them, where their addresses change from run to run. Past
+    /// 2^56, centuries of cells away, it would start again from zero, which
+    /// changes the order and nothing else, and the same way in a replay.
+    serial: u64,
     /// Cells registered since the last collection, and how many start the
     /// next one.
     created: usize,
@@ -96,7 +102,7 @@ struct Registry {
 }
 
 static REGISTRY: std::sync::LazyLock<Mutex<Registry>> = std::sync::LazyLock::new(|| {
-    Mutex::new(Registry { cells: HashMap::default(), created: 0, threshold: SMALLEST_THRESHOLD })
+    Mutex::new(Registry { cells: HashMap::default(), serial: 0, created: 0, threshold: SMALLEST_THRESHOLD })
 });
 
 /// Collections never come closer than this many new cells apart.
@@ -116,7 +122,9 @@ pub(crate) fn remember(cell: *const u8, kind: Kind) {
         start_collector();
     }
     let mut registry = registry();
-    registry.cells.insert(cell as usize, kind);
+    let serial = registry.serial;
+    registry.serial += 1;
+    registry.cells.insert(cell as usize, serial << 8 | kind as u64);
     registry.created += 1;
     // Far behind, this thread waits for the collector at its next safe
     // point, so that garbage cannot grow much faster than it goes.
@@ -508,9 +516,22 @@ fn count_and_free(resumed: fn()) -> Option<(usize, Vec<usize>)> {
     let stopped = std::time::Instant::now();
     let mut registry = registry();
     let mut visitor = Visitor { nodes: Vec::new(), index: Index::default(), edges: Vec::new(), current: 0 };
-    for (&address, &kind) in &registry.cells {
+    let mut add = |address: usize, cell: u64| {
+        let Some(kind) = Kind::from(cell as u8) else { return };
         let rc = unsafe { (*(address as *const AtomicUsize)).load(Ordering::Acquire) };
         visitor.add(address, kind, 0, 0, rc);
+    };
+    // What is let go of follows the order of the nodes. Where one worker runs
+    // the program in a given order, a recording or a replay, the program
+    // makes its cells in the same order each time, and what it lets go of
+    // has to follow it. In a free run the threads race to make them, so there
+    // is no order to keep, and none is paid for with the workers stopped.
+    if super::tasks::deterministic() {
+        let mut cells: Vec<(u64, usize)> = registry.cells.iter().map(|(&address, &cell)| (cell, address)).collect();
+        cells.sort_unstable();
+        cells.into_iter().for_each(|(cell, address)| add(address, cell));
+    } else {
+        registry.cells.iter().for_each(|(&address, &cell)| add(address, cell));
     }
     // Every node's references, each node once; one whose count is zero is
     // being freed by another thread, which releases what it holds.

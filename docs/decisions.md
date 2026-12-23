@@ -16093,8 +16093,9 @@ replays, which keep the waits and wakes though their runs do not,
 and the tests that replay with the tools and without them fail then.
 
 The addresses of a replay are not those of its run, as the system places
-the memory of each. What goes in the order of addresses, as the
-collector's cells, may then go in another order in the replay.
+the memory of each. What goes in the order of addresses may then go in
+another order in the replay, as the collector's cells did ("Garbage is let
+go of in the order it was made, where one worker runs").
 
 - A fixed key for the maps of the tools was not taken: an ordered map asks
   for nothing to remember where one is made, and none of them is large.
@@ -18563,3 +18564,27 @@ join that a detached task gives.
   the first and the block's end reports the others as suppressed, as it
   lets go of their joins. In a dead cycle nothing did, and it ends the
   program.
+
+## Garbage is let go of in the order it was made, where one worker runs
+
+A collection walked the cells it knows in the order of a map of their
+addresses, and what it let go of, closed and gave to tasks followed. In a
+given order, or a recording, the collection comes at the same point of the
+program each time, but the addresses do not: a replay closed the files of
+dead cycles in another order than its recording had, and ended with "the
+program writes 9 bytes where the recording wrote 10". Of 20 replays of 12
+such files, 14 did.
+
+Each cell has a serial, given as the program registers it, and where one
+worker runs the program a collection walks them by it. What is reached from
+them comes in the order of what refers to it, which is the program's too. A
+free run has no order to keep, and does not sort with its workers stopped.
+
+The serial shares the eight bytes of the map's entry where the cell's kind
+is, seven of which were empty, so a cell takes no more memory; registering
+one adds a count under the lock it already takes.
+
+Refused: sorting by address, which is what differs. And a list of cells
+that a removal fills with the last: it keeps an order of the program's, but
+to remove a cell needs its place, so a map from its address stays, with the
+list's memory beside it.

@@ -1,0 +1,51 @@
+// Dead cycles hold files with text not written yet (language 16.7): a
+// collection closes them in the order the program made the cycles, whatever
+// their addresses, so that a replay writes what its recording wrote, in turn.
+import std.console
+import std.fs
+import std.sync
+import std.time
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Array[fs.File]
+}
+
+const Logs = 40
+
+/// A cycle that alone holds `held`.
+fn ring(held: Array[fs.File]) {
+    let node = Ref(Node { next: sync.Mutex(none), held: held })
+    node.value.next.set(node)
+}
+
+/// Opens the log and leaves it, with text that no other is as long as, to a
+/// dead cycle.
+fn logged(path: String, length: Int): !fs.FsError {
+    var log = fs.open(path, fs.OpenMode.Write)?
+    log.write("x".repeat(length))?
+    ring([log])
+}
+
+fn main(): !fs.FsError {
+    let dir = fs.createTemporaryDirectory()?
+    for i in 1..=Logs {
+        logged("{dir}/{i}", i)?
+        // Cells enough that no two runs give them the same addresses.
+        for _ in 0..20 {
+            ring([])
+        }
+    }
+    for i in 1..=Logs {
+        for fs.metadata("{dir}/{i}")?.size < i {
+            for _ in 0..500 {
+                ring([])
+            }
+            time.sleep(time.nanoseconds(1))
+        }
+    }
+    console.println("every log is whole")
+    fs.remove(dir, recursive: true)?
+}
+
+// expect-stdout: every log is whole
