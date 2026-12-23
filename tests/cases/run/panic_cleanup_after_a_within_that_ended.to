@@ -1,0 +1,65 @@
+// A cleanup of the task that panicked cancels a job that is in a `within` of
+// half an hour, which ends at once, and that then computes on without a wait
+// (language 11.11): five seconds after that `within` the program ends, and not
+// after the half hour that it had when the wait for the job began. Before, it
+// ran on for as long as the job computed.
+import std.console
+import std.time
+
+/// Computes, with no wait that a cancellation could end: time is what is
+/// under test.
+fn computes(lasting: time.Duration) {
+    let from = time.now()
+    var turns = 0
+    for from.elapsed() < lasting {
+        for n in 0..200_000 {
+            turns = (turns + n) % 1_000_003
+        }
+    }
+    if turns < 0 {
+        console.println("{turns}")
+    }
+}
+
+fn worker(started: Sender[Bool], inside: Sender[Bool], cancels: Receiver[Bool]) {
+    defer {
+        _ =
+            within time.minutes(30) {
+                inside.send(true)
+                _ = cancels.receive()
+                // The one that cancels waits by the time this ends.
+                time.sleep(time.seconds(1))
+            }
+        console.println("computing")
+        // Only so long that the case fails, rather than hangs, when nothing
+        // ends the program.
+        computes(time.seconds(60))
+        console.println("nothing ended the program")
+    }
+    started.send(true)
+}
+
+fn fails() {
+    let (started, starts) = channel[Bool](1)
+    let (inside, entered) = channel[Bool](1)
+    let (cancelling, cancels) = channel[Bool](1)
+    let job = spawn worker(started, inside, cancels)
+    _ = starts.receive()
+    defer {
+        cancelling.send(true)
+        job.cancel()
+    }
+    // The job is in the `within` of its cleanup by now.
+    _ = entered.receive()
+    panic("the first")
+}
+
+fn main() {
+    spawn detached fails()
+    // As a server's, which does not end by itself.
+    time.sleep(time.hours(1))
+}
+
+// expect-panic: P0008
+// expect-stdout: computing
+// expect-no-replay: the end cuts it as it computes, which its recording does not say

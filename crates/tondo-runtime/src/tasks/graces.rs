@@ -13,13 +13,31 @@
 //! good, cancelled or with the panic that ends the program, leaves that time:
 //! what follows a `within` in the `defer` of one that goes on is code as any
 //! other, and one that serves would put the end off.
+//!
+//! A task that cancelled another and waits for its end has that one's time
+//! besides its own: its word names whom it follows, whose own is read while
+//! the wait lasts, and that of the one it follows in turn. The one followed
+//! leaves it what is left as it ends, before its slot is another's.
 
 use super::*;
+
+/// What the task of a slot says.
+pub(super) struct Word {
+    /// Until when its cleanups have time, in nanoseconds after `EPOCH`.
+    until: AtomicU64,
+    /// Whom it follows, as `named` gives it, or 0.
+    follows: AtomicUsize,
+}
+
+/// How many times a task left its time to one that followed it. Whoever goes
+/// from word to word reads it before and after: a task that ended meanwhile
+/// may have left its time where it had looked, and its slot to another.
+static LEFT: AtomicU64 = AtomicU64::new(0);
 
 /// The words of a shard's slots, in blocks each twice the one before: made
 /// when a task of theirs first gives a cleanup time, and never moved, so
 /// that a word is read while others are made.
-static WORDS: [[AtomicPtr<AtomicU64>; BLOCKS]; SHARDS] =
+static WORDS: [[AtomicPtr<Word>; BLOCKS]; SHARDS] =
     [const { [const { AtomicPtr::new(std::ptr::null_mut()) }; BLOCKS] }; SHARDS];
 const FIRST: usize = 64;
 /// More slots than there is memory for tasks.
@@ -32,28 +50,28 @@ fn place(slot: usize) -> (usize, usize) {
 }
 
 fn layout(block: usize) -> std::alloc::Layout {
-    std::alloc::Layout::array::<AtomicU64>(FIRST << block).expect("a block of words")
+    std::alloc::Layout::array::<Word>(FIRST << block).expect("a block of words")
 }
 
 /// The task's word; made, if it is not, when `make` says so.
-fn word(task: &Task, make: bool) -> Option<&'static AtomicU64> {
-    word_of(slot(task), make)
+fn word(task: &Task, make: bool) -> Option<&'static Word> {
+    word_of(named(task), make)
 }
 
-/// The shard and the slot of a task, which name its word once it is gone.
-pub(super) fn slot(task: &Task) -> (u8, usize) {
-    (task.shard, task.slot)
+/// The task's shard and slot in one number, never 0.
+fn named(task: &Task) -> usize {
+    task.slot * SHARDS + task.shard as usize + 1
 }
 
-fn word_of((shard, slot): (u8, usize), make: bool) -> Option<&'static AtomicU64> {
-    let (block, at) = place(slot);
-    let words = &WORDS[shard as usize][block];
+fn word_of(name: usize, make: bool) -> Option<&'static Word> {
+    let (block, at) = place((name - 1) / SHARDS);
+    let words = &WORDS[(name - 1) % SHARDS][block];
     let mut start = words.load(Ordering::Acquire);
     if start.is_null() {
         if !make {
             return None;
         }
-        let new = unsafe { std::alloc::alloc_zeroed(layout(block)) } as *mut AtomicU64;
+        let new = unsafe { std::alloc::alloc_zeroed(layout(block)) } as *mut Word;
         if new.is_null() {
             std::alloc::handle_alloc_error(layout(block));
         }
@@ -80,7 +98,7 @@ fn now() -> Instant {
 }
 
 /// Whether the task unwinds for good, and does no more than its cleanups.
-fn unwinds(task: &Task) -> bool {
+pub(super) fn unwinds(task: &Task) -> bool {
     task.cancelled.load(Ordering::SeqCst) || task.ends.load(Ordering::SeqCst)
 }
 
@@ -97,43 +115,76 @@ pub(super) fn say(task: &Task) {
             None if !unwinds(task) => 0,
             last => after(last.map_or(now, |last| last.max(now))),
         };
-        word.store(said, Ordering::SeqCst);
+        word.until.store(said, Ordering::SeqCst);
     }
 }
 
-/// While `wait` waits for the end of the task of `other`, which the running
-/// task cancelled, this one has the time of that one's cleanups besides its
-/// own, if it unwinds for good: as it says as the wait begins, and then what
-/// it left. That is no more than `PANIC_GRACE` from its end, whatever a task
-/// that took its slot since says.
-pub(super) fn waiting_for(other: Option<(u8, usize)>, wait: impl FnOnce()) {
-    let words = other.and_then(|other| {
-        let task = unsafe { current().as_ref() }.filter(|task| unwinds(task))?;
-        Some((word(task, true)?, word_of(other, true)?))
-    });
-    let Some((own, theirs)) = words else { return wait() };
-    let before = own.load(Ordering::SeqCst);
-    own.fetch_max(theirs.load(Ordering::SeqCst), Ordering::SeqCst);
-    wait();
-    own.store(before.max(theirs.load(Ordering::SeqCst).min(after(now()))), Ordering::SeqCst);
+/// The running task cancelled `other`, which has not ended, and waits for
+/// its end from here on: until then it has the time of that one's cleanups
+/// too. Called with the lock of the join of `other` held.
+pub(super) fn follow(other: &Task) {
+    if let Some(word) = unsafe { current().as_ref() }.and_then(|task| word(task, true)) {
+        word.follows.store(named(other), Ordering::SeqCst);
+    }
+}
+
+/// `task` ends, and `waiter`, which waits for that, goes on without it: if it
+/// followed it and unwinds for good, with the time that this one leaves, no
+/// more than `PANIC_GRACE` from now. Called with the lock of the join of
+/// `task` held, before its slot is another's.
+pub(super) fn leave(task: &Task, waiter: *mut Task) {
+    let Some(waiter) = (unsafe { waiter.as_ref() }) else { return };
+    let Some(theirs) = word(waiter, false).filter(|word| word.follows.load(Ordering::SeqCst) == named(task)) else {
+        return;
+    };
+    if unwinds(waiter)
+        && let Some(own) = word(task, false)
+    {
+        let left = own.until.load(Ordering::SeqCst).min(after(now()));
+        theirs.until.fetch_max(left, Ordering::SeqCst);
+        LEFT.fetch_add(1, Ordering::SeqCst);
+    }
+    theirs.follows.store(0, Ordering::SeqCst);
 }
 
 /// The task finishes where it is, with no end for the `within`s it runs.
 pub(super) fn finish(task: &Task) {
     if let Some(word) = word(task, false) {
-        word.fetch_min(after(now()), Ordering::SeqCst);
+        word.until.fetch_min(after(now()), Ordering::SeqCst);
     }
 }
 
 /// The word of the task, for the thread that ends the program to read once
 /// the task is gone too.
-pub(super) fn of(task: &Task) -> &'static AtomicU64 {
+pub(super) fn of(task: &Task) -> &'static Word {
     word(task, true).expect("a word made")
 }
 
-/// The moment that a word says, or `EPOCH`.
-pub(super) fn said(word: &AtomicU64) -> Instant {
-    *EPOCH + Duration::from_nanos(word.load(Ordering::SeqCst))
+/// The last moment that a word says, and those of the tasks it follows, one
+/// after another, or `EPOCH`.
+pub(super) fn said(word: &Word) -> Instant {
+    loop {
+        let before = LEFT.load(Ordering::SeqCst);
+        let mut last = word.until.load(Ordering::SeqCst);
+        let mut next = word.follows.load(Ordering::SeqCst);
+        // Tasks that wait for each other make a ring, which comes back to
+        // the one marked, marked anew at each power of two steps.
+        let (mut marked, mut steps) = (0, 0usize);
+        while next != 0
+            && next != marked
+            && let Some(followed) = word_of(next, false)
+        {
+            last = last.max(followed.until.load(Ordering::SeqCst));
+            steps += 1;
+            if steps.is_power_of_two() {
+                marked = next;
+            }
+            next = followed.follows.load(Ordering::SeqCst);
+        }
+        if LEFT.load(Ordering::SeqCst) == before {
+            return *EPOCH + Duration::from_nanos(last);
+        }
+    }
 }
 
 /// The last moment that a word says, or `EPOCH` when none does.
@@ -144,7 +195,7 @@ pub(super) fn last() -> Instant {
             let start = words.load(Ordering::Acquire);
             if !start.is_null() {
                 let words = unsafe { std::slice::from_raw_parts(start, FIRST << block) };
-                last = words.iter().map(|word| word.load(Ordering::SeqCst)).fold(last, u64::max);
+                last = words.iter().map(|word| word.until.load(Ordering::SeqCst)).fold(last, u64::max);
             }
         }
     }
@@ -176,6 +227,39 @@ mod tests {
             if next.1 == FIRST << next.0 {
                 next = (next.0 + 1, 0);
             }
+        }
+    }
+
+    /// A task that waits for others has the time of each of them, however
+    /// they wait for one another. The slots are past any that a test's own
+    /// tasks take.
+    #[test]
+    fn a_word_is_followed_to_the_end_or_around() {
+        std::sync::LazyLock::force(&EPOCH);
+        let names: Vec<usize> = (0..7).map(|at| (100_000 + at) * SHARDS + 1).collect();
+        let words: Vec<&Word> = names.iter().map(|&name| word_of(name, true).unwrap()).collect();
+        let said = |at: usize| (said(words[at]) - *EPOCH).as_nanos();
+        for (at, word) in words.iter().enumerate() {
+            word.until.store(10 + at as u64, Ordering::SeqCst);
+            if let Some(&next) = names.get(at + 1) {
+                word.follows.store(next, Ordering::SeqCst);
+            }
+        }
+        assert_eq!(said(0), 16);
+        // Its own time stays when the others' is shorter.
+        words[0].until.store(50, Ordering::SeqCst);
+        assert_eq!(said(0), 50);
+        words[0].until.store(10, Ordering::SeqCst);
+        // From the last one back to each of them, itself too.
+        for (back, &name) in names.iter().enumerate() {
+            words[6].follows.store(name, Ordering::SeqCst);
+            assert!((0..=back).all(|at| said(at) == 16), "a ring from {back}");
+        }
+        words[2].follows.store(0, Ordering::SeqCst);
+        assert_eq!(said(0), 12);
+        for word in words {
+            word.until.store(0, Ordering::SeqCst);
+            word.follows.store(0, Ordering::SeqCst);
         }
     }
 }

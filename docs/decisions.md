@@ -15164,24 +15164,35 @@ cleanup of theirs gives, has that second too.
 What follows a `within` has its five seconds in a task that unwinds for
 good: cancelled, or with a panic that ends the program. In one that goes on,
 what follows the `within` of a `defer` is code as any other, and leaves no
-time. Nothing cancels a task whose own panic ends the program, but a signal:
-not the end of the function that started it, `main`'s too, nor another
-panic. It unwinds already, and time alone bounds its cleanups, whichever
-task panicked first. So a program in which one of them never ends may last
-five seconds past the last `within` of the others, where it could end as
-soon as they do: from outside, a cleanup that hangs and one that is about to
-go on look the same.
+time. Nothing cancels a task whose own panic ends the program, but a signal
+and the report of a deadlock of a test's virtual clock: not the end of the
+function that started it, `main`'s too, nor another panic. It unwinds
+already, and time alone bounds its own waits. So a program in which one of
+them never ends may last five seconds past the last `within` of the others,
+where it could end as soon as they do: from outside, a cleanup that hangs and
+one that is about to go on look the same.
 
-A cleanup that waits for a task it cancelled takes over the time that this
-one leaves, so that a job which the next cleanup starts, and waits for, has
-the five seconds that follow the `within` of that task. Two limits are left.
-The time is taken as the wait begins and as it ends, not in between: a job
-that the cleanup started before the wait, and which still runs at five
-seconds, is cancelled then with the others, though the `within` of the one
-waited for goes on. The `within` that such a cleanup enters itself holds
-both. And a cleanup that waits for the value of a job that the end cancelled
-gets none: that cancels its task, as anywhere (11.15), so the plain waits of
-its cleanups end at once from there, and those in a `within` do not.
+A cleanup that waits for a task it cancelled has the time of that one's
+cleanups too, for as long as it waits, and that of the one which that one
+waits for in turn. So a job that it started before the wait goes on
+meanwhile, and one that the next cleanup starts, and waits for, has the five
+seconds that follow the `within` of the task waited for. The word that says
+the time of the waiting task names the other, whose own is read each time,
+rather than a copy: a `within` of half an hour that ends after a second
+leaves five seconds, whatever its task does next. As a task ends it leaves
+that rest to whoever follows it, before its place is given to another.
+
+Three limits are left. When two tasks panic, the jobs that a cleanup of one
+started are cancelled with the other tasks once the cleanups of either have
+ended, or those of the first have had their time, also the jobs that it waits
+for in a `within`: the `within` holds its own waits and not the tasks it
+waits for. To leave out what these cleanups started would leave a detached
+job of theirs with nobody to cancel it, and cut one that computes with no
+second to clean up. A cleanup that cancels several tasks waits for them one
+after another, and what is left of the time of one that ended before its turn
+is lost. And a cleanup that waits for the value of a job that the end
+cancelled gets none: that cancels its task, as anywhere (11.15), so the plain
+waits of its cleanups end at once from there, and those in a `within` do not.
 
 The clock does not run while a debugger holds a task of the program: stopped
 in a cleanup for longer than that, one goes on to its end. It ran before
@@ -15210,6 +15221,8 @@ panic_cleanup_after_a_job_that_ends_in_time.to,
 panic_cleanup_starts_a_job_after_another.to,
 panic_cleanup_enters_a_within_late.to, panic_of_two_tasks_with_a_within.to,
 panic_of_a_job_its_starter_lets_go_of.to,
+panic_cleanup_has_a_job_in_flight.to,
+panic_cleanup_after_a_within_that_ended.to,
 panic_no_cleanup_ends.to and panic_cleanup_deadlock.to hold it. For the
 debugger, `a_debugger_holds_the_time_of_the_cleanups` and
 `a_pause_that_stops_no_task_holds_no_time` do, and for the output

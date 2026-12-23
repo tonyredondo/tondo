@@ -376,6 +376,9 @@ pub(super) unsafe fn complete(join: *mut JoinObject) -> bool {
             Some(_) => rest.push(claim),
         };
         for (wait, index) in j.waiters.take() {
+            if graces::unwinds(&*j.task) {
+                graces::leave(&*j.task, (*wait).task);
+            }
             if let Some(claim) = (*wait).claim(index) {
                 woken(claim);
             }
@@ -478,17 +481,26 @@ pub(super) unsafe fn finish(join: *mut JoinObject, fully: bool) -> bool {
     }
 }
 
-/// Cancels the task of a join and waits until it is done (11.15).
+/// Cancels the task of a join and waits until it is done (11.15), with the
+/// time of its cleanups meanwhile. It waits for it from under the lock that it
+/// cancels it with, so that the task finds whoever follows it as it ends.
 pub(super) unsafe fn cancel_join(join: *mut JoinObject) {
     unsafe {
         let j = &mut *join;
         lock(&j.lock);
-        let running = (!j.done).then(|| {
+        // As `finish` does, in the step that takes the lock.
+        tools::note(|| format!("h {}\n", &raw const j.lock as usize));
+        let wait = (!j.done).then(|| {
             cancel_task(j.task);
-            graces::slot(&*j.task)
+            graces::follow(&*j.task);
+            let wait = Wait::new();
+            j.waiters.push((Arc::as_ptr(&wait), 0));
+            wait
         });
         unlock(&j.lock);
-        graces::waiting_for(running, || _ = finish(join, true));
+        if let Some(wait) = wait {
+            blocked_in(JOIN, join as usize, || wait.block_fully());
+        }
     }
 }
 

@@ -153,7 +153,7 @@ fn count_down(status: i32) -> bool {
 /// not at its cleanups, and no `within` but theirs gives time. Cancelled
 /// sooner, a job that a cleanup of that task started and waits for would be
 /// cut.
-fn watch(status: i32, own: Option<&'static AtomicU64>, from: Instant) {
+fn watch(status: i32, own: Option<&'static graces::Word>, from: Instant) {
     let mut held = Duration::ZERO;
     let its_own = || (from + PANIC_GRACE).max(own.map_or(from, graces::said));
     let ending = || ENDING.load(Ordering::SeqCst) != usize::MAX;

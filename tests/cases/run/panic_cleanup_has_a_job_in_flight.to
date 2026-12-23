@@ -1,0 +1,55 @@
+// A cleanup of the task that panicked starts a job, and then cancels another
+// and waits for it, whose own cleanup waits for a third with a `within`
+// (language 11.11): while that one lasts, past the five seconds, no other task
+// is cancelled, and the job in flight ends its work. Before, the end took the
+// time of the one waited for as the wait began, and cancelled the job at five
+// seconds.
+import std.console
+import std.time
+
+fn flushes(started: Sender[Bool], flushed: Sender[Bool]) {
+    defer {
+        _ =
+            within time.minutes(1) {
+                // Time is what is under test: past the five seconds.
+                time.sleep(time.seconds(6))
+                flushed.send(true)
+            }
+    }
+    started.send(true)
+    time.sleep(time.hours(1))
+}
+
+fn worker(started: Sender[Bool], flushed: Sender[Bool]) {
+    let inner = spawn flushes(started, flushed)
+    defer {
+        inner.cancel()
+    }
+    time.sleep(time.hours(1))
+}
+
+fn save(flushed: Receiver[Bool]) {
+    _ = flushed.receive()
+    console.println("saved in flight")
+}
+
+fn fails() {
+    let (started, starts) = channel[Bool](1)
+    let (flushed, ends) = channel[Bool](1)
+    let job = spawn worker(started, flushed)
+    _ = starts.receive()
+    defer {
+        let saves = spawn save(ends)
+        job.cancel()
+        saves.wait()
+    }
+    panic("the first")
+}
+
+fn main() {
+    spawn detached fails()
+    time.sleep(time.hours(1))
+}
+
+// expect-panic: P0008
+// expect-stdout: saved in flight
