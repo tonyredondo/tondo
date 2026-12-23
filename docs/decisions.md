@@ -15944,10 +15944,23 @@ as the one that seeks may be the one called: held 0.9 s, it broke that rule
 too. The three ask one place (`Left`), so that a rule to come does not
 forget it.
 
-One late thread is still told as a lost wake: one that the system stops
-between making a task ready and calling a worker for it. Nobody is called
-yet, so what the checker sees is what a lost wake leaves, and the task keeps
-its 500 looks. A report of that kind under a very loaded machine may be this.
+Some late threads are still told as a lost wake, so a report of that kind
+under a very loaded machine may be one of these:
+
+- One that the system stops between making a task ready and calling a worker
+  for it. Nobody is called yet, so what the checker sees is what a lost wake
+  leaves, and the task keeps its 500 looks.
+- A worker back from its sleep that the system stops before it takes the
+  task, while another sleeps. It counts as called no more, and that it looks
+  is only in `SEEKING`, which counts for nothing here.
+- The monitor, late as said below, when the task that waits was started and
+  not woken: the checker allows for it only with a task beside its worker.
+
+The last two are pending. So is a wake that is lost in truth, which the
+checker tells rightly: a task that gives way at a checkpoint goes to the
+shared queue with nobody told, and waits there for all that its worker's next
+task computes, though another worker sleeps, when the wake for that next task
+came within 100 µs of the one before and was left out.
 
 The monitor is a thread too. Where a worker is held by a task or in a call
 of C and none sleeps, only the monitor puts another beside it or in its
