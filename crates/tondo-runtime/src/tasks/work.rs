@@ -151,6 +151,10 @@ fn work_from(main: bool, until: Option<&dyn Fn() -> bool>, started: Started, see
     }
     // A thread works on its slot until it returns, which the checker reads.
     if let Some(next) = own_next() {
+        // One that comes with tasks beside it runs them before it looks.
+        if next.task.load(Ordering::Relaxed).is_null() && next.count.load(Ordering::Relaxed) == 0 {
+            begins_to_look();
+        }
         next.runner.store(running_here() as *const Runner as *mut Runner, Ordering::Release);
         next.alive.store(true, Ordering::Release);
     }
@@ -398,6 +402,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 }
                 if let Some(next) = own {
                     next.free.store(true, Ordering::Relaxed);
+                    next.looks.store(NOT_LOOKING, Ordering::Relaxed);
                 }
                 // The domain of the core it runs on now, which the tasks it
                 // starts or wakes next are of (`steal`).
@@ -533,6 +538,7 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                         false => woken,
                     }
                 };
+                begins_to_look();
                 queue.idle -= 1;
                 queue.idle_in[sleeps_in] -= 1;
                 let called = &mut queue.called_in[sleeps_in][usize::from(added)];
@@ -559,6 +565,11 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                 (looked, back, unkept) = (false, true, back_from_wait(&mut queue, next));
             }
         };
+        if let Some(next) = own
+            && next.looks.load(Ordering::Relaxed) != NOT_LOOKING
+        {
+            next.looks.store(NOT_LOOKING, Ordering::Relaxed);
+        }
         // Found: the next worker looks, if more wait anywhere, the host's
         // futures too: the one it was woken for may have been one of them,
         // whose wake went where none waited (`asleep_in`). So may one that

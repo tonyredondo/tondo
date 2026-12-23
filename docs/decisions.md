@@ -16010,19 +16010,20 @@ as the one that seeks may be the one called: held 0.9 s, it broke that rule
 too. The three ask one place (`Left`), so that a rule to come does not
 forget it.
 
-Some late threads are still told as a lost wake, so a report of that kind
-under a very loaded machine may be one of these:
+A worker that is back is late too when the system stops it before it takes
+the task. It counted as called no more, and with another asleep the report
+said that a wake was lost: held 0.9 s there, 3 runs of 3 ended so. Each
+worker says in its slot (`Next::looks`) that it is back from a wait, or
+starts, until it takes a task or rests; and one whose thread is not at its
+slot yet is counted from the number of workers. They have the 5,000 looks of
+one called. `SEEKING` still counts for nothing: it is a promise that one
+thread makes for another, where a slot's word is written by its own thread
+alone. It costs a wait two stores, and a task nothing.
 
-- One that the system stops between making a task ready and calling a worker
-  for it. Nobody is called yet, so what the checker sees is what a lost wake
-  leaves, and the task keeps its 500 looks.
-- A worker back from its sleep that the system stops before it takes the
-  task, while another sleeps. It counts as called no more, and that it looks
-  is only in `SEEKING`, which counts for nothing here.
-- The monitor, late as said below, when the task that waits was started and
-  not woken: the checker allows for it only with a task beside its worker.
-
-The last two are pending.
+One late thread is still told as a lost wake: one that the system stops
+between making a task ready and calling a worker for it. Nobody is called
+yet, so what the checker sees is what a lost wake leaves, and the task keeps
+its 500 looks. A report of that kind under a very loaded machine may be this.
 
 A review of this found one wake lost in truth, which the checker told
 rightly. A task that gave way at a checkpoint went to the shared queue with
@@ -16041,7 +16042,9 @@ place, and three rules gave it 500 looks to act. Held 0.9 s before one of its
 looks, it broke each of them, and a fourth: a task woken beside a worker that
 computes, with another asleep, has often only the monitor to call that one,
 as the wakes for such tasks are rationed, and the report said that the
-scheduler had lost a wake. The four wait 5,000 looks while the monitor is to
+scheduler had lost a wake. With none asleep and one in the network's wait it
+is so of any task a worker's own started, and 11 of 12 runs ended so. The
+four wait 5,000 looks while the monitor is to
 look, awake or past the end it parked until, and has not for 50. The 500
 begin again when it is back, and the 5,000 do not, so a monitor late now and
 then hides nothing for longer. A monitor that looks and does nothing, or sleeps
@@ -16052,8 +16055,9 @@ the monitor's say nothing yet.
 
 The report says the same of any rule broken: how many workers were called
 and are not back, whether a worker at rest was to wake for the timer that
-is due, and that the main thread left as the program ended, which was
-missing from its list of workers.
+is due, how many are back and took no task yet or have no thread yet, and
+that the main thread left as the program ended, which was missing from its
+list of workers.
 
 ## A tool keeps what it knows in ordered maps
 

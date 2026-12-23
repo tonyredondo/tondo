@@ -52,6 +52,13 @@ pub(super) struct Next {
     /// one, which a slot never taken, shown when the count of slots moved,
     /// would otherwise seem to be.
     pub(super) free: AtomicBool,
+    /// Its worker is back from a wait, or starts, and has not taken a task
+    /// or gone to rest since: `NOT_LOOKING`, `LOOKING`, or `ADDED_LOOKING`
+    /// for one the runtime added. Its own thread alone writes it, once each
+    /// way for a wait and never for a task, and the scheduler does not read
+    /// it: it tells the checker that a live thread looks, which `SEEKING`,
+    /// a promise handed from thread to thread, may say with none behind it.
+    pub(super) looks: std::sync::atomic::AtomicU8,
     /// Its worker's calls of C, which the monitor watches on their own.
     pub(super) in_c: AtomicPtr<InC>,
     /// Its worker's state for stopping the world, which says what task it
@@ -60,6 +67,19 @@ pub(super) struct Next {
     /// Its worker retired, the last it wrote here: a worker that starts may
     /// take the slot (`take_slot`).
     pub(super) retired: AtomicBool,
+}
+
+/// What `Next::looks` holds.
+pub(super) const NOT_LOOKING: u8 = 0;
+pub(super) const LOOKING: u8 = 1;
+pub(super) const ADDED_LOOKING: u8 = 2;
+
+/// This worker looks for a task from now on, until it takes one or rests.
+pub(super) fn begins_to_look() {
+    if let Some(next) = own_next() {
+        let looks = if worker(|w| w.added.get()) { ADDED_LOOKING } else { LOOKING };
+        next.looks.store(looks, Ordering::Release);
+    }
 }
 
 pub(super) struct Local(pub(super) VecDeque<*mut Task>);
@@ -80,6 +100,7 @@ impl Next {
             beside: AtomicBool::new(false),
             alive: AtomicBool::new(false),
             free: AtomicBool::new(true),
+            looks: std::sync::atomic::AtomicU8::new(NOT_LOOKING),
             in_c: AtomicPtr::new(std::ptr::null_mut()),
             runner: AtomicPtr::new(std::ptr::null_mut()),
             retired: AtomicBool::new(false),
@@ -101,6 +122,7 @@ impl Next {
         self.beside.store(false, Ordering::Relaxed);
         self.alive.store(false, Ordering::Relaxed);
         self.free.store(true, Ordering::Relaxed);
+        self.looks.store(NOT_LOOKING, Ordering::Relaxed);
         self.in_c.store(std::ptr::null_mut(), Ordering::Relaxed);
         self.runner.store(std::ptr::null_mut(), Ordering::Relaxed);
         self.retired.store(false, Ordering::Relaxed);
@@ -699,6 +721,9 @@ pub(super) fn poll(
     let events = unsafe { &mut *events };
     poller.wait(poll, deadline, events);
     let mut queue = queue();
+    // Before the queue says that it is back, which the checker reads under
+    // the same lock.
+    begins_to_look();
     (queue.polling, queue.poller_called) = (false, false);
     let told = POLLER_TOLD.swap(false, Ordering::SeqCst);
     let alone = queue.runnable.is_empty();
