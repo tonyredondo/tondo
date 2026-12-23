@@ -10,6 +10,7 @@
 //! a use of their trait gives them types, as a call does to a function.
 
 use super::*;
+use crate::hash::FastSet;
 use std::collections::hash_map::Entry;
 
 /// A type parameter and whether it must be `Share`, or else `Send`.
@@ -100,8 +101,26 @@ struct Made {
     span: Span,
 }
 
+/// What generic types ask of their arguments, as it is found.
+#[derive(Default)]
+struct Bounded {
+    /// The types whose parts all have what is asked, looked at once for
+    /// every expression that has them.
+    met: FastSet<Ty>,
+    /// Those that lack something where they are written, told there, and of
+    /// them those that the program wrote.
+    told: HashSet<Ty>,
+    own: HashSet<Ty>,
+    made: Vec<Made>,
+}
+
 pub(super) fn capability(share: bool) -> &'static str {
     if share { "Share" } else { "Send" }
+}
+
+/// The bound that `bound_holds` says is missing, as it is written.
+fn bound_of(missing: &str) -> &str {
+    missing.trim_start_matches('`').split('`').next().unwrap_or_default()
 }
 
 /// Calls `f` on every expression of a body that asks something of the types
@@ -149,11 +168,14 @@ impl Checker<'_> {
             needs.add(asked, span, None, |_| why.into());
             self.rely(relied, span, &by, &mut needs);
         }
-        let made = self.type_bounds(functions, &mut needs);
+        let mut bounded = self.type_bounds(&mut needs);
         let derived = self.derived_parameters();
         let written = self.written_parameters(&derived);
         for function in functions {
-            each_asked(&function.body, &mut |e| self.needs_of(e, &mut needs));
+            each_asked(&function.body, &mut |e| {
+                self.needs_of(e, &mut needs);
+                self.made_of(e, &mut bounded, &mut needs);
+            });
         }
         let (mut next, mut relied) = (0, false);
         let (mut lacking, mut refused, mut told) = (HashSet::new(), HashSet::new(), HashSet::new());
@@ -220,7 +242,8 @@ impl Checker<'_> {
             if share { def.share = true } else { def.send = true }
         }
         refused.extend(lacking);
-        self.tell_made(&made, &refused);
+        self.tell_made(&bounded.made, &refused);
+        self.drop_derived(&bounded.own);
         self.index_needs(&needs, &written);
     }
 
@@ -308,40 +331,86 @@ impl Checker<'_> {
         }
     }
 
+    /// The same for a bound that `bound_holds` found missing: a trait has to
+    /// be published by the result itself.
+    pub(super) fn unpublished_bound(&self, ty: Ty, missing: &str) -> String {
+        match bound_of(missing) {
+            bound @ ("Send" | "Share") => self.unpublished(ty, bound == "Share"),
+            "Copy" => String::new(),
+            bound if matches!(self.types.kind(ty), TyKind::Opaque(..)) => {
+                format!("; if what it hides does, declare the result `{} + {bound}`", self.types.display(ty))
+            }
+            _ => String::new(),
+        }
+    }
+
     /// Checks what generic types ask of their arguments (12.5) where one is
-    /// written, and gives the expressions of a type that lacks something for
-    /// `tell_made`, but for the types already told.
-    fn type_bounds(&mut self, functions: &[hir::Function], needs: &mut Needs) -> Vec<Made> {
-        let (mut places, mut told) = (HashSet::new(), HashSet::new());
+    /// written.
+    fn type_bounds(&mut self, needs: &mut Needs) -> Bounded {
+        let (mut bounded, mut places) = (Bounded::default(), HashSet::new());
         for (ty, span) in std::mem::take(&mut self.written_types) {
             if places.insert((ty, span))
                 && let Some(unmet) = self.unmet(ty, span, needs)
             {
                 self.tell_unmet(&unmet, span);
-                told.insert(ty);
+                bounded.told.insert(ty);
+                if !self.sources.file_of(span.start).derived() {
+                    bounded.own.insert(ty);
+                }
             }
         }
-        let mut lacking: HashMap<Ty, Vec<Unmet>> = HashMap::new();
-        let mut found = Vec::new();
-        for function in functions {
-            each_asked(&function.body, &mut |e| {
-                let lacking = lacking.entry(e.ty).or_insert_with(|| {
-                    let mut parts = Vec::new();
-                    self.types.each_part(e.ty, &mut |part| {
-                        parts.push(part);
-                        true
-                    });
-                    parts.retain(|part| !told.contains(part));
-                    parts.into_iter().filter_map(|part| self.unmet(part, e.span, needs)).collect()
-                });
-                found.extend(lacking.iter().map(|unmet| Made {
-                    unmet: unmet.clone(),
-                    here: unmet.ty == e.ty && matches!(e.kind, hir::ExprKind::Record(_) | hir::ExprKind::Variant(..)),
-                    span: e.span,
-                }));
-            });
+        bounded
+    }
+
+    /// Keeps an expression whose type holds one that lacks something, but
+    /// for the types told where they are written.
+    fn made_of(&mut self, e: &hir::Expr, bounded: &mut Bounded, needs: &mut Needs) {
+        if bounded.met.contains(&e.ty) {
+            return;
         }
-        found
+        let mut parts = Vec::new();
+        self.types.each_part(e.ty, &mut |part| {
+            parts.push(part);
+            true
+        });
+        let mut lacking = parts.clone();
+        lacking.retain(|part| !bounded.met.contains(part) && !bounded.told.contains(part));
+        let lacking: Vec<Unmet> = lacking.into_iter().filter_map(|part| self.unmet(part, e.span, needs)).collect();
+        if lacking.is_empty() {
+            bounded.met.extend(parts);
+        }
+        bounded.made.extend(lacking.into_iter().map(|unmet| Made {
+            here: unmet.ty == e.ty && matches!(e.kind, hir::ExprKind::Record(_) | hir::ExprKind::Variant(..)),
+            span: e.span,
+            unmet,
+        }));
+    }
+
+    /// Takes out what was told of the code derived for a type that holds one
+    /// of `lacking`: the error is where the program wrote it.
+    fn drop_derived(&mut self, lacking: &HashSet<Ty>) {
+        if lacking.is_empty() {
+            return;
+        }
+        let holds = |ty: Ty| {
+            let mut found = false;
+            self.types.each_part(ty, &mut |part| {
+                found |= lacking.contains(&part);
+                !found
+            });
+            found
+        };
+        let declared = |target: Ty| match (self.types.instance_of(target), self.types.kind(target)) {
+            (Some((template, _)), _) => self.types.template(template).kind.as_ref(),
+            (None, &TyKind::Adt(id)) => Some(&self.types.adt(id).kind),
+            _ => None,
+        };
+        let derived = self.impls.iter().filter(|i| self.sources.file_of(i.span.start).derived());
+        let wrong = derived.filter(|i| declared(i.target).is_some_and(|kind| kind.parts().into_iter().any(holds)));
+        let wrong: Vec<Span> = wrong.map(|i| i.span).collect();
+        let inside = |at: Span| wrong.iter().any(|span| span.start <= at.start && at.end <= span.end);
+        self.diags.list.retain(|told| told.code != Some("E1105") || !told.span.is_some_and(inside));
+        self.errors_counted.set((0, 0));
     }
 
     /// Tells of a type that lacks something at each literal that makes one,
@@ -363,12 +432,14 @@ impl Checker<'_> {
     /// What depends on type parameters is asked of them.
     fn unmet(&mut self, ty: Ty, span: Span, needs: &mut Needs) -> Option<Unmet> {
         let (template, args) = self.types.instance_of(ty)?;
-        let args = args.to_vec();
+        let declared = self.types.template(template);
+        if !declared.params.iter().any(|&param| self.bounds_something(param)) {
+            return None;
+        }
         if self.types.has_error(ty) {
             return None;
         }
-        let declared = self.types.template(template);
-        let (params, name) = (declared.params.clone(), declared.name.clone());
+        let (args, params, name) = (args.to_vec(), declared.params.clone(), declared.name.clone());
         let map: HashMap<Ty, Ty> = params.iter().copied().zip(args.iter().copied()).collect();
         for (param, actual) in params.into_iter().zip(args) {
             self.ask();
@@ -386,6 +457,14 @@ impl Checker<'_> {
         None
     }
 
+    /// Whether a type parameter has a bound.
+    fn bounds_something(&self, param: Ty) -> bool {
+        let capability = |def: &crate::types::ParamDef| def.copy || def.equatable || def.key || def.send || def.share;
+        self.types.param(param).is_some_and(capability)
+            || self.bounds.get(&param).is_some_and(|bounds| !bounds.is_empty())
+            || self.call_bounds.contains_key(&param)
+    }
+
     fn tell_unmet(&mut self, unmet: &Unmet, span: Span) {
         let &Unmet { ty, param, actual, ref missing } = unmet;
         let (template, _) = self.types.instance_of(ty).expect("a generic type");
@@ -396,13 +475,13 @@ impl Checker<'_> {
             self.types.display(param)
         );
         // Generic code writes the bound, unless it gave up `Copy`.
-        let bound = missing.trim_start_matches('`').split('`').next().unwrap_or_default().to_string();
+        let bound = bound_of(missing).to_string();
         let affine = |&span: &Span| bound == "Copy" && self.sources.slice(span).contains("~Copy");
         let writes = self.types.param(actual).is_some() && self.param_decls.get(&actual).is_some_and(|s| !affine(s));
         let fix = writes.then(|| self.with_bound(actual, &bound));
         match &fix {
             Some((bounded, _)) => message.push_str(&format!(": write `{bounded}`")),
-            None => message.push_str(&self.unpublished(actual, missing == "`Share`")),
+            None => message.push_str(&self.unpublished_bound(actual, missing)),
         }
         self.diags.error("E1105", span, message);
         if let Some(&declared) = self.param_decls.get(&param) {

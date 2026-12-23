@@ -16173,6 +16173,10 @@ same bound on its own parameter, and the error gives it with its edit; what a
 function needs of `Send` and `Share` is found, as for a call, and a type or an
 `impl` writes it.
 
+The code derived for a type names what its fields name, so a field that lacks
+a bound gave errors in the derived file too, with advice that nobody could
+follow. They are left out: the one where the program wrote the type says it.
+
 ## An `impl` result does not hold itself
 
 The concrete type of an `impl` result may name the result, as in `fn deep(n:

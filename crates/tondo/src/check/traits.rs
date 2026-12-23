@@ -1185,7 +1185,13 @@ impl<'a> Checker<'a> {
         for (trait_id, args) in bounds {
             let args: Vec<Ty> = args.iter().map(|&a| self.types.subst(a, map)).collect();
             if !self.satisfies_depth(actual, trait_id, &args, depth) {
-                return Some(format!("`{}`", self.traits[trait_id.0 as usize].name));
+                let name = &self.traits[trait_id.0 as usize].name;
+                let args: Vec<String> = args.iter().map(|&arg| self.types.display(arg)).collect();
+                return Some(if args.is_empty() {
+                    format!("`{name}`")
+                } else {
+                    format!("`{name}[{}]`", args.join(", "))
+                });
             }
         }
         None
@@ -1401,6 +1407,8 @@ impl<'a> Checker<'a> {
             let message =
                 format!("{} does not implement {missing}, which the `impl` result publishes", self.display(witness));
             self.diags.error("E1117", span, message);
+            // One error is enough for this place.
+            self.ask();
         }
         self.open(span, "the `impl` result publishes it", By("E1117", "the `impl` result publishes".into()));
         self.types.set_witness(opaque, witness);

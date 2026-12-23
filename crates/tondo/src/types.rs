@@ -538,6 +538,17 @@ pub enum AdtKind {
     Enum(Vec<Variant>),
 }
 
+impl AdtKind {
+    /// The types of what a value holds.
+    pub fn parts(&self) -> Vec<Ty> {
+        match self {
+            AdtKind::Record(fields) => fields.iter().map(|f| f.ty).collect(),
+            AdtKind::Newtype(inner) => vec![*inner],
+            AdtKind::Enum(variants) => variants.iter().flat_map(|v| v.payload.types()).collect(),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Variant {
     pub name: String,
@@ -943,13 +954,8 @@ impl Types {
     pub fn reveal_definitions(&mut self) {
         for index in 0..self.adts.len() {
             let kind = self.adts[index].kind.clone();
-            let parts: Vec<Ty> = match &kind {
-                AdtKind::Record(fields) => fields.iter().map(|f| f.ty).collect(),
-                AdtKind::Newtype(inner) => vec![*inner],
-                AdtKind::Enum(variants) => variants.iter().flat_map(|v| v.payload.types()).collect(),
-            };
             let mut found = Vec::new();
-            parts.iter().for_each(|&part| self.opaques_in(part, &mut found));
+            kind.parts().iter().for_each(|&part| self.opaques_in(part, &mut found));
             // An opaque of a body that was not checked has no witness, and
             // nothing compiled holds it.
             let known = |types: &Self, opaque: Ty| matches!(types.kind(opaque), TyKind::Opaque(id, _) if types.opaques[*id as usize].witness.is_some());

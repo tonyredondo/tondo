@@ -13,4 +13,4 @@ fn main() {
 }
 
 // expect-error: E1117 every path of an `impl` result returns one type
-// expect-error: E1117 `Int` does not implement `Iterator`, which the `impl` result publishes
+// expect-error: E1117 `Int` does not implement `Iterator[Int]`, which the `impl` result publishes

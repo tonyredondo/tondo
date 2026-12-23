@@ -1076,7 +1076,7 @@ impl<'a> Checker<'a> {
             let map: HashMap<Ty, Ty> = generics.iter().copied().zip(types.iter().copied()).collect();
             for (&param, &actual) in generics.iter().zip(types) {
                 if let Some(missing) = self.bound_holds(param, actual, &map, 0) {
-                    let why = self.unpublished(actual, missing == "`Share`");
+                    let why = self.unpublished_bound(actual, &missing);
                     let (actual, param) = (self.display(actual), self.types.display(param));
                     let message =
                         format!("{actual} does not implement {missing}, which `{name}` requires of `{param}`{why}");
@@ -4098,10 +4098,7 @@ impl<'a> Checker<'a> {
                     {
                         ": an average is of floats; give `value` as a float, as in `averageBy(item => Float(item.count))`".into()
                     }
-                    None if matches!(missing.as_str(), "`Send`" | "`Share`") => {
-                        self.unpublished(actual, missing == "`Share`")
-                    }
-                    None => String::new(),
+                    None => self.unpublished_bound(actual, &missing),
                 };
                 let message = format!(
                     "{} does not implement {missing}, which `{}` requires of `{}`{why}",

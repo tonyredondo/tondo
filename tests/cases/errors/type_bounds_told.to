@@ -1,0 +1,87 @@
+// What a type lacks is told once, where the program wrote it and not in the
+// code derived for it, with a bound that can be written: with its arguments,
+// and the one that is missing (language 12.5).
+import std.console
+import std.ffi
+import std.json
+import std.reflect
+import std.serialization
+
+trait Named {
+    fn name(self): String
+}
+
+trait Linked[T] {
+    fn next(self): T?
+}
+
+type Team[T: Named] = {
+    members: Array[T]
+}
+
+type Club[T] = {
+    team: Team[T]
+    size: Int
+}
+
+enum Clubs {
+    One(Team[Int])
+    None
+}
+
+type Chain[N, T: Linked[N]] = {
+    head: T
+    more: Array[N]
+}
+
+type Walk[I: Iterator[Int]] = {
+    items: I
+}
+
+fn chained[M, C](head: C): Chain[M, C] {
+    Chain { head, more: [] }
+}
+
+fn walked[I](items: I): Walk[I] {
+    Walk { items }
+}
+
+fn number(n: Int): impl Display {
+    n
+}
+
+fn named[T: Named](_: T) {}
+
+// One error for a result that lacks it, though what it holds does too.
+type Wrap[T] = {
+    value: T
+}
+
+impl[T: Send] serialization.Encode for Wrap[T] {
+    fn encode[S: serialization.Sink](self, out: S) {
+        serialization.Encode.encode(1, out)
+    }
+}
+
+type Outer[T] = {
+    inner: Wrap[T]
+}
+
+fn hidden(): impl serialization.Encode {
+    Outer { inner: Wrap { value: ffi.allocate[Int](1) } }
+}
+
+fn main() {
+    _ = Team { members: [number(1)] }
+    named(number(2))
+    console.println(json.encode(hidden()) ?? "no")
+    console.println("{reflect.valueOf(1)}")
+}
+
+// expect-error: E1105 `T` does not implement `Named`, which `Team` requires of its `T`: write `T: Named`
+// expect-error: E1105 `Int` does not implement `Named`, which `Team` requires of its `T`
+// expect-error: E1105 `C` does not implement `Linked[M]`, which `Chain` requires of its `T`: write `C: Linked[M]`
+// expect-error: E1105 `I` does not implement `Iterator[Int]`, which `Walk` requires of its `I`: write `I: Iterator[Int]`
+// expect-error: E1117 `Outer[Pointer[Int]]` does not implement `serialization.Encode`, which the `impl` result publishes
+// expect-error: E1105 `impl Display` does not implement `Named`, which `Team` requires of its `T`; if what it hides does, declare the result `impl Display + Named`
+// expect-error: E1105 `impl Display` does not implement `Named`, which `named` requires of `T`; if what it hides does, declare the result `impl Display + Named`
