@@ -1036,8 +1036,10 @@ Una constante debe poder evaluarse en compilación usando:
 
 - Literales.
 - Tuplas, records, enums, newtypes, options, results y colecciones formadas únicamente por constantes.
-- Valores de función nombrada completamente especializados; obtener el valor no
-  ejecuta su body.
+- Valores de función completamente especializados: una función nombrada, o lo que
+  vale como función por su nombre (11.7), que es un método, una variante con datos
+  posicionales, un newtype o `some`, `ok` y `err`. Obtener el valor no ejecuta su
+  body.
 - Operadores puros sobre constantes.
 - Otras constantes ya resueltas sin ciclos.
 - Archivos del paquete, que `embed.text`, `embed.bytes` y `embed.files` leen
@@ -1070,9 +1072,11 @@ let ok = Code.Ok
 
 Es una constante como las demás: las mismas reglas de evaluación, de tipo
 declarado si es `pub`, y de visibilidad (`E1501` fuera de su módulo si no es
-`pub`). No es un nombre del módulo: `Nombre` solo no la nombra. Declararla de
-un tipo de otro módulo, de uno con parámetros de tipo, de un alias o de un
-tipo intrínseco es `E1504`; con el nombre de una variante del enum, `E1002`.
+`pub`). No es un nombre del módulo: `Nombre` solo no la nombra. Una función del
+tipo puede llevar su mismo nombre: `Tipo.Nombre(...)` llama a la función, aunque
+la constante contenga otra. Declararla de un tipo de otro módulo, de uno con
+parámetros de tipo, de un alias o de un tipo intrínseco es `E1504`; con el nombre
+de una variante del enum, `E1002`.
 
 ### 6.6 Módulos ejecutables
 
@@ -2032,9 +2036,9 @@ let config = ServerConfig { host: "localhost" }
 ~~~
 
 El valor por defecto es una constante, como el de un parámetro (11.3): un
-literal, `none`, `[]`, `[:]`, una `const`, una función nombrada completamente
-especializada, o una variante, tuple o record cuyos componentes también lo son;
-otra expresión es `E1102`. Se comprueba contra el
+literal, `none`, `[]`, `[:]`, una `const`, un valor de función de los de 6.5, o
+una variante, tuple o record cuyos componentes también lo son; otra expresión es
+`E1102`. Se comprueba contra el
 tipo del campo donde se declara el record, en el scope de su módulo y con sus
 parámetros de tipo, y en un record genérico se instancia con los argumentos del
 literal. El literal que omite el campo escribe ese valor como si lo nombrara. Al
@@ -3360,9 +3364,9 @@ remove("cache")
 remove("cache", recursive: true)
 ~~~
 
-El valor por defecto es una constante: un literal, `none`, `[]`, `[:]`, una
-función nombrada completamente especializada, o una variante, tuple o record
-cuyos componentes también lo son, con operadores aritméticos entre ellos. Se
+El valor por defecto es una constante: un literal, `none`, `[]`, `[:]`, un valor
+de función de los de 6.5, o una variante, tuple o record cuyos componentes
+también lo son, con operadores aritméticos entre ellos. Se
 evalúa en cada llamada que lo usa, después de todos los argumentos escritos y en
 el orden de los parámetros (5.12), en el scope del módulo de la función, y no
 puede nombrar otros parámetros. Los parámetros con
