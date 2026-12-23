@@ -181,13 +181,16 @@ impl<'a> Checker<'a> {
             && self.sources.file_of(span.start).derived()
         {
             let ty = self.resolve_type(ty);
-            let (op, first) = match *op {
-                "__callable" => (hir::ReflectOp::Callable, self.method_value(ty, first)),
-                _ => (hir::ReflectOp::Displayed, self.expr(cx, &first.value, None)),
+            let (op, mut values) = match *op {
+                "__callable" => (hir::ReflectOp::Callable, self.reflected_call(ty, first)),
+                _ => (hir::ReflectOp::Displayed, vec![self.expr(cx, &first.value, None)]),
             };
-            let second = self.expr(cx, &second.value, None);
+            self.left_out = op == hir::ReflectOp::Callable;
+            let second = self.expr(cx, &second.value, expected);
+            self.left_out = false;
             let result = second.ty;
-            return Self::mk(hir::ExprKind::Reflect(op, ty, vec![first, second]), result, span);
+            values.push(second);
+            return Self::mk(hir::ExprKind::Reflect(op, ty, values), result, span);
         }
         // `pointer.cast[U]()`, `address.toPointer[T]()` and their qualified
         // forms `Pointer.cast[U](pointer)` and `UInt64.toPointer[T](address)`.
@@ -4012,8 +4015,8 @@ impl<'a> Checker<'a> {
             self.serving(id, served);
         }
         // The arguments must meet the bounds of the parameters they replace.
-        let guarded = matches!(callee, Callee::Fn(id) if self.guarded(id, span));
-        for (&param, &actual) in signature.generics.iter().zip(&type_args).filter(|_| !guarded) {
+        let asked = !self.left_out;
+        for (&param, &actual) in signature.generics.iter().zip(&type_args).filter(|_| asked) {
             if let Some(missing) = self.bound_holds(param, actual, &inference.map, 0) {
                 // The traits the compiler implements by itself say why it did not.
                 let automatic = matches!(

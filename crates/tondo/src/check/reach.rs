@@ -185,6 +185,15 @@ impl<'a> Checker<'a> {
 
 /// Calls `f` on every expression of `block`, however deep.
 pub(crate) fn each_expr(block: &hir::Block, f: &mut impl FnMut(&hir::Expr)) {
+    expr_until(block, &mut |e| {
+        f(e);
+        true
+    });
+}
+
+/// Calls `f` on every expression of `block`, but for those inside one where
+/// `f` says no.
+pub(crate) fn expr_until(block: &hir::Block, f: &mut impl FnMut(&hir::Expr) -> bool) {
     for stmt in &block.stmts {
         match stmt {
             hir::Stmt::Let(_, value)
@@ -212,16 +221,16 @@ pub(crate) fn each_expr(block: &hir::Block, f: &mut impl FnMut(&hir::Expr)) {
             }
             hir::Stmt::Loop { condition, body, .. } => {
                 condition.iter().for_each(|condition| expr(condition, f));
-                each_expr(body, f);
+                expr_until(body, f);
             }
             hir::Stmt::ForEach { source, body, .. } => {
                 expr(source, f);
-                each_expr(body, f);
+                expr_until(body, f);
             }
             hir::Stmt::ForRange { start, end, body, .. } => {
                 expr(start, f);
                 expr(end, f);
-                each_expr(body, f);
+                expr_until(body, f);
             }
             hir::Stmt::CheckLent(_)
             | hir::Stmt::AwaitChange(..)
@@ -233,7 +242,7 @@ pub(crate) fn each_expr(block: &hir::Block, f: &mut impl FnMut(&hir::Expr)) {
     block.tail.iter().for_each(|tail| expr(tail, f));
 }
 
-fn steps(path: &[hir::PlaceStep], f: &mut impl FnMut(&hir::Expr)) {
+fn steps(path: &[hir::PlaceStep], f: &mut impl FnMut(&hir::Expr) -> bool) {
     for step in path {
         match step {
             hir::PlaceStep::Index(index) => expr(index, f),
@@ -246,9 +255,11 @@ fn steps(path: &[hir::PlaceStep], f: &mut impl FnMut(&hir::Expr)) {
     }
 }
 
-fn expr(e: &hir::Expr, f: &mut impl FnMut(&hir::Expr)) {
+fn expr(e: &hir::Expr, f: &mut impl FnMut(&hir::Expr) -> bool) {
     use hir::ExprKind as E;
-    f(e);
+    if !f(e) {
+        return;
+    }
     match &e.kind {
         E::Int(_)
         | E::Float(_)
@@ -334,17 +345,17 @@ fn expr(e: &hir::Expr, f: &mut impl FnMut(&hir::Expr)) {
         }
         E::If(condition, then, otherwise) => {
             expr(condition, f);
-            each_expr(then, f);
+            expr_until(then, f);
             otherwise.iter().for_each(|otherwise| expr(otherwise, f));
         }
-        E::Block(block) | E::Arguments(block) | E::Template(block, _) => each_expr(block, f),
+        E::Block(block) | E::Arguments(block) | E::Template(block, _) => expr_until(block, f),
         E::Recover(block, caught) => {
-            each_expr(block, f);
+            expr_until(block, f);
             expr(caught, f);
         }
         E::Within(limit, block, failure) => {
             expr(limit, f);
-            each_expr(block, f);
+            expr_until(block, f);
             if let Some(failure) = failure {
                 expr(failure, f);
             }

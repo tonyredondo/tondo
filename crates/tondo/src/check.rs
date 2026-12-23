@@ -23,7 +23,7 @@ mod patterns;
 mod plugins;
 mod program;
 mod reach;
-pub(crate) use reach::each_expr;
+pub(crate) use reach::{each_expr, expr_until};
 mod routes;
 mod simd;
 mod statements;
@@ -114,7 +114,7 @@ fn check_with<'a>(
         opened: Vec::new(),
         relied: None,
         askers: HashMap::new(),
-        callables: HashSet::new(),
+        left_out: false,
         param_decls: HashMap::new(),
         written_types: Vec::new(),
         template_default: false,
@@ -960,8 +960,9 @@ struct Checker<'a> {
     relied: Option<Vec<needs::Relied>>,
     /// The type parameter whose written bound first asked for each of `asked`.
     askers: HashMap<needs::Asked, Ty>,
-    /// The methods that a derived reflection calls where its types can.
-    callables: HashSet<FnId>,
+    /// Whether what is checked is left out where the types given cannot do
+    /// it (`ReflectOp::Callable`), so that nothing is asked of them.
+    left_out: bool,
     /// Where each type parameter is declared, its name and its bounds.
     param_decls: HashMap<Ty, Span>,
     /// The generic types written with their arguments, and where: what they

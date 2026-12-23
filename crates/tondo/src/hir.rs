@@ -1200,9 +1200,9 @@ pub enum ReflectOp {
     /// `main` shows it: its `Display`, a string, `Type.Variant`, or the
     /// type's name.
     Describe,
-    /// The second value; or, when the types given cannot call the function
-    /// named by the first, nothing, with the arm it guards or the element of
-    /// an array it is. Only before monomorphization, as the next.
+    /// The last value; or, when the types given cannot call one of the
+    /// functions named by the others, nothing, with the arm it guards or the
+    /// element of an array it is. Only before monomorphization, as the next.
     Callable,
     /// The first value as its `Display` shows it, or the second when the
     /// types given do not have what the `impl` asks.

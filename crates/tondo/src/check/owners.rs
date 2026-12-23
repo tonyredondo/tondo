@@ -356,7 +356,9 @@ impl<'a> Checker<'a> {
                             return Ty::ERROR;
                         }
                         let ty = self.types.instantiate(template, args);
-                        self.written_types.push((ty, t.span));
+                        if !self.left_out {
+                            self.written_types.push((ty, t.span));
+                        }
                         return ty;
                     }
                     return match (segments[0].name.as_str(), args.as_slice()) {

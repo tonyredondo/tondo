@@ -104,6 +104,19 @@ pub(super) fn capability(share: bool) -> &'static str {
     if share { "Share" } else { "Send" }
 }
 
+/// Calls `f` on every expression of a body that asks something of the types
+/// it is made with: not on what a derived reflection leaves out where they
+/// lack it (`ReflectOp::Callable`).
+fn each_asked(block: &hir::Block, f: &mut impl FnMut(&hir::Expr)) {
+    expr_until(block, &mut |e| {
+        let asked = !matches!(e.kind, hir::ExprKind::Reflect(hir::ReflectOp::Callable, ..));
+        if asked {
+            f(e);
+        }
+        asked
+    });
+}
+
 impl Checker<'_> {
     /// Keeps what a signature asks, which `bound_holds` has just found.
     pub(super) fn open(&mut self, span: Span, why: &'static str, by: By) {
@@ -118,12 +131,6 @@ impl Checker<'_> {
     pub(super) fn ask(&mut self) {
         self.asked.clear();
         self.relied = Some(Vec::new());
-    }
-
-    /// Whether `span`, in a derived reflection, calls a method that the
-    /// types given may not be able to call (`ReflectOp::Callable`).
-    pub(super) fn guarded(&self, id: FnId, span: Span) -> bool {
-        self.callables.contains(&id) && self.sources.file_of(span.start).derived()
     }
 
     fn rely(&self, relied: Vec<Relied>, span: Span, by: &By, needs: &mut Needs) {
@@ -146,7 +153,7 @@ impl Checker<'_> {
         let derived = self.derived_parameters();
         let written = self.written_parameters(&derived);
         for function in functions {
-            each_expr(&function.body, &mut |e| self.needs_of(e, &mut needs));
+            each_asked(&function.body, &mut |e| self.needs_of(e, &mut needs));
         }
         let (mut next, mut relied) = (0, false);
         let (mut lacking, mut refused, mut told) = (HashSet::new(), HashSet::new(), HashSet::new());
@@ -157,7 +164,7 @@ impl Checker<'_> {
             // the bodies give to them all is looked for only then.
             if derived.contains(&param) && !std::mem::replace(&mut relied, true) {
                 for function in functions {
-                    each_expr(&function.body, &mut |e| self.relied_on(e, &mut needs));
+                    each_asked(&function.body, &mut |e| self.relied_on(e, &mut needs));
                 }
             }
             if let Some(place) = written.get(&param) {
@@ -229,9 +236,7 @@ impl Checker<'_> {
         let mut shown: Vec<(Ty, Span)> = Vec::new();
         self.ask();
         let by = match &e.kind {
-            hir::ExprKind::Call(Callee::Fn(id), types, _) | hir::ExprKind::FnValue(id, types)
-                if !types.is_empty() && !self.guarded(*id, e.span) =>
-            {
+            hir::ExprKind::Call(Callee::Fn(id), types, _) | hir::ExprKind::FnValue(id, types) if !types.is_empty() => {
                 let signature = &self.signatures[id.0 as usize];
                 let (generics, name) = (signature.generics.clone(), signature.name.clone());
                 self.bounds_hold(&generics, types);
@@ -319,7 +324,7 @@ impl Checker<'_> {
         let mut lacking: HashMap<Ty, Vec<Unmet>> = HashMap::new();
         let mut found = Vec::new();
         for function in functions {
-            each_expr(&function.body, &mut |e| {
+            each_asked(&function.body, &mut |e| {
                 let lacking = lacking.entry(e.ty).or_insert_with(|| {
                     let mut parts = Vec::new();
                     self.types.each_part(e.ty, &mut |part| {
@@ -440,9 +445,7 @@ impl Checker<'_> {
     /// What an expression asks, and the types it gives to parameters.
     fn needs_of(&mut self, e: &hir::Expr, needs: &mut Needs) {
         match &e.kind {
-            hir::ExprKind::Call(Callee::Fn(id), types, _) | hir::ExprKind::FnValue(id, types)
-                if !types.is_empty() && !self.guarded(*id, e.span) =>
-            {
+            hir::ExprKind::Call(Callee::Fn(id), types, _) | hir::ExprKind::FnValue(id, types) if !types.is_empty() => {
                 let signature = &self.signatures[id.0 as usize];
                 let (generics, name) = (signature.generics.clone(), signature.name.clone());
                 self.given(&generics, types, &name, e.span, needs);

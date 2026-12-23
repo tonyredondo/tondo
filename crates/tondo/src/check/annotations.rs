@@ -365,19 +365,30 @@ impl<'a> Checker<'a> {
         Self::mk(hir::ExprKind::Array(items), result, span)
     }
 
-    /// The method of `ty` that a derived reflection names, as a function
-    /// with the types that a call on a `ty` gives it.
-    pub(super) fn method_value(&mut self, ty: Ty, name: &ast::Arg) -> hir::Expr {
+    /// What a derived reflection calls for the method of `ty` it names, each
+    /// a function with its types: the method, what builds each argument and
+    /// what gives the result.
+    pub(super) fn reflected_call(&mut self, ty: Ty, name: &ast::Arg) -> Vec<hir::Expr> {
         let span = name.value.span;
         let key = (self.owner_key(ty), text_of(&name.value).to_string());
         let id = self.methods[&key];
-        self.callables.insert(id);
-        let signature = &self.signatures[id.0 as usize];
-        let (generics, receiver) = (signature.generics.clone(), signature.params[0]);
+        let Signature { generics, params, result, .. } = self.signatures[id.0 as usize].clone();
         let mut map = HashMap::new();
-        self.types.matches(receiver, ty, &generics, &mut map);
+        self.types.matches(params[0], ty, &generics, &mut map);
         let types = generics.iter().map(|g| map.get(g).copied().unwrap_or(Ty::ERROR)).collect();
-        Self::mk(hir::ExprKind::FnValue(id, types), Ty::UNIT, span)
+        let mut called = vec![(id, types)];
+        let reflected = self.reflect_value_ty().expect("a derived reflection imports `std.reflect`");
+        let to = (self.owner_key(reflected), "to".to_string());
+        if let (Some(&ModuleName::Fn(shows)), Some(&builds)) =
+            (self.names.get("reflect.valueOf"), self.methods.get(&to))
+        {
+            let built = params[1..].iter().map(|&param| (builds, param));
+            for (function, ty) in built.chain([(shows, result)]) {
+                called.push((function, vec![self.types.subst(ty, &map)]));
+            }
+        }
+        let value = |(id, types)| Self::mk(hir::ExprKind::FnValue(id, types), Ty::UNIT, span);
+        called.into_iter().map(value).collect()
     }
 
     /// `knownMessages()` of `std.protobuf`, which an `Any` in JSON reads:

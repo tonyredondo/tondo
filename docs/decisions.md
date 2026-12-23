@@ -16111,7 +16111,10 @@ one is `noMethod`. In the same way it shows a value with the type's `Display`
 only when the types given have what that `impl` asks, and by its parts
 otherwise. This holds for any bound, those that a method's receiver writes
 too: beside `std.reflect`, `impl[T: Display] Display for Box[T]` and `fn
-Box[T: Display].show` were errors in the derived file.
+Box[T: Display].show` were errors in the derived file. What reflection does to
+call a method, building its arguments and showing its result, is left out with
+it: a method that gives a `Sent[T]`, with `type Sent[T: Send]`, asks nothing
+of who reflects a `Box`.
 
 `expect` and `context` take any error, so they ask nothing of it. The text of
 one that lacks what its `impl Display` asks, or that holds a part without

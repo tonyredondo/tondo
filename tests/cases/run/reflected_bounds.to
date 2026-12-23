@@ -1,0 +1,97 @@
+// A method that asks more of the type parameters than its type does, by its
+// receiver or by the bounds of a type in its signature, is left out of the
+// reflection for the types that lack it, with all that reflection would do
+// to call it (standard library 14.8).
+import std.console
+import std.ffi
+import std.reflect
+
+pub trait Named {
+    fn name(self): String
+}
+
+impl Named for Bool {
+    fn name(self): String {
+        "bool"
+    }
+}
+
+pub type Team[T: Named] = {
+    members: Array[T]
+}
+
+pub enum Slot[T: Display] {
+    Full(T)
+    Empty
+}
+
+pub type Sent[T: Send] = {
+    value: T
+}
+
+pub type Box[T] = {
+    value: T
+}
+
+pub fn Box[T: Named].team(self): Team[T] {
+    Team { members: [self.value] }
+}
+
+pub fn Box[T: Named].joins(self, other: Team[T]): Int {
+    other.members.length() + 1
+}
+
+pub fn Box[T: Named].joinsAll(self, others: ...Team[T]): Int {
+    others.length()
+}
+
+pub fn Box[T: Display].slot(mut self): Slot[T] {
+    Slot.Full(self.value)
+}
+
+pub fn Box[T].sent(self): Sent[T] {
+    Sent { value: self.value }
+}
+
+pub fn Box[T].takes(self, other: Sent[T]): T {
+    other.value
+}
+
+pub fn Box[T].size(self): Int {
+    1
+}
+
+pub type Place = {
+    at: Pointer[Int]
+}
+
+fn methods(value: reflect.Value): String {
+    "{value.typeInfo().methods().map(method => method.name())}"
+}
+
+fn main(): !reflect.ReflectError {
+    let named = reflect.valueOf(Box { value: true })
+    console.println(methods(named))
+    let team = named.call("team")?
+    console.println("{team} {named.call("joins", team)?} {named.call("joinsAll", team, team)?}")
+    console.println("{named.call("takes", Sent { value: false })?}")
+
+    var number = reflect.valueOf(Box { value: 7 })
+    console.println(methods(number))
+    console.println("{number.callMut("slot")?} {number.call("sent")?}")
+    match number.call("team") {
+        ok(value) => console.println("{value}")
+        err(error) => console.println("{error}")
+    }
+
+    let place = reflect.valueOf(Box { value: Place { at: ffi.allocate[Int](1) } })
+    console.println("{methods(place)} {place.call("size")?}")
+}
+
+// expect-stdout: [team, joins, joinsAll, slot, sent, takes, size]
+// expect-stdout: Team { members: [true] } 2 2
+// expect-stdout: false
+// expect-stdout: [slot, sent, takes, size]
+// expect-stdout: Full(7) Sent { value: 7 }
+// expect-stdout: `Box` has no `pub` method `team`; its methods are `slot`, `sent`, `takes` and `size`
+// expect-stdout: [size] 1

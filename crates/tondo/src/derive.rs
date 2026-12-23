@@ -1274,9 +1274,10 @@ impl Generator<'_> {
         self.validate.as_deref().unwrap_or("__validate")
     }
 
-    /// `value`, with what holds it, only where the types given to a generic
-    /// type can call `method`, whose body may need more of them than its
-    /// type says (16.13).
+    /// `value`, with what holds it, only where reflection can call `method`
+    /// with the types given to a generic type: it may ask more of them than
+    /// its type does, and so may its body (16.13), its parameters and its
+    /// result. Nothing in `value` is asked of the type itself.
     fn if_callable(&self, method: &str, value: String) -> String {
         match self.declared.generics.is_empty() {
             true => value,
@@ -1726,11 +1727,11 @@ impl Generator<'_> {
                 let fixed = method.params.len() - usize::from(method.variadic);
                 let arg =
                     |i: usize| if method.values[i] { format!("__args[{i}]") } else { format!("__args[{i}].to()?") };
-                out.push_str(&format!("            {m:?}{guard} => match __args.length() {{\n"));
+                let mut arm = "match __args.length() {\n".to_string();
                 let last = if method.variadic { fixed } else { fixed + 1 };
                 for count in method.required..last {
                     let args: Vec<String> = (0..count).map(arg).collect();
-                    out.push_str(&format!("                {count} => {r}.valueOf(self.{m}({}))\n", args.join(", ")));
+                    arm.push_str(&format!("                {count} => {r}.valueOf(self.{m}({}))\n", args.join(", ")));
                 }
                 if method.variadic {
                     let mut args: Vec<String> = (0..fixed).map(arg).collect();
@@ -1743,17 +1744,18 @@ impl Generator<'_> {
                             method.params[fixed]
                         )
                     };
-                    out.push_str(&format!(
+                    arm.push_str(&format!(
                         "                __count if __count >= {fixed} => {{\n                    {rest}\n                    {r}.valueOf(self.{m}({}))\n                }}\n",
                         args.join(", ")
                     ));
                 }
-                out.push_str(&format!(
-                    "                __count => fail {r}.ReflectError.arguments({name:?}, __method, {}, __count, optional: {}, variadic: {})\n            }}\n",
+                arm.push_str(&format!(
+                    "                __count => fail {r}.ReflectError.arguments({name:?}, __method, {}, __count, optional: {}, variadic: {})\n            }}",
                     method.required,
                     fixed - method.required,
                     method.variadic
                 ));
+                out.push_str(&format!("            {m:?}{guard} => {}\n", self.if_callable(m, arm)));
             }
             out.push_str(&format!(
                 "            _ => fail {r}.ReflectError.noMethod({name:?}, __method, [{}])\n        }}\n    }}\n\n",
