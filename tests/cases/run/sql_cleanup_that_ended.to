@@ -41,3 +41,4 @@ fn main(): !sql.SqlError {
 // expect-panic: P0008
 // expect-stdout: [1]
 // expect-no-replay: the end cuts a task as it computes, which its recording does not say
+// expect-no-schedule: an order has one worker, which the task that computes keeps, and its clock stands still
