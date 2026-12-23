@@ -2815,6 +2815,21 @@ test fails {
     }
 }
 
+/// A panic whose message has a line that reads as the start of a stack keeps
+/// its own frames in the report for tools, and gives none of its message.
+#[test]
+fn a_message_that_reads_as_a_stack_gives_no_frames() {
+    let tests = "test fails {\n    panic(\"it said\\nstack:\\n  other  other.to:1:1\")\n}\n";
+    let dir = project("testing-message-stack", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--report", "json=report.json"]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("report.json")).unwrap()).unwrap();
+    let failure = &report["tests"][0]["attempts"][0]["failure"];
+    let frames: Vec<&str> =
+        failure["stack"].as_array().unwrap().iter().filter_map(|frame| frame["function"].as_str()).collect();
+    assert!(!frames.is_empty() && !frames.contains(&"other"), "{failure}");
+}
+
 #[test]
 fn dev_dependencies_are_for_tests() {
     let tests = "import helpers\n\ntest usesHelpers {\n    assert(helpers.twice(3) == 6)\n}\n";

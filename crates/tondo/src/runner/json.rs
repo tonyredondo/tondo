@@ -800,7 +800,9 @@ fn converted(value: &serde_json::Value) -> Value {
 fn frames(text: &str) -> Vec<Value> {
     let mut task = None;
     let mut frames = Vec::new();
-    for line in text.lines() {
+    // After its place, as a line of its message may read as one of these.
+    let after = text.split_once("\n --> ").map_or(text, |(_, after)| after);
+    for line in after.lines() {
         match line {
             "stack:" => task = Some(0),
             "in a task spawned at:" => task = Some(task.map_or(1, |t| t + 1)),
