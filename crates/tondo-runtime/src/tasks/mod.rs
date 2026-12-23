@@ -973,6 +973,11 @@ fn new_task(
 pub fn run_main(code: unsafe extern "C" fn() -> i32) -> i32 {
     // Before any compiled code reads `ATTENTION`.
     exploring();
+    // The checker starts with the workers, at the first task `main` starts;
+    // its stops, before `main`, which they may open too.
+    if checker::asked() {
+        stalls::start();
+    }
     let task = new_task(
         std::ptr::null_mut(),
         Some(Stack::new(MAIN_STACK)),

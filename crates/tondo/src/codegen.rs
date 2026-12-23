@@ -2434,6 +2434,9 @@ impl Emit<'_, Codegen<'_>> {
                 self.call_rt(Rt::ContextShows, &[index, offset, show, name]);
             }
         }
+        if !self.cg.contexts.is_empty() {
+            self.call_rt(Rt::ContextsRegistered, &[]);
+        }
     }
 }
 

@@ -16240,3 +16240,21 @@ not change at once, as a text or a struct, takes a lock too, and nothing said
 so. The warning covers it, its advice names the types that take none, and it
 offers to make a `Mutex` a counter only when its value is one of those.
 `deferred_atomic.to` holds both sides.
+
+## The program says when it registered its contexts
+
+The runtime made the list of a program's contexts at the first look and kept
+it. A tool that looked before the main task had registered them, as a dump of
+a program that starts, made that list short or empty for good: the program
+then aborted at the first context it read, `index out of bounds` inside the
+runtime, for having been looked at.
+
+The list is now set by the program, in a call it makes after the last
+registration and before any other code of its own. Until then there is no
+list, and a look finds no contexts and leaves nothing behind. A program with
+no contexts makes no call.
+
+`a_look_before_the_contexts_are_registered_keeps_none_from_the_program` holds
+the main task between the two (`stalls::Point::Contexts`) while a dump is
+taken. The stops of `TONDO_RT_STALLS` start with the main task for it, where
+they started with the first task it started.

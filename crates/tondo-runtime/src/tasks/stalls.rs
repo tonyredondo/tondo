@@ -1,7 +1,7 @@
 //! `TONDO_RT_STALLS`, a seed, with `TONDO_CHECK_SCHEDULER` (toolchain 7.17):
 //! one thread at a time stops where the seed says, as a busy machine
 //! deschedules one thread while the others run, where the cases' runner
-//! stops every thread at once (`TONDO_CASES_STALLS`). Sixteen places, none on
+//! stops every thread at once (`TONDO_CASES_STALLS`). Seventeen places, none on
 //! the path a task's wake takes: the monitor before it looks, the monitor
 //! between reading a held worker's count and marking it, a worker that
 //! took a task from the queue every worker takes from, or from another
@@ -19,8 +19,8 @@
 //! early ran its cleanups, before it says so, the worker of a recorded run,
 //! once it took the signals that came, before it takes the queue, a worker
 //! that puts a task of its own in the queue every worker takes from, one turn
-//! in 61, before it does, and a task that lets go of a lock others wait for,
-//! before it wakes them.
+//! in 61, before it does, a task that lets go of a lock others wait for,
+//! before it wakes them, and the main task, before it registers a context.
 //! Each thread stops three times at most.
 //!
 //! With `TONDO_RT_STALLS_NOTE`, a directory, the monitor leaves there an
@@ -113,10 +113,14 @@ pub(crate) enum Point {
     /// value changed and join those whom this change wakes
     /// (`sync::wake_after`).
     Unlock,
+    /// The main task, before it registers a context of the program: a tool
+    /// that looks at the program meanwhile must not keep a list that lacks it
+    /// (`contexts::entries`).
+    Contexts,
 }
 
 /// Every point, in order.
-const POINTS: [Point; 16] = [
+const POINTS: [Point; 17] = [
     Point::Look,
     Point::Mark,
     Point::Take,
@@ -133,6 +137,7 @@ const POINTS: [Point; 16] = [
     Point::Cleaned,
     Point::Own,
     Point::Unlock,
+    Point::Contexts,
 ];
 
 impl Point {
@@ -146,8 +151,8 @@ impl Point {
     /// breakpoint seldom, a thread ends once, a statement ends in a
     /// transaction now and then, a recorded run, whose turns are many, draws
     /// no stop, a program ends once, a worker puts a task of its own in the
-    /// shared queue one turn in 61 at most, and a lock others wait for is let
-    /// go of often.
+    /// shared queue one turn in 61 at most, a lock others wait for is let go
+    /// of often, and the main task registers a few contexts once.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -166,6 +171,7 @@ impl Point {
             Point::Cleaned => 4,
             Point::Own => 8,
             Point::Unlock => 32,
+            Point::Contexts => 4,
         }
     }
 
@@ -188,6 +194,7 @@ impl Point {
             Point::Cleaned => "cleaned",
             Point::Own => "own",
             Point::Unlock => "unlock",
+            Point::Contexts => "contexts",
         }
     }
 }
@@ -218,8 +225,8 @@ const LONGEST_MS: u64 = 50;
 /// The stops a thread makes at most.
 const STOPS: u32 = 3;
 
-/// Turns the stops on when the checker starts, with a seed given, and the
-/// hold (`start_hold`).
+/// Turns the stops on when the checker starts, or before the main task runs
+/// where one will, with a seed given, and the hold (`start_hold`).
 pub(super) fn start() {
     let config = crate::config::config();
     let given = config.stalls.as_deref().and_then(|seed| seed.to_str()?.trim().parse::<u64>().ok());

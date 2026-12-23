@@ -534,7 +534,7 @@ pub(super) fn judge(watch: &mut Watch, look: &Look, given: usize, name: &dyn Fn(
 
 /// Whether the checker runs: asked for, and not under the explorer, a
 /// recording or its replay.
-fn asked() -> bool {
+pub(super) fn asked() -> bool {
     crate::config::config().check_scheduler.as_deref().is_some_and(|value| value == "1")
         && exploring().is_none()
         && !crate::replay::on()

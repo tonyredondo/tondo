@@ -8082,6 +8082,65 @@ fn a_signal_before_main_starts_cancels_it() {
     assert_eq!((run.status.code(), &*stdout), (Some(143), "main runs\ncleaned up\n"), "{stderr}");
 }
 
+/// A tool that looks at a program before it registered its contexts, which
+/// its main task does as it starts, finds none and changes nothing: the
+/// program reads them as ever, and a later look shows them. The main task is
+/// held there (`stalls::Point::Contexts`) until the first look came back.
+#[test]
+fn a_look_before_the_contexts_are_registered_keeps_none_from_the_program() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("early-look");
+    let _ = std::fs::remove_dir_all(&dir);
+    let notes = dir.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let program = "import std.console\n\n\
+        context Shop = {\n    city: String = \"Vigo\"\n    size: Int = \"four\".length()\n}\n\n\
+        fn main() {\n    console.println(\"{Shop.city} {Shop.size}\")\n    \
+        with Shop { city: \"Lugo\" }\n    _ = console.flush()\n    _ = console.readLine()\n    console.println(\"end\")\n}\n";
+    std::fs::write(dir.join("shop.to"), program).unwrap();
+    let tondo_bin = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo_bin).args(["build", "shop.to", "--output", "shop"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut child = Started::new(
+        common::command(dir.join("shop"))
+            .env("TONDO_DIAGNOSTICS", "1")
+            .env("TONDO_CHECK_SCHEDULER", "1")
+            .env("TONDO_RT_STALLS_HOLD", "contexts 1")
+            .env("TONDO_RT_STALLS_NOTE", &notes)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let pid = child.id().to_string();
+    let look = |name: &str| {
+        let file = dir.join(name);
+        tondo(&["dump", &pid, "--output", file.to_str().unwrap(), "--json"]);
+        let dump: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        dump["tasks"][0]["contexts"].clone()
+    };
+    let hold = notes.join("contexts");
+    until("the hold of the main task", || hold.exists().then_some(()));
+    assert_eq!(look("early.dump.json"), json!([]));
+    std::fs::remove_file(&hold).unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    assert_eq!(line, "Vigo 4\n");
+    // The line may come out before the `with`: asked for until it shows.
+    let set = json!([{ "name": "Shop", "fields": { "city": "\"Lugo\"" } }]);
+    until("the context a `with` set", || (look("late.dump.json") == set).then_some(()));
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), b"\n").unwrap();
+    line.clear();
+    output.read_line(&mut line).unwrap();
+    assert_eq!(line, "end\n");
+    let ended = until("the program's end", || child.try_wait().unwrap());
+    assert!(ended.success(), "{ended}");
+}
+
 #[test]
 fn a_dump_says_who_waits_for_whom() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {

@@ -138,7 +138,8 @@ pub(crate) struct Origin {
     previous: Option<Arc<Origin>>,
 }
 
-/// The contexts the program registers as it starts, by index.
+/// The contexts the program registers as it starts, by index, and once it
+/// registered them all, the list that is read.
 static REGISTERED: Mutex<Vec<Option<Entry>>> = Mutex::new(Vec::new());
 static ENTRIES: OnceLock<Vec<Entry>> = OnceLock::new();
 /// The table of the initial values, made when a task first reads one;
@@ -171,11 +172,20 @@ impl Drop for Held {
     }
 }
 
+/// The contexts of the program: none until it registered them all, as a tool
+/// may look before.
 fn entries() -> &'static [Entry] {
-    ENTRIES.get_or_init(|| {
-        let registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
-        registered.iter().map(|entry| entry.clone().expect("every context is registered")).collect()
-    })
+    ENTRIES.get().map_or(&[], Vec::as_slice)
+}
+
+/// The program registered every context it has, before any of its code reads
+/// one.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_contexts_registered() {
+    let registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
+    let all = registered.iter().map(|entry| entry.clone().expect("every context is registered")).collect();
+    // A library registers them again as it starts again: the first stay.
+    let _ = ENTRIES.set(all);
 }
 
 /// Each context's maker and the release of its record, as the program
@@ -190,6 +200,7 @@ pub unsafe extern "C" fn tondo_rt_context_register(
     name: *const Str,
     show: Option<Show>,
 ) {
+    crate::tasks::stalls::here(crate::tasks::stalls::Point::Contexts);
     let name = String::from_utf8_lossy(unsafe { super::str_bytes(&name) }).into_owned();
     let mut registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
     if registered.len() <= index {
@@ -238,6 +249,11 @@ pub(crate) struct Field {
 /// The contexts of `task`, which runs no Tondo code meanwhile.
 pub(crate) unsafe fn described(task: *mut crate::tasks::Task) -> Vec<Described> {
     let Some(task) = (unsafe { task.as_ref() }) else { return Vec::new() };
+    // Before the program registered them, a table made here would lack them,
+    // and be the one its tasks read from then on.
+    if entries().is_empty() {
+        return Vec::new();
+    }
     // Even looking up the table can run the program's code: the first
     // look makes the initial records. Its probes must not park the very
     // thread that answers the debugger and lets the tasks go on.
