@@ -1,11 +1,13 @@
 // A worker the runtime adds takes the slot of one that retired, and there
 // are 1,024: a program that adds more in its life still watches each one
 // through its slot, and the task that holds it is asked to give its worker
-// away (11.15). With one worker given, each round's call of C waits on a
-// pipe until the task that waits meanwhile writes to it, which it can do
-// only on a stand-in: one a round, until there have been more than the
-// slots, and after each the count of workers falls back to one. In the last
-// round, before it writes, the task starts a computation that checks, on
+// away (11.15). With one worker given, each round's calls of C wait on a
+// pipe, each on the stand-in of the one before, until the task that waits
+// meanwhile writes to it, which it can do only on the last stand-in. There
+// are 32 at once, far fewer than the slots, so that a round's take those of
+// the rounds before, and the count of workers falls back to one after each,
+// until there have been more than the slots. In the last round, with one
+// call, before it writes, the task starts a computation that checks, on
 // its stand-in, and waits for it to begin: only the worker given back runs
 // the task again, which then stops it; a computation that nobody stops
 // ends after ten seconds.
@@ -57,18 +59,27 @@ fn compute(began: sync.Atomic[Bool], stop: sync.Atomic[Bool]): Bool {
     stop.load()
 }
 
-/// A call of C, which waits on the pipe; and `meanwhile` on the stand-in
-/// that runs this task while it does, before it writes the byte, with what
-/// it gives.
-fn round(ends: Ends, meanwhile: fn(): Bool): Bool {
-    let (ready, begun) = channel[Unit](1)
-    let calling = spawn calls(ready, ends.reading)
-    _ = begun.receive()
-    let given = meanwhile()
-    unsafe {
-        _ = write(ends.writing, "x", 1u64)
+/// `count` calls of C, which wait on the pipe; and `meanwhile` on the
+/// stand-in that runs this task while they do, before it writes a byte for
+/// each, with what it gives.
+fn round(ends: Ends, count: Int, meanwhile: fn(): Bool): Bool {
+    let (ready, begun) = channel[Unit](count)
+    var calling: Array[Join[Unit]] = []
+    for _ in 0..count {
+        calling.push(spawn calls(ready.copy(), ends.reading))
     }
-    calling.wait()
+    for _ in 0..count {
+        _ = begun.receive()
+    }
+    let given = meanwhile()
+    for _ in 0..count {
+        unsafe {
+            _ = write(ends.writing, "x", 1u64)
+        }
+    }
+    for call in calling {
+        call.wait()
+    }
     given
 }
 
@@ -92,9 +103,9 @@ fn main() {
         }
     var rounds = 0
     for counted("workers.replaced") <= 1030 and rounds < 2000 {
-        _ = round(ends, () => true)
+        _ = round(ends, 32, () => true)
         if not settled() {
-            console.println("round {rounds}: {counted("workers.total")} workers after the call")
+            console.println("round {rounds}: {counted("workers.total")} workers after the calls")
             return
         }
         rounds += 1
@@ -102,6 +113,7 @@ fn main() {
     console.println("stand-ins past the slots: {counted("workers.replaced") > 1024}")
     let stopped = round(
         ends,
+        1,
         () {
             let began = sync.Atomic(false)
             let stop = sync.Atomic(false)
