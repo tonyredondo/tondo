@@ -15874,7 +15874,8 @@ The snapshot of a stopped world is taken once and waits for no worker.
   another kept the list; and a task inside more nested calls of C than the
   eight a thread keeps, whose last ones are not known. The reload refuses
   each saying which, and `tondo run --watch` starts the program again as on
-  any refusal, rather than leave it on the old code.
+  any refusal, rather than leave it on the old code. The maintainer approved
+  on 2026-12-23 the sentence of the toolchain's specification that says so.
 - **With the world not stopped**, as when a task computes with no point to
   stop at, the thousand tries stay, and a task may still be shown as running
   with no frame: nothing then says that its worker did not run it meanwhile.

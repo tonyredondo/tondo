@@ -2215,7 +2215,11 @@ cuenta—, como la que espera en una llamada de C o en una espera que sigue;
 cuando una tarea tiene tomado su lock; o cuando lo que guarda no se
 convierte. Tampoco cuando un frame puede guardar valores de un tipo que
 cambió de forma en una tarea o en una colección de `std.sync`, que no se
-convierten.
+convierten. Por lo mismo no se pone cuando la pila de una tarea no se conoce
+entera: la de una que está dentro de más de ocho llamadas de C anidadas, cada
+una hecha por una función a la que la anterior llamó de vuelta, y la de una
+llamada desde un hilo de C cuyos límites el sistema no dice o que no se
+pudieron mirar a tiempo; el mensaje dice cuál de las tres cosas es.
 
 No se aplica, y el programa sigue como estaba, cuando los archivos no
 compilan, con sus diagnósticos, cuando los valores con identidad no pueden
