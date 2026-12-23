@@ -231,18 +231,19 @@ fn case_build(
     build
 }
 
-/// A copy of the case at `path` beside `binary`, with the files next to it,
-/// which it may embed, and the body of each `main` run twice, each turn under
-/// a `recover`; none where there is no `main`.
+/// A copy of the case at `path` beside `binary`, with the files next to it
+/// and the directory of its own name, which it may embed, and the body of
+/// each `main` run twice, each turn under a `recover`; none where there is
+/// no `main`.
 fn twice(path: &Path, binary: &Path) -> Option<PathBuf> {
-    fn copy(from: &Path, to: &Path) -> bool {
+    fn copy(from: &Path, to: &Path, again: bool) -> bool {
         if from.is_dir() {
             std::fs::create_dir_all(to).unwrap();
             let entries = std::fs::read_dir(from).unwrap().map(|entry| entry.unwrap());
-            return entries.fold(false, |found, entry| copy(&entry.path(), &to.join(entry.file_name())) | found);
+            return entries.fold(false, |found, entry| copy(&entry.path(), &to.join(entry.file_name()), again) | found);
         }
-        let written =
-            from.extension().filter(|e| *e == "to").and_then(|_| run_twice(&std::fs::read_to_string(from).unwrap()));
+        let code = from.extension().filter(|e| again && *e == "to");
+        let written = code.and_then(|_| run_twice(&std::fs::read_to_string(from).unwrap()));
         match &written {
             Some(written) => std::fs::write(to, written).unwrap(),
             None => std::fs::copy(from, to).map(drop).unwrap(),
@@ -257,8 +258,12 @@ fn twice(path: &Path, binary: &Path) -> Option<PathBuf> {
                 std::fs::copy(&beside, to.with_file_name(beside.file_name().unwrap())).unwrap();
             }
         }
+        let own = path.with_extension("");
+        if own.is_dir() {
+            copy(&own, &to.with_extension(""), false);
+        }
     }
-    copy(path, &to).then_some(to)
+    copy(path, &to, true).then_some(to)
 }
 
 /// `source` with the body of its `main` run twice, each turn under a
