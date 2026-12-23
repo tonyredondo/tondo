@@ -365,6 +365,8 @@ pub(crate) fn replayed_test(dir: &Path) -> Option<u32> {
 /// the order of tasks of its seed. The debugger finds it where its own
 /// temporary directory is.
 pub fn replayed(dir: &Path) -> Result<(PathBuf, std::process::Command), String> {
+    // Whole, as the program starts in the directory of the recorded run.
+    let dir = &std::path::absolute(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let read = std::fs::read(dir.join("run.json"))
         .map_err(|e| format!("{} is not a recording of `tondo run --record`: {e}", dir.display()))?;
     let run: Value = serde_json::from_slice(&read).map_err(|e| format!("{}: {e}", dir.display()))?;

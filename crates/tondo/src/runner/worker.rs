@@ -180,11 +180,15 @@ fn worker(
 ) -> Result<(), String> {
     let (executable, dir, tree, mut timeout, stores) =
         (run.executable, run.dir, run.tree, run.options.timeout, &run.stores);
-    // Recorded, each test runs alone, its plan kept with its recording.
-    let recorded =
-        run.options.record.as_ref().zip(remaining.front()).map(|(recordings, &test)| {
-            (recordings.join(recording(tree, test, context.iteration, context.round)), test)
-        });
+    // Recorded, each test runs alone, its plan kept with its recording: a
+    // whole path, as the test starts in its package's directory.
+    let recorded = match run.options.record.as_ref().zip(remaining.front()) {
+        Some((recordings, &test)) => {
+            let recording = recordings.join(recording(tree, test, context.iteration, context.round));
+            Some((std::path::absolute(&recording).map_err(|e| format!("{}: {e}", recording.display()))?, test))
+        }
+        None => None,
+    };
     let plan = match &recorded {
         Some((dir, _)) => {
             std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -302,7 +306,7 @@ fn worker(
             "source": dir,
             "arguments": [],
             "environment": environment,
-            "directory": dir,
+            "directory": std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()),
             "seed": format!("{:x}", seed.unwrap_or(0)),
             "test": test,
             "tondo": crate::driver::VERSION,

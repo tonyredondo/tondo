@@ -2452,6 +2452,29 @@ test fails {
     recorded();
 }
 
+/// A test of a project given by its path is recorded, and replayed by the
+/// recording's path, both from where `tondo` runs, which is not where the
+/// test does.
+#[test]
+fn a_recording_replays_from_outside_its_project() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = project(
+        "records-outside",
+        "test fails {\n    let rolled = 3\n    assert(rolled < 0, \"rolled {rolled}\")\n}\n",
+    );
+    let (outside, name) = (dir.parent().unwrap(), dir.file_name().unwrap().to_str().unwrap());
+    let recordings = format!("{name}/target/recordings");
+    let (stdout, stderr, status) = tondo(outside, &["test", name, "--record", &recordings]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    assert!(stdout.contains("rolled 3"), "{stdout}{stderr}");
+    let recording = format!("{recordings}/app.unit.app.fails");
+    assert!(stdout.contains(&format!("tondo debug --replay {recording}")), "{stdout}");
+    let (shown, said, status) = tondo(outside, &["debug", "--replay", &recording]);
+    assert!(status == 101 && said.contains("the test failed") && said.contains("rolled 3"), "{shown}{said}");
+}
+
 #[test]
 fn a_test_that_passes_and_fails_says_where_its_runs_part() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
