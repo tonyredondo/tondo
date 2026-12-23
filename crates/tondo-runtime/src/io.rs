@@ -1296,6 +1296,48 @@ pub(crate) fn attempt<R>(stream: *mut StreamObject, op: impl FnOnce(&mut StreamS
     (result, blocked)
 }
 
+/// The stream a writer of a format passes its output to as it grows, a piece
+/// at a time and each whole before the next: a task with a piece waits for
+/// its turn as a task does, where a lock of the writer held while the stream
+/// is full would block the thread of another that writes to it.
+pub(crate) struct Sink {
+    stream: *mut StreamObject,
+    turn: tokio::sync::Mutex<()>,
+}
+
+unsafe impl Send for Sink {}
+unsafe impl Sync for Sink {}
+
+impl Sink {
+    /// Holds a reference to the stream.
+    pub(crate) fn new(stream: *mut StreamObject) -> Sink {
+        Sink { stream: retain(stream), turn: tokio::sync::Mutex::new(()) }
+    }
+
+    /// Passes on the piece that `take` gives, if any, in its turn, or says
+    /// why it could not. A task cancelled before its turn takes no piece,
+    /// which the next one finds.
+    pub(crate) fn pass(&self, take: impl FnOnce() -> Option<Vec<u8>>) -> Result<(), String> {
+        let turn = self.turn.try_lock().ok().or_else(|| wait_for(self.turn.lock()));
+        let Some(piece) = turn.as_ref().and_then(|_| take()) else { return Ok(()) };
+        run(self.stream, move |s| s.write(&piece)).map_err(unwritten)
+    }
+
+    pub(crate) fn flush(&self) -> Result<(), String> {
+        run(self.stream, |s| s.flush()).map_err(unwritten)
+    }
+}
+
+fn unwritten(error: std::io::Error) -> String {
+    format!("cannot write the stream: {error}")
+}
+
+impl Drop for Sink {
+    fn drop(&mut self) {
+        unsafe { tondo_rt_stream_release(self.stream) }
+    }
+}
+
 /// Runs an operation in place when `ready` says the bytes already read
 /// ahead, or the room left to gather writes, are enough; otherwise where
 /// the stream's mode says.

@@ -1,0 +1,73 @@
+// Two tasks write through one `json.Writer`, and through one
+// `messagepack.Writer`, to a pipe with no room. The one whose text goes out waits
+// for the reader as a task does, and holds nothing that would stop the thread
+// of the other: with one worker, that thread is the reader's too. The
+// pieces go out whole and in order.
+// expect-env: TONDO_RT_SCHEDULE=1
+
+import std.console
+import std.io
+import std.json
+import std.messagepack
+
+const Size: Int = 200000
+
+fn writes(began: Sender[Unit], write: fn()) {
+    began.send(())
+    write()
+}
+
+/// How many bytes come through a pipe that is full, with nobody reading,
+/// when two tasks go on writing to it.
+fn through(input: io.Reader, first: fn(), second: fn(), end: fn()): Int {
+    let (began, begins) = channel[Unit](2)
+    let one = spawn writes(began.copy(), first)
+    let other = spawn writes(began, second)
+    _ = begins.receive()
+    _ = begins.receive()
+    let read = spawn input.readBytes()
+    one.wait()
+    other.wait()
+    end()
+    read.wait().expect("the bytes").length()
+}
+
+fn main() {
+    let big = "a".repeat(Size)
+
+    let (output, input) = io.pipe(16)
+    let writer = json.writerTo(output)
+    writer.beginArray()
+    writer.string(big)
+    let bytes = through(
+        input,
+        () => writer.string(big),
+        () => writer.string(big),
+        () {
+            writer.endArray()
+            writer.flush().expect("the text")
+            output.close().expect("the pipe")
+        },
+    )
+    // The brackets, the commas and the quotes.
+    console.println("json: {bytes - 3 * Size} beside the texts")
+
+    let (packed, unpacked) = io.pipe(16)
+    let packer = messagepack.writerTo(packed)
+    packer.beginArray(3)
+    packer.string(big)
+    let packs = through(
+        unpacked,
+        () => packer.string(big),
+        () => packer.string(big),
+        () {
+            packer.flush().expect("the bytes")
+            packed.close().expect("the pipe")
+        },
+    )
+    // The array's header, and each text's.
+    console.println("messagepack: {packs - 3 * Size} beside the texts")
+}
+
+// expect-stdout: json: 10 beside the texts
+// expect-stdout: messagepack: 16 beside the texts

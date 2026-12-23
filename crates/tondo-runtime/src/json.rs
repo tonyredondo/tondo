@@ -2,10 +2,11 @@
 //! 14.10), which is written in Tondo on top of them. RFC 8259, strict: one
 //! root value, no trailing data, no duplicate keys, bounded depth.
 
-use super::io::{StreamObject, retain, run, tondo_rt_stream_release};
+use super::io::{Sink, StreamObject, retain, run, tondo_rt_stream_release};
 use super::{LIVE_OBJECTS, OpenPieces, POSITIONED_FROM, Str, str_bytes, str_new, str_text};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
+use std::mem::ManuallyDrop;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1002,8 +1003,7 @@ struct Writer {
     stack: Vec<(Tree, Option<Key>)>,
     root: Option<Tree>,
     pending_key: Option<Key>,
-    /// The stream output goes to as it grows, and its first failure.
-    sink: Option<Source>,
+    /// The first failure to write a value, or to pass one to the sink.
     failed: Option<WriteError>,
 }
 
@@ -1011,6 +1011,46 @@ struct Writer {
 pub struct WriterObject {
     rc: AtomicUsize,
     writer: Mutex<Writer>,
+    /// The stream output goes to as it grows, with no lock held.
+    sink: Option<Box<Sink>>,
+}
+
+impl WriterObject {
+    fn locked(&self) -> std::sync::MutexGuard<'_, Writer> {
+        self.writer.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Passes the output to the sink once enough gathers, or `all` of it.
+    #[cold]
+    #[inline(never)]
+    fn deliver(&self, all: bool) {
+        let Some(sink) = &self.sink else { return };
+        let passed = sink.pass(|| {
+            let mut writer = self.locked();
+            if writer.out.is_empty() || (!all && writer.out.len() < CHUNK) {
+                return None;
+            }
+            let piece = std::mem::take(&mut writer.out).into_bytes();
+            writer.failed.is_none().then_some(piece)
+        });
+        self.note(passed);
+    }
+
+    /// Flushes the sink, unless something failed before.
+    fn flush(&self) {
+        let failed = self.locked().failed.is_some();
+        if let Some(sink) = &self.sink
+            && !failed
+        {
+            self.note(sink.flush());
+        }
+    }
+
+    fn note(&self, passed: Result<(), String>) {
+        if let Err(message) = passed {
+            self.locked().failed.get_or_insert(WriteError::Io(message));
+        }
+    }
 }
 
 /// The bytes `quote` looks at: control characters, `"` and `\`, and with
@@ -1245,28 +1285,8 @@ impl Writer {
         }
     }
 
-    /// Passes the output to the sink once enough gathers, or `all` of it.
-    #[inline]
-    fn deliver(&mut self, all: bool) {
-        if self.sink.is_some() {
-            self.deliver_now(all);
-        }
-    }
-
-    fn deliver_now(&mut self, all: bool) {
-        let Some(sink) = &self.sink else { return };
-        if self.out.is_empty() || (!all && self.out.len() < CHUNK) {
-            return;
-        }
-        let data = std::mem::take(&mut self.out).into_bytes();
-        if self.failed.is_none()
-            && let Err(error) = run(sink.0, move |s| s.write(&data))
-        {
-            self.failed = Some(WriteError::Io(format!("cannot write the stream: {error}")));
-        }
-    }
-
-    fn finish(&mut self) -> String {
+    /// Ends the document: in canonical mode, its text, whole.
+    fn finish(&mut self) {
         if self.canonical && (self.root.is_none() || !self.stack.is_empty()) {
             self.syntax("write one complete JSON value before finishing");
         }
@@ -1302,22 +1322,12 @@ impl Writer {
             }
             emit(&root, &mut self.out);
         }
-        if self.sink.is_some() {
-            self.deliver(true);
-            if let Some(sink) = &self.sink
-                && self.failed.is_none()
-                && let Err(error) = run(sink.0, |s| s.flush())
-            {
-                self.failed = Some(WriteError::Io(format!("cannot write the stream: {error}")));
-            }
-        }
-        std::mem::take(&mut self.out)
     }
 }
 
 /// The writer, after the previous operation, which may have grown the
-/// output enough to pass it to a sink.
-struct Guard<'a>(std::sync::MutexGuard<'a, Writer>);
+/// output enough to pass it to a sink, once the lock is let go.
+struct Guard<'a>(ManuallyDrop<std::sync::MutexGuard<'a, Writer>>, &'a WriterObject);
 
 impl std::ops::Deref for Guard<'_> {
     type Target = Writer;
@@ -1334,15 +1344,20 @@ impl std::ops::DerefMut for Guard<'_> {
 
 impl Drop for Guard<'_> {
     fn drop(&mut self) {
-        self.0.deliver(false);
+        let full = self.0.out.len() >= CHUNK && self.1.sink.is_some();
+        unsafe { ManuallyDrop::drop(&mut self.0) };
+        if full {
+            self.1.deliver(false);
+        }
     }
 }
 
 fn writer<'a>(object: *mut WriterObject) -> Guard<'a> {
-    Guard(unsafe { (*object).writer.lock().unwrap_or_else(|e| e.into_inner()) })
+    let object = unsafe { &*object };
+    Guard(ManuallyDrop::new(object.locked()), object)
 }
 
-fn writer_object(pretty: u8, canonical: u8, html: u8, sink: Option<Source>) -> *mut WriterObject {
+fn writer_object(pretty: u8, canonical: u8, html: u8, sink: Option<Box<Sink>>) -> *mut WriterObject {
     LIVE_OBJECTS.made();
     let writer = Writer {
         // Room for a small document, which then never grows.
@@ -1355,10 +1370,9 @@ fn writer_object(pretty: u8, canonical: u8, html: u8, sink: Option<Source>) -> *
         stack: Vec::new(),
         root: None,
         pending_key: None,
-        sink,
         failed: None,
     };
-    Box::into_raw(Box::new(WriterObject { rc: AtomicUsize::new(1), writer: Mutex::new(writer) }))
+    Box::into_raw(Box::new(WriterObject { rc: AtomicUsize::new(1), writer: Mutex::new(writer), sink }))
 }
 
 /// `jsonnative.writer(pretty, canonical, htmlSafe)`
@@ -1385,7 +1399,7 @@ pub unsafe extern "C" fn tondo_rt_json_stream_writer(
     canonical: u8,
     html: u8,
 ) -> *mut WriterObject {
-    writer_object(pretty, canonical, html, Some(Source(retain(stream))))
+    writer_object(pretty, canonical, html, Some(Box::new(Sink::new(stream))))
 }
 
 /// The first failure to write a stream writer's stream, or empty.
@@ -1529,12 +1543,18 @@ pub unsafe extern "C" fn tondo_rt_json_finish(
     object: *mut WriterObject,
     region: *mut crate::regions::Region,
 ) -> *mut Str {
-    let mut writer = writer(object);
-    let mut out = writer.finish();
-    let text = crate::strings::str_in(region, out.as_bytes());
+    let object = unsafe { &*object };
+    let mut writer = object.locked();
+    writer.finish();
+    if object.sink.is_some() {
+        drop(writer);
+        object.deliver(true);
+        object.flush();
+        return crate::strings::str_in(region, b"");
+    }
+    let text = crate::strings::str_in(region, writer.out.as_bytes());
     // The writer keeps its room, empty, as a writer let go may serve again.
-    out.clear();
-    writer.out = out;
+    writer.out.clear();
     text
 }
 
@@ -1550,10 +1570,11 @@ pub unsafe extern "C" fn tondo_rt_json_writer_release(object: *mut WriterObject)
         std::sync::atomic::fence(Ordering::Acquire);
         LIVE_OBJECTS.gone();
         let mut object = Box::from_raw(object);
+        let to_stream = object.sink.is_some();
         let writer = object.writer.get_mut().unwrap_or_else(|e| e.into_inner());
         // Kept with its buffers' room, as one made: nothing it wrote, and
         // no stream.
-        if writer.sink.is_none() && writer.out.capacity() <= KEPT_ROOM {
+        if !to_stream && writer.out.capacity() <= KEPT_ROOM {
             writer.out.clear();
             writer.open.clear();
             writer.stack.clear();

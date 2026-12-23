@@ -16209,3 +16209,25 @@ which are both one locked instruction, and tells the two apart by its result.
 
 `a_writer_wakes_those_who_wait_for_its_change_before_others_read_it` holds the
 writer inside the gap (`stalls::Point::Unlock`) while the other task comes.
+
+## A writer of a format passes its text to its stream with no lock held
+
+A `json.Writer` over a stream wrote each piece to it with the writer's lock
+held. A stream that is full parks the task that writes, which kept the lock,
+and a second task with the same writer then stopped its thread at that lock,
+not its task: with one worker, the thread of whoever would read the stream.
+`messagepack.Writer` did the same.
+
+The piece is taken out under the lock and written after it is let go. The
+tasks that have a piece to pass take turns, in an asynchronous lock that
+parks a task and not a thread, so the pieces go out whole and in the order
+they were taken, and a writer whose stream is full still holds back whoever
+writes to it.
+
+- A task cancelled as it waits for its turn takes no piece out: the next one
+  passes it on.
+- The order of the calls themselves, as two tasks that write one array's
+  items, is the program's, as before.
+
+`stream_writers_shared.to` has two tasks write to a full pipe through each,
+on one worker.

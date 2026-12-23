@@ -8,6 +8,7 @@
 //! their digits.
 
 use crate::array_items;
+use crate::io::Sink;
 use crate::native::{self, NativeObject};
 use crate::{ArrayHeader, Str, str_text};
 use std::sync::Mutex;
@@ -572,20 +573,37 @@ struct Writer {
     out: Vec<u8>,
     open: Vec<Open>,
     error: Option<String>,
-    /// The stream a writer to a stream passes its bytes to as they grow,
-    /// and its first failure.
-    sink: Option<Sink>,
+    /// Its stream's first failure.
     failed: Option<String>,
 }
 
-/// A stream of `std.io` a writer holds a reference to.
-struct Sink(*mut crate::io::StreamObject);
+/// A writer, and the stream it passes its bytes to as they grow, with no
+/// lock held.
+#[derive(Default)]
+struct Output {
+    writer: Mutex<Writer>,
+    sink: Option<Box<Sink>>,
+}
 
-unsafe impl Send for Sink {}
+impl Output {
+    fn writer(&self) -> std::sync::MutexGuard<'_, Writer> {
+        self.writer.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
-impl Drop for Sink {
-    fn drop(&mut self) {
-        unsafe { crate::io::tondo_rt_stream_release(self.0) }
+    /// Passes the bytes to the stream, once there are enough or with `all`.
+    fn deliver(&self, all: bool) {
+        let Some(sink) = &self.sink else { return };
+        let passed = sink.pass(|| {
+            let mut writer = self.writer();
+            if writer.out.is_empty() || (!all && writer.out.len() < CHUNK) {
+                return None;
+            }
+            let piece = std::mem::take(&mut writer.out);
+            writer.failed.is_none().then_some(piece)
+        });
+        if let Err(message) = passed {
+            self.writer().failed.get_or_insert(message);
+        }
     }
 }
 
@@ -593,26 +611,12 @@ impl Drop for Sink {
 const CHUNK: usize = 64 * 1024;
 
 fn writer(object: *mut NativeObject) -> Option<std::sync::MutexGuard<'static, Writer>> {
-    native::get::<Mutex<Writer>>(object).map(|w| w.lock().unwrap_or_else(|e| e.into_inner()))
+    native::get::<Output>(object).map(Output::writer)
 }
 
 impl Writer {
     fn fail(&mut self, message: String) {
         self.error.get_or_insert(message);
-    }
-
-    /// Passes the bytes to the stream, once there are enough or with `all`.
-    fn deliver(&mut self, all: bool) {
-        let Some(sink) = &self.sink else { return };
-        if self.out.is_empty() || (!all && self.out.len() < CHUNK) {
-            return;
-        }
-        let data = std::mem::take(&mut self.out);
-        if self.failed.is_none()
-            && let Err(error) = crate::io::run(sink.0, move |s| s.write(&data))
-        {
-            self.failed = Some(format!("cannot write the stream: {error}"));
-        }
     }
 
     /// A value was written in the innermost list or map.
@@ -627,10 +631,14 @@ impl Writer {
 }
 
 fn write(object: *mut NativeObject, value: impl FnOnce(&mut Vec<u8>)) {
-    if let Some(mut writer) = writer(object) {
-        value(&mut writer.out);
-        writer.wrote();
-        writer.deliver(false);
+    let Some(output) = native::get::<Output>(object) else { return };
+    let mut writer = output.writer();
+    value(&mut writer.out);
+    writer.wrote();
+    let full = writer.out.len() >= CHUNK;
+    drop(writer);
+    if full {
+        output.deliver(false);
     }
 }
 
@@ -638,35 +646,36 @@ fn write(object: *mut NativeObject, value: impl FnOnce(&mut Vec<u8>)) {
 /// grow.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_msgpack_stream_writer(stream: *mut crate::io::StreamObject) -> *mut NativeObject {
-    let sink = Some(Sink(crate::io::retain(stream)));
-    native::new(Mutex::new(Writer { sink, ..Writer::default() }))
+    native::new(Output { sink: Some(Box::new(Sink::new(stream))), ..Output::default() })
 }
 
 /// The header of an array or map of `count` items, which the writer does
 /// not count: its items may come from elsewhere.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_msgpack_write_header(object: *mut NativeObject, map: u8, count: i64) {
-    let Some(mut writer) = writer(object) else { return };
+    let Some(output) = native::get::<Output>(object) else { return };
+    let mut writer = output.writer();
     let count = count.max(0) as u32;
     let _ = if map != 0 {
         rmp::encode::write_map_len(&mut writer.out, count)
     } else {
         rmp::encode::write_array_len(&mut writer.out, count)
     };
-    writer.deliver(false);
+    drop(writer);
+    output.deliver(false);
 }
 
 /// Passes what is pending to the stream: its first failure, or empty.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_msgpack_flush(object: *mut NativeObject, region: *mut crate::regions::Region) -> *mut Str {
-    let Some(mut writer) = writer(object) else { return crate::strings::str_in(region, b"") };
-    writer.deliver(true);
-    crate::strings::str_in(region, writer.failed.clone().unwrap_or_default().as_bytes())
+    let Some(output) = native::get::<Output>(object) else { return crate::strings::str_in(region, b"") };
+    output.deliver(true);
+    crate::strings::str_in(region, output.writer().failed.clone().unwrap_or_default().as_bytes())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_msgpack_writer(region: *mut crate::regions::Region) -> *mut NativeObject {
-    native::new_in(region, Mutex::new(Writer::default()))
+    native::new_in(region, Output::default())
 }
 
 #[unsafe(no_mangle)]
