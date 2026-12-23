@@ -16189,3 +16189,23 @@ is listed before it reads the mark, so one of the two always sees the other.
 
 `a_signal_before_main_starts_cancels_it` sends the signal while a debugger
 holds the program before `main`.
+
+## A writer takes those who wait for its change before it lets go
+
+`Mutex.updateWhen` gives the lock up until another task changes the value. A
+writer let the lock go first and took the queue of those who wait after, so a
+task that came in between read the new value, found it not ready, joined the
+queue, and was woken by the change it had just read: its function ran twice
+on one value, 1, 1 and 2 in a probe that waits for 2.
+
+A writer that finds someone parked now keeps the lock until it holds the
+queue, takes out those who wait for a change, and only then lets go. One that
+finds nobody lets go with one compare and swap where it had one subtraction,
+which are both one locked instruction, and tells the two apart by its result.
+
+- The readers' way out stays as it was, as a reader changes nothing.
+- The models of the lock keep their steps: a writer's release and its wake
+  with the queue locked throughout are among the orders they go through.
+
+`a_writer_wakes_those_who_wait_for_its_change_before_others_read_it` holds the
+writer inside the gap (`stalls::Point::Unlock`) while the other task comes.

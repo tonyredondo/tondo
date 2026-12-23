@@ -62,7 +62,10 @@ Park(t) == /\ pc[t] = "park"
                    /\ UNCHANGED <<writer, readers>>
            /\ UNCHANGED <<woken, rounds, cancels, was>>
 
-\* The release: the state first, and `before` says if anyone is parked.
+\* The release: the state first, and `before` says if anyone is parked. A
+\* writer that finds one lets go with the queue locked and keeps it locked for
+\* its `Wake`, so no `Park` comes between its two steps, as one may here, and
+\* may between a reader's: every order of the code's is among these.
 Release(t) == /\ pc[t] = "holds"
               /\ IF Exclusive(t) THEN writer' = FALSE /\ UNCHANGED readers
                  ELSE readers' = readers - 1 /\ UNCHANGED writer

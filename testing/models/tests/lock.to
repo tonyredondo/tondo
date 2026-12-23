@@ -86,7 +86,11 @@ fn steps(lock: Lock, grantLooks: Bool): Array[model.Step[Lock]] {
                     next.push(model.step("park", parks with { starving: true }))
                 }
             }
-            // The release: the state first, and `before` says if anyone is parked.
+            // The release: the state first, and `before` says if anyone is
+            // parked. A writer that finds one lets go with the queue locked
+            // and keeps it locked for its wake, so no park comes between its
+            // two steps, as one may here, and may between a reader's: every
+            // order of the code's is among these.
             Pc.Holds => {
                 let released = if exclusive(t) {
                     lock with { writer: false }

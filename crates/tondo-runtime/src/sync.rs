@@ -576,12 +576,29 @@ unsafe fn wake_lockers(o: &mut SyncObject) -> (Vec<Claim>, std::time::Duration) 
     (woken, delay)
 }
 
-/// Wakes who waits for a lock just let go, or for the change of its value.
+/// Lets go of a lock held to change, and wakes who waits for it, if anyone
+/// does.
+#[inline(always)]
+unsafe fn let_go(o: &mut SyncObject) {
+    if o.state.compare_exchange(WRITER, 0, Ordering::Release, Ordering::Relaxed).is_err() {
+        unsafe { wake_after(o, true) };
+    }
+}
+
+/// Wakes who waits for a lock: one held to change, which this lets go of, or
+/// one held to read, let go of already. Those who wait for a change are taken
+/// before another task can read it, with the lock still held: one that read
+/// it and waits for the next is not among them.
 #[cold]
 #[inline(never)]
 unsafe fn wake_after(o: &mut SyncObject, exclusive: bool) {
+    super::tasks::stalls::here(super::tasks::stalls::Point::Unlock);
     lock(&o.queue);
-    let mut woken = if exclusive { unsafe { wake_changes(o) } } else { Vec::new() };
+    let mut woken = Vec::new();
+    if exclusive {
+        woken = unsafe { wake_changes(o) };
+        o.state.fetch_sub(WRITER, Ordering::Release);
+    }
     let (lockers, delay) = unsafe { wake_lockers(o) };
     woken.extend(lockers);
     unlock(&o.queue);
@@ -604,9 +621,7 @@ pub unsafe extern "C" fn tondo_rt_sync_unlock(guard: usize) {
         if locked.load(Ordering::Relaxed) == guard {
             o.owner.store(0, Ordering::Relaxed);
             locked.store(o.below.load(Ordering::Relaxed) as usize, Ordering::Relaxed);
-            if o.state.fetch_sub(WRITER, Ordering::Release) & PARKED != 0 {
-                unsafe { wake_after(o, true) };
-            }
+            unsafe { let_go(o) };
             return;
         }
     }
@@ -633,19 +648,14 @@ unsafe fn unlock_apart(guard: usize) {
             false => current(),
         };
         gave_up(o, task, exclusive);
-        let before = if exclusive {
+        if exclusive {
             // Only a debugger's watch of a cell reads who changed it last.
             if super::debugger::watching() {
                 o.writer.store((*task).id, Ordering::Relaxed);
             }
-            // The bit is set, as this task holds the lock: subtracting it
-            // takes one instruction where clearing it loops on a compare.
-            o.state.fetch_sub(WRITER, Ordering::Release)
-        } else {
-            o.state.fetch_sub(READER, Ordering::Release)
-        };
-        if before & PARKED != 0 {
-            wake_after(o, exclusive);
+            let_go(o);
+        } else if o.state.fetch_sub(READER, Ordering::Release) & PARKED != 0 {
+            wake_after(o, false);
         }
     }
     if super::race::on() {

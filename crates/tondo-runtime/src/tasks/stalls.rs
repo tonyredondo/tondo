@@ -1,7 +1,7 @@
 //! `TONDO_RT_STALLS`, a seed, with `TONDO_CHECK_SCHEDULER` (toolchain 7.17):
 //! one thread at a time stops where the seed says, as a busy machine
 //! deschedules one thread while the others run, where the cases' runner
-//! stops every thread at once (`TONDO_CASES_STALLS`). Fifteen places, none on
+//! stops every thread at once (`TONDO_CASES_STALLS`). Sixteen places, none on
 //! the path a task's wake takes: the monitor before it looks, the monitor
 //! between reading a held worker's count and marking it, a worker that
 //! took a task from the queue every worker takes from, or from another
@@ -17,9 +17,10 @@
 //! whose statement SQLite ran, before it asks whether that ended the
 //! transaction, the main thread, once every task of a program that ends
 //! early ran its cleanups, before it says so, the worker of a recorded run,
-//! once it took the signals that came, before it takes the queue, and a
-//! worker that puts a task of its own in the queue every worker takes from,
-//! one turn in 61, before it does.
+//! once it took the signals that came, before it takes the queue, a worker
+//! that puts a task of its own in the queue every worker takes from, one turn
+//! in 61, before it does, and a task that lets go of a lock others wait for,
+//! before it wakes them.
 //! Each thread stops three times at most.
 //!
 //! With `TONDO_RT_STALLS_NOTE`, a directory, the monitor leaves there an
@@ -107,10 +108,15 @@ pub(crate) enum Point {
     /// puts it in the shared queue, where it looks next with nobody told:
     /// the others may look and sleep meanwhile, and the program end.
     Own,
+    /// A task that lets go of a lock another waits for, before it takes the
+    /// lock of those that wait: one that comes meanwhile must not find the
+    /// value changed and join those whom this change wakes
+    /// (`sync::wake_after`).
+    Unlock,
 }
 
 /// Every point, in order.
-const POINTS: [Point; 15] = [
+const POINTS: [Point; 16] = [
     Point::Look,
     Point::Mark,
     Point::Take,
@@ -126,6 +132,7 @@ const POINTS: [Point; 15] = [
     Point::Turn,
     Point::Cleaned,
     Point::Own,
+    Point::Unlock,
 ];
 
 impl Point {
@@ -138,8 +145,9 @@ impl Point {
     /// now and then, one is woken for a place now and then, one stops at a
     /// breakpoint seldom, a thread ends once, a statement ends in a
     /// transaction now and then, a recorded run, whose turns are many, draws
-    /// no stop, a program ends once, and a worker puts a task of its own in
-    /// the shared queue one turn in 61 at most.
+    /// no stop, a program ends once, a worker puts a task of its own in the
+    /// shared queue one turn in 61 at most, and a lock others wait for is let
+    /// go of often.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -157,6 +165,7 @@ impl Point {
             Point::Turn => 8,
             Point::Cleaned => 4,
             Point::Own => 8,
+            Point::Unlock => 32,
         }
     }
 
@@ -178,6 +187,7 @@ impl Point {
             Point::Turn => "turn",
             Point::Cleaned => "cleaned",
             Point::Own => "own",
+            Point::Unlock => "unlock",
         }
     }
 }

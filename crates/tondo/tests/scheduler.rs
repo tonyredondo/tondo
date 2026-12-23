@@ -873,6 +873,119 @@ fn main_leaves_no_task_it_put_in_the_queue() {
     assert!(held, "no count of turns ended the program with a task in hand");
 }
 
+/// A writer held as it lets go of a lock that another task's `updateWhen`
+/// waits on (`stalls::Point::Unlock`), while one more comes to `updateWhen`.
+/// That one looks at the new value once: the writer wakes those who waited
+/// for its change before another task can read it, or the last to come reads
+/// it, waits for the next, and is woken by this one. The program goes on at
+/// each step only once the test saw the one before.
+const UNLOCKED: &str = r#"import std.console
+import std.env
+import std.fs
+import std.sync
+import std.time
+
+fn early(cell: sync.Mutex[Int]) {
+    cell.updateWhen((value) { value == 2 }, (_) {})
+}
+
+fn late(cell: sync.Mutex[Int], looks: Sender[Int]) {
+    cell.updateWhen((value) {
+        looks.send(value)
+        value == 2
+    }, (_) {})
+}
+
+fn write(cell: sync.Mutex[Int]) {
+    cell.set(1)
+}
+
+/// Asks each millisecond whether the file `path` is there.
+fn until(path: String) {
+    for not fs.exists(path) {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+fn main() {
+    let notes = env.args().get(0) ?? ""
+    let cell = sync.Mutex(0)
+    let (looks, looked) = channel[Int](8)
+    let first = spawn early(cell)
+    until("{notes}/early")
+    let writer = spawn write(cell)
+    until("{notes}/held")
+    let last = spawn late(cell, looks)
+    writer.wait()
+    fs.writeText("{notes}/written", "").expect("the note")
+    until("{notes}/looked")
+    cell.set(2)
+    first.wait()
+    last.wait()
+    console.println("looked at {for value in looked { value }}")
+}
+"#;
+
+#[test]
+fn a_writer_wakes_those_who_wait_for_its_change_before_others_read_it() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-unlock");
+    let _ = std::fs::remove_dir_all(&dir);
+    let notes = dir.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(dir.join("unlock.to"), UNLOCKED).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "unlock.to", "--output", "unlock"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let mut child = common::command(dir.join("unlock"))
+        .arg(&notes)
+        .env("TONDO_CHECK_SCHEDULER", "1")
+        .env("TONDO_RT_STALLS_HOLD", "unlock 1")
+        .env("TONDO_RT_STALLS_NOTE", &notes)
+        .env("TONDO_DIAGNOSTICS", "1")
+        .env("TONDO_DUMP", "off")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id().to_string();
+    // Until a task in `function` waits for one of `things`, as `tondo
+    // blocked` lists it; false once the program ended.
+    let mut waits = |function: &str, things: [&str; 2]| {
+        common::until(&format!("the wait of {function}"), || {
+            if child.try_wait().unwrap().is_some() {
+                return Some(false);
+            }
+            let output = common::command(tondo).args(["blocked", &pid]).current_dir(&dir).output().unwrap();
+            let blocked = String::from_utf8_lossy(&output.stdout).into_owned();
+            let line = blocked.lines().find(|line| line.contains(&format!(" in {function} has waited ")))?;
+            things.iter().any(|thing| line.contains(thing)).then_some(true)
+        })
+    };
+    let change = "a std.sync value to change";
+    let held = notes.join("unlock");
+    let note = |name: &str| std::fs::write(notes.join(name), "").unwrap();
+    if waits("early", [change; 2]) {
+        note("early");
+        common::until("the hold of the writer", || held.exists().then_some(()));
+        note("held");
+        // For the lock, which the writer still has, or for the next change.
+        if waits("late", ["a std.sync lock", change]) {
+            std::fs::remove_file(&held).unwrap();
+            // The writer woke whom it wakes before it ended: one that waits
+            // for a change after that has looked at this one.
+            common::until("the writer's end", || notes.join("written").exists().then_some(()));
+            if waits("late", [change; 2]) {
+                note("looked");
+            }
+        }
+    }
+    let run = common::ended(child, "unlock");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "looked at [1, 2]", "{stderr}");
+}
+
 /// A worker held while `main` waits beside it, which ends its task and
 /// sleeps while the monitor, which judged it held, stops between that look
 /// and its mark (`stalls::Point::Mark`): under the lock the monitor finds
