@@ -5879,6 +5879,9 @@ fn a_recorded_run_that_a_signal_ends_replays_to_that_end() {
     // A debugger stops there, and says how it ended.
     let (shown, said) = with_dumps_in(&dir, Some("off"), &["debug", "--replay", "computes.rec"]);
     assert!(format!("{shown}{said}").contains("ended the recorded run here, with exit status 130"), "{shown}{said}");
+    // In a query it has no place in the program to stop at, and it says so.
+    let (shown, said) = with_dumps_in(&dir, Some("off"), &["debug", "--replay", "queries.rec"]);
+    assert!(format!("{shown}{said}").contains("ended the recorded run here, with exit status 143"), "{shown}{said}");
 }
 
 /// What `diagnostics.metrics()` gives is of the process, with the memory and
@@ -6142,6 +6145,31 @@ fn a_run_cut_as_it_prints_replays_its_last_line() {
         let last = |text: &str| text.lines().last().map(str::to_string);
         assert!(shown == printed, "{name}: the run ended at {:?}, its replay at {:?}", last(&printed), last(&shown));
     }
+}
+
+/// Under a debugger the replay of a run that a signal ended in a call of C, or
+/// in a query, where the program passes no line, says where it ended: in C it
+/// stops there, with the program where it called.
+#[test]
+fn a_debugger_stops_where_a_run_ended_in_c() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let code = "long spins(void) {\n    volatile long turns = 0;\n    for (;;) {\n        turns++;\n    }\n    return turns;\n}\n";
+    let program = "import std.console\n\nextern fn spins(): Int\n\nfn main() {\n    console.eprintln(\"ready\")\n    \
+        let n = unsafe { spins() }\n    console.println(\"{n}\")\n}\n";
+    let Some(dir) = built_with_c("replay-ends-in-c", code, program, &["--debug"]) else { return };
+    let (tondo, _errors, pid) = recording_of(&dir, "spins", ".", "off", Stdio::piped());
+    soon("the end of the run", || ended(pid) || unsafe { libc::kill(pid, libc::SIGINT) } != 0);
+    assert_eq!(common::ended(tondo.take(), "tondo run --record").status.code(), Some(130));
+    let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"));
+    debugger.args(["debug", "--replay", "spins.rec"]).current_dir(&dir).env("TONDO_DUMP", "off");
+    let mut debugger = debugger.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut debugger.stdin.take().unwrap(), b"continue\nstack\n").unwrap();
+    let ran = common::ended(debugger, "tondo debug --replay");
+    let shown = format!("{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+    assert!(shown.contains("ended the recorded run here, with exit status 130"), "{shown}");
+    assert!(shown.contains("src/main.to:7"), "{shown}");
 }
 
 /// A stop in the middle of a line the program prints takes nothing from its

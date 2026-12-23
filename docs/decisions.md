@@ -17127,7 +17127,9 @@ The end is the last entry of the recording now: the probe the program was at,
 the exit status, and whether the output that was left was delivered. A replay
 ends there with that status: at the probe that would come next, at a call or
 at a wait, and, in a query of SQLite or in C, where no probe passes, by a
-thread a second later. With a debugger it stops there and says so. In the run the program's thread passes no other probe from
+thread a second later. With a debugger it stops there and says so, in C where
+the program called; in a query it has no line of the program to stop at, and
+says why it ends. In the run the program's thread passes no other probe from
 when that end begins, and the entry waits for the write to the standard output
 or error under way, so that the replay prints what the run did. It waits for a
 second at most: a write that nobody reads is not in the recording, though a

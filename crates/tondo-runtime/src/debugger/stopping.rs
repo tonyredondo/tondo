@@ -2663,6 +2663,22 @@ pub(crate) fn stops_for_good(why: &str) {
     while attached() && stop_here(why.into()) {}
 }
 
+/// `stops_for_good` from a thread of the runtime's, with the program in a call
+/// of C: it stops where it called. With no such place, as in a query of SQLite,
+/// it says why the program ends.
+#[cfg_attr(not(all(tondo_staticlib, any(target_os = "linux", target_os = "macos"))), allow(dead_code))]
+pub(crate) fn stops_for_good_in_c(why: &str) {
+    while attached() {
+        let calling = crate::tasks::staying().into_iter().find(|&(.., called, _)| called != 0);
+        let (Some(table), Some((task, _, frame, pc, bounds))) = (table(), calling) else {
+            let message = format!("tondo: {why}\n");
+            unsafe { libc::write(2, message.as_ptr().cast(), message.len()) };
+            return;
+        };
+        stands(table, Stop { task, site: WAITING, frame, bounds, addresses: 0, alive: 0, pc, why: why.into() });
+    }
+}
+
 /// Stops the running task, from inside the runtime, where the program's
 /// own code called it, `why` as why, and the others at their next probe;
 /// gives whether it did, which it cannot outside the program's code.
@@ -2811,12 +2827,17 @@ pub(crate) fn deadlocked(headline: &str) {
         Some(cycle) => format!("{headline}: {cycle}"),
         None => headline.to_string(),
     };
-    let headline = headline.as_str();
-    let stop = Stop { task, site: WAITING, frame, bounds, addresses: 0, alive: 0, pc: 0, why: headline.to_string() };
+    stands(table, Stop { task, site: WAITING, frame, bounds, addresses: 0, alive: 0, pc: 0, why: headline });
+}
+
+/// The program stops where a task that runs no line stands, until the debugger
+/// goes on.
+fn stands(table: std::sync::RwLockReadGuard<'static, Table>, stop: Stop) {
     let at = frames(&table, &stop).first().map_or(String::new(), |f| f.place.clone());
     drop(table);
     let mut state = state();
-    tell(&format!("{{\"stopped\":{{\"why\":{},\"task\":{task},\"at\":{}}}}}", quoted(headline), quoted(&at)));
+    let (why, task) = (quoted(&stop.why), stop.task);
+    tell(&format!("{{\"stopped\":{{\"why\":{why},\"task\":{task},\"at\":{}}}}}", quoted(&at)));
     state.stopped = Some(stop);
     HOLD.store(true, Ordering::Relaxed);
     STOPPED.store(true, Ordering::Relaxed);

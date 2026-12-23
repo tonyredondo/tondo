@@ -515,6 +515,8 @@ fn watch_the_end() {
                 false => looks + 1,
             };
         }
+        // In a call of C the debugger stops the program where it called.
+        crate::debugger::stops_for_good_in_c(&why_it_ends());
         end_as_the_run()
     });
 }
@@ -523,12 +525,16 @@ fn watch_the_end() {
 /// the program stops there, and otherwise it ends the same.
 fn ends_here() -> ! {
     set_inside(true);
+    crate::debugger::stops_for_good(&why_it_ends());
+    end_as_the_run()
+}
+
+fn why_it_ends() -> String {
     let status = END_STATUS.load(Ordering::Relaxed);
-    crate::debugger::stops_for_good(&format!(
+    format!(
         "the replay ends here: a signal, or the end of the time its cleanups had, \
          ended the recorded run here, with exit status {status}"
-    ));
-    end_as_the_run()
+    )
 }
 
 fn end_as_the_run() -> ! {
