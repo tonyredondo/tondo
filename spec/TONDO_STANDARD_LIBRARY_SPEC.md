@@ -7036,7 +7036,9 @@ Transacciones y migraciones:
   fila, la siguiente ejecución lo aplica otra vez.
 - Una sentencia sin parámetros que no es una consulta puede tener varias,
   que se ejecutan en orden. PostgreSQL usa el protocolo simple y MySQL,
-  `COM_QUERY` con varias sentencias. En SQLite, `affected` y `lastId`
+  `COM_QUERY` con varias sentencias. Si el texto falla o se interrumpe dentro
+  de una transacción que él mismo empezó, esa transacción se deshace antes de
+  que la conexión vuelva al pool. En SQLite, `affected` y `lastId`
   corresponden a la última sentencia ejecutada, aunque sea de definición.
   `affected` cuenta las filas que cambió directamente, sin las que cambian
   sus triggers ni las cascadas de claves foráneas. `lastId` da el último
