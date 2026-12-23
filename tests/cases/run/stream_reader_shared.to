@@ -1,0 +1,42 @@
+// Two tasks take values from one `json.Reader` over a pipe that has none
+// yet. The one that reads the pipe waits for them as a task does, and so
+// does the other, which waits for its turn: with one worker, a thread that
+// stopped there would be the writer's too.
+// expect-env: TONDO_RT_SCHEDULE=1
+
+import std.console
+import std.io
+import std.json
+
+fn take(reader: json.Reader, began: Sender[Unit]): Int {
+    began.send(())
+    match reader.next() {
+        ok(some(json.Event.Bool(true))) => 1
+        _ => 0
+    }
+}
+
+fn main(): !(json.JsonError | io.IoError) {
+    let (output, input) = io.pipe(16)
+    let reader = json.readerFrom(input)
+    output.write("[")?
+    output.flush()?
+    _ = reader.next()?
+    var taken = 0
+    for round in 0..10 {
+        let (began, begins) = channel[Unit](2)
+        let one = spawn take(reader, began.copy())
+        let other = spawn take(reader, began)
+        _ = begins.receive()
+        _ = begins.receive()
+        output.write(if round == 0 { "true, true" } else { ", true, true" })?
+        output.flush()?
+        taken += one.wait() + other.wait()
+    }
+    output.write("]")?
+    output.close()?
+    _ = reader.next()?
+    console.println("{taken} values, then the end: {reader.next()?.isNone()}")
+}
+
+// expect-stdout: 20 values, then the end: true

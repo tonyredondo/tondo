@@ -2,8 +2,9 @@
 //! 14.10), which is written in Tondo on top of them. RFC 8259, strict: one
 //! root value, no trailing data, no duplicate keys, bounded depth.
 
-use super::io::{Sink, StreamObject, retain, run, tondo_rt_stream_release};
+use super::io::{Sink, StreamObject, retain, run, tondo_rt_stream_release, wait_for};
 use super::{LIVE_OBJECTS, OpenPieces, POSITIONED_FROM, Str, str_bytes, str_new, str_text};
+use std::cell::UnsafeCell;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::mem::ManuallyDrop;
@@ -172,7 +173,53 @@ const PIECES_ROOM: usize = 512;
 #[repr(C)]
 pub struct ReaderObject {
     rc: AtomicUsize,
-    reader: Mutex<Reader>,
+    lock: ReaderLock,
+    /// Touched by whoever holds `lock`.
+    reader: UnsafeCell<Reader>,
+}
+
+/// The lock of a reader. One of a text holds a thread for the time of a
+/// token. One of a stream waits for it with the lock held, as a token may
+/// end in what has not come yet, so a task that finds it taken parks: its
+/// thread may be the one of the task that writes the stream.
+enum ReaderLock {
+    Text(Mutex<()>),
+    Stream(Box<tokio::sync::Mutex<()>>),
+}
+
+impl ReaderLock {
+    fn of(source: &Option<Source>) -> ReaderLock {
+        match source {
+            None => ReaderLock::Text(Mutex::new(())),
+            Some(_) => ReaderLock::Stream(Box::default()),
+        }
+    }
+}
+
+/// A reader while this holds its lock.
+struct Reading<'a> {
+    reader: &'a mut Reader,
+    _held: ReaderHeld<'a>,
+}
+
+#[allow(dead_code)]
+enum ReaderHeld<'a> {
+    Text(std::sync::MutexGuard<'a, ()>),
+    Stream(tokio::sync::MutexGuard<'a, ()>),
+}
+
+impl std::ops::Deref for Reading<'_> {
+    type Target = Reader;
+
+    fn deref(&self) -> &Reader {
+        self.reader
+    }
+}
+
+impl std::ops::DerefMut for Reading<'_> {
+    fn deref_mut(&mut self) -> &mut Reader {
+        self.reader
+    }
 }
 
 /// Readers and writers of documents let go on this thread, with the room
@@ -741,8 +788,16 @@ impl Reader {
     }
 }
 
-fn reader<'a>(object: *mut ReaderObject) -> std::sync::MutexGuard<'a, Reader> {
-    unsafe { (*object).reader.lock().unwrap_or_else(|e| e.into_inner()) }
+/// The reader, once no other task uses it: none if the task was cancelled as
+/// it waited for one that reads its stream, and unwinds.
+#[inline]
+fn reader<'a>(object: *mut ReaderObject) -> Option<Reading<'a>> {
+    let object = unsafe { &*object };
+    let _held = match &object.lock {
+        ReaderLock::Text(lock) => ReaderHeld::Text(lock.lock().unwrap_or_else(|e| e.into_inner())),
+        ReaderLock::Stream(lock) => ReaderHeld::Stream(lock.try_lock().ok().or_else(|| wait_for(lock.lock()))?),
+    };
+    Some(Reading { reader: unsafe { &mut *object.reader.get() }, _held })
 }
 
 /// `jsonnative.reader(text, duplicates, deepest)`
@@ -765,7 +820,8 @@ pub unsafe extern "C" fn tondo_rt_json_stream_reader(
 /// A reader of a text or a stream, one of this thread's spares if it has one.
 fn made(held: Option<*mut Str>, source: Option<Source>, duplicates: bool, deepest: usize) -> *mut ReaderObject {
     if let Some(mut spare) = spare(|spare| spare.readers.pop()) {
-        spare.reader.get_mut().unwrap_or_else(|e| e.into_inner()).renew(held, source, duplicates, deepest);
+        spare.lock = ReaderLock::of(&source);
+        spare.reader.get_mut().renew(held, source, duplicates, deepest);
         *spare.rc.get_mut() = 1;
         LIVE_OBJECTS.made();
         return Box::into_raw(spare);
@@ -777,24 +833,27 @@ fn made(held: Option<*mut Str>, source: Option<Source>, duplicates: bool, deepes
 /// Lets values follow the first one, with or without space between them.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_json_several(object: *mut ReaderObject) {
-    reader(object).several = true;
+    if let Some(mut reader) = reader(object) {
+        reader.several = true;
+    }
 }
 
 fn reader_object(reader: Reader) -> *mut ReaderObject {
     LIVE_OBJECTS.made();
-    Box::into_raw(Box::new(ReaderObject { rc: AtomicUsize::new(1), reader: Mutex::new(reader) }))
+    let lock = ReaderLock::of(&reader.source);
+    Box::into_raw(Box::new(ReaderObject { rc: AtomicUsize::new(1), lock, reader: UnsafeCell::new(reader) }))
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_json_next(object: *mut ReaderObject) -> i64 {
-    reader(object).next()
+    reader(object).map_or(ERROR, |mut reader| reader.next())
 }
 
 /// The next event as `next`, but `INTEGER` for a number that is an
 /// integer fitting `Int`, whose value `integer` gives without its text.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_json_next_event(object: *mut ReaderObject) -> i64 {
-    let mut reader = reader(object);
+    let Some(mut reader) = reader(object) else { return ERROR };
     match reader.next() {
         NUMBER if reader.integer.is_some() => INTEGER,
         event => event,
@@ -803,7 +862,7 @@ pub unsafe extern "C" fn tondo_rt_json_next_event(object: *mut ReaderObject) -> 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_json_integer(object: *mut ReaderObject) -> i64 {
-    reader(object).integer.unwrap_or(0)
+    reader(object).and_then(|reader| reader.integer).unwrap_or(0)
 }
 
 /// The text of the last string, key or number: a short one a piece of the
@@ -815,7 +874,7 @@ pub unsafe extern "C" fn tondo_rt_json_text(
     object: *mut ReaderObject,
     region: *mut crate::regions::Region,
 ) -> *mut Str {
-    let mut reader = reader(object);
+    let Some(mut reader) = reader(object) else { return crate::strings::str_in(region, b"") };
     let r = &mut *reader;
     let len = r.text.len();
     if !region.is_null() {
@@ -835,7 +894,7 @@ pub unsafe extern "C" fn tondo_rt_json_text(
 /// Skips the rest of a value whose first event was `event`; 0 or -1.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_json_skip(object: *mut ReaderObject, event: i64) -> i64 {
-    reader(object).skip(event)
+    reader(object).map_or(ERROR, |mut reader| reader.skip(event))
 }
 
 /// What `field` gives at the end of an object, and for a member none of
@@ -854,7 +913,7 @@ pub unsafe extern "C" fn tondo_rt_json_field(
     names: *mut crate::ArrayHeader,
     reject: u8,
 ) -> i64 {
-    let mut r = reader(object);
+    let Some(mut r) = reader(object) else { return ERROR };
     match r.next() {
         KEY => {}
         END_OBJECT => return FIELDS_END,
@@ -891,7 +950,7 @@ pub unsafe extern "C" fn tondo_rt_json_raw(
     event: i64,
     region: *mut crate::regions::Region,
 ) -> *mut Str {
-    let mut r = reader(object);
+    let Some(mut r) = reader(object) else { return crate::strings::str_in(region, b"") };
     let begin = r.start;
     r.pinned = Some(begin);
     let skipped = r.skip(event);
@@ -907,7 +966,9 @@ pub unsafe extern "C" fn tondo_rt_json_raw(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_json_fail(object: *mut ReaderObject, message: *const Str) {
     let message = String::from_utf8_lossy(unsafe { str_bytes(&message) }).into_owned();
-    reader(object).fail(message);
+    if let Some(mut reader) = reader(object) {
+        reader.fail(message);
+    }
 }
 
 /// The failure, if any: its message; or the path, line and column of the
@@ -918,7 +979,7 @@ pub unsafe extern "C" fn tondo_rt_json_where(
     which: i64,
     region: *mut crate::regions::Region,
 ) -> *mut Str {
-    let r = reader(object);
+    let Some(r) = reader(object) else { return crate::strings::str_in(region, b"") };
     let offset = r.error.as_ref().map_or(r.offset + r.position, |(_, at)| *at);
     let (line, column) = if offset == NOWHERE { (0, 0) } else { r.line_column(offset) };
     let text = match which {
@@ -943,7 +1004,7 @@ pub unsafe extern "C" fn tondo_rt_json_reader_release(object: *mut ReaderObject)
         std::sync::atomic::fence(Ordering::Acquire);
         LIVE_OBJECTS.gone();
         let mut object = Box::from_raw(object);
-        if object.reader.get_mut().unwrap_or_else(|e| e.into_inner()).spare() {
+        if object.reader.get_mut().spare() {
             spare(|spare| {
                 if spare.readers.len() < spare.readers.capacity() {
                     spare.readers.push(object);

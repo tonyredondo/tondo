@@ -16258,3 +16258,23 @@ no contexts makes no call.
 the main task between the two (`stalls::Point::Contexts`) while a dump is
 taken. The stops of `TONDO_RT_STALLS` start with the main task for it, where
 they started with the first task it started.
+
+## A task that shares a `json.Reader` of a stream waits parked
+
+A `json.Reader` over a stream reads it with the reader's lock held, as a value
+may end in what has not come yet. A second task with the same reader stopped
+its thread at that lock, not its task: with one worker, the thread of whoever
+would write the stream, and the program hung.
+
+The lock of a reader of a stream is now an asynchronous one, which parks the
+task that finds it taken. The reader of a text, which waits for nothing, keeps
+the lock it had. A task cancelled while it waits for the lock reads nothing
+and unwinds, and the reader goes on with the others.
+
+- The writers let their lock go before they write; a reader cannot, as what it
+  does with the bytes depends on where the value it reads is.
+- The reader of `std.messagepack` takes its bytes whole before it reads them,
+  and has no such wait.
+
+`stream_reader_shared.to` has two tasks read one stream that a third writes,
+on one worker.
