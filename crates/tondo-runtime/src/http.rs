@@ -1169,6 +1169,9 @@ pub unsafe extern "C" fn tondo_rt_http_ws_connect(
         for address in crate::net::addresses(&host, port).await.map_err(Error::Io)? {
             match tokio::net::TcpStream::connect(address).await {
                 Ok(socket) => {
+                    // Each message goes at once, not once the one before was
+                    // acknowledged, as every other connection's does.
+                    let _ = socket.set_nodelay(true);
                     connected = Some(socket);
                     break;
                 }

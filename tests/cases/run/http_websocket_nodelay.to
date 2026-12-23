@@ -1,0 +1,73 @@
+// A message of a WebSocket leaves at once, not when the one before it was
+// acknowledged, some 40 ms later: every connection of the program, its
+// client's and its server's, says so to the system.
+
+import std.console
+import std.ffi
+import std.http
+
+extern fn getpeername(socket: ffi.CInt, name: Pointer[Byte], length: Pointer[UInt32]): ffi.CInt
+
+extern fn getsockopt(
+    socket: ffi.CInt,
+    level: ffi.CInt,
+    option: ffi.CInt,
+    value: Pointer[ffi.CInt],
+    length: Pointer[UInt32],
+): ffi.CInt
+
+/// Of the program's sockets that another is at the end of, how many there
+/// are and how many send at once: `TCP_NODELAY`, 1 on every system, of the
+/// protocol 6.
+fn connected(): (Int, Int) {
+    var (sockets, atOnce) = (0, 0)
+    unsafe {
+        let name = ffi.allocate[Byte](256)
+        let length = ffi.allocate[UInt32]()
+        let value = ffi.allocate[ffi.CInt]()
+        for fd in 0i32..1024i32 {
+            length.write(256u32)
+            if getpeername(fd, name, length) != 0 {
+                continue
+            }
+            length.write(4u32)
+            value.write(0i32)
+            if getsockopt(fd, 6, 1, value, length) == 0 {
+                sockets += 1
+                if value.read() != 0 {
+                    atOnce += 1
+                }
+            }
+        }
+        ffi.free(name)
+        ffi.free(length)
+        ffi.free(value)
+    }
+    (sockets, atOnce)
+}
+
+fn main(): !http.HttpError {
+    var app = http.App()
+    app.websocket(
+        "/chat",
+        (_, talking) {
+            for message in talking {
+                match message? {
+                    http.Message.Text(text) => talking.sendText(text)?
+                    _ => {}
+                }
+            }
+        },
+    )
+    let server = app.start()?
+    let socket = http.WebSocket.connect("ws://{server.address()}/chat")?
+    socket.sendText("here")?
+    console.println("{socket.receive()?}")
+    let (sockets, atOnce) = connected()
+    console.println("{sockets} ends, {atOnce} send at once")
+    socket.close()?
+    server.stop()
+}
+
+// expect-stdout: some(here)
+// expect-stdout: 2 ends, 2 send at once
