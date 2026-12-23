@@ -1,0 +1,121 @@
+// Where a body that is saved lands: a name as long as the system takes,
+// through a link to nothing in the file it names, the last whole of two, and in a file of a folder
+// where nothing can be made, which it still replaces only once it is whole.
+// A name that is a folder's is refused, and makes nothing.
+
+import std.console
+import std.fs
+import std.http
+import std.io
+import std.path
+
+// What a file has, or that there is none.
+fn held(file: String): String {
+    fs.readText(file) ?? "nothing"
+}
+
+fn main(): !(http.HttpError | fs.FsError | io.IoError) {
+    let directory = fs.createTemporaryDirectory()?
+    var app = http.App()
+    app.post(
+        "/save",
+        (request) {
+            let to = path.join(directory, request.requiredQuery("to")?)
+            http.Reply.text("{request.limitBody(20).saveTo(to)?}")
+        },
+    )
+    let (saving, started) = channel[Unit](1)
+    app.post(
+        "/told",
+        (request) {
+            _ = saving.send(())
+            http.Reply.text("{request.saveTo(path.join(directory, "again"))?}")
+        },
+    )
+    app.uploads("/files", directory)
+    let client = app.client()
+    let saved = (to: String, body: String): String ! http.HttpError {
+        match client.post("/save", body: http.Body.text(body), query: ["to": to]) {
+            ok(reply) => reply.text()?
+            err(http.HttpError.Status(reply)) => "{reply.status()}"
+            err(error) => fail error
+        }
+    }
+    let sent = (folder: String, name: String, body: String): Int ! http.HttpError {
+        let form = http.Body.multipart([http.Part.bytes("f", body.bytes(), fileName: name)])
+        match client.post("/files/{folder}", body: form) {
+            ok(reply) => reply.status()
+            err(http.HttpError.Status(reply)) => reply.status()
+            err(error) => fail error
+        }
+    }
+
+    // 255 bytes, the most a name has, and 254 in letters of three.
+    for name in ["n".repeat(255), "{"名".repeat(84)}ab"] {
+        console.println("long: {saved(name, "saved")?} {held(path.join(directory, name))}")
+        console.println("sent: {sent("", name, "sent")?} {held(path.join(directory, name))}")
+        _ = fs.remove(path.join(directory, name))
+    }
+
+    fs.createDirectory(path.join(directory, "in"))?
+    fs.createSymlink("in/named", path.join(directory, "link"))?
+    fs.createSymlink("link", path.join(directory, "again"))?
+    for (to, save) in [("saved", true), ("sent", false)] {
+        let answer = if save { saved("again", to)? } else { "{sent("", "again", to)?}" }
+        let kind = fs.metadata(path.join(directory, "again"))?.kind == fs.FileKind.Symlink
+        console.println("{answer}: [{held(path.join(directory, "in/named"))}] a link still {kind}")
+        _ = fs.remove(path.join(directory, "in/named"))
+    }
+
+    // One arrives while another is halfway: the last whole one stays.
+    let (output, input) = io.pipe()
+    let slow = spawn client.post("/told", body: http.Body.stream(input))
+    _ = started.receive()
+    output.write("the slow one, ")?
+    console.println(
+        "meanwhile: {saved("again", "the quick one")?} [{held(path.join(directory, "in/named"))}]",
+    )
+    output.write("whole")?
+    output.close()?
+    console.println(
+        "the slow one: {slow.wait()?.text()?} [{held(path.join(directory, "in/named"))}]",
+    )
+
+    // Nothing can be made in the folder, but its file can be written. Root
+    // makes one, and the answers are the same.
+    let shut = path.join(directory, "shut")
+    let file = path.join(shut, "file")
+    fs.createDirectory(shut)?
+    fs.writeText(file, "the file that was there")?
+    fs.setPermissions(shut, 0o555)?
+    console.println("too long: {saved("shut/file", "x".repeat(30))?} [{held(file)}]")
+    console.println("shorter: {saved("shut/file", "short")?} [{held(file)}]")
+    console.println("sent: {sent("shut", "file", "one longer than it")?} [{held(file)}]")
+    fs.setPermissions(shut, 0o755)?
+
+    fs.remove(shut, recursive: true)?
+    fs.remove(path.join(directory, "in"), recursive: true)?
+    for (folder, name) in [("", "slashed/"), ("new", "."), ("new", "slashed/")] {
+        console.println("{folder}/{name}: {sent(folder, name, "sent")?}")
+    }
+    console.println("slashed/: {saved("slashed/", "saved")?}")
+    console.println("at the end: {fs.list(directory)?}")
+    fs.remove(directory, recursive: true)?
+}
+
+// expect-stdout: long: 5 saved
+// expect-stdout: sent: 201 sent
+// expect-stdout: long: 5 saved
+// expect-stdout: sent: 201 sent
+// expect-stdout: 5: [saved] a link still true
+// expect-stdout: 201: [sent] a link still true
+// expect-stdout: meanwhile: 13 [the quick one]
+// expect-stdout: the slow one: 19 [the slow one, whole]
+// expect-stdout: too long: 413 [the file that was there]
+// expect-stdout: shorter: 5 [short]
+// expect-stdout: sent: 201 [one longer than it]
+// expect-stdout: /slashed/: 500
+// expect-stdout: new/.: 500
+// expect-stdout: new/slashed/: 500
+// expect-stdout: slashed/: 500
+// expect-stdout: at the end: [again, link]

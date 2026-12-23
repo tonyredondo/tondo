@@ -18,7 +18,8 @@ use cap_std::fs::{Dir, Metadata, OpenOptions, OpenOptionsExt, Permissions, Permi
 use std::borrow::Borrow;
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::path::{Component, Path};
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A directory that the paths given to it stay inside.
@@ -107,17 +108,13 @@ impl Root {
     pub fn write_atomically(&self, relative: &str, data: &[u8]) -> io::Result<()> {
         let (mut file, beside) = self.beside(relative)?;
         io::Write::write_all(&mut file, data)?;
-        beside.place(file)
+        beside.place(file).map_err(|(error, _)| error)
     }
 
     /// A temporary file to write what the file at `relative` is to have, as
     /// `write_atomically` does, for who has its bytes a piece at a time.
     pub fn beside(&self, relative: &str) -> io::Result<(std::fs::File, Beside<Dir>)> {
-        let real = match self.dir.canonicalize(at(relative)) {
-            Ok(real) => real,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => at(relative).to_path_buf(),
-            Err(error) => return Err(error),
-        };
+        let real = settled(at(relative), |path| self.dir.canonicalize(path), |path| self.dir.read_link(path))?;
         let name = real.file_name().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
         let parent = match real.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => self.dir.open_dir(parent)?,
@@ -224,17 +221,30 @@ impl<D: Borrow<Dir>> Beside<D> {
     }
 
     /// Gives `file`, which `new` made and is now whole, its name, replacing
-    /// what is there, a link too, rather than write through it.
-    pub fn place(mut self, file: std::fs::File) -> io::Result<()> {
+    /// what is there, a link too, rather than write through it. When the
+    /// system refuses the name, the file is still there, until what it gives
+    /// is dropped, for `again` to read.
+    pub fn place(mut self, file: std::fs::File) -> Result<(), (io::Error, Self)> {
         // Closed before it takes the name: inotify tells a close under the
         // name the file has then, as one more change of it.
         drop(file);
         if let Some(temporary) = &self.temporary {
             let directory = self.directory.borrow();
-            directory.rename(temporary, directory, &self.name)?;
+            if let Err(error) = directory.rename(temporary, directory, &self.name) {
+                return Err((error, self));
+            }
         }
         self.temporary = None;
         Ok(())
+    }
+
+    /// The file, open to read what was written in it, whatever its
+    /// permissions, which it no longer needs.
+    pub fn again(&self) -> io::Result<std::fs::File> {
+        let temporary = self.temporary.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        let directory = self.directory.borrow();
+        directory.set_permissions(temporary, Permissions::from_mode(0o600))?;
+        directory.open(temporary).map(cap_std::fs::File::into_std)
     }
 }
 
@@ -251,7 +261,35 @@ impl<D: Borrow<Dir>> Drop for Beside<D> {
 pub fn write_beside(directory: &Dir, name: &OsStr, data: &[u8], permissions: Option<Permissions>) -> io::Result<()> {
     let (mut file, beside) = Beside::new(directory, name, permissions)?;
     io::Write::write_all(&mut file, data)?;
-    beside.place(file)
+    beside.place(file).map_err(|(error, _)| error)
+}
+
+/// The path of the file that a write to `path` lands in: that of the file
+/// there, with its links followed, and where there is none, `path`, or what
+/// a link there to nothing names, which the file may be made as.
+/// `canonicalize` and `read_link` are those of what `path` is below.
+pub fn settled(
+    path: &Path,
+    canonicalize: impl Fn(&Path) -> io::Result<PathBuf>,
+    read_link: impl Fn(&Path) -> io::Result<PathBuf>,
+) -> io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    // As many links as the system follows on one path.
+    for _ in 0..40 {
+        match canonicalize(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            found => return found,
+        }
+        match read_link(&path) {
+            // From the directory that the link is in.
+            Ok(target) => path = path.parent().unwrap_or(Path::new("")).join(target),
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidInput) => {
+                return Ok(path);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::from_raw_os_error(libc::ELOOP))
 }
 
 /// Whether a failure of a `Root` is a path that would leave it, which the
@@ -262,12 +300,21 @@ pub fn left(error: &io::Error) -> bool {
 }
 
 /// The name of the file a write of `name` goes through before its rename,
-/// `.{name}.tondo-{process}-{count}`, never given twice in a process.
+/// `.{name}.tondo-{process}-{count}`, never given twice in a process: as
+/// much of `name`, up to a whole character, as leaves it no longer than the
+/// 255 bytes a system takes.
 pub fn temporary_name(name: &OsStr) -> OsString {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let after = format!(".tondo-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
+    let (name, room) = (name.as_bytes(), 254 - after.len());
+    let end = match name.len() > room {
+        // A character's bytes after its first start with 0b10.
+        true => (0..=room).rev().find(|&end| name[end] & 0xc0 != 0x80).unwrap_or(0),
+        false => name.len(),
+    };
     let mut temporary = OsString::from(".");
-    temporary.push(name);
-    temporary.push(format!(".tondo-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
+    temporary.push(OsStr::from_bytes(&name[..end]));
+    temporary.push(after);
     temporary
 }
 
@@ -295,6 +342,21 @@ mod tests {
     use super::confinement::{self, Layout, Outside, Read, Write};
     use cap_std::fs::OpenOptions;
     use std::io::{ErrorKind, Read as _};
+
+    /// The temporary file of a name is no longer than the 255 bytes a system
+    /// takes, however long the name, which it cuts between two characters;
+    /// the watches still know it for one.
+    #[test]
+    fn a_temporary_name_fits_and_is_known() {
+        for name in ["short.txt".to_string(), "n".repeat(255), "名".repeat(85), format!("a{}", "名".repeat(84))] {
+            let temporary = super::temporary_name(name.as_ref());
+            let text = temporary.to_str().unwrap_or_else(|| panic!("{temporary:?} cuts a character"));
+            assert!(text.len() <= 255, "{} bytes: {text}", text.len());
+            assert!(super::temporary(temporary.as_ref()), "{text}");
+            let kept = text[1..].rsplit_once(".tondo-").unwrap().0;
+            assert!(name.starts_with(kept) && kept.len() >= name.len().min(220), "{text}");
+        }
+    }
 
     /// The table's places, in a directory of the test's own.
     fn laid_out(test: &str) -> Layout {

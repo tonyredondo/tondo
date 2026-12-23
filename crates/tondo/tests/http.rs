@@ -1782,3 +1782,59 @@ fn a_request_allocates_what_it_did() {
         );
     }
 }
+
+/// A body saved to `/dev/stdout` is written in the file the program's output
+/// goes to, by its name or by the file's own, and what the program prints
+/// after goes there too: another file in its place would lose it. It waits
+/// to be whole in the system's temporary directory, and where there is none,
+/// the error names it, not the path of the program, whose file stays.
+#[test]
+fn a_body_saved_to_the_output_is_written_in_it() {
+    let program = r#"import std.console
+import std.env
+import std.http
+
+fn main(): !http.HttpError {
+    var app = http.App()
+    app.post("/", (request) {
+        match request.saveTo(env.args()[0]) {
+            ok(size) => http.Reply.text("saved {size}")
+            err(problem) => http.Reply.text(problem.message)
+        }
+    })
+    let server = app.start()?
+    console.eprintln(http.post(server.url(), body: http.Body.text("0123456789"))?.text()?)
+    server.stop()
+    console.println("printed after")
+}
+"#;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("http_save_output");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.to"), program).unwrap();
+    let build = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "main.to", "-o", "main"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let (here, gone) = (std::env::temp_dir(), dir.join("gone"));
+    for (name, temporary, says) in [
+        ("/dev/stdout", &here, "saved 10".to_string()),
+        ("output.txt", &here, "saved 10".to_string()),
+        ("output.txt", &gone, format!("the temporary directory {}: ", gone.display())),
+    ] {
+        let output = std::fs::File::create(dir.join("output.txt")).unwrap();
+        let ended = common::command(dir.join("main").to_str().unwrap())
+            .arg(name)
+            .current_dir(&dir)
+            .env("TMPDIR", temporary)
+            .stdout(output)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ended.stderr).into_owned();
+        let held = std::fs::read_to_string(dir.join("output.txt")).unwrap();
+        assert!(ended.status.success() && said.starts_with(&says), "{name}, {temporary:?}: {said}");
+        assert!(held.contains("printed after"), "{name}, {temporary:?}: the file has {held:?}");
+    }
+}

@@ -7,7 +7,7 @@
 //! out with ranges, so a download can resume, and uploads go to disk as they
 //! arrive.
 
-use super::confined::{Beside, Root};
+use super::confined::{self, Beside, Root};
 use super::http::{Failure, Source, blocking, runtime, socket, stream_of, strings, text, texts, wait};
 use super::native::{self, NativeObject};
 use super::net::{Polled, Wire};
@@ -2192,15 +2192,6 @@ impl Disk {
         self.0 = Some(file);
         result
     }
-
-    /// Gives the file, whole now, the place of the one it was written
-    /// beside, when it was.
-    async fn place(self, beside: Option<Beside<Dir>>) -> std::io::Result<()> {
-        match (self.0, beside) {
-            (Some(file), Some(beside)) => blocking(false, move || beside.place(file)).await?,
-            _ => Ok(()),
-        }
-    }
 }
 
 /// Responds with an embedded file (standard library 14.27) as with a file
@@ -2361,12 +2352,24 @@ fn replace(r: &Request, given: Bytes, write: impl FnOnce(&[u8]) -> std::io::Resu
 
 /// Makes the folders the file at `path` is in.
 fn make_folders(path: &str) -> std::io::Result<()> {
+    names_file(path)?;
     std::path::Path::new(path).parent().map_or(Ok(()), std::fs::create_dir_all)
+}
+
+/// Refuses a path that names a directory by how it ends, `a/`, `a/.` or
+/// `a/..`, as the system does when it makes a file: `Path` reads the first
+/// two as `a`.
+fn names_file(path: &str) -> std::io::Result<()> {
+    match path.rsplit('/').next() {
+        Some("" | "." | "..") if !path.is_empty() => Err(ErrorKind::IsADirectory.into()),
+        _ => Ok(()),
+    }
 }
 
 /// The directory `root`, which is made, held open, with the directories
 /// that `path` is in below it made too.
 fn folders_below(root: &str, path: &str) -> std::io::Result<Root> {
+    names_file(path)?;
     // The directory the program gave, made as it gave it.
     std::fs::create_dir_all(root)?;
     let tree = Root::open(root)?;
@@ -2376,11 +2379,133 @@ fn folders_below(root: &str, path: &str) -> std::io::Result<Root> {
     Ok(tree)
 }
 
-/// The file that takes what arrives, and, when it takes the place of
-/// another only once it is whole, where it is until then: dropped before,
-/// as when the body fails or its task is cancelled, it goes, and the other
-/// stays as it was.
-type Landing = (std::fs::File, Option<Beside<Dir>>);
+/// The file that takes what arrives, and how it takes the place of the one
+/// there once it is whole: dropped before, as when the body fails or its
+/// task is cancelled, it goes, and the other stays as it was.
+struct Landing {
+    file: Disk,
+    place: Place,
+}
+
+enum Place {
+    /// The file is the one there.
+    Itself,
+    /// The file is beside the one there, whose name it takes, or, when the
+    /// system refuses that, as for a file that something is mounted on, is
+    /// copied over it: the one there, open to be written, if there is one.
+    Beside(Beside<Dir>, Option<std::fs::File>),
+    /// The file has no name, and is copied over the one there.
+    Over(std::fs::File),
+}
+
+/// Whether the system refuses to make or to rename a file where another may
+/// still be written: a directory that is not the process's to change, one
+/// whose sticky bit keeps the files of others, a disk only to read, and a
+/// file that something is mounted on.
+fn refuses(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::EACCES | libc::EPERM | libc::EROFS | libc::EBUSY | libc::EXDEV))
+}
+
+/// A failure in the system's temporary directory, which it names, as the
+/// path of who asked is not at fault.
+fn elsewhere(error: std::io::Error) -> std::io::Error {
+    std::io::Error::other(format!("the temporary directory {}: {error}", std::env::temp_dir().display()))
+}
+
+impl Landing {
+    fn itself(file: std::fs::File) -> Landing {
+        Landing { file: Disk(Some(file)), place: Place::Itself }
+    }
+
+    /// What arrives goes in the file beside the one there, `there`, or, if
+    /// none can be made, in one of the system's temporary directory.
+    fn new(
+        beside: std::io::Result<(std::fs::File, Beside<Dir>)>,
+        there: Option<std::fs::File>,
+    ) -> std::io::Result<Landing> {
+        match (beside, there) {
+            (Ok((file, beside)), there) => Ok(Landing { file: Disk(Some(file)), place: Place::Beside(beside, there) }),
+            (Err(error), Some(there)) if refuses(&error) => Landing::over(there),
+            (Err(error), _) => Err(error),
+        }
+    }
+
+    /// What arrives goes in a file of the system's temporary directory with
+    /// no name, so that nothing is left of it however the program ends.
+    fn over(there: std::fs::File) -> std::io::Result<Landing> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = std::env::temp_dir().join(confined::temporary_name("body".as_ref()));
+        let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path);
+        let file = file.and_then(|file| std::fs::remove_file(&path).map(|()| file)).map_err(elsewhere)?;
+        Ok(Landing { file: Disk(Some(file)), place: Place::Over(there) })
+    }
+
+    async fn write(&mut self, data: Bytes) -> std::io::Result<()> {
+        let written = self.file.run(move |file| std::io::Write::write_all(file, &data)).await;
+        if let Place::Over(_) = self.place { written.map_err(elsewhere) } else { written }
+    }
+
+    /// Gives the file, whole now, the place of the one there.
+    async fn place(self) -> std::io::Result<()> {
+        let Some(file) = self.file.0 else { return Err(std::io::Error::other("the file failed before")) };
+        let (from, over) = match self.place {
+            Place::Itself => return Ok(()),
+            Place::Over(there) => (file, there),
+            Place::Beside(beside, there) => match (blocking(false, move || beside.place(file)).await?, there) {
+                (Ok(()), _) => return Ok(()),
+                (Err((error, beside)), Some(there)) if refuses(&error) => (beside.again()?, there),
+                (Err((error, _)), _) => return Err(error),
+            },
+        };
+        let turn = turn_over(&over)?.lock_owned().await;
+        blocking(true, move || {
+            let _turn = turn;
+            copy_over(from, over)
+        })
+        .await?
+    }
+}
+
+/// A turn to copy over a file, which who has it holds.
+type Turn = Arc<tokio::sync::Mutex<()>>;
+
+/// The turn to copy over a file: one copy at a time over each, by its
+/// device and number, so that two bodies do not mix, and one over another
+/// waits for none.
+fn turn_over(file: &std::fs::File) -> std::io::Result<Turn> {
+    use std::os::unix::fs::MetadataExt;
+    static TURNS: Mutex<Vec<((u64, u64), Turn)>> = Mutex::new(Vec::new());
+    let id = file.metadata().map(|found| (found.dev(), found.ino()))?;
+    let mut turns = lock(&TURNS);
+    // Those that nobody has or waits for go.
+    turns.retain(|(_, turn)| Arc::strong_count(turn) > 1);
+    if let Some((_, turn)) = turns.iter().find(|(of, _)| *of == id) {
+        return Ok(turn.clone());
+    }
+    let turn = Turn::default();
+    turns.push((id, turn.clone()));
+    Ok(turn)
+}
+
+/// Copies `from`, whole, over the file `over`: first what goes past its
+/// end, which a full disk refuses while the file can still be cut back to
+/// what it was, then the rest, where it has its room already.
+fn copy_over(mut from: std::fs::File, mut over: std::fs::File) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let (new, old) = (from.metadata()?.len(), over.metadata()?.len());
+    if new > old {
+        from.seek(SeekFrom::Start(old))?;
+        over.seek(SeekFrom::Start(old))?;
+        if let Err(error) = std::io::copy(&mut from, &mut over) {
+            let _ = over.set_len(old);
+            return Err(error);
+        }
+    }
+    from.rewind()?;
+    over.rewind()?;
+    std::io::copy(&mut from.take(old), &mut over)?;
+    over.set_len(new)
+}
 
 /// Opens the file at `path` below the directory `root` to write in it from
 /// an offset, from 0 emptied, with the directories it is in made.
@@ -2388,7 +2513,7 @@ fn below(root: String, path: String) -> impl FnOnce(u64) -> std::io::Result<Land
     move |offset| {
         let mut options = cap_std::fs::OpenOptions::new();
         options.create(true).write(true).truncate(offset == 0);
-        Ok((folders_below(&root, &path)?.open_file(&path, &options)?, None))
+        folders_below(&root, &path)?.open_file(&path, &options).map(Landing::itself)
     }
 }
 
@@ -2398,38 +2523,51 @@ fn below(root: String, path: String) -> impl FnOnce(u64) -> std::io::Result<Land
 /// refused.
 fn whole_below(root: &str, path: &str) -> std::io::Result<Landing> {
     let tree = folders_below(root, path)?;
-    let mut options = cap_std::fs::OpenOptions::new();
-    match tree.open_file(path, options.write(true)) {
-        // A link to nothing: the file it names, which it may name.
-        Err(error) if error.kind() == ErrorKind::NotFound && tree.entry(path).is_ok() => {
-            return Ok((tree.open_file(path, options.create(true))?, None));
-        }
-        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    tree.beside(path).map(|(file, beside)| (file, Some(beside)))
+    let there = found(tree.open_file(path, cap_std::fs::OpenOptions::new().write(true)))?;
+    Landing::new(tree.beside(path), there)
 }
 
 /// `whole_below` for a path that the program gave, as it gave it, which may
-/// be that of a device or a pipe too: that one is written as it is.
+/// be that of a device or a pipe too: that one is written as it is. So is
+/// what the program's own output goes to, once the body is whole: what it
+/// prints after would go on in the file replaced.
 fn whole(path: &str) -> std::io::Result<Landing> {
+    use std::path::Path;
     make_folders(path)?;
-    let mut options = std::fs::OpenOptions::new();
-    match options.write(true).open(path) {
-        Ok(there) if !there.metadata()?.is_file() => return Ok((there, None)),
-        Err(error) if error.kind() == ErrorKind::NotFound && std::fs::symlink_metadata(path).is_ok() => {
-            return Ok((options.create(true).open(path)?, None));
+    let there = match found(std::fs::OpenOptions::new().write(true).open(path))? {
+        Some(there) if !there.metadata()?.is_file() => return Ok(Landing::itself(there)),
+        Some(there) if ["/dev/fd", "/proc"].iter().any(|own| Path::new(path).starts_with(own)) || prints(&there) => {
+            return Landing::over(there);
         }
-        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-        _ => {}
+        there => there,
+    };
+    let real = confined::settled(path.as_ref(), |path| path.canonicalize(), |path| path.read_link())?;
+    let beside = || {
+        let name = real.file_name().ok_or(ErrorKind::InvalidInput)?;
+        let parent = real.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let directory = Dir::open_ambient_dir(parent, cap_std::ambient_authority())?;
+        let permissions = directory.metadata(name).ok().map(|found| found.permissions());
+        Beside::new(directory, name, permissions)
+    };
+    Landing::new(beside(), there)
+}
+
+/// The file opened, or none where there is none.
+fn found(opened: std::io::Result<std::fs::File>) -> std::io::Result<Option<std::fs::File>> {
+    match opened {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        opened => opened.map(Some),
     }
-    // The file a link names, not the link.
-    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
-    let name = real.file_name().ok_or(ErrorKind::InvalidInput)?;
-    let parent = real.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
-    let directory = Dir::open_ambient_dir(parent, cap_std::ambient_authority())?;
-    let permissions = directory.metadata(name).ok().map(|found| found.permissions());
-    Beside::new(directory, name, permissions).map(|(file, beside)| (file, Some(beside)))
+}
+
+/// Whether the program's standard output or its errors go to `file`.
+fn prints(file: &std::fs::File) -> bool {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::MetadataExt;
+    let id = |file: std::io::Result<std::fs::File>| file.and_then(|file| file.metadata()).map(|m| (m.dev(), m.ino()));
+    let own = |fd: std::os::fd::BorrowedFd<'_>| id(fd.try_clone_to_owned().map(Into::into)).ok();
+    let there = id(file.try_clone()).ok();
+    there.is_some() && [own(std::io::stdout().as_fd()), own(std::io::stderr().as_fd())].contains(&there)
 }
 
 /// The kind of a failure to write a file: `outside` for a path that would
@@ -2475,9 +2613,10 @@ where
     let answering = r.answering.clone();
     let saved = wait(async move {
         let offset = u64::try_from(offset).unwrap_or(0);
-        let opened = blocking(false, move || -> std::io::Result<_> {
+        let mut landing = blocking(false, move || -> std::io::Result<_> {
             use std::io::Seek;
-            let (mut file, beside) = open(offset)?;
+            let mut landing = open(offset)?;
+            let Disk(Some(file)) = &mut landing.file else { return Err(ErrorKind::NotFound.into()) };
             let length = file.metadata()?.len();
             if offset > length {
                 return Err(std::io::Error::other(format!(
@@ -2486,10 +2625,9 @@ where
             }
             file.set_len(offset)?;
             file.seek(std::io::SeekFrom::Start(offset))?;
-            Ok((file, beside))
+            Ok(landing)
         })
         .await??;
-        let (mut file, beside) = (Disk(Some(opened.0)), opened.1);
         if let Some(mut body) = body {
             while let Some(frame) = body.frame().await {
                 let frame = frame.map_err(|error| {
@@ -2497,12 +2635,12 @@ where
                     std::io::Error::other(error)
                 })?;
                 if let Ok(data) = frame.into_data() {
-                    file.run(move |file| std::io::Write::write_all(file, &data)).await?;
+                    landing.write(data).await?;
                 }
             }
         }
-        let length = file.run(|file| Ok(file.metadata()?.len())).await?;
-        file.place(beside).await?;
+        let length = landing.file.run(|file| Ok(file.metadata()?.len())).await?;
+        landing.place().await?;
         Ok(length)
     });
     saved_as(r, saved)
@@ -2741,13 +2879,12 @@ fn upload_save(object: *mut NativeObject, open: impl FnOnce() -> std::io::Result
         return -1;
     };
     let saved = wait(async move {
-        let (created, beside) = blocking(false, open).await??;
-        let (mut file, mut total) = (Disk(Some(created)), 0u64);
+        let (mut landing, mut total) = (blocking(false, open).await??, 0u64);
         while let Some(chunk) = field.chunk().await.map_err(std::io::Error::other)? {
             total += chunk.len() as u64;
-            file.run(move |file| std::io::Write::write_all(file, &chunk)).await?;
+            landing.write(chunk).await?;
         }
-        file.place(beside).await?;
+        landing.place().await?;
         Ok::<u64, std::io::Error>(total)
     });
     match saved {
@@ -2904,11 +3041,62 @@ mod tests {
         // does not wait either.
         let reader = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&pipe).unwrap();
         refused("with a reader");
-        let (_, beside) = super::whole(pipe.to_str().unwrap()).unwrap();
-        assert!(beside.is_none(), "it would take the pipe's place");
+        let landing = super::whole(pipe.to_str().unwrap()).unwrap();
+        assert!(matches!(landing.place, super::Place::Itself), "it would take the pipe's place");
         drop(reader);
         let left: Vec<_> = std::fs::read_dir(&root).unwrap().map(|entry| entry.unwrap()).collect();
         assert!(left.len() == 1 && left[0].file_type().unwrap().is_fifo(), "{left:?}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A file whose name the system does not give to another, as in a
+    /// directory that is no longer the process's to change, has a body
+    /// copied over it once whole, longer or shorter, and stays the same
+    /// file. Root changes the directory all the same, and the file.
+    #[test]
+    fn a_body_is_copied_over_a_file_it_cannot_replace() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let root = std::env::temp_dir().join(format!("tondo-over-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir(&root).unwrap();
+        let mode = |mode| std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+        let file = root.join("file");
+        for (closed_first, body) in [(false, "longer than it"), (true, "longer than it"), (false, "two"), (true, "two")]
+        {
+            std::fs::write(&file, "the file").unwrap();
+            let before = std::fs::metadata(&file).unwrap().ino();
+            if closed_first {
+                mode(0o555);
+            }
+            let mut landing = super::whole(file.to_str().unwrap()).unwrap();
+            mode(0o555);
+            crate::http::runtime().block_on(async {
+                landing.write(body.into()).await.unwrap();
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), "the file", "before it is whole");
+                landing.place().await.unwrap();
+            });
+            mode(0o755);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), body, "closed first: {closed_first}");
+            if unsafe { libc::geteuid() } != 0 {
+                assert_eq!(std::fs::metadata(&file).unwrap().ino(), before, "another file took its place");
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Bodies copied over one file go one at a time; one over another file
+    /// waits for none of them.
+    #[test]
+    fn copies_over_one_file_take_turns() {
+        let root = std::env::temp_dir().join(format!("tondo-turns-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir(&root).unwrap();
+        let [one, again, other] = ["one", "one", "other"].map(|name| std::fs::File::create(root.join(name)).unwrap());
+        let held = super::turn_over(&one).unwrap().try_lock_owned().unwrap();
+        assert!(super::turn_over(&again).unwrap().try_lock_owned().is_err(), "two copies over one file");
+        assert!(super::turn_over(&other).unwrap().try_lock_owned().is_ok(), "a copy waits for another file's");
+        drop(held);
+        assert!(super::turn_over(&again).unwrap().try_lock_owned().is_ok(), "the turn was not given back");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

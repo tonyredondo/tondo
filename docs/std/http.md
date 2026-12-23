@@ -1691,7 +1691,10 @@ pub fn Request.saveTo(self, path: String): Int ! Problem
 
 Writes the body to a file as it arrives; how many bytes. A file that is
 there stays as it was until the body is whole, and keeps its
-permissions: a body that fails, as one past its limit, leaves it.
+permissions: a body that fails, as one past its limit, leaves it. A file
+that another cannot take the place of, as in a folder where the program
+makes none, has the body, whole in the system's temporary directory,
+copied over it, which who reads it then may see half done.
 
 #### Request.cookie
 

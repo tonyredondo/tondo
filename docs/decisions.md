@@ -17898,8 +17898,30 @@ at once the last one whole stays.
   old file keeps the old content, as after `fs.writeBytes`.
 - A link is followed to the file it names. Below `App.uploads`' directory
   the temporary file is made, and renamed, from the file's own directory
-  held open, so a parent replaced meanwhile takes neither out. What a link
-  to nothing names is written in place.
+  held open, so a parent replaced meanwhile takes neither out. For a link to
+  nothing both are where the file it names goes: written in place, two at
+  once mixed.
+- A file that may be written and that no other can take the place of stays
+  the file it is, and a body that fails still leaves it as it was: one in a
+  directory the process cannot change or whose sticky bit keeps it, and one
+  that is a mount, as containers give a file, which shows only when the
+  rename fails. The body goes whole to a file first, the one beside it or,
+  where none can be made, one with no name in the system's temporary
+  directory, and then is copied over it. What is lost there is only that a
+  reader may see it half copied, and that a crash in the copy, or a failure
+  of the disk, leaves it so. A full disk does not: what goes past the old
+  end is written first, and cut back if it does not fit. A file system that
+  writes each change elsewhere may still find itself full after that. The
+  copies over one file go one at a time in a process, by its device and
+  number; those of two processes may mix. When the temporary directory fails
+  too, the error names it, and the file stays. That directory may be memory,
+  where a body takes up to its limit.
+- The file that the program's output or its errors go to is copied over too,
+  as is one named by `/dev/fd` or `/proc`: what the program prints after
+  would go on in the file replaced.
+- The temporary name keeps as much of the file's as fits in 255 bytes. A
+  path that ends as a directory's, in `/`, `.` or `..`, is refused before
+  any directory is made, as the system refuses to make such a file.
 - A part of a form is read once. Saving one that was read or saved already,
   or whose save failed, is an error that leaves the file: it wrote an empty
   one over it, and said that it had saved it.
