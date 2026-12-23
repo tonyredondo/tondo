@@ -1,0 +1,70 @@
+// A task that gives way at a checkpoint goes on in a worker that sleeps, and
+// does not wait for the task its own worker takes first, which it had woken
+// and which computes until this one goes on (language 11.15). The wake for
+// that one tells nobody, as another was told less than 100 us before.
+import std.console
+import std.sync
+import std.tasks
+import std.time
+
+fn computes(from: Receiver[Int], goesOn: sync.Atomic[Bool]) {
+    for _ in from {
+        for not goesOn.load() {}
+    }
+}
+
+// Holds the other worker, and as it ends wakes `ticks`.
+fn short(until: sync.Atomic[Bool], began: sync.Atomic[Bool], tick: Sender[Int]) {
+    began.store(true)
+    for not until.load() {}
+    tick.send(1)
+}
+
+fn ticks(from: Receiver[Int], ticked: sync.Atomic[Bool]) {
+    for _ in from {
+        ticked.store(true)
+    }
+}
+
+fn quick(done: sync.Atomic[Bool]) {
+    done.store(true)
+}
+
+fn main() {
+    for _ in 0..5 {
+        let (to, from) = channel[Int](1)
+        let (tick, tickFrom) = channel[Int](1)
+        let flag = () => sync.Atomic(false)
+        let (goesOn, ticked, until, began, done) = (flag(), flag(), flag(), flag(), flag())
+        let computing = spawn computes(from, goesOn)
+        let ticking = spawn ticks(tickFrom, ticked)
+        // Both workers busy and a task waiting past 10 ms: the monitor asks
+        // for a worker, and nobody answers yet.
+        let other = spawn short(until, began, tick)
+        for not began.load() {
+            time.sleep(time.milliseconds(1))
+        }
+        let waits = spawn quick(done)
+        let held = time.now()
+        for held.elapsed() < time.milliseconds(25) {}
+        until.store(true)
+        for not ticked.load() or not done.load() {}
+        let rests = time.now()
+        for rests.elapsed() < time.microseconds(20) {}
+        to.send(1)
+        tasks.checkpoint()
+        goesOn.store(true)
+        to.close()
+        computing.wait()
+        ticking.wait()
+        other.wait()
+        waits.wait()
+    }
+    console.println("done")
+}
+
+// expect-env: TONDO_WORKERS=2
+// expect-env: TONDO_CHECK_SCHEDULER=1
+// expect-stdout: done
+// expect-no-replay: a recorded run, too, runs its tasks on one worker that adds none
+// expect-no-schedule: the explorer runs one worker and adds none, so a computation that does not ask holds it, by design

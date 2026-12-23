@@ -762,7 +762,15 @@ pub(super) fn run(task: *mut Task) {
     // Given away at a checkpoint: behind the tasks that wait for a worker.
     if yielded {
         unsafe { (*task).state.swap(RUNNING, Ordering::AcqRel) };
-        queue().runnable.push_back(task);
+        // This worker takes first what waits beside it, which may compute for
+        // long: another is told then, and none when it takes from the queue
+        // next (testing/models/tests/next.to).
+        let beside = own_next()
+            .is_some_and(|next| !next.task.load(Ordering::Relaxed).is_null() || next.count.load(Ordering::Relaxed) > 0);
+        match beside {
+            true => enqueue(task),
+            false => queue().runnable.push_back(task),
+        }
         return;
     }
     unsafe {

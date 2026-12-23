@@ -16017,11 +16017,18 @@ under a very loaded machine may be one of these:
 - The monitor, late as said below, when the task that waits was started and
   not woken: the checker allows for it only with a task beside its worker.
 
-The last two are pending. So is a wake that is lost in truth, which the
-checker tells rightly: a task that gives way at a checkpoint goes to the
-shared queue with nobody told, and waits there for all that its worker's next
-task computes, though another worker sleeps, when the wake for that next task
-came within 100 µs of the one before and was left out.
+The last two are pending.
+
+A review of this found one wake lost in truth, which the checker told
+rightly. A task that gave way at a checkpoint went to the shared queue with
+nobody told, as its worker was to take from there; but a worker takes first
+what waits beside it, and when that computed, the other waited for all of it
+though a worker slept. The wake for a next task would have brought that one,
+and is left out within 100 µs of the one before. The task is put in the queue
+now as any other thread would put it, with its wake, when something waits
+beside its worker, and with none when nothing does. A worker gives a task
+away only when the monitor asked, after 10 ms with tasks that wait and none
+idle, so the look costs a checkpoint nothing.
 
 The monitor is a thread too. Where a worker is held by a task or in a call
 of C and none sleeps, only the monitor puts another beside it or in its

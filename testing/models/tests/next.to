@@ -6,7 +6,9 @@
 // there once it is older than NEXT_WAIT, but only a worker told to look, or
 // that napped for it, looks at another's next. A task started goes to its
 // worker's own queue instead, which any worker that looks takes from once
-// the task is old enough.
+// the task is old enough. And a task that gives way at a checkpoint goes to
+// the queue every worker takes from (`run` in work.rs), while its worker
+// takes what waits beside it first, which computes.
 // `schedule` tells one that sleeps unless a worker of the domain looks
 // already, or one was told within the last 100 µs, which this model leaves
 // to chance. With one worker there is no other until the watcher puts one
@@ -32,6 +34,11 @@
 //   no worker idle wakes the monitor instead (`watch_busy`, the parameter
 //   `own`). Any worker that looks takes it once it is old enough (`steal`);
 //   one about to sleep sees it (`waiting_somewhere`) and naps for it.
+// - A task that gives way with another beside its worker is put in the
+//   shared queue as any other thread would put it: it tells a worker that
+//   sleeps unless one looks, and with none idle the monitor (`enqueue`, the
+//   parameter `gives`). Any worker that looks takes it at once, and none
+//   counts itself idle with a task there, as both are under one lock.
 // - Only a worker told to look, or that napped, takes from another's next,
 //   and only a task older than NEXT_WAIT; one younger makes it nap first.
 // - The monitor looks once a millisecond while it watches; with a worker
@@ -101,13 +108,17 @@ type Fixes = {
     /// The first task started in a worker's own queue, with no worker idle,
     /// has the monitor watch.
     own: Bool
+    /// A task that gives way beside another tells a worker that sleeps, and
+    /// the monitor with none idle.
+    gives: Bool = true
 }
 
-/// Where the task goes: woken next to its waker, or started in its own
-/// queue.
+/// Where the task goes: woken next to its waker, started in its own queue,
+/// or in the shared queue, given way at a checkpoint.
 enum Landing {
     Next
     Own
+    Shared
 }
 
 const Bound = 2
@@ -124,6 +135,7 @@ fn told(state: State): State {
 
 fn steps(state: State, fixes: Fixes, landing: Landing): Array[model.Step[State]] {
     let own = landing == Landing.Own
+    let shared = landing == Landing.Shared
     var next: Array[model.Step[State]] = []
     if state.phase == Phase.Choosing {
         let looking = state with { phase: Phase.Looking }
@@ -135,7 +147,7 @@ fn steps(state: State, fixes: Fixes, landing: Landing): Array[model.Step[State]]
         return next
     }
     // The waker wakes the task, once, at any moment: in its next.
-    if not state.landed and not own {
+    if not state.landed and landing == Landing.Next {
         let wakes = fixes.net and (fixes.always or idle(state))
         let landed = state with { landed: true, young: true, watching: state.watching or wakes }
         // Told, unless a worker looks, or one was told 100 µs ago.
@@ -155,7 +167,20 @@ fn steps(state: State, fixes: Fixes, landing: Landing): Array[model.Step[State]]
             next.push(model.step("start", landed))
         }
     }
+    // Or gives way, once, at any moment, and its worker computes another.
+    if not state.landed and shared {
+        let watching = state.watching or (fixes.gives and not idle(state))
+        let landed = state with { landed: true, watching }
+        if fixes.gives and idle(state) and not state.seeking {
+            next.push(model.step("give way and tell", told(landed)))
+        } else {
+            next.push(model.step("give way", landed))
+        }
+    }
     match state.phase {
+        Phase.Looking if state.landed and shared => {
+            next.push(model.step("take from the queue", state with { phase: Phase.Runs }))
+        }
         Phase.Looking => {
             // Any worker that looks takes from an own queue a task old
             // enough; one too young it naps for if it was told or looks for
@@ -196,7 +221,8 @@ fn steps(state: State, fixes: Fixes, landing: Landing): Array[model.Step[State]]
     if state.watching and not state.looked and state.landed {
         let looked = state with { looked: true }
         let tells =
-            (state.phase == Phase.Absent or (state.phase == Phase.Asleep and not own)) and
+            (state.phase == Phase.Absent or
+                (state.phase == Phase.Asleep and landing == Landing.Next)) and
                 not state.young and
                 not state.seeking
         next.push(model.step("monitor", if tells { told(looked) } else { looked }))
@@ -305,6 +331,26 @@ test aMonitorAsleepMissesATaskStartedBesideOneWorker {
     let fixes = Fixes { sees: false, net: true, always: true, own: false }
     match check(fixes, landing: Landing.Own) {
         ok(_) => panic("a task started beside one worker ran with the monitor left asleep")
+        err(stopped) => assert(
+            stopped.property == "the woken task runs within two looks of the monitor",
+        )
+    }
+}
+
+// A task that gives way at a checkpoint while its worker has another beside
+// it, which computes: a worker that sleeps is told, or one that looks takes
+// it, and with none the monitor puts one beside.
+test theTaskThatGivesWayRunsSoonWithWhatTheCodeDoes {
+    let fixes = Fixes { sees: false, net: true, always: true, own: true }
+    assert(model.expect(check(fixes, landing: Landing.Shared)).states == 17)
+}
+
+// The code before: the queue took it and nobody was told, so with a worker
+// asleep it waited for all that its worker computed (tasks_give_way_beside.to).
+test aTaskThatGivesWayToldToNobodyWaitsForItsWorker {
+    let fixes = Fixes { sees: false, net: true, always: true, own: true, gives: false }
+    match check(fixes, landing: Landing.Shared) {
+        ok(_) => panic("a task that gave way ran with nobody told")
         err(stopped) => assert(
             stopped.property == "the woken task runs within two looks of the monitor",
         )
