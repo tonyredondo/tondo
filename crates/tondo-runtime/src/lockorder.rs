@@ -90,7 +90,9 @@ pub(crate) fn taking(
         super::testing::report("race", text.as_bytes());
         return None;
     }
-    let _ = writeln!(std::io::stderr(), "tondo runtime: {text}");
+    if super::replay::shows() {
+        let _ = writeln!(std::io::stderr(), "tondo runtime: {text}");
+    }
     fails.then_some(text)
 }
 

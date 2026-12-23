@@ -4790,8 +4790,9 @@ fn a_replay_is_whole_whether_the_order_of_locks_is_watched_or_not() {
     let locks = "import std.console\nimport std.sync\n\nfn main() {\n    let a = sync.Mutex(0)\n    \
                  let b = sync.Mutex(0)\n    a.update((x) {\n        b.update((y) { y += 1 })\n        x += 1\n    })\n    \
                  b.update((x) {\n        a.update((y) { y += 1 })\n        x += 1\n    })\n    \
-                 console.println(\"both orders\")\n}\n";
-    replays_watched_or_not(&dir, "locks", locks, "both orders");
+                 var total = 0\n    total += 1\n    total += 2\n    \
+                 console.println(\"both orders {total}\")\n}\n";
+    replays_watched_or_not(&dir, "locks", locks, "both orders 3");
     // As a user records it, with no dump asked for, and debugs it.
     let (out, err) = with_dumps_in(&dir, None, &["run", "--record", "run", "locks.to"]);
     assert!(out.contains("both orders") && !err.contains("can deadlock"), "{out}{err}");
@@ -4799,6 +4800,21 @@ fn a_replay_is_whole_whether_the_order_of_locks_is_watched_or_not() {
     let shown = format!("{out}{err}");
     assert!(shown.contains("both orders") && shown.contains("locks taken in orders that can deadlock"), "{shown}");
     assert!(!shown.contains("the replay ends here"), "{shown}");
+    // Going back runs the program again up to there, and shows nothing twice.
+    let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--replay", "run"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let back = b"break locks.to:18\ncontinue\nback\nback\nback\nquit\n";
+    std::io::Write::write_all(&mut debugger.stdin.take().unwrap(), back).unwrap();
+    let output = common::ended(debugger, "a debugger that goes back");
+    let shown = [&output.stdout, &output.stderr].map(|bytes| String::from_utf8_lossy(bytes).into_owned()).concat();
+    assert!(shown.contains("locks.to:16"), "{shown}");
+    assert_eq!(shown.matches("locks taken in orders that can deadlock").count(), 1, "{shown}");
 }
 
 /// A watch reads the files that changed in the order of their paths. In that

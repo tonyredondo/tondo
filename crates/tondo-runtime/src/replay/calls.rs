@@ -540,7 +540,7 @@ fn room(iov: *const libc::iovec, count: c_int) -> usize {
 
 /// Writing to the standard output or error shows in a replay too.
 fn shown(fd: c_int, write: impl FnOnce()) {
-    if (fd == 1 || fd == 2) && TICKS.load(Ordering::Relaxed) >= SHOWN_FROM.load(Ordering::Relaxed) {
+    if (fd == 1 || fd == 2) && shows() {
         inside(write);
     }
 }

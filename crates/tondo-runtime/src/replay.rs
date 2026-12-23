@@ -395,6 +395,12 @@ pub(crate) fn shown_from(tick: u64) {
     SHOWN_FROM.store(tick, Ordering::Relaxed);
 }
 
+/// Whether what the runtime says for itself shows, as what the program writes
+/// does: a replay that goes back passes again what it showed already.
+pub(crate) fn shows() -> bool {
+    TICKS.load(Ordering::Relaxed) >= SHOWN_FROM.load(Ordering::Relaxed)
+}
+
 /// Whether it replays a recording.
 pub(crate) fn replaying() -> bool {
     MODE.load(Ordering::Relaxed) == REPLAY
