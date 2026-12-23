@@ -6127,6 +6127,106 @@ fn main() {
     }
 }
 
+/// A thread of C that calls the program as it ends, once its recording is
+/// written, prints in the replay as in the run, which both end by themselves,
+/// as does what a handler of C's does then.
+/// The handlers of the program's exit say when: the one of `start` runs before
+/// the runtime's, which writes the recording, and that of the constructor
+/// after it.
+#[test]
+fn a_thread_of_c_past_the_end_of_a_recording_goes_on() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    const CODE: &str = "#include <pthread.h>
+#include <stdlib.h>
+#include <time.h>
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t moved = PTHREAD_COND_INITIALIZER;
+static int step;
+static void (*called)(void *);
+
+static void at(int now) {
+    pthread_mutex_lock(&lock);
+    step = now;
+    pthread_cond_broadcast(&moved);
+    pthread_mutex_unlock(&lock);
+}
+
+static void until(int then) {
+    pthread_mutex_lock(&lock);
+    while (step < then) {
+        pthread_cond_wait(&moved, &lock);
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+static void *calls(void *given) {
+    until(1);
+    called(0);
+    at(4);
+    return given;
+}
+
+/* The program is in its call, before the recording is written. */
+static void before(void) {
+    at(1);
+    until(2);
+}
+
+void inside(void) {
+    at(2);
+    until(3);
+}
+
+/* It reads the clock too, as the program would. */
+static void after(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    at(3);
+    until(4);
+}
+
+__attribute__((constructor)) static void first(void) {
+    atexit(after);
+}
+
+void start(void (*call)(void *)) {
+    pthread_t thread;
+    called = call;
+    atexit(before);
+    pthread_create(&thread, 0, calls, 0);
+    pthread_detach(thread);
+}
+";
+    const PROGRAM: &str = "import std.console
+import std.ffi
+
+extern fn start(call: extern fn(Pointer[ffi.Void]?))
+extern fn inside()
+
+unsafe fn called(_: Pointer[ffi.Void]?) {
+    unsafe { inside() }
+    console.println(\"called\")
+}
+
+fn main() {
+    unsafe { start(called) }
+    console.println(\"ends\")
+}
+";
+    let Some(dir) = built_with_c("threads-end", CODE, PROGRAM, &["--debug"]) else { return };
+    for mode in ["TONDO_RT_RECORD", "TONDO_RT_REPLAY"] {
+        let mut program = common::command(dir.join("app"));
+        program.env(mode, dir.join("calls")).env("TONDO_DUMP", "off").stdout(Stdio::piped()).stderr(Stdio::piped());
+        let ran = common::ended(program.spawn().unwrap(), mode);
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let (printed, said) = (text(&ran.stdout), text(&ran.stderr));
+        assert_eq!((ran.status.code(), printed.as_str(), said.as_str()), (Some(0), "ends\ncalled\n", ""), "{mode}");
+    }
+}
+
 /// A second signal that comes as the program ends by itself ends the run, and
 /// its replay, which would end by itself too, ends with the status of the run.
 /// The recording is one whose program ended, with the end that such a signal

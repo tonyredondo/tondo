@@ -17152,6 +17152,13 @@ part of it may have been taken.
   held the output's lock: another that had the turn and printed waited for that
   lock, and the first for the turn, for good. So no other thread of the program
   runs while a reader takes nothing, which a recorded run accepts.
+- A thread of C may call the program as it ends, once the recording is written.
+  Its replay came to the end of the recording there, and said so and ended with
+  70 when it was sooner than `main`'s end. What such a thread does once `main`
+  ended and the recording has nothing left is done in the replay for real, as
+  in the run. It does not wait there for the process to end: it may hold the
+  output's lock, which that end waits for. So is what the handlers of `exit`
+  that come after the runtime's do.
 - The format has one more kind of entry and the same mark at its start. A
   recording holds its own program, whose runtime reads it, so one of before
   replays as it did, with no error, and nothing reads the new entry with an

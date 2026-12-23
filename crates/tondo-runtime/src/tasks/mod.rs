@@ -1018,7 +1018,7 @@ pub fn run_main(code: unsafe extern "C" fn() -> i32) -> i32 {
     }
     // A thread of C that waits for the program finishes its call, as the
     // end of the program waits for it.
-    super::replay::waits();
+    super::replay::over();
     status
 }
 

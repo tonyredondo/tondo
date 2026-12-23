@@ -370,6 +370,32 @@ pub(crate) fn waits() {
     }
 }
 
+/// The thread whose program ended, once it did.
+static OVER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The program ended by itself, and this thread, `main`'s, goes on to end the
+/// process. Never inlined: the address that `this_thread` takes is not kept
+/// past what the end calls next, which may switch a task.
+#[inline(never)]
+pub(crate) fn over() {
+    OVER.store(crate::tasks::this_thread(), Ordering::SeqCst);
+    waits();
+}
+
+/// Whether this thread, one of C's, runs the program past the end of its
+/// recording, which the run wrote as it ended: until the process ends, its
+/// calls are made here as they were there.
+#[cfg_attr(not(all(tondo_staticlib, any(target_os = "linux", target_os = "macos"))), allow(dead_code))]
+fn past_the_run() -> bool {
+    let over = OVER.load(Ordering::SeqCst);
+    if over == 0 || over == crate::tasks::this_thread() || !replaying() {
+        return false;
+    }
+    let _outside = Outside::enter();
+    let log = log();
+    log.at >= log.recorded.len()
+}
+
 /// The wait ended.
 pub(crate) fn waited() {
     if on() {
@@ -589,6 +615,7 @@ extern "C" fn finishes(_: *mut u8) {
         if END_AT.load(Ordering::Relaxed) != u64::MAX {
             unsafe { libc::_exit(END_STATUS.load(Ordering::Relaxed)) }
         }
+        set_inside(true);
         return;
     }
     let Some(mut log) = log_soon() else { return };
@@ -598,6 +625,8 @@ extern "C" fn finishes(_: *mut u8) {
     }
     store_in(&mut log, true);
     log.finished = true;
+    // What the handlers left do, no recording has.
+    set_inside(true);
 }
 
 /// Another thread than the program's ends the run now, with `status`, and

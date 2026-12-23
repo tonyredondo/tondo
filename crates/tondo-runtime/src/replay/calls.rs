@@ -18,6 +18,7 @@ fn here() -> Here {
         OFF => Here::Pass,
         _ if !program() || inside_now() => Here::Pass,
         RECORD => Here::Record,
+        _ if past_the_run() => Here::Pass,
         _ => Here::Replay,
     }
 }
@@ -365,6 +366,9 @@ fn ended(why: &str) -> ! {
 }
 
 pub(super) fn waiting() {
+    if past_the_run() {
+        return;
+    }
     let log = log();
     if end_comes(&log) {
         drop(log);
