@@ -1406,6 +1406,42 @@ impl<'a> Checker<'a> {
         self.types.set_witness(opaque, witness);
     }
 
+    /// Refuses the opaque results whose concrete type holds the result
+    /// itself, which only shows once every body gave its own (12.8).
+    pub(super) fn check_witnesses(&mut self, functions: &[hir::Function]) {
+        let mut declared = Vec::new();
+        // Those declared come first, each with its signature: a closure may
+        // give the result of one.
+        for (function, _) in functions.iter().zip(&self.signatures) {
+            let result = match *self.types.kind(function.result) {
+                TyKind::Result(value, _) => value,
+                _ => function.result,
+            };
+            if let &TyKind::Opaque(id, _) = self.types.kind(result) {
+                declared.push((id, function));
+            }
+        }
+        let (mut known, mut endless) = (HashMap::new(), Vec::new());
+        for &(id, _) in &declared {
+            self.types.witness_params(id, &mut Vec::new(), &mut known, &mut endless);
+        }
+        let mut told = HashSet::new();
+        for path in endless {
+            if path.iter().any(|&id| !told.insert(id)) {
+                continue;
+            }
+            let named = |id: u32| declared.iter().find(|(of, _)| *of == id).expect("its body was checked").1;
+            let first = named(path[0]);
+            let through: Vec<String> = path[1..].iter().map(|&id| format!("`{}`", named(id).name)).collect();
+            let through = if through.is_empty() { String::new() } else { format!(" through {}", through.join(", ")) };
+            let message = format!(
+                "the `impl` result of `{}` holds itself{through}, so its type never ends: hide a type of your own that may hold itself, as `type Node = {{ inner: Array[Node] }}`, or a closure that captures the result",
+                first.name
+            );
+            self.diags.error("E1117", first.span, message);
+        }
+    }
+
     /// The source text of a bound, for the name of an opaque type.
     pub(super) fn bound_text(&self, bound: &ast::TypeExpr) -> String {
         self.sources.file_of(bound.span.start).slice(bound.span).to_string()

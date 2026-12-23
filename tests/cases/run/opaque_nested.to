@@ -1,0 +1,87 @@
+// `impl` results that name themselves and whose type ends: one inside another
+// of the same function, one in an argument that the other leaves out, one
+// that a closure captures, and one that hides a type which holds itself.
+import std.console
+
+trait Shape {
+    fn area(self): Int
+}
+
+type Leaf = {
+    n: Int
+}
+
+impl Shape for Leaf {
+    fn area(self): Int {
+        self.n
+    }
+}
+
+type Wrap[T] = {
+    inner: Array[T]
+}
+
+impl[T] Shape for Wrap[T] {
+    fn area(self): Int {
+        self.inner.length()
+    }
+}
+
+fn wrap[T](value: T): Wrap[T] {
+    Wrap[T] { inner: [value] }
+}
+
+type Node = {
+    inner: Array[Node]
+}
+
+impl Shape for Node {
+    fn area(self): Int {
+        1 + self.inner.sumBy(each => each.area())
+    }
+}
+
+fn kept[T](value: T): impl Shape {
+    wrap(value)
+}
+
+fn twice(n: Int): impl Shape {
+    kept(kept(n))
+}
+
+fn forgets[T](_: Array[T]): impl Shape {
+    Leaf { n: 4 }
+}
+
+fn empty[T](_: fn(Int): T): Array[T] {
+    []
+}
+
+fn left(_: Int): impl Shape {
+    wrap(forgets(empty(left)))
+}
+
+fn counts(n: Int): impl Call[fn(): Int] {
+    let next = if n > 0 { [counts(n - 1)] } else { [] }
+    () {
+        var total = 1
+        for inner in next {
+            total += inner()
+        }
+        total
+    }
+}
+
+fn node(n: Int): Node {
+    Node { inner: if n > 0 { [node(n - 1)] } else { [] } }
+}
+
+fn nodes(n: Int): impl Shape {
+    node(n)
+}
+
+fn main() {
+    console.println("{twice(1).area()} {left(1).area()} {counts(3)()} {nodes(4).area()}")
+}
+
+// expect-stdout: 1 1 4 5

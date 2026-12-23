@@ -313,6 +313,7 @@ impl<'a> Checker<'a> {
             contexts.push(hir::ContextFns { maker, log, label, computed });
         }
 
+        self.check_witnesses(&functions);
         self.check_needs(&functions);
         self.check_features(&mut functions, main, &closures);
         self.vector_places(&functions);

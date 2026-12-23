@@ -16170,6 +16170,19 @@ same bound on its own parameter, and the error gives it with its edit; what a
 function needs of `Send` and `Share` is found, as for a call, and a type or an
 `impl` writes it.
 
+## An `impl` result does not hold itself
+
+The concrete type of an `impl` result may name the result, as in `fn deep(n:
+Int): impl Shape` that gives `wrap(deep(n - 1))`: replaced by its type, it
+never ends, and the compiler ran out of stack. It is refused with `E1117`,
+for a function by itself and for several that hold each other's, called or
+not, once every body gave its type.
+
+Only a type that never ends is refused. An argument that another `impl`
+result leaves out of its type is not held, and a record of the program's own
+or a closure that captures the result has a name, where the type ends: both
+hide a value that holds others like it, and the error says so.
+
 ## A count goes only where nothing between it and its release could need it
 
 A release build dropped the count of what is copied out of an array or a

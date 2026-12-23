@@ -982,32 +982,57 @@ impl Types {
         }
     }
 
+    /// The opaque results `ty` mentions, but for those in their arguments.
     fn opaques_in(&self, ty: Ty, out: &mut Vec<Ty>) {
-        match self.kind(ty) {
-            TyKind::Opaque(..) => out.push(ty),
-            TyKind::Tuple(items) | TyKind::Union(items) => items.iter().for_each(|&t| self.opaques_in(t, out)),
-            TyKind::Fn(params, result, ..) | TyKind::CFn(params, result, _) => {
-                params.iter().for_each(|&t| self.opaques_in(t, out));
-                self.opaques_in(*result, out);
+        self.each_part(ty, &mut |part| {
+            let opaque = self.opaque(part).is_some();
+            if opaque {
+                out.push(part);
             }
-            TyKind::Option(t)
-            | TyKind::Array(t)
-            | TyKind::Deque(t)
-            | TyKind::Set(t)
-            | TyKind::Handle(_, t)
-            | TyKind::CArray(t, _)
-            | TyKind::Pointer(t) => self.opaques_in(*t, out),
-            TyKind::Result(a, b) | TyKind::Map(a, b) => {
-                self.opaques_in(*a, out);
-                self.opaques_in(*b, out);
-            }
-            TyKind::Adt(id) => {
-                if let Some((_, args)) = &self.adts[id.0 as usize].instance {
-                    args.iter().for_each(|&t| self.opaques_in(t, out));
-                }
-            }
-            _ => {}
+            !opaque
+        });
+    }
+
+    /// The type parameters left in the witness of the opaque result `id`
+    /// once those it mentions are replaced by theirs. A result met again on
+    /// the way there holds itself, and `reveal` would never end: `endless`
+    /// takes the results from it back to it.
+    pub fn witness_params(
+        &self,
+        id: u32,
+        path: &mut Vec<u32>,
+        known: &mut HashMap<u32, HashSet<Ty>>,
+        endless: &mut Vec<Vec<u32>>,
+    ) -> HashSet<Ty> {
+        if let Some(at) = path.iter().position(|&outer| outer == id) {
+            endless.push(path[at..].to_vec());
+            return HashSet::new();
         }
+        if let Some(params) = known.get(&id) {
+            return params.clone();
+        }
+        path.push(id);
+        let mut params = HashSet::new();
+        let mut parts: Vec<Ty> = self.opaques[id as usize].witness.into_iter().collect();
+        while let Some(part) = parts.pop() {
+            self.each_part(part, &mut |part| match self.kind(part) {
+                TyKind::Param(_) => {
+                    params.insert(part);
+                    true
+                }
+                // An argument that the witness leaves out is not held.
+                TyKind::Opaque(inner, args) => {
+                    let kept = self.witness_params(*inner, path, known, endless);
+                    let generics = &self.opaques[*inner as usize].generics;
+                    parts.extend(generics.iter().zip(args).filter(|(g, _)| kept.contains(g)).map(|(_, &arg)| arg));
+                    false
+                }
+                _ => true,
+            });
+        }
+        path.pop();
+        known.insert(id, params.clone());
+        params
     }
 
     /// `ty` with whole types replaced according to `map`.
@@ -1404,13 +1429,16 @@ impl Types {
             if let TyKind::Param(_) = self.kind(part) {
                 out.push(part);
             }
+            true
         });
     }
 
     /// Calls `f` on `ty` and on every type written in it, the arguments of
-    /// generic types included.
-    pub fn each_part(&self, ty: Ty, f: &mut impl FnMut(Ty)) {
-        f(ty);
+    /// generic types included, but for what a part holds when `f` says no.
+    pub fn each_part(&self, ty: Ty, f: &mut impl FnMut(Ty) -> bool) {
+        if !f(ty) {
+            return;
+        }
         match self.kind(ty) {
             TyKind::Tuple(items) | TyKind::Union(items) | TyKind::Opaque(_, items) => {
                 items.iter().for_each(|&t| self.each_part(t, f))

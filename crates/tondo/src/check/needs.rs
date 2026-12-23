@@ -322,7 +322,10 @@ impl Checker<'_> {
             each_expr(&function.body, &mut |e| {
                 let lacking = lacking.entry(e.ty).or_insert_with(|| {
                     let mut parts = Vec::new();
-                    self.types.each_part(e.ty, &mut |part| parts.push(part));
+                    self.types.each_part(e.ty, &mut |part| {
+                        parts.push(part);
+                        true
+                    });
                     parts.retain(|part| !told.contains(part));
                     parts.into_iter().filter_map(|part| self.unmet(part, e.span, needs)).collect()
                 });

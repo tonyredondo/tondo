@@ -1,0 +1,74 @@
+// An `impl` result whose concrete type holds the result itself has a type that
+// never ends: by itself, through another function's, through an argument that
+// the other keeps, growing at each turn, and where nothing calls it.
+import std.console
+
+trait Shape {
+    fn area(self): Int
+}
+
+type Leaf = {
+    n: Int
+}
+
+impl Shape for Leaf {
+    fn area(self): Int {
+        self.n
+    }
+}
+
+type Wrap[T] = {
+    inner: Array[T]
+}
+
+impl[T] Shape for Wrap[T] {
+    fn area(self): Int {
+        self.inner.length()
+    }
+}
+
+fn wrap[T](value: T): Wrap[T] {
+    Wrap[T] { inner: [value] }
+}
+
+fn deep(n: Int): impl Shape + Send {
+    if n == 0 {
+        return wrap(deep(1))
+    }
+    wrap(deep(n - 1))
+}
+
+fn left(n: Int): impl Shape + Send {
+    wrap(right(n))
+}
+
+fn right(n: Int): impl Shape + Send ! String {
+    wrap(left(n))
+}
+
+fn kept[T](value: T): impl Shape {
+    wrap(value)
+}
+
+fn through(n: Int): impl Shape {
+    kept(through(n))
+}
+
+fn grows[T](value: T): impl Shape {
+    wrap(grows([value]))
+}
+
+fn itself(n: Int): impl Shape {
+    itself(n)
+}
+
+fn main() {
+    let task = spawn deep(3)
+    console.println("{task.wait().area()}")
+}
+
+// expect-error: E1117 the `impl` result of `deep` holds itself, so its type never ends
+// expect-error: E1117 the `impl` result of `left` holds itself through `right`, so its type never ends
+// expect-error: E1117 the `impl` result of `through` holds itself, so its type never ends
+// expect-error: E1117 the `impl` result of `grows` holds itself, so its type never ends
+// expect-error: E1117 the `impl` result of `itself` holds itself, so its type never ends
