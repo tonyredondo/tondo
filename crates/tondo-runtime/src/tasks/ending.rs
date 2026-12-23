@@ -6,7 +6,7 @@ use super::*;
 
 /// How long a program that ends waits for its cleanups, and for what is left
 /// of them after a `within` of one.
-pub(super) const PANIC_GRACE: Duration = Duration::from_secs(5);
+pub(crate) const PANIC_GRACE: Duration = Duration::from_secs(5);
 
 /// What the time that cleanups have is counted from (`graces`).
 pub(super) static EPOCH: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);

@@ -2499,6 +2499,67 @@ impl Landing {
     }
 }
 
+/// A body that is copied over a file, which only the disk can hold: the end
+/// of the program waits for it, as a process that ends in the middle leaves
+/// the file with the start of one and the end of the other.
+struct Copying;
+
+pub(crate) struct Copies {
+    running: usize,
+    /// Whether `copies_end` is to run when the process ends.
+    listed: bool,
+    /// The program ends: none starts.
+    ended: bool,
+}
+
+static COPIES: (Mutex<Copies>, std::sync::Condvar) =
+    (Mutex::new(Copies { running: 0, listed: false, ended: false }), std::sync::Condvar::new());
+
+impl Copying {
+    fn begin() -> std::io::Result<Copying> {
+        let mut copies = lock(&COPIES.0);
+        if copies.ended {
+            return Err(std::io::Error::other("the program is ending"));
+        }
+        if !std::mem::replace(&mut copies.listed, true) {
+            crate::at_exit(copies_end);
+        }
+        copies.running += 1;
+        Ok(Copying)
+    }
+}
+
+impl Drop for Copying {
+    fn drop(&mut self) {
+        lock(&COPIES.0).running -= 1;
+        COPIES.1.notify_all();
+    }
+}
+
+/// Waits for the copies under way, for as long as the cleanups of a program
+/// that ends have (`PANIC_GRACE`), and none starts while what it gives is
+/// held: the end of the process, and the program that takes its place, come
+/// after them. A second signal ends the process with no such wait, as it does
+/// those cleanups.
+pub(crate) fn copies_done() -> std::sync::MutexGuard<'static, Copies> {
+    let under_way = |copies: &mut Copies| copies.running > 0;
+    let waited = COPIES.1.wait_timeout_while(lock(&COPIES.0), crate::tasks::PANIC_GRACE, under_way);
+    waited.unwrap_or_else(|e| e.into_inner()).0
+}
+
+extern "C" fn copies_end(_: *mut u8) {
+    lock(&COPIES.0).ended = true;
+    COPIES.1.notify_all();
+    drop(copies_done());
+}
+
+/// A library that ended is called again: it copies as before, and its next
+/// end waits for its copies.
+pub(crate) fn copy_again() {
+    let mut copies = lock(&COPIES.0);
+    (copies.listed, copies.ended) = (false, false);
+}
+
 /// A turn to copy over a file, which who has it holds.
 type Turn = Arc<tokio::sync::Mutex<()>>;
 
@@ -2525,6 +2586,7 @@ fn turn_over(file: &std::fs::File) -> std::io::Result<Turn> {
 /// what it was, then the rest, where it has its room already.
 fn copy_over(mut from: std::fs::File, mut over: std::fs::File) -> std::io::Result<()> {
     use std::io::{Read, Seek, SeekFrom};
+    let _copying = Copying::begin()?;
     let (new, old) = (from.metadata()?.len(), over.metadata()?.len());
     if new > old {
         from.seek(SeekFrom::Start(old))?;
@@ -3135,6 +3197,57 @@ mod tests {
         let landing = super::Landing::over(there).map(|landing| landing.file.0.unwrap().metadata().unwrap().len());
         let left = taken.iter().filter(|path| std::fs::remove_file(path).is_ok()).count();
         assert_eq!((landing.unwrap(), left), (0, 50), "it took another's file");
+    }
+
+    /// The end of the process waits for a copy under way, and none starts
+    /// once it began. The copy ends here only once that end waits for it.
+    #[test]
+    fn the_end_waits_for_a_copy() {
+        let ended = |status: std::process::ExitStatus, out: &str, err: &str| {
+            assert!(status.success() && err.contains("the copy ended, and no other began"), "{status}\n{out}\n{err}");
+        };
+        if !crate::alone_in_process("server::tests::the_end_waits_for_a_copy", ended) {
+            return;
+        }
+        let (begun, under_way) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _copying = super::Copying::begin().unwrap();
+            begun.send(()).unwrap();
+            let ended = super::COPIES.1.wait_while(super::lock(&super::COPIES.0), |copies| !copies.ended).unwrap();
+            drop(ended);
+            assert!(super::Copying::begin().is_err());
+            eprintln!("the copy ended, and no other began");
+        });
+        under_way.recv().unwrap();
+        std::process::exit(0);
+    }
+
+    /// What waits for the copies goes on once they ended, and one that would
+    /// begin meanwhile waits for it.
+    #[test]
+    fn what_waits_for_copies_goes_on_after_them() {
+        let ended = |status: std::process::ExitStatus, out: &str, err: &str| {
+            assert!(status.success() && err.contains("one after the other"), "{status}\n{out}\n{err}");
+        };
+        if !crate::alone_in_process("server::tests::what_waits_for_copies_goes_on_after_them", ended) {
+            return;
+        }
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        static WROTE: AtomicBool = AtomicBool::new(false);
+        let copying = super::Copying::begin().unwrap();
+        let first = std::thread::spawn(move || {
+            std::thread::yield_now();
+            WROTE.store(true, SeqCst);
+            drop(copying);
+        });
+        let none = super::copies_done();
+        assert!(WROTE.load(SeqCst) && none.running == 0);
+        let second = std::thread::spawn(|| drop(super::Copying::begin().unwrap()));
+        assert_eq!(none.running, 0);
+        drop(none);
+        first.join().unwrap();
+        second.join().unwrap();
+        eprintln!("one after the other");
     }
 
     /// Bodies copied over one file go one at a time; one over another file

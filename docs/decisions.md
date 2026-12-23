@@ -17908,10 +17908,16 @@ at once the last one whole stays.
   rename fails. The body goes whole to a file first, the one beside it or,
   where none can be made, one with no name in the system's temporary
   directory, and then is copied over it. What is lost there is only that a
-  reader may see it half copied, and that a crash in the copy, or a failure
-  of the disk, leaves it so. A full disk does not: what goes past the old
-  end is written first, and cut back if it does not fit. A file system that
-  writes each change elsewhere may still find itself full after that. The
+  reader may see it half copied, and that what cuts the copy leaves it so: a
+  crash, a failure of the disk, a second signal, or an end of the program
+  that the copy outlasts. That end waits for a copy under way, which nothing
+  but the disk holds, up to five seconds more once the grace of the server
+  and the cleanups are over, the time that a program that ends gives them.
+  So does `process.exec`, just before the other program takes the process,
+  and a library's end, which waits for all the work it gave its threads. A
+  full disk does not leave it so: what goes past the old end is written
+  first, and cut back if it does not fit. A file system that writes each
+  change elsewhere may still find itself full after that. The
   copies over one file go one at a time in a process, by its device and
   number; those of two processes may mix. When the temporary directory fails
   too, the error names it, and the file stays. That directory may be memory,

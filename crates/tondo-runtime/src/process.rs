@@ -1502,6 +1502,8 @@ pub unsafe extern "C" fn tondo_rt_process_exec(plan: *mut PlanObject, _out: *mut
         return error_status(&error);
     }
     let _ = super::finish_stdout();
+    // A body being copied over a file is whole before, and none begins.
+    let _none = super::server::copies_done();
     // The program that takes the process's place finds the terminal as this
     // one did; when it cannot start, this one goes on with it taken again.
     error_status(&super::terminal::around(|| command.exec()))

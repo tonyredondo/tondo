@@ -59,6 +59,7 @@ pub(crate) fn start_library(start: crate::compiled::Start) {
         state.tables = true;
     } else {
         crate::diagnostics::start_again();
+        crate::server::copy_again();
     }
     state.held = hold_loaded();
     extern "C" fn flush(_: *mut u8) {
