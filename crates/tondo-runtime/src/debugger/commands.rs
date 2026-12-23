@@ -1094,7 +1094,7 @@ pub(super) fn memory_of(table: &Table, layout: usize, address: usize) -> usize {
 /// counted.
 pub(super) fn memory() -> Result<String, String> {
     let objects = crate::heap::objects().ok_or("the program does not keep its objects: a debug build does")?;
-    let mut by: std::collections::HashMap<usize, (usize, usize)> = std::collections::HashMap::new();
+    let mut by: std::collections::BTreeMap<usize, (usize, usize)> = std::collections::BTreeMap::new();
     for &(_, size, site, _) in &objects.list {
         let place = by.entry(site).or_default();
         place.0 += 1;
@@ -1266,7 +1266,7 @@ pub(super) unsafe fn write(ty: &str, address: usize, value: &expression::Value) 
 fn settle() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     loop {
-        let mut still: std::collections::HashSet<u64> = {
+        let mut still: std::collections::BTreeSet<u64> = {
             let state = state();
             if state.stopped.is_none() || state.past.is_some() {
                 return;

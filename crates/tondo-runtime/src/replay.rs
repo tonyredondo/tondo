@@ -542,6 +542,24 @@ pub(crate) fn begin() {
     }
 }
 
+/// As the main task ends: whether this thread made as many hash maps as its
+/// run did. The Rust library numbers the keys of each thread's maps, and
+/// Tokio takes from them which branch of a `select!` goes first, so a map
+/// that a tool makes here, in the run or in the replay alone, as each has
+/// tools of its own, moves the calls of every server after it. A tool keeps
+/// what it knows in ordered maps instead.
+pub(crate) fn same_keys() {
+    use std::hash::BuildHasher;
+    if !on() {
+        return;
+    }
+    let next = std::collections::hash_map::RandomState::new().hash_one(0u8).to_le_bytes();
+    if kept(|| next.to_vec()) != next && super::config::config().check_leaks.is_some() {
+        let _outside = Outside::enter();
+        eprintln!("tondo runtime: a tool made a hash map on the program's thread, in the run or in its replay alone");
+    }
+}
+
 /// What the runtime gives the program of what a recording cannot follow,
 /// as a profile, made of where the run's code and allocations were and of
 /// samples a signal takes, or says of it, as where the dump of a crash is,

@@ -497,7 +497,8 @@ fn run_case(path: &Path, scratch: &Path, extra: &[String], slower: &Mutex<Vec<Sl
                 let crashes = binary.with_extension("crashes");
                 let _ = std::fs::remove_dir_all(&crashes);
                 let mut replay = program();
-                replay.env("TONDO_RT_REPLAY", calls).env("TONDO_RT_SCHEDULE", seed).env("TONDO_DUMP", &crashes);
+                replay.env("TONDO_RT_REPLAY", calls).env("TONDO_RT_SCHEDULE", seed);
+                replay.env("TONDO_DUMP", &crashes).env("TONDO_WAKES", "1");
                 let left = || {
                     let dumps = std::fs::read_dir(&crashes).into_iter().flatten().flatten().map(|entry| entry.path());
                     dumps.map(|dump| format!("\nits replay left a dump in {}", dump.display())).collect::<String>()
@@ -515,6 +516,10 @@ fn run_case(path: &Path, scratch: &Path, extra: &[String], slower: &Mutex<Vec<Sl
                         left()
                     ));
                 }
+                let said = String::from_utf8_lossy(&again.stderr);
+                if let Some(line) = said.lines().find(|line| line.contains(A_TOOLS_MAP)) {
+                    return Err(format!("its replay: {line}"));
+                }
                 let _ = std::fs::remove_dir_all(&crashes);
             }
             Ok(())
@@ -528,6 +533,10 @@ fn run_case(path: &Path, scratch: &Path, extra: &[String], slower: &Mutex<Vec<Sl
     }
     Ok(())
 }
+
+/// What a replay says of a hash map a tool made on the program's thread,
+/// which moves the calls of a server after it.
+const A_TOOLS_MAP: &str = "a tool made a hash map";
 
 /// A stop of a program, every thread at once: from `at` after it starts,
 /// for `lasting`.

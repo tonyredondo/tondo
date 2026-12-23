@@ -298,7 +298,7 @@ fn snapshot_once(here: Option<Vec<usize>>) -> Vec<Shot> {
         .filter(|r| !places.stopped && Some(*r).map(|r| r as *const Runner) != me_runner.map(|r| r as *const Runner))
         .collect();
     let answers = ask_where(&others);
-    let ready: std::collections::HashSet<usize> =
+    let ready: std::collections::BTreeSet<usize> =
         queue().runnable.iter().copied().chain(waiting_next()).chain(waiting_local()).map(|t| t as usize).collect();
     let me = current();
     let mut here = here;
@@ -603,7 +603,7 @@ pub(crate) fn staying() -> Vec<Staying> {
 /// one's number, which of the two, the frame pointer it saved and its
 /// stack's bounds, for the debugger to show where each is.
 pub(crate) fn waiting() -> Vec<(u64, &'static str, usize, (usize, usize))> {
-    let ready: std::collections::HashSet<usize> =
+    let ready: std::collections::BTreeSet<usize> =
         queue().runnable.iter().copied().chain(waiting_next()).chain(waiting_local()).map(|t| t as usize).collect();
     let all: Vec<*mut Task> = tasks().iter().map(|&t| t as *mut Task).collect();
     let mut out = Vec::new();

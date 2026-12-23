@@ -5,7 +5,7 @@
 //! tasks that hold a lock: the rest cost a load.
 
 use super::Str;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -18,9 +18,9 @@ static MODE: AtomicU8 = AtomicU8::new(OFF);
 struct Graph {
     /// From each lock, those taken while it was held, with where each of
     /// the two was taken.
-    after: HashMap<usize, Vec<(usize, String, String)>>,
+    after: BTreeMap<usize, Vec<(usize, String, String)>>,
     /// The cycles said already, by their first edge.
-    said: HashSet<(usize, usize)>,
+    said: BTreeSet<(usize, usize)>,
     found: Vec<String>,
 }
 
@@ -98,7 +98,7 @@ pub(crate) fn taking(
 
 /// The edges from `from` to `to`, each in words.
 fn path(graph: &Graph, from: usize, to: usize) -> Option<Vec<String>> {
-    let (mut seen, mut left) = (HashSet::new(), vec![(from, Vec::new())]);
+    let (mut seen, mut left) = (BTreeSet::new(), vec![(from, Vec::new())]);
     while let Some((lock, way)) = left.pop() {
         if lock == to {
             return Some(way);

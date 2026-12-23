@@ -9,7 +9,7 @@
 use super::tasks::tools;
 use super::{Str, str_bytes};
 use expression::{Evaluator, Expr};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
@@ -143,10 +143,10 @@ struct LineValues {
     /// When the tool stops looking if it does not ask again: one that went
     /// away leaves the program as it was.
     until: std::time::Instant,
-    lines: HashMap<u32, Vec<(String, String)>>,
+    lines: BTreeMap<u32, Vec<(String, String)>>,
     /// The line each frame was at, and when each line was shown last.
-    at: HashMap<(u64, usize), u32>,
-    shown: HashMap<u32, std::time::Instant>,
+    at: BTreeMap<(u64, usize), u32>,
+    shown: BTreeMap<u32, std::time::Instant>,
 }
 
 static LINE_VALUES: Mutex<Option<LineValues>> = Mutex::new(None);
@@ -166,9 +166,9 @@ pub(crate) fn line_values_asked(file: &str) -> String {
     let values = looking.get_or_insert_with(|| LineValues {
         file: file.to_string(),
         until,
-        lines: HashMap::new(),
-        at: HashMap::new(),
-        shown: HashMap::new(),
+        lines: BTreeMap::new(),
+        at: BTreeMap::new(),
+        shown: BTreeMap::new(),
     });
     if values.file != file {
         values.file = file.to_string();

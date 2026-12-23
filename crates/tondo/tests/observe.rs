@@ -4725,8 +4725,9 @@ fn with_dumps_in(dir: &Path, place: Option<&str>, args: &[&str]) -> (String, Str
 /// Builds `source` as `name` in `dir`, and records and replays it with its
 /// dumps off and in a directory, which has the tools watch it, in each of
 /// the two: every replay goes to the end, where the program prints `last`,
-/// and writes all that the run wrote. What the order of locks shows is of the
-/// one that looks at it.
+/// and writes all that the run wrote, having made as many hash maps on the
+/// program's thread. What the order of locks shows is of the one that looks
+/// at it.
 fn replays_watched_or_not(dir: &Path, name: &str, source: &str, last: &str) {
     std::fs::write(dir.join(format!("{name}.to")), source).unwrap();
     let mut build = common::command(env!("CARGO_BIN_EXE_tondo"));
@@ -4736,6 +4737,11 @@ fn replays_watched_or_not(dir: &Path, name: &str, source: &str, last: &str) {
     let run = |mode: &str, place: &str| {
         let mut program = common::command(dir.join(name));
         program.current_dir(dir).env("TONDO_RT_SCHEDULE", "1f").env("TONDO_DUMP", place).env(mode, &calls);
+        // Its report of leaks says too when a tool made such a map.
+        program.env("TONDO_RT_CHECK_LEAKS", "1");
+        if place != "off" {
+            program.env("TONDO_WAKES", "1");
+        }
         let output = program.output().unwrap();
         let said = [&output.stdout, &output.stderr].map(|bytes| String::from_utf8_lossy(bytes).into_owned()).concat();
         said.lines().filter(|line| !line.contains("locks taken in orders")).map(|line| format!("{line}\n")).collect()
@@ -4849,6 +4855,40 @@ fn a_replay_reads_the_files_of_a_watch_in_the_same_order() {
          panic(\"the panic\")\n}}\n"
     );
     replays_watched_or_not(&dir, "dumps", &dumps, "watched\n");
+}
+
+/// Tokio takes from the keys of the thread's hash maps which branch of a
+/// `select!` goes first, and each map moves them: one that a tool made in the
+/// run or in the replay alone, as the order of locks and a crash's dump did,
+/// moved the calls of a server that started after it.
+#[test]
+fn a_replay_of_a_server_is_whole_after_the_tools_looked() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-served");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let serves = "import std.console\nimport std.http\nimport std.sync\nimport std.time\n\n\
+                  fn fetched(url: String): String {\n    match http.get(url) {\n        \
+                  ok(response) => response.text() ?? \"no text\"\n        err(error) => \"{error}\"\n    }\n}\n\n\
+                  fn serves(): !http.HttpError {\n    var app = http.App()\n    app.get(\n        \"/slow\",\n        \
+                  (_) {\n            time.sleep(time.milliseconds(2))\n            http.Reply.text(\"served\")\n        \
+                  },\n    )\n    let server = app.start()?\n    for round in 0..4 {\n        \
+                  var jobs: Array[Join[String]] = []\n        for _ in 0..4 {\n            \
+                  jobs.push(spawn fetched(\"{server.url()}/slow\"))\n        }\n        for job in jobs {\n            \
+                  console.println(\"{round} {job.wait()}\")\n        }\n    }\n    server.stop()\n    \
+                  console.println(\"stopped\")\n}\n\n";
+    let locks = format!(
+        "{serves}fn main(): !http.HttpError {{\n    let a = sync.Mutex(0)\n    let b = sync.Mutex(0)\n    \
+         a.update((_) {{ b.update((y) {{ y += 1 }}) }})\n    serves()?\n}}\n"
+    );
+    replays_watched_or_not(&dir, "locks", &locks, "stopped\n");
+    let dumps = format!(
+        "{serves}fn main() {{\n    defer {{\n        _ = within time.seconds(60) {{ serves() }}\n    }}\n    \
+         panic(\"the panic\")\n}}\n"
+    );
+    replays_watched_or_not(&dir, "dumps", &dumps, "stopped\n");
 }
 
 /// `tondo trace` reads the clock for its own events, among them how long a

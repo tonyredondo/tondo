@@ -53,11 +53,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "tondo_runtime::io::HELD",
         "it runs as a job of the host pool or on a thread of its own, or by a drain on the thread that ends the library, none of which has a task, and no call switches",
     ),
-    (
-        "tondo_runtime::diagnostics::serving::answer",
-        "RandomState>::new::KEYS",
-        "it runs on the thread that serves the tools, which has no task, as it checks, and no call switches",
-    ),
 ];
 
 /// The functions that may switch and whose address the runtime takes, as a

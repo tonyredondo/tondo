@@ -7,7 +7,7 @@
 //! that nothing claimed.
 
 use super::*;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 /// The events kept of each task, the last ones.
 const KEPT: usize = 16;
@@ -23,27 +23,29 @@ pub(crate) enum Did {
 }
 
 /// What each task did, with when, in the milliseconds of `millis`.
-type Log = HashMap<u64, VecDeque<(u64, Did)>>;
+type Log = BTreeMap<u64, VecDeque<(u64, Did)>>;
 
 static LOG: Mutex<Option<Log>> = Mutex::new(None);
 
 /// Keeps the tasks' waits and wakes from now on.
 pub(crate) fn start() {
-    *LOG.lock().unwrap_or_else(|e| e.into_inner()) = Some(HashMap::new());
+    *LOG.lock().unwrap_or_else(|e| e.into_inner()) = Some(BTreeMap::new());
     tools::listen(tools::WAKES, true);
 }
 
 /// How many frames of where a task parked are kept.
 const FRAMES: usize = 32;
 
+/// The system's tick, which a recording does not hold, as whether the waits
+/// are kept is of each run: read outside it, as this may come between a claim
+/// and its delivery, where a replay must not let another task run.
+fn tick() -> u64 {
+    let _outside = crate::replay::Outside::enter();
+    millis()
+}
+
 fn keep(task: u64, did: Did) {
-    // The system's tick, which a recording does not hold: read outside it,
-    // as this may come between a claim and its delivery, where a replay
-    // must not let another task run.
-    let at = {
-        let _outside = crate::replay::Outside::enter();
-        millis()
-    };
+    let at = tick();
     let mut log = LOG.lock().unwrap_or_else(|e| e.into_inner());
     let Some(log) = log.as_mut() else { return };
     let kept = log.entry(task).or_default();
@@ -85,7 +87,7 @@ pub(super) fn ended(task: u64) {
 /// What is kept of a task, the oldest first, with how many milliseconds
 /// ago.
 pub(crate) fn of(task: u64) -> Vec<(u64, Did)> {
-    let now = millis();
+    let now = tick();
     // A dump of a crash may come while this thread holds the log: it then
     // goes without it, rather than wait for itself.
     let Some(log) = (0..1000).find_map(|_| match LOG.try_lock() {

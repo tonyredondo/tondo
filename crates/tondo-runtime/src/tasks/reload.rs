@@ -40,7 +40,7 @@ pub(crate) fn wait_again(id: u64) -> bool {
 /// of C, or has ended.
 pub(crate) fn settled() -> bool {
     let callers: Vec<&InC> = CALLERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let ready: std::collections::HashSet<usize> =
+    let ready: std::collections::BTreeSet<usize> =
         queue().runnable.iter().copied().chain(waiting_next()).chain(waiting_local()).map(|t| t as usize).collect();
     let in_c = |task: *mut Task| matches!(bounds_of(task), Ok(Some(bounds)) if callers.iter().any(|c| c.calls_on(bounds).next().is_some()));
     tasks().iter().all(|&t| unsafe {

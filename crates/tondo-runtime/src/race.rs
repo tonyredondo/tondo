@@ -4,16 +4,16 @@
 //! with a value made from the old one. The cost is where the tests take locks;
 //! anywhere else it is a load.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 #[derive(Default)]
 struct Seen {
     /// Each cell: how many times it was written, and the last time.
-    cells: HashMap<usize, Cell>,
+    cells: BTreeMap<usize, Cell>,
     /// What each task read last of a cell: the cell's writes then, and where.
-    reads: HashMap<(u64, usize), (u64, Vec<usize>)>,
-    said: HashSet<String>,
+    reads: BTreeMap<(u64, usize), (u64, Vec<usize>)>,
+    said: BTreeSet<String>,
 }
 
 #[derive(Default)]

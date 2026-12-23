@@ -1416,8 +1416,8 @@ pub unsafe extern "C" fn tondo_rt_dump_table(raw: *mut Raw) {
 
 /// The bindings of each function, by its number, as `tondo_rt_dump_table`
 /// has them, which only a dump reads.
-pub(super) fn dump_functions() -> std::collections::HashMap<usize, DumpFunction> {
-    let mut functions: std::collections::HashMap<usize, DumpFunction> = Default::default();
+pub(super) fn dump_functions() -> std::collections::BTreeMap<usize, DumpFunction> {
+    let mut functions: std::collections::BTreeMap<usize, DumpFunction> = Default::default();
     let raw = DUMP_TABLE.load(Ordering::Relaxed);
     if raw.is_null() {
         return functions;

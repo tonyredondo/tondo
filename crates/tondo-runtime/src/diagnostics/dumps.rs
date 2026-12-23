@@ -262,7 +262,7 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
             contexts: Vec::new(),
             values: (Vec::new(), Some(crate::debugger::Missing::LeftOut(why))),
             objects: None,
-            ready: std::collections::HashMap::new(),
+            ready: std::collections::BTreeMap::new(),
             scheduler: None,
             unread: Vec::new(),
         };
@@ -320,7 +320,7 @@ struct Gathered {
     contexts: Vec<String>,
     values: (Vec<String>, Option<crate::debugger::Missing>),
     objects: Option<crate::heap::Objects>,
-    ready: std::collections::HashMap<u64, crate::tasks::views::Ready>,
+    ready: std::collections::BTreeMap<u64, crate::tasks::views::Ready>,
     /// None when a lock the tasks are read with stayed held, which the
     /// counters take too.
     scheduler: Option<String>,
@@ -1123,7 +1123,7 @@ pub unsafe extern "C" fn tondo_rt_dump_to(path: *const std::ffi::c_char, pc: usi
 /// described once: `"number": [["name", "value"], ...]`.
 #[derive(Default)]
 pub(crate) struct Labels {
-    pub(super) described: std::collections::HashSet<u32>,
+    pub(super) described: std::collections::BTreeSet<u32>,
     pub(crate) json: String,
 }
 
@@ -1145,7 +1145,7 @@ impl Labels {
 /// The frames a document refers to by address, each described once.
 #[derive(Default)]
 pub(crate) struct Frames {
-    pub(super) described: std::collections::HashSet<usize>,
+    pub(super) described: std::collections::BTreeSet<usize>,
     pub(crate) json: String,
 }
 

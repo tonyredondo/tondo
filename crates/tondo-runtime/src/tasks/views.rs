@@ -6,7 +6,7 @@
 
 use super::checker::{Look, Place, looked};
 use super::*;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
 /// Looks a dump on demand takes, a millisecond apart, before it says that a
@@ -93,7 +93,7 @@ pub(crate) fn viewed(
     timed: bool,
     unmoved: &[(usize, u64)],
     panicked: bool,
-) -> (HashMap<u64, Ready>, String) {
+) -> (BTreeMap<u64, Ready>, String) {
     let look = looked();
     let judged = if panicked { JUDGED.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { Vec::new() };
     let now = workers::nanos();
@@ -103,7 +103,7 @@ pub(crate) fn viewed(
     // the world sees may end meanwhile.
     let alive = tasks();
     let id = |task: *mut Task| alive.iter().any(|&t| t as *mut Task == task).then(|| unsafe { (*task).id });
-    let mut ready = HashMap::new();
+    let mut ready = BTreeMap::new();
     for &(task, place) in &look.ready {
         let (name, worker) = match place {
             Place::Next(slot) => ("next", Some(slot)),

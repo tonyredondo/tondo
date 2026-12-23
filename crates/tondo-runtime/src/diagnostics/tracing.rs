@@ -8,7 +8,7 @@ use super::*;
 pub(super) struct Session {
     pub(super) stream: UnixStream,
     pub(super) fd: i32,
-    pub(super) described: std::collections::HashSet<usize>,
+    pub(super) described: std::collections::BTreeSet<usize>,
 }
 
 pub(super) static SESSION: Mutex<Option<Session>> = Mutex::new(None);

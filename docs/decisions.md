@@ -15949,3 +15949,35 @@ The report says the same of any rule broken: how many workers were called
 and are not back, whether a worker at rest was to wake for the timer that
 is due, and that the main thread left as the program ended, which was
 missing from its list of workers.
+
+## A tool keeps what it knows in ordered maps
+
+The replay of a program that took one lock while it held another, and then
+served HTTP, stopped in the middle: "the program calls `recv` where the
+recording has `shutdown`". The Rust library asks the system once for the
+keys of a thread's hash maps and adds one to them for each map made, and
+Tokio takes from those same keys which branch of a `select!` goes first. The graph of
+the order of locks, which a recording does not keep, made its maps in the
+replay alone, and so did a crash's dump in the run alone: each moved the
+calls of every server after it, though nothing had walked the map.
+
+What the tools make on the program's thread, as the graph of locks, the
+waits and wakes, the dumps, the views of the tasks, the trace, the races
+and the debugger, is in ordered maps, which take no key. The rule is wider
+than the order of a walk: a tool that may look in a run and not in its
+replay makes no hash map with random keys there at all.
+
+A recording keeps, as the main task ends, the keys its thread would give
+to one map more. Where the tests ask for the report of leaks, a replay
+that would give others says that a tool made a hash map; the cases'
+replays, which keep the waits and wakes though their runs do not,
+and the tests that replay with the tools and without them fail then.
+
+The addresses of a replay are not those of its run, as the system places
+the memory of each. What goes in the order of addresses, as the
+collector's cells, may then go in another order in the replay.
+
+- A fixed key for the maps of the tools was not taken: an ordered map asks
+  for nothing to remember where one is made, and none of them is large.
+- Refusing hash maps in the whole runtime, with a lint, was not taken:
+  those the program's own work makes are the same in both.
