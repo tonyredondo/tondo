@@ -100,7 +100,17 @@ impl<'a> Checker<'a> {
         }
         for &local in &cx.named {
             let hir::Local { name, span, .. } = &cx.locals[local.0 as usize];
-            if cx.reads.contains(&local) || name == "self" || !name.starts_with(char::is_alphabetic) {
+            if cx.reads.contains(&local) || name == "self" {
+                continue;
+            }
+            // `_job` says that nobody reads it, not that its failure is lost.
+            let ty = cx.locals[local.0 as usize].ty;
+            if !params.contains(&local) && self.holds_failing_task(ty) {
+                let message = self.unread_task(name, ty);
+                self.diags.warning("W1002", *span, message);
+                continue;
+            }
+            if !name.starts_with(char::is_alphabetic) {
                 continue;
             }
             if params.contains(&local) {
@@ -109,17 +119,11 @@ impl<'a> Checker<'a> {
                 );
                 self.diags.warning("W1003", *span, message);
                 self.diags.fix(format!("rename it `_{name}`"), false, vec![(*span, format!("_{name}"))]);
-            } else if let TyKind::Handle(Handle::Join, result) = *self.types.kind(cx.locals[local.0 as usize].ty) {
-                // `_` would wait for the task at once, and `_name` hide its
-                // failure.
-                let message = match self.must_use(result) {
-                    true => format!(
-                        "`{name}` is never used, so its task is waited for when the block ends, and nothing reads its failure: wait for it where it should end, as `{name}.wait()?`, or drop the failure on purpose with `_ = {name}.wait()`"
-                    ),
-                    false => format!(
-                        "`{name}` is never used, so its task is waited for when the block ends: wait for it where it should end, as `{name}.wait()`, or write `_{name}` to wait at the block's end"
-                    ),
-                };
+            } else if let TyKind::Handle(Handle::Join, _) = self.types.kind(ty) {
+                // `_` would wait for the task at once.
+                let message = format!(
+                    "`{name}` is never used, so its task is waited for when the block ends: wait for it where it should end, as `{name}.wait()`, or write `_{name}` to wait at the block's end"
+                );
                 self.diags.warning("W1002", *span, message);
             } else {
                 let message = format!(
@@ -129,6 +133,53 @@ impl<'a> Checker<'a> {
                 self.diags.fix(format!("rename it `_{name}`"), false, vec![(*span, format!("_{name}"))]);
             }
         }
+    }
+
+    /// Whether a binding holds a task that may fail: its `Join`, alone or in
+    /// an array, a tuple or an option.
+    fn holds_failing_task(&mut self, ty: Ty) -> bool {
+        match self.types.kind(self.types.repr(ty)).clone() {
+            TyKind::Handle(Handle::Join, result) => self.loses_failure(result),
+            TyKind::Array(element) | TyKind::Option(element) => self.holds_failing_task(element),
+            TyKind::Tuple(items) => items.into_iter().any(|item| self.holds_failing_task(item)),
+            _ => false,
+        }
+    }
+
+    /// W1002 of a binding that holds a task that may fail, by what waits for
+    /// it: `_` would wait at once, and `_name` hide the failure.
+    fn unread_task(&mut self, name: &str, ty: Ty) -> String {
+        let unknown = self.where_result(ty);
+        let join = |ty: &Ty| matches!(self.types.kind(*ty), TyKind::Handle(Handle::Join, _));
+        let together = match self.types.kind(ty) {
+            TyKind::Array(element) => join(element),
+            TyKind::Tuple(items) => items.iter().all(join),
+            _ => false,
+        };
+        let (tasks, failures) = match join(&ty) {
+            true => ("its task is", "its failure"),
+            false => ("its tasks are", "their failures"),
+        };
+        let ways = match (join(&ty), together, unknown.is_empty()) {
+            (true, _, true) => format!(
+                "wait for it where it should end, as `{name}.wait()?`, or drop the failure on purpose with `_ = {name}.wait()`"
+            ),
+            (true, _, false) => {
+                format!("return `{name}.wait()`, or drop the failure on purpose with `_ = {name}.wait()`")
+            }
+            (_, true, true) => format!(
+                "wait for them where they should end, as `{name}.waitOrCancel()?`, or drop the failures on purpose with `_ = {name}.wait()`"
+            ),
+            (_, true, false) => {
+                format!("return `{name}.wait()`, or drop the failures on purpose with `_ = {name}.wait()`")
+            }
+            _ => format!(
+                "wait for each where it should end, or drop the failures on purpose with `_ = {name}`, which waits there"
+            ),
+        };
+        format!(
+            "`{name}` is never used, so {tasks} waited for when the block ends, and nothing reads {failures}{unknown}: {ways}"
+        )
     }
 
     // ---- statements ------------------------------------------------------
@@ -579,6 +630,9 @@ impl<'a> Checker<'a> {
                     self.diags.error("E1109", stmt.span, "a binding must be initialized where it is declared");
                     return None;
                 };
+                if let ast::PatternKind::Wildcard = pattern.kind {
+                    self.waited_at_once(value, "let _ =");
+                }
                 let value = self.expr(cx, value, declared);
                 let value = match declared {
                     Some(declared) => self.coerce(value, declared),
@@ -619,11 +673,7 @@ impl<'a> Checker<'a> {
                 Some(hir::Stmt::Expr(self.spawn_detached(cx, call, *span, true)))
             }
             ast::StmtKind::Discard(value) => {
-                // `_ = spawn f()` waits for the task here (11.9).
-                if let ast::ExprKind::Spawn(_, false) = value.kind {
-                    let message = "the task is waited for here, at once, as `_ =` drops its `Join`: keep its `Join` to run it beside the rest, as `let job = spawn ...`, and wait for it where it should have ended";
-                    self.diags.warning("W1026", value.span, message);
-                }
+                self.waited_at_once(value, "_ =");
                 let value = self.expr(cx, value, None);
                 cx.diverged |= value.ty == Ty::NEVER;
                 Some(hir::Stmt::Expr(value))
@@ -649,7 +699,7 @@ impl<'a> Checker<'a> {
                 self.dropped_value(written, &value, TurnHint::None);
                 // Only a result must be used: it may be a failure the
                 // program has to see (11.9).
-                if self.must_use(value.ty) {
+                if self.loses_failure(value.ty) && !self.said_to_do_nothing(&value) {
                     self.dropped_results(&value);
                     let start = Span::new(value.span.start, value.span.start);
                     let end = Span::new(value.span.end, value.span.end);
@@ -2366,11 +2416,12 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether an array, a tuple or an option holds results that may be
+    /// Whether a collection, a tuple or an option holds results that may be
     /// failures, which a statement cannot drop either (11.9).
     pub(super) fn holds_results(&self, ty: Ty) -> bool {
         match self.types.kind(self.types.repr(ty)) {
-            TyKind::Array(element) | TyKind::Option(element) => self.must_use(*element),
+            TyKind::Array(element) | TyKind::Deque(element) | TyKind::Option(element) => self.must_use(*element),
+            TyKind::Map(key, value) => self.must_use(*key) || self.must_use(*value),
             // A task's `Join`, whose failure nothing else would read.
             TyKind::Handle(Handle::Join, result) => self.must_use(*result),
             TyKind::Tuple(items) => items.iter().any(|&item| self.must_use(item)),
@@ -2378,11 +2429,63 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether dropping a value may lose a failure (11.9): of a result that
+    /// can fail, or of a type parameter, which a result may be where the
+    /// body is used.
+    pub(super) fn loses_failure(&mut self, ty: Ty) -> bool {
+        self.must_use(ty) || self.unknown_result(ty).is_some()
+    }
+
+    /// Whether `E1306` was just told of a value of a type parameter, written
+    /// with no call, which one error is enough for.
+    pub(super) fn said_to_do_nothing(&self, value: &hir::Expr) -> bool {
+        !self.must_use(value.ty)
+            && self.diags.list.last().is_some_and(|d| d.code == Some("E1306") && d.span == Some(value.span))
+    }
+
+    /// The type parameter that a value is, or that a `Join`, an array or a
+    /// tuple of it holds, when a result can be its argument.
+    fn unknown_result(&mut self, ty: Ty) -> Option<Ty> {
+        let parts = match self.types.kind(self.types.repr(ty)) {
+            TyKind::Param(_) => return self.result_can_be(ty, 0).then_some(ty),
+            TyKind::Array(part) | TyKind::Handle(Handle::Join, part) => vec![*part],
+            TyKind::Tuple(items) => items.clone(),
+            _ => return None,
+        };
+        parts.into_iter().find_map(|part| self.unknown_result(part))
+    }
+
+    /// When a value that may be a failure is one: ` where `T` is a result`
+    /// for one of a type parameter, and nothing for a result.
+    pub(super) fn where_result(&mut self, ty: Ty) -> String {
+        match self.unknown_result(ty).filter(|_| !self.must_use(ty)) {
+            Some(param) => format!(" where {} is a result", self.display(param)),
+            None => String::new(),
+        }
+    }
+
+    /// W1026: `_ = spawn f()`, or `let _ =`, waits for the task there (11.9).
+    fn waited_at_once(&mut self, value: &ast::Expr, drops: &str) {
+        if let ast::ExprKind::Spawn(_, false) = value.kind {
+            let message = format!(
+                "the task is waited for here, at once, as `{drops}` drops its `Join`: keep its `Join` to run it beside the rest, as `let job = spawn ...`, and wait for it where it should have ended"
+            );
+            self.diags.warning("W1026", value.span, message);
+        }
+    }
+
     /// E1303: a value that is or holds results, dropped. A `wait()` of
     /// tasks that can fail is told how to pass the first failure on.
     pub(super) fn dropped_results(&mut self, value: &hir::Expr) {
         let ty = self.display(value.ty);
-        let message = if !self.holds_results(value.ty) {
+        let unknown = self.where_result(value.ty);
+        let message = if !unknown.is_empty() {
+            let may = match self.types.param(value.ty) {
+                Some(_) => "may be a failure",
+                None => "may hold failures",
+            };
+            format!("a value of type {ty} is not used, and it {may}{unknown}: return it, or discard it with `_ = ...`")
+        } else if !self.holds_results(value.ty) {
             format!(
                 "a value of type {ty} is not used; pass a failure on with `?`, handle it with `match`, or discard it with `_ = ...`"
             )

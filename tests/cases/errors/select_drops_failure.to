@@ -1,0 +1,50 @@
+// An arm of `select` whose operation may fail names what it gives or drops
+// it with `let _ =` (11.9): the task that wins, the next of a group and what
+// a channel of results gives. One whose operation cannot fail says nothing.
+
+fn save(n: Int): Int ! String {
+    if n == 0 {
+        fail "nothing to save"
+    }
+    n
+}
+
+fn count(n: Int): Int {
+    n
+}
+
+fn dropped(items: Receiver[Int ! String]) {
+    var group = Group[Int ! String]()
+    let job = spawn save(1)
+    select {
+        job.wait() => {}
+        group.next() => {}
+        items.receive() => {}
+    }
+}
+
+fn said(items: Receiver[Int ! String]): Int {
+    let job = spawn save(1)
+    let other = spawn save(2)
+    select {
+        let _ = job.wait() => 0
+        let result = other.wait() => result ?? 0
+        let _ = items.receive() => 0
+    }
+}
+
+fn sure(items: Receiver[Int]) {
+    var group = Group[Int]()
+    let job = spawn count(1)
+    select {
+        job.wait() => {}
+        group.next() => {}
+        items.receive() => {}
+    }
+}
+
+fn main() {}
+
+// expect-error: E1303 the result of this arm, of type `Int ! String`, may be a failure, and nothing reads it: name it, as `let result = job.wait() => ...`, or discard it with `let _ = job.wait() => ...`
+// expect-error: E1303 the result of this arm, of type `(Int ! String)?`, may be a failure, and nothing reads it: name it, as `let result = group.next() => ...`, or discard it with `let _ = group.next() => ...`
+// expect-error: E1303 or discard it with `let _ = items.receive() => ...`

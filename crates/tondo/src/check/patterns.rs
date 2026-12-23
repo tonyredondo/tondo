@@ -406,6 +406,9 @@ impl<'a> Checker<'a> {
                         }
                         pattern
                     });
+                    if valid && pattern.is_none() {
+                        self.arm_drops(&operation);
+                    }
                     let body = self.arm_body(cx, &arm.body, &mut result, arms_want);
                     out.push(hir::SelectArm { operation, pattern, body });
                 }
@@ -420,6 +423,23 @@ impl<'a> Checker<'a> {
         let all_diverge = out.iter().map(|a| &a.body).chain(otherwise.as_ref()).all(|b| b.ty == Ty::NEVER);
         let ty = if all_diverge { Ty::NEVER } else { result.unwrap_or(Ty::UNIT) };
         Self::mk(hir::ExprKind::Select(out, otherwise.map(Box::new)), ty, span)
+    }
+
+    /// E1303: an arm of `select` that says nothing of what its operation
+    /// gives, which may be a failure (11.9).
+    fn arm_drops(&mut self, operation: &hir::Expr) {
+        if !self.loses_failure(operation.ty) {
+            return;
+        }
+        let written = self.sources.slice(operation.span).to_string();
+        let message = format!(
+            "the result of this arm, of type {}, may be a failure{}, and nothing reads it: name it, as `let result = {written} => ...`, or discard it with `let _ = {written} => ...`",
+            self.display(operation.ty),
+            self.where_result(operation.ty),
+        );
+        self.diags.error("E1303", operation.span, message);
+        let start = Span::new(operation.span.start, operation.span.start);
+        self.diags.fix("discard it with `let _ = ...`", false, vec![(start, "let _ = ".into())]);
     }
 
     pub(super) fn pattern_error(&mut self, span: Span, message: String) -> hir::Pattern {

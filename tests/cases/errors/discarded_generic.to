@@ -1,0 +1,143 @@
+// A value of a type parameter may be a failure where the body is used with a
+// result, so the body cannot drop it in silence (11.9): alone, or in a
+// `Join`, an array or a tuple, as a statement, at the end of a block or in an
+// arm of `select`. `_ =` says it is meant, whatever the type.
+
+fn call[T](f: fn(): T) {
+    f()
+}
+
+fn callAll[T](f: fn(): Array[T], g: fn(): (Int, T)) {
+    f()
+    g()
+}
+
+fn start[T](f: fn(): T) {
+    spawn f()
+}
+
+fn letGo[T](f: fn(): T) {
+    spawn detached f()
+}
+
+fn waited[T](f: fn(): T) {
+    let job = spawn f()
+    job.wait()
+}
+
+fn joined[T](f: fn(): Join[T]) {
+    f()
+}
+
+fn atTheEnd[T](ready: Bool, f: fn(): T) {
+    if ready {
+        f()
+    }
+    match ready {
+        true => f()
+        false => {}
+    }
+}
+
+fn each(times: Array[Int], f: fn(Int)) {
+    for n in times {
+        f(n)
+    }
+}
+
+fn inAClosure[T](times: Array[Int], f: fn(Int): T) {
+    each(times, n => f(n))
+}
+
+fn chosen[T](f: fn(): T) {
+    let job = spawn f()
+    select {
+        job.wait() => {}
+    }
+}
+
+type Box[T] = {
+    make: fn(): T
+}
+
+fn Box[T].run(self) {
+    (self.make)()
+}
+
+trait Again {
+    fn again(self): Self
+
+    fn twice(self) {
+        self.again()
+    }
+}
+
+impl[T, E] Again for T ! E {
+    fn again(self): Self {
+        self
+    }
+}
+
+// A bound that a result meets leaves the parameter one that may fail.
+fn shown[T: Display + Again](f: fn(): T) {
+    f()
+}
+
+// A value with no call is told once, as one that does nothing.
+fn bare[T](value: T) {
+    value
+}
+
+// Left out: what no result can be, by a bound or by being called, an option
+// of a `T`, and a type that holds one.
+trait Named {
+    fn name(self): String
+}
+
+impl[T: Number] Named for T {
+    fn name(self): String {
+        "a number"
+    }
+}
+
+type Held[T] = {
+    value: T
+}
+
+fn named[T: Named](f: fn(): T) {
+    f()
+}
+
+fn called[F: Call[fn(): Int]](f: fn(): F) {
+    f()
+}
+
+fn maybe[T](f: fn(): T?, items: Receiver[T]) {
+    f()
+    select {
+        items.receive() => {}
+    }
+}
+
+fn held[T](f: fn(): Held[T], g: fn(): Array[T?]) {
+    f()
+    g()
+}
+
+fn main() {}
+
+// expect-error: E1303 a value of type `T` is not used, and it may be a failure where `T` is a result: return it, or discard it with `_ = ...`
+// expect-error: E1303 a value of type `Array[T]` is not used, and it may hold failures where `T` is a result: return it, or discard it with `_ = ...`
+// expect-error: E1303 a value of type `(Int, T)` is not used, and it may hold failures where `T` is a result
+// expect-error: E1303 the task of `f` may fail where `T` is a result, and nothing will read its failure: keep its `Join`, as `let job = spawn f()`, and at the end return `job.wait()`, or discard the failure with `_ = job.wait()`
+// expect-error: E1303 the task of `f` may fail where `T` is a result, and nothing will read its failure: discard it on purpose with `_ = spawn detached ...`
+// expect-error: E1303 a value of type `T` is not used
+// expect-error: E1303 a value of type `Join[T]` is not used, and it may hold failures where `T` is a result
+// expect-error: E1303 a value of type `T` is not used
+// expect-error: E1303 a value of type `T` is not used
+// expect-error: E1303 a value of type `T` is not used, and it may be a failure where `T` is a result: return it, or discard it with `(n) { _ = ... }`
+// expect-error: E1303 the result of this arm, of type `T`, may be a failure where `T` is a result, and nothing reads it: name it, as `let result = job.wait() => ...`, or discard it with `let _ = job.wait() => ...`
+// expect-error: E1303 a value of type `T` is not used
+// expect-error: E1303 a value of type `Self` is not used, and it may be a failure where `Self` is a result
+// expect-error: E1303 a value of type `T` is not used
+// expect-error: E1306 this value does nothing

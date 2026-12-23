@@ -12,7 +12,7 @@ impl<'a> Checker<'a> {
         // Where nothing is expected, a value is dropped, unless it is a
         // result the program has to see (11.9).
         if expected == Ty::UNIT && value.ty != Ty::NEVER && !self.types.has_error(value.ty) {
-            if self.must_use(value.ty) {
+            if self.loses_failure(value.ty) && !self.said_to_do_nothing(&value) {
                 if let hir::ExprKind::Recover(..) = value.kind {
                     let message = format!(
                         "what `recover` gives, of type {}, is not used; read it with `match`, `?? fallback` or `.isErr()`, or discard it with `_ = ...`",

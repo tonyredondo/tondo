@@ -16667,3 +16667,51 @@ one more `--fuzz-timeout` for each input that hangs.
 
 `a_fuzz_input_late_twice_is_not_what_hangs` and
 `a_fuzz_input_whose_process_stood_still_is_not_late` hold it.
+
+## A failure is let go in words, in a `select`, a generic body and a map too
+
+An error disposed of without a word depended on how it was written: a
+`job.wait()` as a statement was refused, and the same one as an arm of
+`select` was not. The maintainer approved six points (decision 479), after a
+prototype that printed each place they reach in the library, the cases, the
+examples, the benchmarks, the models and the documentation. It found none to
+change.
+
+- An arm of `select` whose operation may fail has a pattern, or is `E1303`.
+  `let _ =` discards what it gives, and changes nothing of when a task runs.
+- A binding that holds a task that may fail and is never read warns
+  (`W1002`) whatever its name, so `_job` as `job`, alone or in an array, a
+  tuple or an option. It is a warning, as the work does get done. A value
+  that is no task keeps `_value`: its name says that nobody reads it. A
+  parameter keeps `_job`, as its signature may be imposed.
+- `job.detach()` is enough to say that a failure is meant to be lost.
+- A generic body that drops a `T`, or a `Join`, an array or a tuple of it, is
+  `E1303` where it is written, whatever its uses give it.
+- A map and a deque of results are refused as an array of them is. A record
+  or an enum that holds them is dropped as any value: it has a name, and may
+  be the history of what failed, or what a method gives to go on with.
+- `let _ = spawn f()` warns as `_ = spawn f()` does (`W1026`).
+
+The generic rule could have been carried to each use instead, refusing
+`discard(failOne)` and leaving `discard(sure)`. The prototype did it, through
+closures, recursion and the methods of traits. It was not chosen: its error
+would be read by the caller, who may not be able to change the body; a change
+inside a public function would break its callers, with nothing in its
+signature to say so; and it needs an answer to how a body says that the drop
+is meant, which `_ = f()` is already, right for every `T`. Its price is that
+a body used only with what cannot fail writes `_ =` too.
+
+It leaves out `T?`, so that `self.items.remove(key)` in a container stays as
+it is, and a parameter that no result can be: one that is called, or bound by
+a trait that no result has, as `T: Number`. Which those are is known, since
+only the module of a trait can implement it for a result (12.6).
+
+In a generic body the unread `_job` and the arm of `select` follow the same
+reading: a `Join[T]` is a task that may fail, and a `T` a result that may.
+
+An arrow's body is one expression, so `_ =` does not parse there: what an
+error says of a value that an arrow drops, and its repair, write the block,
+`(n) { _ = f(n) }`.
+
+A set of results, and a `Group` never waited for whose tasks may fail, still
+lose their failures without a word.

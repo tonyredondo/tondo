@@ -2802,3 +2802,81 @@ fn each_repeated_constant_key_names_the_first_occurrence() {
         }
     }
 }
+
+/// Each repair of a failure dropped in silence (language 11.9) compiles, in a
+/// statement, a closure's arrow, an arm of `match` or `select` and a loop,
+/// and says that the drop is meant: nothing is told of the program after it.
+#[test]
+fn the_repairs_of_a_dropped_failure_compile() {
+    let dir = scratch("dropped-failures");
+    let mut source = r#"import std.console
+
+fn save(n: Int): Int ! String {
+    if n == 0 {
+        fail "nothing to save"
+    }
+    n
+}
+
+fn each(f: fn(Int)) {
+    f(1)
+}
+
+fn run[T](ready: Bool, f: fn(): T) {
+    f()
+    each(_ => f())
+    match ready {
+        true => f()
+        false => {}
+    }
+    for _ in 0..2 {
+        spawn f()
+    }
+    let job = spawn f()
+    select {
+        job.wait() => {}
+    }
+}
+
+fn main() {
+    [1: save(1)]
+    let job = spawn save(0)
+    select {
+        job.wait() => console.println("saved or not")
+    }
+    each(n => save(n))
+    run(true, () => save(0))
+    run(false, () => 1)
+}
+"#
+    .to_string();
+    std::fs::write(dir.join("dropped.to"), &source).unwrap();
+    let (report, status) = json(&dir, &["check", "--json", "dropped.to"]);
+    assert_eq!(status, 1, "{report}");
+    let mut edits = Vec::new();
+    let mut errors = 0;
+    for told in report["diagnostics"].as_array().unwrap() {
+        errors += usize::from(told["code"] == "E1303");
+        // The one in the loop is mended by the repair of its `W1013`.
+        let mends =
+            |fix: &&Value| ["discard it", "launch it"].iter().any(|t| fix["title"].as_str().unwrap().starts_with(t));
+        let Some(fix) = told["fixes"].as_array().unwrap().iter().find(mends) else {
+            assert!(told["message"].as_str().unwrap().contains("keep its `Join`"), "{told}");
+            continue;
+        };
+        for edit in fix["edits"].as_array().unwrap() {
+            let at = |end: &str| edit["range"][end]["byte"].as_u64().unwrap() as usize;
+            edits.push((at("start"), at("end"), edit["replacement"].as_str().unwrap().to_string()));
+        }
+    }
+    assert_eq!(errors, 8, "{report}");
+    edits.sort();
+    for (start, end, text) in edits.iter().rev() {
+        source.replace_range(*start..*end, text);
+    }
+    std::fs::write(dir.join("dropped.to"), &source).unwrap();
+    let (report, status) = json(&dir, &["check", "--json", "dropped.to"]);
+    assert_eq!((status, report["diagnostics"].as_array().unwrap().len()), (0, 0), "{source}\n{report}");
+    let (stdout, stderr, status) = tondo(&dir, &["run", "dropped.to"]);
+    assert_eq!((status, stdout.as_str()), (0, "saved or not\n"), "{stderr}");
+}

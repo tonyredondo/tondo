@@ -400,7 +400,7 @@ impl<'a> Checker<'a> {
             return false;
         }
         if value.ty != Ty::STRING {
-            if plain && !self.must_use(value.ty) {
+            if plain && !self.loses_failure(value.ty) {
                 self.dropped_result(call, value, turn);
             }
             return false;
@@ -799,11 +799,35 @@ impl<'a> Checker<'a> {
             cx.arrow_body = arrow;
             cx.arrow_head = head.filter(|_| plain);
             cx.cleanup = deferred;
+            let told = this.diags.list.len();
             let block = this.block(cx, closure_body, success);
+            if arrow {
+                this.discards_in_a_block(closure_params, span, closure_body.span, told);
+            }
             this.changed_capture(cx, closure_body.span);
             block
         };
         self.closure_with(cx, (closure_params, closure_result), expected, kind, span, body)
+    }
+
+    /// An arrow's body is one expression (11.8), so what was told of it since
+    /// `told` discards it in a block: `n => f(n)` is `(n) { _ = f(n) }`.
+    fn discards_in_a_block(&mut self, params: &[ast::ClosureParam], closure: Span, body: Span, told: usize) {
+        let names: Vec<&str> = params.iter().map(|p| p.name.name.as_str()).collect();
+        let head = format!("({})", names.join(", "));
+        for said in self.diags.list[told..].iter_mut().filter(|d| d.span == Some(body)) {
+            for discard in ["_ = ...", "_ = spawn detached ..."] {
+                said.message = said.message.replace(&format!("`{discard}`"), &format!("`{head} {{ {discard} }}`"));
+            }
+            for fix in &mut said.fixes {
+                if matches!(fix.edits.as_slice(), [(at, text)] if at.start == body.start && text == "_ = ") {
+                    fix.title = format!("discard it with `{head} {{ _ = ... }}`");
+                    let end = Span::new(body.end, body.end);
+                    fix.edits =
+                        vec![(Span::new(closure.start, body.start), format!("{head} {{ _ = ")), (end, " }".into())];
+                }
+            }
+        }
     }
 
     /// A closure whose body `check_body` checks in the closure's context,
@@ -1186,7 +1210,7 @@ impl<'a> Checker<'a> {
     /// which waits for it at its end.
     pub(super) fn spawn_statement(&mut self, cx: &mut FnCx, call: &ast::Expr) -> hir::Stmt {
         let join = self.expr(cx, call, None);
-        let fails = self.must_use(join.ty);
+        let fails = self.loses_failure(join.ty);
         // In a loop the block is the iteration, so the tasks would run one
         // at a time: almost never what a loop that spawns wants.
         if !cx.loops.is_empty() {
@@ -1204,7 +1228,7 @@ impl<'a> Checker<'a> {
             }
         }
         if fails {
-            self.failure_lost(call, false);
+            self.failure_lost(call, join.ty, false);
         }
         let local = self.hidden_local(cx, join.ty);
         hir::Stmt::Let(local, join)
@@ -1218,9 +1242,9 @@ impl<'a> Checker<'a> {
         if join.ty == Ty::ERROR {
             return join;
         }
-        if !discarded && self.must_use(join.ty) {
+        if !discarded && self.loses_failure(join.ty) {
             let written = ast::Expr { kind: call.kind.clone(), span };
-            self.failure_lost(&written, true);
+            self.failure_lost(&written, join.ty, true);
         }
         // Detachment belongs to the spawn itself, before it can wait
         // for a place under tasks.limit (11.17).
@@ -1231,7 +1255,7 @@ impl<'a> Checker<'a> {
 
     /// E1303: a task that can fail, whose `Join` is dropped where it is
     /// made, so that nothing would read its failure (11.9).
-    fn failure_lost(&mut self, spawned: &ast::Expr, detached: bool) {
+    fn failure_lost(&mut self, spawned: &ast::Expr, join: Ty, detached: bool) {
         let call = match &spawned.kind {
             ast::ExprKind::Spawn(call, _) => &**call,
             _ => spawned,
@@ -1246,7 +1270,15 @@ impl<'a> Checker<'a> {
         };
         let task = name.map_or("the task".to_string(), |name| format!("the task of `{name}`"));
         let text = self.sources.file_of(call.span.start).slice(call.span).to_string();
+        let unknown = self.where_result(join);
         let message = match detached {
+            // A `T` has no failure to pass on or to handle here.
+            false if !unknown.is_empty() => format!(
+                "{task} may fail{unknown}, and nothing will read its failure: keep its `Join`, as `let job = spawn {text}`, and at the end return `job.wait()`, or discard the failure with `_ = job.wait()`"
+            ),
+            true if !unknown.is_empty() => format!(
+                "{task} may fail{unknown}, and nothing will read its failure: discard it on purpose with `_ = spawn detached ...`"
+            ),
             false => format!(
                 "{task} may fail, and nothing will read its failure: keep its `Join` and wait for it, as `let job = spawn {text}` and later `job.wait()?`, or handle the failure in the task"
             ),

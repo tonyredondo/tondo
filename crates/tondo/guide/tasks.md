@@ -89,8 +89,11 @@ fn main() {
 A task that can fail is not dropped where it is made: nothing would read
 its failure. Keep its `Join` and wait for it, `job.wait()?`, or handle the
 failure in the task; `spawn detached` of such a call needs `_ =` before it,
-to say the failure is dropped on purpose. `_ = spawn f()` is no way out: it
-drops the `Join` at once, so it waits for the task right there (`W1026`).
+to say the failure is dropped on purpose. `_ = spawn f()` is no way out, nor
+is `let _ = spawn f()`: it drops the `Join` at once, so it waits for the task
+right there (`W1026`). `let _job = spawn f()` does not drop the failure
+either, and warns (`W1002`): `_ = job.wait()` does, where the work must be
+done, and `job.detach()`, which lets the task go.
 
 ```tondo error E1303
 type Order = {

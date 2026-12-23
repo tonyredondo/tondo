@@ -8,6 +8,18 @@ fn risky(): Int ! Problem { 1 }
 
 fn maybe(): Int? { none }
 
+fn each(f: fn(Int)) {
+    f(1)
+}
+
+// An arrow's body is one expression, so what it drops is discarded in a block.
+fn arrows() {
+    each(_ => risky())
+    each(n => spawn detached riskyWith(n))
+}
+
+fn riskyWith(n: Int): Int ! Problem { n }
+
 // An option that nobody reads is no failure: it warns as any value that a
 // call with no effect gives.
 fn main() {
@@ -19,3 +31,5 @@ fn main() {
 
 // expect-error: E1303 a value of type `Int ! Problem` is not used; pass a failure on with `?`, handle it with `match`, or discard it with `_ = ...`
 // expect-warning: W1018 nothing uses what this call gives
+// expect-error: E1303 pass a failure on with `?`, handle it with `match`, or discard it with `(_) { _ = ... }`
+// expect-error: E1303 or discard it on purpose with `(n) { _ = spawn detached ... }`

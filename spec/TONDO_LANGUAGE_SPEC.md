@@ -3995,11 +3995,12 @@ explícitamente, lo que comunica intención:
 _ = computeValue()
 ~~~
 
-Tampoco un array, una tupla o una opción que guarda resultados, como el
-`Array[T ! E]` que da `wait()` sobre tareas que pueden fallar, o tareas que
-pueden fallar, como un `Array[Join[T ! E]]`: cualquiera de sus valores puede ser
-un fallo. Se leen o se descartan con `_ = ...`; con tareas, `waitOrCancel()?`
-propaga el primer fallo.
+Tampoco un array, un map, un deque, una tupla o una opción que guarda
+resultados, como el `Array[T ! E]` que da `wait()` sobre tareas que pueden
+fallar, o tareas que pueden fallar, como un `Array[Join[T ! E]]`: cualquiera de
+sus valores puede ser un fallo. Se leen o se descartan con `_ = ...`; con
+tareas, `waitOrCancel()?` propaga el primer fallo. Un record o un enum que los
+guarda sí se abandona: su tipo dice qué son.
 
 Una tarea que puede fallar tampoco se abandona donde se crea: `spawn
 save(order)` como sentencia, o como valor de un bloque, rama o brazo de tipo
@@ -4007,8 +4008,22 @@ save(order)` como sentencia, o como valor de un bloque, rama o brazo de tipo
 espera donde el trabajo debe estar hecho, `let job = spawn save(order)` y
 después `job.wait()?`, o `_ = job.wait()` para descartar el fallo a propósito;
 o se maneja el fallo dentro de la tarea. `_ = spawn save(order)` no es una
-salida: descarta el `Join` en el acto, así que espera ahí mismo a la tarea, y
-avisa (`W1026`).
+salida, ni `let _ = spawn save(order)`: descarta el `Join` en el acto, así que
+espera ahí mismo a la tarea, y avisa (`W1026`).
+
+Si la operación que elige un `select` da un resultado que puede fallar, el brazo
+lo recoge, `let result = job.wait() => ...`, o lo descarta expresamente,
+`let _ = job.wait() => ...`. Sin patrón produce `E1303`.
+
+En una función genérica, un valor de un parámetro de tipo puede ser un resultado
+que falla. Abandonar como sentencia un `T`, o un `Join`, un array o una tupla que
+lo guarda, produce `E1303` donde está escrito, sea cual sea el tipo que le dé
+cada uso; `_ = f()` lo descarta expresamente. Un `T?` se abandona como cualquier
+opción, y un parámetro cuya cota no cumple ningún resultado queda fuera.
+
+Si se tiene el `Join` de una tarea que puede fallar, `job.detach()` descarta su
+fallo a propósito. Guardarlo con un nombre como `_job` y no leerlo no lo hace:
+avisa (`W1002`).
 
 Un `Option`, `T?`, sí se abandona como cualquier otro valor: una ausencia no es
 un fallo, y lo que da `seen.remove(key)` o `queue.pop()` a menudo no hace falta.
@@ -9715,7 +9730,7 @@ oculten un diagnóstico independiente.
 |---|---|---|
 | `E1301` | `incompatible-error-propagation` | `?` no puede representar el canal propagado en la firma envolvente. |
 | `E1302` | `invalid-fail-context` | `fail` aparece sin error compatible. |
-| `E1303` | `discarded-result` | Un `Result`, o un array, una tupla, una opción o un `Join` que guarda resultados, se abandona como sentencia sin uso ni `_ =`; o un `spawn detached` de una llamada que puede fallar se escribe sin `_ =`. |
+| `E1303` | `discarded-result` | Un `Result`, o un array, un map, un deque, una tupla, una opción o un `Join` que guarda resultados, se abandona como sentencia sin uso ni `_ =`, igual que, en una función genérica, un valor de un parámetro de tipo que puede serlo; o un brazo de `select` cuya operación puede fallar no lleva patrón; o un `spawn detached` de una llamada que puede fallar se escribe sin `_ =`. |
 | `E1304` | `invalid-result-construction` | `ok`, `err`, `some` o `none` carece de contexto único o payload válido. |
 | `E1305` | `invalid-panic-code` | El `code` literal de `panic` no es un código propio (15.7). |
 | `E1306` | `value-without-effect` | Una sentencia, o el final de un bloque sin valor, es un valor sin ninguna llamada, que no hace nada. |
@@ -9827,7 +9842,7 @@ oculten un diagnóstico independiente.
 | Código | Nombre estable | Condición primaria |
 |---|---|---|
 | `W1001` | `unused-import` | Import sin referencias. |
-| `W1002` | `unused-binding` | Binding local no leído ni consumido. |
+| `W1002` | `unused-binding` | Binding local no leído ni consumido; también con un nombre como `_job`, si guarda una tarea que puede fallar. |
 | `W1003` | `unused-parameter` | Named parameter unused in an implementation body; `_` suppresses it. Bodyless signatures, a trait's default bodies and a parameter that alone gives a `T` the body names are exempt. |
 | `W1004` | `naming-convention` | Nombre no sigue la convención de 5.4. |
 | `W1005` | `confusable-identifier` | Skeleton Unicode confundible en el mismo scope. |
@@ -9851,7 +9866,7 @@ oculten un diagnóstico independiente.
 | `W1023` | `array-searched-while-grown` | Con `performance`: `contains` o `in` de un array al que el mismo bucle añade elementos, que en cada vuelta mira más; un `Set` a su lado encuentra uno de una vez. |
 | `W1024` | `array-front-every-turn` | Con `performance`: `removeAt(0)` de un array en cada vuelta de un bucle, que mueve los demás elementos; un `Deque` toma el primero de una vez. |
 | `W1025` | `pattern-compiled-every-call` | Con `performance`: `regex.Regex.compile` de un patrón escrito donde corre cada vez; el campo de un contexto lo compila una vez. |
-| `W1026` | `spawn-waited-at-once` | `_ = spawn ...`: el `Join` se descarta en el acto y la tarea se espera ahí mismo. |
+| `W1026` | `spawn-waited-at-once` | `_ = spawn ...` o `let _ = spawn ...`: el `Join` se descarta en el acto y la tarea se espera ahí mismo. |
 | `W1027` | `nested-within` | Un `within` cuyo cuerpo es solo otro `within` del otro tipo, que se escribe en uno. |
 
 #### Pánicos del lenguaje
@@ -10174,7 +10189,7 @@ degradar a lint. Además, toda distribución ofrece un perfil de warnings `core`
 con condiciones cerradas:
 
 - Import no utilizado (`W1001`).
-- Binding local no utilizado (`W1002`).
+- Binding local no utilizado, también con un nombre como `_job` si guarda una tarea que puede fallar (`W1002`).
 - Unused parameter in an implementation body, unless written as `_` (`W1003`); bodyless signatures are exempt, and so are a trait's default bodies, where the parameter is the contract of every implementation, and a parameter of type `T` that alone gives its caller's `T` to a body that names it.
 - Nombre que no sigue la convención canónica (`W1004`).
 - Identificadores visualmente confundibles según 5.4 (`W1005`).
@@ -10185,7 +10200,7 @@ con condiciones cerradas:
 - Literal `Set[...]` con una entrada constante repetida (`W1011`).
 - Campo opcional que `reflect.convert` rellena con `none` (`W1012`).
 - `spawn` cuyo `Join` nadie consume dentro de un bucle (`W1013`).
-- `_ = spawn ...`, que espera a la tarea en el acto (`W1026`).
+- `_ = spawn ...` o `let _ = spawn ...`, que espera a la tarea en el acto (`W1026`).
 - Un `within` cuyo cuerpo es solo otro `within` del otro tipo (`W1027`).
 - Sentencia que es un valor negativo que nada usa (`W1014`).
 - Llamada cuyo resultado nada usa y sin otro efecto (`W1018`).
@@ -10196,7 +10211,7 @@ Son errores obligatorios, entre otros:
 
 - Rama `match` cubierta por anteriores (`E1203`).
 - `match` no exhaustivo (`E1204`).
-- `Result` descartado como sentencia, solo o dentro de un array, una tupla, una opción o un `Join`, o el fallo de un `spawn detached` sin `_ =` (`E1303`).
+- `Result` descartado como sentencia, solo o dentro de un array, un map, un deque, una tupla, una opción o un `Join`; un valor de un parámetro de tipo que puede serlo; lo que da un brazo de `select` sin patrón, si puede fallar; o el fallo de un `spawn detached` sin `_ =` (`E1303`).
 - Valor sin ninguna llamada como sentencia (`E1306`).
 - Declaración que produciría shadowing (`E1003`).
 - Cabeceras de `impl` que se solapan (`E1111`) o un ciclo de obligaciones que no

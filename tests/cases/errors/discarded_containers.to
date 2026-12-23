@@ -1,0 +1,67 @@
+// A map or a deque of results holds the failures an array of them does, so a
+// statement cannot drop it (11.9). A record or an enum has a name that says
+// what its results are, and is dropped as any other value, as are containers
+// of what cannot fail.
+
+type Report = {
+    first: Int ! String
+    sent: Int
+}
+
+enum Step {
+    Done(Int ! String)
+}
+
+fn save(n: Int): Int ! String {
+    if n == 0 {
+        fail "nothing to save"
+    }
+    n
+}
+
+fn byName(ids: Array[Int]): Map[Int, Int ! String] {
+    var out: Map[Int, Int ! String] = [:]
+    for id in ids {
+        out[id] = save(id)
+    }
+    out
+}
+
+fn queued(ids: Array[Int]): Deque[Int ! String] {
+    var out: Deque[Int ! String] = Deque[Int ! String]()
+    for id in ids {
+        out.push(save(id))
+    }
+    out
+}
+
+fn counted(ids: Array[Int], done: Sender[Int]): Map[Int, Int] {
+    done.send(ids.length())
+    [1: ids.length()]
+}
+
+fn report(done: Sender[Int]): Report {
+    done.send(1)
+    Report { first: save(0), sent: 1 }
+}
+
+fn step(done: Sender[Int]): Step {
+    done.send(1)
+    Step.Done(save(0))
+}
+
+fn main() {
+    byName([1])
+    queued([1])
+    [byName([1])]
+    _ = byName([1])
+    _ = queued([1])
+    let (done, _seen) = channel[Int](3)
+    counted([1], done.copy())
+    report(done.copy())
+    step(done)
+}
+
+// expect-error: E1303 a value of type `Map[Int, Int ! String]` is not used, and it holds results that may be failures; read them, or discard them with `_ = ...`
+// expect-error: E1303 a value of type `Deque[Int ! String]` is not used, and it holds results that may be failures; read them, or discard them with `_ = ...`
+// expect-error: E1303 a value of type `Array[Map[Int, Int ! String]]` is not used

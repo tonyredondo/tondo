@@ -1197,6 +1197,31 @@ impl<'a> Checker<'a> {
         None
     }
 
+    /// Whether a result can be the argument of the type parameter `param`:
+    /// one that is called cannot, nor one of a trait that no result has. Only
+    /// a trait's module implements it for a result (12.6), so all that do are
+    /// known.
+    pub(super) fn result_can_be(&mut self, param: Ty, depth: usize) -> bool {
+        self.call_bound_of(param).is_none()
+            && self.bounds_of(param).into_iter().all(|(id, args)| self.result_can_have(id, &args, depth))
+    }
+
+    fn result_can_have(&mut self, trait_id: TraitId, args: &[Ty], depth: usize) -> bool {
+        // A result of displayed parts is displayed (9.4).
+        if depth > 32 || trait_id == DISPLAY {
+            return true;
+        }
+        let result = self.types.intern(TyKind::Result(Ty::NEVER, Ty::NEVER));
+        self.impl_candidates(trait_id, result).into_iter().any(|index| {
+            let (target, given) = (self.impls[index].target, self.impls[index].trait_args.clone());
+            let mut vars = self.impls[index].generics.clone();
+            args.iter().for_each(|&arg| self.types.params_in(arg, &mut vars));
+            let mut map = HashMap::new();
+            given.iter().zip(args).all(|(&a, &b)| self.types.unify_both(a, b, &vars, &mut map))
+                && (self.types.param(target).is_none() || self.result_can_be(target, depth + 1))
+        })
+    }
+
     /// Infers parameters that only appear in trait bounds of others, such
     /// as `T` in `I: Iterator[T]`, from the implementation of the type
     /// inferred for the bounded parameter when only one can apply.

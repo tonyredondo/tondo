@@ -219,6 +219,23 @@ fn main() {
 }
 ```
 
+The same holds for an array, a map, a deque, a tuple or an option of results,
+and for an arm of `select` whose operation may fail: name what it gives, or
+write `let _ = job.wait() => ...`.
+
+A generic body cannot drop a `T` either, since it may be a result where the
+body is used: return it, or write `_ =`, which is right for every type.
+
+```tondo error E1303
+fn timed[T](work: fn(): T) {
+    work()
+}
+
+fn main() {
+    timed(() => Int.parse("x"))
+}
+```
+
 An option of an option, `(T?)?`, has three states: `none`, `some(none)` and
 `some(value)`. Generic code makes it, as `get` on a `Map[String, Int?]`, where
 `none` is a missing key and `some(none)` a key whose value is `none`. Written

@@ -1,0 +1,109 @@
+// What the errors and warnings of a lost failure say to write (11.9), with a
+// function that fails and one that cannot. None changes when a task runs: in
+// each pair the first task waits for the word of the second, so one that was
+// waited for where it is made would never end.
+
+import std.console
+import std.sync
+
+fn fails(): Int ! String {
+    fail "lost"
+}
+
+fn sure(): Int {
+    7
+}
+
+fn hear(heard: Receiver[Int]): Int ! String {
+    let n = heard.receive() ?? 0
+    fail "heard {n}"
+}
+
+fn say(word: Sender[Int]): Int ! String {
+    word.send(1)
+    fail "said"
+}
+
+/// Drops what `f` gives, whatever it is.
+fn run[T](f: fn(): T) {
+    _ = f()
+}
+
+/// Two tasks that need each other, kept and dropped at the end.
+fn together[A: ~Copy, B: ~Copy, T](first: fn(A): T, a: A, second: fn(B): T, b: B) {
+    let one = spawn first(a)
+    let other = spawn second(b)
+    _ = one.wait()
+    _ = other.wait()
+}
+
+fn letGo[T](f: fn(): T) {
+    _ = spawn detached f()
+    let job = spawn f()
+    job.detach()
+}
+
+fn given[T](f: fn(): T): T {
+    let job = spawn f()
+    job.wait()
+}
+
+/// An option is dropped as any other, and so is what a bound that no result
+/// meets gives.
+fn remove[K: Key, V](values: Map[K, V], key: K): Map[K, V] {
+    var left = values
+    left.remove(key)
+    left
+}
+
+fn add[T: Number](total: sync.Mutex[T], more: fn(): T) {
+    more()
+    total.set(more())
+}
+
+/// What wins a `select`, read and discarded.
+fn chosen(): String {
+    let job = spawn fails()
+    let read = select {
+        let result = job.wait() => "{result}"
+    }
+    let other = spawn fails()
+    select {
+        let _ = other.wait() => "{read}, dropped"
+    }
+}
+
+fn main() {
+    run(fails)
+    run(sure)
+    letGo(fails)
+    letGo(sure)
+    console.println("{given(fails)} {given(sure)}")
+
+    let (word, heard) = channel[Int]()
+    together(hear, heard, say, word)
+    console.println("together")
+
+    let (more, listened) = channel[Int]()
+    let listening = spawn hear(listened)
+    let saying = spawn say(more)
+    _ = saying.wait()
+    console.println("{listening.wait()}")
+
+    let (last, ear) = channel[Int]()
+    let both = [spawn hear(ear), spawn say(last)]
+    _ = both.wait()
+    let kept: Map[String, Int ! String] = ["a": fails(), "b": ok(sure())]
+    console.println("{remove(kept, "a").length()}")
+    let total = sync.Mutex(1)
+    add(total, sure)
+    console.println("{total.get()}")
+    console.println(chosen())
+}
+
+// expect-stdout: err(lost) 7
+// expect-stdout: together
+// expect-stdout: err(heard 1)
+// expect-stdout: 1
+// expect-stdout: 7
+// expect-stdout: err(lost), dropped

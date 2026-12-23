@@ -81,7 +81,7 @@ pub const CODES: &[(&str, &str, &str)] = &[
     (
         "E1303",
         "discarded-result",
-        "A `Result`, or an array, a tuple, an option or a `Join` that holds results, is dropped as a statement, unused and without `_ =`; or a `spawn detached` of a call that can fail is written without `_ =`.",
+        "A `Result`, or an array, a map, a deque, a tuple, an option or a `Join` that holds results, is dropped as a statement, unused and without `_ =`, as is in a generic function a value of a type parameter that may be one; or an arm of `select` whose operation may fail has no pattern; or a `spawn detached` of a call that can fail is written without `_ =`.",
     ),
     (
         "E1304",
@@ -400,7 +400,7 @@ pub const CODES: &[(&str, &str, &str)] = &[
     (
         "W1026",
         "spawn-waited-at-once",
-        "`_ = spawn ...`: the `Join` is dropped at once, so the task is waited for right there, as a call would \
+        "`_ = spawn ...` or `let _ = spawn ...`: the `Join` is dropped at once, so the task is waited for right there, as a call would \
          be. To run it beside the rest, keep its `Join`, `let job = spawn ...`, and wait for it where it should end.",
     ),
     (
