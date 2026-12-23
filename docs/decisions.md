@@ -16151,7 +16151,10 @@ wait ends and its `defer`s run.
 - The count goes too as any other answer than the upgrade is sent, from a
   plain route or from a middleware that refuses after `next`, whoever keeps
   the request. The task that would talk ends as the reply with the WebSocket
-  is dropped, where it waited 30 seconds for a socket that never came.
+  is dropped, where it waited 30 seconds for a socket that never came. A
+  program that holds the reply with the WebSocket and never sends it keeps
+  that task and its request for as long, which `stop` does not wait for:
+  accepted, as what the program holds is the program's to let go of.
 - An idle WebSocket held `stop` for its whole grace, as nothing told its
   handler that the server goes: "A server that stops tells the handlers of its
   WebSockets", below, does.
@@ -16179,6 +16182,10 @@ task computes the initial value.
 - `break on wait` stops at these waits as well, as it goes by the same mark.
   It stops once the wait ended, so it names a barrier, a semaphore or a group
   and counts nothing of them: the count is another by then.
+- A wait in `updateWhen` does 98 instructions more, of some 1,180: 89 are a
+  reading of the clock as it begins, by which `blocked` says for how long, as
+  the waits for locks and channels did already. A wait reads no clock before
+  that whose time could serve, but under a `within`, after it.
 - The maintainer approved on 2026-12-23 the sentences of the toolchain's
   specification that say so, in 7.5, 7.6 and 7.17.
 
