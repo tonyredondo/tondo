@@ -16124,5 +16124,11 @@ puts memory far below, for a program of x86-64 under Rosetta too, where 40
 GiB asked for in turn ended below 48 GiB. To have mimalloc always suggest a
 low address was the other way: one that is taken would still leave the
 choice to the system.
+
+A trial on an arm64 host, with x86-64 under qemu (run 51394393292 of CI),
+loaded the library 15 times in each of four ways. Opened on another thread
+than the one that calls it, no program of the 15 with the old map ended in
+its time, and all 15 with the new one did, each with a block past 47 bits.
+Opened on the same thread, all 15 ended with either.
 `the_heap_takes_memory_past_47_bits` asks the allocator for its map, as no
 x86-64 processor's kernel gives such an address by itself.
