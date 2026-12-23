@@ -558,6 +558,60 @@ test cancelledBeforeTheDriver {
 }
 "#;
 
+/// A cancellation that comes once a connection left the pool, and before the
+/// call has it: the connection goes back, or is closed, and is never lost.
+const CHECKOUT: &str = r#"
+import std.sql
+import std.sync
+
+fn driver(opened: sync.Atomic[Int], closed: sync.Atomic[Int]): sql.Driver {
+    sql.Driver {
+        system: "recording"
+        placeholder: _ => "?"
+        identifier: name => name
+        place: _ => ("recording", none)
+        connect: (_: String): sql.Connection ! sql.SqlError {
+            _ = opened.add(1)
+            sql.Connection {
+                run: (_: sql.Statement): sql.Outcome ! sql.SqlError {
+                    sql.Outcome { columns: [], rows: [], affected: 0, lastId: none }
+                }
+                close: () {
+                    _ = closed.add(1)
+                }
+            }
+        }
+    }
+}
+
+fn work(db: sql.Database, inside: Bool) {
+    if inside {
+        _ = db.transaction((_tx): !sql.SqlError {})
+    } else {
+        _ = db.execute("x")
+    }
+}
+
+fn cancelled(inside: Bool) {
+    let opened = sync.Atomic(0)
+    let closed = sync.Atomic(0)
+    let db = sql.open("recording:", connections: 1, driver: driver(opened, closed)) ?? panic("open")
+    let job = spawn work(db, inside)
+    job.cancel()
+    assert(db.execute("after").isOk())
+    db.close()
+    assert(opened.load() == closed.load(), "opened {opened.load()}, closed {closed.load()}")
+}
+
+test cancelledQuery {
+    cancelled(false)
+}
+
+test cancelledTransaction {
+    cancelled(true)
+}
+"#;
+
 /// The owner of a transaction waits for a child's call that is still
 /// running, or finds that it left: the commit goes after it, and no order
 /// of the two loses the wake.
@@ -737,6 +791,11 @@ fn a_rollback_waits_for_its_answer() {
 #[test]
 fn a_boundary_never_sent_leaves_the_connection() {
     passes("sql-boundary", BOUNDARY, &["--schedules", "all"], &["cancelledBeforeTheDriver"]);
+}
+
+#[test]
+fn a_cancelled_checkout_loses_no_connection() {
+    passes("sql-checkout", CHECKOUT, &["--schedules", "all"], &["cancelledQuery", "cancelledTransaction"]);
 }
 
 /// In the first of the orders, which are thousands: a wait that is told

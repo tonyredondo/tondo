@@ -16924,3 +16924,17 @@ Middleware does not see the rollback, which is no statement of the program.
 
 sql_text_fails.to holds SQLite's, sql_tx_mysql.to MySQL's, with what the
 server receives, and `tests/sql.rs` both servers'.
+
+## A cancelled checkout loses no connection
+
+A cancelled task stops as a call that may wait returns, and what the call gave
+is lost (language 11.15). The pool took a connection in such a call, as it
+waited for the lock of those idle, and the `defer` that gives it back came
+after: a cancellation between the two lost the connection, and with it a
+database in memory. Those idle are now in a `sync.Stack`, the last one given
+back first as before. Taking one and giving one back never wait, so nothing
+stops the task before the `defer`, nor in it, where a wait for that lock used
+to close the connection of a cancelled task.
+
+The same window is left after a driver's `connect`, whose result nobody can
+keep before the check: its row is in [what is pending](pending.md).

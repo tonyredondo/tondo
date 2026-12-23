@@ -46,7 +46,9 @@ type Pool = {
     url: String
     name: String
     host: String?
-    idle: __sync.Mutex[Array[Session]]
+    // Neither taking one nor giving it back waits, so no cancellation comes
+    // between that and the `defer` which undoes it.
+    idle: __sync.Stack[Session]
     inMemory: Bool
     permits: __sync.Semaphore
 }
@@ -74,7 +76,7 @@ pub fn open(url: String, connections: Int = 10, driver: Driver? = none): Databas
                 url
                 name
                 host
-                idle: __sync.Mutex([Session.of(first)])
+                idle: __sync.Stack[Session.of(first)]
                 inMemory
                 permits: __sync.Semaphore(most)
             },
@@ -207,14 +209,14 @@ pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T
             defer {
                 permit.release()
             }
-            let session = self.take()?
+            let session = self.pool.value.idle.pop() ?? self.connected()?
             let connections = self.pool.value.idle
             defer {
                 if session.retire() {
                     if session.state.value.broken.load() {
                         session.state.value.connection.discard()
                     } else {
-                        give(connections, session.renewed())
+                        connections.push(session.renewed())
                     }
                 }
             }
@@ -313,14 +315,11 @@ pub fn Database.close(self) {
     if self.pinned.isSome() {
         return
     }
-    for session in self.pool.value.idle.update(
-        (idle) {
-            let all = idle
-            idle = []
-            all
-        },
-    ) {
-        (session.state.value.connection.close)()
+    for {
+        match self.pool.value.idle.pop() {
+            some(session) => (session.state.value.connection.close)()
+            none => break
+        }
     }
 }
 
@@ -406,13 +405,13 @@ fn Database.step(
             defer {
                 permit.release()
             }
-            let session = self.take()?
+            let session = self.pool.value.idle.pop() ?? self.connected()?
             let connections = self.pool.value.idle
             defer {
                 let known = session.state.value.reply.swap(Pending)
                 let connection = session.state.value.connection
                 let reply = if known == Pending { connection.unwound() } else { known }
-                if reply == Sent { connection.discard() } else { give(connections, session) }
+                if reply == Sent { connection.discard() } else { connections.push(session) }
             }
             let outcome = (session.state.value.connection.run)(statement)
             session.state.value.reply.store(replyOf(outcome))
@@ -421,43 +420,17 @@ fn Database.step(
     }
 }
 
-fn give(connections: __sync.Mutex[Array[Session]], session: Session) {
-    match connections.tryUpdate(idle => idle.push(session)) {
-        some(_) => {}
-        none => giveWhenBusy(connections, session)
-    }
-}
-
-// Waiting for the idle pool can be cancelled even inside a defer. Close
-// the connection if that happens. Once it is back in the pool, another
-// checkout owns its flag, so keep the handoff decision local to this wait.
-fn giveWhenBusy(connections: __sync.Mutex[Array[Session]], session: Session) {
-    let returned = __sync.Atomic(false)
-    defer {
-        if not returned.load() {
-            session.state.value.connection.discard()
-        }
-    }
-    connections.update(
-        (idle) {
-            idle.push(session)
-            returned.store(true)
-        },
-    )
-}
-
-/// An idle connection, or a new one.
-fn Database.take(self): Session ! SqlError {
+/// A new connection, as none is idle.
+fn Database.connected(self): Session ! SqlError {
     // We hold the only permit of a memory pool. Its connection opened
     // with the pool, so an empty slot means the database was lost.
-    match self.pool.value.idle.update(idle => idle.pop()) {
-        some(session) => session
-        none if self.pool.value.inMemory => fail SqlError.of(
+    if self.pool.value.inMemory {
+        fail SqlError.of(
             ErrorKind.Connection,
             "the in-memory SQLite connection was lost. Open a new database",
         )
-        none => Session.of((self.pool.value.driver.connect)(self.pool.value.url)?)
     }
+    Session.of((self.pool.value.driver.connect)(self.pool.value.url)?)
 }
 
 /// A row as a `T`: a record by its columns' names, or the value of its only
