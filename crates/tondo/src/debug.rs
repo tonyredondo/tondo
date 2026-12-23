@@ -284,6 +284,14 @@ pub(crate) fn source_for_editor(root: &Path, file: &str, dumped: bool) -> Option
     }
 }
 
+/// Makes the directory of a recording, which only its user reads: it holds
+/// the environment of the run, and what the program read and wrote. One that
+/// is there already keeps its mode.
+pub fn make_recording(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+}
+
 /// Takes out of `dir`, where a run is about to be recorded, what an older
 /// recording left there of its run, which the new one's replay would take for
 /// its own: its calls, the list of the copies that held its end, its report

@@ -32,7 +32,8 @@ pub(crate) fn recorded_child(pid: u32) -> Option<PathBuf> {
 /// calls go to.
 pub(super) fn recording_of_child(children: &Path) -> Option<PathBuf> {
     let dir = children.join(std::process::id().to_string());
-    std::fs::create_dir_all(&dir).ok()?;
+    // Only its user reads it, as `tondo run --record` makes its parent's.
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).recursive(true).create(&dir).ok()?;
     std::fs::copy(std::env::current_exe().ok()?, dir.join("program")).ok()?;
     let quoted = |text: &std::ffi::OsStr| crate::diagnostics::quoted(&text.to_string_lossy());
     let (invoked, arguments) = crate::env::arguments().split_first()?;

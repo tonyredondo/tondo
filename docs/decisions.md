@@ -17097,3 +17097,18 @@ What was refused, and what is left:
   others fail.
 - A cleanup that enters one `within` after another, as one that polls, has no
   bound: each is the time that its author gave it.
+
+## Only its user reads a recording
+
+A recording holds the whole environment of its run, a token among it, and
+every byte the program read, and `tondo run --record` and `tondo test
+--record` made its directory as any other, which every user of the machine
+could read. It is made with the mode 0700 now, as the directory of the dumps
+is, with those above it that are missing, and so is that of a child's
+recording, which the runtime makes.
+
+- One that is there already keeps its mode: whoever made it chose it, and a
+  job of CI may read it as another user.
+- Leaving names that look like a secret's out of the environment was not
+  taken: the replay gives the program the environment it had, and what is
+  left out by its name says nothing of the others.

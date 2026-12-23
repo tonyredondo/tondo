@@ -5615,6 +5615,11 @@ fn a_replay_names_the_recordings_of_children() {
     let recording = output.split("`tondo debug --replay ").nth(1).and_then(|r| r.split('`').next());
     let recording = recording.unwrap_or_else(|| panic!("{output}"));
     assert!(Path::new(recording).join("sources").is_dir(), "{recording}");
+    // Each holds its run's environment, which only the user reads.
+    for made in [&dir.join("run"), Path::new(recording)] {
+        let mode = std::os::unix::fs::MetadataExt::mode(&std::fs::metadata(made).unwrap());
+        assert_eq!(mode & 0o777, 0o700, "{}: {mode:o}", made.display());
+    }
     let mut replay = common::command(env!("CARGO_BIN_EXE_tondo"))
         .args(["debug", "--replay", recording])
         .current_dir(&dir)

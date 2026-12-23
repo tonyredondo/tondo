@@ -52,7 +52,9 @@ SHOP_CURRENCY=USD tondo test --record recorded --report markdown=summary.md > jo
 ```
 
 In GitHub Actions the report goes to `$GITHUB_STEP_SUMMARY`, and a step with
-`if: failure()` uploads `recorded`. The summary then says:
+`if: failure()` uploads `recorded`. A recording holds the environment of the
+job, its tokens too: upload it only where whoever reads it may have them. The
+summary then says:
 
 ```text
 ### `runbook_ci::unit::runbook_ci::showsAPrice`

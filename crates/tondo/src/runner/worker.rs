@@ -191,7 +191,7 @@ fn worker(
     };
     let plan = match &recorded {
         Some((dir, _)) => {
-            std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+            crate::debug::make_recording(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
             dir.join("plan")
         }
         None => {

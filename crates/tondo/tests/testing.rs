@@ -2454,9 +2454,11 @@ test fails {
 
 /// A test of a project given by its path is recorded, and replayed by the
 /// recording's path, both from where `tondo` runs, which is not where the
-/// test does.
+/// test does. Only the user reads the recording, which holds the
+/// environment of the run.
 #[test]
 fn a_recording_replays_from_outside_its_project() {
+    use std::os::unix::fs::PermissionsExt;
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
         return;
     }
@@ -2471,6 +2473,8 @@ fn a_recording_replays_from_outside_its_project() {
     assert!(stdout.contains("rolled 3"), "{stdout}{stderr}");
     let recording = format!("{recordings}/app.unit.app.fails");
     assert!(stdout.contains(&format!("tondo debug --replay {recording}")), "{stdout}");
+    let mode = std::fs::metadata(outside.join(&recording)).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700, "{mode:o}");
     let (shown, said, status) = tondo(outside, &["debug", "--replay", &recording]);
     assert!(status == 101 && said.contains("the test failed") && said.contains("rolled 3"), "{shown}{said}");
 }
