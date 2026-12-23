@@ -80,6 +80,8 @@ fn serve(server: Server, stream: net.Stream, unanswered: sync.Mutex[Sender[Unit]
     }
     stream.writeBytes(framed(2, accepted(2)))?
     var open = 0
+    // Autocommit, which a result's status says too.
+    var auto = 2
     var silent = false
     var stuck = false
     for {
@@ -109,6 +111,8 @@ fn serve(server: Server, stream: net.Stream, unanswered: sync.Mutex[Sender[Unit]
                 "COMMIT" => open = 0
                 "ROLLBACK" if stuck => failure = refusal(1399, "not now")
                 "ROLLBACK" => open = 0
+                "MANUAL" => auto = 0
+                "STICKS" => stuck = true
                 "CALL" => {
                     open = 1
                     failure = refusal(1062, "duplicate")
@@ -138,7 +142,7 @@ fn serve(server: Server, stream: net.Stream, unanswered: sync.Mutex[Sender[Unit]
                     results.push(body)
                     break
                 }
-                none => results.push(accepted(open | more))
+                none => results.push(accepted(open | auto | more))
             }
         }
         var out: Array[Byte] = []
@@ -170,6 +174,16 @@ fn over[T](result: T ! sql.SqlError, cause: String, advice: Bool) {
             assert(error.kind == sql.ErrorKind.Other, "{error}")
             assert(error.message.contains("already ended the transaction, in `{cause}`"), "{error}")
             assert(error.message.contains("run it outside") == advice, "{error}")
+        }
+    }
+}
+
+fn unended(result: sql.Done ! sql.SqlError) {
+    match result {
+        ok(_) => panic("a text that leaves a transaction open was done")
+        err(error) => {
+            assert(error.kind == sql.ErrorKind.Other, "{error}")
+            assert(error.message.contains("left a transaction open"), "{error}")
         }
     }
 }
@@ -327,8 +341,7 @@ fn main(): !(net.NetError | sql.SqlError) {
     )
 
     // Outside a transaction, a text that fails is undone at once, as the
-    // server does not say if it left one open. What is done adds nothing,
-    // and one opened on purpose stays.
+    // server does not say if it left one open. What is done adds nothing.
     for text in ["BEGIN; TWICE", "COMMIT; BEGIN; TWICE", "CALL", "TWICE"] {
         match db.execute(sql.raw(text)) {
             ok(_) => panic("{text} was done")
@@ -337,11 +350,17 @@ fn main(): !(net.NetError | sql.SqlError) {
         expect([text, "ROLLBACK"], [text])
     }
     _ = db.execute("INSERT")?
-    _ = db.execute("BEGIN")?
-    assert(db.execute("TWICE").isErr() and db.execute("TWICE").isErr())
-    _ = db.execute("COMMIT")?
-    let kept = ["INSERT", "BEGIN", "TWICE", "TWICE", "COMMIT"]
-    expect(kept, kept)
+    expect(["INSERT"], ["INSERT"])
+
+    // One that is done and leaves a transaction open is undone too, and
+    // refused.
+    for text in ["BEGIN", "INSERT; BEGIN; INSERT"] {
+        unended(db.execute(sql.raw(text)))
+        expect([text, "ROLLBACK"], [text])
+    }
+    _ = db.execute("BEGIN; INSERT; COMMIT")?
+    let whole = ["BEGIN; INSERT; COMMIT"]
+    expect(whole, whole)
 
     // One that cannot be undone ends with its connection.
     match db.execute("STUCK") {
@@ -353,6 +372,19 @@ fn main(): !(net.NetError | sql.SqlError) {
     }
     _ = db.execute("AFTER")?
     expect(["STUCK", "ROLLBACK", "open", "AFTER"], ["STUCK", "AFTER"])
+    _ = db.execute("STICKS")?
+    unended(db.execute("BEGIN"))
+    _ = db.execute("AFTER")?
+    expect(["STICKS", "BEGIN", "ROLLBACK", "open", "AFTER"], ["STICKS", "BEGIN", "AFTER"])
+
+    // Without autocommit every statement begins one, so none is refused for
+    // it, and one that fails undoes nothing of those before it.
+    _ = db.execute("MANUAL")?
+    _ = db.execute("BEGIN")?
+    assert(db.execute("TWICE").isErr() and db.execute("TWICE").isErr())
+    _ = db.execute("COMMIT")?
+    let kept = ["MANUAL", "BEGIN", "TWICE", "TWICE", "COMMIT"]
+    expect(kept, kept)
 
     db.close()
     server.listener.close()

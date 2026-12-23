@@ -622,7 +622,9 @@ pub fn Database.execute(self, query: Query): Done ! SqlError
 
 Runs a statement that writes, and says what it changed. If a text of
 several fails inside a transaction that it began, the transaction is
-rolled back. `transaction` is the way to make changes that go together.
+rolled back. `transaction` is the way to make changes that go together:
+outside it, a statement that leaves a transaction open, as `BEGIN`, is
+rolled back and fails with `ErrorKind.Other`.
 
 #### Database.query
 

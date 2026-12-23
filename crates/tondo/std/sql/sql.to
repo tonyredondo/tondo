@@ -575,6 +575,9 @@ pub type Connection = {
     priv asked: (fn(): Int ! SqlError)? = none
     /// What to do about a statement that ends the transaction.
     priv advice: String = ""
+    /// Whether the last statement, which did what it was asked, left a
+    /// transaction open that a statement began, where it can tell.
+    priv holds: (fn(): Bool)? = none
 }
 
 /// What speaks to a kind of database, as a package gives one for another:

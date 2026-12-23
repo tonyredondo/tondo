@@ -31,6 +31,9 @@ type MySql = {
     kept: __sync.Map[String, Kept]
     okEnds: Bool
     said: __sync.Mutex[Int]
+    /// Whether the last result left open a transaction that a statement
+    /// began.
+    holds: __sync.Atomic[Bool]
 }
 
 // What the answers to a statement said, a bit each: a result ended the
@@ -86,6 +89,8 @@ const MysqlMoreResults: Int = 0x8
 
 const MysqlInTransaction: Int = 0x1
 
+const MysqlAutocommit: Int = 0x2
+
 /// utf8mb4_general_ci, which MySQL and MariaDB both know.
 const MysqlCharset: Int = 45
 
@@ -98,6 +103,7 @@ fn connectMySql(url: String): Connection ! SqlError {
         kept: __sync.Map[String, Kept]()
         okEnds: false
         said: __sync.Mutex(0)
+        holds: __sync.Atomic(false)
     }
     let greeting = first.packet()?
     if greeting.get(0) == Byte(255u8) {
@@ -168,6 +174,7 @@ fn connectMySql(url: String): Connection ! SqlError {
             _ = session.command(1, [])
         }
         left: () => session.left()
+        holds: () => session.holds.load()
         asked: (): Int ! SqlError { session.asked()? }
         advice: ". A definition, as CREATE or ALTER, commits the transaction in MySQL: run it outside one"
     }
@@ -199,7 +206,10 @@ fn MySql.asked(self): Int ! SqlError {
 /// Keeps the status at `at` of a result: 1 is the bit of a transaction.
 fn MySql.told(self, packet: Array[Byte], at: Int): Int {
     let status = unsigned(packet, at, 2)
-    let says = if status & MysqlInTransaction != 0 { SaidOpen } else { SaidEnded }
+    let begun = status & MysqlInTransaction != 0
+    // Without autocommit any statement begins a transaction, a query too.
+    self.holds.store(begun and status & MysqlAutocommit != 0)
+    let says = if begun { SaidOpen } else { SaidEnded }
     self.said.update(
         (said) {
             said = (said & (SaidEnded | SaidError)) | says

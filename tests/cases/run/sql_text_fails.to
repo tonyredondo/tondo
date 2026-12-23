@@ -1,12 +1,53 @@
 // A text with a transaction of its own that fails ends outside it, on the
-// same connection: nothing of it waits in the pool for who comes next. One
-// that began inside a transaction, or that did what it was asked, leaves it
-// as it is.
+// same connection: nothing of it waits in the pool for who comes next. Nor
+// does one that did what it was asked and left a transaction open, which is
+// an error that says to use `transaction`. One that began inside a
+// transaction leaves it as it is.
 import std.fs
 import std.sql
+import std.tasks
 
 fn rows(db: sql.Database): Array[Int] ! sql.SqlError {
     db.query[Int]("SELECT x FROM t ORDER BY x")?
+}
+
+fn unended[T](result: T ! sql.SqlError) {
+    match result {
+        ok(_) => panic("a text that leaves a transaction open was done")
+        err(error) => {
+            assert(error.kind == sql.ErrorKind.Other, "{error}")
+            assert(error.message.contains("left a transaction open"), "{error}")
+            assert(error.message.contains("`db.transaction(...)`"), "{error}")
+        }
+    }
+}
+
+// Nor does one whose task is stopped as it ends, wherever that is. In
+// memory, as it waits for no disk.
+fn stopped(): !sql.SqlError {
+    let db = sql.open("sqlite::memory:")?
+    _ = db.execute("CREATE TABLE t(x INTEGER)")?
+    let (told, started) = channel[Unit](1)
+    var watched = db
+    watched.use(
+        (statement, next) {
+            told.send(())
+            next(statement)?
+        },
+    )
+    for round in 0..200 {
+        let text = spawn watched.execute("BEGIN; INSERT INTO t VALUES (1)")
+        _ = started.receive()
+        for _ in 0..round {
+            tasks.checkpoint()
+        }
+        text.cancel()
+        // It has the one connection once that text gave it back, and would be
+        // refused in a transaction that the text left.
+        _ = db.execute("INSERT INTO t VALUES (10)")?
+    }
+    assert(rows(db)? == [10].repeat(200))
+    db.close()
 }
 
 fn main(): !sql.SqlError {
@@ -46,12 +87,27 @@ fn main(): !sql.SqlError {
         assert(rows(other)? == [])
     }
 
-    // Left open on purpose, it stays, also after a statement that fails.
-    _ = db.execute("BEGIN; INSERT INTO t VALUES (1)")?
-    assert(db.execute("INSERT INTO t VALUES (2); INSERT INTO t VALUES (1)").isErr())
-    assert(rows(db)? == [1, 2] and rows(other)? == [])
-    _ = db.execute("COMMIT")?
-    assert(rows(other)? == [1, 2])
+    // One that did all it was asked and leaves it open is refused.
+    let leaves: Array[sql.Query] = [
+        "BEGIN",
+        "BEGIN IMMEDIATE; INSERT INTO t VALUES (1)",
+        "SAVEPOINT s; INSERT INTO t VALUES (1)",
+        "INSERT INTO t VALUES (3); BEGIN; INSERT INTO t VALUES (1); COMMIT; BEGIN; DELETE FROM t",
+    ]
+    for text in leaves {
+        unended(db.execute(text))
+        // It holds no lock of the file, and what comes next is seen.
+        _ = other.execute("INSERT INTO t VALUES (20)")?
+        _ = db.execute("INSERT INTO t VALUES (10)")?
+        assert(db.execute("DELETE FROM t WHERE x > 9")?.affected == 2)
+    }
+    assert(rows(other)? == [1, 3], "{rows(other)?}")
+    unended(db.query[Int]("BEGIN"))
+    unended(db.queryOne[Int?]("SAVEPOINT s"))
+    _ = db.execute("DELETE FROM t")?
+
+    stopped()?
+    _ = db.execute("INSERT INTO t VALUES (1), (2)")?
 
     // So does that of `transaction`, whose callback handles the failure.
     db.transaction(
@@ -61,6 +117,20 @@ fn main(): !sql.SqlError {
         },
     )?
     assert(rows(other)? == [1, 2, 3, 4])
+
+    // Middleware chooses how `transaction` begins: the lock is taken there.
+    var immediate = db
+    immediate.use(
+        (statement, next) {
+            let begins = statement.operation == sql.Operation.Begin
+            next(if begins { statement with { text: "BEGIN IMMEDIATE" } } else { statement })?
+        },
+    )
+    immediate.transaction(
+        (_tx): !sql.SqlError {
+            assert(other.execute("DELETE FROM t").isErr(), "BEGIN IMMEDIATE took no lock")
+        },
+    )?
 
     // A BEGIN that middleware makes a text which fails opens nothing.
     var changed = db

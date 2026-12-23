@@ -207,6 +207,9 @@ const Accepted: Int = 2
 
 const Rejected: Int = 3
 
+// It did what it was asked, and left a transaction open in the pool.
+const Unended: Int = 4
+
 // The answer to a call that returned.
 fn replyOf(result: Outcome ! SqlError): Int {
     match result {
@@ -231,6 +234,15 @@ fn Connection.fate(self): Int {
     match self.left {
         some(left) => left()
         none => Whole
+    }
+}
+
+// Whether a statement of the pool left a transaction open, for a driver
+// that can tell.
+fn Session.open(self): Bool {
+    match self.state.value.connection.holds {
+        some(holds) => holds()
+        none => false
     }
 }
 
@@ -307,6 +319,13 @@ fn undone(operation: Operation, text: String): SqlError {
     SqlError.of(
         ErrorKind.Other,
         "the {what} {state}: middleware gave `{text}` as done, but the database did not accept it",
+    )
+}
+
+fn unended(statement: String): SqlError {
+    SqlError.of(
+        ErrorKind.Other,
+        "`{brief(statement)}` left a transaction open, which was rolled back: write `db.transaction(...)`, as the next statement may take another connection",
     )
 }
 

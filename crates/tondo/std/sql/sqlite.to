@@ -47,6 +47,10 @@ fn connectSqlite(url: String): Connection ! SqlError {
             }
         }
         left: () => sqlNative.left(opened)
+        holds: (): Bool {
+            let left = sqlNative.left(opened)
+            left == Whole or left == Replaced
+        }
     }
 }
 

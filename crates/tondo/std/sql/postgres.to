@@ -84,6 +84,7 @@ fn connectPostgres(url: String): Connection ! SqlError {
             _ = session.wire.send(framed('X', []))
         }
         left: () => session.left()
+        holds: () => not session.idle.get()
     }
 }
 

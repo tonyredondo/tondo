@@ -122,7 +122,9 @@ pub fn Database.use(
 
 /// Runs a statement that writes, and says what it changed. If a text of
 /// several fails inside a transaction that it began, the transaction is
-/// rolled back. `transaction` is the way to make changes that go together.
+/// rolled back. `transaction` is the way to make changes that go together:
+/// outside it, a statement that leaves a transaction open, as `BEGIN`, is
+/// rolled back and fails with `ErrorKind.Other`.
 pub fn Database.execute(self, query: Query): Done ! SqlError {
     self.enter()?
     defer self.leave()
@@ -210,13 +212,13 @@ pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T
                 permit.release()
             }
             let session = self.pool.value.idle.pop() ?? self.connected()?
-            let connections = self.pool.value.idle
+            let pool = self.pool
             defer {
                 if session.retire() {
                     if session.state.value.broken.load() {
                         session.state.value.connection.discard()
                     } else {
-                        connections.push(session.renewed())
+                        pool.value.idle.push(session.renewed())
                     }
                 }
             }
@@ -339,14 +341,28 @@ fn Database.leave(self) {
 }
 
 fn Database.statement(self, operation: Operation, text: String, parameters: Array[Value]): Statement {
+    self.pool.value.statement(operation, text, parameters)
+}
+
+fn Pool.statement(self, operation: Operation, text: String, parameters: Array[Value]): Statement {
     Statement {
         text
         parameters
         operation
-        system: self.pool.value.driver.system
-        database: self.pool.value.name
-        host: self.pool.value.host
+        system: self.driver.system
+        database: self.name
+        host: self.host
     }
+}
+
+// Rolls back the transaction that a statement left open, and says whether
+// none is now. Call it in a defer.
+fn Pool.emptied(self, session: Session): Bool {
+    let rollback = self.statement(Operation.Rollback, "ROLLBACK", [])
+    let run = session.state.value.connection.run
+    let accepted = __sync.Atomic(false)
+    let ended = cleaned(() => accepted.store(run(rollback).isOk()))
+    ended and accepted.load() and not session.open()
 }
 
 fn Database.run(self, operation: Operation, query: Query): Outcome ! SqlError {
@@ -406,16 +422,31 @@ fn Database.step(
                 permit.release()
             }
             let session = self.pool.value.idle.pop() ?? self.connected()?
-            let connections = self.pool.value.idle
+            let pool = self.pool
             defer {
                 let known = session.state.value.reply.swap(Pending)
-                let connection = session.state.value.connection
-                let reply = if known == Pending { connection.unwound() } else { known }
-                if reply == Sent { connection.discard() } else { connections.push(session) }
+                let reply = if known == Pending {
+                    session.state.value.connection.unwound()
+                } else {
+                    known
+                }
+                // A task stopped once its statement had ended did not look.
+                let unfinished =
+                    reply == Unended or (known == Pending and reply != Sent and session.open())
+                if reply == Sent or (unfinished and not pool.value.emptied(session)) {
+                    session.state.value.connection.discard()
+                } else {
+                    pool.value.idle.push(session)
+                }
             }
             let outcome = (session.state.value.connection.run)(statement)
-            session.state.value.reply.store(replyOf(outcome))
-            outcome?
+            let unfinished = outcome.isOk() and session.open()
+            session.state.value.reply.store(if unfinished { Unended } else { replyOf(outcome) })
+            let done = outcome?
+            if unfinished {
+                fail unended(statement.text)
+            }
+            done
         }
     }
 }

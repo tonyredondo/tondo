@@ -356,6 +356,16 @@ fn rows(db: sql.Database): Array[Int] ! sql.SqlError {
     db.query[Int]("SELECT v FROM fails ORDER BY v")?
 }
 
+fn unended[T](result: T ! sql.SqlError) {
+    match result {
+        ok(_) => panic("a text that leaves a transaction open was done")
+        err(error) => assert(
+            error.kind == sql.ErrorKind.Other and error.message.contains("left a transaction open"),
+            "{error}",
+        )
+    }
+}
+
 fn main(): !sql.SqlError {
     let url = env.get("DATABASE_URL") ?? ""
     let postgres = url.startsWith("postgres")
@@ -387,27 +397,67 @@ fn main(): !sql.SqlError {
         db.transaction((tx): !sql.SqlError { _ = tx.execute("DELETE FROM fails")? })?
         assert(rows(other)? == [], "{index}: {rows(other)?}")
     }
-    // One left open by a text that did all it was asked stays, also when it
-    // was a procedure, and a later failure does not undo it.
-    var leaves: Array[sql.Query] = ["BEGIN; INSERT INTO fails VALUES (1)"]
+    // One left open by a text that did all it was asked is undone too, also
+    // when it was a procedure, and the text is refused.
+    var leaves: Array[sql.Query] = [
+        "BEGIN; INSERT INTO fails VALUES (1)",
+        "START TRANSACTION; INSERT INTO fails VALUES (1); COMMIT; BEGIN; DELETE FROM fails",
+    ]
     if not postgres {
         _ = db.execute("DROP PROCEDURE IF EXISTS leaves")?
         _ = db.execute("CREATE PROCEDURE leaves(n INT) BEGIN START TRANSACTION; INSERT INTO fails VALUES (n); END")?
         leaves.push("CALL leaves(1)")
         leaves.push("CALL leaves({1})")
     }
-    for text in leaves {
-        _ = db.execute(text)?
+    for (index, text) in leaves.iter().enumerate() {
+        unended(db.execute(text))
+        let stays = if index == 1 { [1] } else { [] }
+        assert(rows(other)? == stays, "{index}: {rows(other)?}")
+        _ = db.execute("INSERT INTO fails VALUES (10)")?
+        assert(rows(other)? == stays.concat([10]), "{index}: {rows(other)?}")
+        _ = db.execute("DELETE FROM fails")?
+    }
+    if postgres {
+        // A query is prepared, and its answer says it too.
+        unended(db.query[Int]("BEGIN"))
+        _ = db.execute("INSERT INTO fails VALUES (10)")?
+        assert(rows(other)? == [10])
+        _ = db.execute("DELETE FROM fails")?
+        // Middleware chooses how `transaction` begins.
+        var serial = db
+        serial.use((statement, next) {
+            let begins = statement.operation == sql.Operation.Begin
+            next(if begins { statement with { text: "BEGIN ISOLATION LEVEL SERIALIZABLE" } } else { statement })?
+        })
+        let level = serial.transaction((tx): String ! sql.SqlError { tx.queryOne[String]("SHOW transaction_isolation")? })?
+        assert(level == "serializable", level)
+    } else {
+        // Without autocommit every statement begins one, a query too.
+        _ = db.execute("SET autocommit = 0")?
+        _ = db.execute("INSERT INTO fails VALUES (1)")?
         assert(rows(db)? == [1] and rows(other)? == [])
-        if not postgres {
-            assert(db.execute("INSERT INTO fails VALUES (1)").isErr())
-            assert(db.execute("INSERT INTO fails VALUES ({1})").isErr())
-        }
         _ = db.execute("COMMIT")?
-        assert(rows(other)? == [1])
+        assert(rows(db)? == [1] and rows(other)? == [1])
+        _ = db.execute("DELETE FROM fails")?
+        _ = db.execute("COMMIT")?
+        _ = db.execute("SET autocommit = 1")?
+        unended(db.execute("BEGIN"))
+        // An error that commits says nothing of the transaction: the text
+        // after it is undone all the same.
+        assert(db.execute("CREATE TABLE fails (v INT)").isErr())
+        assert(db.execute("BEGIN; INSERT INTO fails VALUES (2); INSERT INTO fails VALUES (2)").isErr())
+        _ = db.execute("INSERT INTO fails VALUES (10)")?
+        assert(rows(other)? == [10], "{rows(other)?}")
         _ = db.execute("DELETE FROM fails")?
     }
     assert(db.queryOne[Int]("SELECT count(*) FROM mine")? == 0)
+    if not postgres {
+        // A distributed one goes in one text. Left open, its connection
+        // closes, as MySQL refuses a ROLLBACK there.
+        unended(db.execute("XA START 'fails'"))
+        _ = db.execute("XA START 'fails'; INSERT INTO fails VALUES (1); XA END 'fails'; XA COMMIT 'fails' ONE PHASE")?
+        assert(rows(other)? == [1])
+    }
     _ = db.execute("DROP TABLE fails")?
     if not postgres {
         _ = db.execute("DROP PROCEDURE opens")?

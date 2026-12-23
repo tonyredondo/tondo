@@ -7038,7 +7038,11 @@ Transacciones y migraciones:
   que se ejecutan en orden. PostgreSQL usa el protocolo simple y MySQL,
   `COM_QUERY` con varias sentencias. Si el texto falla o se interrumpe dentro
   de una transacción que él mismo empezó, esa transacción se deshace antes de
-  que la conexión vuelva al pool. En SQLite, `affected` y `lastId`
+  que la conexión vuelva al pool. Una sentencia o un texto que termina bien
+  fuera de `transaction` y deja una transacción abierta también se deshace, y
+  da `ErrorKind.Other` con un mensaje que pide usar `transaction`; en MySQL,
+  solo con `autocommit` activo, porque sin él la abre cualquier sentencia. En
+  SQLite, `affected` y `lastId`
   corresponden a la última sentencia ejecutada, aunque sea de definición.
   `affected` cuenta las filas que cambió directamente, sin las que cambian
   sus triggers ni las cascadas de claves foráneas. `lastId` da el último

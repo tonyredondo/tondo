@@ -16938,3 +16938,60 @@ to close the connection of a cancelled task.
 
 The same window is left after a driver's `connect`, whose result nobody can
 keep before the check: its row is in [what is pending](pending.md).
+
+## A statement of the pool leaves no transaction open
+
+Decision 492. `db.execute("BEGIN")` outside `transaction` ended well and gave
+its connection back with the transaction open. The next statements of anyone
+who took that connection went into it, answered well, and were lost if nobody
+committed. Such a statement is now rolled back before its connection goes
+back, and fails with `ErrorKind.Other` and a message that says to write
+`db.transaction(...)`. A text that ends the transaction it began runs as
+before.
+
+It breaks programs that run today, on purpose:
+
+- One that writes `BEGIN`, its work and `COMMIT` as calls of their own. It
+  works only while one connection takes them all: in a pool of one, or in a
+  SQLite database in memory, which has one whatever it asks for. With a
+  second task or a second connection the same program loses writes and says
+  nothing, so the pool of one hides the fault until it grows.
+- One that opens a `SAVEPOINT` of SQLite outside a transaction, which begins
+  one.
+- One that writes `XA START` of MySQL and what follows it as calls of their
+  own. `transaction` cannot do it for them: they go in one text, whose
+  statements all run on one connection.
+- One that begins by hand to choose how, as with `BEGIN IMMEDIATE` or an
+  isolation level. A middleware that changes the text of `Operation.Begin`
+  does it for `transaction`, which has no option for it.
+
+The rule goes by where a statement comes from and not by its text, which a
+comment, a string or a procedure would fool: only the pool's own path in
+`Database.step` has it. `transaction` and its middleware begin as they like,
+and `migrate` runs each file inside `transaction`, where a file may leave
+another open as before.
+
+The driver knows from the answer whether a transaction is open, so a
+statement that leaves none pays no round trip. SQLite is asked once more, in
+the process. The look comes before the connection goes back, and in the
+`defer` that gives it back when the task was stopped first. If the rollback
+fails, or leaves another open, the connection closes. A driver of a package
+says nothing of its transactions, and has no such rule.
+
+In MySQL with `autocommit` off, by the server's settings or by a `SET`,
+every statement begins a transaction, a query too, and the rule would refuse
+them all. The status of each result says whether it is on, and without it
+nothing is refused: what such a program writes and does not commit is lost,
+as before.
+
+So no statement of the pool finds a transaction that another one opened, and
+one that fails undoes what it left whatever it did before, as `COMMIT;
+BEGIN; ...`. In MySQL an error does not say that it ended the transaction, as
+a deadlock or a definition does, and the driver took the one of a `BEGIN`
+sent before for open still: a text that failed next was not undone. That is
+left only without `autocommit`.
+
+This replaces what the decision "A text that fails leaves no transaction in
+the pool" and decision 481 say of a text that ends well and leaves one open.
+sql_text_fails.to holds SQLite's, sql_tx_mysql.to MySQL's, with what the
+server receives, and `tests/sql.rs` both servers'.
