@@ -18418,3 +18418,59 @@ delivers. A call that printed nothing reads one flag more.
 - A worker in a call of C is not at rest, as it was not before: what is printed
   while `main` waits in C for its threads comes once that call returns, or as
   the buffer fills.
+
+## A collection of cycles waits for nothing
+
+A dead cycle may hold the only `Join` of a task that runs, a process, a
+stream or a library, and letting go of the last count of one waits: for the
+task, for the process, for whoever reads what the close writes, for the
+library's tasks. The collector let go of them as the program does. Its
+thread has no task, so a program ended there with "waiting outside a task",
+or its garbage grew for as long as a process ran; and where one worker runs
+the program in a given order, or in a recording, the collection runs in the
+middle of whichever task is at a safe point, so that task waited for a job
+it had nothing to do with, holding the lock that a profile of the tasks and
+the dump of a fault take: with another task that took one, for good. So
+it was when the job itself owed a collection, as one that makes some
+thousands of cycles: it asked for the same lock on the same thread.
+
+A collection is nobody's, so it waits for nothing. What a release would wait
+for goes elsewhere:
+
+- **A task takes its own join**, as a detached one does, and goes on to its
+  end. It keeps what a detached one loses, its `recover` and the deadline it
+  reads, as nothing in the program asked for less. A group gives each of its
+  tasks that runs its own, and the task forgets the group. The end of `main`
+  cancels them and waits for their cleanup, as it does for a detached one.
+- **A close, a process's end and a library's** are work for the host's
+  threads, given once the frees are over. Where one worker runs the program
+  they are tasks of the runtime's own, which inherit nothing of the task the
+  collection ran in and which the end of `main` does not wait for, as
+  nothing would where no collection came. The process stays among those that
+  the end of a program by a panic ends.
+- **In a recording such a task still holds the others**, a limit that stays:
+  its call of the host runs on the one worker, as every call of a recorded
+  run does (toolchain 7.6), so while a library ends, a process runs or a
+  close waits there, nothing else does. The collection itself is over by
+  then, and holds no lock. A library whose cleanup waits for something that
+  the program does later never ends there, as it would not where the program
+  closes it.
+- **The collector's thread has the main task's stack**, 64 MB mapped as it is
+  used, as what it frees may be as deep as what `main` could let go of. With
+  256 KB a long list ended the program.
+- **A check holds it**: in a runtime built with debug assertions or the
+  heap's checks, a task that parks or a call of the host in the middle of a
+  collection is a fault that says which. A value whose release waits, met on
+  a cycle for the first time, shows in the first run that collects one, not
+  only where what it waits for is late.
+
+A library's end lets no collection begin once its tasks are gone, before it
+waits for the host's threads for the last time, as one could give them work
+after.
+
+The maintainer approved on 2026-12-23 the sentences of 11.11 that say what
+becomes of the task, here and in the next two entries.
+
+Refused: the collection cancelling the task whose `Join` it finds. When a
+collection comes depends on how much garbage there is, and the same program
+would give one result or another (16.7).

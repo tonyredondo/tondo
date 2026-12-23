@@ -1322,3 +1322,129 @@ fn a_run_given_its_choices_asks_the_clock_once_a_pick_with_the_poller_there() {
     assert!(last > 400, "the clock was asked {last} times");
     assert_eq!(first, last, "with the poller there, the clock was asked {first} times, and {last} without");
 }
+
+/// A collection that let go of the only `Join` of a task that runs, held
+/// before it gives the task that join (`stalls::Point::Handed`): the task
+/// ends meanwhile, or the `within` that the cycle was made in does. The
+/// program goes on once it finds the hold's file, and takes it away itself.
+const HANDED: &str = r#"import std.console
+import std.diagnostics
+import std.env
+import std.fs
+import std.sync
+import std.time
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Array[Join[Int]]
+}
+
+/// A cycle that alone holds `held`.
+fn ring(held: Array[Join[Int]]) {
+    let node = Ref(Node { next: sync.Mutex(none), held: held })
+    node.value.next.set(node)
+}
+
+fn works(gate: Receiver[Int], said: Sender[Int]): Int {
+    let got = gate.receive() ?? 0
+    said.send(got)
+    got
+}
+
+/// Makes garbage until a collection holds.
+fn untilHeld(note: String) {
+    for not fs.exists(note) {
+        for _ in 0..200 {
+            ring([])
+        }
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+fn metric(name: String): Int {
+    diagnostics.metrics().find(each => each.name == name).map(each => each.value) ?? 0
+}
+
+fn main() {
+    let args = env.args()
+    let (mode, note, ms) = (args[0], args[1], Int.parse(args[2]) ?? 0)
+    let (give, gate) = channel[Int]()
+    let (said, heard) = channel[Int]()
+    let (_never, idle) = channel[Int]()
+    let cut =
+        within time.milliseconds(if mode == "within" { ms } else { 3_600_000 }) {
+            ring([spawn works(gate, said)])
+            untilHeld(note)
+            if mode == "within" {
+                _ = idle.receive()
+            }
+        }
+    if not fs.exists(note) {
+        console.println("no hold")
+        give.send(0)
+        return
+    }
+    if mode == "ended" {
+        give.send(7)
+        console.print("heard {heard.receive() ?? 0}, ")
+        for metric("tasks.live") > 1 {
+            time.sleep(time.milliseconds(1))
+        }
+    }
+    // The collection that holds ends once it let go of the join.
+    let ended = metric("collector.collections")
+    _ = fs.remove(note)
+    for metric("collector.collections") == ended {
+        time.sleep(time.milliseconds(1))
+    }
+    console.print("collected, cut {cut.isErr()}")
+    if mode == "within" {
+        give.send(7)
+        console.print(", heard {heard.receive() ?? 0}")
+    }
+    console.println("")
+}
+"#;
+
+/// The first join a collection lets go of.
+const HANDED_HOLD: &str = "handed 1";
+
+#[test]
+fn a_task_ends_or_its_within_does_as_a_collection_gives_it_its_join() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-handed");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("handed.to"), HANDED).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "handed.to", "--output", "handed"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for (mode, expected) in [("ended", "heard 7, collected, cut false"), ("within", "collected, cut true, heard 7")] {
+        // The collection must hold before the deadline comes: a margin a slow
+        // machine may miss, as its round then says, and the next gives more.
+        let mut said = String::new();
+        for ms in [400, 1600, 6400, 25600] {
+            let notes = dir.join(format!("notes-{mode}-{ms}"));
+            std::fs::create_dir_all(&notes).unwrap();
+            let child = common::command(dir.join("handed"))
+                .args([mode, notes.join("handed").to_str().unwrap(), &ms.to_string()])
+                .env("TONDO_CHECK_SCHEDULER", "1")
+                .env("TONDO_RT_CHECK_LEAKS", "1")
+                .env("TONDO_RT_STALLS_HOLD", HANDED_HOLD)
+                .env("TONDO_RT_STALLS_NOTE", &notes)
+                .env("TONDO_DUMP", "off")
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let run = common::ended(child, mode);
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(run.status.success(), "{mode}, {ms} ms: {stderr}");
+            said = String::from_utf8_lossy(&run.stdout).trim().to_string();
+            if said != "no hold" {
+                break;
+            }
+        }
+        assert_eq!(said, expected, "{mode}");
+    }
+}

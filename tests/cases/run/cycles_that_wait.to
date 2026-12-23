@@ -1,34 +1,43 @@
-// With one worker, a task collects by itself between two steps, and letting
-// go of what it found waits for the task whose `Join` the garbage held: this
-// one switches out there, and goes on once that one ends (language 16.7).
+// With one worker, a task collects by itself between two steps, and what it
+// lets go of may hold the only `Join` of a task that runs: it waits for none
+// (language 16.7), and goes on. That task ends in its time, and collects by
+// itself too, with the collector free.
 import std.console
 import std.sync
 import std.time
 
-type Node = { next: sync.Mutex[Array[Ref[Node]]], jobs: Array[Join[Int]] }
+type Node = {
+    next: sync.Mutex[Array[Ref[Node]]]
+    jobs: Array[Join[Int]]
+}
 
-fn slow(): Int {
+fn slow(said: Sender[String]): Int {
     time.sleep(time.milliseconds(50))
-    console.println("slow ends")
+    for _ in 0..6000 {
+        cycle([])
+    }
+    said.send("slow ends")
     1
 }
 
 fn cycle(jobs: Array[Join[Int]]) {
     let node = Ref(Node { next: sync.Mutex([]), jobs: jobs })
-    node.value.next.update((list) { list.push(node) })
+    node.value.next.update(list => list.push(node))
 }
 
 fn main() {
-    cycle([spawn slow()])
+    let (said, heard) = channel[String]()
+    cycle([spawn slow(said)])
     for i in 0..1500 {
         cycle([])
         if i % 500 == 499 {
             time.sleep(time.nanoseconds(1))
         }
     }
-    console.println("done")
+    console.println("main goes on")
+    console.println(heard.receive() ?? "nothing")
 }
 
 // expect-env: TONDO_RT_SCHEDULE=0
+// expect-stdout: main goes on
 // expect-stdout: slow ends
-// expect-stdout: done

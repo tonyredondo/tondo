@@ -1,0 +1,68 @@
+// A dead cycle held the only `Join` of a task that collects cycles itself
+// (language 16.7). The collection that found it does not wait for the task
+// with the collector held, which with one worker the task would then wait
+// for on the same thread, for good.
+import std.console
+import std.diagnostics
+import std.sync
+import std.time
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Array[Join[Int]]
+}
+
+/// A cycle that alone holds `held`.
+fn ring(held: Array[Join[Int]]): WeakRef[Node] {
+    let node = Ref(Node { next: sync.Mutex(none), held: held })
+    node.value.next.set(node)
+    WeakRef(node)
+}
+
+fn collections(): Int {
+    diagnostics.metrics().find(each => each.name == "collector.collections").map(each => each.value) ??
+        0
+}
+
+fn garbage() {
+    for _ in 0..500 {
+        _ = ring([])
+    }
+    time.sleep(time.nanoseconds(1))
+}
+
+/// Makes garbage until a collection has let go of what `kept` held: a
+/// `WeakRef` gives none from when one finds the cycle, before it does, so
+/// another has to end.
+fn collected(kept: WeakRef[Node]) {
+    for kept.get().isSome() {
+        garbage()
+    }
+    let ended = collections()
+    for collections() == ended {
+        garbage()
+    }
+}
+
+/// Collects what it makes itself, once the collection that let go of its own
+/// `Join` is over.
+fn works(gate: Receiver[Int], said: Sender[String]): Int {
+    let got = gate.receive() ?? 0
+    collected(ring([]))
+    said.send("the job collected, and goes on with {got}")
+    got
+}
+
+fn main() {
+    let (give, gate) = channel[Int]()
+    let (said, heard) = channel[String]()
+    let kept = ring([spawn works(gate, said)])
+    collected(kept)
+    give.send(7)
+    collected(ring([]))
+    console.println("main collected")
+    console.println(heard.receive() ?? "nothing")
+}
+
+// expect-stdout: main collected
+// expect-stdout: the job collected, and goes on with 7

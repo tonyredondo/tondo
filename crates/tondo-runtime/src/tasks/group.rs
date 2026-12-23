@@ -433,9 +433,19 @@ pub unsafe extern "C" fn tondo_rt_group_release(group: *mut GroupObject) {
         // reference only (`tondo_rt_group_add`). A panic a task ended with
         // that no wait gave goes on here, as where the join is freed
         // (language 15.9), taken from the join so that it goes on once;
-        // once one goes on, the tasks still running are cancelled.
+        // once one goes on, the tasks still running are cancelled. A
+        // collection waits for none: each task that still runs forgets the
+        // group, under the lock it would tell it under, and keeps its join.
+        let collecting = cycles::collecting_here();
         for index in 0..(*group).entries.len() {
             let join = (&(*group).entries)[index].join;
+            if collecting {
+                lock(&(*join).lock);
+                (*join).group = std::ptr::null_mut();
+                unlock(&(*join).lock);
+                tondo_rt_join_release(join);
+                continue;
+            }
             if cancelled() || crate::panics::cleaning() || crate::panics::unwinds() {
                 cancel_join(join);
             }

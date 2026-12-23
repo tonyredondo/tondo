@@ -1,0 +1,75 @@
+// A dead cycle held the only `Group` of tasks that run, beside one that ended
+// (language 16.7): the collection waits for none, and each goes on to its
+// end with no group to tell.
+import std.console
+import std.diagnostics
+import std.sync
+import std.time
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Array[Group[Int]]
+}
+
+/// A cycle that alone holds `held`.
+fn ring(held: Array[Group[Int]]): WeakRef[Node] {
+    let node = Ref(Node { next: sync.Mutex(none), held: held })
+    node.value.next.set(node)
+    WeakRef(node)
+}
+
+fn collections(): Int {
+    diagnostics.metrics().find(each => each.name == "collector.collections").map(each => each.value) ??
+        0
+}
+
+fn garbage() {
+    for _ in 0..500 {
+        _ = ring([])
+    }
+    time.sleep(time.nanoseconds(1))
+}
+
+/// Makes garbage until a collection has let go of what `kept` held: a
+/// `WeakRef` gives none from when one finds the cycle, before it does, so
+/// another has to end.
+fn collected(kept: WeakRef[Node]) {
+    for kept.get().isSome() {
+        garbage()
+    }
+    let ended = collections()
+    for collections() == ended {
+        garbage()
+    }
+}
+
+fn works(gate: Receiver[Int], said: Sender[Int]): Int {
+    let got = gate.receive() ?? 0
+    said.send(got)
+    got
+}
+
+fn made(gate: Receiver[Int], said: Sender[Int]): Group[Int] {
+    var group = Group[Int]()
+    for _ in 0..3 {
+        group.add(spawn works(gate, said.copy()))
+    }
+    group
+}
+
+fn main() {
+    let (give, gate) = channel[Int]()
+    let (said, heard) = channel[Int]()
+    let kept = ring([made(gate, said)])
+    give.send(1)
+    console.println("one ended with {heard.receive() ?? 0}")
+    collected(kept)
+    console.println("collected as two wait")
+    give.send(2)
+    give.send(2)
+    console.println("they ended with {heard.receive() ?? 0} and {heard.receive() ?? 0}")
+}
+
+// expect-stdout: one ended with 1
+// expect-stdout: collected as two wait
+// expect-stdout: they ended with 2 and 2

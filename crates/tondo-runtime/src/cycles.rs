@@ -14,6 +14,13 @@
 //! two steps of following references (`tasks::stop_world`); the runtime's
 //! other threads never follow the references of Tondo values, and one that
 //! frees a registered cell waits for the collection to end.
+//!
+//! A collection never waits, as it is nobody's: its thread has no task, and
+//! where one worker runs the program it is in the middle of a task that has
+//! nothing to do with the garbage. What letting go of a value would wait for
+//! goes elsewhere: a task whose `Join` it was takes the join with it
+//! (`tasks::leave_to_task`), and a close or a process's end is the work of
+//! another thread or task, once the collection is over (`apart`).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -141,10 +148,10 @@ pub(crate) fn owed() -> bool {
 /// Waits until the collector has caught up, out of Tondo code; not for
 /// long, since a task that runs long without a safe point holds it back.
 /// With the tasks on one thread, that thread collects here, in the pause its
-/// caller began, and is back in Tondo code before it lets the garbage go:
-/// that may run the program's code and switch the task out, and a stop of the
-/// world meanwhile waits for it, where one in neither would find the task
-/// where it last switched out.
+/// caller began, and is back in Tondo code before it lets the garbage go: a
+/// stop of the world meanwhile waits for it, where in the pause a reload
+/// would convert values that this thread is freeing, and in neither the task
+/// would be found where it last switched out.
 pub(crate) fn assist() {
     if OWES.with(|owes| owes.replace(false)) {
         super::tasks::attend(false);
@@ -323,6 +330,40 @@ unsafe fn clear(node: &Node) -> Option<Taken> {
 
 /// One collection at a time.
 static COLLECTING: Mutex<()> = Mutex::new(());
+/// The thread that has that lock to collect, or 0: one that faults as it does
+/// shows its dump under the lock it holds.
+static COLLECTS: AtomicUsize = AtomicUsize::new(0);
+
+/// The lock, held to collect, and said to be this thread's for as long.
+struct Collects {
+    _one: MutexGuard<'static, ()>,
+}
+
+impl Collects {
+    /// Never inlined, as `Busy::enter`.
+    #[inline(never)]
+    fn here(_one: MutexGuard<'static, ()>) -> Collects {
+        COLLECTS.store(super::tasks::this_thread(), Ordering::Relaxed);
+        Collects { _one }
+    }
+}
+
+impl Drop for Collects {
+    fn drop(&mut self) {
+        COLLECTS.store(0, Ordering::Relaxed);
+    }
+}
+
+/// A library's runtime ends, and nothing collects any more.
+static ENDED: AtomicBool = AtomicBool::new(false);
+
+/// For a library's end, once its tasks are gone and before the last drains
+/// of the host's threads: waits for the collection that runs, whose work
+/// those drains wait for, and none comes after until `restart`.
+pub(crate) fn rest() {
+    let _one = COLLECTING.lock().unwrap_or_else(|e| e.into_inner());
+    ENDED.store(true, Ordering::Relaxed);
+}
 
 /// How long a collection waits for the workers to stop before it gives up
 /// and tries again later.
@@ -331,8 +372,62 @@ const STOP_TIMEOUT: Duration = Duration::from_millis(2);
 /// Runs `f` while no collection does, as a dump that stops the workers
 /// itself.
 pub(crate) fn without_collections<R>(f: impl FnOnce() -> R) -> R {
+    if COLLECTS.load(Ordering::Relaxed) == super::tasks::this_thread() {
+        return f();
+    }
     let _one = COLLECTING.lock().unwrap_or_else(|e| e.into_inner());
     f()
+}
+
+/// What letting go of the garbage left to do, which may wait.
+type Work = Box<dyn FnOnce() + Send>;
+static APART: Mutex<Vec<Work>> = Mutex::new(Vec::new());
+
+/// Leaves `work` for when this collection is over: what letting go of a
+/// value does and may wait, as the end of a process.
+pub(crate) fn apart(work: impl FnOnce() + Send + 'static) {
+    APART.lock().unwrap_or_else(|e| e.into_inner()).push(Box::new(work));
+}
+
+/// Does what a collection left, and closes the `streams` it let go of. On
+/// the host's threads, or in tasks of the runtime's own where one worker
+/// runs the program in an order, which a thread's time would change: there
+/// the collector's thread, which collects as memory runs short, leaves it to
+/// the next collection in a task. Once the program ended no worker runs
+/// those, and the thread that looks for leaks does the work.
+fn do_apart(work: Vec<Work>, streams: Vec<usize>) {
+    if !super::tasks::deterministic() {
+        super::io::close_later(streams);
+        for work in work {
+            super::io::submit(work, true);
+        }
+        return;
+    }
+    // Read once, before any of it runs, as a thread-local.
+    let (in_a_task, by_the_collector) = (!super::tasks::current().is_null(), collecting_here());
+    let closes = streams.into_iter().map(|stream| Box::new(move || super::io::close_let_go(stream)) as Work);
+    for work in work.into_iter().chain(closes) {
+        if in_a_task {
+            super::tasks::start_apart(work);
+        } else if by_the_collector {
+            APART.lock().unwrap_or_else(|e| e.into_inner()).push(work);
+        } else {
+            crate::indirect::run(work);
+        }
+    }
+}
+
+/// Where a task or a thread could wait: a collection never does. A value
+/// whose release waits, met on a cycle for the first time, faults here in
+/// any run of a runtime that checks itself, rather than in the one where
+/// what it waits for is late.
+#[inline(always)]
+pub(crate) fn none_collecting(at: &str) {
+    #[cfg(any(debug_assertions, feature = "heap-checks"))]
+    if collecting_here() {
+        super::runtime_fault(&format!("{at} in the middle of a collection"));
+    }
+    let _ = at;
 }
 
 /// Frees the garbage cycles; returns how many objects they held, or `None`
@@ -344,18 +439,37 @@ pub(crate) fn collect() -> Option<usize> {
 /// `collect`, with what this thread does once the world goes on and before
 /// it lets the garbage go.
 fn collect_then(resumed: fn()) -> Option<usize> {
-    let _one = COLLECTING.lock().unwrap_or_else(|e| e.into_inner());
-    // An allocation failing while it collects does not wait for itself.
-    let _busy = Busy::enter();
-    let freed = count_and_free(resumed)?;
+    let deterministic = super::tasks::deterministic();
+    let (freed, streams, work, _one) = {
+        let one = COLLECTING.lock().unwrap_or_else(|e| e.into_inner());
+        if ENDED.load(Ordering::Relaxed) {
+            return Some(0);
+        }
+        let one = Collects::here(one);
+        // An allocation failing while it collects does not wait for itself.
+        let busy = Busy::enter();
+        let found = count_and_free(resumed);
+        drop(busy);
+        let (freed, streams) = found?;
+        let work = std::mem::take(&mut *APART.lock().unwrap_or_else(|e| e.into_inner()));
+        // To give work to the host's threads waits for nothing, and a
+        // library's end knows it given once it has the lock (`rest`). With no
+        // thread to be had it faults, and shows its dump under that lock.
+        (freed, streams, work, (!deterministic).then_some(one))
+    };
     super::diagnostics::COLLECTIONS.add(1);
     super::diagnostics::COLLECTED.add(freed as i64);
+    if !work.is_empty() || !streams.is_empty() {
+        do_apart(work, streams);
+    }
     *DONE.lock().unwrap_or_else(|e| e.into_inner()) += 1;
     CAUGHT_UP.notify_all();
     Some(freed)
 }
 
-fn count_and_free(resumed: fn()) -> Option<usize> {
+/// Frees the garbage: how many objects it was, and the streams it held,
+/// which are still to close.
+fn count_and_free(resumed: fn()) -> Option<(usize, Vec<usize>)> {
     {
         let mut registry = registry();
         if registry.cells.is_empty() {
@@ -365,7 +479,9 @@ fn count_and_free(resumed: fn()) -> Option<usize> {
             // for one.
             registry.created = 0;
             registry.threshold = SMALLEST_THRESHOLD;
-            return Some(0);
+            drop(registry);
+            resumed();
+            return Some((0, Vec::new()));
         }
     }
     // Stopped workers are never inside `forget`, which waits for the lock.
@@ -430,11 +546,8 @@ fn count_and_free(resumed: fn()) -> Option<usize> {
     // other collection does. Releasing the cells' states frees the cycles,
     // and the cells unregister.
     let taken: Vec<Taken> = visitor.nodes.iter().filter(|n| !n.live).filter_map(|n| unsafe { clear(n) }).collect();
-    // Releasing may run the program's code, and wait (decision 397).
-    for release in taken {
-        crate::indirect::run(release);
-    }
-    Some(freed)
+    let streams = super::io::letting_go(|| taken.into_iter().for_each(crate::indirect::run));
+    Some((freed, streams))
 }
 
 /// Collects until no garbage cycle remains, for the leak check at exit;
@@ -466,8 +579,8 @@ pub(crate) fn collecting_here() -> bool {
 }
 
 /// Marks this thread as one that collects. Entered and left through calls
-/// never inlined, as a collection releases its garbage, which may wait, and
-/// a task that collects go on on another thread.
+/// never inlined, as the check of the thread-locals takes the release of
+/// the garbage for a call that may switch the task.
 struct Busy(bool);
 
 impl Busy {
@@ -530,7 +643,9 @@ static COLLECTOR: AtomicBool = AtomicBool::new(false);
 
 fn start_collector() {
     if !COLLECTOR.swap(true, Ordering::SeqCst) {
-        super::tasks::spawn_thread(Some(256 * 1024), collector);
+        // What it frees may be as deep as what the main task may let go of,
+        // as a long list. Mapped as it is used.
+        super::tasks::spawn_thread(Some(super::tasks::MAIN_STACK), collector);
     }
 }
 
@@ -543,6 +658,7 @@ pub(crate) fn stop() {
 /// The next collection starts the thread again.
 pub(crate) fn restart() {
     COLLECTOR.store(false, Ordering::SeqCst);
+    ENDED.store(false, Ordering::Relaxed);
 }
 
 /// What the collector's thread and those that ask it share.
@@ -578,5 +694,30 @@ fn collector() {
         while collect().is_none() {
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a collection leaves goes to the host's threads under its lock:
+    /// with no thread to be had the program ends, its dump made under that
+    /// lock too. It waited for itself, and the program went on or hung.
+    #[test]
+    fn a_collection_refused_a_thread_ends_the_program() {
+        let path = "cycles::tests::a_collection_refused_a_thread_ends_the_program";
+        if !crate::alone_in_process(path, |status, out, err| {
+            assert!(crate::aborted(status), "the program did not end:\n{out}\n{err}");
+            assert!(err.contains("cannot start a thread"), "the program did not say why it ended:\n{err}");
+            assert!(err.contains("END TONDO DUMP"), "the program left no dump:\n{err}");
+        }) {
+            return;
+        }
+        // Read once, by the first that asks for it, which is below.
+        unsafe { std::env::set_var("TONDO_DUMP", "stderr") };
+        apart(|| {});
+        crate::tasks::THREADS_REFUSE_NEXT.store(1, Ordering::SeqCst);
+        collect();
     }
 }

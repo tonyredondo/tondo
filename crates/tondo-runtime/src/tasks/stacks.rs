@@ -130,7 +130,7 @@ pub(super) const MAP_FLAGS: i32 = 0x02 | 0x1000; // PRIVATE | ANON
 /// Covers the largest page size of the supported targets.
 pub(crate) const GUARD: usize = 64 * 1024;
 #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
-pub(super) const MAIN_STACK: usize = 64 * 1024 * 1024;
+pub(crate) const MAIN_STACK: usize = 64 * 1024 * 1024;
 pub(super) const TASK_STACK: usize = 8 * 1024 * 1024;
 
 /// A stack mapped on demand, with an inaccessible guard region below it so

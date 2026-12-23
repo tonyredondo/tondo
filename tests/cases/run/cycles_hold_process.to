@@ -1,0 +1,63 @@
+// A dead cycle held the only `Process` of one that runs (language 16.7): the
+// collection does not wait for it, so that other cycles are collected
+// meanwhile, and it is reaped once it ends: until then the system knows it.
+import std.console
+import std.diagnostics
+import std.process
+import std.sync
+import std.time
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Array[process.Process]
+}
+
+/// A cycle that alone holds `held`.
+fn ring(held: Array[process.Process]): WeakRef[Node] {
+    let node = Ref(Node { next: sync.Mutex(none), held: held })
+    node.value.next.set(node)
+    WeakRef(node)
+}
+
+fn collections(): Int {
+    diagnostics.metrics().find(each => each.name == "collector.collections").map(each => each.value) ??
+        0
+}
+
+fn garbage() {
+    for _ in 0..500 {
+        _ = ring([])
+    }
+    time.sleep(time.nanoseconds(1))
+}
+
+/// Makes garbage until a collection has let go of what `kept` held: a
+/// `WeakRef` gives none from when one finds the cycle, before it does, so
+/// another has to end.
+fn collected(kept: WeakRef[Node]) {
+    for kept.get().isSome() {
+        garbage()
+    }
+    let ended = collections()
+    for collections() == ended {
+        garbage()
+    }
+}
+
+fn main(): !process.ProcessError {
+    let started = process.command("sleep", "3600").start()?
+    let id = started.id()
+    let kept = ring([started])
+    collected(kept)
+    console.println("collected as it runs")
+    collected(ring([]))
+    console.println("and another")
+    for process.signal(id, process.Signal.Kill).isOk() {
+        time.sleep(time.milliseconds(1))
+    }
+    console.println("reaped")
+}
+
+// expect-stdout: collected as it runs
+// expect-stdout: and another
+// expect-stdout: reaped

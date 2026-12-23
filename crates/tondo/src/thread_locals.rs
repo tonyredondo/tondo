@@ -53,6 +53,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "tondo_runtime::io::HELD",
         "it runs as a job of the host pool or on a thread of its own, or by a drain on the thread that ends the library, none of which has a task, and no call switches",
     ),
+    (
+        "tondo_runtime::io::letting_go",
+        "tondo_runtime::io::HELD",
+        "it lets go of what a collection freed, which waits for nothing, as `cycles::none_collecting` holds: no call switches",
+    ),
 ];
 
 /// The functions that may switch and whose address the runtime takes, as a
@@ -88,6 +93,19 @@ const ALLOWED_TAKEN: &[(&str, &str)] = &[
     (
         "tondo_runtime::tasks::channels::clear_channel::",
         "what the cycle collector lets go of, called through `indirect::run`",
+    ),
+    ("tondo_runtime::cycles::do_apart::", "a close a collection left, called through `indirect::run`"),
+    (
+        "tondo_runtime::process::tondo_rt_process_release::",
+        "the end of a process a collection left, called through `indirect::run` or as a job of the host pool",
+    ),
+    (
+        "<tondo_runtime::library::Library as core::ops::drop::Drop>::drop::",
+        "the end of a library a collection left, called through `indirect::run`",
+    ),
+    (
+        "tondo_runtime::tasks::join::run_apart",
+        "the body of a task of the runtime's own, called through `compiled::body` as a program's is",
     ),
     (
         "tondo_runtime::debugger::",

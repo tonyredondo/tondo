@@ -32,11 +32,20 @@ impl Drop for Library {
             && opened.unloadable
             && let Some(handle) = opened.handle.get_mut().unwrap_or_else(|e| e.into_inner()).take()
         {
-            if let Some(stop) = opened.stop {
-                stop();
+            let stop = opened.stop;
+            let close = move || {
+                if let Some(stop) = stop {
+                    stop();
+                }
+                // An error here has no one to tell: the library stays loaded.
+                unsafe { libc::dlclose(handle as *mut c_void) };
+            };
+            // The end of a library that Tondo built waits for its tasks, and
+            // the collector for nothing.
+            match crate::cycles::collecting_here() {
+                true => crate::cycles::apart(move || super::io::host(true, close)),
+                false => close(),
             }
-            // An error here has no one to tell: the library stays loaded.
-            unsafe { libc::dlclose(handle as *mut c_void) };
         }
     }
 }

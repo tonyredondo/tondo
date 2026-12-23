@@ -4194,6 +4194,10 @@ mientras tanto trabajan como siempre; cuando han acabado las que había, se
 cancelan y se esperan igual. Eso se hace tres veces: en la última, la que se
 suelte no empieza.
 
+Una tarea cuyo `Join` o `Group` solo retiene un ciclo inalcanzable (16.7) sigue
+hasta su final sin que nadie la espere: conserva su plazo y su `recover`, y su
+resultado se abandona al terminar.
+
 Un pánico que ningún `recover` detiene (15.9) termina el programa: el runtime
 informa el pánico, ejecuta los `defer` pendientes de esa tarea y cancela todas
 las demás —salvo las que también terminan con un pánico así, cuyos `defer`

@@ -1,0 +1,74 @@
+// In an order a seed gives, a collection runs in the middle of whichever task
+// is at a safe point: one that finds the only `Join` of a task that runs does
+// not wait for it there, holding the lock that a profile of the tasks takes,
+// for which the program stood still for good.
+import std.console
+import std.diagnostics
+import std.profile
+import std.sync
+import std.time
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Array[Join[Int]]
+}
+
+/// A cycle that alone holds `held`.
+fn ring(held: Array[Join[Int]]): WeakRef[Node] {
+    let node = Ref(Node { next: sync.Mutex(none), held: held })
+    node.value.next.set(node)
+    WeakRef(node)
+}
+
+fn collections(): Int {
+    diagnostics.metrics().find(each => each.name == "collector.collections").map(each => each.value) ??
+        0
+}
+
+fn garbage() {
+    for _ in 0..500 {
+        _ = ring([])
+    }
+    time.sleep(time.nanoseconds(1))
+}
+
+/// Makes garbage until a collection has let go of what `kept` held: a
+/// `WeakRef` gives none from when one finds the cycle, before it does, so
+/// another has to end.
+fn collected(kept: WeakRef[Node]) {
+    for kept.get().isSome() {
+        garbage()
+    }
+    let ended = collections()
+    for collections() == ended {
+        garbage()
+    }
+}
+
+/// Takes profiles of the tasks while its cycle is collected, then says how
+/// many of them show the main task, and waits.
+fn works(gate: Receiver[Int], said: Sender[Int]): Int {
+    var seen = 0
+    for _ in 0..200 {
+        if profile.tasks().folded().contains("main") {
+            seen += 1
+        }
+        time.sleep(time.nanoseconds(1))
+    }
+    said.send(seen)
+    gate.receive() ?? 0
+}
+
+fn main() {
+    let (give, gate) = channel[Int]()
+    let (said, heard) = channel[Int]()
+    let kept = ring([spawn works(gate, said)])
+    collected(kept)
+    console.println("collected")
+    console.println("{heard.receive() ?? 0} profiles show the main task")
+    give.send(1)
+}
+
+// expect-env: TONDO_RT_SCHEDULE=0
+// expect-stdout: collected
+// expect-stdout: 200 profiles show the main task

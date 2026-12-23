@@ -1,0 +1,94 @@
+// A dead cycle held the only `Join` of a task that runs (language 16.7): the
+// collection that finds it waits for nothing, and the task goes on to its
+// end, while other cycles are collected. Those still running as `main` ends
+// are cancelled, and their cleanup is waited for, as those of a detached
+// task are.
+import std.console
+import std.diagnostics
+import std.sync
+import std.time
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Array[Join[Int]]
+}
+
+/// A cycle that alone holds `held`.
+fn ring(held: Array[Join[Int]]): WeakRef[Node] {
+    let node = Ref(Node { next: sync.Mutex(none), held: held })
+    node.value.next.set(node)
+    WeakRef(node)
+}
+
+fn collections(): Int {
+    diagnostics.metrics().find(each => each.name == "collector.collections").map(each => each.value) ??
+        0
+}
+
+fn garbage() {
+    for _ in 0..500 {
+        _ = ring([])
+    }
+    time.sleep(time.nanoseconds(1))
+}
+
+/// Makes garbage until a collection has let go of what `kept` held: a
+/// `WeakRef` gives none from when one finds the cycle, before it does, so
+/// another has to end.
+fn collected(kept: WeakRef[Node]) {
+    for kept.get().isSome() {
+        garbage()
+    }
+    let ended = collections()
+    for collections() == ended {
+        garbage()
+    }
+}
+
+fn works(gate: Receiver[Int], said: Sender[String]): Int {
+    let got = gate.receive() ?? 0
+    said.send("the job goes on with {got}")
+    got
+}
+
+fn sleeps(): Int {
+    defer {
+        console.println("a job ends")
+    }
+    time.sleep(time.hours(1))
+    1
+}
+
+fn main() {
+    let (give, gate) = channel[Int]()
+    let (said, heard) = channel[String]()
+    let kept = ring([spawn works(gate, said)])
+    collected(kept)
+    console.println("collected as its job waits")
+    collected(ring([]))
+    console.println("and another")
+    give.send(7)
+    console.println(heard.receive() ?? "nothing")
+    let twelve = (0..12).map(_ => ring([spawn sleeps()])).collect()
+    for each in twelve {
+        collected(each)
+    }
+    console.println("main ends")
+}
+
+// expect-stdout: collected as its job waits
+// expect-stdout: and another
+// expect-stdout: the job goes on with 7
+// expect-stdout: main ends
+// expect-stdout: a job ends
+// expect-stdout: a job ends
+// expect-stdout: a job ends
+// expect-stdout: a job ends
+// expect-stdout: a job ends
+// expect-stdout: a job ends
+// expect-stdout: a job ends
+// expect-stdout: a job ends
+// expect-stdout: a job ends
+// expect-stdout: a job ends
+// expect-stdout: a job ends
+// expect-stdout: a job ends

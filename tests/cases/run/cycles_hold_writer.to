@@ -1,0 +1,67 @@
+// A dead cycle held the only writer of gzip over a pipe with no room for what
+// its close writes (language 16.7): the collection does not wait for a
+// reader, and the close, which goes on meanwhile, leaves the whole text.
+import std.console
+import std.diagnostics
+import std.gzip
+import std.io
+import std.sync
+import std.time
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Array[io.Writer]
+}
+
+/// A cycle that alone holds `held`.
+fn ring(held: Array[io.Writer]): WeakRef[Node] {
+    let node = Ref(Node { next: sync.Mutex(none), held: held })
+    node.value.next.set(node)
+    WeakRef(node)
+}
+
+fn collections(): Int {
+    diagnostics.metrics().find(each => each.name == "collector.collections").map(each => each.value) ??
+        0
+}
+
+fn garbage() {
+    for _ in 0..500 {
+        _ = ring([])
+    }
+    time.sleep(time.nanoseconds(1))
+}
+
+/// Makes garbage until a collection has let go of what `kept` held: a
+/// `WeakRef` gives none from when one finds the cycle, before it does, so
+/// another has to end.
+fn collected(kept: WeakRef[Node]) {
+    for kept.get().isSome() {
+        garbage()
+    }
+    let ended = collections()
+    for collections() == ended {
+        garbage()
+    }
+}
+
+/// The reader of a pipe whose only writer a dead cycle holds.
+fn made(): (io.Reader, WeakRef[Node]) ! io.IoError {
+    let (to, from) = io.pipe(capacity: 12)
+    let packed = gzip.writer(to)
+    packed.write("the whole text")?
+    (from, ring([packed]))
+}
+
+fn main(): !io.IoError {
+    let (from, kept) = made()?
+    collected(kept)
+    console.println("collected with nobody reading")
+    collected(ring([]))
+    console.println("and another")
+    console.println(gzip.reader(from).readLine()? ?? "nothing")
+}
+
+// expect-stdout: collected with nobody reading
+// expect-stdout: and another
+// expect-stdout: the whole text

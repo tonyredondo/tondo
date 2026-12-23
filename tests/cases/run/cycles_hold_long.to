@@ -1,0 +1,64 @@
+// A dead cycle held a list of 40,000 links (language 16.7), whose release
+// goes as deep: the collector has the room for it that the main task has.
+import std.console
+import std.diagnostics
+import std.sync
+import std.time
+
+enum List {
+    Empty
+    More(Int, List)
+}
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Array[List]
+}
+
+/// A cycle that alone holds `held`.
+fn ring(held: Array[List]): WeakRef[Node] {
+    let node = Ref(Node { next: sync.Mutex(none), held: held })
+    node.value.next.set(node)
+    WeakRef(node)
+}
+
+fn collections(): Int {
+    diagnostics.metrics().find(each => each.name == "collector.collections").map(each => each.value) ??
+        0
+}
+
+fn garbage() {
+    for _ in 0..500 {
+        _ = ring([])
+    }
+    time.sleep(time.nanoseconds(1))
+}
+
+/// Makes garbage until a collection has let go of what `kept` held: a
+/// `WeakRef` gives none from when one finds the cycle, before it does, so
+/// another has to end.
+fn collected(kept: WeakRef[Node]) {
+    for kept.get().isSome() {
+        garbage()
+    }
+    let ended = collections()
+    for collections() == ended {
+        garbage()
+    }
+}
+
+fn long(links: Int): List {
+    var list = List.Empty
+    for i in 0..links {
+        list = List.More(i, list)
+    }
+    list
+}
+
+fn main() {
+    let kept = ring([long(40_000)])
+    collected(kept)
+    console.println("collected")
+}
+
+// expect-stdout: collected

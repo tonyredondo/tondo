@@ -48,6 +48,7 @@ const MOST_THREADS: usize = 64;
 /// waits until the work has run, so the work may borrow, as a scoped
 /// thread's does.
 pub(crate) fn host<R: Send + 'static>(long: bool, job: impl FnOnce() -> R + Send) -> R {
+    crate::cycles::none_collecting("a host operation runs");
     if current().is_null() || super::replay::on() || (!long && super::tasks::deterministic()) {
         return job();
     }
@@ -99,6 +100,7 @@ pub(crate) fn host_cancellable<R: Send + 'static>(
     on_cancel: impl FnOnce(),
     give_up: bool,
 ) -> Option<R> {
+    crate::cycles::none_collecting("a host operation runs");
     if current().is_null() || super::replay::on() {
         return Some(job());
     }
@@ -216,6 +218,7 @@ pub(crate) fn wait_for<T>(future: impl std::future::Future<Output = T>) -> Optio
 /// none, as our sockets' readiness, without entering it each time.
 fn wait_in<T>(context: bool, future: impl std::future::Future<Output = T>) -> Option<T> {
     use std::task::{Poll, Waker};
+    crate::cycles::none_collecting("a future is waited for");
     if current().is_null() {
         return super::http::outside(future);
     }
@@ -1669,7 +1672,7 @@ pub(crate) fn held(poll: impl FnOnce()) {
 /// whose drain runs them. A recorded run, which calls the system from its
 /// worker alone, closes them there, where closing does its work in place
 /// and never waits.
-fn close_later(let_go: Vec<usize>) {
+pub(crate) fn close_later(let_go: Vec<usize>) {
     if !let_go.is_empty() {
         closing(let_go);
     }
@@ -1693,6 +1696,19 @@ fn closing(let_go: Vec<usize>) {
     for stream in waiting {
         alone(stream);
     }
+}
+
+/// The streams `release` lets go of, as a collection does, which never
+/// waits: to close once it is over. Never inlined, so that the thread-local
+/// check's entry for its use of `HELD` names it alone.
+#[inline(never)]
+pub(crate) fn letting_go(release: impl FnOnce()) -> Vec<usize> {
+    holding(release).1
+}
+
+/// Closes a stream `letting_go` gave, where closing may wait.
+pub(crate) fn close_let_go(stream: usize) {
+    unsafe { free(stream as *mut StreamObject) };
 }
 
 /// Closes the streams on this thread, one after the other, and then those

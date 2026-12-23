@@ -1408,6 +1408,20 @@ pub unsafe extern "C" fn tondo_rt_process_release(process: *mut ProcessObject) {
             LIVE_OBJECTS.gone();
             return;
         }
+        // A collection waits for nothing: the process's input closes, and
+        // its end is waited for, once it is over.
+        if crate::cycles::collecting_here() {
+            (*process).rc.store(1, Ordering::Relaxed);
+            let held = Process(process);
+            crate::cycles::apart(move || {
+                let held = held;
+                super::io::host(true, move || {
+                    let held = held;
+                    let_go(held.0)
+                })
+            });
+            return;
+        }
         // An operation that panics lets go of what it was given before the
         // way of the panic begins, which is a drop by the panic too.
         let dropped = super::panics::cleaning_up() || super::panics::unwinds();

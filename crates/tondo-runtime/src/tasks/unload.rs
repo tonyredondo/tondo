@@ -42,6 +42,9 @@ pub(crate) fn stop_runtime() {
         std::thread::sleep(Duration::from_millis(1));
         ending::library_stops();
     }
+    // No task makes garbage any more, and what a collection leaves the pool
+    // is there before the drains.
+    crate::cycles::rest();
     // The turns of the host's futures end first: one let in polls what it
     // took and gives the pool what it let go of before it leaves, and none
     // is let in after. Meanwhile the workers poll the network, for what

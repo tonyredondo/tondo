@@ -230,9 +230,9 @@ pub(crate) fn pause_here(frame: usize) -> bool {
 /// of the program runs in one: what a dump shows of the contexts and of the
 /// errors nobody read is their structure, a value's `debug.View` runs in the
 /// dump's copy, a task the debugger stopped is back in Tondo code for what
-/// it is asked to run, and so is one that collected itself for what the
-/// garbage runs and waits for (`cycles::assist`). A runtime fault in debug
-/// builds and with the heap's checks; nothing in a release.
+/// it is asked to run, and so is one that collected itself as it lets the
+/// garbage go, which waits for nothing (`cycles::assist`). A runtime fault in
+/// debug builds and with the heap's checks; nothing in a release.
 #[inline(always)]
 pub(super) fn none_paused() {
     #[cfg(any(debug_assertions, feature = "heap-checks"))]

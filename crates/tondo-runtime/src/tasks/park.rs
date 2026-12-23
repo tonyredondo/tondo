@@ -34,6 +34,7 @@ pub(super) fn notify_with(task: *mut Task, run: impl FnOnce(*mut Task) -> Owed) 
 /// it already was.
 pub(super) fn park() {
     crate::shared::none_pinned("a task parks");
+    cycles::none_collecting("a task parks");
     let task = current();
     if task.is_null() {
         runtime_fault("waiting outside a task");

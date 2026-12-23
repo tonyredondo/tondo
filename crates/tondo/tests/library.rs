@@ -515,6 +515,116 @@ fn main(): !ffi.LibraryError {
 }
 "#;
 
+/// A library whose task, as the library ends, waits in its `defer` for a file.
+const LINGERS: &str = r#"import std.fs
+import std.time
+
+pub extern fn lingers_start(): Int64 {
+    spawn detached sleeping()
+    1
+}
+
+fn sleeping() {
+    defer {
+        _ =
+            within time.minutes(5) {
+                for not fs.exists("go") {
+                    time.sleep(time.milliseconds(1))
+                }
+                _ = fs.writeText("ended", "")
+            }
+    }
+    time.sleep(time.hours(1))
+}
+"#;
+
+/// Holds that library in a dead cycle only.
+const LINGERS_HOST: &str = r#"import std.console
+import std.diagnostics
+import std.env
+import std.ffi
+import std.fs
+import std.sync
+import std.time
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Array[ffi.Library]
+}
+
+/// A cycle that alone holds `held`.
+fn ring(held: Array[ffi.Library]): WeakRef[Node] {
+    let node = Ref(Node { next: sync.Mutex(none), held: held })
+    node.value.next.set(node)
+    WeakRef(node)
+}
+
+fn collections(): Int {
+    diagnostics.metrics().find(each => each.name == "collector.collections").map(each => each.value) ?? 0
+}
+
+fn garbage() {
+    for _ in 0..500 {
+        _ = ring([])
+    }
+    time.sleep(time.nanoseconds(1))
+}
+
+/// Makes garbage until a collection has let go of what `kept` held: a
+/// `WeakRef` gives none from when one finds the cycle, before it does, so
+/// another has to end.
+fn collected(kept: WeakRef[Node]) {
+    for kept.get().isSome() {
+        garbage()
+    }
+    let ended = collections()
+    for collections() == ended {
+        garbage()
+    }
+}
+
+fn started(path: String): WeakRef[Node] ! ffi.LibraryError {
+    let library = ffi.Library.open(path)?
+    let start = unsafe { library.function[extern fn(): Int64]("lingers_start")? }
+    _ = unsafe { start() }
+    ring([library])
+}
+
+fn main(): !ffi.LibraryError {
+    collected(started(env.args()[0])?)
+    let other = ring([])
+    collected(other)
+    console.println("collected as the library ends: {not fs.exists("ended")}")
+    _ = fs.writeText("go", "")
+    for not fs.exists("ended") {
+        time.sleep(time.milliseconds(1))
+    }
+    console.println("it ended")
+}
+"#;
+
+/// The end of a library that Tondo built waits for its tasks, and no
+/// collection waits for it: one that finds a library in a dead cycle has
+/// another thread end it, and other cycles are collected meanwhile.
+#[test]
+fn a_library_in_a_dead_cycle_ends_apart_from_the_collection() {
+    let dir = project("lingers", LINGERS);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let shared = dir.join(if cfg!(target_os = "macos") { "out/liblingers.dylib" } else { "out/liblingers.so" });
+    let host = project("lingersHost", "");
+    std::fs::remove_file(host.join("src/lingersHost.to")).unwrap();
+    std::fs::write(host.join("src/main.to"), LINGERS_HOST).unwrap();
+    let built = tondo(&host, &["build", "--output", "host"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for file in ["go", "ended"] {
+        let _ = std::fs::remove_file(host.join(file));
+    }
+    let run = common::command(host.join("host")).arg(&shared).current_dir(&host).output().unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    assert_eq!(stdout, "collected as the library ends: true\nit ended\n", "{stderr}");
+}
+
 const BODIES: &str = r#"import std.http
 
 fn fetch(sent: Sender[http.Response]) {

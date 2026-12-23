@@ -288,6 +288,56 @@ pub unsafe extern "C" fn tondo_rt_spawn(
     } else {
         std::ptr::null_mut()
     };
+    let block = new_join(size, align, release, visit, failed, show);
+    let join = block as *mut JoinObject;
+    if visit.is_some() {
+        cycles::remember(join as *const u8, Kind::Join);
+    }
+    let code = unsafe { *(body.add(16) as *const *const u8) };
+    let kind = match kind {
+        0 => ResultKind::Nothing,
+        1 => ResultKind::Integer,
+        2 => ResultKind::Float64,
+        3 => ResultKind::Float32,
+        5 => ResultKind::Vector128,
+        6 => ResultKind::Vector256,
+        7 => ResultKind::Integer128,
+        _ => ResultKind::Memory,
+    };
+    let task = new_task(current(), None, body, code, kind, join, unsafe { (&raw mut (*block).task).cast() }, None);
+    unsafe {
+        (*join).task = task;
+        (*task).limits = places;
+        let spawned = crate::trace::spawned(origin());
+        tools::spawned(task, code, spawned);
+        if let Some(parent) = current().as_ref().filter(|parent| parent.flight != 0) {
+            (*task).flight = parent.flight;
+            let did = crate::diagnostics::Did::Spawned((*task).id);
+            crate::diagnostics::step(parent.flight, parent.id, did, crate::diagnostics::At::Spawn(spawned.frames()));
+        }
+        (*task).origin = Some(spawned);
+        // Before it runs: the end finds it wherever it finds what it detached,
+        // which is cancelled after it (`end_detached`).
+        if (*task).free.load(Ordering::Relaxed) {
+            list(&mut *join, &mut DETACHED.lock().unwrap_or_else(|e| e.into_inner()));
+        }
+    }
+    enqueue(task);
+    may_switch();
+    join
+}
+
+/// The block of a new task, with its join and no task in it yet, held once
+/// by the program and once by the task. Inlined, as every spawn makes one.
+#[inline(always)]
+fn new_join(
+    size: usize,
+    align: usize,
+    release: Option<Release>,
+    visit: Option<Visit>,
+    failed: i8,
+    show: Option<Show>,
+) -> *mut Spawned {
     let align = align.max(8);
     LIVE_OBJECTS.made();
     let spawned = Spawned {
@@ -333,41 +383,37 @@ pub unsafe extern "C" fn tondo_rt_spawn(
             _ => std::alloc::alloc(std::alloc::Layout::from_size_align(size, align).unwrap()),
         };
     }
-    if visit.is_some() {
-        cycles::remember(join as *const u8, Kind::Join);
-    }
-    let code = unsafe { *(body.add(16) as *const *const u8) };
-    let kind = match kind {
-        0 => ResultKind::Nothing,
-        1 => ResultKind::Integer,
-        2 => ResultKind::Float64,
-        3 => ResultKind::Float32,
-        5 => ResultKind::Vector128,
-        6 => ResultKind::Vector256,
-        7 => ResultKind::Integer128,
-        _ => ResultKind::Memory,
-    };
-    let task = new_task(current(), None, body, code, kind, join, unsafe { (&raw mut (*block).task).cast() }, None);
+    block
+}
+
+/// Starts a task of the runtime's own that does `work`, what a collection
+/// left where one worker runs the program: it inherits nothing of the task
+/// it starts in, which has nothing to do with it, and nobody waits for it,
+/// nor does the end of `main`, as nothing would where no collection came.
+/// Never inlined: the collection that calls it may have switched its task,
+/// for the thread-locals' check, and this takes one's address.
+#[inline(never)]
+pub(crate) fn start_apart(work: Box<dyn FnOnce() + Send>) {
+    let code = run_apart as *const u8;
+    let body = crate::tondo_rt_fn_new(code, size_of::<*mut Box<dyn FnOnce() + Send>>(), None, None) as *mut u8;
+    let block = new_join(0, 8, None, None, -1, None);
+    let join = block as *mut JoinObject;
     unsafe {
+        body.add(crate::FN_HEADER).cast::<*mut Box<dyn FnOnce() + Send>>().write(Box::into_raw(Box::new(work)));
+        let place = (&raw mut (*block).task).cast();
+        let task = new_task(std::ptr::null_mut(), None, body, code, ResultKind::Nothing, join, place, None);
         (*join).task = task;
-        (*task).limits = places;
-        let spawned = crate::trace::spawned(origin());
-        tools::spawned(task, code, spawned);
-        if let Some(parent) = current().as_ref().filter(|parent| parent.flight != 0) {
-            (*task).flight = parent.flight;
-            let did = crate::diagnostics::Did::Spawned((*task).id);
-            crate::diagnostics::step(parent.flight, parent.id, did, crate::diagnostics::At::Spawn(spawned.frames()));
-        }
-        (*task).origin = Some(spawned);
-        // Before it runs: the end finds it wherever it finds what it detached,
-        // which is cancelled after it (`end_detached`).
-        if (*task).free.load(Ordering::Relaxed) {
-            list(&mut *join, &mut DETACHED.lock().unwrap_or_else(|e| e.into_inner()));
-        }
+        // The only count is the task's, which lets go of it as it ends.
+        (*join).detached = true;
+        (*task).service = true;
+        enqueue(task);
     }
-    enqueue(task);
-    may_switch();
-    join
+}
+
+/// The body of such a task, called as a program's is.
+unsafe extern "C" fn run_apart(captures: *mut u8) {
+    let work = unsafe { Box::from_raw(*captures.cast::<*mut Box<dyn FnOnce() + Send>>()) };
+    crate::indirect::run(*work);
 }
 
 /// Marks the task done and notifies whoever waits for it. The group hears
@@ -716,21 +762,50 @@ pub(crate) unsafe fn visit_group(visitor: &mut Visitor, group: *mut u8) {
     }
 }
 
+/// Gives a task that still runs the join that only a dead cycle held, which
+/// a collection let go of the last count of and waits for nothing: the task
+/// goes on to its end with its deadline and its `recover`, as nothing in the
+/// program asked for less, and frees the join there. False when it is done.
+unsafe fn leave_to_task(join: *mut JoinObject) -> bool {
+    stalls::here(stalls::Point::Handed);
+    unsafe {
+        let j = &mut *join;
+        let mut detached = DETACHED.lock().unwrap_or_else(|e| e.into_inner());
+        lock(&j.lock);
+        let running = !j.done;
+        if running {
+            j.detached = true;
+            j.rc.store(1, Ordering::Relaxed);
+            detached.push(join as usize);
+        }
+        unlock(&j.lock);
+        running
+    }
+}
+
 pub(super) unsafe fn free_join(join: *mut JoinObject) {
     unsafe {
+        let collecting = cycles::collecting_here();
+        if collecting && leave_to_task(join) {
+            return;
+        }
         if (*join).visit.is_some() {
             cycles::forget(join as *const u8);
         }
         // A cancelled task cancels the tasks it still owns (11.15), and so
         // does one that unwinds from a panic (language 15.9), as soon as
         // one goes on: one of these tasks' own, given a moment ago.
-        if cancelled() || crate::panics::cleaning() || crate::panics::unwinds() {
-            cancel_join(join);
+        // Where a collection runs in a task, that task owns none of them.
+        if !collecting {
+            if cancelled() || crate::panics::cleaning() || crate::panics::unwinds() {
+                cancel_join(join);
+            }
+            finish(join, true);
         }
-        finish(join, true);
         // One its `recover` has goes on nowhere else unless a wait asks.
         if let Some(panic) = (*join).panic.take()
             && !(*join).delivered
+            && !collecting
         {
             crate::panics::rethrow(panic, false);
         }
