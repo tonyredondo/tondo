@@ -989,7 +989,8 @@ or request in every value.
 tasks that wait for a lock, a channel, a task or a group to end, in a `select`,
 a semaphore, a barrier or an `updateWhen`, for a place of a `tasks.limit`, for a
 context's initial value or for its turn at a `json.Reader` or a writer of a
-stream that another task uses, and those whose wake was lost. With
+stream that another task uses, and those whose wake was lost. Of such a turn it
+does not say who has it, which would cost a write at every token. With
 `TONDO_WAKES=1` in its environment each comes with its last waits and wakes. For
 a task that waits for time or input, take a dump: `tondo dump read <file> tasks`
 has them all.

@@ -128,10 +128,11 @@ handed it a value, and what ended each wait. `blocked` gives them too, of a
 task whose wake was lost or that waits for something of the program's: a lock,
 a channel, a task or a group to end, a `select`, a semaphore, a barrier, an
 `updateWhen`, a place of a `tasks.limit`, a context's initial value or a turn at
-a `json.Reader` or a writer of a stream that another task uses. One that waits
-for time or input shows only in the dump. A task whose wait was claimed
-but that is still parked lost its wake on the way; one whose last wait nothing
-claimed was never woken. Without it the program pays nothing.
+a `json.Reader` or a writer of a stream that another task uses, which does not
+say who has it: look in the dump for the task that reads or writes that stream.
+One that waits for time or input shows only in the dump. A task whose wait was
+claimed but that is still parked lost its wake on the way; one whose last wait
+nothing claimed was never woken. Without it the program pays nothing.
 
 A program that stops answering while none of its tasks waits is one whose
 workers are held by code that computes. `tondo counters` shows it: `tasks
