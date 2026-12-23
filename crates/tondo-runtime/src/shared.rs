@@ -826,7 +826,7 @@ pub unsafe extern "C" fn tondo_rt_shared_map_release(map: *mut SharedMap) {
         }
         let m = Box::from_raw(map);
         free_table(m.table.load(Ordering::Relaxed), m.glue, m.node_layout(), m.value_offset, true);
-        LIVE_OBJECTS.gone();
+        LIVE_OBJECTS.gone_at(map as usize, std::mem::size_of::<SharedMap>());
     }
 }
 
@@ -1157,7 +1157,7 @@ pub unsafe extern "C" fn tondo_rt_shared_queue_release(queue: *mut SharedQueue) 
             free_segment(segment, q.release);
             segment = next;
         }
-        LIVE_OBJECTS.gone();
+        LIVE_OBJECTS.gone_at(queue as usize, std::mem::size_of::<SharedQueue>());
     }
 }
 
@@ -1392,7 +1392,7 @@ pub unsafe extern "C" fn tondo_rt_shared_stack_release(stack: *mut SharedStack) 
             }
             dealloc(node as *mut u8, s.layout());
         }
-        LIVE_OBJECTS.gone();
+        LIVE_OBJECTS.gone_at(stack as usize, std::mem::size_of::<SharedStack>());
     }
 }
 
@@ -1616,7 +1616,7 @@ pub unsafe extern "C" fn tondo_rt_shared_array_release(array: *mut SharedArray) 
             }
         }
         dealloc(a.values, a.layout());
-        LIVE_OBJECTS.gone();
+        LIVE_OBJECTS.gone_at(array as usize, std::mem::size_of::<SharedArray>());
     }
 }
 

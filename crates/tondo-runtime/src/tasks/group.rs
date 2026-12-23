@@ -447,7 +447,7 @@ pub unsafe extern "C" fn tondo_rt_group_release(group: *mut GroupObject) {
             }
             tondo_rt_join_release(join);
         }
-        LIVE_OBJECTS.gone();
+        LIVE_OBJECTS.gone_at(group as usize, std::mem::size_of::<GroupObject>());
         let mut group = Box::from_raw(group);
         group.entries.clear();
         if group.entries.capacity() <= KEPT_ENTRIES {

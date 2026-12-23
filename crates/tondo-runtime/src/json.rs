@@ -980,7 +980,7 @@ pub unsafe extern "C" fn tondo_rt_json_reader_release(object: *mut ReaderObject)
             return;
         }
         std::sync::atomic::fence(Ordering::Acquire);
-        LIVE_OBJECTS.gone();
+        LIVE_OBJECTS.gone_at(object as usize, std::mem::size_of::<ReaderObject>());
         let mut object = Box::from_raw(object);
         if object.reader.get_mut().spare() {
             spare(|spare| {
@@ -1609,7 +1609,7 @@ pub unsafe extern "C" fn tondo_rt_json_writer_release(object: *mut WriterObject)
             return;
         }
         std::sync::atomic::fence(Ordering::Acquire);
-        LIVE_OBJECTS.gone();
+        LIVE_OBJECTS.gone_at(object as usize, std::mem::size_of::<WriterObject>());
         let mut object = Box::from_raw(object);
         let to_stream = object.sink.is_some();
         let writer = object.writer.get_mut().unwrap_or_else(|e| e.into_inner());

@@ -29,8 +29,9 @@ pub(crate) use tracing::{program_base, untraced};
 /// memory (a `meta` program), count for the tools (a program that starts
 /// with `TONDO_DIAGNOSTICS=1`, is traced, or leaves a dump at a crash),
 /// count objects exactly (the leak check), count the allocations of a
-/// benchmark, or give each block pages of its own (the heap's check). A
-/// program nobody watches pays for nothing but that load.
+/// benchmark, give each block pages of its own (the heap's check), or tell
+/// apart the objects that have the same address one after another (the orders
+/// of a test). A program nobody watches pays for nothing but that load.
 static HOOKS: AtomicU8 = AtomicU8::new(if cfg!(tondo_staticlib) { 0 } else { EXACT });
 #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
 pub(crate) const BUDGET: u8 = 1;
@@ -43,6 +44,9 @@ pub(crate) const COUNTED: u8 = 16;
 /// Gives each block pages of its own, unreadable once it is freed
 /// (`TONDO_HEAP_CHECK`, `heap::checked`).
 pub(crate) const CHECKED: u8 = 32;
+/// Says which addresses were given back, for a run of `--schedules all`
+/// (`tasks::address_gone`).
+pub(crate) const ORDERED: u8 = 64;
 
 #[inline(always)]
 pub(crate) fn hooks() -> u8 {
@@ -598,6 +602,24 @@ impl Objects {
         if hooks() & (EXACT | WATCHED) != 0 {
             self.count(-1);
         }
+    }
+
+    /// The same for an object that `tasks::touch` names, whose memory, `size`
+    /// bytes at `address`, another may have next.
+    #[inline(always)]
+    pub(crate) fn gone_at(&self, address: usize, size: usize) {
+        if hooks() & (EXACT | WATCHED | ORDERED) != 0 {
+            self.told_gone_at(address, size);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn told_gone_at(&self, address: usize, size: usize) {
+        if hooks() & ORDERED != 0 {
+            super::tasks::address_gone(address, size);
+        }
+        self.gone();
     }
 
     #[cold]

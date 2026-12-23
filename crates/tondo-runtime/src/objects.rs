@@ -29,6 +29,11 @@ pub(crate) unsafe fn make<T>(region: *mut Region, object: T) -> *mut T {
     }
 }
 
+/// Whether the object with the count `rc` is a region's.
+pub(crate) fn in_region(rc: &AtomicUsize) -> bool {
+    rc.load(Ordering::Relaxed) == LAST_IN_REGION
+}
+
 /// What a release of an object with the count `rc` leaves to do: `None`
 /// while references are left; for the last, whether the object is the
 /// heap's, to be dropped and freed, or a region's, whose value alone is

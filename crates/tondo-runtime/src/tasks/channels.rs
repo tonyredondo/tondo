@@ -787,7 +787,7 @@ pub unsafe extern "C" fn tondo_rt_receiver_release(channel: *mut ChannelObject) 
         let layout = channel_layout(c.inline).0;
         std::ptr::drop_in_place(channel);
         std::alloc::dealloc(channel as *mut u8, layout);
-        LIVE_OBJECTS.gone();
+        LIVE_OBJECTS.gone_at(channel as usize, layout.size());
     }
 }
 

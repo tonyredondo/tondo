@@ -4978,6 +4978,102 @@ test sharesNothing {
     }
 }
 
+type Order = { id: Int, name: String }
+
+fn decodes(id: Int): Int {
+    (json.decode[Order](\"{{\\\"id\\\": {id}, \\\"name\\\": \\\"x\\\"}}\") ?? Order { id: 0, name: \"\" }).id
+}
+
+fn echoes(id: Int): Int {
+    let text = json.encode(Order { id, name: \"x\" }) ?? \"\"
+    (json.decode[Order](text) ?? Order { id: 0, name: \"\" }).id
+}
+
+fn packs(id: Int): Int {
+    messagepack.encode(Order { id, name: \"x\" }).length()
+}
+
+fn streams(id: Int): Int {
+    let buffer = io.Buffer()
+    let writer = messagepack.writerTo(buffer.writer())
+    writer.int(id)
+    _ = writer.flush()
+    buffer.bytes().length()
+}
+
+fn locks(id: Int): Int {
+    let cell = sync.Mutex(id)
+    cell.update((n) { n += 1 })
+    cell.get()
+}
+
+fn collects(id: Int): Int {
+    let (map, queue) = (sync.Map[Int, Int](), sync.Queue[Int]())
+    let (stack, slots) = (sync.Stack[Int](), sync.Array([0]))
+    _ = map.insert(id, id)
+    queue.push(id)
+    stack.push(id)
+    _ = slots.set(0, id)
+    map.length() + (queue.popFront() ?? 0) + (stack.pop() ?? 0)
+}
+
+fn meets(id: Int): Int {
+    let (places, barrier) = (sync.Semaphore(1), sync.Barrier(1))
+    places.acquire().release()
+    _ = barrier.wait()
+    id + 1
+}
+
+fn passes(id: Int): Int {
+    let (out, input) = channel[Int](1)
+    out.send(id + 1)
+    input.receive() ?? 0
+}
+
+fn next(id: Int): Int {
+    id + 1
+}
+
+fn starts(id: Int): Int {
+    let inner = spawn next(id)
+    inner.wait()
+}
+
+fn repeated(work: fn(Int): Int, id: Int): Int {
+    var sum = 0
+    for _ in 0..100 {
+        sum += work(id)
+    }
+    sum
+}
+
+// Each task with objects of its own, and as many as it takes for the memory
+// of one task's to serve another's: they have the same addresses.
+fn apart(work: fn(Int): Int) {
+    let jobs = for id in 1..6 { spawn repeated(work, id) }
+    for job in jobs {
+        assert(job.wait() > 0)
+    }
+}
+
+test ownReaders { apart(decodes) }
+
+test ownWriters { apart(echoes) }
+
+test ownPacks { apart(packs) }
+
+test ownStreams { apart(streams) }
+
+test ownLocks { apart(locks) }
+
+test ownCollections { apart(collects) }
+
+test ownPlaces { apart(meets) }
+
+test ownChannels { apart(passes) }
+
+test ownTasks { apart(starts) }
+
 fn sends(out: Sender[Int], value: Int) {
     out.send(value)
 }
@@ -5072,6 +5168,10 @@ test readerIsShared {
     let (stdout, stderr, status) = tondo(&dir, &["test", "--filter", "sharesNothing", "--schedules", "all"]);
     assert_eq!(status, 0, "{stdout}{stderr}");
     assert!(stdout.contains("sharesNothing: 1 order, all that differ"), "{stdout}");
+    // Nor do tasks whose objects have the same address, one after another.
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--filter", "own", "--schedules", "all:20"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    assert_eq!(stdout.matches(": 1 order, all that differ").count(), 9, "{stdout}");
     // What the channel takes first, and a file, are what tasks share too.
     let shared =
         ["whoComesFirst", "aFileIsShared", "jsonWriterIsShared", "messagePackWriterIsShared", "readerIsShared"];

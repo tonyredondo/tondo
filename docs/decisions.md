@@ -16315,6 +16315,32 @@ with the others.
 `stream_reader_shared.to` has two tasks read one stream that a third writes,
 on one worker.
 
+## The orders of a test tell apart the objects that share an address in turn
+
+`--schedules all` tries again the steps of two tasks that touch the same
+object, and knew an object by its address, which another gets once the first
+is freed. A JSON or MessagePack reader or writer touches itself since tasks
+may share one, and the runtime keeps those let go for the next: tasks that
+each decoded a text of their own counted as sharing a reader. Five gave 120
+orders where one says it all, and seven did not end. So did tasks with
+objects of `std.sync`, channels or tasks of their own, once they made enough
+of them for an address to come again.
+
+The runner is now told an object's address with how many had it before, for
+which the run keeps one table: no object grows. Each release of an object that
+may be touched says that its address goes (`Objects::gone_at`), in the test of
+one word that counting the objects makes there already, so a program that is
+not trying the orders of a test does what it did.
+
+- An object in a region is its task's alone, and is not told at all: a region
+  gives its memory again with nothing said.
+- Forgetting too much would be worse than too little, as an object with a new
+  name in the middle of its life hides what its tasks share, so each release
+  gives the bytes of its own object and no more.
+
+`every_order_that_differs_is_all_there_is_to_try` holds one order for tasks
+that share nothing, of each kind, beside the ones that do share.
+
 ## A server that stops tells the handlers of its WebSockets
 
 `Server.stop` waited for the handlers of WebSockets and told them nothing. One

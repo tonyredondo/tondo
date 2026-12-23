@@ -458,7 +458,7 @@ pub(super) unsafe fn finish(join: *mut JoinObject, fully: bool) -> bool {
     unsafe {
         let j = &mut *join;
         // It comes after the task whenever it asks, which makes no difference.
-        tools::note(|| format!("h {}\n", &raw const j.lock as usize));
+        tools::note(|| format!("h {}\n", named(&raw const j.lock as usize)));
         lock_unseen(&j.lock);
         if j.done {
             unlock(&j.lock);
@@ -489,7 +489,7 @@ pub(super) unsafe fn cancel_join(join: *mut JoinObject) {
         let j = &mut *join;
         lock(&j.lock);
         // As `finish` does, in the step that takes the lock.
-        tools::note(|| format!("h {}\n", &raw const j.lock as usize));
+        tools::note(|| format!("h {}\n", named(&raw const j.lock as usize)));
         let wait = (!j.done).then(|| {
             cancel_task(j.task);
             graces::follow(&*j.task);
@@ -686,7 +686,7 @@ pub(super) unsafe fn free_join(join: *mut JoinObject) {
         {
             release.call((*join).result);
         }
-        LIVE_OBJECTS.gone();
+        LIVE_OBJECTS.gone_at(join as usize, std::mem::size_of::<JoinObject>());
         let_go(join);
     }
 }

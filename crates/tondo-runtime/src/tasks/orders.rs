@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::config::config;
+use std::collections::BTreeMap;
 
 /// `TONDO_RT_SCHEDULE`, a seed in hex (`tondo test --schedules`): the
 /// tasks run on one worker, the next one is the seed's choice among those
@@ -70,6 +71,7 @@ pub(super) fn script() -> Option<&'static Mutex<Script>> {
                 })
                 .collect();
             let next = next.split('.').filter_map(|task| task.parse().ok()).collect();
+            crate::diagnostics::hook(crate::diagnostics::ORDERED);
             let out = config().order_out.as_ref().and_then(|path| std::fs::File::create(path).ok());
             Some(Mutex::new(Script { given, made: 0, next, following: false, out, last: None, streak: 0 }))
         })
@@ -91,8 +93,29 @@ pub(super) fn noted(line: String) {
     }
 }
 
+/// How many objects had each address before the one there now, of those that
+/// were touched.
+static BEFORE: Mutex<BTreeMap<usize, u64>> = Mutex::new(BTreeMap::new());
+
+/// What the runner knows an object by: its address, and another number for
+/// each object that has it later. Tasks that touch only objects of their own
+/// would else count as sharing them, and every order of theirs as one to try.
+pub(super) fn named(object: usize) -> u64 {
+    let before = *BEFORE.lock().unwrap_or_else(|e| e.into_inner()).entry(object).or_default();
+    (object as u64).wrapping_add(before.wrapping_mul(0x9e37_79b9_7f4a_7c15))
+}
+
+/// The object that had these `size` bytes at `address` went, and another may
+/// come there: `size` is no more than its own, as a neighbour that kept its
+/// address with another name would hide what its tasks share.
+pub(crate) fn address_gone(address: usize, size: usize) {
+    let mut before = BEFORE.lock().unwrap_or_else(|e| e.into_inner());
+    before.range_mut(address..address + size).for_each(|(_, before)| *before += 1);
+}
+
 /// The running task touched something other tasks may touch, for the runner
-/// to try the orders in which that comes the other way around.
+/// to try the orders in which that comes the other way around. An object that
+/// may be touched goes with `Objects::gone_at`.
 #[inline(always)]
 pub(crate) fn touch(object: usize) {
     if crate::race::on() {
@@ -104,7 +127,7 @@ pub(crate) fn touch(object: usize) {
 #[inline(never)]
 pub(super) fn touched(object: usize) {
     if noting() {
-        noted(format!("t {object}\n"));
+        noted(format!("t {}\n", named(object)));
     }
 }
 
