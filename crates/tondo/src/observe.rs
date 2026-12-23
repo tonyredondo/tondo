@@ -3872,13 +3872,17 @@ fn summary(dump: &Value) -> String {
     };
     // What regions hold, which `held` does not count, when they hold something.
     let regions = counter("memory.regions").filter(|&held| held > 0.0);
-    out.push_str(&format!(
-        "memory: {} held, {}{} objects, {} resident\n",
-        bytes(counter("memory.held").unwrap_or(0.0)),
-        regions.map_or(String::new(), |held| format!("{} in regions, ", bytes(held))),
-        counter("memory.objects").unwrap_or(0.0),
-        bytes(counter("os.resident").unwrap_or(0.0))
-    ));
+    // A dump of a system core has no counters, nor one whose fault held a
+    // lock they are read with.
+    if let Some(held) = counter("memory.held") {
+        out.push_str(&format!(
+            "memory: {} held, {}{} objects, {} resident\n",
+            bytes(held),
+            regions.map_or(String::new(), |held| format!("{} in regions, ", bytes(held))),
+            counter("memory.objects").unwrap_or(0.0),
+            bytes(counter("os.resident").unwrap_or(0.0))
+        ));
+    }
     if let Some(why) = dump["objects_missing"].as_str() {
         out.push_str(&format!("no objects: {why}\n"));
     }
@@ -4185,6 +4189,16 @@ mod tests {
             Err("no binding or part `b` in main.to:3; values cut short: why".into())
         );
         let _ = std::fs::remove_file(&file);
+    }
+
+    /// The memory line is of the counters: a dump with none does not say that
+    /// the program held nothing.
+    #[test]
+    fn a_dump_without_counters_says_nothing_of_the_memory() {
+        let mut dump = serde_json::json!({ "reason": "fault", "tasks": [], "counters": [] });
+        assert!(!super::summary(&dump).contains("memory: "));
+        dump["counters"] = serde_json::json!([{ "name": "memory.held", "value": 0 }]);
+        assert!(super::summary(&dump).contains("\nmemory: 0 B held, 0 objects, 0 B resident\n"));
     }
 
     #[cfg(target_os = "linux")]
