@@ -361,6 +361,13 @@ pub(crate) fn waited() {
     }
 }
 
+/// Whether the recording has another thread run the program from here on: a
+/// replay asks before it looks for what the recording may not have yet, with
+/// a lock that thread waits for.
+pub(crate) fn hands_over() -> bool {
+    replaying() && next_hand(&log()).is_some()
+}
+
 /// A turn of the worker: another thread that waits for the baton has it
 /// now, or where the recording says.
 pub(crate) fn turn() {

@@ -5194,6 +5194,82 @@ fn a_replay_goes_on_past_the_dump_of_a_crash() {
     }
 }
 
+/// The threads of C get to the program at other times in a replay than in its
+/// run, so its worker may look for a deadlock where the run did not, as its
+/// thread of C came first: the replay gives that thread its turn, which needs
+/// the scheduler's lock that a look has, and goes on. A recording of such a
+/// run is one whose looks before the call from C are taken out, with the
+/// clock's readings of their waits.
+#[test]
+fn a_look_for_a_deadlock_leaves_the_turn_to_c_in_a_replay() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    const CODE: &str = "#include <pthread.h>
+#include <unistd.h>
+
+static void (*late)(void *);
+static void *context;
+
+static void *calls(void *given) {
+    usleep(300000);
+    late(context);
+    return given;
+}
+
+void start(void (*call)(void *), void *given) {
+    pthread_t thread;
+    late = call;
+    context = given;
+    pthread_create(&thread, 0, calls, 0);
+    pthread_detach(thread);
+}
+";
+    const PROGRAM: &str = "import std.console
+import std.ffi
+import std.sync
+
+extern fn start(call: extern fn(Pointer[ffi.Void]?), context: Pointer[ffi.Void]?)
+
+unsafe fn called(context: Pointer[ffi.Void]?) {
+    match context {
+        some(data) => _ = ffi.fromContext[sync.Barrier](data).wait()
+        none => {}
+    }
+}
+
+fn main() {
+    let met = sync.Barrier(2)
+    unsafe { start(called, ffi.context(met)) }
+    _ = met.wait()
+    console.println(\"C called\")
+}
+";
+    let Some(dir) = built_with_c("looks-and-c", CODE, PROGRAM, &["--debug"]) else { return };
+    let run = |mode: &str, calls: &str| {
+        let mut program = common::command(dir.join("app"));
+        program.env(mode, dir.join(calls)).env("TONDO_DUMP", "off").stdout(Stdio::piped()).stderr(Stdio::piped());
+        let ran = common::ended(program.spawn().unwrap(), &format!("{mode} {calls}"));
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert_eq!((ran.status.code(), &ran.stdout[..]), (Some(0), &b"C called\n"[..]), "{mode} {calls}: {said}");
+    };
+    run("TONDO_RT_RECORD", "calls");
+    let (magic, calls) = common::recorded_calls(&dir.join("calls"));
+    let each = common::each_call(&calls);
+    const HAND: u32 = 0x4841_4e44;
+    let hand = each.iter().position(|&(_, id)| id == HAND).expect("C had no turn in the recording");
+    let waits = [common::recorded_id("kept"), common::recorded_id("clock_gettime")];
+    let slept = each[..hand].iter().rposition(|(_, id)| !waits.contains(id)).unwrap() + 1;
+    // The wait at the barrier reads the clock before the first look.
+    let look = each[slept..hand].iter().position(|&(_, id)| id == waits[0]);
+    let first = slept + look.expect("the run looked for no deadlock while C slept");
+    let left = [&calls[..each[first].0], &calls[each[hand].0..]].concat();
+    let length = (left.len() as u32).to_le_bytes();
+    std::fs::write(dir.join("fewer"), [&magic[..], &length, &length, &left].concat()).unwrap();
+    run("TONDO_RT_REPLAY", "calls");
+    run("TONDO_RT_REPLAY", "fewer");
+}
+
 /// A replay whose program reads into less room than the recording says the
 /// call filled ends there, saying so, before it copies the recorded bytes
 /// past the program's buffer: a recording may come from another program,

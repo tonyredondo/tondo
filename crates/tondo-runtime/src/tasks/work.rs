@@ -93,6 +93,12 @@ fn stands(queue: &Queue, running: usize, due: bool) -> Stalled {
             || crate::http::drives()
             || queue.pinned.iter().any(|&(task, _)| unsafe { (*task).state.load(Ordering::Acquire) } != PINNED)
     };
+    // In a replay the threads of C get to their calls at other times than in the
+    // run, so this may look where the run did not, as its other thread had yet
+    // to go on: it does first, without this lock, which it takes too.
+    if crate::replay::hands_over() {
+        return Stalled::No;
+    }
     // A recording keeps the answer of each look, not the system's count: a
     // thread of the runtime made and not begun yet is taken for one of C's,
     // and the run looks again, where its replay, whose threads are others
