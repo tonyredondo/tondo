@@ -315,8 +315,9 @@ its caller writes.
 A program ended by a panic or a signal gives its cleanups five seconds in
 all, counted from there, also those of the task that panicked, and not while
 a debugger holds the program. The other tasks are cancelled once those of the
-task that panicked end or run out of time, and have a second at least. A
-cleanup that needs longer says so with a `within`, which it has
+task that panicked end or run out of time, and have a second at least; not
+those that a panic of their own ends too, whose cleanups go on in that same
+time. A cleanup that needs longer says so with a `within`, which it has
 whole, also while it waits for a task it cancelled, as in
 `within time.seconds(30) { job.cancel() }`; what is left of the cleanups
 then has five seconds more. A second signal ends the program at once.

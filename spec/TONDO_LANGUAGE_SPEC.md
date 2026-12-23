@@ -4164,7 +4164,8 @@ corriendo y espera su cleanup antes de finalizar el proceso.
 
 Un pánico que ningún `recover` detiene (15.9) termina el programa: el runtime
 informa el pánico, ejecuta los `defer` pendientes de esa tarea y cancela todas
-las demás (11.15),
+las demás —salvo las que también terminan con un pánico así, cuyos `defer`
+siguen con ese mismo tiempo— (11.15),
 que ejecutan los suyos al llegar a su siguiente espera. El proceso termina
 cuando la tarea principal y las demás han acabado, o a los cinco segundos si
 alguna no ha acabado. Los cinco segundos cuentan desde el pánico, también
