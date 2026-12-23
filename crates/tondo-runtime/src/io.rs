@@ -148,12 +148,14 @@ struct Ending<R> {
 /// all it was asked: the caller learns that from what it worked on.
 ///
 /// In a `defer` the work runs whole, as that of `host` does, whether the
-/// cancel came before it or comes meanwhile: a cleanup does not depend on
-/// which was first. Only the deadline of a `within` of the `defer` stops it.
+/// cancel came before it or comes meanwhile: what it does is not to depend
+/// on which was first. Only the deadline of a `within` that a `defer`
+/// entered stops it, its own or a nearer one around it.
 ///
 /// It runs whole too in a recorded run and its replay, whose one thread
 /// makes the call, and in an order of the tasks, whose clock would go on to
-/// the deadline while the work runs, and which would not be the same twice.
+/// the deadline while the work runs. There it is still a thread's, which
+/// ends when it does, so such an order is not the same twice.
 pub(crate) fn host_stopped<R: Send + 'static>(
     job: impl FnOnce() -> R + Send + 'static,
     stop: impl FnOnce(),

@@ -91,8 +91,9 @@ fn transfer(db: sql.Database, from: Int, to: Int, amount: Int): !sql.SqlError {
   several statements, those that ended stay, unless a transaction holds
   them: one that the text began is rolled back, and so is all of the one
   around a write that is stopped. In a `defer`, only a `within` inside it
-  stops a statement. The wait for another connection's lock is not
-  stopped: it takes up to five seconds.
+  stops a statement, at its own deadline or at one around the `defer` that
+  comes first. The wait for another connection's lock is not stopped: it
+  takes up to five seconds.
 - The database can end the transaction before the closure does: SQLite
   with `OR ROLLBACK`, a trigger's `RAISE(ROLLBACK, ...)` or a write stopped
   by a `within` in the closure, inside a nested transaction too, MySQL on a

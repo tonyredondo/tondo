@@ -16878,17 +16878,24 @@ host and back, and both sides switch the same number of times, 4.04 for an
 empty transaction and 2.02 for an `INSERT`: the change adds no wake.
 
 In a `defer` a statement runs whole, whether the cancel came before it or
-comes as it runs: what a cleanup writes must not depend on which was first.
-Only the deadline of a `within` entered in a `defer` stops it, so a statement
-with no end needs one there. A deadline or a cancel from outside does not. The
-grace that such a `within` gives its task says which is which (11.11); a
-statement gives none of its own, so what it did leaves a program that ends no
-time.
+comes as it runs, and so does a `transaction`: what either writes must not
+depend on which was first. That says nothing of what else the `defer` does,
+whose waits follow the rules of any cleanup. Only the deadline of a `within`
+entered in a `defer` stops a statement, so one with no end needs one there. A
+cancel does not, nor does a deadline around a `defer` that has no `within`. In
+one that has it, the deadline is as always the nearer of its own and those
+around it, so the function's stops the statement if it comes first. The grace
+that such a `within` gives its task says which is which (11.11); a statement
+gives none of its own, so what it did leaves a program that ends no time.
 
 In an order of the tasks, as `--schedules` explores, a statement runs whole
 too. The clock of such a run is not the system's, and it went on to the
-deadline while SQLite worked, so that no statement in a `within` ended, and a
-seed gave more than one result.
+deadline while SQLite worked, so that no statement in a `within` ended. A
+seed still gives more than one result with SQLite: the statement runs on a
+thread of the system, and when it ends is not the order's to say. One test
+gave from 29 to 56 orders with `--schedules all`. To run it in place would
+hold the only worker while it waits for another connection's lock, so that
+wait goes first, in [what is pending](pending.md).
 
 Two waits are left. The wait for another connection's lock lasts up to its five
 seconds, in [what is pending](pending.md). A recorded run, its replay and an

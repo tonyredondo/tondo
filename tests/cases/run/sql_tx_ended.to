@@ -1,7 +1,7 @@
-// SQLite can end a transaction by itself, on a conflict or from a trigger.
-// A callback that handles the error is in no transaction any more. What
-// it tries next fails instead of committing by itself, and so does the
-// end of the callback. The database in memory survives it.
+// SQLite can end a transaction by itself, on a conflict, from a trigger or
+// for want of room. A callback that handles the error is in no transaction
+// any more. What it tries next fails instead of committing by itself, and so
+// does the end of the callback. The database in memory survives it.
 import std.sql
 
 fn over[T](result: T ! sql.SqlError, cause: String) {
@@ -48,13 +48,19 @@ fn long(): !sql.SqlError {
 
 fn main(): !sql.SqlError {
     long()?
-    let causes = ["INSERT OR ROLLBACK INTO t VALUES (1)", "INSERT INTO guarded VALUES (1)"]
+    let causes = [
+        "INSERT OR ROLLBACK INTO t VALUES (1)",
+        "INSERT INTO guarded VALUES (1)",
+        "INSERT INTO t VALUES (zeroblob(1000000))",
+    ]
     for cause in causes {
         for nested in [false, true] {
             for fails in [false, true] {
                 let db = sql.open("sqlite::memory:")?
                 _ = db.execute("CREATE TABLE t(v INTEGER UNIQUE)")?
                 _ = db.execute("CREATE TABLE guarded(v INTEGER)")?
+                // As a disk with room for little more.
+                _ = db.query[Int]("PRAGMA max_page_count = 50")?
                 _ =
                     db.execute(
                         "CREATE TRIGGER guard BEFORE INSERT ON guarded BEGIN SELECT RAISE(ROLLBACK, 'refused'); END",
