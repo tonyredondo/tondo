@@ -1859,6 +1859,21 @@ impl Types {
         }
     }
 
+    /// Whether `ty` has no part, so that a walk need not remember it: most
+    /// types asked about are one.
+    fn is_leaf(&self, ty: Ty) -> bool {
+        matches!(
+            self.kind(ty),
+            TyKind::Int(_)
+                | TyKind::Float(_)
+                | TyKind::Char
+                | TyKind::Byte
+                | TyKind::Bool
+                | TyKind::String
+                | TyKind::Unit
+        )
+    }
+
     /// The closed `Key` capability (8.12): equality is total and hashing is
     /// stable, so floats and collections are excluded.
     pub fn is_key(&self, ty: Ty) -> bool {
@@ -1867,7 +1882,7 @@ impl Types {
 
     fn key_in(&self, ty: Ty, seen: &mut FastSet<Ty>) -> bool {
         // The first part that is not ends the walk: one seen already is.
-        if !seen.insert(ty) {
+        if !self.is_leaf(ty) && !seen.insert(ty) {
             return true;
         }
         let repr = self.repr(ty);
@@ -1912,7 +1927,7 @@ impl Types {
     /// what it declares; a handle is `Copy` only when it is shared.
     fn copy_in(&self, ty: Ty, seen: &mut FastSet<Ty>) -> bool {
         // The first part that is not ends the walk: one seen already is.
-        if !seen.insert(ty) {
+        if !self.is_leaf(ty) && !seen.insert(ty) {
             return true;
         }
         let repr = self.repr(ty);
@@ -1971,7 +1986,7 @@ impl Types {
         // The first part that lacks it ends the walk, so what was seen, as
         // what is being proven, has it. Ref can ask for Share while proving
         // Send, and a channel the converse: each is a question of its own.
-        if !seen.insert((ty, share)) {
+        if !self.is_leaf(ty) && !seen.insert((ty, share)) {
             return None;
         }
         let repr = self.repr(ty);
@@ -2030,7 +2045,7 @@ impl Types {
 
     fn equatable_in(&self, ty: Ty, seen: &mut FastSet<Ty>) -> bool {
         // The first part that is not ends the walk: one seen already is.
-        if !seen.insert(ty) {
+        if !self.is_leaf(ty) && !seen.insert(ty) {
             return true;
         }
         let repr = self.repr(ty);

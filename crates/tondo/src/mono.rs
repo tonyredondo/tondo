@@ -7,7 +7,7 @@ use crate::ast::BinOp;
 use crate::diag::Diagnostics;
 use crate::hir::{
     Arm, Block, Callee, Expr, ExprKind, FnId, Function, ImplInfo, Local, LocalId, PatKind, Pattern, Place, PlaceStep,
-    Program, ReflectOp, Segment, Stmt, TraitId, TraitInfo,
+    Program, Protocol, ReflectOp, Segment, Stmt, TraitId, TraitInfo,
 };
 use crate::source::Span;
 use crate::types::{AdtKind, CursorKind, Payload, SOME, Ty, TyKind, Types};
@@ -38,7 +38,7 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], diags: &mut Diagnosti
         field_defaults,
         unchecked,
         bounds,
-        called,
+        call_bounds,
         ..
     } = program;
     let index = ImplIndex::new(&types, &impls);
@@ -53,7 +53,7 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], diags: &mut Diagnosti
         index: &index,
         unchecked: &unchecked,
         bounds: &bounds,
-        called: &called,
+        call_bounds: &call_bounds,
         instances: HashMap::new(),
         queue: VecDeque::new(),
         out: Vec::new(),
@@ -177,7 +177,7 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], diags: &mut Diagnosti
         display,
         shown_parts,
         bounds: HashMap::new(),
-        called: HashSet::new(),
+        call_bounds: HashMap::new(),
         views,
         externs,
         exports,
@@ -305,7 +305,7 @@ struct Mono<'a> {
     /// The functions whose bodies were not checked, which none reaches.
     unchecked: &'a HashSet<FnId>,
     bounds: &'a HashMap<Ty, Vec<(TraitId, Vec<Ty>)>>,
-    called: &'a HashSet<Ty>,
+    call_bounds: &'a HashMap<Ty, (Protocol, Ty)>,
     instances: HashMap<(FnId, Vec<Ty>), FnId>,
     /// The user `Display.display` of types displayed inside collections.
     display: HashMap<Ty, FnId>,
@@ -364,7 +364,9 @@ impl<'a> Mono<'a> {
         let ExprKind::Reflect(ReflectOp::Callable, _, values) = &e.kind else { return false };
         let ExprKind::FnValue(id, types) = &values[0].kind else { unreachable!("a method") };
         let types: Vec<Ty> = types.iter().map(|&t| self.ty(t, map)).collect();
-        self.untaken(*id, &types).is_some()
+        let generics = &self.functions[id.0 as usize].generics;
+        let given: HashMap<Ty, Ty> = generics.iter().copied().zip(types).collect();
+        !generics.iter().all(|&param| self.holds(param, &given, &mut HashSet::new()))
     }
 
     /// The concrete function for `id` applied to `args`, queued on first use.
@@ -1275,28 +1277,49 @@ impl<'a> Mono<'a> {
                 return false;
             }
         }
-        let called = self.called.contains(&param);
-        if called && !matches!(types.kind(actual), TyKind::Fn(..)) && types.closure(actual).is_none() {
-            return false;
+        if let Some(&(protocol, signature)) = self.call_bounds.get(&param) {
+            let signature = self.ty(signature, map);
+            let (called, mutates, once) = match self.types.closure(actual) {
+                Some((_, _, info)) => {
+                    let called = TyKind::Fn(info.params, info.result, info.variadic, info.modes, info.is_unsafe);
+                    (self.types.intern(called), info.mutates, info.once)
+                }
+                None => (actual, false, false),
+            };
+            if called != signature
+                || (once && protocol != Protocol::CallOnce)
+                || (mutates && protocol == Protocol::Call)
+            {
+                return false;
+            }
         }
         let bounds = self.bounds;
         bounds.get(&param).into_iter().flatten().all(|(trait_id, args)| {
-            if *trait_id == DISPLAY {
-                return self.displays(actual, seen);
-            }
-            // What the compiler does itself: the arithmetic of a number or a
-            // duration, and what a union is written with.
-            let own = matches!(self.types.kind(actual), TyKind::Int(_) | TyKind::Float(_))
-                || self.types.shown.get(&actual) == Some(&crate::types::Shown::Duration);
-            if (own && self.traits[trait_id.0 as usize].arithmetic)
-                || matches!(self.types.kind(actual), TyKind::Union(_))
-            {
-                return true;
-            }
-            let args: Vec<Ty> = args.iter().map(|&arg| self.types.subst(arg, map)).collect();
-            self.implementation(*trait_id, actual, &args)
-                .is_some_and(|(found, map)| found.generics.iter().all(|&param| self.holds(param, &map, seen)))
+            let args: Vec<Ty> = args.iter().map(|&arg| self.ty(arg, map)).collect();
+            self.implements(*trait_id, actual, &args, seen)
         })
+    }
+
+    fn implements(&mut self, trait_id: TraitId, ty: Ty, args: &[Ty], seen: &mut HashSet<Ty>) -> bool {
+        if trait_id == DISPLAY {
+            return self.displays(ty, seen);
+        }
+        // What the compiler does itself: the arithmetic of a number or a
+        // duration, and writing and reading a union by its members.
+        let own = matches!(self.types.kind(ty), TyKind::Int(_) | TyKind::Float(_))
+            || self.types.shown.get(&ty) == Some(&crate::types::Shown::Duration);
+        let asked = &self.traits[trait_id.0 as usize];
+        if own && asked.arithmetic {
+            return true;
+        }
+        if let TyKind::Union(members) = self.types.kind(ty)
+            && matches!(asked.name.as_str(), "serialization.Encode" | "serialization.Decode")
+        {
+            let members = members.clone();
+            return members.into_iter().all(|member| self.implements(trait_id, member, args, seen));
+        }
+        self.implementation(trait_id, ty, args)
+            .is_some_and(|(found, map)| found.generics.iter().all(|&param| self.holds(param, &map, seen)))
     }
 
     /// Records the user `Display` of the types a displayed collection holds,

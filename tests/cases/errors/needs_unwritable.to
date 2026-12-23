@@ -17,6 +17,16 @@ trait Keep[A] {
     }
 }
 
+trait Hold[T] {
+    fn hold(self): T
+
+    fn sends(self): Int {
+        let (sender, _receiver) = channel[Self]()
+        sender.close()
+        1
+    }
+}
+
 impl Keep[Int] for Int {
     fn keep(self): Int {
         self
@@ -38,4 +48,5 @@ fn main() {
 }
 
 // expect-error: E1105 as `fn work[A, T: Keep[A] + Send](value: T)`
+// expect-error: E1105 as `fn work[T, U: Hold[T] + Send](value: U)`
 // expect-error: E1105 this needs `S` to be `Send`, which `serialization.Encode.encode` does not ask of it, and its trait is not the program's to change

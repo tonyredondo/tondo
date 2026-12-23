@@ -93,7 +93,17 @@ fn main() {
     console.println("{told(Sent { value: 1 })}; {told(Sent { value: place })}")
     console.println("{told(Shown { value: 1 })}; {told(Shown { value: place })}")
     console.println("{told(Titled { value: true })}; {told(Titled { value: 1 })}")
+    let named: Bool | Int = true
+    console.println("{told(Titled { value: named })}")
     console.println("{told(Run { run: () => 3 })}; {told(Run { run: 3 })}")
+    var count = 0
+    let counts = () {
+        count += 1
+        count
+    }
+    console.println(
+        "{told(Run { run: () => "text" })}; {told(Run { run: (x: Int) { x } })}; {told(Run { run: counts })}",
+    )
     console.println("{told(Plain { count: 1 })}; {told(Place { at: place })}")
     console.println("{caused(Shown { value: 2 })}; {caused(Sent { value: place })}")
     for first in [true, false] {
@@ -107,7 +117,9 @@ fn main() {
 // expect-stdout: no: sent; no: Sent[Pointer[Int]]
 // expect-stdout: no: shown 1; no: Shown[Pointer[Int]]
 // expect-stdout: no: bool true; no: Titled[Int]
+// expect-stdout: no: Titled[Bool | Int]
 // expect-stdout: no: runs 3; no: Run[Int]
+// expect-stdout: no: Run[closure fn(): String]; no: Run[closure fn(Int): Int]; no: Run[closure fn(): Int]
 // expect-stdout: no: Plain { count: 1 }; no: Place
 // expect-stdout: why: shown 2; why: Sent[Pointer[Int]]
 // expect-stdout: no: Sent[Pointer[Int]]

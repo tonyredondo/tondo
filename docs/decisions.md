@@ -16096,21 +16096,28 @@ the host calls what it gives from any task: the compiler holds it to `Send`
 and `Share` itself.
 
 Nobody can write it in an `impl` that the compiler derives, so what one
-needs is found too. It becomes a bound of that `impl`, and each use of its
-trait in the program is asked again; the error is there, and names the
-derived code only in a note. The reflection of a generic type calls every
+needs is found too, as a function's is: relying on that `impl` gives types to
+its parameters, as a call does, and each is asked for what is found of its
+parameter. An expression relies on it wherever it asks for the trait, and so
+do two parts of a signature, the type that an `impl` result hides and a trait
+that another requires. The error is there and says which type lacks what, and
+its note shows the bound that somebody wrote. The bodies are looked at for
+this only when a derived `impl` needs something, which few programs' do. The
+reflection of a generic type calls every
 `pub` method it has, whatever each needs. Asking that of the type would refuse
 `reflect.valueOf(box)` for a method nobody calls, so an instance leaves out
 the methods its types cannot call: `methods()` does not list them and calling
 one is `noMethod`. In the same way it shows a value with the type's `Display`
 only when the types given have what that `impl` asks, and by its parts
-otherwise. This holds for any bound: beside `std.reflect`,
-`impl[T: Display] Display for Box[T]` was an error in the derived file.
+otherwise. This holds for any bound, those that a method's receiver writes
+too: beside `std.reflect`, `impl[T: Display] Display for Box[T]` and `fn
+Box[T: Display].show` were errors in the derived file.
 
 `expect` and `context` take any error, so they ask nothing of it. The text of
 one that lacks what its `impl Display` asks, or that holds a part without
 `Display`, is the name of its type. Before, the compiler stopped, or
-compiled the `impl` for a type it does not take.
+compiled the `impl` for a type it does not take: a closure with another
+signature than the one its bound names was called as if it had that one.
 
 What is found is part of the signature, so `tondo api` shows it as if it
 were written, `tondo api --diff` says that a body started to need it, and an
@@ -16139,6 +16146,12 @@ stops there. A need that nothing records passes both, so this does not prove
 that no race is left. Two kinds are known: the types of `std.sync` are `Send`
 and `Share` whatever they hold, and so are a `reflect.Value` and the cause
 of a `Failure`, which hide the type of what they hold.
+
+`tondo check` does 1.4 to 2% more work for it, by instructions, in
+`bench/tondo`, `examples/chat` and `examples/warehouse`. In the last, a
+quarter of that is finding what each body needs and another quarter the sets
+in which the walks over types remember what they saw, so that a type with
+many paths to its parts is walked once; no one place has the rest.
 
 ## A count goes only where nothing between it and its release could need it
 

@@ -371,6 +371,7 @@ impl<'a> Checker<'a> {
         let span = name.value.span;
         let key = (self.owner_key(ty), text_of(&name.value).to_string());
         let id = self.methods[&key];
+        self.callables.insert(id);
         let signature = &self.signatures[id.0 as usize];
         let (generics, receiver) = (signature.generics.clone(), signature.params[0]);
         let mut map = HashMap::new();

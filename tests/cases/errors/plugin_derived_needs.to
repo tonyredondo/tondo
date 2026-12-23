@@ -1,0 +1,52 @@
+// A type that crosses to a plugin is written and read by a derived
+// implementation, and one that lacks what it needs is told of where the
+// contract is written (standard library 14.48, language 16.13).
+import std.ffi
+import std.plugin
+import std.serialization
+
+type Wrap[T] = {
+    value: T
+}
+
+impl[T: serialization.Encode + Send] serialization.Encode for Wrap[T] {
+    fn encode[S: serialization.Sink](self, out: S) {
+        serialization.Encode.encode(self.value, out)
+    }
+}
+
+impl[T: serialization.Decode + Send] serialization.Decode for Wrap[T] {
+    fn decode[S: serialization.Source](input: S, first: serialization.Event): Wrap[T] ! serialization.Error {
+        Wrap { value: serialization.Decode.decode[T](input, first)? }
+    }
+}
+
+type Outer[T] = {
+    inner: Wrap[T]
+}
+
+type Place = {
+    at: Pointer[Int]
+}
+
+impl serialization.Encode for Place {
+    fn encode[S: serialization.Sink](self, out: S) {
+        serialization.Encode.encode(1, out)
+    }
+}
+
+impl serialization.Decode for Place {
+    fn decode[S: serialization.Source](_: S, _: serialization.Event): Place ! serialization.Error {
+        Place { at: ffi.allocate[Int](1) }
+    }
+}
+
+@plugin.Contract
+pub trait Counter {
+    fn count(self, values: Outer[Int]): Int ! plugin.Error
+    fn place(self): Outer[Place] ! plugin.Error
+}
+
+fn main() {}
+
+// expect-error: E1119 `Outer[Place]` does not implement `serialization.Encode`, which what crosses to a plugin requires: its `Place` is not `Send`

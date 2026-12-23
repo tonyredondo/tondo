@@ -4012,7 +4012,8 @@ impl<'a> Checker<'a> {
             self.serving(id, served);
         }
         // The arguments must meet the bounds of the parameters they replace.
-        for (&param, &actual) in signature.generics.iter().zip(&type_args) {
+        let guarded = matches!(callee, Callee::Fn(id) if self.guarded(id, span));
+        for (&param, &actual) in signature.generics.iter().zip(&type_args).filter(|_| !guarded) {
             if let Some(missing) = self.bound_holds(param, actual, &inference.map, 0) {
                 // The traits the compiler implements by itself say why it did not.
                 let automatic = matches!(

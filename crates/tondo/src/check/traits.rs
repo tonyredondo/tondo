@@ -760,11 +760,13 @@ impl<'a> Checker<'a> {
             let map: HashMap<Ty, Ty> = def.params.iter().copied().zip(trait_args).collect();
             for (required, args) in def.requires.clone() {
                 let args: Vec<Ty> = args.iter().map(|&a| self.types.subst(a, &map)).collect();
-                self.asked.clear();
+                self.ask();
                 if self.satisfies(target, required, &args) {
-                    self.open(span, "an implementation of a trait this one requires asks for it");
+                    let by = By("E1105", format!("`{}` requires", self.traits[trait_id.0 as usize].name));
+                    self.open(span, "an implementation of a trait this one requires asks for it", by);
                     continue;
                 }
+                self.relied = None;
                 let (name, required_name) =
                     (self.traits[trait_id.0 as usize].name.clone(), self.traits[required.0 as usize].name.clone());
                 let target = self.types.display(target);
@@ -1021,6 +1023,12 @@ impl<'a> Checker<'a> {
             if !matched {
                 continue;
             }
+            if let Some(relied) = &mut self.relied
+                && self.sources.file_of(self.impls[index].span.start).derived()
+            {
+                let given = |&param: &Ty| Some(Relied { param, actual: *map.get(&param)?, ty, trait_id });
+                relied.extend(generics.iter().filter_map(given));
+            }
             return generics.iter().all(|g| {
                 let actual = map.get(g).copied().unwrap_or(Ty::ERROR);
                 self.bound_holds(*g, actual, &map, depth + 1).is_none()
@@ -1151,11 +1159,14 @@ impl<'a> Checker<'a> {
         if copy && !self.types.is_copy(actual) {
             return Some("`Copy` (type parameters are `Copy` unless declared `~Copy`)".into());
         }
-        if send && self.types.capability(actual, false, &mut self.asked).is_some() {
-            return Some("`Send`".into());
-        }
-        if share && self.types.capability(actual, true, &mut self.asked).is_some() {
-            return Some("`Share`".into());
+        for (asks, share) in [(send, false), (share, true)] {
+            let first = self.asked.len();
+            if asks && self.types.capability(actual, share, &mut self.asked).is_some() {
+                return Some(format!("`{}`", needs::capability(share)));
+            }
+            for &asked in &self.asked[first..] {
+                self.askers.entry(asked).or_insert(param);
+            }
         }
         if key && !self.types.is_key(actual) {
             return Some("`Key`".into());
@@ -1381,7 +1392,7 @@ impl<'a> Checker<'a> {
             self.diags.error("E1117", span, "an `impl` result needs a path that returns a value; use `Never` instead");
         }
         let carrier = self.types.opaque(opaque).unwrap().0.carrier;
-        self.asked.clear();
+        self.ask();
         if !self.types.has_error(witness)
             && witness != Ty::NEVER
             && let Some(missing) = self.bound_holds(carrier, witness, &HashMap::new(), 0)
@@ -1390,7 +1401,7 @@ impl<'a> Checker<'a> {
                 format!("{} does not implement {missing}, which the `impl` result publishes", self.display(witness));
             self.diags.error("E1117", span, message);
         }
-        self.open(span, "the `impl` result publishes it");
+        self.open(span, "the `impl` result publishes it", By("E1117", "the `impl` result publishes".into()));
         self.types.set_witness(opaque, witness);
     }
 

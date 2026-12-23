@@ -6,8 +6,8 @@
 //!
 //! A parameter whose use does not say which body runs has to be written: a
 //! trait's method is called without knowing its implementation. The compiler
-//! writes some itself, and nobody can edit those: what they need is found,
-//! and then each use of their trait is asked again.
+//! writes some itself, and nobody can edit those: what they need is found, and
+//! a use of their trait gives them types, as a call does to a function.
 
 use super::*;
 use std::collections::hash_map::Entry;
@@ -18,9 +18,24 @@ pub(super) type Asked = (Ty, bool);
 /// What a signature asks of type parameters.
 pub(super) struct Opened {
     asked: Vec<Asked>,
+    relied: Vec<Relied>,
     span: Span,
     why: &'static str,
+    by: By,
 }
+
+/// A type given to a parameter of an implementation the compiler wrote, so
+/// that `ty` has the trait.
+pub(super) struct Relied {
+    pub(super) param: Ty,
+    pub(super) actual: Ty,
+    pub(super) ty: Ty,
+    pub(super) trait_id: TraitId,
+}
+
+/// Who asks for a trait, as an error says it, and the error's code.
+#[derive(Clone, Default)]
+pub(super) struct By(pub(super) &'static str, pub(super) String);
 
 /// The first place of a body that asks for it.
 struct Need {
@@ -30,11 +45,13 @@ struct Need {
     from: Option<Asked>,
 }
 
-/// A type given to a parameter of the function `callee`.
+/// A type given to a parameter of the function `callee`, or of `callee` as
+/// an implementation that the compiler wrote for `ty`.
 struct Given {
     actual: Ty,
     span: Span,
     callee: String,
+    relied: Option<(Ty, By)>,
 }
 
 #[derive(Default)]
@@ -42,9 +59,6 @@ struct Needs {
     found: HashMap<Asked, Need>,
     order: Vec<Asked>,
     given: HashMap<Ty, Vec<Given>>,
-    /// The methods that the function looked at calls only where the types
-    /// given can (`ReflectOp::Callable`).
-    reflected: HashSet<FnId>,
 }
 
 impl Needs {
@@ -68,16 +82,37 @@ enum Written {
     Implementer(String, Vec<Ty>),
 }
 
-fn capability(share: bool) -> &'static str {
+pub(super) fn capability(share: bool) -> &'static str {
     if share { "Share" } else { "Send" }
 }
 
 impl Checker<'_> {
     /// Keeps what a signature asks, which `bound_holds` has just found.
-    pub(super) fn open(&mut self, span: Span, why: &'static str) {
-        if !self.asked.is_empty() {
+    pub(super) fn open(&mut self, span: Span, why: &'static str, by: By) {
+        let relied = self.relied.take().unwrap_or_default();
+        if !self.asked.is_empty() || !relied.is_empty() {
             let asked = std::mem::take(&mut self.asked);
-            self.opened.push(Opened { asked, span, why });
+            self.opened.push(Opened { asked, relied, span, why, by });
+        }
+    }
+
+    /// Starts to collect what `open` tells of.
+    pub(super) fn ask(&mut self) {
+        self.asked.clear();
+        self.relied = Some(Vec::new());
+    }
+
+    /// Whether `span`, in a derived reflection, calls a method that the
+    /// types given may not be able to call (`ReflectOp::Callable`).
+    pub(super) fn guarded(&self, id: FnId, span: Span) -> bool {
+        self.callables.contains(&id) && self.sources.file_of(span.start).derived()
+    }
+
+    fn rely(&self, relied: Vec<Relied>, span: Span, by: &By, needs: &mut Needs) {
+        for Relied { param, actual, ty, trait_id } in relied {
+            let callee = self.traits[trait_id.0 as usize].name.clone();
+            let given = Given { actual, span, callee, relied: Some((ty, by.clone())) };
+            needs.given.entry(param).or_default().push(given);
         }
     }
 
@@ -85,35 +120,37 @@ impl Checker<'_> {
     /// every type given to them, and leaves it with what they declare.
     pub(super) fn check_needs(&mut self, functions: &[hir::Function]) {
         let mut needs = Needs::default();
-        for Opened { asked, span, why } in std::mem::take(&mut self.opened) {
+        for Opened { asked, relied, span, why, by } in std::mem::take(&mut self.opened) {
             needs.add(asked, span, None, |_| why.into());
+            self.rely(relied, span, &by, &mut needs);
         }
         let derived = self.derived_parameters();
         let written = self.written_parameters(&derived);
         for function in functions {
-            needs.reflected.clear();
             each_expr(&function.body, &mut |e| self.needs_of(e, &mut needs));
         }
-        let (mut next, mut renewed, mut refused) = (0, None, HashSet::new());
-        loop {
-            let Some(&asked) = needs.order.get(next) else {
-                // What was found of a derived `impl` is one of its bounds now.
-                let Some(asked) = renewed.take() else { break };
-                for function in functions {
-                    each_expr(&function.body, &mut |e| self.asked_again(e, asked, &mut refused, &mut needs));
-                }
-                continue;
-            };
+        let (mut next, mut relied) = (0, false);
+        let (mut refused, mut told) = (HashSet::new(), HashSet::new());
+        while let Some(&asked) = needs.order.get(next) {
             next += 1;
             let (param, share) = asked;
-            if derived.contains(&param) {
-                renewed = Some(asked);
+            // Few programs come to need something of a derived `impl`: what
+            // the bodies give to them all is looked for only then.
+            if derived.contains(&param) && !std::mem::replace(&mut relied, true) {
+                for function in functions {
+                    each_expr(&function.body, &mut |e| self.relied_on(e, &mut needs));
+                }
             }
             if let Some(place) = written.get(&param) {
                 self.unwritten(asked, place, &needs);
                 continue;
             }
-            for given in needs.given.remove(&param).unwrap_or_default() {
+            let mut all = needs.given.remove(&param).unwrap_or_default();
+            // What a program writes is told of before the code derived for it.
+            if relied {
+                all.sort_by_key(|given| self.sources.file_of(given.span.start).derived());
+            }
+            for given in &all {
                 let mut open = Vec::new();
                 let missing = self.types.capability(given.actual, share, &mut open);
                 let name = self.types.display(param);
@@ -121,18 +158,37 @@ impl Checker<'_> {
                     format!("`{}` needs `{}` of its `{name}`", given.callee, capability(share))
                 });
                 if missing.is_some() {
-                    let message = format!(
-                        "{} does not implement `{}`, which `{}` requires of `{name}`{}",
-                        self.display(given.actual),
-                        capability(share),
-                        given.callee,
-                        self.unpublished(given.actual, share)
-                    );
-                    self.diags.error("E1105", given.span, message);
-                    self.tell_needs(asked, &needs);
+                    let (actual, lacks) = (self.display(given.actual), capability(share));
+                    let hint = self.unpublished(given.actual, share);
+                    match &given.relied {
+                        None => {
+                            let message = format!(
+                                "{actual} does not implement `{lacks}`, which `{}` requires of `{name}`{hint}",
+                                given.callee
+                            );
+                            self.diags.error("E1105", given.span, message);
+                            self.tell_needs(asked, &needs);
+                        }
+                        Some((ty, By(code, by))) => {
+                            // One for each place, whatever it lacks, and one
+                            // in derived code only where no other tells of it.
+                            let derived = self.sources.file_of(given.span.start).derived();
+                            let known = !told.insert((given.actual, asked)) && derived;
+                            if !refused.insert(given.span) || known {
+                                continue;
+                            }
+                            let message = format!(
+                                "{} does not implement `{}`, which {by}: its {actual} is not `{lacks}`{hint}",
+                                self.display(*ty),
+                                given.callee
+                            );
+                            self.diags.error(code, given.span, message);
+                            self.tell_needs(asked, &needs);
+                        }
+                    }
                 }
-                needs.given.entry(param).or_default().push(given);
             }
+            needs.given.insert(param, all);
             let def = self.types.param_mut(param);
             if share { def.share = true } else { def.send = true }
         }
@@ -145,41 +201,57 @@ impl Checker<'_> {
         self.impls.iter().filter(derived).flat_map(|i| i.generics.iter().copied()).collect()
     }
 
-    /// Asks a function's bounds again of the types given to it, now that an
-    /// implementation needs `asked`.
-    fn asked_again(&mut self, e: &hir::Expr, asked: Asked, refused: &mut HashSet<Span>, needs: &mut Needs) {
-        let (signature, types, implements) = match &e.kind {
-            hir::ExprKind::Call(Callee::Fn(id), types, _) | hir::ExprKind::FnValue(id, types) => {
-                (&self.signatures[id.0 as usize], types, None)
+    /// The types an expression gives to the parameters of derived
+    /// implementations, through the traits it asks for.
+    fn relied_on(&mut self, e: &hir::Expr, needs: &mut Needs) {
+        let mut shown: Vec<(Ty, Span)> = Vec::new();
+        self.ask();
+        let by = match &e.kind {
+            hir::ExprKind::Call(Callee::Fn(id), types, _) | hir::ExprKind::FnValue(id, types)
+                if !types.is_empty() && !self.guarded(*id, e.span) =>
+            {
+                let signature = &self.signatures[id.0 as usize];
+                let (generics, name) = (signature.generics.clone(), signature.name.clone());
+                self.bounds_hold(&generics, types);
+                name
             }
             hir::ExprKind::Call(Callee::Trait(id, method), types, _) => {
                 let def = &self.traits[id.0 as usize];
                 let own = types[1..=def.params.len()].to_vec();
-                (&def.methods[*method as usize].signature, types, Some((types[0], *id, own)))
+                let signature = &def.methods[*method as usize].signature;
+                let (generics, name) = (signature.generics.clone(), signature.name.clone());
+                self.satisfies(types[0], *id, &own);
+                self.bounds_hold(&generics, types);
+                name
             }
-            _ => return,
+            hir::ExprKind::Interpolate(segments) => {
+                shown.extend(segments.iter().filter_map(|segment| match segment {
+                    hir::Segment::Value(value) => Some((value.ty, value.span)),
+                    _ => None,
+                }));
+                String::new()
+            }
+            hir::ExprKind::ArrayOp(hir::ArrayOp::Join, operands) => {
+                shown.push((operands[0].ty, e.span));
+                String::new()
+            }
+            _ => String::new(),
         };
-        let (generics, name) = (signature.generics.clone(), signature.name.clone());
-        let map: HashMap<Ty, Ty> = generics.iter().copied().zip(types.iter().copied()).collect();
-        let mut bounds: Vec<(Ty, TraitId, Vec<Ty>)> = implements.into_iter().collect();
-        for (param, &actual) in generics.iter().zip(types) {
-            for (trait_id, args) in self.bounds.get(param).cloned().unwrap_or_default() {
-                let args = args.iter().map(|&arg| self.types.subst(arg, &map)).collect();
-                bounds.push((actual, trait_id, args));
-            }
+        let relied = self.relied.replace(Vec::new()).unwrap_or_default();
+        self.rely(relied, e.span, &By("E1105", format!("`{by}` requires")), needs);
+        for (ty, span) in shown {
+            self.satisfies(ty, DISPLAY, &[]);
+            let relied = self.relied.replace(Vec::new()).unwrap_or_default();
+            self.rely(relied, span, &By("E1105", "its `Display` requires".into()), needs);
         }
-        for (actual, trait_id, args) in bounds {
-            self.asked.clear();
-            let holds = self.satisfies(actual, trait_id, &args);
-            let shown = self.traits[trait_id.0 as usize].name.clone();
-            needs.add(std::mem::take(&mut self.asked), e.span, Some(asked), |(_, share)| {
-                format!("`{shown}`, which `{name}` requires, needs `{}` here", capability(share))
-            });
-            if !holds && refused.insert(e.span) {
-                let message = format!("{} does not implement `{shown}`, which `{name}` requires", self.display(actual));
-                self.diags.error("E1105", e.span, message);
-                self.tell_needs(asked, needs);
-            }
+        (self.asked, self.relied) = (Vec::new(), None);
+    }
+
+    /// Asks a signature's bounds of the types given to it.
+    fn bounds_hold(&mut self, generics: &[Ty], types: &[Ty]) {
+        let map: HashMap<Ty, Ty> = generics.iter().copied().zip(types.iter().copied()).collect();
+        for (&param, &actual) in generics.iter().zip(types) {
+            self.bound_holds(param, actual, &map, 0);
         }
     }
 
@@ -213,8 +285,16 @@ impl Checker<'_> {
     /// function called to the one whose body says why.
     fn tell_needs(&mut self, asked: Asked, needs: &Needs) {
         let mut next = Some(asked);
-        while let Some(need) = next.and_then(|asked| needs.found.get(&asked)) {
-            self.diags.related(need.span, need.why.clone());
+        while let Some((asked, need)) = next.and_then(|asked| Some((asked, needs.found.get(&asked)?))) {
+            // Of derived code, the bound it meets is what somebody wrote.
+            let written = (self.sources.file_of(need.span.start).derived())
+                .then(|| self.askers.get(&asked).and_then(|by| self.param_decls.get(by)))
+                .flatten()
+                .filter(|&&span| self.editable(span));
+            match written {
+                Some(&span) => self.diags.related(span, format!("`{}` is required here", capability(asked.1))),
+                None => self.diags.related(need.span, need.why.clone()),
+            }
             next = need.from;
         }
     }
@@ -222,13 +302,8 @@ impl Checker<'_> {
     /// What an expression asks, and the types it gives to parameters.
     fn needs_of(&mut self, e: &hir::Expr, needs: &mut Needs) {
         match &e.kind {
-            hir::ExprKind::Reflect(hir::ReflectOp::Callable, _, values) => {
-                if let hir::ExprKind::FnValue(id, _) = values[0].kind {
-                    needs.reflected.insert(id);
-                }
-            }
             hir::ExprKind::Call(Callee::Fn(id), types, _) | hir::ExprKind::FnValue(id, types)
-                if !types.is_empty() && !needs.reflected.contains(id) =>
+                if !types.is_empty() && !self.guarded(*id, e.span) =>
             {
                 let signature = &self.signatures[id.0 as usize];
                 let (generics, name) = (signature.generics.clone(), signature.name.clone());
@@ -300,7 +375,7 @@ impl Checker<'_> {
                     format!("`{callee}` requires `{}` of its `{name}`", capability(share))
                 });
             }
-            let given = Given { actual, span, callee: callee.into() };
+            let given = Given { actual, span, callee: callee.into(), relied: None };
             needs.given.entry(param).or_default().push(given);
         }
     }
@@ -363,9 +438,11 @@ impl Checker<'_> {
                 let names: Vec<String> = params.iter().map(|&p| self.types.display(p)).collect();
                 let declared = |p: &Ty| self.param_decls.get(p).map(|&span| self.sources.slice(span).to_string());
                 let binders: String = params.iter().filter_map(declared).map(|p| p + ", ").collect();
+                let own = ["T", "U", "V", "W"].into_iter().find(|own| names.iter().all(|name| name != own));
+                let own = own.unwrap_or("Own");
                 let args = if names.is_empty() { String::new() } else { format!("[{}]", names.join(", ")) };
                 format!(
-                    "this needs every type that implements `{owner}` to be `{capability}`, and nothing says so: move it to a function, as `fn work[{binders}T: {owner}{args} + {capability}](value: T)`"
+                    "this needs every type that implements `{owner}` to be `{capability}`, and nothing says so: move it to a function, as `fn work[{binders}{own}: {owner}{args} + {capability}](value: {own})`"
                 )
             }
         };

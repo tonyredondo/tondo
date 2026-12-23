@@ -83,6 +83,7 @@ impl Checker<'_> {
                 .chain([value])
                 .chain(members.into_iter().filter(|&m| Some(m) != plugin_error));
             for ty in crossing.collect::<Vec<_>>() {
+                self.ask();
                 let written = encode.is_some_and(|t| self.satisfies(ty, t, &[]))
                     && decode.is_some_and(|t| self.satisfies(ty, t, &[]));
                 if !written && ty != Ty::UNIT {
@@ -91,8 +92,11 @@ impl Checker<'_> {
                         self.display(ty)
                     ));
                     self.diags.error("E1119", f.name.span, message);
+                    self.relied = None;
                     break;
                 }
+                let by = By("E1119", "what crosses to a plugin requires".into());
+                self.open(f.name.span, "what crosses to a plugin is written and read", by);
             }
         }
     }

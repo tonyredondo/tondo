@@ -26,6 +26,15 @@ pub fn Box[T].later(mut self, value: T): Bool {
     true
 }
 
+// What its receiver asks, as what its body needs.
+pub fn Box[T: Display].show(self): String {
+    "shows {self.value}"
+}
+
+pub fn Box[T: Equatable].same(self, other: T): Bool {
+    self.value == other
+}
+
 pub fn Box[T].size(self): Int {
     1
 }
@@ -69,7 +78,9 @@ fn methods(info: reflect.TypeInfo): Array[String] {
 
 fn main(): !reflect.ReflectError {
     let number = reflect.valueOf(Box { value: 7 })
-    console.println("{number} {number.call("fetch")?} {number.call("size")?}")
+    console.println(
+        "{number} {number.call("fetch")?} {number.call("size")?} {number.call("show")?} {number.call("same", 7)?}",
+    )
     console.println("{methods(reflect.typeInfo[Box[Int]]())}")
 
     let place = Place { at: ffi.allocate[Int](1) }
@@ -85,8 +96,8 @@ fn main(): !reflect.ReflectError {
     console.println("{reflect.valueOf(Slot.Full(1))} {reflect.valueOf(Slot.Full(place))}")
 }
 
-// expect-stdout: a box 7 1
-// expect-stdout: [fetch, later, size]
+// expect-stdout: a box 7 1 shows 7 true
+// expect-stdout: [fetch, later, show, same, size]
 // expect-stdout: Box { value: Place { at: <Pointer[Int]> } } 1
 // expect-stdout: [size]
 // expect-stdout: `Box` has no `pub` method `fetch`; its methods are `size`

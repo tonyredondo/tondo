@@ -363,7 +363,7 @@ impl<'a> Checker<'a> {
             display: HashMap::new(),
             shown_parts: HashSet::new(),
             bounds: std::mem::take(&mut self.bounds),
-            called: self.call_bounds.keys().copied().collect(),
+            call_bounds: std::mem::take(&mut self.call_bounds),
             externs: std::mem::take(&mut self.externs),
             exports: std::mem::take(&mut self.exports),
             c_api,
@@ -479,7 +479,7 @@ impl<'a> Checker<'a> {
             self.diags.error("E1105", arg.value.span, message);
             return Self::error_expr(span);
         }
-        self.open(span, "`withVirtualTime` requires it of what its closure captures");
+        self.open(span, "`withVirtualTime` requires it of what its closure captures", By::default());
         // `let clock = begin(); defer end(); body(clock)`
         let local = |this: &mut Self, cx: &mut FnCx, ty: Ty| {
             let local = this.hidden_local(cx, ty);

@@ -25,9 +25,9 @@ pub struct Program {
     /// their parts, each of which has it.
     pub shown_parts: HashSet<Ty>,
     /// Before monomorphization: the traits each type parameter must have, and
-    /// the parameters bound by how they are called.
+    /// how it is called.
     pub bounds: HashMap<Ty, Vec<(TraitId, Vec<Ty>)>>,
-    pub called: HashSet<Ty>,
+    pub call_bounds: HashMap<Ty, (Protocol, Ty)>,
     /// After monomorphization: the `debug.View.view` of each type a
     /// function holds that has one, which the debugger shows its values as
     /// (toolchain 7.6).
@@ -253,6 +253,14 @@ pub struct Extern {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TraitId(pub u32);
+
+/// The protocols a call bound names (11.8), each implying the next.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum Protocol {
+    Call,
+    CallMut,
+    CallOnce,
+}
 
 /// What monomorphization needs to know about a trait (12.3).
 pub struct TraitInfo {

@@ -31,10 +31,11 @@ mod std_checks;
 mod traits;
 
 use constants::{NotConstant, constant, constant_key, evaluate};
+use needs::{By, Relied};
 
 use crate::ast::{self, BinOp, UnaryOp};
 use crate::diag::Diagnostics;
-use crate::hir::{self, Callee, FnId, LocalId, StdFn, TraitId, constant_parts};
+use crate::hir::{self, Callee, FnId, LocalId, Protocol, StdFn, TraitId, constant_parts};
 use crate::parser::CONTEXTUAL_CONSTRUCTORS;
 use crate::source::{SourceMap, Span};
 use crate::types::{
@@ -111,6 +112,9 @@ fn check_with<'a>(
         showing: HashSet::new(),
         asked: Vec::new(),
         opened: Vec::new(),
+        relied: None,
+        askers: HashMap::new(),
+        callables: HashSet::new(),
         param_decls: HashMap::new(),
         template_default: false,
         errors_counted: std::cell::Cell::new((0, 0)),
@@ -951,6 +955,12 @@ struct Checker<'a> {
     asked: Vec<needs::Asked>,
     /// Those that a signature, and no expression, asks for.
     opened: Vec<needs::Opened>,
+    /// The types given to derived implementations, while `ask` collects them.
+    relied: Option<Vec<needs::Relied>>,
+    /// The type parameter whose written bound first asked for each of `asked`.
+    askers: HashMap<needs::Asked, Ty>,
+    /// The methods that a derived reflection calls where its types can.
+    callables: HashSet<FnId>,
     /// Where each type parameter is declared, its name and its bounds.
     param_decls: HashMap<Ty, Span>,
     /// Whether the default of a field of a generic record is being checked.
@@ -1339,14 +1349,6 @@ struct ClosureKind {
     test: bool,
     /// Infers its errors, as the closure of `testing.withVirtualTime`.
     infer_error: bool,
-}
-
-/// The protocols a call bound names (11.8), each implying the next.
-#[derive(Copy, Clone, Debug, PartialEq)]
-enum Protocol {
-    Call,
-    CallMut,
-    CallOnce,
 }
 
 /// How a callable value is called (11.7, 11.8): its parameters and their
