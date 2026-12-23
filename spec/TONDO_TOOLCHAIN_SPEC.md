@@ -966,7 +966,9 @@ valores, porque la copia que los lee tomaría allí los locks que ese fallo pued
 tener; el volcado lo dice en `values_left_out` y el informe en una línea. Si
 la copia no acaba a su plazo, el volcado dice en `values_cut` qué hacía al
 terminarla; si uno de los locks que toma sigue tomado 50 ms antes de hacerla,
-no la hace y `values_left_out` dice cuál. En un contenedor, que se reconoce
+no la hace y `values_left_out` dice cuál. Si uno de los que hacen falta para
+leer las tareas sigue retenido, el volcado sale sin las tareas ni los
+contadores. En un contenedor, que se reconoce
 por `/.dockerenv`, `/run/.containerenv` o
 `KUBERNETES_SERVICE_HOST`, dice también cómo sale de él: con `docker cp`, con
 `TONDO_DUMP` en un volumen o en los logs; de un tmpfs, al que `docker cp` no

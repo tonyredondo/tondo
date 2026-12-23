@@ -11620,8 +11620,9 @@ The dump of a fault asks for the same locks before it reads the tasks, and
 lets them go: the thread that faulted may hold one itself, and would wait
 for itself until the report's 30 s ended, with no dump. When one does not
 come, the dump goes without the tasks and the counters, which take the
-same locks, `scheduler` is `null`, and `values_left_out` names the lock
-(2026-12-23).
+same locks, `scheduler` is `null`, and `values_left_out` names the lock.
+The maintainer approved on 2026-12-23 the sentence of toolchain 7.5 that
+says so.
 
 A copy that is made and still does not end in three seconds is ended as
 before, but first the parent reads what it was doing: on Linux its state
