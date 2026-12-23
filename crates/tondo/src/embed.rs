@@ -8,6 +8,7 @@ use crate::deps::PackageFile;
 use crate::diag::Diagnostics;
 use crate::lexer::{StrPart, Tok};
 use crate::source::SourceMap;
+use cap_std::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 /// What a call of `std.embed` reads.
@@ -185,13 +186,17 @@ fn shown(file: &PackageFile) -> String {
 /// The files under the directory `top`, by their paths under it with `/`,
 /// in order, but those whose name, or a directory's on the way, starts with
 /// `.`: a link is followed when it is relative and stays in the package,
-/// and one that does not is an error.
+/// and one that does not is an error, as is one that leads back to a
+/// directory it is in, whose files would have no end.
 fn walk(top: &PackageFile) -> Result<Vec<(String, PackageFile)>, String> {
+    /// `way` is each directory from the top to `at`, by its device and its
+    /// number, with its name.
     fn visit(
         root: &Root,
         top: &PackageFile,
         at: &str,
         prefix: &str,
+        way: &mut Vec<((u64, u64), String)>,
         out: &mut Vec<(String, PackageFile)>,
     ) -> Result<(), String> {
         let Ok(names) = root.names(at) else { return Ok(()) };
@@ -202,7 +207,18 @@ fn walk(top: &PackageFile) -> Result<Vec<(String, PackageFile)>, String> {
             }
             let path = join(at, &name);
             match root.resolve(&path) {
-                Ok(entry) if entry.is_dir() => visit(root, top, &path, &format!("{prefix}{name}/"), out)?,
+                Ok(entry) if entry.is_dir() => {
+                    let id = (entry.dev(), entry.ino());
+                    if let Some((_, back)) = way.iter().find(|(on_the_way, _)| *on_the_way == id) {
+                        return Err(format!(
+                            "`{path}` leads back to `{back}`, a directory it is in, so its files would have no end: take the link out of `{}`",
+                            shown(top)
+                        ));
+                    }
+                    way.push((id, path.clone()));
+                    visit(root, top, &path, &format!("{prefix}{name}/"), way, out)?;
+                    way.pop();
+                }
                 Ok(entry) if entry.is_file() => {
                     out.push((format!("{prefix}{name}"), PackageFile { dir: top.dir.clone(), name: path }))
                 }
@@ -218,8 +234,10 @@ fn walk(top: &PackageFile) -> Result<Vec<(String, PackageFile)>, String> {
         Ok(())
     }
     let root = Root::open(&top.dir).map_err(|e| format!("cannot read `{}`: {e}", shown(top)))?;
+    let first = root.resolve(&top.name).map_err(|e| format!("cannot read `{}`: {e}", shown(top)))?;
+    let mut way = vec![((first.dev(), first.ino()), shown(top))];
     let mut out = Vec::new();
-    visit(&root, top, &top.name, "", &mut out)?;
+    visit(&root, top, &top.name, "", &mut way, &mut out)?;
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
 }

@@ -5805,7 +5805,8 @@ pub fn files(path: String): fs.FileSystem
   `tondo.toml`, o del de un programa de un solo archivo. Un enlace en la
   ruta, o bajo el directorio que lee `files`, se sigue si es relativo y queda
   dentro del paquete; uno absoluto, aunque nombre un sitio de dentro, o uno
-  que sale del paquete es `E1904`.
+  que sale del paquete es `E1904`. También lo es, bajo el directorio que lee
+  `files`, un enlace que lleva a un directorio en el que está.
 - `text` lee un archivo UTF-8 y `bytes` cualquiera. `files` lee un directorio
   y todo lo que hay debajo, salvo los archivos y directorios cuyo nombre
   empieza por `.`.

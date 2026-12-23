@@ -671,8 +671,10 @@ fn lay_out_embedding(dir: &Path, case: &common::confinement::EmbedCase) -> PathB
         Embedding::Files => r#"const Site: fs.FileSystem = embed.files("../static")
 
 fn main(): !fs.FsError {
-    for name in Site.list()? {
-        console.println("{name}: {Site.readText(name)?.trim()}")
+    for entry in Site.walk()? {
+        if entry.kind == fs.FileKind.File {
+            console.println("{entry.path}: {Site.readText(entry.path)?.trim()}")
+        }
     }
 }
 "#
@@ -706,6 +708,17 @@ fn main() {
         Beside::DirectoryOut => std::os::unix::fs::symlink("../../outside", beside.join("linked")).unwrap(),
         Beside::AbsoluteInside => {
             std::os::unix::fs::symlink(beside.join("page.txt"), beside.join("absolute.txt")).unwrap()
+        }
+        Beside::DirectoryTwice => {
+            write(beside.join("one/deep.txt"), "inside\n");
+            std::os::unix::fs::symlink("one", beside.join("two")).unwrap();
+        }
+        Beside::LinkBack => std::os::unix::fs::symlink(".", beside.join("again")).unwrap(),
+        Beside::LinksRound => {
+            for (from, to) in [("one", "two"), ("two", "one")] {
+                std::fs::create_dir(beside.join(from)).unwrap();
+                std::os::unix::fs::symlink(format!("../{to}"), beside.join(from).join("to")).unwrap();
+            }
         }
         Beside::Fifo => {
             let path = std::ffi::CString::new(beside.join("pipe.txt").to_str().unwrap()).unwrap();

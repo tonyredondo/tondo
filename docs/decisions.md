@@ -17917,3 +17917,14 @@ length would be the old one's: the client would join its tail to the old
 content, or, with an old file as long as the new one, believe that it had
 uploaded it, with no error. A loss that shows and can be resumed is better.
 An upload that must not lose the old file goes up under another name.
+
+## A link that leads back to a directory it is in is not embedded
+
+Decision 488. `embed.files` went into a directory again each time a link
+below it led back there, until the system's limit of links on a path stopped
+it: one such link put forty copies of each file in the executable, and two
+made the walk grow with every level. The walk now keeps the directories on
+the way from the top, by device and number, and a link to one of them is
+`E1904`, naming the link and where it leads. To pass it by would leave out,
+without a word, files that the path names. A directory reached by two ways,
+neither from itself, is read by each.

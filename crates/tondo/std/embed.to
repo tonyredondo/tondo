@@ -29,7 +29,9 @@ pub fn bytes(path: String): Array[Byte] {
 /// compiles, at a path relative to the file that writes it, but those whose
 /// name starts with `.`: a tree of `std.fs` that only reads, which
 /// `App.files` serves and `template.Set.addFiles` loads:
-/// `const Site: fs.FileSystem = embed.files("static")`.
+/// `const Site: fs.FileSystem = embed.files("static")`. A link below it is
+/// followed when it is relative and stays in the package, and one that
+/// leads back to a directory it is in is an error.
 pub fn files(path: String): __fs.FileSystem {
     panic("`embed.files(\"{path}\")` is read when the program compiles: call it by name")
 }

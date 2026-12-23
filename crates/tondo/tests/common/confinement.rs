@@ -782,6 +782,12 @@ pub enum Beside {
     AbsoluteInside,
     /// `pipe.txt`, a FIFO, which a read by its path would wait on.
     Fifo,
+    /// `one`, a directory with `deep.txt`, and `two`, a link to it.
+    DirectoryTwice,
+    /// `again`, a link to `static` itself.
+    LinkBack,
+    /// `one` and `two`, directories, each with `to`, a link to the other.
+    LinksRound,
 }
 
 /// What a build of the program does.
@@ -822,6 +828,24 @@ pub const EMBEDDED: &[EmbedCase] = &[
         "a link to nothing is passed by",
     ),
     embed_case(Embedding::Files, Beside::Fifo, Embeds::Prints("page.txt: inside"), "a FIFO is not a file to embed"),
+    embed_case(
+        Embedding::Files,
+        Beside::DirectoryTwice,
+        Embeds::Prints("one/deep.txt: inside\npage.txt: inside\ntwo/deep.txt: inside"),
+        "a directory reached twice, never from itself, is read each time",
+    ),
+    embed_case(
+        Embedding::Files,
+        Beside::LinkBack,
+        Embeds::Refused("`static/again` leads back to `static`"),
+        "a link to the directory it is in",
+    ),
+    embed_case(
+        Embedding::Files,
+        Beside::LinksRound,
+        Embeds::Refused("/to` leads back to `static/"),
+        "two links that lead back to where they are, one through the other",
+    ),
     embed_case(
         Embedding::Files,
         Beside::LinkOut,

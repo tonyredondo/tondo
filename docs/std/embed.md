@@ -49,4 +49,6 @@ The files under a directory of the package, read when the program
 compiles, at a path relative to the file that writes it, but those whose
 name starts with `.`: a tree of `std.fs` that only reads, which
 `App.files` serves and `template.Set.addFiles` loads:
-`const Site: fs.FileSystem = embed.files("static")`.
+`const Site: fs.FileSystem = embed.files("static")`. A link below it is
+followed when it is relative and stays in the package, and one that
+leads back to a directory it is in is an error.
