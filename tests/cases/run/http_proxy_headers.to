@@ -1,0 +1,94 @@
+// What `http.proxy` sends of a request whose headers a middleware changed:
+// the body that arrived, whole, whatever `Content-Length` says now, the
+// cookies of a client that sent them apart joined as a cookie's are, and the
+// host as the request now has it. A header that HTTP cannot carry is `500`,
+// before anything is sent; a target that redirects nowhere is `502`.
+
+import std.console
+import std.http
+import std.net
+
+fn asked(url: String, what: String): String ! http.HttpError {
+    match http.post(url, body: http.Body.text("0123456789"), headers: ["X-What": what]) {
+        ok(reply) => "{reply.status()} {reply.text()?}"
+        err(http.HttpError.Status(reply)) => "{reply.status()}"
+        err(error) => fail error
+    }
+}
+
+fn main(): !(http.HttpError | net.NetError) {
+    var target = http.App()
+    target.use(
+        (request, next) {
+            console.println("the target has {request.path()}")
+            next(request)?
+        },
+    )
+    target.post(
+        "/echo",
+        request => http.Reply.text("[{request.text()?}] for {request.header("x-forwarded-host")}"),
+    )
+    target.get(
+        "/cookies",
+        (request) {
+            console.println("cookies {request.headerValues("cookie")}")
+            http.Reply.empty()
+        },
+    )
+    target.post("/nowhere", _ => http.Reply.redirect("http://[bad"))
+    target.post("/elsewhere", _ => http.Reply.redirect("ftp://x/y"))
+    let behind = target.start()?
+    var front = http.App()
+    front.use(
+        (request, next) {
+            let given = match request.header("x-what") {
+                some("5") => request.withHeader("Content-Length", "5")
+                some("20") => request.withHeader("Content-Length", "20")
+                some("none") => request.withHeader("content-length", none)
+                some("host") => request.withHeader("Host", "example.com")
+                some("break") => request.withHeader("X-New", "one\r\nX-Two: two")
+                some("name") => request.withHeader("X New", "one")
+                _ => request
+            }
+            if request.header("x-what") == "host" {
+                console.println("the host is {given.host()}")
+            }
+            next(given)?
+        },
+    )
+    front.route("*", "/*rest", http.proxy(behind.url(), client: http.Client()))
+    let server = front.start()?
+    for what in ["5", "20", "none", "host", "break", "name"] {
+        console.println(
+            "{what}: {asked("{server.url()}/echo", what)?.replace(server.address(), "the front")}",
+        )
+    }
+    console.println(asked("{server.url()}/nowhere", "")?)
+    console.println(asked("{server.url()}/elsewhere", "")?)
+    let client = net.connect("127.0.0.1", Int.parse(server.address().split(":").last() ?? "") ?? 0)?
+    client.write(
+        "GET /cookies HTTP/1.1\r\nHost: a\r\nCookie: a=1\r\nCookie: b=2\r\nConnection: close\r\n\r\n",
+    )?
+    console.println(client.readLine()? ?? "")
+    server.stop()
+    behind.stop()
+}
+
+// expect-stdout: the target has /echo
+// expect-stdout: 5: 200 [0123456789] for some(the front)
+// expect-stdout: the target has /echo
+// expect-stdout: 20: 200 [0123456789] for some(the front)
+// expect-stdout: the target has /echo
+// expect-stdout: none: 200 [0123456789] for some(the front)
+// expect-stdout: the host is example.com
+// expect-stdout: the target has /echo
+// expect-stdout: host: 200 [0123456789] for some(example.com)
+// expect-stdout: break: 500
+// expect-stdout: name: 500
+// expect-stdout: the target has /nowhere
+// expect-stdout: 502
+// expect-stdout: the target has /elsewhere
+// expect-stdout: 502
+// expect-stdout: the target has /cookies
+// expect-stdout: cookies [a=1; b=2]
+// expect-stdout: HTTP/1.1 204 No Content

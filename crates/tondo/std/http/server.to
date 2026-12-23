@@ -262,12 +262,26 @@ pub fn proxy(
                 none => peer
             }
         }
+        // A cookie sent in several headers, as HTTP/2 does, is one of `; `.
+        if headers.contains("cookie") {
+            headers["cookie"] = request.headerValues("cookie").join("; ")
+        }
         headers["x-forwarded-host"] = request.host()
         headers["x-forwarded-proto"] = request.scheme()
-        // A body that a middleware gave on has a length of its own.
+        // Only those a middleware changed: HTTP carried the others here.
+        for (name, value) in request.changed {
+            if not httpNative.headerFits(name, value ?? "") {
+                fail Problem(500, "the proxy cannot send `{name}`: HTTP carries no such header")
+            }
+        }
+        // A body that a middleware gave on has a length of its own, and the
+        // others the one they came with, whatever the header says now.
         let length = match request.given {
             some(bytes) => some(bytes.length())
-            none => request.header("content-length").andThen(text => Int.parse(text).ok())
+            none => httpNative
+                .requestHeader(request.native, "content-length")
+                .first()
+                .andThen(text => Int.parse(text).ok())
         }
         let contentType = request.header("content-type") ?? "application/octet-stream"
         let body: Body? = if request.method() == "GET" or request.method() == "HEAD" {
@@ -284,12 +298,6 @@ pub fn proxy(
         let response = match answered {
             ok(response) => response
             err(HttpError.Status(response)) => response
-            // It never left: a header given on, or the target, is not one
-            // HTTP can carry.
-            err(HttpError.InvalidUrl(why)) => fail Problem(
-                500,
-                "the proxy cannot send the request to {base}: {why}",
-            )
             err(error) => fail Problem(502, "the proxy's target {base} did not answer: {error}")
         }
         var reply = Reply.stream(

@@ -1577,7 +1577,9 @@ pub fn Request.withHeader(self, name: String, value: String?): Request
 The request with the header `name` set to `value`, in place of the
 values it had, whatever their case, or without it when `value` is
 `none`: what a middleware that changes the body gives on with
-`withBody`. The handler, and `http.proxy` in what it sends, find it so.
+`withBody`. The handler finds it so, in `host()` too for `Host`, and
+`http.proxy` sends it so, but for the headers it sets itself: those of
+the connection, `Host`, the body's length and `X-Forwarded-...`.
 A name or a value that HTTP cannot carry, as one with a line break, is
 never sent: the proxy answers `500`.
 

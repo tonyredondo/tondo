@@ -17965,5 +17965,13 @@ ranges of a file and the handshake of a WebSocket, does not change.
 `withHeader` checks nothing, as `Reply.header` does not: a name or a value
 that HTTP cannot carry is refused as the message is built, so no line break
 gets into what is sent. A reply answers `500` for it, and so does
-`http.proxy` now for a request that never left, where it said with a `502`
-that its target did not answer.
+`http.proxy`, which looks at the headers a middleware changed before it
+sends anything. Every other failure is a `502`, one of an address the target
+redirects to among them, as that request was sent.
+
+`Request.host()` gives the changed `Host`, and so does the
+`X-Forwarded-Host` that `http.proxy` sends. Its own are the headers of the
+connection, the `Host` of its target and the length of the body, which is
+the one it came with or that of the bytes given on: a `Content-Length`
+changed by a middleware cut a body that was still arriving. Cookies sent in
+several headers, as HTTP/2 does, go on in one, joined by `; `.

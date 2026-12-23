@@ -300,6 +300,7 @@ native tondo_rt_http_form_file            cases/run/regions/natives_http.to
 native tondo_rt_http_form_stream          cases/run/regions/natives_http.to
 native tondo_rt_http_form_text            cases/run/regions/natives_http.to
 native tondo_rt_http_header               cases/run/regions/natives_http.to
+native tondo_rt_http_header_fits          cases/run/regions/natives_http.to
 native tondo_rt_http_listen               cases/run/regions/natives_http.to
 native tondo_rt_http_listen_unix          cases/run/regions/natives_http.to
 native tondo_rt_http_media_type           cases/run/regions/natives_http.to

@@ -823,6 +823,13 @@ fn bind(address: &str) -> std::io::Result<mio::net::TcpListener> {
         .unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "could not resolve to any address")))
 }
 
+/// Whether HTTP can carry a header of this name and value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_http_header_fits(name: *const Str, value: *const Str) -> u8 {
+    let (name, value) = unsafe { (crate::str_text(&name), crate::str_text(&value)) };
+    (hyper::header::HeaderName::try_from(name).is_ok() && super::client::header_value(value).is_ok()) as u8
+}
+
 /// The media type a file's name says, or `application/octet-stream`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_http_media_type(path: *const Str, region: *mut crate::regions::Region) -> *mut Str {

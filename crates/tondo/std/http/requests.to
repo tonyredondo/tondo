@@ -164,7 +164,10 @@ pub fn Request.rawQuery(self): String {
 pub fn Request.host(self): String {
     match self.forwarded("x-forwarded-host") {
         some(host) => host
-        none => httpNative.requestAuthority(self.native)
+        none => match self.changedTo("host") {
+            some(changed) => changed ?? ""
+            none => httpNative.requestAuthority(self.native)
+        }
     }
 }
 
@@ -702,15 +705,22 @@ pub fn Request.header(self, name: String): String? {
 /// stay as the server read them until one is asked for.
 pub fn Request.headerValues(self, name: String): Array[String] {
     let lower = name.toLower()
+    match self.changedTo(lower) {
+        some(some(text)) => [text]
+        some(none) => []
+        none => httpNative.requestHeader(self.native, lower)
+    }
+}
+
+/// What a middleware changed the header `name`, in lowercase, to, none in
+/// `some` when it took it out, or none when it did not.
+fn Request.changedTo(self, name: String): (String?)? {
     for (changed, value) in self.changed {
-        if changed == lower {
-            return match value {
-                some(text) => [text]
-                none => []
-            }
+        if changed == name {
+            return some(value)
         }
     }
-    httpNative.requestHeader(self.native, lower)
+    none
 }
 
 /// The headers, lowercase, with the values of a repeated one joined by
@@ -739,7 +749,9 @@ pub fn Request.headers(self): Map[String, String] {
 /// The request with the header `name` set to `value`, in place of the
 /// values it had, whatever their case, or without it when `value` is
 /// `none`: what a middleware that changes the body gives on with
-/// `withBody`. The handler, and `http.proxy` in what it sends, find it so.
+/// `withBody`. The handler finds it so, in `host()` too for `Host`, and
+/// `http.proxy` sends it so, but for the headers it sets itself: those of
+/// the connection, `Host`, the body's length and `X-Forwarded-...`.
 /// A name or a value that HTTP cannot carry, as one with a line break, is
 /// never sent: the proxy answers `500`.
 ///

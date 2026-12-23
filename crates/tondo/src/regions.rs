@@ -4420,6 +4420,7 @@ const READING_TEXTS: &[&str] = &[
     "tondo_rt_http_header",
     "tondo_rt_http_listen",
     "tondo_rt_http_listen_unix",
+    "tondo_rt_http_header_fits",
     "tondo_rt_http_media_type",
     "tondo_rt_http_request_form",
     "tondo_rt_http_request_form_of",

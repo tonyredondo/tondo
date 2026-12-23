@@ -142,13 +142,23 @@ fn main(): !(http.HttpError | fs.FsError) {
     let agent = http.Client(baseUrl: unix.url(), socket: "{local}")
     let b = agent.get("/text/9")?.text()?
     let again = client.get("/text/8")?.text()?
+    // A proxy looks at the headers that a middleware changed.
+    var front = http.App()
+    front.use((request, next) => next(request.withHeader("x-{"turn"}", "of {request.path()}"))?)
+    front.route("*", "/*rest", http.proxy(server.url()))
+    let proxied = front.start()?
+    let through = http.Client(baseUrl: proxied.url())
+    let c = "{through.get("/text/6")?.text()?} {through.get("/text/7")?.text()?}"
+    proxied.stop()
     unix.stop()
     server.stop()
     _ = fs.remove(local)
     fs.remove(dir, recursive: true)?
     console.println(a)
     console.println("{b} {again}")
+    console.println(c)
 }
 
 // expect-stdout: reply 0 turn 0 kind 0 text/x-0 file 0 attachment; filename="d0.txt" streamed 0 saved 6 saved 9 field0=7,bytes0=1,file0=6,stream0=2 text/html reply 1 turn 1 kind 1 text/x-1 file 1 attachment; filename="d1.txt" streamed 1 saved 6 saved 9 field1=7,bytes1=1,file1=6,stream1=2 text/html true true
 // expect-stdout: reply 9 none reply 8 none
+// expect-stdout: reply 6 of /text/6 reply 7 of /text/7
