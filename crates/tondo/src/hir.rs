@@ -1599,7 +1599,6 @@ pub const MAKING_IN_REGION: &[&str] = &[
     "tondo_rt_http_form_file",
     "tondo_rt_http_header",
     "tondo_rt_http_headers",
-    "tondo_rt_http_header_fits",
     "tondo_rt_http_media_type",
     "tondo_rt_http_read_all",
     "tondo_rt_http_reason",

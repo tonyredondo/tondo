@@ -4792,6 +4792,19 @@ mod natives {
         assert!(stale.is_empty(), "{stale:?} give no object: take them out of `OBJECTS_ON_THE_HEAP`");
     }
 
+    /// Codegen passes a region to each native of `MAKING_IN_REGION`, which
+    /// takes one: each gives something that is made in memory.
+    #[test]
+    fn every_native_that_makes_in_a_region_gives_what_one_holds() {
+        use crate::hir::NativeTy::*;
+        let made = |symbol: &str| {
+            let native = crate::hir::NATIVES.iter().find(|native| native.symbol == symbol);
+            native.is_some_and(|native| !matches!(native.result, Unit | Int | Bool | Float | Char | BytePointer))
+        };
+        let wrong: Vec<&&str> = crate::hir::MAKING_IN_REGION.iter().filter(|symbol| !made(symbol)).collect();
+        assert!(wrong.is_empty(), "{wrong:?} give nothing a region holds: take them out of `MAKING_IN_REGION`");
+    }
+
     #[test]
     fn every_native_that_takes_a_text_has_a_word() {
         let taking: Vec<&str> =
