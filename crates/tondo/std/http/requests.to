@@ -1039,10 +1039,15 @@ pub fn Upload.contentType(self): String {
     self.kind
 }
 
-/// The whole file; one that cannot be read is a `400` problem.
+/// The whole file; one that cannot be read is a `400` problem. Its bytes
+/// arrive once: after a read or a save of it, reading it fails, as saving it
+/// does.
 pub fn Upload.bytes(self): Array[Byte] ! Problem {
     let bytes = httpNative.uploadRead(self.native)
     let failure = httpNative.failure(self.native)
+    if failure.startsWith("taken\t") {
+        _ = self.saved(-1)?
+    }
     if not failure.isEmpty() {
         fail bodyProblem(self.request, "the part `{self.field}`", failure)
     }
@@ -1081,7 +1086,7 @@ fn Upload.saved(self, size: Int): Int ! Problem {
         if failure.startsWith("outside\t") {
             fail Problem.notFound()
         }
-        fail Problem.from(failure.removePrefix("body\t"))
+        fail Problem.from(failure.removePrefix("taken\t").removePrefix("body\t"))
     }
     size
 }

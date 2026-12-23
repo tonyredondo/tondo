@@ -1,6 +1,7 @@
 // A part of a form is read once: `Upload.saveTo` of one read already, saved
 // already or whose save failed fails and leaves the file that is there. It
-// wrote an empty one over it and said that it had saved it.
+// wrote an empty one over it and said that it had saved it. `Upload.bytes`
+// fails with the same words, where it gave no bytes and no error.
 
 import std.console
 import std.fs
@@ -25,6 +26,10 @@ fn main(): !(http.HttpError | fs.FsError) {
                     ok(size) => console.println("saved {size} bytes")
                     err(problem) => console.println("{problem.status}: {problem.message}")
                 }
+                match upload.bytes() {
+                    ok(bytes) => console.println("read {bytes.length()} bytes")
+                    err(problem) => console.println("{problem.status}: {problem.message}")
+                }
             }
             http.Reply.empty()
         },
@@ -43,9 +48,12 @@ fn main(): !(http.HttpError | fs.FsError) {
 }
 
 // expect-stdout: 500: its bytes were read or saved already
+// expect-stdout: 500: its bytes were read or saved already
 // expect-stdout: read: [the file that was there] [file]
 // expect-stdout: 500: its bytes were read or saved already
+// expect-stdout: 500: its bytes were read or saved already
 // expect-stdout: saved: [the file that was there] [file, other]
+// expect-stdout: 500: Is a directory (os error 21)
 // expect-stdout: 500: Is a directory (os error 21)
 // expect-stdout: failed: [the file that was there] [file, other]
 // expect-stdout: the new content

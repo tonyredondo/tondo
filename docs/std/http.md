@@ -1818,7 +1818,9 @@ The content type the client gave the file.
 pub fn Upload.bytes(self): Array[Byte] ! Problem
 ```
 
-The whole file; one that cannot be read is a `400` problem.
+The whole file; one that cannot be read is a `400` problem. Its bytes
+arrive once: after a read or a save of it, reading it fails, as saving it
+does.
 
 #### Upload.text
 

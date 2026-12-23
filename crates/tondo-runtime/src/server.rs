@@ -2853,6 +2853,19 @@ pub extern "C" fn tondo_rt_http_upload_head(
     }
 }
 
+/// A part's bytes as they arrive, once: none after that, with the failure
+/// recorded as `taken`, which says why a read or a save before failed, when
+/// one did.
+fn take_field(u: &Upload) -> Option<multer::Field<'static>> {
+    let field = lock(&u.field).take();
+    if field.is_none() {
+        let mut failure = lock(&u.failure);
+        let why = failure.take().map_or("its bytes were read or saved already".into(), |(_, why)| why);
+        *failure = Some(("taken", why));
+    }
+    field
+}
+
 /// A part's bytes; on a failure, the failure recorded.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_http_upload_read(
@@ -2860,7 +2873,7 @@ pub extern "C" fn tondo_rt_http_upload_read(
     region: *mut crate::regions::Region,
 ) -> *mut ArrayHeader {
     let Some(u) = native::get::<Upload>(object) else { return crate::arrays::byte_array_in(region, &[]) };
-    let Some(field) = lock(&u.field).take() else { return crate::arrays::byte_array_in(region, &[]) };
+    let Some(field) = take_field(u) else { return crate::arrays::byte_array_in(region, &[]) };
     match wait(async move { field.bytes().await }) {
         Some(Ok(bytes)) => crate::arrays::byte_array_in(region, &bytes),
         None if super::panics::unwinds() => std::ptr::null_mut(),
@@ -2901,11 +2914,7 @@ pub unsafe extern "C" fn tondo_rt_http_upload_save_below(
 /// says.
 fn upload_save(object: *mut NativeObject, open: impl FnOnce() -> std::io::Result<Landing> + Send + 'static) -> i64 {
     let Some(u) = native::get::<Upload>(object) else { return -1 };
-    let Some(mut field) = lock(&u.field).take() else {
-        // Why a read or a save before failed, when one did.
-        lock(&u.failure).get_or_insert_with(|| ("body", "its bytes were read or saved already".into()));
-        return -1;
-    };
+    let Some(mut field) = take_field(u) else { return -1 };
     let saved = wait(async move {
         let (mut landing, mut total) = (blocking(false, open).await??, 0u64);
         while let Some(chunk) = field.chunk().await.map_err(std::io::Error::other)? {
