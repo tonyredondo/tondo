@@ -4960,6 +4960,9 @@ fn an_order_lets_every_task_and_arm_go() {
 #[test]
 fn every_order_that_differs_is_all_there_is_to_try() {
     let tests = "import std.fs
+import std.io
+import std.json
+import std.messagepack
 import std.sync
 
 fn alone(own: sync.Atomic[Int]) {
@@ -5029,13 +5032,50 @@ test aFileIsShared {
     _ = fs.remove(\"shared.txt\")
     assert(input.receive() == some(true))
 }
+
+test jsonWriterIsShared {
+    let buffer = io.Buffer()
+    let writer = json.writerTo(buffer.writer())
+    writer.beginArray()
+    let one = spawn writer.string(\"a\")
+    let other = spawn writer.string(\"b\")
+    one.wait()
+    other.wait()
+    writer.endArray()
+    writer.flush()?
+    assert(buffer.text()? == \"[\\\"a\\\",\\\"b\\\"]\")
+}
+
+test messagePackWriterIsShared {
+    let buffer = io.Buffer()
+    let writer = messagepack.writerTo(buffer.writer())
+    writer.beginArray(2)
+    let one = spawn writer.string(\"a\")
+    let other = spawn writer.string(\"b\")
+    one.wait()
+    other.wait()
+    writer.flush()?
+    assert(buffer.bytes() == [146, 161, 97, 161, 98])
+}
+
+test readerIsShared {
+    let reader = json.reader(\"[true, false]\")
+    _ = reader.next()?
+    let one = spawn reader.next()
+    let other = spawn reader.next()
+    let first = one.wait()?
+    _ = other.wait()?
+    assert(first == json.Event.Bool(true))
+}
 ";
     let dir = project("every-order-that-differs", tests);
     let (stdout, stderr, status) = tondo(&dir, &["test", "--filter", "sharesNothing", "--schedules", "all"]);
     assert_eq!(status, 0, "{stdout}{stderr}");
     assert!(stdout.contains("sharesNothing: 1 order, all that differ"), "{stdout}");
     // What the channel takes first, and a file, are what tasks share too.
-    for test in ["whoComesFirst", "aFileIsShared"] {
+    let shared =
+        ["whoComesFirst", "aFileIsShared", "jsonWriterIsShared", "messagePackWriterIsShared", "readerIsShared"];
+    for test in shared {
         let (stdout, stderr, status) = tondo(&dir, &["test", "--filter", test, "--schedules", "all"]);
         assert_eq!(status, 1, "{test}: {stdout}{stderr}");
     }

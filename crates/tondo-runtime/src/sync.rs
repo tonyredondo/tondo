@@ -3,13 +3,14 @@
 
 use super::cycles::{self, Kind, Taken, Visit, Visitor};
 use super::tasks::{
-    BARRIER, CANCELLED, CHANGE, Claim, LOCK, PERMIT, Task, Wait, blocked_in, current, deliver_all, lock, stops,
-    stops_task, unlock,
+    BARRIER, CANCELLED, CHANGE, Claim, LOCK, PERMIT, TURN, Task, Wait, blocked_in, current, deliver_all, lock, stops,
+    stops_task, touch, unlock,
 };
 use super::{LIVE_OBJECTS, Release, Str};
+use std::cell::UnsafeCell;
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
 // ---------------------------------------------------------------------------
 // Shared state
@@ -888,6 +889,122 @@ pub unsafe extern "C" fn tondo_rt_semaphore_release(semaphore: *mut SemaphoreObj
         std::sync::atomic::fence(Ordering::Acquire);
         drop(Box::from_raw(semaphore));
         LIVE_OBJECTS.gone();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The runtime's own
+// ---------------------------------------------------------------------------
+
+/// A lock of the runtime's that parks the task that finds it taken, where one
+/// of the system's stops its thread: for what a task holds while it waits for
+/// a stream, as the thread may be the one of the task at the stream's other
+/// end. Taking it and letting it go cost one atomic operation each while
+/// nobody waits.
+///
+/// Who lets it go with others waiting hands it to the first of them, and it
+/// is never free in between: one that let it go and took it again at once, as
+/// a task that reads a stream to its end does, would leave them waiting for
+/// good. A wait is claimed once, so a task cancelled as it waits was not
+/// handed the lock, and is passed over.
+///
+/// It is `AWAITED` exactly while `waiting` holds someone, and that changes
+/// under `queue` alone: a task that finds it `TAKEN` there and makes it
+/// `AWAITED` is on the list before who lets go of it can look. `task_lock.to`
+/// of the models goes through every order of three tasks and a cancellation.
+pub(crate) struct TaskLock {
+    /// `FREE`, `TAKEN`, or `AWAITED`: taken, and waited for.
+    state: AtomicU8,
+    /// Guards `waiting`.
+    queue: AtomicBool,
+    waiting: UnsafeCell<VecDeque<*const Wait>>,
+}
+
+unsafe impl Send for TaskLock {}
+unsafe impl Sync for TaskLock {}
+
+const FREE: u8 = 0;
+const TAKEN: u8 = 1;
+const AWAITED: u8 = 2;
+
+/// The lock, until this goes.
+pub(crate) struct TaskHeld<'a>(&'a TaskLock);
+
+impl TaskLock {
+    pub(crate) fn new() -> TaskLock {
+        TaskLock {
+            state: AtomicU8::new(FREE),
+            queue: AtomicBool::new(false),
+            waiting: UnsafeCell::new(VecDeque::new()),
+        }
+    }
+
+    /// Takes it, or gives none if the task was cancelled while it waited.
+    #[inline]
+    pub(crate) fn lock(&self) -> Option<TaskHeld<'_>> {
+        // For `--schedules all`, which tries the orders of who takes it.
+        touch(self as *const TaskLock as usize);
+        match self.state.compare_exchange(FREE, TAKEN, Ordering::Acquire, Ordering::Relaxed) {
+            Ok(_) => Some(TaskHeld(self)),
+            Err(_) => self.wait(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn wait(&self) -> Option<TaskHeld<'_>> {
+        let wait = Wait::new();
+        lock(&self.queue);
+        // Let go of meanwhile, it is free; else who has it finds this task.
+        while self.state.compare_exchange(TAKEN, AWAITED, Ordering::Relaxed, Ordering::Relaxed) == Err(FREE) {
+            if self.state.compare_exchange(FREE, TAKEN, Ordering::Acquire, Ordering::Relaxed).is_ok() {
+                unlock(&self.queue);
+                return Some(TaskHeld(self));
+            }
+        }
+        unsafe { (*self.waiting.get()).push_back(Arc::as_ptr(&wait)) };
+        unlock(&self.queue);
+        if blocked_in(TURN, self as *const TaskLock as usize, || wait.block_on_task()) == CANCELLED {
+            lock(&self.queue);
+            let waiting = unsafe { &mut *self.waiting.get() };
+            waiting.retain(|&other| other != Arc::as_ptr(&wait));
+            if waiting.is_empty() {
+                // Still held, if who holds it did not find the list so first.
+                let _ = self.state.compare_exchange(AWAITED, TAKEN, Ordering::Relaxed, Ordering::Relaxed);
+            }
+            unlock(&self.queue);
+            crate::panics::start_noted();
+            return None;
+        }
+        Some(TaskHeld(self))
+    }
+
+    /// Hands it to the first that waits, or frees it if all were cancelled.
+    #[cold]
+    #[inline(never)]
+    fn hand_over(&self) {
+        super::tasks::stalls::here(super::tasks::stalls::Point::Unlock);
+        lock(&self.queue);
+        let waiting = unsafe { &mut *self.waiting.get() };
+        let next = std::iter::from_fn(|| waiting.pop_front()).find_map(|wait| unsafe { (*wait).claim(0) });
+        let state = match (&next, waiting.is_empty()) {
+            (None, _) => FREE,
+            (Some(_), true) => TAKEN,
+            (Some(_), false) => AWAITED,
+        };
+        self.state.store(state, Ordering::Release);
+        unlock(&self.queue);
+        // The one it was handed to may let go of what holds the lock.
+        deliver_all(next);
+    }
+}
+
+impl Drop for TaskHeld<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        if self.0.state.compare_exchange(TAKEN, FREE, Ordering::Release, Ordering::Relaxed).is_err() {
+            self.0.hand_over();
+        }
     }
 }
 

@@ -582,7 +582,7 @@ struct Writer {
 #[derive(Default)]
 struct Output {
     writer: Mutex<Writer>,
-    sink: Option<Box<Sink>>,
+    sink: Option<Sink>,
 }
 
 impl Output {
@@ -593,17 +593,15 @@ impl Output {
     /// Passes the bytes to the stream, once there are enough or with `all`.
     fn deliver(&self, all: bool) {
         let Some(sink) = &self.sink else { return };
-        let passed = sink.pass(|| {
+        let take = || {
             let mut writer = self.writer();
             if writer.out.is_empty() || (!all && writer.out.len() < CHUNK) {
                 return None;
             }
             let piece = std::mem::take(&mut writer.out);
             writer.failed.is_none().then_some(piece)
-        });
-        if let Err(message) = passed {
-            self.writer().failed.get_or_insert(message);
-        }
+        };
+        sink.pass(take, |message| _ = self.writer().failed.get_or_insert(message));
     }
 }
 
@@ -631,6 +629,8 @@ impl Writer {
 }
 
 fn write(object: *mut NativeObject, value: impl FnOnce(&mut Vec<u8>)) {
+    // Tasks that share it write in some order, which `--schedules all` tries.
+    crate::tasks::touch(object as usize);
     let Some(output) = native::get::<Output>(object) else { return };
     let mut writer = output.writer();
     value(&mut writer.out);
@@ -646,13 +646,14 @@ fn write(object: *mut NativeObject, value: impl FnOnce(&mut Vec<u8>)) {
 /// grow.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_msgpack_stream_writer(stream: *mut crate::io::StreamObject) -> *mut NativeObject {
-    native::new(Output { sink: Some(Box::new(Sink::new(stream))), ..Output::default() })
+    native::new(Output { sink: Some(Sink::new(stream)), ..Output::default() })
 }
 
 /// The header of an array or map of `count` items, which the writer does
 /// not count: its items may come from elsewhere.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_msgpack_write_header(object: *mut NativeObject, map: u8, count: i64) {
+    crate::tasks::touch(object as usize);
     let Some(output) = native::get::<Output>(object) else { return };
     let mut writer = output.writer();
     let count = count.max(0) as u32;

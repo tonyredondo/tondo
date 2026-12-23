@@ -7960,7 +7960,7 @@ fn blocked_says_what_each_kind_of_wait_is_for() {
     std::fs::create_dir_all(&dir).unwrap();
     // Each function waits for a thing that does not come, until the program
     // ends at a line of its input.
-    let waits = "import std.console\nimport std.sync\nimport std.time\n\n\
+    let waits = "import std.console\nimport std.io\nimport std.json\nimport std.sync\nimport std.time\n\n\
         context Shared = {\n    opened: sync.Mutex[Bool] = sync.Mutex(false)\n    size: Int = measured()\n}\n\n\
         fn measured(): Int {\n    Shared.opened.updateWhen((open) { open }, (_) {})\n    1\n}\n\n\
         fn reads() {\n    _ = Shared.size\n}\n\n\
@@ -7976,7 +7976,10 @@ fn blocked_says_what_each_kind_of_wait_is_for() {
         fn waitsNext(values: Receiver[Int]) {\n    var group = Group[Unit]()\n    \
         group.add(spawn receives(values))\n    group.add(spawn receives(values))\n    \
         _ = group.next()\n}\n\n\
-        fn main() {\n    let (_sender, values) = channel[Int]()\n    let places = sync.Semaphore(1)\n    \
+        fn parses(document: json.Reader) {\n    _ = document.next()\n}\n\n\
+        fn main() {\n    let (_input, stream) = io.pipe(16)\n    let document = json.readerFrom(stream)\n    \
+        spawn detached parses(document)\n    spawn detached parses(document)\n    \
+        let (_sender, values) = channel[Int]()\n    let places = sync.Semaphore(1)\n    \
         let _taken = places.acquire()\n    spawn detached reads()\n    spawn detached reads()\n    spawn detached acquires(places)\n    \
         spawn detached meets(sync.Barrier(3))\n    spawn detached chooses(values, values)\n    \
         spawn detached waitsAll(values)\n    spawn detached waitsNext(values)\n    console.println(\"ready\")\n    \
@@ -8009,6 +8012,7 @@ fn blocked_says_what_each_kind_of_wait_is_for() {
         ("chooses", "for a value of one of 2 channels or a time"),
         ("waitsAll", "for tasks # and # of a group to end"),
         ("waitsNext", "for the first of tasks # and # of a group to end"),
+        ("json.Reader.next", "for its turn at a reader or a writer that another task uses"),
     ];
     let asking = || {
         let asked = common::command(tondo_bin).args(["blocked", &pid]).output().unwrap();

@@ -1,0 +1,79 @@
+// Tasks that share a `json.Reader` or a `json.Writer` of a stream take
+// turns: who lets its lock go with others waiting hands it to the first of
+// them. Each half goes on until every task had its turns, however the tasks
+// are ordered: one that kept the lock to itself would never end.
+// expect-env: TONDO_WORKERS=1
+
+import std.console
+import std.io
+import std.json
+import std.sync
+
+/// Takes values until the stream ends, and says once it has ten.
+fn takes(reader: json.Reader, enough: sync.Atomic[Int]) {
+    var taken = 0
+    for {
+        match reader.next() {
+            ok(some(json.Event.Bool(true))) => taken += 1
+            _ => return
+        }
+        if taken == 10 {
+            _ = enough.add(1)
+        }
+    }
+}
+
+/// Writes pieces, each larger than what the writer gathers, until the flush
+/// of another task came between two of them.
+fn writes(writer: json.Writer, flushed: sync.Atomic[Bool]) {
+    let piece = "a".repeat(70_000)
+    for not flushed.load() {
+        writer.string(piece)
+    }
+}
+
+fn drains(input: io.Reader) {
+    for {
+        match input.read(65_536) {
+            ok(some(_)) => {}
+            _ => return
+        }
+    }
+}
+
+fn main(): !(json.JsonError | io.IoError) {
+    let (output, input) = io.pipe(16)
+    let reader = json.readerFrom(input)
+    let enough = sync.Atomic(0)
+    output.write("[true")?
+    output.flush()?
+    // The bracket, so that the tasks find values alone.
+    _ = reader.next()?
+    let tasks = for _ in 0..3 { spawn takes(reader, enough) }
+    for enough.load() < 3 {
+        output.write(", true")?
+        output.flush()?
+    }
+    output.write("]")?
+    output.close()?
+    for task in tasks {
+        task.wait()
+    }
+    console.println("each took ten values")
+
+    let (pieces, read) = io.pipe(16)
+    let writer = json.writerTo(pieces)
+    let flushed = sync.Atomic(false)
+    writer.beginArray()
+    let drained = spawn drains(read)
+    let much = spawn writes(writer, flushed)
+    writer.flush()?
+    flushed.store(true)
+    much.wait()
+    pieces.close()?
+    drained.wait()
+    console.println("the flush came among the pieces")
+}
+
+// expect-stdout: each took ten values
+// expect-stdout: the flush came among the pieces

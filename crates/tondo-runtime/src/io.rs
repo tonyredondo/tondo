@@ -3,6 +3,7 @@
 //! may block runs on host threads while the task waits, so it never holds a
 //! worker.
 
+use super::sync::TaskLock;
 use super::tasks::{HOST_WORK, Wait, current};
 use super::{ArrayHeader, LIVE_OBJECTS, Str, str_bytes};
 use crate::array_items;
@@ -1302,7 +1303,7 @@ pub(crate) fn attempt<R>(stream: *mut StreamObject, op: impl FnOnce(&mut StreamS
 /// is full would block the thread of another that writes to it.
 pub(crate) struct Sink {
     stream: *mut StreamObject,
-    turn: tokio::sync::Mutex<()>,
+    turn: TaskLock,
 }
 
 unsafe impl Send for Sink {}
@@ -1311,16 +1312,19 @@ unsafe impl Sync for Sink {}
 impl Sink {
     /// Holds a reference to the stream.
     pub(crate) fn new(stream: *mut StreamObject) -> Sink {
-        Sink { stream: retain(stream), turn: tokio::sync::Mutex::new(()) }
+        Sink { stream: retain(stream), turn: TaskLock::new() }
     }
 
-    /// Passes on the piece that `take` gives, if any, in its turn, or says
-    /// why it could not. A task cancelled before its turn takes no piece,
-    /// which the next one finds.
-    pub(crate) fn pass(&self, take: impl FnOnce() -> Option<Vec<u8>>) -> Result<(), String> {
-        let turn = self.turn.try_lock().ok().or_else(|| wait_for(self.turn.lock()));
-        let Some(piece) = turn.as_ref().and_then(|_| take()) else { return Ok(()) };
-        run(self.stream, move |s| s.write(&piece)).map_err(unwritten)
+    /// Passes on the piece that `take` gives, if any, in its turn, and tells
+    /// `failed` why it could not, before the next has its own: a piece that
+    /// followed one that did not go out whole would hide the hole. A task
+    /// cancelled before its turn takes no piece, which the next one finds.
+    pub(crate) fn pass(&self, take: impl FnOnce() -> Option<Vec<u8>>, failed: impl FnOnce(String)) {
+        let Some(_turn) = self.turn.lock() else { return };
+        let Some(piece) = take() else { return };
+        if let Err(error) = run(self.stream, move |s| s.write(&piece)) {
+            failed(unwritten(error));
+        }
     }
 
     pub(crate) fn flush(&self) -> Result<(), String> {

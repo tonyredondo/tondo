@@ -16275,11 +16275,38 @@ may end in what has not come yet. A second task with the same reader stopped
 its thread at that lock, not its task: with one worker, the thread of whoever
 would write the stream, and the program hung.
 
-The lock of a reader of a stream is now an asynchronous one, which parks the
-task that finds it taken. The reader of a text, which waits for nothing, keeps
-the lock it had. A task cancelled while it waits for the lock reads nothing
-and unwinds, and the reader goes on with the others.
+The reader's lock now parks the task that finds it taken. A task cancelled
+while it waits for the lock reads nothing and unwinds, and the reader goes on
+with the others.
 
+- The lock is one of the runtime's (`sync::TaskLock`): a byte, taken with one
+  atomic operation and let go with another while nobody waits, as the
+  system's, and a list of the tasks that wait. Tokio's own lock takes a second
+  lock each time it is let go, and reading the events of a stream did 28% more
+  instructions with it. The turns of the writers go through the same lock.
+- Who lets it go with others waiting hands it to the first of them, and it is
+  never free in between. Freed, with the first woken to try again, it went to
+  whoever had just let it go: of three tasks that read one stream to its end,
+  one took all 1,500 values, and a task that wrote much kept the flush of
+  another waiting for as long as it wrote. What it costs is a change of task
+  at each hand over, which is paid only where tasks wait for each other.
+- A piece that the stream did not take whole is noted with the turn still
+  held, so that no other piece follows it: a stream that goes on after a hole
+  reads as whole. That happened when the task that wrote was cancelled.
+- A cancel that reaches the task that reads the stream, and not one that waits
+  for the lock, leaves the reader failed for good, as it did before: the bytes
+  are all there, but where in a token it stopped is lost.
+- A task that waits for the lock is listed by `tondo blocked`, which does not
+  say who has it: the lock does not note it, as that is a write more for every
+  token.
+- None of the runtime's own locks served. That of a `Mutex` belongs to a task
+  and shows itself to the tools that watch the program's locks, and its cell is
+  an allocation more; a semaphore takes a lock to take a permit and another to
+  give it back, and allocates the permit; and what a socket's read does, to try
+  the whole again once it can go on, asks for a token that can start again.
+- `task_lock.to` of the models holds that one task has it at a time, that none
+  takes it twice while another waits, and that none is left waiting, with a
+  task cancelled in between.
 - The writers let their lock go before they write; a reader cannot, as what it
   does with the bytes depends on where the value it reads is.
 - The reader of `std.messagepack` takes its bytes whole before it reads them,

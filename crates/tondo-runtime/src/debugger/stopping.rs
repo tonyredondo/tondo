@@ -2694,7 +2694,7 @@ pub(super) fn stop_here(why: String) -> bool {
 /// which must do its part.
 pub(crate) fn waits_for(task: u64) -> Option<(String, Vec<u64>)> {
     use crate::tasks::{
-        BARRIER, CHANGE, GROUP, GROUP_NEXT, INITIAL, JOIN, LOCK, PERMIT, PLACE, RECEIVING, SELECT, SENDING,
+        BARRIER, CHANGE, GROUP, GROUP_NEXT, INITIAL, JOIN, LOCK, PERMIT, PLACE, RECEIVING, SELECT, SENDING, TURN,
     };
     let (kind, object) = crate::tasks::blocked_of(task)?;
     let filled = |object: usize| {
@@ -2732,6 +2732,7 @@ pub(crate) fn waits_for(task: u64) -> Option<(String, Vec<u64>)> {
             (format!("a barrier that {arrived} of {parties} tasks reached"), Vec::new())
         }
         CHANGE => ("a std.sync value to change, in `updateWhen`".to_string(), Vec::new()),
+        TURN => ("its turn at a reader or a writer that another task uses".to_string(), Vec::new()),
         INITIAL => match crate::contexts::computing(object) {
             (name, Some(task)) => (format!("the initial value of `{name}`, which task {task} computes"), vec![task]),
             (name, None) => (format!("the initial value of `{name}`"), Vec::new()),

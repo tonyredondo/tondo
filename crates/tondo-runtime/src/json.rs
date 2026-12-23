@@ -2,7 +2,8 @@
 //! 14.10), which is written in Tondo on top of them. RFC 8259, strict: one
 //! root value, no trailing data, no duplicate keys, bounded depth.
 
-use super::io::{Sink, StreamObject, retain, run, tondo_rt_stream_release, wait_for};
+use super::io::{Sink, StreamObject, retain, run, tondo_rt_stream_release};
+use super::sync::{TaskHeld, TaskLock};
 use super::{LIVE_OBJECTS, OpenPieces, POSITIONED_FROM, Str, str_bytes, str_new, str_text};
 use std::cell::UnsafeCell;
 use std::collections::{BTreeMap, HashSet};
@@ -173,39 +174,17 @@ const PIECES_ROOM: usize = 512;
 #[repr(C)]
 pub struct ReaderObject {
     rc: AtomicUsize,
-    lock: ReaderLock,
+    /// Held while the reader waits for its stream, as a token may end in what
+    /// has not come yet.
+    lock: TaskLock,
     /// Touched by whoever holds `lock`.
     reader: UnsafeCell<Reader>,
-}
-
-/// The lock of a reader. One of a text holds a thread for the time of a
-/// token. One of a stream waits for it with the lock held, as a token may
-/// end in what has not come yet, so a task that finds it taken parks: its
-/// thread may be the one of the task that writes the stream.
-enum ReaderLock {
-    Text(Mutex<()>),
-    Stream(Box<tokio::sync::Mutex<()>>),
-}
-
-impl ReaderLock {
-    fn of(source: &Option<Source>) -> ReaderLock {
-        match source {
-            None => ReaderLock::Text(Mutex::new(())),
-            Some(_) => ReaderLock::Stream(Box::default()),
-        }
-    }
 }
 
 /// A reader while this holds its lock.
 struct Reading<'a> {
     reader: &'a mut Reader,
-    _held: ReaderHeld<'a>,
-}
-
-#[allow(dead_code)]
-enum ReaderHeld<'a> {
-    Text(std::sync::MutexGuard<'a, ()>),
-    Stream(tokio::sync::MutexGuard<'a, ()>),
+    _held: TaskHeld<'a>,
 }
 
 impl std::ops::Deref for Reading<'_> {
@@ -793,10 +772,7 @@ impl Reader {
 #[inline]
 fn reader<'a>(object: *mut ReaderObject) -> Option<Reading<'a>> {
     let object = unsafe { &*object };
-    let _held = match &object.lock {
-        ReaderLock::Text(lock) => ReaderHeld::Text(lock.lock().unwrap_or_else(|e| e.into_inner())),
-        ReaderLock::Stream(lock) => ReaderHeld::Stream(lock.try_lock().ok().or_else(|| wait_for(lock.lock()))?),
-    };
+    let _held = object.lock.lock()?;
     Some(Reading { reader: unsafe { &mut *object.reader.get() }, _held })
 }
 
@@ -820,7 +796,6 @@ pub unsafe extern "C" fn tondo_rt_json_stream_reader(
 /// A reader of a text or a stream, one of this thread's spares if it has one.
 fn made(held: Option<*mut Str>, source: Option<Source>, duplicates: bool, deepest: usize) -> *mut ReaderObject {
     if let Some(mut spare) = spare(|spare| spare.readers.pop()) {
-        spare.lock = ReaderLock::of(&source);
         spare.reader.get_mut().renew(held, source, duplicates, deepest);
         *spare.rc.get_mut() = 1;
         LIVE_OBJECTS.made();
@@ -840,8 +815,11 @@ pub unsafe extern "C" fn tondo_rt_json_several(object: *mut ReaderObject) {
 
 fn reader_object(reader: Reader) -> *mut ReaderObject {
     LIVE_OBJECTS.made();
-    let lock = ReaderLock::of(&reader.source);
-    Box::into_raw(Box::new(ReaderObject { rc: AtomicUsize::new(1), lock, reader: UnsafeCell::new(reader) }))
+    Box::into_raw(Box::new(ReaderObject {
+        rc: AtomicUsize::new(1),
+        lock: TaskLock::new(),
+        reader: UnsafeCell::new(reader),
+    }))
 }
 
 #[unsafe(no_mangle)]
@@ -1073,7 +1051,7 @@ pub struct WriterObject {
     rc: AtomicUsize,
     writer: Mutex<Writer>,
     /// The stream output goes to as it grows, with no lock held.
-    sink: Option<Box<Sink>>,
+    sink: Option<Sink>,
 }
 
 impl WriterObject {
@@ -1086,15 +1064,15 @@ impl WriterObject {
     #[inline(never)]
     fn deliver(&self, all: bool) {
         let Some(sink) = &self.sink else { return };
-        let passed = sink.pass(|| {
+        let take = || {
             let mut writer = self.locked();
             if writer.out.is_empty() || (!all && writer.out.len() < CHUNK) {
                 return None;
             }
             let piece = std::mem::take(&mut writer.out).into_bytes();
             writer.failed.is_none().then_some(piece)
-        });
-        self.note(passed);
+        };
+        sink.pass(take, |message| self.failed(message));
     }
 
     /// Flushes the sink, unless something failed before.
@@ -1102,15 +1080,14 @@ impl WriterObject {
         let failed = self.locked().failed.is_some();
         if let Some(sink) = &self.sink
             && !failed
+            && let Err(message) = sink.flush()
         {
-            self.note(sink.flush());
+            self.failed(message);
         }
     }
 
-    fn note(&self, passed: Result<(), String>) {
-        if let Err(message) = passed {
-            self.locked().failed.get_or_insert(WriteError::Io(message));
-        }
+    fn failed(&self, message: String) {
+        self.locked().failed.get_or_insert(WriteError::Io(message));
     }
 }
 
@@ -1414,11 +1391,13 @@ impl Drop for Guard<'_> {
 }
 
 fn writer<'a>(object: *mut WriterObject) -> Guard<'a> {
+    // Tasks that share it write in some order, which `--schedules all` tries.
+    crate::tasks::touch(object as usize);
     let object = unsafe { &*object };
     Guard(ManuallyDrop::new(object.locked()), object)
 }
 
-fn writer_object(pretty: u8, canonical: u8, html: u8, sink: Option<Box<Sink>>) -> *mut WriterObject {
+fn writer_object(pretty: u8, canonical: u8, html: u8, sink: Option<Sink>) -> *mut WriterObject {
     LIVE_OBJECTS.made();
     let writer = Writer {
         // Room for a small document, which then never grows.
@@ -1460,7 +1439,7 @@ pub unsafe extern "C" fn tondo_rt_json_stream_writer(
     canonical: u8,
     html: u8,
 ) -> *mut WriterObject {
-    writer_object(pretty, canonical, html, Some(Box::new(Sink::new(stream))))
+    writer_object(pretty, canonical, html, Some(Sink::new(stream)))
 }
 
 /// The first failure to write a stream writer's stream, or empty.
@@ -1604,6 +1583,7 @@ pub unsafe extern "C" fn tondo_rt_json_finish(
     object: *mut WriterObject,
     region: *mut crate::regions::Region,
 ) -> *mut Str {
+    crate::tasks::touch(object as usize);
     let object = unsafe { &*object };
     let mut writer = object.locked();
     writer.finish();

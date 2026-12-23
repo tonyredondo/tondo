@@ -1,0 +1,211 @@
+// The lock that parks a task while another waits for a stream with it held
+// (crates/tondo-runtime/src/sync.rs: TaskLock). Three tasks take it three
+// times each, and one of them may be cancelled as it waits.
+//
+// What it assumes of the code, read against it on 2026-12-23:
+// - Taking it free is one compare and swap, and so is letting it go with
+//   nobody waiting. A task that finds it taken lists itself, and says that it
+//   waits, in one step: it does both with the queue locked, and says it only
+//   of a lock still taken.
+// - Who lets it go with others waiting does it in one step, with the queue
+//   locked: it takes them out up to one whose wait it can claim, and hands it
+//   the lock, which is never free in between; it frees it if there is none.
+// - A wait is claimed once, by a cancel or by who hands the lock over. A task
+//   cancelled takes itself off the list in a later step, with the queue
+//   locked. park.to holds that the task a claim is delivered to goes on.
+
+import std.model
+
+enum Pc {
+    Idle
+    // It found the lock taken, and is to lock the queue.
+    Comes
+    // As `Comes`, once woken with nothing in its hands, where the lock is freed
+    // and not handed over.
+    Woken
+    Listed
+    // Its wait was claimed: by a cancel, or with the lock.
+    Cancelled
+    Holds
+}
+
+enum State {
+    Free
+    Taken
+    Awaited
+}
+
+type Task = {
+    pc: Pc
+    rounds: Int
+    // How often each took the lock while this one was on the list.
+    passed: Array[Int]
+}
+
+type Lock = {
+    state: State
+    listed: model.Queue[Int]
+    tasks: Array[Task]
+    cancels: Int
+}
+
+type Code = {
+    // Who lets go hands the lock over, or frees it and wakes the first.
+    hands: Bool = true
+    // A task that lists itself looks at the lock again.
+    looks: Bool = true
+    // Who hands it over claims the wait, which a cancel may have claimed.
+    claims: Bool = true
+}
+
+fn at(lock: Lock, t: Int, pc: Pc): Lock {
+    lock with { tasks: lock.tasks.replaced(t, lock.tasks[t] with { pc }) }
+}
+
+// The task `t` takes the lock: those that wait saw it pass them.
+fn holds(lock: Lock, t: Int): Lock {
+    let after = at(
+        lock with { state: if lock.listed.isEmpty() { State.Taken } else { State.Awaited } },
+        t,
+        Pc.Holds,
+    )
+    let tasks = (0..after.tasks.length()).map(
+        (each) {
+            let task = after.tasks[each]
+            if task.pc == Pc.Listed or task.pc == Pc.Woken {
+                task with { passed: task.passed.replaced(t, task.passed[t] + 1) }
+            } else {
+                task
+            }
+        },
+    ).collect()
+    after with { tasks }
+}
+
+// The lock let go by `t` while others wait.
+fn handOver(lock: Lock, t: Int, code: Code): Lock {
+    var left = at(lock, t, Pc.Idle)
+    for {
+        let next = match left.listed.first() {
+            some(next) => next
+            none => return left with { state: State.Free }
+        }
+        left = left with { listed: left.listed.rest() }
+        if code.claims and left.tasks[next].pc == Pc.Cancelled {
+            continue
+        }
+        if not code.hands {
+            // Woken to try again, behind who comes first.
+            return at(left with { state: State.Free }, next, Pc.Woken)
+        }
+        let state = if left.listed.isEmpty() { State.Taken } else { State.Awaited }
+        let lost = left.tasks[next].pc == Pc.Cancelled
+        return if lost { left with { state } } else { holds(left, next) }
+    }
+}
+
+fn steps(lock: Lock, code: Code): Array[model.Step[Lock]] {
+    var next: Array[model.Step[Lock]] = []
+    for t in 0..lock.tasks.length() {
+        let task = lock.tasks[t]
+        match task.pc {
+            Pc.Idle if task.rounds > 0 => {
+                let begun = lock with {
+                    tasks: lock.tasks.replaced(
+                        t,
+                        task with { rounds: task.rounds - 1, passed: [0, 0, 0] },
+                    )
+                }
+                next.push(
+                    if lock.state == State.Free {
+                        model.step("take", holds(begun, t))
+                    } else {
+                        model.step("find it taken", at(begun, t, Pc.Comes))
+                    },
+                )
+            }
+            Pc.Comes | Pc.Woken => next.push(
+                if lock.state == State.Free and code.looks {
+                    model.step("take it after all", holds(lock, t))
+                } else {
+                    let listed = lock with {
+                        state: State.Awaited
+                        listed: lock.listed.push(t)
+                    }
+                    model.step("list itself", at(listed, t, Pc.Listed))
+                },
+            )
+            Pc.Listed if lock.cancels > 0 => next.push(
+                model.step("cancel", at(lock with { cancels: lock.cancels - 1 }, t, Pc.Cancelled)),
+            )
+            Pc.Cancelled => {
+                let listed = lock.listed.without(t)
+                let alone = listed.isEmpty() and lock.state == State.Awaited
+                let state = if alone { State.Taken } else { lock.state }
+                next.push(model.step("leave", at(lock with { listed, state }, t, Pc.Idle)))
+            }
+            Pc.Holds => next.push(
+                if lock.state == State.Taken {
+                    model.step("free it", at(lock with { state: State.Free }, t, Pc.Idle))
+                } else {
+                    model.step("hand it over", handOver(lock, t, code))
+                },
+            )
+            _ => {}
+        }
+    }
+    next
+}
+
+fn check(code: Code): model.Checked ! model.Violation {
+    let fresh = Task { pc: Pc.Idle, rounds: 3, passed: [0, 0, 0] }
+    let start = Lock {
+        state: State.Free
+        listed: model.Queue([])
+        tasks: ([fresh, fresh, fresh])
+        cancels: 1
+    }
+    let alone = model.always(
+        (lock: Lock) { lock.tasks.count(each => each.pc == Pc.Holds) <= 1 },
+        name: "one task holds it",
+    )
+    let turns = model.always(
+        (lock: Lock) { lock.tasks.all(each => each.passed.all(times => times <= 1)) },
+        name: "none takes it twice while another waits",
+    )
+    let said = model.always(
+        (lock: Lock) { (lock.state == State.Awaited) == not lock.listed.isEmpty() or not code.hands },
+        name: "awaited while the list has someone",
+    )
+    // Nothing can follow only where every task is done: none is left waiting.
+    let over = (lock: Lock) { lock.tasks.all(each => each.pc == Pc.Idle and each.rounds == 0) }
+    model.check(start, lock => steps(lock, code), holds: [alone, turns, said], ends: some(over))
+}
+
+fn broken(code: Code): String {
+    match check(code) {
+        ok(_) => "nothing"
+        err(stopped) => stopped.property ?? stopped.what
+    }
+}
+
+test eachTakesItInTurnAndNoneIsLeftWaiting {
+    assert(model.expect(check(Code {})).states == 15588)
+}
+
+// The lock freed and the first woken to try again: who let it go takes it
+// first, as often as it likes.
+test aLockFreedForTheFirstLeavesItWaiting {
+    assert(broken(Code { hands: false }) == "none takes it twice while another waits")
+}
+
+// Listed without a second look: who had the lock let it go before, and saw
+// nobody.
+test oneThatDoesNotLookAgainIsLeftWaiting {
+    assert(broken(Code { looks: false }) == "nothing can follow here")
+}
+
+// The lock handed to a task that was cancelled: nobody lets go of it.
+test aLockHandedToACancelledTaskIsLost {
+    assert(broken(Code { claims: false }) == "nothing can follow here")
+}

@@ -510,6 +510,8 @@ pub(crate) const BARRIER: u8 = 10;
 pub(crate) const CHANGE: u8 = 11;
 /// The initial value of a field of a context, which another task computes.
 pub(crate) const INITIAL: u8 = 12;
+/// A turn at a reader or a writer of a format (`sync::TaskLock`).
+pub(crate) const TURN: u8 = 13;
 
 /// Blocks the running task as `block` does, on `object` of the kind
 /// `kind`, which the debugger shows while it waits.

@@ -130,6 +130,7 @@ pub(crate) fn waiting_on(kind: u8) -> &'static str {
         BARRIER => "a barrier",
         CHANGE => "a change of a value",
         INITIAL => "a context's initial value",
+        TURN => "a turn at a reader or a writer",
         _ => "time or input",
     }
 }

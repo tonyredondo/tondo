@@ -111,7 +111,8 @@ pub(crate) enum Point {
     /// A task that lets go of a lock another waits for, before it takes the
     /// lock of those that wait: one that comes meanwhile must not find the
     /// value changed and join those whom this change wakes
-    /// (`sync::wake_after`).
+    /// (`sync::wake_after`), nor find free a lock that is handed to the first
+    /// of them (`sync::TaskLock`).
     Unlock,
     /// The main task, before it registers a context of the program: a tool
     /// that looks at the program meanwhile must not keep a list that lacks it

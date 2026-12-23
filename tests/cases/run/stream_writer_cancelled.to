@@ -1,0 +1,78 @@
+// A task cancelled as its piece goes out, with another that waits to write
+// its own: what the stream did not take whole is a failure that the writer
+// knows of before another piece goes out, so that no stream reads as whole
+// with a hole in it. The moment is short, and the pauses only bring most of
+// the rounds near it: what a round gives does not depend on them.
+
+import std.console
+import std.io
+import std.json
+import std.messagepack
+import std.time
+
+const Size: Int = 100_000
+
+/// Whether what came after a piece that did not come whole was kept out:
+/// `first` and `second` write texts of `a` and of `b`.
+fn round(input: io.Reader, first: fn(), second: fn(), end: fn(): Bool): Bool {
+    let one = spawn first()
+    time.sleep(time.microseconds(200))
+    let other = spawn second()
+    time.sleep(time.microseconds(200))
+    one.cancel()
+    let read = spawn input.readBytes()
+    other.wait()
+    let whole = end()
+    let bytes = read.wait().expect("the bytes")
+    let seconds = bytes.count(byte => Int(byte) == 98)
+    let firsts = bytes.count(byte => Int(byte) == 97)
+    // A piece cut short is the last, and the writer says so. One that was
+    // cancelled before its text began wrote none of it.
+    if firsts % Size == 0 { whole or seconds == 0 } else { not whole and seconds == 0 }
+}
+
+fn main() {
+    let first = "a".repeat(Size)
+    let second = "b".repeat(Size)
+    var holes = 0
+    for _ in 0..200 {
+        let (output, input) = io.pipe(16)
+        let writer = json.writerTo(output)
+        writer.beginArray()
+        writer.string("s".repeat(70_000))
+        let kept = round(
+            input,
+            () => writer.string(first),
+            () => writer.string(second),
+            () {
+                let whole = writer.flush().isOk()
+                output.close().expect("the pipe")
+                whole
+            },
+        )
+        holes += if kept { 0 } else { 1 }
+    }
+    console.println("json: {holes} with a hole")
+    holes = 0
+    for _ in 0..200 {
+        let (output, input) = io.pipe(16)
+        let packer = messagepack.writerTo(output)
+        packer.beginArray(3)
+        packer.string("s".repeat(70_000))
+        let kept = round(
+            input,
+            () => packer.string(first),
+            () => packer.string(second),
+            () {
+                let whole = packer.flush().isOk()
+                output.close().expect("the pipe")
+                whole
+            },
+        )
+        holes += if kept { 0 } else { 1 }
+    }
+    console.println("messagepack: {holes} with a hole")
+}
+
+// expect-stdout: json: 0 with a hole
+// expect-stdout: messagepack: 0 with a hole

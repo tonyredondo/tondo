@@ -987,11 +987,12 @@ flight, `events` what the program did last, and `find <text>` looks for a user
 or request in every value.
 `tondo blocked <pid|name>` shows who waits for whom in a running program: the
 tasks that wait for a lock, a channel, a task or a group to end, in a `select`,
-a semaphore, a barrier or an `updateWhen`, for a place of a `tasks.limit` or for
-a context's initial value, and those whose wake was lost. With `TONDO_WAKES=1`
-in its environment each comes with its last waits and wakes. For a task that
-waits for time or input, take a dump: `tondo dump read <file> tasks` has them
-all.
+a semaphore, a barrier or an `updateWhen`, for a place of a `tasks.limit`, for a
+context's initial value or for its turn at a `json.Reader` or a writer of a
+stream that another task uses, and those whose wake was lost. With
+`TONDO_WAKES=1` in its environment each comes with its last waits and wakes. For
+a task that waits for time or input, take a dump: `tondo dump read <file> tasks`
+has them all.
 `tondo logpoint <pid|name> app.to:12 "order {order.id}"` says what a line holds
 each time it goes by, without stopping the program or a new build, up to
 `--max 100` times, and with `--if "order.total > 100"` only when that holds: on
