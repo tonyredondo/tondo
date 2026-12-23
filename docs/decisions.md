@@ -17158,3 +17158,16 @@ others, which the recording has at the worker's turn.
 - `kill -QUIT` is caught in a recorded run too. With `TONDO_DUMP` the dump is
   made on a thread of the runtime, whose calls no recording has, and the run
   goes on; without, the recording is written before the program ends.
+
+## A replay gives the metrics of its run
+
+`diagnostics.metrics()` gave other `memory.*` and `descriptors.*` in the
+replay of a run, whose program then printed or decided something else. They
+count the process: the memory of the runtime is in them, which holds what it
+records in the run and the whole recording in the replay, and so are its
+sockets. The recording keeps each answer now, as a profile, and the replay
+gives it back. `tondo counters` on a replay goes on showing the replay's own,
+as whoever asks looks at that process.
+
+- Leaving the runtime's own memory out of the counters was not taken: they
+  say what the process holds, which is what a service watches.

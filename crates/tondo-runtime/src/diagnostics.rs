@@ -686,11 +686,17 @@ pub extern "C" fn tondo_rt_metric_value(id: i64) -> i64 {
 }
 
 /// `diagnostics.metrics()`: each counter `tondo counters` shows, as
-/// `name\tunit\tgauge\tvalue`, `gauge` 1 for a level.
+/// `name\tunit\tgauge\tvalue`, `gauge` 1 for a level. They are the process's,
+/// with the runtime's own memory, threads and descriptors, which a replay has
+/// others of: it gives those the run had.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_metrics(region: *mut crate::regions::Region) -> *mut crate::ArrayHeader {
-    let lines: Vec<String> =
-        sample().iter().map(|s| format!("{}\t{}\t{}\t{}", s.name, s.unit, s.gauge as u8, s.value)).collect();
+    let kept = crate::replay::kept(|| {
+        let lines: Vec<String> =
+            sample().iter().map(|s| format!("{}\t{}\t{}\t{}", s.name, s.unit, s.gauge as u8, s.value)).collect();
+        lines.join("\0").into_bytes()
+    });
+    let lines: Vec<String> = String::from_utf8_lossy(&kept).split('\0').map(str::to_string).collect();
     crate::arrays::string_array_in(region, &lines)
 }
 

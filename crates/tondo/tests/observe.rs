@@ -5793,6 +5793,34 @@ fn a_recorded_run_that_a_signal_ends_replays_to_that_end() {
     assert!(format!("{shown}{said}").contains("ended the recorded run here, with exit status 130"), "{shown}{said}");
 }
 
+/// What `diagnostics.metrics()` gives is of the process, with the memory and
+/// the descriptors of the runtime, which records in the run and reads in the
+/// replay: the replay gives the program what the run had.
+#[test]
+fn a_replay_gives_the_metrics_of_its_run() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-metrics");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "import std.console\nimport std.diagnostics\n\nfn main() {\n    console.eprintln(\"ready\")\n    \
+        var kept: Array[String] = []\n    for round in 0..3 {\n        for n in 0..1000 {\n            \
+        kept.push(\"text number {n}\")\n        }\n        for metric in diagnostics.metrics() {\n            \
+        console.println(\"{round} {metric}\")\n        }\n    }\n    console.println(\"{kept.length()}\")\n    _ = console.readLine()\n}\n";
+    let (tondo, mut errors, _) = recording_ready(&dir, "metrics", source, "off");
+    let ran = common::ended(tondo.take(), "tondo run --record");
+    let mut told = String::new();
+    errors.read_to_string(&mut told).unwrap();
+    let printed = String::from_utf8_lossy(&ran.stdout).into_owned();
+    assert!(
+        printed.contains("0 Metric { name: memory.held, value: ") && printed.ends_with("3000\n"),
+        "{printed}{told}"
+    );
+    let (again, shown, said) = replayed_alone(&dir, "metrics");
+    assert_eq!((again, &shown), (Some(0), &printed), "{said}");
+}
+
 /// Signals that a recorded program asked for do not end it, held in a task
 /// that computes or not, however many come.
 #[test]
