@@ -17917,8 +17917,9 @@ at once the last one whole stays.
   too, the error names it, and the file stays. That directory may be memory,
   where a body takes up to its limit.
 - The file that the program's output or its errors go to is copied over too,
-  as is one named by `/dev/fd` or `/proc`: what the program prints after
-  would go on in the file replaced.
+  whether the program names it or a client of `App.uploads` does: what the
+  program prints after would go on in the file replaced. So is one that the
+  program names by `/dev/fd` or `/proc`.
 - The temporary name keeps as much of the file's as fits in 255 bytes. A
   path that ends as a directory's, in `/`, `.` or `..`, is refused before
   any directory is made, as the system refuses to make such a file.

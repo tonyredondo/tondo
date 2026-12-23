@@ -2447,16 +2447,23 @@ impl Landing {
         Landing { file: Disk(Some(file)), place: Place::Itself }
     }
 
-    /// What arrives goes in the file beside the one there, `there`, or, if
-    /// none can be made, in one of the system's temporary directory.
+    /// What arrives goes in the file that `beside` makes by the one there,
+    /// `there`, or, if none can be made, in one of the system's temporary
+    /// directory. So does what goes where the program prints, whoever names
+    /// it: what it prints after would go on in the file replaced.
     fn new(
-        beside: std::io::Result<(std::fs::File, Beside<Dir>)>,
         there: Option<std::fs::File>,
+        beside: impl FnOnce() -> std::io::Result<(std::fs::File, Beside<Dir>)>,
     ) -> std::io::Result<Landing> {
-        match (beside, there) {
-            (Ok((file, beside)), there) => Ok(Landing { file: Disk(Some(file)), place: Place::Beside(beside, there) }),
-            (Err(error), Some(there)) if refuses(&error) => Landing::over(there),
-            (Err(error), _) => Err(error),
+        match there {
+            Some(there) if prints(&there) => Landing::over(there),
+            there => match (beside(), there) {
+                (Ok((file, beside)), there) => {
+                    Ok(Landing { file: Disk(Some(file)), place: Place::Beside(beside, there) })
+                }
+                (Err(error), Some(there)) if refuses(&error) => Landing::over(there),
+                (Err(error), _) => Err(error),
+            },
         }
     }
 
@@ -2560,32 +2567,31 @@ fn below(root: String, path: String) -> impl FnOnce(u64) -> std::io::Result<Land
 fn whole_below(root: &str, path: &str) -> std::io::Result<Landing> {
     let tree = folders_below(root, path)?;
     let there = found(tree.open_file(path, cap_std::fs::OpenOptions::new().write(true)))?;
-    Landing::new(tree.beside(path), there)
+    Landing::new(there, || tree.beside(path))
 }
 
 /// `whole_below` for a path that the program gave, as it gave it, which may
-/// be that of a device or a pipe too: that one is written as it is. So is
-/// what the program's own output goes to, once the body is whole: what it
-/// prints after would go on in the file replaced.
+/// be that of a device or a pipe too: that one is written as it is. A file
+/// that the path names by the descriptor that has it open stays the same.
 fn whole(path: &str) -> std::io::Result<Landing> {
     use std::path::Path;
     make_folders(path)?;
     let there = match found(std::fs::OpenOptions::new().write(true).open(path))? {
         Some(there) if !there.metadata()?.is_file() => return Ok(Landing::itself(there)),
-        Some(there) if ["/dev/fd", "/proc"].iter().any(|own| Path::new(path).starts_with(own)) || prints(&there) => {
+        Some(there) if ["/dev/fd", "/proc"].iter().any(|own| Path::new(path).starts_with(own)) => {
             return Landing::over(there);
         }
         there => there,
     };
-    let real = confined::settled(path.as_ref(), |path| path.canonicalize(), |path| path.read_link())?;
     let beside = || {
+        let real = confined::settled(path.as_ref(), |path| path.canonicalize(), |path| path.read_link())?;
         let name = real.file_name().ok_or(ErrorKind::InvalidInput)?;
         let parent = real.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let directory = Dir::open_ambient_dir(parent, cap_std::ambient_authority())?;
         let permissions = directory.metadata(name).ok().map(|found| found.permissions());
         Beside::new(directory, name, permissions)
     };
-    Landing::new(beside(), there)
+    Landing::new(there, beside)
 }
 
 /// The file opened, or none where there is none.

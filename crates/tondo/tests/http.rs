@@ -1783,8 +1783,8 @@ fn a_request_allocates_what_it_did() {
     }
 }
 
-/// A body saved to `/dev/stdout`, one that arrives or one given on, is
-/// written in the file the program's output goes to, by its name or by the
+/// A body saved to `/dev/stdout`, one that arrives, one given on or one that
+/// `App.uploads` takes, is written in the file the program's output goes to, by its name or by the
 /// file's own, and what the program prints after goes there too: another file in its place would lose it. It waits
 /// to be whole in the system's temporary directory, and where there is none,
 /// the error names it, not the path of the program, whose file stays.
@@ -1807,8 +1807,15 @@ fn main(): !http.HttpError {
             err(problem) => http.Reply.text(problem.message)
         }
     })
+    app.uploads("/files", ".")
     let server = app.start()?
-    console.eprintln(http.post(server.url(), body: http.Body.text("0123456789"))?.text()?)
+    if env.args()[1] == "uploads" {
+        let part = http.Part.bytes("f", "0123456789".bytes(), fileName: env.args()[0])
+        let reply = http.post("{server.url()}/files/", body: http.Body.multipart([part]))?
+        console.eprintln("saved {reply.status()}")
+    } else {
+        console.eprintln(http.post(server.url(), body: http.Body.text("0123456789"))?.text()?)
+    }
     server.stop()
     console.println("printed after")
 }
@@ -1829,6 +1836,7 @@ fn main(): !http.HttpError {
         ("arrives", "output.txt", &here, "saved 10".to_string()),
         ("given", "/dev/stdout", &here, "saved 10".to_string()),
         ("given", "output.txt", &here, "saved 10".to_string()),
+        ("uploads", "output.txt", &here, "saved 201".to_string()),
         ("arrives", "output.txt", &gone, format!("the temporary directory {}: ", gone.display())),
     ] {
         let output = std::fs::File::create(dir.join("output.txt")).unwrap();
