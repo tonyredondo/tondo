@@ -16394,3 +16394,17 @@ with the ones that say a WebSocket counts as open until its handler returns.
 
 `http_stop_websocket_drain.to` holds the messages that had come, the last word
 and the code, with a client that never answers, and a client that closed first.
+
+## A trait's method is implemented with the bounds it declares
+
+`impl Take for Bool` could ask `U: Named` of its `take[U]` when the trait
+asked nothing, and a call through the trait then stopped the compiler; one
+that asked less than the trait was accepted too. 12.4 asks for the same
+bounds, in any order, and that is now `E1114`, with what to write. In the
+same way a function named as a value, `named[Int]`, did not check its bounds
+(12.5), nor did the default of a field.
+
+The type parameters of a record are of any type, so the default of a field
+of `type Rule[T] = { value: T, check: fn(T): T = same }` is not refused
+because `same` asks `Copy`: each literal that leaves the field out is, when
+its type is not.

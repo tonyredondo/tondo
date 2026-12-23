@@ -1125,6 +1125,9 @@ impl<'a> Checker<'a> {
             for (index, default) in defaults.into_iter().enumerate() {
                 if let (false, Some(mut default)) = (seen[index], default) {
                     hir::locate_constant(&mut default, span);
+                    if !self.template_default {
+                        self.values_hold(&mut default);
+                    }
                     values.push((index as u32, default));
                     seen[index] = true;
                 }

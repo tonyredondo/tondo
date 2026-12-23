@@ -108,6 +108,7 @@ fn check_with<'a>(
         impl_heads: HashMap::new(),
         heads_indexed: 0,
         showing: HashSet::new(),
+        template_default: false,
         errors_counted: std::cell::Cell::new((0, 0)),
         bounds: HashMap::new(),
         call_bounds: HashMap::new(),
@@ -941,6 +942,8 @@ struct Checker<'a> {
     /// The records and enums whose parts are being asked for `Display`,
     /// which a part that holds one of them again takes for granted.
     showing: HashSet<Ty>,
+    /// Whether the default of a field of a generic record is being checked.
+    template_default: bool,
     /// How many diagnostics were counted for `error_count`, and how many of
     /// them are errors: the list only grows while a program is checked, the
     /// standard library's warnings with it, so each is counted once.

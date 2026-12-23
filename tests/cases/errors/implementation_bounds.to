@@ -1,0 +1,40 @@
+// The type parameters of an implementation's method have the bounds the
+// trait declares, no more and no fewer (language 12.4): what calls it
+// through the trait checks only those.
+trait Named {
+    fn name(self): String
+}
+
+trait Take {
+    fn take[U](self, x: U): Int
+
+    fn keep[U: ~Copy + Key](self, x: U): U
+
+    fn call[U: Named + Call[fn(): Int]](self, x: U): Int
+
+    fn same[U: Named + Key](self, x: U): Int
+}
+
+impl Take for Bool {
+    fn take[U: Named](self, x: U): Int {
+        x.name().length()
+    }
+
+    fn keep[U](self, x: U): U {
+        x
+    }
+
+    fn call[U: Named + Call[fn(): String]](self, x: U): Int {
+        x.name().length()
+    }
+
+    fn same[V: Key + Named](self, x: V): Int {
+        x.name().length()
+    }
+}
+
+fn main() {}
+
+// expect-error: E1114 `take` does not match `Take`: the trait asks nothing of `U`: declare it without bounds, `[U]`
+// expect-error: E1114 `keep` does not match `Take`: the trait declares other bounds of `U`: write `U: ~Copy + Key`
+// expect-error: E1114 `call` does not match `Take`: the trait declares other bounds of `U`: write `U: Call[fn(): Int] + Named`

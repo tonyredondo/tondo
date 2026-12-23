@@ -1,0 +1,40 @@
+// A function used as a value asks its bounds of the types it is given, as a
+// call does (language 11.7, 12.5). The default of a field of a generic
+// record asks them where a literal leaves the field out, which is where the
+// type is known.
+trait Named {
+    fn name(self): String
+}
+
+impl Named for Bool {
+    fn name(self): String {
+        "{self}"
+    }
+}
+
+fn named[T: Named](x: T): String {
+    x.name()
+}
+
+type Rule[T] = {
+    value: T
+    shown: fn(T): String = named
+}
+
+fn apply[T: Named](x: T, f: fn(T): String = named): String {
+    f(x)
+}
+
+fn main() {
+    _ = named[Int]
+    let f: fn(Float): String = named
+    _ = f
+    _ = Rule { value: "text" }
+    _ = Rule { value: 1, shown: n => "{n}" }
+    _ = Rule { value: true }
+    _ = apply(true)
+}
+
+// expect-error: E1105 `Int` does not implement `Named`, which `named` requires of `T`
+// expect-error: E1105 `Float` does not implement `Named`, which `named` requires of `T`
+// expect-error: E1105 `String` does not implement `Named`, which `named` requires of `T`

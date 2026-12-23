@@ -644,24 +644,8 @@ impl<'a> Checker<'a> {
         let mut generics = Vec::new();
         for generic in own {
             let param = self.types.param(generic).map(|p| p.name.clone()).unwrap_or_default();
-            let bounds: Vec<String> = self
-                .bounds
-                .get(&generic)
-                .cloned()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(bound, args)| {
-                    let trait_name = self.traits[bound.0 as usize].name.clone();
-                    match args.is_empty() {
-                        true => trait_name,
-                        false => {
-                            let args: Vec<String> = args.iter().map(|&a| shown(self, a)).collect();
-                            format!("{trait_name}[{}]", args.join(", "))
-                        }
-                    }
-                })
-                .collect();
-            generics.push(if bounds.is_empty() { param } else { format!("{param}: {}", bounds.join(" + ")) });
+            let bounds = self.bounds_shown(generic, map);
+            generics.push(if bounds.is_empty() { param } else { format!("{param}: {bounds}") });
         }
         let mut params = Vec::new();
         for (index, (&ty, written)) in signature.params.iter().zip(&signature.names).enumerate() {
@@ -715,6 +699,54 @@ impl<'a> Checker<'a> {
             true => (Span::new(file.base + last as u32, file.base + last as u32), method),
             false => (Span::new(close, close), format!("\n{method}{indent}")),
         })
+    }
+
+    /// The bounds of a function's type parameter as they are written, in
+    /// an order of their own: `~Copy + Share + Named`.
+    pub(super) fn bounds_shown(&mut self, param: Ty, map: &HashMap<Ty, Ty>) -> String {
+        let bounds = self.bounds.get(&param).cloned().unwrap_or_default();
+        let mut shown: Vec<String> = Vec::new();
+        if let Some(def) = self.types.param(param) {
+            // An integer has them all.
+            let integer = bounds.iter().any(|&(bound, _)| Some(bound) == self.integer);
+            let given = [
+                ("~Copy", !def.copy),
+                ("Equatable", def.equatable && !def.key && !integer),
+                ("Key", def.key && !integer),
+                ("Send", def.send && !integer),
+                ("Share", def.share && !integer),
+            ];
+            shown.extend(given.iter().filter(|(_, given)| *given).map(|(name, _)| name.to_string()));
+        }
+        if let Some(&(protocol, signature)) = self.call_bounds.get(&param) {
+            let signature = self.types.subst(signature, map);
+            shown.push(format!("{protocol:?}[{}]", self.types.display(signature)));
+        }
+        for (bound, args) in bounds {
+            let args: Vec<Ty> = args.iter().map(|&arg| self.types.subst(arg, map)).collect();
+            let args: Vec<String> = args.iter().map(|&arg| self.types.display(arg)).collect();
+            let name = &self.traits[bound.0 as usize].name;
+            shown.push(if args.is_empty() { name.clone() } else { format!("{name}[{}]", args.join(", ")) });
+        }
+        shown.sort_by_key(|bound| !bound.starts_with('~'));
+        shown.join(" + ")
+    }
+
+    /// Whether two type parameters have the same bounds, in any order (12.5).
+    fn same_bounds(&mut self, a: Ty, b: Ty, map: &HashMap<Ty, Ty>) -> bool {
+        let mut set = |param: Ty| {
+            let bounds = self.bounds.get(&param).cloned().unwrap_or_default();
+            let bounds: HashSet<(TraitId, Vec<Ty>)> = bounds
+                .into_iter()
+                .map(|(bound, args)| (bound, args.iter().map(|&arg| self.types.subst(arg, map)).collect()))
+                .collect();
+            let call = self.call_bounds.get(&param).copied();
+            let call = call.map(|(protocol, signature)| (protocol, self.types.subst(signature, map)));
+            // `Key` has what `Equatable` asks.
+            let own = self.types.param(param).map(|p| (p.copy, p.key, p.key || p.equatable, p.send, p.share));
+            (bounds, call, own)
+        };
+        set(a) == set(b)
     }
 
     /// Each implementation's target implements the traits its trait
@@ -864,6 +896,15 @@ impl<'a> Checker<'a> {
         }
         let mut map = map.clone();
         map.extend(own_expected.iter().copied().zip(own_found.iter().copied()));
+        for (&want, &got) in own_expected.iter().zip(own_found) {
+            if !self.same_bounds(want, got, &map) {
+                let (name, bounds) = (self.types.display(got), self.bounds_shown(want, &map));
+                return Some(match bounds.is_empty() {
+                    true => format!("the trait asks nothing of `{name}`: declare it without bounds, `[{name}]`"),
+                    false => format!("the trait declares other bounds of `{name}`: write `{name}: {bounds}`"),
+                });
+            }
+        }
         if expected.is_unsafe != found.is_unsafe {
             return Some(if expected.is_unsafe {
                 "the trait declares it `unsafe fn`".into()

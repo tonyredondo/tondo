@@ -1051,6 +1051,25 @@ impl<'a> Checker<'a> {
         Some(ast::TypeExpr { kind, span: e.span })
     }
 
+    /// Whether the types given to each function named as a value in a constant
+    /// have the bounds the function asks, reported otherwise.
+    pub(super) fn values_hold(&mut self, value: &mut hir::Expr) -> bool {
+        if let hir::ExprKind::FnValue(id, types) = &value.kind {
+            let signature = &self.signatures[id.0 as usize];
+            let (generics, name) = (signature.generics.clone(), signature.name.clone());
+            let map: HashMap<Ty, Ty> = generics.iter().copied().zip(types.iter().copied()).collect();
+            for (&param, &actual) in generics.iter().zip(types) {
+                if let Some(missing) = self.bound_holds(param, actual, &map, 0) {
+                    let (actual, param) = (self.display(actual), self.types.display(param));
+                    let message = format!("{actual} does not implement {missing}, which `{name}` requires of `{param}`");
+                    self.diags.error("E1105", value.span, message);
+                    return false;
+                }
+            }
+        }
+        hir::constant_parts(value).unwrap_or_default().into_iter().all(|part| self.values_hold(part))
+    }
+
     /// A named function as a `fn(...)` value (11.7). A generic function is
     /// specialized by explicit arguments or by the expected function type.
     pub(super) fn fn_value(&mut self, id: FnId, explicit: Vec<Ty>, expected: Option<Ty>, span: Span) -> hir::Expr {
@@ -1090,7 +1109,10 @@ impl<'a> Checker<'a> {
         // when it is written.
         let type_args: Option<Vec<Ty>> = signature.generics.iter().map(|g| inference.map.get(g).copied()).collect();
         if let (Some(ty), Some(type_args)) = (ty, type_args) {
-            return Self::mk(hir::ExprKind::FnValue(id, type_args), ty, span);
+            let mut value = Self::mk(hir::ExprKind::FnValue(id, type_args), ty, span);
+            // The type parameters of a record are of any type: a literal
+            // that leaves the field out says which.
+            return if self.template_default || self.values_hold(&mut value) { value } else { Self::error_expr(span) };
         }
         let name = &signature.name;
         let known = |g: &Ty| self.types.display(*inference.map.get(g).unwrap_or(&Ty::INT));

@@ -1011,6 +1011,7 @@ impl<'a> Checker<'a> {
         let fields = self.record_fields(ty, decl.span).unwrap_or_default();
         let mut cx = self.new_cx(Ty::UNIT);
         let naming = std::mem::replace(&mut self.naming, decl.name.name.clone());
+        let template = std::mem::replace(&mut self.template_default, !params.is_empty());
         let mut defaults = Vec::new();
         for (field, (_, field_ty)) in declared.iter().zip(fields) {
             let default = field.default.as_ref().map(|default| {
@@ -1025,6 +1026,7 @@ impl<'a> Checker<'a> {
             defaults.push(default);
         }
         self.field_defaults.insert(key, defaults);
+        self.template_default = template;
         self.leave_generics(&decl.generics);
         self.module = module;
         self.naming = naming;
