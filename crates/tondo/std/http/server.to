@@ -284,6 +284,12 @@ pub fn proxy(
         let response = match answered {
             ok(response) => response
             err(HttpError.Status(response)) => response
+            // It never left: a header given on, or the target, is not one
+            // HTTP can carry.
+            err(HttpError.InvalidUrl(why)) => fail Problem(
+                500,
+                "the proxy cannot send the request to {base}: {why}",
+            )
             err(error) => fail Problem(502, "the proxy's target {base} did not answer: {error}")
         }
         var reply = Reply.stream(
@@ -542,6 +548,7 @@ fn answer(incoming: httpNative.Native, handler: fn(Request): Reply ! Problem) {
         allowed: []
         trusted: []
         given: none
+        changed: []
     }
     // A handler that panics answers `500`, and the server goes on
     // (14.24.1); the report says which request it was.

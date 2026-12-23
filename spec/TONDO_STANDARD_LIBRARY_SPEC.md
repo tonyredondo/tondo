@@ -5260,6 +5260,7 @@ pub fn Request.uploads(self): Uploads                       // Iterator[Upload !
 pub fn Request.body(self): io.Reader
 pub fn Request.saveTo(self, path: String): Int ! Problem
 pub fn Request.withBody(self, body: Array[Byte]): Request
+pub fn Request.withHeader(self, name: String, value: String?): Request
 pub type Upload                                             // name, fileName, contentType
 pub fn Upload.text(self): String ! Problem
 pub fn Upload.bytes(self): Array[Byte] ! Problem
@@ -5443,6 +5444,11 @@ pub alias TlsVersion = net.TlsVersion
   bytes, también por partes. `form` lee un formulario URL-encoded: un cuerpo
   `multipart/...` responde `415` y se lee con `formAs` o por partes con
   `uploads`.
+- `withHeader(name, value)` da la petición con esa cabecera en lugar de los
+  valores que tenía, sin mirar mayúsculas, o sin ella con `none`. Un
+  middleware que descomprime el cuerpo la usa con `withBody`:
+  `next(request.withBody(plain).withHeader("Content-Encoding", none))`, y así
+  `http.proxy` no envía un texto plano marcado como `gzip`.
 - El middleware rodea las rutas de su app y la respuesta a los paths sin ruta;
   el primero añadido es el exterior. `mount` añade las rutas de otra app bajo
   un prefijo, con el middleware de esa app solo alrededor de ellas.

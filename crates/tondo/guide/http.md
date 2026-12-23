@@ -126,6 +126,9 @@ fn find(id: Int): User? {
   that is there stays as it was until the new one is whole.
 - A body is read once, as it arrives: a middleware that reads it gives it
   on with `next(request.withBody(bytes))`, and the handler reads it again.
+  One that decompresses it takes its encoding out too, so that `http.proxy`
+  does not send plain text marked `gzip`:
+  `next(request.withBody(plain).withHeader("Content-Encoding", none))`.
 - A middleware reads and changes the reply: `reply.status()`,
   `reply.headers()` and `reply.body()` (in memory: text, JSON, bytes;
   `none` for a stream or a file), `reply.withStatus(code)` and

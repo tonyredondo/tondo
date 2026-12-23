@@ -17937,3 +17937,27 @@ operators are `Number`'s and give a value of the type, so they have no
 `MathError` to give; a tighter bound on the scale would only move the same
 question; and to round would break that they are exact. The panic now says
 what the program can write: `round` between the operations.
+
+## A middleware changes a header of the request it gives on
+
+Decision 490. A middleware that decompressed a body and gave it on with
+`withBody` left the request's `Content-Encoding`, so `http.proxy` sent the
+target plain text marked `gzip`, and nothing of `Request` could take the
+header out. `Request.withHeader(name, value)` gives the request with that
+header, or without it for `none`.
+
+`withBody` does not take the encoding out by itself. A middleware that
+reads a compressed body to check its signature and gives the same bytes on
+is right as it is, and would then send gzip that does not say so.
+
+The request is a value, as with `withBody`: one the outer middleware holds
+keeps its headers. What the library reads by the header's name reads the
+changed one, as the boundary of a form and the addresses of
+`App.trustProxies`. What the runtime takes from the request as it came, the
+ranges of a file and the handshake of a WebSocket, does not change.
+
+`withHeader` checks nothing, as `Reply.header` does not: a name or a value
+that HTTP cannot carry is refused as the message is built, so no line break
+gets into what is sent. A reply answers `500` for it, and so does
+`http.proxy` now for a request that never left, where it said with a `502`
+that its target did not answer.

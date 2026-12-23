@@ -1,0 +1,76 @@
+// `Request.withHeader` gives the request with a header changed, whatever
+// the case of its name, or taken out: `header`, `headerValues` and
+// `headers` read it so, and what the library reads of a header too, as the
+// boundary of a form. The request it is of keeps its own.
+
+import std.console
+import std.http
+import std.net
+
+fn main(): !(http.HttpError | net.NetError) {
+    var app = http.App()
+    app.trustProxies(net.network("127.0.0.0/8")?)
+    app.use(
+        (request, next) {
+            let given = request
+                .withHeader("X-One", "changed")
+                .withHeader("X-TWO", none)
+                .withHeader("x-three", "added")
+                .withHeader("X-Forwarded-Host", "example.com")
+            let reply = next(given)?
+            console.println(
+                "outside: {request.headerValues("x-one")} {request.header("x-two")} {request.header("x-three")}",
+            )
+            reply
+        },
+    )
+    app.get(
+        "/headers",
+        (request) {
+            let all = request.headers()
+            console.println(
+                "inside: {request.headerValues("x-ONE")} {request.header("x-two")} {request.header("X-Three")}",
+            )
+            console.println(
+                "all: {all.get("x-one")} {all.get("x-two")} {all.get("x-three")}, host {request.host()}",
+            )
+            http.Reply.empty()
+        },
+    )
+    var forms = http.App()
+    forms.use(
+        (request, next) {
+            let form =
+                "--Y\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nAda\r\n--Y--\r\n"
+            let given = if request.query("given").isSome() {
+                request.withBody(form.bytes())
+            } else {
+                request
+            }
+            next(given.withHeader("Content-Type", "multipart/form-data; boundary=Y"))?
+        },
+    )
+    forms.post(
+        "/form",
+        (request) {
+            for part in request.uploads() {
+                let read = part?
+                console.println("{read.name()}: {read.text()?}")
+            }
+            http.Reply.empty()
+        },
+    )
+    let server = app.start()?
+    _ = http.get("{server.url()}/headers", headers: ["X-One": "came", "X-Two": "came"])?
+    server.stop()
+    let form = "--Y\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nGrace\r\n--Y--\r\n"
+    let client = forms.client()
+    _ = client.post("/form", body: http.Body.text(form))?
+    _ = client.post("/form?given=yes", body: http.Body.text("something else"))?
+}
+
+// expect-stdout: inside: [changed] none some(added)
+// expect-stdout: all: some(changed) none some(added), host example.com
+// expect-stdout: outside: [came] some(came) none
+// expect-stdout: name: Grace
+// expect-stdout: name: Ada

@@ -234,7 +234,7 @@ The [`todo-api`](../../examples/todo-api) example is a whole service, the
 - [Message](#message)
 - [WebSocket](#websocket): [`WebSocket.connect`](#websocketconnect), [`WebSocket.send`](#websocketsend), [`WebSocket.sendText`](#websocketsendtext), [`WebSocket.sendBytes`](#websocketsendbytes), [`WebSocket.receive`](#websocketreceive), [`WebSocket.close`](#websocketclose)
 - [Problem](#problem): [`Problem`](#problem-1), [`Problem.badRequest`](#problembadrequest), [`Problem.unauthorized`](#problemunauthorized), [`Problem.forbidden`](#problemforbidden), [`Problem.notFound`](#problemnotfound), [`Problem.invalid`](#probleminvalid), [`Problem.conflict`](#problemconflict), [`Problem.from`](#problemfrom)
-- [Request](#request): [`Request.method`](#requestmethod), [`Request.route`](#requestroute), [`Request.path`](#requestpath), [`Request.rawQuery`](#requestrawquery), [`Request.host`](#requesthost), [`Request.scheme`](#requestscheme), [`Request.url`](#requesturl), [`Request.version`](#requestversion), [`Request.clientCertificate`](#requestclientcertificate), [`Request.remoteAddress`](#requestremoteaddress), [`Request.clientIp`](#requestclientip), [`Request.param`](#requestparam), [`Request.intParam`](#requestintparam), [`Request.query`](#requestquery), [`Request.queryValues`](#requestqueryvalues), [`Request.queryAs`](#requestqueryas), [`Request.formAs`](#requestformas), [`Request.requiredQuery`](#requestrequiredquery), [`Request.requiredIntQuery`](#requestrequiredintquery), [`Request.intQuery`](#requestintquery), [`Request.requiredBoolQuery`](#requestrequiredboolquery), [`Request.boolQuery`](#requestboolquery), [`Request.requiredFloatQuery`](#requestrequiredfloatquery), [`Request.floatQuery`](#requestfloatquery), [`Request.header`](#requestheader), [`Request.headerValues`](#requestheadervalues), [`Request.headers`](#requestheaders), [`Request.limitBody`](#requestlimitbody), [`Request.withBody`](#requestwithbody), [`Request.bytes`](#requestbytes), [`Request.text`](#requesttext), [`Request.json`](#requestjson), [`Request.form`](#requestform), [`Request.uploads`](#requestuploads), [`Request.body`](#requestbody), [`Request.saveTo`](#requestsaveto), [`Request.cookie`](#requestcookie), [`Request.cookies`](#requestcookies)
+- [Request](#request): [`Request.method`](#requestmethod), [`Request.route`](#requestroute), [`Request.path`](#requestpath), [`Request.rawQuery`](#requestrawquery), [`Request.host`](#requesthost), [`Request.scheme`](#requestscheme), [`Request.url`](#requesturl), [`Request.version`](#requestversion), [`Request.clientCertificate`](#requestclientcertificate), [`Request.remoteAddress`](#requestremoteaddress), [`Request.clientIp`](#requestclientip), [`Request.param`](#requestparam), [`Request.intParam`](#requestintparam), [`Request.query`](#requestquery), [`Request.queryValues`](#requestqueryvalues), [`Request.queryAs`](#requestqueryas), [`Request.formAs`](#requestformas), [`Request.requiredQuery`](#requestrequiredquery), [`Request.requiredIntQuery`](#requestrequiredintquery), [`Request.intQuery`](#requestintquery), [`Request.requiredBoolQuery`](#requestrequiredboolquery), [`Request.boolQuery`](#requestboolquery), [`Request.requiredFloatQuery`](#requestrequiredfloatquery), [`Request.floatQuery`](#requestfloatquery), [`Request.header`](#requestheader), [`Request.headerValues`](#requestheadervalues), [`Request.headers`](#requestheaders), [`Request.withHeader`](#requestwithheader), [`Request.limitBody`](#requestlimitbody), [`Request.withBody`](#requestwithbody), [`Request.bytes`](#requestbytes), [`Request.text`](#requesttext), [`Request.json`](#requestjson), [`Request.form`](#requestform), [`Request.uploads`](#requestuploads), [`Request.body`](#requestbody), [`Request.saveTo`](#requestsaveto), [`Request.cookie`](#requestcookie), [`Request.cookies`](#requestcookies)
 - [UploadedFile](#uploadedfile)
 - [Upload](#upload): [`Upload.name`](#uploadname), [`Upload.fileName`](#uploadfilename), [`Upload.contentType`](#uploadcontenttype), [`Upload.bytes`](#uploadbytes), [`Upload.text`](#uploadtext), [`Upload.saveTo`](#uploadsaveto)
 - [Uploads](#uploads)
@@ -1567,6 +1567,35 @@ pub fn Request.headers(self): Map[String, String]
 
 The headers, lowercase, with the values of a repeated one joined by
 `, `.
+
+#### Request.withHeader
+
+```tondo
+pub fn Request.withHeader(self, name: String, value: String?): Request
+```
+
+The request with the header `name` set to `value`, in place of the
+values it had, whatever their case, or without it when `value` is
+`none`: what a middleware that changes the body gives on with
+`withBody`. The handler, and `http.proxy` in what it sends, find it so.
+A name or a value that HTTP cannot carry, as one with a line break, is
+never sent: the proxy answers `500`.
+
+```tondo
+import std.gzip
+import std.http
+
+var app = http.App()
+app.use((request, next) {
+    if request.header("Content-Encoding") != "gzip" {
+        return next(request)?
+    }
+    let plain = gzip.decompress(request.bytes()?).mapErr(e => http.Problem.badRequest("the body: {e}"))?
+    // Plain text now, and it no longer says that it is gzip.
+    next(request.withBody(plain).withHeader("Content-Encoding", none))?
+})
+app.route("*", "/*rest", http.proxy("http://backend:8080"))
+```
 
 #### Request.limitBody
 

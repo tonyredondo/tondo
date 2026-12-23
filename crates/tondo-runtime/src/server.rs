@@ -2527,16 +2527,16 @@ pub extern "C" fn tondo_rt_http_request_taken(object: *mut NativeObject) -> u8 {
 }
 
 /// The parts of a `multipart/form-data` body that a middleware read and
-/// gave on, from its bytes.
+/// gave on, from its bytes and the content type the request has now.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_http_request_form_of(
-    object: *mut NativeObject,
+    _object: *mut NativeObject,
+    content_type: *const Str,
     data: *mut ArrayHeader,
 ) -> *mut NativeObject {
-    let r = request(object);
     let data = Bytes::copy_from_slice(unsafe { array_items::<u8>(data) });
-    match r.header("content-type").map(multer::parse_boundary) {
-        Some(Ok(boundary)) => {
+    match multer::parse_boundary(text(content_type)) {
+        Ok(boundary) => {
             let stream = futures_util::stream::once(async move { Ok::<Bytes, std::convert::Infallible>(data) });
             let reader = multer::Multipart::new(stream, boundary);
             native::new(Form { failure: Mutex::new(None), reader: Some(Arc::new(tokio::sync::Mutex::new(reader))) })
@@ -2604,14 +2604,18 @@ where
     multer::Multipart::new(DeferEnd { data, came: false, ended: false }, boundary)
 }
 
-/// The parts of a `multipart/form-data` body, read as they arrive.
+/// The parts of a `multipart/form-data` body, read as they arrive, by the
+/// content type the request has now.
 #[unsafe(no_mangle)]
-pub extern "C" fn tondo_rt_http_request_form(object: *mut NativeObject) -> *mut NativeObject {
+pub unsafe extern "C" fn tondo_rt_http_request_form(
+    object: *mut NativeObject,
+    content_type: *const Str,
+) -> *mut NativeObject {
     let r = request(object);
-    let boundary = r.header("content-type").map(multer::parse_boundary);
+    let boundary = multer::parse_boundary(text(content_type));
     let body = r.take_body();
     match (boundary, body) {
-        (Some(Ok(boundary)), Some(body)) => {
+        (Ok(boundary), Some(body)) => {
             let answering = r.answering.clone();
             let body = body.map_err(move |error| {
                 note_exceeded(error.as_ref(), &answering.exceeded);
@@ -2620,7 +2624,7 @@ pub extern "C" fn tondo_rt_http_request_form(object: *mut NativeObject) -> *mut 
             let reader = form_reader(body, boundary);
             native::new(Form { failure: Mutex::new(None), reader: Some(Arc::new(tokio::sync::Mutex::new(reader))) })
         }
-        (Some(Ok(_)), None) => {
+        (Ok(_), None) => {
             native::new(Form { failure: Mutex::new(Some(("body", "the body was already read".into()))), reader: None })
         }
         _ => native::new(Form {

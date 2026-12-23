@@ -4421,6 +4421,8 @@ const READING_TEXTS: &[&str] = &[
     "tondo_rt_http_listen",
     "tondo_rt_http_listen_unix",
     "tondo_rt_http_media_type",
+    "tondo_rt_http_request_form",
+    "tondo_rt_http_request_form_of",
     "tondo_rt_http_request_header",
     "tondo_rt_http_respond_below",
     "tondo_rt_http_respond_bytes",

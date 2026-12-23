@@ -1,0 +1,76 @@
+// A middleware that decompresses a body and gives it on with `withBody`
+// takes its `Content-Encoding` out with `withHeader`, so `http.proxy` sends
+// the target plain text that does not say it is gzip; without it, it does.
+// A header given on with a name or a value that HTTP cannot carry, as one
+// with a line break, is never sent: the proxy answers 500, and nothing of
+// it reaches the target.
+
+import std.console
+import std.gzip
+import std.http
+
+fn main(): !http.HttpError {
+    var backend = http.App()
+    backend.post(
+        "/*path",
+        (request) {
+            let encoding = request.header("content-encoding") ?? "none"
+            let note = request.headerValues("x-note")
+            let injected = request.header("x-injected") ?? "none"
+            console.println("the target has a request")
+            http.Reply.text(
+                "encoding {encoding}, note {note}, injected {injected}, [{request.text()?}]",
+            )
+        },
+    )
+    let server = backend.start()?
+
+    var front = http.App()
+    front.use(
+        (request, next) {
+            let plain = gzip.decompress(request.bytes()?).mapErr(http.Problem.from)?
+            let given = request.withBody(plain)
+            next(
+                match request.query("how") ?? "" {
+                    "body" => given
+                    "taken out" => given.withHeader("Content-Encoding", none)
+                    "set" => given
+                        .withHeader("content-encoding", none)
+                        .withHeader("X-Note", "one")
+                        .withHeader("x-note", "two")
+                    "value" => given.withHeader("X-Note", "one\r\nX-Injected: yes")
+                    "line feed" => given.withHeader("X-Note", "one\nX-Injected: yes")
+                    "name" => given.withHeader("X-Note: one\r\nX-Injected", "yes")
+                    _ => given.withHeader("Content-Type", "text/plain\r\nX-Injected: yes")
+                },
+            )?
+        },
+    )
+    front.route("POST", "/*rest", http.proxy(server.url()))
+    let client = front.client()
+    for how in ["body", "taken out", "set", "value", "line feed", "name", "content type"] {
+        let answer = match client.post(
+            "/",
+            query: ["how": how],
+            headers: ["Content-Encoding": "gzip", "X-Note": "as it came"],
+            body: http.Body.bytes(gzip.compress("plain".bytes())),
+        ) {
+            ok(response) => "{response.status()} {response.text()?}"
+            err(http.HttpError.Status(response)) => "{response.status()} {response.text()?}"
+            err(error) => "{error}"
+        }
+        console.println("{how}: {answer}")
+    }
+    server.stop()
+}
+
+// expect-stdout: the target has a request
+// expect-stdout: body: 200 encoding gzip, note [as it came], injected none, [plain]
+// expect-stdout: the target has a request
+// expect-stdout: taken out: 200 encoding none, note [as it came], injected none, [plain]
+// expect-stdout: the target has a request
+// expect-stdout: set: 200 encoding none, note [two], injected none, [plain]
+// expect-stdout: value: 500 {"status":500,"detail":"internal server error"}
+// expect-stdout: line feed: 500 {"status":500,"detail":"internal server error"}
+// expect-stdout: name: 500 {"status":500,"detail":"internal server error"}
+// expect-stdout: content type: 500 {"status":500,"detail":"internal server error"}

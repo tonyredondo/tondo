@@ -1757,6 +1757,7 @@ pub fn Request.uploads(self): Uploads
 pub fn Request.url(self): url.Url
 pub fn Request.version(self): String
 pub fn Request.withBody(self, body: Array[Byte]): Request
+pub fn Request.withHeader(self, name: String, value: String?): Request
 pub fn Response.body(self): io.Reader
 pub fn Response.bytes(self): Array[Byte] ! HttpError
 pub fn Response.cookie(self, name: String): String?

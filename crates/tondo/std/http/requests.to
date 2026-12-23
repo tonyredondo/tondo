@@ -129,6 +129,9 @@ pub type Request = {
     priv trusted: Array[__net.Network]
     /// The body a middleware that read it gave on (`withBody`).
     priv given: Array[Byte]?
+    /// The headers a middleware changed (`withHeader`), by their lowercase
+    /// names, each once: its value, or `none` for one it took out.
+    priv changed: Array[(String, String?)]
 }
 
 /// The method: `GET`, `POST`.
@@ -698,7 +701,16 @@ pub fn Request.header(self, name: String): String? {
 /// Every value of a header, by its name in any case, in order. The headers
 /// stay as the server read them until one is asked for.
 pub fn Request.headerValues(self, name: String): Array[String] {
-    httpNative.requestHeader(self.native, name.toLower())
+    let lower = name.toLower()
+    for (changed, value) in self.changed {
+        if changed == lower {
+            return match value {
+                some(text) => [text]
+                none => []
+            }
+        }
+    }
+    httpNative.requestHeader(self.native, lower)
 }
 
 /// The headers, lowercase, with the values of a repeated one joined by
@@ -715,7 +727,42 @@ pub fn Request.headers(self): Map[String, String] {
         }
         index += 2
     }
+    for (name, value) in self.changed {
+        match value {
+            some(text) => out[name] = text
+            none => _ = out.remove(name)
+        }
+    }
     out
+}
+
+/// The request with the header `name` set to `value`, in place of the
+/// values it had, whatever their case, or without it when `value` is
+/// `none`: what a middleware that changes the body gives on with
+/// `withBody`. The handler, and `http.proxy` in what it sends, find it so.
+/// A name or a value that HTTP cannot carry, as one with a line break, is
+/// never sent: the proxy answers `500`.
+///
+/// ```tondo
+/// import std.gzip
+/// import std.http
+///
+/// var app = http.App()
+/// app.use((request, next) {
+///     if request.header("Content-Encoding") != "gzip" {
+///         return next(request)?
+///     }
+///     let plain = gzip.decompress(request.bytes()?).mapErr(e => http.Problem.badRequest("the body: {e}"))?
+///     // Plain text now, and it no longer says that it is gzip.
+///     next(request.withBody(plain).withHeader("Content-Encoding", none))?
+/// })
+/// app.route("*", "/*rest", http.proxy("http://backend:8080"))
+/// ```
+pub fn Request.withHeader(self, name: String, value: String?): Request {
+    let lower = name.toLower()
+    var changed = self.changed.filter(pair => pair.0 != lower)
+    changed.push((lower, value))
+    self with { changed }
 }
 
 /// The request with a body of up to `bytes`, more or fewer than the
@@ -844,11 +891,12 @@ pub fn Request.form(self): Map[String, String] ! Problem {
 
 /// The parts of a `multipart/form-data` body, in order, as they arrive.
 pub fn Request.uploads(self): Uploads {
+    let contentType = self.header("content-type") ?? ""
     let form = match self.given {
-        some(bytes) => httpNative.requestFormOf(self.native, bytes)
+        some(bytes) => httpNative.requestFormOf(self.native, contentType, bytes)
         none => {
             self.unread()
-            httpNative.requestForm(self.native)
+            httpNative.requestForm(self.native, contentType)
         }
     }
     Uploads { form, request: self.native, done: false }
