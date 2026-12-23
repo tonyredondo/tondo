@@ -136,9 +136,13 @@ pub(crate) fn defer_starts() {
     }
 }
 
-/// Whether the running task runs a `defer`.
+/// Whether the running task runs a `defer`, or is part of one.
 pub(crate) fn in_defer() -> bool {
-    unsafe { current().as_ref() }.is_some_and(|task| task.deferring > 0)
+    in_cleanup(unsafe { current().as_ref() })
+}
+
+pub(super) fn in_cleanup(task: Option<&Task>) -> bool {
+    task.is_some_and(|task| task.deferring > 0 || task.cleaning)
 }
 
 /// The `defer` ended, however it did: the code that ran it goes on.

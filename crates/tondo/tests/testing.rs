@@ -575,8 +575,9 @@ test failsNow {
 
 /// A skip ends no cleanup: in a function that a `defer` calls it is a panic,
 /// `P2001`, as in the `defer` itself, as a test ends, as the deadline of a
-/// `within` unwinds and as a suite tears down (testing 7.4). In the body of a
-/// test, whose `defer` only cleans, it skips.
+/// `within` unwinds and as a suite tears down (testing 7.4), and in a task
+/// that a `defer` starts, or that such a task does. In the body of a test,
+/// whose `defer` only cleans, and in a task it starts, it skips.
 #[test]
 fn a_skip_in_a_cleanup_is_a_panic() {
     let tests = "\
@@ -605,9 +606,30 @@ test unwinding {
         }
 }
 
+test started {
+    defer { (spawn skips()).wait() }
+}
+
+fn starts() {
+    (spawn skips()).wait()
+}
+
+test startedByAnother {
+    defer { (spawn starts()).wait() }
+}
+
 test body {
     defer console.println(\"cleaned\")
     skips()
+}
+
+test bodysTask {
+    defer { (spawn cleans()).wait() }
+    (spawn skips()).wait()
+}
+
+fn cleans() {
+    console.println(\"cleaned\")
 }
 
 suite torn {
@@ -623,14 +645,17 @@ suite torn {
         "app::unit::app::direct ... FAILED",
         "app::unit::app::called ... FAILED",
         "app::unit::app::unwinding ... FAILED",
+        "app::unit::app::started ... FAILED",
+        "app::unit::app::startedByAnother ... FAILED",
         "app::unit::app::body ... skipped: late",
+        "app::unit::app::bodysTask ... skipped: late",
         "app::unit::app::torn::inside ... ok",
         "app::unit::app::torn (teardown)",
     ] {
         assert!(stdout.contains(part), "missing {part:?} in {stdout}");
     }
     let panics = stdout.matches("panic[P2001]: test-skip-during-cleanup: late").count();
-    assert_eq!(panics, 4, "one of each that skips in a cleanup, in {stdout}");
+    assert_eq!(panics, 6, "one of each that skips in a cleanup, in {stdout}");
 }
 
 #[test]

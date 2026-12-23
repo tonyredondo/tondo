@@ -228,6 +228,9 @@ pub(crate) struct Task {
     shard: u8,
     /// Whether its clock is a test's virtual clock (testing 7.9).
     pub(crate) in_domain: bool,
+    /// A `defer` started it, or a task that one started did: all it runs is
+    /// part of a cleanup.
+    cleaning: bool,
     /// Where it was started, for stack traces.
     origin: Option<&'static Origin>,
     /// The set of labels of `profile.withLabels` it carries, `0` for none,
@@ -915,6 +918,7 @@ fn new_task(
         state: AtomicU8::new(RUNNING),
         cancelled: AtomicBool::new(false),
         deferring: 0,
+        cleaning: cancel::in_cleanup(unsafe { parent.as_ref() }),
         cut: 0,
         ends: AtomicBool::new(false),
         says: AtomicBool::new(false),
