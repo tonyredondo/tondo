@@ -189,7 +189,8 @@ pub(super) fn leave_tondo() {
 /// `go_on_here` again. Its task stands at `frame`, a frame of its that lives
 /// until then, and not where it last switched out: a dump, a profile and a
 /// stop of the debugger's find it there. Allocates nothing. The task does not
-/// switch out until then (`none_paused`).
+/// switch out until then (`none_paused`): what may run the program's code, as
+/// letting go of what a collection freed, is not done in a pause.
 #[cfg_attr(not(tondo_staticlib), allow(dead_code))]
 pub(crate) fn pause_here(frame: usize) -> bool {
     let Some(runner) = worker(|w| w.runner.get()) else { return false };
@@ -203,11 +204,13 @@ pub(crate) fn pause_here(frame: usize) -> bool {
 }
 
 /// Where a task has switched out: its thread would keep the place of one that
-/// did so in a pause, while the task goes on on another. None does, as a pause
-/// runs no code of the program: what a dump shows of the contexts and of the
+/// did so in a pause, while the task goes on on another. None does, as no code
+/// of the program runs in one: what a dump shows of the contexts and of the
 /// errors nobody read is their structure, a value's `debug.View` runs in the
-/// dump's copy, and a task the debugger stopped is back in Tondo code for what
-/// it is asked to run. A runtime fault in debug builds and with the heap's
+/// dump's copy, a task the debugger stopped is back in Tondo code for what
+/// it is asked to run, and a collection this thread makes itself, whose
+/// garbage may hold the `Join` of a task that runs and wait for it, is in no
+/// pause (`safe_point`). A runtime fault in debug builds and with the heap's
 /// checks; nothing in a release.
 #[inline(always)]
 pub(super) fn none_paused() {
@@ -242,7 +245,13 @@ pub(crate) fn stop_point() {
 pub(super) fn safe_point() {
     stop_point();
     if cycles::owed() {
-        pause_here(crate::trace::frame_pointer());
+        // With one worker this thread collects itself, and the task may
+        // switch out as it lets the garbage go: out of Tondo code, for the
+        // collection's stop, and at no place.
+        match deterministic() {
+            true => leave_tondo(),
+            false => _ = pause_here(crate::trace::frame_pointer()),
+        }
         cycles::assist();
         go_on_here();
     }

@@ -15851,6 +15851,11 @@ The snapshot of a stopped world is taken once and waits for no worker.
   thread keeps, for a profile, a reload, a dump and the debugger alike. The
   registers of a frame found so are not known, and a dump leaves out the
   values that were in them.
+- **No pause around a task's own collection.** With one worker a task
+  collects by itself at a safe point, and letting go of the garbage may wait
+  for a task whose `Join` it held: the task switches out, which a pause does
+  not allow, as its thread would keep saying that it stands there. It
+  leaves Tondo code there with no place said.
 - **What a reload still refuses.** A call from a thread of C whose stack's
   bounds the system does not tell, or whose thread was not found in time as
   another kept the list; and a task inside more nested calls of C than the

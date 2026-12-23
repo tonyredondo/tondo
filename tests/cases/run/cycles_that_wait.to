@@ -1,0 +1,34 @@
+// With one worker, a task collects by itself between two steps, and letting
+// go of what it found waits for the task whose `Join` the garbage held: this
+// one switches out there, and goes on once that one ends (language 16.7).
+import std.console
+import std.sync
+import std.time
+
+type Node = { next: sync.Mutex[Array[Ref[Node]]], jobs: Array[Join[Int]] }
+
+fn slow(): Int {
+    time.sleep(time.milliseconds(50))
+    console.println("slow ends")
+    1
+}
+
+fn cycle(jobs: Array[Join[Int]]) {
+    let node = Ref(Node { next: sync.Mutex([]), jobs: jobs })
+    node.value.next.update((list) { list.push(node) })
+}
+
+fn main() {
+    cycle([spawn slow()])
+    for i in 0..1500 {
+        cycle([])
+        if i % 500 == 499 {
+            time.sleep(time.nanoseconds(1))
+        }
+    }
+    console.println("done")
+}
+
+// expect-env: TONDO_RT_SCHEDULE=0
+// expect-stdout: slow ends
+// expect-stdout: done
