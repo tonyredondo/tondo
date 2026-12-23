@@ -1510,12 +1510,26 @@ impl Native {
         MAKING_IN_REGION.contains(&self.symbol)
     }
 
+    /// Whether a call of it may wait, which a deadline can end: all but
+    /// those of a module that only computes (`COMPUTING`).
+    pub fn may_wait(&self) -> bool {
+        !COMPUTING.contains(&self.module)
+    }
+
     /// Whether what it gives is kept for good, as the texts of the HTTP
     /// versions are, which no region needs to take (`GIVING_KEPT`).
     pub fn gives_kept(&self) -> bool {
         GIVING_KEPT.contains(&self.symbol)
     }
 }
+
+/// The internal modules whose natives compute from what they are given, and
+/// never wait. A module that is not here may wait: the code after a call of
+/// it lets go of what a wait cut short gives.
+pub const COMPUTING: [&str; 18] = [
+    "json", "memory", "model", "regex", "reflect", "text", "math", "meta", "codec", "toml", "yaml", "msgpack",
+    "protobuf", "cbor", "image", "library", "fuzz", "panic",
+];
 
 /// The natives that give a text the runtime keeps for good, the same each
 /// time, and allocate nothing: what they give holds none of what they are

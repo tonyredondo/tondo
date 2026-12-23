@@ -1486,7 +1486,15 @@ impl Builder<'_> {
         // Everything but a copy of a place produces a new value.
         let owned = !matches!(rvalue, Rvalue::Use(_));
         let local = self.new_local(ty);
+        // A call of the runtime whose wait a deadline or a `recover`'s alarm
+        // ended starts the unwinding itself, and comes back with what it has,
+        // as the bytes read so far or why there are none: the way of that
+        // unwinding lets go of it, so that no function of the runtime has to
+        // give nothing then. One that panicked gives zeros.
+        let given = crate::verify::may_give_unwinding(&rvalue) && self.needs_drop(ty);
+        self.in_hand.extend(given.then_some(local));
         self.assign(Place::local(local), rvalue, span);
+        self.in_hand.truncate(self.in_hand.len() - usize::from(given));
         if owned {
             self.own(local);
         }

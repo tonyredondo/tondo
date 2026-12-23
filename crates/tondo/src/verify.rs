@@ -246,7 +246,7 @@ fn maybe_assigned(body: &Body) -> Vec<Option<Set>> {
             let unwound = unwound_by_its_own(&body.blocks[block]);
             for to in successors(&body.blocks[block].terminator) {
                 // On the way of a callee's own panic, what it was to give is
-                // zeros (`UnwindingOwn`).
+                // zeros (`UnwindingOwn`), unless the runtime's wait ended.
                 let mut set = set.clone();
                 if let Some((way, local)) = unwound
                     && way == to
@@ -280,8 +280,22 @@ fn unwound_by_its_own(block: &BlockData) -> Option<(usize, Local)> {
         return None;
     };
     let own = matches!(**own, Rvalue::UnwindingOwn) && check.local == asked.local && check.path.is_empty();
-    (own && given.path.is_empty() && !matches!(**value, Rvalue::UnwindingOwn))
+    (own && given.path.is_empty() && !matches!(**value, Rvalue::UnwindingOwn) && !may_give_unwinding(value))
         .then_some((unwind.0 as usize, given.local))
+}
+
+/// Whether a call may come back with a value of its own while the task
+/// unwinds: one of the runtime whose wait a deadline or an alarm ended
+/// (language 11.15). The way of that unwinding lets go of the value
+/// (`Builder::temp`). A context's field is lent, not given.
+pub(crate) fn may_give_unwinding(rvalue: &Rvalue) -> bool {
+    use hir::{Callee, StdFn};
+    match rvalue {
+        Rvalue::Call(Callee::Std(StdFn::ContextField(..)), _) => false,
+        Rvalue::Call(Callee::Std(StdFn::Native(index)), _) => hir::NATIVES[*index as usize].may_wait(),
+        Rvalue::Call(Callee::Std(function), _) => function.waits(),
+        _ => false,
+    }
 }
 
 /// What a statement may give a value of its own, into `set`: a live build's

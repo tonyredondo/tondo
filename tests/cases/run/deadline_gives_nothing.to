@@ -1,17 +1,20 @@
 // A call that waits gives back nothing when a deadline, its task's cancel
 // or a recover's alarm ends its wait, as 11.15 says of any operation that
 // waited: the statement after it does not run, and what it would have given
-// is not made, which the leak check counts. Each kind of native that waits:
-// a process's run, status, output, check, text and lines, a started
-// process's wait and output, the network and the HTTP client; a task
-// cancelled in one of them; a process whose grandchild keeps its pipe,
-// which ends timed out, not with a value; and a `defer` of a cancelled
-// task, whose wait ends at once and ends the `defer` with it. Every child
-// lives an hour unless it is ended, and the network's peer and the HTTP
-// handler answer only when told, once the call came back: no margin of
-// time holds the case, and a wait that a deadline did not end hangs it.
+// is not made or is let go of, which the leak check counts. Each kind of
+// native that waits: a process's run, status, output, check, text and
+// lines, a started process's wait and output, each call of the network that
+// gives an array, a text or an object, a reader over it, a pipe and the
+// HTTP client; a task cancelled in one of them; a process whose grandchild
+// keeps its pipe, which ends timed out, not with a value; and a `defer` of
+// a cancelled task, which a deadline of its own ends, or whose wait ends at
+// once and ends the `defer` with it. Every child lives an hour unless it is
+// ended, and the network's peer and the HTTP handler answer only when told,
+// once the call came back: no margin of time holds the case, and a wait
+// that a deadline did not end hangs it.
 import std.console
 import std.http
+import std.io
 import std.net
 import std.process
 import std.sync
@@ -34,6 +37,97 @@ fn late(listener: net.Listener, told: Receiver[Unit]) {
         }
         err(_) => {}
     }
+}
+
+/// A call of the network that gives an array, a text or an object, or of a
+/// stream over it, which only what ends it lets come back.
+fn call(what: String, listener: net.Listener, stream: net.Stream, socket: net.Socket) {
+    match what {
+        "read" => {
+            _ = stream.read()
+        }
+        "readAll" => {
+            _ = stream.readAll()
+        }
+        "readText" => {
+            _ = stream.readText()
+        }
+        "accept" => {
+            _ = listener.accept()
+        }
+        "receive" => {
+            _ = socket.receive()
+        }
+        "a reader's read" => {
+            _ = stream.reader().read(8)
+        }
+        "a reader's readBytes" => {
+            _ = stream.reader().readBytes()
+        }
+        "startTls" => {
+            _ = stream.startTls("localhost")
+        }
+        "connectTls" => {
+            _ = net.connectTls("127.0.0.1", listener.address().port)
+        }
+        _ => panic(what)
+    }
+}
+
+fn waits() {
+    let listener = net.listen("127.0.0.1", 0) ?? panic("no listener")
+    let port = listener.address().port
+    let stream = net.connect("127.0.0.1", port) ?? panic("no connection")
+    let _silent = listener.accept() ?? panic("no peer")
+    let again = net.connect("127.0.0.1", port) ?? panic("no connection")
+    let _other = listener.accept() ?? panic("no peer")
+    let socket = net.bind("127.0.0.1", 0) ?? panic("no socket")
+    let names = [
+        "read",
+        "readAll",
+        "readText",
+        "accept",
+        "receive",
+        "a reader's read",
+        "a reader's readBytes",
+        "startTls",
+        "connectTls",
+    ]
+    for name in names {
+        timed(
+            name,
+            (after) {
+                call(name, listener, stream, socket)
+                after.store(1)
+            },
+        )
+    }
+    let (writer, piped) = io.pipe()
+    timed(
+        "a pipe's read",
+        (after) {
+            _ = piped.read(8)
+            after.store(1)
+        },
+    )
+    _ = writer.close()
+    let (started, ready) = channel[Unit](1)
+    let cleaning = spawn cleaned(again, started)
+    _ = ready.receive()
+    cleaning.cancel()
+}
+
+/// Cancelled as it sleeps, it reads in its cleanup until a deadline.
+fn cleaned(stream: net.Stream, started: Sender[Unit]) {
+    defer timed(
+        "a read in a defer of a cancelled task",
+        (after) {
+            _ = stream.read()
+            after.store(1)
+        },
+    )
+    started.send(())
+    time.sleep(time.seconds(3600))
 }
 
 fn cancelled(started: sync.Atomic[Int], after: sync.Atomic[Int]) {
@@ -117,6 +211,7 @@ fn main() {
     )
     let listener = net.listen("127.0.0.1", 0) ?? panic("no listener")
     let port = listener.address().port
+    waits()
     let (tell, told) = channel[Unit]()
     let peer = spawn late(listener, told)
     timed(
@@ -190,6 +285,17 @@ fn main() {
 // expect-stdout: lines: timed out, the next statement did not run
 // expect-stdout: a started process's wait: timed out, the next statement did not run
 // expect-stdout: a started process's output: timed out, the next statement did not run
+// expect-stdout: read: timed out, the next statement did not run
+// expect-stdout: readAll: timed out, the next statement did not run
+// expect-stdout: readText: timed out, the next statement did not run
+// expect-stdout: accept: timed out, the next statement did not run
+// expect-stdout: receive: timed out, the next statement did not run
+// expect-stdout: a reader's read: timed out, the next statement did not run
+// expect-stdout: a reader's readBytes: timed out, the next statement did not run
+// expect-stdout: startTls: timed out, the next statement did not run
+// expect-stdout: connectTls: timed out, the next statement did not run
+// expect-stdout: a pipe's read: timed out, the next statement did not run
+// expect-stdout: a read in a defer of a cancelled task: timed out, the next statement did not run
 // expect-stdout: the network: timed out, the next statement did not run
 // expect-stdout: the HTTP client: timed out, the next statement did not run
 // expect-stdout: a grandchild that keeps the pipe: timed out, the next statement did not run

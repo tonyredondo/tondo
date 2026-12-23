@@ -818,9 +818,9 @@ pub(crate) fn start_noted() {
     tondo_rt_unwinding();
 }
 
-/// Whether the running task unwinds: a native whose wait ended so gives
-/// back null rather than an object, which the check after the call would
-/// unwind past with nothing to let it go.
+/// Whether the running task unwinds: a native whose wait ended so may give
+/// back null and make nothing. What it gives all the same, the way of the
+/// unwinding after the call lets go of.
 pub(crate) fn unwinds() -> bool {
     task().is_some_and(|task| task.unwinding.is_some())
 }
