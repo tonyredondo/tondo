@@ -16182,10 +16182,14 @@ task computes the initial value.
 - `break on wait` stops at these waits as well, as it goes by the same mark.
   It stops once the wait ended, so it names a barrier, a semaphore or a group
   and counts nothing of them: the count is another by then.
-- A wait in `updateWhen` does 98 instructions more, of some 1,180: 89 are a
-  reading of the clock as it begins, by which `blocked` says for how long, as
-  the waits for locks and channels did already. A wait reads no clock before
-  that whose time could serve, but under a `within`, after it.
+- A wait in `updateWhen` does 98 instructions more, of some 1,180, and one of
+  a group 81, of some 3,450 with its task: some 60 are a reading of the
+  system's coarse clock as it begins, by which `blocked` says for how long,
+  as the waits for locks and channels did already, and the rest mark the
+  task. Read only once a tool looks, it could not say how long a task had
+  waited in a program that nothing watched before, which is what `blocked` is
+  for. A wait reads no clock before that whose time could serve, but under a
+  `within`, after it.
 - The maintainer approved on 2026-12-23 the sentences of the toolchain's
   specification that say so, in 7.5, 7.6 and 7.17.
 
