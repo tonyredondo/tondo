@@ -703,10 +703,9 @@ fn parameters(before: &Value, after: &Value, migrations: &Migrations) -> Result<
         let back = match back(old_type, new_type) {
             Some(index) if lent => Some((index, old["size"].as_u64().unwrap_or(0) as u32)),
             None if lent => {
-                return Err(format!(
-                    "its parameter {} is lent to it, of a type of another shape that does not convert back",
-                    index + 1
-                ));
+                let back = "is lent to it, of a type of another shape that does not convert back";
+                let why = migrations.refused.get(old_type).cloned();
+                return Err(why.unwrap_or_else(|| format!("its parameter {} {back}", index + 1)));
             }
             _ => None,
         };

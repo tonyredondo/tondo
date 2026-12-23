@@ -2172,7 +2172,8 @@ principal y ninguna otra tanto: un frame suyo pasa a ella con sus capturas
 convertidas, que si las cambia vuelven convertidas a la clausura al
 terminar, como un valor prestado, salvo si las entrega; y si solo cambió su
 número, los valores de esa clausura
-hechos antes ejecutan también su código nuevo.
+hechos antes ejecutan también su código nuevo. Cada captura se reconoce por
+su nombre.
 
 Los valores de un tipo que cambió de forma que tiene un frame se convierten
 al pasar el frame al código nuevo: como los valores no tienen identidad
@@ -2198,7 +2199,9 @@ un enum, y no pasa, y lo dice la salida de errores del programa, cuando tiene
 un valor de una variante que ya no está o un número que no cabe en su tipo
 nuevo, hasta una sentencia donde sus valores se convierten. Tampoco pasa, y lo
 dice `reload`, cuando el valor por defecto de un campo nuevo o de otro tipo
-contiene una función.
+contiene una función. Un valor de un tipo que no se convierte nunca se cambia
+por uno vacío dentro de otro: lo que lo contiene tampoco se convierte, salvo si
+su campo ya no está, que se suelta con él.
 
 Lo que guarda un valor con identidad de un tipo que cambió de forma —un
 `Ref`, un canal o un valor de `std.sync` con estado, como un `Mutex`—, que

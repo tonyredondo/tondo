@@ -1111,6 +1111,101 @@ fn what_a_renamed_variant_carries_says_what_it_loses() {
     server.stop();
 }
 
+/// A record whose field a reload takes for gone: two are new.
+const GONE: &str = r#"import std.console
+
+type In = { q: Int }
+
+type State = { n: Int, a: In }
+
+let state = State { n: 7, a: In { q: 42 } }
+for {
+    match console.readLine() {
+        some(line) => console.println("{line} {state.n} {state.a.q}")
+        none => break
+    }
+}
+"#;
+
+/// A field that is gone is let go of with its value, though its type does
+/// not convert: one of two new ones is not taken for it, and the report says
+/// that it is gone and what the new ones have.
+#[test]
+fn a_field_that_is_gone_goes_with_a_value_that_does_not_convert() {
+    let dir = dir("live_gone");
+    let file = dir.join("gone.to");
+    std::fs::write(&file, GONE).unwrap();
+    let mut server = Running::start(&dir, &["run", "gone.to", "--live"]);
+    assert_eq!(server.answer("a"), "a 7 42");
+    let text = GONE.replace(
+        "type In = { q: Int }",
+        "type In = { q: Int, k: (fn(Int): Int)? = half }\n\nfn half(n: Int): Int {\n    n / 2\n}",
+    );
+    let text = text.replace("n: Int, a: In }", "n: Int, b: In, c: In }");
+    let text = text.replace("a: In { q: 42 } }", "b: In { q: 42 }, c: In { q: 1 } }");
+    save(&file, &text.replace("{state.a.q}", "{state.b.q} {state.c.q}"));
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && said.contains("`State.a` is gone"), "{said}");
+    for field in ["b", "c"] {
+        assert!(said.contains(&format!("`State.{field}` is new: values alive get an empty `In`")), "{said}");
+    }
+    assert_eq!(server.answer("b"), "b 7 42");
+    assert_eq!(server.answer("c"), "c 7 0 0");
+    server.stop();
+}
+
+/// Closures that capture something else after an edit.
+const CAPTURES: &str = r#"import std.console
+
+fn make(): fn(): String {
+    let b = "keep"
+    let a = b.length()
+    () => "v1 {a}"
+}
+
+fn count(): fn(): Int {
+    let second = 2
+    let first = second - 1
+    () => first * 10
+}
+
+let made = make()
+let counts = count()
+for {
+    match console.readLine() {
+        some(line) => console.println("{line} {made()} {counts()}")
+        none => break
+    }
+}
+"#;
+
+/// A closure that captures now what it did not when it was made has no value
+/// for it: it goes on with the old code, rather than read an empty one, or
+/// another binding's.
+#[test]
+fn a_closure_that_captures_something_new_goes_on_with_the_old_code() {
+    let dir = dir("live_captures");
+    let file = dir.join("captures.to");
+    std::fs::write(&file, CAPTURES).unwrap();
+    let mut server = Running::start(&dir, &["run", "captures.to", "--live"]);
+    assert_eq!(server.answer("a"), "a v1 4 10");
+    edit(&file, "() => \"v1 {a}\"", "() => \"v2 {a} {b}\"");
+    edit(&file, "() => first * 10", "() => second * 10");
+    let (done, said) = reload(&dir, &server.pid());
+    for captured in ["b", "second"] {
+        let why = format!("it captures `{captured}` now, which it did not capture when it was made");
+        assert!(done && said.contains(&why), "{said}");
+    }
+    assert_eq!(server.answer("b"), "b v1 4 10");
+    // One that captures the same goes on with the new code.
+    edit(&file, "() => \"v2 {a} {b}\"", "() => \"v3 {a}\"");
+    edit(&file, "() => second * 10", "() => first * 100");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done, "{said}");
+    assert_eq!(server.answer("c"), "c v3 4 100");
+    server.stop();
+}
+
 /// Values with identity inside others', and an edit that takes them out.
 const REFS_INSIDE: &str = r#"import std.console
 import std.sync

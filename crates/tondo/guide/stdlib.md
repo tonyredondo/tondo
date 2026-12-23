@@ -1173,7 +1173,8 @@ with its default or empty (0, `""`, `[]`, `none`) and a number of another
 numeric type converting as `T(x)` does, and a field, a variant or a type
 renamed keeping its values; reload says what it did to them. Closures follow
 too, when another closure comes before them or what they capture changes
-shape. What a `Ref`, a channel or a `Mutex` holds converts once, in place,
+shape; one that captures now what it did not, by its name, has no value for
+it and goes on with its old code. What a `Ref`, a channel or a `Mutex` holds converts once, in place,
 while every task stops at a statement: a task waiting for a channel, a lock
 or a line starts that statement again with the new code. Reload refuses, and
 `--watch` starts the program again, when a statement may still use what they

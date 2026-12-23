@@ -696,12 +696,19 @@ impl Plan<'_> {
 
     fn record_fields(&mut self, name: &str, from: &[Field], to: &[Field], record: Option<Ty>) -> Fate {
         // A field whose value may not be lost is renamed no less.
-        let found = sources(from, to, &mut |a, b| self.fits(a, b).kept());
+        let closure = is_closure(name);
+        let found = sources(from, to, &mut |a, b| !closure && self.fits(a, b).kept());
         let mut fate = Fate::Converts;
         for (index, (field, source)) in to.iter().zip(&found).enumerate() {
             let default = record.and_then(|record| self.defaults.given(self.types, record, index));
             let value = source.map(|i| self.fits(from[i].ty, field.ty)).filter(Fate::kept);
             let kept = value.is_some();
+            // A capture has no default nor empty value: the closure would
+            // read what it never had.
+            if closure && !kept {
+                let change = if source.is_some() { "of another type than" } else { "which it did not capture" };
+                return Fate::Another(format!("it captures `{}` now, {change} when it was made", field.name));
+            }
             fate = fate.and(value.unwrap_or(Fate::Converts));
             if matches!(fate, Fate::Never(_)) {
                 return fate;
@@ -811,6 +818,11 @@ impl Plan<'_> {
             _ => Fate::Another(format!("`{name}` carries something else")),
         }
     }
+}
+
+/// Whether a type, by its name, is what a closure captures.
+fn is_closure(name: &str) -> bool {
+    name.starts_with("closure")
 }
 
 /// Which old field each new field takes its value from: the one of its
@@ -1034,7 +1046,9 @@ impl Generate<'_> {
         to: &[Field],
         record: Option<Ty>,
     ) -> Vec<(u32, Expr)> {
-        let found = sources(from, to, &mut |a, b| self.fits(a, b));
+        // A closure's captures go by their names alone, as a frame's do.
+        let closure = record.is_some_and(|record| is_closure(&self.program.types.display(record)));
+        let found = sources(from, to, &mut |a, b| !closure && self.fits(a, b));
         let defaults = record.and_then(|record| {
             let Program { field_defaults, types, .. } = &mut *self.program;
             field_defaults.of(types, record)
