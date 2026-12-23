@@ -779,8 +779,11 @@ pub(super) fn frame_at(table: &Table, pc: usize, fp: usize) -> Option<Frame> {
 /// which may crash or hang without harm, and one that crashes goes on from
 /// the next binding. `here` is where this thread's task stands. With the
 /// lines, why there are none or they stop short.
-pub(crate) fn values(here: Option<(Option<usize>, usize, (usize, usize))>) -> (Vec<String>, Option<Missing>) {
-    rendered(here, false)
+pub(crate) fn values(
+    here: Option<(Option<usize>, usize, (usize, usize))>,
+    locks: std::time::Duration,
+) -> (Vec<String>, Option<Missing>) {
+    rendered(here, false, locks)
 }
 
 /// Why a dump's values are missing, or fewer than its frames hold: the
@@ -807,7 +810,7 @@ pub(crate) fn frame_values(
 ) -> Vec<String> {
     *CONDITION.lock().unwrap_or_else(|e| e.into_inner()) = condition;
     site_registers(registers, floats, true);
-    let (found, _) = rendered(Some((Some(pc), fp, bounds)), true);
+    let (found, _) = rendered(Some((Some(pc), fp, bounds)), true, COPY_LOCKS);
     site_registers(registers, floats, false);
     found
 }
@@ -901,6 +904,7 @@ pub(crate) fn copy() -> libc::pid_t {
 pub(super) fn rendered(
     here: Option<(Option<usize>, usize, (usize, usize))>,
     alone: bool,
+    locks: std::time::Duration,
 ) -> (Vec<String>, Option<Missing>) {
     use std::io::Read;
     use std::os::fd::FromRawFd;
@@ -913,7 +917,7 @@ pub(super) fn rendered(
     }
     let _outside = crate::replay::Outside::enter();
     crate::diagnostics::hold_block();
-    let deadline = std::time::Instant::now() + DUMPING;
+    let mut deadline = std::time::Instant::now() + DUMPING;
     let (mut lines, mut skipped, mut missing) = (Vec::new(), 0, None);
     for _ in 0..BROKEN {
         let mut ends = [0; 2];
@@ -931,15 +935,18 @@ pub(super) fn rendered(
         // thread as the copy was made would keep the copy, and the program's
         // thread that waits for it, until the deadline. One that stays held
         // gives a logpoint no values, as a copy that gives none.
-        let held = match crate::tasks::copy_locks(COPY_LOCKS, !alone) {
+        let asked = std::time::Instant::now();
+        let held = match crate::tasks::copy_locks(locks, !alone) {
             Ok(held) => held,
             Err(lock) => {
                 unsafe { (libc::close(ends[0]), libc::close(ends[1])) };
-                let why = crate::diagnostics::held_text(&crate::tasks::lock_name(lock), COPY_LOCKS);
+                let why = crate::diagnostics::held_text(&crate::tasks::lock_name(lock), locks);
                 missing = Some(Missing::LeftOut(crate::diagnostics::missing_text(why, skipped > 0)));
                 break;
             }
         };
+        // The copy has its time whole, however long they took to come.
+        deadline += asked.elapsed();
         match copy() {
             -1 => {
                 let error = std::io::Error::last_os_error();

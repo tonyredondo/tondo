@@ -297,9 +297,10 @@ fault holds: the report says so in a line, and the dump in
 A lock held by another thread as the copy is made would stay held in the
 copy for ever. So the runtime first takes the locks the copy needs, those of
 the lists of tasks and threads it reads and those a free or an allocation
-takes, and waits 50 ms for them at most: when a thread keeps one that long,
-no copy is made, and `values_left_out` names the lock. It says so too when
-the system could make no copy, with the system's error. A copy that has not
+takes, and waits 50 ms for them at most, or 2 s after a fault: when a thread
+keeps one that long, no copy is made, and `values_left_out` names the lock.
+It says so too when the system could make no copy, with the system's error.
+A copy that has not
 ended at its deadline is ended: the dump keeps the values that came whole
 and says in `values_cut` what the copy was doing then, which on Linux is
 whether it ran or slept, the processor time it had, and the lock or the

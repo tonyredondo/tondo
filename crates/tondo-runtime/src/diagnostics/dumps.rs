@@ -304,7 +304,8 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
         let viewed = crate::tasks::views::viewed(&tasks, reason != "debugger", &unmoved, reason == "scheduler-rule");
         // The bindings of the frames, while nothing moves.
         let shown = values_shown();
-        let values = if shown { crate::debugger::values(current.then(here_now)) } else { (Vec::new(), None) };
+        let locks = if reason == "fault" { FAULT_LOCKS } else { crate::debugger::COPY_LOCKS };
+        let values = if shown { crate::debugger::values(current.then(here_now), locks) } else { (Vec::new(), None) };
         // Each task's contexts (language 11.16), the fields a `with` set:
         // not at a fault, where showing them could not allocate.
         let contexts: Vec<String> = tasks

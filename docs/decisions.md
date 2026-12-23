@@ -11654,6 +11654,11 @@ come.
 The maintainer approved on 2026-12-23 the sentence of toolchain 7.5 that
 says so.
 
+The copy that reads the values after a fault has the same 2 s for its locks,
+where it had the 50 ms of any other dump: with eight such programs at once on
+two processors, 6 of 200 dumps kept their tasks and lost their values to the
+same busy queue. The time it waits is not taken from its three seconds.
+
 A copy that is made and still does not end in three seconds is ended as
 before, but first the parent reads what it was doing: on Linux its state
 and the processor time it took, in `/proc/<pid>/stat`, and in

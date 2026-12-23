@@ -965,8 +965,8 @@ termina igual, con la línea `tondo runtime: the crash report did not finish in
 valores, porque la copia que los lee tomaría allí los locks que ese fallo puede
 tener; el volcado lo dice en `values_left_out` y el informe en una línea. Si
 la copia no acaba a su plazo, el volcado dice en `values_cut` qué hacía al
-terminarla; si uno de los locks que toma sigue tomado 50 ms antes de hacerla,
-no la hace y `values_left_out` dice cuál. Si uno de los que hacen falta para
+terminarla; si uno de los locks que toma sigue tomado después de esperarlo 50 ms,
+o 2 s al fallar, no la hace y `values_left_out` dice cuál. Si uno de los que hacen falta para
 leer las tareas sigue retenido, el volcado sale sin las tareas ni los
 contadores. En un contenedor, que se reconoce
 por `/.dockerenv`, `/run/.containerenv` o
