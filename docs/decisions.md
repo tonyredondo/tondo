@@ -16172,6 +16172,8 @@ task computes the initial value.
   up, where it followed the first: through a group whose first task waits
   for something else, too.
 - `break on wait` stops at these waits as well, as it goes by the same mark.
+- The maintainer approved on 2026-12-23 the sentences of the toolchain's
+  specification that say so, in 7.5, 7.6 and 7.17.
 
 `blocked_says_what_each_kind_of_wait_is_for` and `panic_deadlock_group.to`
 hold them.
