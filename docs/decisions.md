@@ -11616,11 +11616,21 @@ and the dump says at once in `values_left_out` which one, rather than
 three seconds later nothing; after a value that broke a copy, which gave
 the values before it, it says that those after it are missing.
 
-The dump of a fault asks for the same locks before it reads the tasks, and
-lets them go: the thread that faulted may hold one itself, and would wait
-for itself until the report's 30 s ended, with no dump. When one does not
-come, the dump goes without the tasks and the counters, which take the
-same locks, `scheduler` is `null`, and `values_left_out` names the lock.
+The dump of a fault asks for those of the lists and the queue before it
+reads the tasks, and lets them go: the thread that faulted may hold one
+itself, and would wait for itself until the report's 30 s ended, with no
+dump. When one does not come, the dump goes without the tasks and the
+counters, which take the same locks, `scheduler` is `null`, and
+`values_left_out` names the lock. A lock does not say who holds it, so the
+dump tells by looking: one that its own thread holds is busy at every look,
+and one that others take in turns is free at some. It looks every tenth of
+a millisecond for 2 s, a fifteenth of the report's time. Asked for within
+the copy's 50 ms with looks a millisecond apart, and with the locks only the
+values need among them, the queue that six tasks sleeping a nanosecond took
+in turns, on a machine with a load of 190 and more, was busy at every look
+in 2 of 44 runs, and the dump lost its tasks. A build with objects asks for
+their locks the same way, and `objects_missing` names the one that did not
+come.
 The maintainer approved on 2026-12-23 the sentence of toolchain 7.5 that
 says so.
 

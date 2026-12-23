@@ -389,6 +389,10 @@ pub(crate) enum Waiting {
 /// none longer than what is left, wait for those.
 const YIELDS: u32 = 64;
 
+/// Those naps: short, as a lock that many threads take in turns is busy at
+/// most looks, and comes only to one who looks often.
+const NAP: Duration = Duration::from_micros(100);
+
 impl Waiting {
     /// After the `tries`-th try that failed: whether to try again, having
     /// let the holder go on. A wait until a deadline looks at it first, so
@@ -405,7 +409,7 @@ impl Waiting {
                 match (left.is_zero(), tries <= YIELDS) {
                     (true, _) => return false,
                     (false, true) => std::thread::yield_now(),
-                    (false, false) => nap(left.min(Duration::from_millis(1))),
+                    (false, false) => nap(left.min(NAP)),
                 }
                 #[cfg(test)]
                 {
@@ -436,6 +440,13 @@ thread_local! {
     /// What a test of this thread runs after each wait for a lock until a
     /// deadline, before the next try: where it holds that try.
     static AFTER_WAIT: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `after` in this thread after each wait of its own for a lock until a
+/// deadline.
+#[cfg(test)]
+pub(crate) fn after_each_wait(after: impl FnMut() + 'static) {
+    AFTER_WAIT.with(|hook| *hook.borrow_mut() = Some(Box::new(after)));
 }
 
 /// A lock if it comes within `waiting`.

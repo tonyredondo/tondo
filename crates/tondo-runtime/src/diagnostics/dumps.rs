@@ -204,6 +204,19 @@ pub(crate) fn tasks_held_text(lock: &str, within: std::time::Duration) -> String
     )
 }
 
+/// Why the dump of a fault has no objects: a lock of theirs stayed held.
+fn objects_held_text(lock: &str, within: std::time::Duration) -> String {
+    format!("{lock} stayed held for {} ms, by the thread that faulted or by another", within.as_millis())
+}
+
+/// Why another dump has none: the program ran on.
+fn not_stopped_text() -> String {
+    format!(
+        "the program did not stop for the dump within {} s, as reading its objects needs: {RAN_ON}; take another dump",
+        OBJECTS_WAIT.as_secs()
+    )
+}
+
 /// Why no copy of the program was made to read the values: the system's
 /// `error`.
 pub(crate) fn no_copy_text(error: &std::io::Error) -> String {
@@ -232,6 +245,11 @@ pub(crate) fn missing_text(why: String, later: bool) -> String {
     }
 }
 
+/// How long the dump of a fault waits for what it reads with a lock, which
+/// this thread may hold and other threads take in turns: long enough for the
+/// turns of a busy machine, and little of the 30 s its report has.
+const FAULT_LOCKS: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// How long a dump of a debug build waits for the program to stop.
 const OBJECTS_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -253,15 +271,15 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
     // scheduler's queue, and would wait for itself until the report's time
     // ends, with no dump: this one goes without them, and says why.
     if reason == "fault"
-        && let Err(lock) = crate::tasks::copy_locks(crate::debugger::COPY_LOCKS, true).map(drop)
+        && let Err(lock) = crate::tasks::come(FAULT_LOCKS, false)
     {
-        let why = tasks_held_text(&crate::tasks::lock_name(lock), crate::debugger::COPY_LOCKS);
+        let why = tasks_held_text(&crate::tasks::lock_name(lock), FAULT_LOCKS);
         let nothing = Gathered {
             stopped: false,
             tasks: Vec::new(),
             contexts: Vec::new(),
             values: (Vec::new(), Some(crate::debugger::Missing::LeftOut(why))),
-            objects: None,
+            objects: Ok(None),
             ready: std::collections::BTreeMap::new(),
             scheduler: None,
             unread: Vec::new(),
@@ -299,7 +317,17 @@ pub(super) fn dump(reason: &str, message: &str, here: Option<Vec<usize>>, wait: 
         // The objects of a debug build, read while nothing frees one: a
         // dump that could not stop the program, which may free an object
         // and give its memory back while it is read, goes without them.
-        let objects = (stopped || wait.is_none()).then(crate::heap::objects).flatten();
+        // At a fault this thread may hold their lock, as that of the tasks.
+        let kept = match reason == "fault" && crate::heap::tracks_objects() {
+            true => crate::tasks::come(FAULT_LOCKS, true).err(),
+            false => None,
+        };
+        let objects = match kept {
+            Some(lock) => Err(objects_held_text(&crate::tasks::lock_name(lock), FAULT_LOCKS)),
+            None if stopped || wait.is_none() => Ok(crate::heap::objects()),
+            None if crate::heap::tracks_objects() => Err(not_stopped_text()),
+            None => Ok(None),
+        };
         if stopped {
             crate::tasks::resume_world();
         }
@@ -319,7 +347,8 @@ struct Gathered {
     tasks: Vec<crate::tasks::Shot>,
     contexts: Vec<String>,
     values: (Vec<String>, Option<crate::debugger::Missing>),
-    objects: Option<crate::heap::Objects>,
+    /// Those of a debug build, or why they could not be read.
+    objects: Result<Option<crate::heap::Objects>, String>,
     ready: std::collections::BTreeMap<u64, crate::tasks::views::Ready>,
     /// None when a lock the tasks are read with stayed held, which the
     /// counters take too.
@@ -411,7 +440,7 @@ fn written(reason: &str, message: &str, gathered: Gathered) -> String {
     }
     out.push_str("]}");
     // A debug build knows every object, and the dump who holds each.
-    if let Some(objects) = objects {
+    if let Ok(Some(objects)) = &objects {
         out.push_str(",\"objects\":{\"list\":[");
         for (index, (address, size, site, text)) in objects.list.iter().enumerate() {
             let comma = if index == 0 { "" } else { "," };
@@ -425,13 +454,9 @@ fn written(reason: &str, message: &str, gathered: Gathered) -> String {
         let edges: Vec<String> = objects.edges.iter().map(|(from, to)| format!("[{from},{to}]")).collect();
         let roots: Vec<String> = objects.roots.iter().map(|(task, to)| format!("[{task},{to}]")).collect();
         let _ = write!(out, "],\"edges\":[{}],\"roots\":[{}]}}", edges.join(","), roots.join(","));
-    } else if crate::heap::tracks_objects() && reason != "fault" {
-        let why = format!(
-            "the program did not stop for the dump within {} s, as reading its objects needs: {RAN_ON}; take another \
-             dump",
-            OBJECTS_WAIT.as_secs()
-        );
-        let _ = write!(out, ",\"objects_missing\":{}", quoted(&why));
+    }
+    if let Err(why) = &objects {
+        let _ = write!(out, ",\"objects_missing\":{}", quoted(why));
     }
     match values_shown() {
         true => {
@@ -1224,8 +1249,33 @@ mod tests {
         drop(held);
         faulted.join().unwrap().unwrap();
         let text = text.expect("the dump waited for the queue");
-        let why = "the scheduler's queue (QUEUE) stayed held for 50 ms, by the thread that faulted or by another";
+        let why = "the scheduler's queue (QUEUE) stayed held for 2000 ms, by the thread that faulted or by another";
         assert!(text.contains("\"counters\":[],\"tasks\":[]") && text.contains(why), "{text}");
+    }
+
+    /// A queue that another thread lets go of only after the time a copy's
+    /// locks have costs a fault's dump nothing it reads, nor does a lock that
+    /// only the values need, held all along.
+    #[test]
+    fn a_fault_waits_for_a_queue_that_others_let_go() {
+        let _one = crate::tasks::COPY_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _positions = crate::strings::POSITIONS[0].lock().unwrap_or_else(|e| e.into_inner());
+        let held = crate::tasks::hold_queue();
+        let (ask, asked) = std::sync::mpsc::channel();
+        let faulted = std::thread::spawn(move || {
+            let from = std::time::Instant::now();
+            crate::tasks::after_each_wait(move || {
+                if from.elapsed() > 2 * crate::debugger::COPY_LOCKS {
+                    let _ = ask.send(());
+                }
+            });
+            dump("fault", "", None, None)
+        });
+        // An error is a dump that ended with the queue held.
+        let _ = asked.recv();
+        drop(held);
+        let text = faulted.join().unwrap();
+        assert!(!text.contains("\"scheduler\":null") && !text.contains("\"counters\":[]"), "{text}");
     }
 
     /// What a dump says when a lock its copy takes stayed held, or the

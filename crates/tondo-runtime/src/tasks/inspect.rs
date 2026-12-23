@@ -685,9 +685,6 @@ pub(crate) fn lock_named(address: usize) -> Option<String> {
 /// The lists and the queue only with `lists`: a logpoint's copy shows its own
 /// frame alone, and takes what a free or an allocation takes, not those.
 pub(crate) fn copy_locks(within: Duration, lists: bool) -> Result<impl Sized, usize> {
-    fn held<T>(lock: &'static Mutex<T>, waiting: Waiting) -> Result<MutexGuard<'static, T>, usize> {
-        held_within(lock, waiting).ok_or(lock as *const Mutex<T> as usize)
-    }
     // A `Mutex` that makes its lock the first time it is taken, as on
     // macOS, allocates at its first try here, and the heap of a debug build
     // would follow that allocation in a shard of the objects, which it
@@ -696,23 +693,41 @@ pub(crate) fn copy_locks(within: Duration, lists: bool) -> Result<impl Sized, us
     // lock once before the first would be a loop over all of them.
     let _quiet = crate::heap::Quiet::enter();
     let waiting = Waiting::Until(Instant::now() + within);
-    let mut shards: [Option<MutexGuard<'static, Tasks>>; SHARDS] = [const { None }; SHARDS];
-    let (mut queue, mut in_tondo, mut callers) = (None, None, None);
-    if lists {
-        for (slot, shard) in shards.iter_mut().zip(&TASKS) {
-            *slot = Some(held(&shard.0, waiting)?);
-        }
-        queue = Some(held(&QUEUE, waiting)?);
-        in_tondo = Some(held(&IN_TONDO, waiting)?);
-        callers = Some(held(&CALLERS, waiting)?);
-    }
+    let lists = if lists { Some(tasks_held(waiting)?) } else { None };
     let positions = crate::strings::positions_held(waiting)?;
     let objects = match crate::heap::tracks_objects() {
         true => Some(crate::heap::objects_held(waiting)?),
         false => None,
     };
     let chunks = crate::regions::shared_held(waiting)?;
-    Ok((shards, queue, in_tondo, callers, positions, objects, chunks))
+    Ok((lists, positions, objects, chunks))
+}
+
+/// The locks the tasks are read with, in `copy_locks`'s order, or the
+/// address of the one that did not come within `waiting`.
+fn tasks_held(waiting: Waiting) -> Result<impl Sized, usize> {
+    fn held<T>(lock: &'static Mutex<T>, waiting: Waiting) -> Result<MutexGuard<'static, T>, usize> {
+        held_within(lock, waiting).ok_or(lock as *const Mutex<T> as usize)
+    }
+    let mut shards: [Option<MutexGuard<'static, Tasks>>; SHARDS] = [const { None }; SHARDS];
+    for (slot, shard) in shards.iter_mut().zip(&TASKS) {
+        *slot = Some(held(&shard.0, waiting)?);
+    }
+    Ok((shards, held(&QUEUE, waiting)?, held(&IN_TONDO, waiting)?, held(&CALLERS, waiting)?))
+}
+
+/// Whether the locks the tasks are read with, or else those of the objects a
+/// debug build follows, come `within` that time: the address of the one that
+/// did not. A thread that faulted asks before it takes them with no deadline,
+/// as it may hold one itself. Such a lock is busy at every look, and one that
+/// others take in turns, however many they are, is free at some.
+pub(crate) fn come(within: Duration, objects: bool) -> Result<(), usize> {
+    let _quiet = crate::heap::Quiet::enter();
+    let waiting = Waiting::Until(Instant::now() + within);
+    match objects {
+        true => crate::heap::objects_held(waiting).map(drop),
+        false => tasks_held(waiting).map(drop),
+    }
 }
 
 #[cfg(test)]
