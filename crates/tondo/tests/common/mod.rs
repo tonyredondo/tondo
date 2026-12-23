@@ -42,8 +42,10 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
 }
 
 /// How long `until` asks, or a test waits for a program to end, before it
-/// gives up: it only bounds a hang, as a run that passes never comes near it.
-pub const CAP: Duration = Duration::from_secs(120);
+/// gives up: it only bounds a hang, as a run that passes never comes near
+/// it, under an emulator either, where a check of a small program, one of
+/// six at once, takes over two minutes.
+pub const CAP: Duration = Duration::from_secs(600);
 
 /// Asks `check` again and again until it gives a value, for what only
 /// asking can see, as a port that starts to listen or a file a process
