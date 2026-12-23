@@ -330,6 +330,22 @@ fn cut_short(status: i32) -> ! {
     exit(status)
 }
 
+/// In a recorded run, whose signals wait for a turn of its worker, one came
+/// that cancels the program, with `status`: held in a call that takes time, or
+/// in a task that computes, the worker may never come to its turn, and then the
+/// program ends once its cleanups would have had their time, unless the signal
+/// is `taken` before.
+pub(crate) fn ends_untaken(status: i32, taken: impl Fn() -> bool + Send + 'static) {
+    let from = Instant::now();
+    // With no thread to be had, a second signal ends it.
+    let _ = try_spawn_thread(Some(64 * 1024), move || {
+        wait_until(&mut Duration::default(), PACE, || from + PANIC_GRACE, &taken);
+        if !taken() {
+            cut_short(status);
+        }
+    });
+}
+
 /// Delivers the output that is left, for no longer than `LEAST`: a cleanup may
 /// hold it as it writes where nobody reads, which a write here would wait for
 /// too.

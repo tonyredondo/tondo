@@ -5658,6 +5658,167 @@ fn a_debugger_waits_for_a_program_slow_to_start() {
     assert!(said.status.success() && shown.contains("the program ended"), "{}: {shown}{errors}", said.status);
 }
 
+/// Records `source` with `tondo run --record`, as `name` in `dir`, and gives
+/// the recording, its `tondo` and the pid of the program, which said that it is
+/// where `act` finds it: a line of its error output, `ready`.
+fn recording_ready(
+    dir: &Path,
+    name: &str,
+    source: &str,
+    dumps: &str,
+) -> (Started, BufReader<std::process::ChildStderr>, i32) {
+    std::fs::write(dir.join(format!("{name}.to")), source).unwrap();
+    let mut tondo = Started::new(
+        common::command(env!("CARGO_BIN_EXE_tondo"))
+            .args(["run", "--record", &format!("{name}.rec"), &format!("{name}.to")])
+            .current_dir(dir)
+            .env("TONDO_DUMP", dumps)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut errors = BufReader::new(tondo.stderr.take().unwrap());
+    let mut said = String::new();
+    while said != "ready\n" {
+        said.clear();
+        assert!(errors.read_line(&mut said).unwrap() > 0, "{name} ended before it was ready");
+    }
+    let program = children(tondo.id());
+    assert_eq!(program.len(), 1, "{name}: {program:?}");
+    (tondo, errors, program[0])
+}
+
+/// The recording of `name` run again with no debugger: its status and what it
+/// prints. One that would go on for good fails here.
+fn replayed_alone(dir: &Path, name: &str) -> (Option<i32>, String, String) {
+    let recording = dir.join(format!("{name}.rec"));
+    let run: Value = serde_json::from_slice(&std::fs::read(recording.join("run.json")).unwrap()).unwrap();
+    let replay = common::command(recording.join("program"))
+        .env("TONDO_RT_REPLAY", recording.join("calls"))
+        .env("TONDO_RT_SCHEDULE", run["seed"].as_str().unwrap())
+        .env("TONDO_DUMP", "off")
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ended = common::ended(replay, &format!("the replay of {name}"));
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (ended.status.code(), text(&ended.stdout), text(&ended.stderr))
+}
+
+/// A recorded run ends on a signal wherever its one thread is, which takes
+/// the signals at its turns: at once on a second one (language 20.10), and on
+/// a first one that no turn takes, or whose cleanups do not end, once these had
+/// their time. Its replay, which no signal reaches, ends there too, with the
+/// same status and output, though the program asks for nothing there.
+#[test]
+fn a_recorded_run_that_a_signal_ends_replays_to_that_end() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-signals");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let start = "    console.println(\"printed\")\n    console.eprintln(\"ready\")\n";
+    let computes = "    var turns = 0\n    for {\n        turns = (turns + 1) % 1000003\n    }\n";
+    let main = |body: &str| format!("import std.console\n\nfn main() {{\n{body}}}\n");
+    let programs = [
+        // Held in a read, and in a task that computes.
+        (
+            "reads",
+            main(&format!("{start}    let line = console.readLine() ?? \"nothing\"\n    console.println(line)\n")),
+            2,
+        ),
+        ("computes", main(&format!("{start}{computes}")), 2),
+        // A channel nobody can read any more takes no signal.
+        (
+            "unheard",
+            main(&format!("    listens()\n{start}{computes}"))
+                + "\nfn listens() {\n    let signals = process.signals(process.Signal.Interrupt)\n    _ = signals\n}\n",
+            2,
+        ),
+        // One signal: not taken, in a computation and in a query of SQLite,
+        // where the program passes no line; and taken, by a cleanup that
+        // never ends.
+        ("untaken", main(&format!("{start}{computes}")), 1),
+        (
+            "queries",
+            main(&format!(
+                "    let db = sql.open(\"sqlite::memory:\")?\n{start}    let counted = db.queryOne[Int](\n        \
+                 \"WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM seq) SELECT count(*) FROM seq\",\n    \
+                 )?\n    console.println(\"{{counted}}\")\n"
+            )),
+            1,
+        ),
+        (
+            "cleans",
+            main(&format!(
+                "    defer {{\n    {}    }}\n{start}    time.sleep(time.hours(1))\n",
+                computes.replace("\n    ", "\n        ")
+            )),
+            1,
+        ),
+    ];
+    for (name, source, signals) in &programs {
+        let imports = [("process.", "std.process"), ("sql.", "std.sql"), ("time.", "std.time")];
+        let used = imports.iter().filter(|(of, _)| source.contains(of)).map(|(_, module)| format!("import {module}\n"));
+        let source =
+            source.replace("import std.console\n", &format!("import std.console\n{}", used.collect::<String>()));
+        let (tondo, mut errors, program) = recording_ready(&dir, name, &source, "off");
+        let (signal, status) = if *signals == 2 { (libc::SIGINT, 130) } else { (libc::SIGTERM, 143) };
+        assert_eq!(unsafe { libc::kill(program, signal) }, 0);
+        if *signals == 2 {
+            // Again and again, as one presses Ctrl-C: two that come together
+            // are one.
+            soon(&format!("the end of {name}"), || ended(program) || unsafe { libc::kill(program, signal) } != 0);
+        }
+        let ran = common::ended(tondo.take(), &format!("tondo run --record of {name}"));
+        let mut told = String::new();
+        errors.read_to_string(&mut told).unwrap();
+        let printed = String::from_utf8_lossy(&ran.stdout).into_owned();
+        assert_eq!(ran.status.code(), Some(status), "{name}: {printed}{told}");
+        // A second signal ends it as it is, and what it kept to print is lost
+        // in the run and in its replay.
+        assert!(*signals == 2 || printed == "printed\n", "{name}: {printed}{told}");
+        let (again, shown, said) = replayed_alone(&dir, name);
+        assert_eq!((again, &shown), (Some(status), &printed), "the replay of {name}: {said}");
+        assert!(!said.contains("the replay ends here"), "{name}: {said}");
+    }
+    // A debugger stops there, and says how it ended.
+    let (shown, said) = with_dumps_in(&dir, Some("off"), &["debug", "--replay", "computes.rec"]);
+    assert!(format!("{shown}{said}").contains("ended the recorded run here, with exit status 130"), "{shown}{said}");
+}
+
+/// Signals that a recorded program asked for do not end it, held in a task
+/// that computes or not, however many come.
+#[test]
+fn a_recorded_run_that_listens_for_signals_goes_on() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-listens");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "import std.console\nimport std.process\n\nfn main() {\n    \
+        let signals = process.signals(process.Signal.Interrupt)\n    console.eprintln(\"ready\")\n    \
+        var turns = 0\n    for n in 0..2000000 {\n        turns = (turns + n) % 1000003\n    }\n    \
+        _ = signals.receive()\n    console.println(\"heard after {turns}\")\n    process.exit(7)\n}\n";
+    let (tondo, mut errors, program) = recording_ready(&dir, "listens", source, "off");
+    soon("the end of listens", || ended(program) || unsafe { libc::kill(program, libc::SIGINT) } != 0);
+    let ran = common::ended(tondo.take(), "tondo run --record");
+    let mut told = String::new();
+    errors.read_to_string(&mut told).unwrap();
+    let printed = String::from_utf8_lossy(&ran.stdout).into_owned();
+    assert_eq!(ran.status.code(), Some(7), "{printed}{told}");
+    assert!(printed.starts_with("heard after "), "{printed}{told}");
+    let (again, shown, said) = replayed_alone(&dir, "listens");
+    assert_eq!((again, &shown), (Some(7), &printed), "{said}");
+}
+
 /// A stop in the middle of a line the program prints takes nothing from its
 /// recording nor from its replay (decision 464): a run stopped there while
 /// it was recorded replays to its end, and so does one stopped there as it

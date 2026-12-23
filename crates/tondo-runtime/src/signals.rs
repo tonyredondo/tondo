@@ -58,11 +58,51 @@ pub(crate) fn keep(signal: i32) {
     PENDS.store(true, Ordering::SeqCst);
 }
 
-/// The signals kept for the worker's turn, which leaves none waiting.
-pub(crate) fn take_kept() -> Vec<i32> {
+/// The first signal kept for the worker's turn, which `taken` takes out once
+/// what it does is done: until then one that comes finds it, or that it was.
+pub(crate) fn first_kept() -> Option<i32> {
+    PENDING.lock().unwrap_or_else(|e| e.into_inner()).first().copied()
+}
+
+pub(crate) fn taken() {
     let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-    PENDS.store(false, Ordering::SeqCst);
-    std::mem::take(&mut *pending)
+    pending.remove(0);
+    PENDS.store(!pending.is_empty(), Ordering::SeqCst);
+}
+
+/// Whether a signal kept for the worker's turn cancels the program.
+fn one_cancels() -> bool {
+    let kept = PENDING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    kept.into_iter().any(cancels)
+}
+
+/// Whether a signal cancels the program, or ends it, as it comes: it is not
+/// the terminal's, and no channel whose receivers the program still has takes
+/// it. Those it let go stay for the worker to let go (`routed`).
+fn cancels(signal: i32) -> bool {
+    let asked = |s: &Subscriber| s.wanted & (1 << signal) != 0 && unsafe { !super::tasks::unheard(s.sender) };
+    ![OTHERS_END, libc::SIGWINCH, libc::SIGCONT].contains(&signal) && !lock().iter().any(asked)
+}
+
+/// A signal of a recorded run waits for the worker's next turn, where the
+/// recording numbers it. But its one thread may be held in a call that takes
+/// time, or in a task that computes, and never come to its turn: a second
+/// signal that cancels the program ends it here, at once (language 20.10), and
+/// a first one that is not taken does in the time of any end.
+fn came_recorded(signal: i32) {
+    let cancels = cancels(signal);
+    // In this order: one is taken out once `ENDING` says it.
+    if cancels && (one_cancels() || ENDING.load(Ordering::SeqCst)) {
+        super::replay::cut(128 + signal, false);
+        super::terminal::give_back();
+        unsafe { libc::_exit(128 + signal) };
+    }
+    keep(signal);
+    super::tasks::wake_worker();
+    super::tasks::stalls::note_now("kept");
+    if cancels {
+        super::tasks::ends_untaken(128 + signal, || !one_cancels());
+    }
 }
 
 /// What the end of a program asks of the worker of a recorded run, kept and
@@ -114,9 +154,10 @@ pub(crate) fn come(turn: u64) {
         }
         return;
     }
-    for signal in take_kept() {
+    while let Some(signal) = first_kept() {
         super::replay::signal_came(turn, signal);
         handle(signal);
+        taken();
     }
 }
 
@@ -302,9 +343,7 @@ pub(crate) fn watch() -> bool {
             // replay, where its recording does.
             if super::replay::on() {
                 if !super::replay::replaying() {
-                    keep(signal);
-                    super::tasks::wake_worker();
-                    super::tasks::stalls::note_now("kept");
+                    came_recorded(signal);
                 }
                 continue;
             }

@@ -17139,3 +17139,19 @@ it prints nothing that its replay would not.
   older runtime. One that `SIGKILL`, a fault of the machine or a loss of
   power cuts has no end either, and its replay stops where its calls do, as
   before.
+
+## A signal ends a recorded run that takes none
+
+The signals of a recorded run wait for a turn of its one worker, which none
+takes while it is held in a call that takes time or in a task that computes.
+A second one that cancels the program ends it from the signals' own thread
+now, and a first one that no turn takes ends it after the five seconds that
+any cleanup has, as `SIGTERM` does to a task that computes in a run that is
+not recorded. Whether a signal is the second is asked of what is so: the
+program is being cancelled, or a signal that waits will cancel it. Each is
+judged by the channels that still have a receiver, without letting go of the
+others, which the recording has at the worker's turn.
+
+- A flag of its own for "one came", which "End a recorded run at once on a
+  second signal" had, was taken out with it: a first signal that a channel
+  took, or one nobody read any more, made it wrong.
