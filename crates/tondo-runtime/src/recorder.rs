@@ -17,8 +17,10 @@ pub(crate) fn on() -> bool {
     super::tasks::tools::listens(super::tasks::tools::RECORDER)
 }
 
-/// Nanoseconds of the monotonic clock, which a signal handler may read.
+/// Nanoseconds of the monotonic clock, which a signal handler may read, for
+/// what the tools are told alone: as `replay::clock`, no recording holds it.
 pub(crate) fn now() -> u64 {
+    let _outside = super::replay::Outside::enter();
     let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
     time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64

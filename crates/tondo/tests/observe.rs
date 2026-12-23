@@ -4851,6 +4851,43 @@ fn a_replay_reads_the_files_of_a_watch_in_the_same_order() {
     replays_watched_or_not(&dir, "dumps", &dumps, "watched\n");
 }
 
+/// `tondo trace` reads the clock for its own events, among them how long a
+/// call of C took: whether it looks is of each run, and no recording holds it.
+#[test]
+fn a_replay_of_a_traced_run_is_whole() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-traced");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = "import std.console\nimport std.ffi\nimport std.time\n\n\
+                  extern fn usleep(micros: ffi.CUInt): ffi.CInt\n\nfn step(i: Int): Int {\n    i + 1\n}\n\n\
+                  fn main() {\n    var total = 0\n    for i in 0..5 {\n        \
+                  _ = unsafe { usleep(2000) }\n        let job = spawn step(i)\n        total += job.wait()\n        \
+                  time.sleep(time.milliseconds(1))\n        console.println(\"step {i} {total}\")\n    }\n}\n";
+    std::fs::write(dir.join("steps.to"), source).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let args = ["build", "--debug", "steps.to", "-o", "steps"];
+    let built = common::command(tondo).args(args).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let traced = common::command(tondo)
+        .args(["trace", "--output", "steps.trace.json", "--", "./steps"])
+        .current_dir(&dir)
+        .env("TONDO_RT_RECORD", dir.join("calls"))
+        .output()
+        .unwrap();
+    let replayed =
+        common::command(dir.join("steps")).current_dir(&dir).env("TONDO_RT_REPLAY", dir.join("calls")).output();
+    let replayed = replayed.unwrap();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let trace = std::fs::read_to_string(dir.join("steps.trace.json")).unwrap();
+    assert!(trace.contains("call of C"), "the trace has no call of C: {}{trace}", text(&traced.stderr));
+    let steps = "step 0 1\nstep 1 3\nstep 2 6\nstep 3 10\nstep 4 15\n";
+    assert_eq!(text(&replayed.stdout), steps, "{}", text(&replayed.stderr));
+    assert!(replayed.status.success(), "{}", text(&replayed.stderr));
+}
+
 /// The dump of a panic nothing recovers, or of a deadlock, is another in
 /// each run, and how long it is too: a replay goes on past it to the end of
 /// the program, says what the run said of the dump and leaves none, whatever
