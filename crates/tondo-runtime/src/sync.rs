@@ -161,7 +161,8 @@ fn object(guard: usize) -> *mut SyncObject {
 }
 
 /// A cell's value, of another type now: what releases and visits it goes
-/// with it, and the old value goes with what released it.
+/// with it. The old value is the caller's to let go of, with what released
+/// it: the cell itself may be gone by then.
 pub(crate) unsafe fn sync_commit(
     cell: usize,
     value: *mut u8,
@@ -169,7 +170,7 @@ pub(crate) unsafe fn sync_commit(
     align: usize,
     release: Option<Release>,
     visit: Option<cycles::Visit>,
-) {
+) -> crate::live::Old {
     let o = unsafe { &mut *(cell as *mut SyncObject) };
     let (old, old_size, old_align, old_release) = (o.value, o.size, o.align, o.release);
     let remembered = o.visit.is_some();
@@ -179,12 +180,12 @@ pub(crate) unsafe fn sync_commit(
         (true, false) => cycles::forget(cell as *const u8),
         _ => {}
     }
+    let mut state = vec![0u64; old_size.div_ceil(8).max(1)];
     unsafe {
-        if let Some(release) = old_release {
-            release.call(old);
-        }
+        std::ptr::copy_nonoverlapping(old, state.as_mut_ptr() as *mut u8, old_size);
         free_value(o, old, old_size, old_align);
     }
+    crate::live::Old::Cell(state, old_release)
 }
 
 /// Whether a task holds a cell's lock, and so its value.

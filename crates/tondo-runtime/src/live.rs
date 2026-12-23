@@ -573,10 +573,37 @@ fn unstage(staged: Vec<Staged>, held: &[Held]) {
     }
 }
 
+/// What `commit` took out of a value with identity, and what releases it: a
+/// `Ref`'s, in its own memory, a cell's or a channel's.
+pub(crate) enum Old {
+    Ref(*mut u8, Option<Release>),
+    Cell(Vec<u64>, Option<Release>),
+    Channel(super::tasks::Queued),
+}
+
+impl Old {
+    unsafe fn let_go(self) {
+        match self {
+            Old::Ref(value, release) => unsafe {
+                if let Some(release) = release {
+                    release.call(value);
+                }
+                libc::free(value as *mut libc::c_void);
+            },
+            Old::Cell(mut value, Some(release)) => unsafe { release.call(value.as_mut_ptr() as *mut u8) },
+            Old::Cell(_, None) => {}
+            Old::Channel(values) => unsafe { values.let_go() },
+        }
+    }
+}
+
 /// Puts in what `stage` made: each value with identity holds its value of
-/// the new type, and its old one goes.
+/// the new type. The old ones go once every new one is in and the table is
+/// let go of: an old value may hold the last count of another of the table,
+/// which then goes too.
 fn commit(staged: Vec<Staged>, held: &[Held]) {
     let mut objects = objects();
+    let mut olds = Vec::new();
     for staged in staged {
         let (object, index) = match &staged {
             Staged::Ref(object, _, index) | Staged::Sync(object, _, index) | Staged::Channel(object, _, index) => {
@@ -586,19 +613,17 @@ fn commit(staged: Vec<Staged>, held: &[Held]) {
         let h = &held[index];
         match staged {
             Staged::Ref(object, value, _) => {
-                let old = super::ref_payload(object as *mut u8);
-                if let Some(release) = h.conversion.from {
-                    unsafe { release.call(old) };
-                }
-                unsafe { libc::free(old as *mut libc::c_void) };
+                let (old, release) = (super::ref_payload(object as *mut u8), h.conversion.from);
                 super::ref_set_payload(object as *mut u8, value);
+                olds.push(Old::Ref(old, release));
             }
-            Staged::Sync(object, value, _) => unsafe {
-                super::sync::sync_commit(object, value, h.size, h.align, h.release, h.visit)
-            },
-            Staged::Channel(object, buffer, _) => unsafe {
-                super::tasks::channel_commit(object, buffer, h.size, h.align, h.release, h.visit)
-            },
+            Staged::Sync(object, value, _) => {
+                olds.push(unsafe { super::sync::sync_commit(object, value, h.size, h.align, h.release, h.visit) })
+            }
+            Staged::Channel(object, buffer, _) => {
+                let old = unsafe { super::tasks::channel_commit(object, buffer, h.size, h.align, h.release, h.visit) };
+                olds.push(Old::Channel(old))
+            }
         }
         if let Some(entry) = objects.get_mut(&object) {
             entry.0 = h.to;
@@ -607,6 +632,8 @@ fn commit(staged: Vec<Staged>, held: &[Held]) {
             }
         }
     }
+    drop(objects);
+    olds.into_iter().for_each(|old| unsafe { old.let_go() });
 }
 
 /// While a reload stops every task at a statement: the tasks there, each

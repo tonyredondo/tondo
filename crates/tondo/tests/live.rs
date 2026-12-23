@@ -716,6 +716,58 @@ fn values_in_place_convert_when_a_type_inside_them_changes() {
     }
 }
 
+/// Values with identity inside others', and an edit that takes them out.
+const REFS_INSIDE: &str = r#"import std.console
+import std.sync
+
+type In = { q: Int }
+
+type State = {
+    n: Int
+    one: Ref[In]
+}
+
+fn made(n: Int): State {
+    State { n, one: Ref(In { q: n }) }
+}
+
+let shared = Ref(made(7))
+let locked = sync.Mutex(made(8))
+let (sending, waiting) = channel[State](4)
+sending.send(made(9))
+for {
+    match console.readLine() {
+        some(line) => {
+            let next = waiting.receive().map((s) => s.n) ?? 0
+            sending.send(made(next + 1))
+            console.println("{line} {shared.value.n} {locked.get().n} {next}")
+        }
+        none => break
+    }
+}
+"#;
+
+/// What a reload converts in place may hold the last count of another value
+/// it converts: that one goes too, and the reload ends.
+#[test]
+fn a_reload_lets_go_of_a_ref_inside_what_it_converts() {
+    let dir = dir("live_nested");
+    let file = dir.join("nested.to");
+    std::fs::write(&file, REFS_INSIDE).unwrap();
+    let mut server = Running::start(&dir, &["run", "nested.to", "--live"]);
+    assert_eq!(server.answer("a"), "a 7 8 9");
+    edit(&file, "type In = { q: Int }", "type In = { k: Int = 5, q: Int }");
+    edit(&file, "    one: Ref[In]\n", "");
+    edit(&file, "State { n, one: Ref(In { q: n }) }", "State { n }");
+    edit(&file, "    n: Int\n", "    n: Int\n    inside: In?\n");
+    edit(&file, "State { n }", "State { n, inside: none }");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && said.contains("`State.one` is gone"), "{said}");
+    assert_eq!(server.answer("b"), "b 7 8 10");
+    assert_eq!(server.answer("c"), "c 7 8 11");
+    server.stop();
+}
+
 /// A payload's field renamed by the edit that gives its type a field nothing
 /// can fill: the value is neither converted nor taken for a new one's.
 const PAYLOAD: &str = r#"import std.console

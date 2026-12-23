@@ -94,9 +94,31 @@ pub(crate) unsafe fn channel_convert(
     fine.then_some(out)
 }
 
+/// Values taken out of a channel, their size and alignment, and what
+/// releases them.
+pub(crate) struct Queued {
+    values: Ring,
+    size: usize,
+    align: usize,
+    release: Option<Release>,
+}
+
+impl Queued {
+    pub(crate) unsafe fn let_go(self) {
+        let Some(release) = self.release.filter(|_| self.size > 0) else { return };
+        let layout = std::alloc::Layout::from_size_align(self.size, self.align).unwrap();
+        let value = unsafe { std::alloc::alloc(layout) };
+        for index in 0..self.values.len() / self.size {
+            self.values.read(index * self.size, value, self.size);
+            unsafe { release.call(value) };
+        }
+        unsafe { std::alloc::dealloc(value, layout) };
+    }
+}
+
 /// Puts in a channel's values converted, of another type: what releases and
-/// visits them goes with them, and the old values go with what released
-/// theirs.
+/// visits them goes with them. The old values are the caller's to let go of,
+/// with what released theirs.
 pub(crate) unsafe fn channel_commit(
     channel: usize,
     buffer: Ring,
@@ -104,7 +126,7 @@ pub(crate) unsafe fn channel_commit(
     align: usize,
     release: Option<Release>,
     visit: Option<crate::cycles::Visit>,
-) {
+) -> Queued {
     let c = unsafe { &mut *(channel as *mut ChannelObject) };
     lock(&c.lock);
     let old = std::mem::replace(&mut c.buffer, buffer);
@@ -117,15 +139,5 @@ pub(crate) unsafe fn channel_commit(
         (true, false) => cycles::forget(channel as *const u8),
         _ => {}
     }
-    if let Some(release) = old_release
-        && old_size > 0
-    {
-        let layout = std::alloc::Layout::from_size_align(old_size, old_align).unwrap();
-        let value = unsafe { std::alloc::alloc(layout) };
-        for index in 0..old.len() / old_size {
-            old.read(index * old_size, value, old_size);
-            unsafe { release.call(value) };
-        }
-        unsafe { std::alloc::dealloc(value, layout) };
-    }
+    Queued { values: old, size: old_size, align: old_align, release: old_release }
 }
