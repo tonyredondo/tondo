@@ -1,0 +1,87 @@
+// A text with a transaction of its own that fails ends outside it, on the
+// same connection: nothing of it waits in the pool for who comes next. One
+// that began inside a transaction, or that did what it was asked, leaves it
+// as it is.
+import std.fs
+import std.sql
+
+fn rows(db: sql.Database): Array[Int] ! sql.SqlError {
+    db.query[Int]("SELECT x FROM t ORDER BY x")?
+}
+
+fn main(): !sql.SqlError {
+    let dir = fs.createTemporaryDirectory() ?? panic("temporary directory")
+    defer {
+        _ = fs.remove(dir, recursive: true)
+    }
+    let url = "sqlite:{dir}/test.db"
+    let db = sql.open(url, connections: 1)?
+    let other = sql.open(url, connections: 1)?
+    _ = db.execute("PRAGMA synchronous = OFF")?
+    _ = other.execute("PRAGMA synchronous = OFF; PRAGMA busy_timeout = 0")?
+    _ = db.execute("CREATE TABLE t(x INTEGER UNIQUE)")?
+    _ = db.execute("CREATE TEMP TABLE mine(x INTEGER)")?
+
+    let texts: Array[(sql.Query, Array[Int])] = [
+        ("BEGIN; INSERT INTO t VALUES (1); INSERT INTO t VALUES (1); COMMIT", []),
+        ("SAVEPOINT s; INSERT INTO t VALUES (1); SELECT nothing FROM t; RELEASE s", []),
+        ("BEGIN; INSERT INTO t VALUES (1); COMMIT; BEGIN; INSERT INTO t VALUES (2); SELEC 1", [1]),
+    ]
+    for (text, stays) in texts {
+        match db.execute(text) {
+            ok(_) => panic("a text that fails was done")
+            // The error is the text's own, not that of what undid it.
+            err(error) => assert(error.kind != sql.ErrorKind.Connection, "{error}")
+        }
+        assert(rows(db)? == stays, "{rows(db)?}")
+        // It holds no lock of the file, and what comes next is seen.
+        _ = other.execute("INSERT INTO t VALUES (20)")?
+        _ = db.execute("INSERT INTO t VALUES (10)")?
+        assert(rows(other)? == stays.concat([10, 20]), "{rows(other)?}")
+        db.transaction(
+            (tx): !sql.SqlError {
+                _ = tx.execute("DELETE FROM t")?
+            },
+        )?
+        assert(rows(other)? == [])
+    }
+
+    // Left open on purpose, it stays, also after a statement that fails.
+    _ = db.execute("BEGIN; INSERT INTO t VALUES (1)")?
+    assert(db.execute("INSERT INTO t VALUES (2); INSERT INTO t VALUES (1)").isErr())
+    assert(rows(db)? == [1, 2] and rows(other)? == [])
+    _ = db.execute("COMMIT")?
+    assert(rows(other)? == [1, 2])
+
+    // So does that of `transaction`, whose callback handles the failure.
+    db.transaction(
+        (tx): !sql.SqlError {
+            assert(tx.execute("INSERT INTO t VALUES (3); INSERT INTO t VALUES (3)").isErr())
+            _ = tx.execute("INSERT INTO t VALUES (4)")?
+        },
+    )?
+    assert(rows(other)? == [1, 2, 3, 4])
+
+    // A BEGIN that middleware makes a text which fails opens nothing.
+    var changed = db
+    changed.use(
+        (statement, next) {
+            let begins = statement.operation == sql.Operation.Begin
+            next(if begins { statement with { text: "BEGIN; SELEC 1" } } else { statement })?
+        },
+    )
+    assert(changed.transaction((_tx): !sql.SqlError {}).isErr())
+    db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO t VALUES (5)")?
+        },
+    )?
+    assert(rows(other)? == [1, 2, 3, 4, 5])
+
+    // All of it on one connection.
+    assert(db.queryOne[Int]("SELECT count(*) FROM mine")? == 0)
+    other.close()
+    db.close()
+}
+
+// expect-exit: 0
