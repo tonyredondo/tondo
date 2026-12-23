@@ -716,6 +716,103 @@ fn values_in_place_convert_when_a_type_inside_them_changes() {
     }
 }
 
+/// The program with what its `Mutex` holds in the frame of `main` alone.
+fn in_a_frame(program: &str) -> String {
+    let at = |text: &str, what: &str| text.find(what).unwrap_or_else(|| panic!("no `{what}`"));
+    let mut text = program.replace("import std.sync\n", "").replace("shared.get()", "shared");
+    let fill = at(&text, "            if line == ");
+    let end = fill + at(&text[fill..], "\n            }\n") + "\n            }\n".len();
+    text.replace_range(fill..end, "");
+    let made = at(&text, "sync.Mutex(");
+    let end = made + at(&text[made..], ")\n");
+    text.replace_range(end..end + 1, "");
+    text.replace_range(made..made + "sync.Mutex(".len(), "");
+    let work = at(&text, " | {");
+    let end = work + at(&text[work..], "\"");
+    text.replace_range(work..end, "");
+    text
+}
+
+/// Options and collections of a type that is given a field nothing can fill.
+const EMPTY: &str = r#"import std.console
+import std.sync
+
+type In = { q: Int }
+
+type State = {
+    n: Int
+    last: In?
+    all: Array[In]
+    by: Map[String, In]
+}
+
+context Work = {
+    n: Int = 1
+    last: In? = none
+}
+
+fn made(): In {
+    In { q: 42 }
+}
+
+fn shown(state: State): String {
+    "{state.n} {state.last.isSome()} {state.all.length()} {state.by.length()}"
+}
+
+let shared = sync.Mutex(State { n: 7, last: none, all: [], by: [:] })
+for {
+    match console.readLine() {
+        some(line) => {
+            if line == "fill" {
+                shared.update((s) {
+                    s.last = made()
+                })
+            }
+            let seen = "{shown(shared.get())} | {Work.n} {Work.last.isSome()}"
+            console.println("v1 {line} {seen}")
+        }
+        none => break
+    }
+}
+"#;
+
+/// `none`, or an empty collection, of a type that does not convert has no
+/// value to lose, in a `Mutex`, a context or a frame; and one that has a value
+/// keeps it.
+#[test]
+fn what_holds_no_value_of_a_type_that_does_not_convert_does() {
+    let dir = dir("live_empty");
+    let file = dir.join("empty.to");
+    std::fs::write(&file, EMPTY).unwrap();
+    let mut server = Running::start(&dir, &["run", "empty.to", "--live"]);
+    assert_eq!(server.answer("a"), "v1 a 7 false 0 0 | 1 false");
+    edit(&file, "type In = { q: Int }", "enum Kind {\n    Plain\n    Rich\n}\n\ntype In = { q: Int, kind: Kind }");
+    edit(&file, "In { q: 42 }", "In { q: 42, kind: Kind.Rich }");
+    edit(&file, "\"v1 {line}", "\"v2 {line}");
+    let (done, said) = reload(&dir, &server.pid());
+    let why = "`In.kind` is new and `Kind` has no empty value to start with";
+    assert!(done && said.contains(why) && said.contains("a frame holding a `In` stays on the old code"), "{said}");
+    assert_eq!(server.answer("b"), "v2 b 7 false 0 0 | 1 false");
+    // With a value there, the same change is refused.
+    assert_eq!(server.answer("fill"), "v2 fill 7 true 0 0 | 1 false");
+    edit(&file, "kind: Kind }", "kind: Kind, size: Kind }");
+    edit(&file, "kind: Kind.Rich }", "kind: Kind.Rich, size: Kind.Plain }");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(!done && said.contains("holds does not convert: `In.size` is new"), "{said}");
+    assert_eq!(server.answer("c"), "v2 c 7 true 0 0 | 1 false");
+    server.stop();
+    save(&file, &in_a_frame(EMPTY));
+    let mut server = Running::start(&dir, &["run", "empty.to", "--live"]);
+    assert_eq!(server.answer("a"), "v1 a 7 false 0 0");
+    edit(&file, "type In = { q: Int }", "enum Kind {\n    Plain\n    Rich\n}\n\ntype In = { q: Int, kind: Kind }");
+    edit(&file, "In { q: 42 }", "In { q: 42, kind: Kind.Rich }");
+    edit(&file, "\"v1 {line}", "\"v2 {line}");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && said.contains(why), "{said}");
+    assert_eq!(server.answer("b"), "v2 b 7 false 0 0");
+    server.stop();
+}
+
 /// Values with identity inside others', and an edit that takes them out.
 const REFS_INSIDE: &str = r#"import std.console
 import std.sync

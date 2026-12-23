@@ -998,9 +998,16 @@ fn patch(
     let latest = manifest["types"].as_object().unwrap_or(&empty);
     let migrated = migrate::add(program, structures, &wanted, &held, &closures, &renamed, latest);
     let mut migrations = osr::Migrations { refused: migrated.refused, ..osr::Migrations::default() };
+    // Why what is held in place may not convert, by the place of its
+    // conversion: the runtime refuses the patch if a value does not.
+    let mut refusals = HashMap::new();
     for (keys, function) in migrated.conversions {
         if held.contains(&keys.0) {
             build.objects.push(build.migrations.len());
+            if let Some(why) = migrated.doubts.get(&keys) {
+                let what = "what a `Ref`, a channel, a context or a `std.sync` value holds does not convert";
+                refusals.insert(build.migrations.len(), format!("{what}: {why}"));
+            }
         }
         migrations.conversions.insert(keys, build.migrations.len());
         build.migrations.push(function);
@@ -1009,9 +1016,7 @@ fn patch(
         migrations.backs.insert(keys, build.migrations.len());
         build.migrations.push(function);
     }
-    // What does not convert in place, by its place among the conversions:
-    // with a value of it alive, the runtime refuses the patch.
-    let mut refusals = HashMap::new();
+    // With a value alive that never converts, the runtime refuses it too.
     for (function, why) in migrated.refusals.into_values() {
         refusals.insert(build.migrations.len(), why);
         build.objects.push(build.migrations.len());

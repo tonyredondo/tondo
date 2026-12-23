@@ -30,6 +30,9 @@ pub(super) struct Migrations {
     /// function that gives `none`, with which the runtime refuses the patch
     /// if a value of one is alive, and why, by their keys.
     pub refusals: HashMap<String, (FnId, String)>,
+    /// Of the conversions, by their keys, those that give `none` for some
+    /// values, and for which.
+    pub doubts: HashMap<(String, String), String>,
 }
 
 /// Adds to the program the conversions of the old types `wanted`, by their
@@ -84,23 +87,24 @@ pub(super) fn add(
         renamed,
         checked: HashMap::new(),
         trail: Vec::new(),
+        open: Vec::new(),
         notes: Vec::new(),
         latest,
         current: true,
     };
     let (pairs, refused): (Vec<_>, Vec<_>) =
         pairs.into_iter().partition(|(key, old, new)| match plan.check(*old, *new) {
-            Ok(()) => true,
-            Err(misfit) => {
-                migrations.refused.insert(key.clone(), misfit.why);
+            Fate::Never(why) | Fate::Another(why) => {
+                migrations.refused.insert(key.clone(), why);
                 false
             }
+            _ => true,
         });
     // Back, quietly: what converting does is said of the way forward.
     let notes = std::mem::take(&mut plan.notes);
     let backs: Vec<(String, Ty, Ty)> = pairs
         .iter()
-        .filter(|(_, old, new)| lossless(plan.types, *new, *old, &mut HashSet::new()) && plan.check(*new, *old).is_ok())
+        .filter(|(_, old, new)| lossless(plan.types, *new, *old, &mut HashSet::new()) && plan.check(*new, *old).kept())
         .cloned()
         .collect();
     let checked = plan.checked;
@@ -108,8 +112,15 @@ pub(super) fn add(
     let mut generate = Generate { program, checked, memo: HashMap::new() };
     for (key, old, new) in pairs {
         let function = generate.function(old, new);
-        let new = super::type_key(&generate.program.types, new);
-        migrations.conversions.insert((key, new), function);
+        let doubts = match &generate.checked[&(old, new)] {
+            Fate::ByValue(why) => Some(why.join("; ")),
+            _ => None,
+        };
+        let keys = (key, super::type_key(&generate.program.types, new));
+        if let Some(why) = doubts {
+            migrations.doubts.insert(keys.clone(), why);
+        }
+        migrations.conversions.insert(keys, function);
     }
     for (key, old, new) in backs {
         let function = generate.function(new, old);
@@ -307,15 +318,44 @@ impl<'a> Rebuild<'a> {
     }
 }
 
-/// Why a value of one type does not become one of another.
-#[derive(Clone)]
-struct Misfit {
-    why: String,
-    /// Whether they are the same nominal type, before and after the change,
-    /// or hold one that does not convert: nothing stands for such a value,
-    /// so what holds it does not convert either. In place of a value of
-    /// another type goes a default or an empty one, which the report says.
-    refused: bool,
+/// What becomes of the values of an old type where the new code has one of
+/// another.
+#[derive(Clone, PartialEq)]
+enum Fate {
+    /// Every one converts.
+    Converts,
+    /// What it holds says whether it converts, for these reasons: a number
+    /// may not fit, a variant may be gone.
+    ByValue(Vec<String>),
+    /// None converts, and nothing stands for one, as they are the same
+    /// nominal type before and after the change: what holds one does not
+    /// convert either.
+    Never(String),
+    /// They are not the same type: in place of a value goes a default or an
+    /// empty one, which the report says.
+    Another(String),
+}
+
+impl Fate {
+    /// Whether the new value is made from the old one, if it can be.
+    fn kept(&self) -> bool {
+        !matches!(self, Fate::Another(_))
+    }
+
+    /// What becomes of what always holds a value of each of the two.
+    fn and(self, other: Fate) -> Fate {
+        match (self, other) {
+            (Fate::Another(why), _) | (_, Fate::Another(why)) => Fate::Another(why),
+            (Fate::Never(why), _) | (_, Fate::Never(why)) => Fate::Never(why),
+            (Fate::ByValue(mut why), Fate::ByValue(more)) => {
+                why.extend(more);
+                why.sort();
+                why.dedup();
+                Fate::ByValue(why)
+            }
+            (fate, Fate::Converts) | (Fate::Converts, fate) => fate,
+        }
+    }
 }
 
 /// Which old types convert to the new ones, and what converting does.
@@ -323,10 +363,13 @@ struct Plan<'a> {
     types: &'a Types,
     defaults: &'a crate::hir::FieldDefaults,
     renamed: &'a HashMap<String, String>,
-    checked: HashMap<(Ty, Ty), Result<(), Misfit>>,
+    checked: HashMap<(Ty, Ty), Fate>,
     /// The pairs checked, in order: what was found with a type taken to
     /// convert is forgotten when it does not.
     trail: Vec<(Ty, Ty)>,
+    /// The pairs being checked, and whether what each is taken to become has
+    /// been used.
+    open: Vec<((Ty, Ty), bool)>,
     notes: Vec<String>,
     /// The shapes of the running program's types as the last reload left
     /// them, by name; and whether the type being checked is of those:
@@ -343,36 +386,67 @@ impl Plan<'_> {
         }
     }
 
-    fn check(&mut self, old: Ty, new: Ty) -> Result<(), Misfit> {
+    fn check(&mut self, old: Ty, new: Ty) -> Fate {
         if old == new {
-            return Ok(());
+            return Fate::Converts;
         }
-        if let Some(done) = self.checked.get(&(old, new)) {
+        let pair = (old, new);
+        if let Some(done) = self.checked.get(&pair) {
+            if let Some((_, used)) = self.open.iter_mut().find(|(open, _)| *open == pair) {
+                *used = true;
+            }
             return done.clone();
         }
-        // A recursive type converts if the rest of it does.
-        let before = self.trail.len();
-        self.checked.insert((old, new), Ok(()));
-        let done = self.check_kinds(old, new);
-        if done.is_err() {
+        // A recursive type converts if the rest of it does. What was found
+        // with that is found again, with what becomes of it, when it is
+        // something else.
+        let (before, noted) = (self.trail.len(), self.notes.len());
+        let mut taken = Fate::Converts;
+        let done = loop {
+            self.checked.insert(pair, taken.clone());
+            self.open.push((pair, false));
+            let done = self.check_kinds(old, new);
+            let used = self.open.pop().is_some_and(|(_, used)| used);
+            if done == taken || !used {
+                break done;
+            }
             for pair in self.trail.drain(before..) {
-                if self.checked.get(&pair).is_some_and(Result::is_ok) {
+                if matches!(self.checked.get(&pair), Some(Fate::Converts | Fate::ByValue(_))) {
                     self.checked.remove(&pair);
                 }
             }
-        }
-        self.trail.push((old, new));
-        self.checked.insert((old, new), done.clone());
+            if matches!(done, Fate::Never(_) | Fate::Another(_)) {
+                break done;
+            }
+            self.notes.truncate(noted);
+            taken = done;
+        };
+        self.trail.push(pair);
+        self.checked.insert(pair, done.clone());
         done
     }
 
-    /// Whether a value of `old` becomes one of `new` itself, or as its `some`.
-    fn fits(&mut self, old: Ty, new: Ty) -> Result<(), Misfit> {
+    /// What becomes of a value of `old` as one of `new` itself, or as its
+    /// `some`.
+    fn fits(&mut self, old: Ty, new: Ty) -> Fate {
         match (self.check(old, new), self.types.kind(new)) {
-            (Err(misfit), &TyKind::Option(inner)) if !misfit.refused => {
-                self.check(old, inner).map_err(|inner| if inner.refused { inner } else { misfit })
+            (Fate::Another(why), &TyKind::Option(inner)) => match self.check(old, inner) {
+                Fate::Another(_) => Fate::Another(why),
+                fate => fate,
+            },
+            (fate, _) => fate,
+        }
+    }
+
+    /// What becomes of what may hold a value of `old`, and may not: one that
+    /// holds none loses nothing.
+    fn may_hold(&mut self, old: Ty, new: Ty) -> Fate {
+        match self.check(old, new) {
+            Fate::Never(why) => {
+                self.note(format!("{why}; a frame holding a `{}` stays on the old code", self.types.display(new)));
+                Fate::ByValue(vec![why])
             }
-            (checked, _) => checked,
+            fate => fate,
         }
     }
 
@@ -382,80 +456,92 @@ impl Plan<'_> {
         a == b || self.renamed.get(&a) == Some(&b) || self.renamed.get(&b) == Some(&a)
     }
 
-    fn check_kinds(&mut self, old: Ty, new: Ty) -> Result<(), Misfit> {
+    fn check_kinds(&mut self, old: Ty, new: Ty) -> Fate {
         let types = self.types;
         match (types.kind(old).clone(), types.kind(new).clone()) {
             (TyKind::Adt(a), TyKind::Adt(b)) => {
                 let name = types.display(new);
                 let shape = self.latest.get(&super::adt_name(types, a)).and_then(Value::as_str);
                 let current = std::mem::replace(&mut self.current, shape == Some(super::adt_shape(types, a).as_str()));
-                let checked = self.check_adts(a, b, new, &name);
+                let fate = self.check_adts(a, b, new, &name);
                 self.current = current;
-                checked.map_err(|misfit| Misfit { refused: misfit.refused || self.same(a, b), ..misfit })
+                match fate {
+                    Fate::Another(why) if self.same(a, b) => Fate::Never(why),
+                    fate => fate,
+                }
             }
             (TyKind::Option(a), TyKind::Option(b))
             | (TyKind::Array(a), TyKind::Array(b))
             | (TyKind::Deque(a), TyKind::Deque(b))
-            | (TyKind::Set(a), TyKind::Set(b)) => self.check(a, b),
+            | (TyKind::Set(a), TyKind::Set(b)) => self.may_hold(a, b),
             (TyKind::Map(k, v), TyKind::Map(j, w)) | (TyKind::Result(k, v), TyKind::Result(j, w)) => {
-                self.check(k, j)?;
-                self.check(v, w)
+                self.may_hold(k, j).and(self.may_hold(v, w))
             }
             (TyKind::Tuple(from), TyKind::Tuple(to)) if from.len() == to.len() => {
-                from.iter().zip(&to).try_for_each(|(&a, &b)| self.check(a, b))
+                from.iter().zip(&to).fold(Fate::Converts, |fate, (&a, &b)| fate.and(self.check(a, b)))
             }
             // A value with identity is itself: the reload converts what it
-            // holds in place.
-            (TyKind::Handle(a, x), TyKind::Handle(b, y)) if a == b => self.check(x, y),
+            // holds in place, or is not applied.
+            (TyKind::Handle(a, x), TyKind::Handle(b, y)) if a == b => match self.check(x, y) {
+                Fate::Another(why) => Fate::Another(why),
+                _ => Fate::Converts,
+            },
             // A number converts as `T(x)` does.
-            _ if types.numeric_conversion(old, new).is_some() => Ok(()),
-            _ => Err(another(format!("a `{}` does not convert to a `{}`", types.display(old), types.display(new)))),
+            _ => match types.numeric_conversion(old, new) {
+                Some(false) => Fate::Converts,
+                Some(true) => {
+                    Fate::ByValue(vec![format!("a `{}` may not fit in a `{}`", types.display(old), types.display(new))])
+                }
+                None => {
+                    Fate::Another(format!("a `{}` does not convert to a `{}`", types.display(old), types.display(new)))
+                }
+            },
         }
     }
 
-    /// Whether a nominal type converts to another, by its fields, variants
-    /// or what it wraps.
-    fn check_adts(
-        &mut self,
-        a: crate::types::AdtId,
-        b: crate::types::AdtId,
-        new: Ty,
-        name: &str,
-    ) -> Result<(), Misfit> {
+    /// What becomes of a nominal type's values, by its fields, variants or
+    /// what it wraps.
+    fn check_adts(&mut self, a: crate::types::AdtId, b: crate::types::AdtId, new: Ty, name: &str) -> Fate {
         match (self.types.adt(a).kind.clone(), self.types.adt(b).kind.clone()) {
             (AdtKind::Record(from), AdtKind::Record(to)) => self.fields(name, &from, &to, Some(new)),
-            (AdtKind::Newtype(from), AdtKind::Newtype(to)) => self.fits(from, to).map_err(|misfit| match misfit {
-                Misfit { refused: true, .. } => misfit,
-                _ => another(format!("`{name}` wraps another type now")),
-            }),
+            (AdtKind::Newtype(from), AdtKind::Newtype(to)) => match self.fits(from, to) {
+                Fate::Another(_) => Fate::Another(format!("`{name}` wraps another type now")),
+                fate => fate,
+            },
             (AdtKind::Enum(from), AdtKind::Enum(to)) => {
                 // Trying pairs says nothing; the pairs chosen do.
                 let notes = std::mem::take(&mut self.notes);
-                let found = targets(&from, &to, &mut |a, b| self.payload(name, a, b).is_ok());
+                let found = targets(&from, &to, &mut |a, b| self.payload(name, a, b).kept());
                 self.notes = notes;
+                let mut fate = Fate::Converts;
                 for (variant, target) in from.iter().zip(found) {
+                    let shown = format!("`{name}.{}`", variant.name);
                     let stays = "a frame holding one stays on the old code";
-                    match target.map(|t| &to[t]) {
-                        None => self.note(format!("`{name}.{}` is gone: {stays}", variant.name)),
-                        Some(now) if now.name != variant.name => {
-                            self.note(format!("`{name}.{}` is `{}` now", variant.name, now.name));
-                            let _ = self.payload(name, &variant.payload, &now.payload);
-                        }
-                        Some(now) => match self.payload(name, &variant.payload, &now.payload) {
-                            Ok(()) => {}
-                            // Said of the type that does not convert, as this
-                            // one may be the same.
-                            Err(Misfit { why, refused: true }) => self.note(format!(
-                                "{why}; a frame holding a `{name}.{}` stays on the old code",
-                                variant.name
-                            )),
-                            Err(_) => self.note(format!("`{name}.{}` carries something else: {stays}", variant.name)),
-                        },
+                    let Some(now) = target.map(|t| &to[t]) else {
+                        self.note(format!("{shown} is gone: {stays}"));
+                        fate = fate.and(Fate::ByValue(vec![format!("{shown} is gone")]));
+                        continue;
+                    };
+                    if now.name != variant.name {
+                        self.note(format!("{shown} is `{}` now", now.name));
                     }
+                    fate = fate.and(match self.payload(name, &variant.payload, &now.payload) {
+                        // Said of the type that does not convert, as this one
+                        // may be the same.
+                        Fate::Never(why) => {
+                            self.note(format!("{why}; a frame holding a {shown} stays on the old code"));
+                            Fate::ByValue(vec![why])
+                        }
+                        Fate::Another(_) => {
+                            self.note(format!("{shown} carries something else: {stays}"));
+                            Fate::ByValue(vec![format!("{shown} carries something else")])
+                        }
+                        fate => fate,
+                    });
                 }
-                Ok(())
+                fate
             }
-            _ => Err(another(format!("`{name}` is another kind of type now"))),
+            _ => Fate::Another(format!("`{name}` is another kind of type now")),
         }
     }
 
@@ -463,38 +549,41 @@ impl Plan<'_> {
     /// converts keep their values, and the new ones, and those of another
     /// type, get their defaults, a record's, or the empty value of their
     /// type.
-    fn fields(&mut self, name: &str, from: &[Field], to: &[Field], record: Option<Ty>) -> Result<(), Misfit> {
+    fn fields(&mut self, name: &str, from: &[Field], to: &[Field], record: Option<Ty>) -> Fate {
         // What a closure captures is its own business; the types of the
         // values it captures are not.
         let notes = std::mem::take(&mut self.notes);
         let checked = self.record_fields(name, from, to, record);
         let made = std::mem::replace(&mut self.notes, notes);
         // Nothing becomes of the values of one that does not convert.
-        if checked.is_ok() {
+        if matches!(checked, Fate::Converts | Fate::ByValue(_)) {
             self.notes.extend(made.into_iter().filter(|note| !note.starts_with("`closure")));
         }
         checked
     }
 
-    fn record_fields(&mut self, name: &str, from: &[Field], to: &[Field], record: Option<Ty>) -> Result<(), Misfit> {
+    fn record_fields(&mut self, name: &str, from: &[Field], to: &[Field], record: Option<Ty>) -> Fate {
         // A field whose value may not be lost is renamed no less.
-        let found = sources(from, to, &mut |a, b| self.fits(a, b).map_or_else(|misfit| misfit.refused, |()| true));
+        let found = sources(from, to, &mut |a, b| self.fits(a, b).kept());
+        let mut fate = Fate::Converts;
         for (index, (field, source)) in to.iter().zip(&found).enumerate() {
             let default = record.and_then(|record| self.defaults.given(self.types, record, index));
-            let kept = match source.map(|i| self.fits(from[i].ty, field.ty)) {
-                Some(Err(misfit)) if misfit.refused => return Err(misfit),
-                fits => fits.is_some_and(|fits| fits.is_ok()),
-            };
+            let value = source.map(|i| self.fits(from[i].ty, field.ty)).filter(Fate::kept);
+            let kept = value.is_some();
+            fate = fate.and(value.unwrap_or(Fate::Converts));
+            if matches!(fate, Fate::Never(_)) {
+                return fate;
+            }
             if !kept && default.is_some_and(|default| crate::hir::holds_function(&mut default.clone())) {
                 let change = if source.is_some() { "has another type" } else { "is new" };
                 let instead = match empty_text(self.types, field.ty) {
                     Some(empty) => format!(", or leave out its default, and they get {empty}"),
                     None => String::new(),
                 };
-                return Err(another(format!(
+                return Fate::Another(format!(
                     "`{name}.{}` {change} and its default holds a function, which the values alive cannot be given: start the program again{instead}",
                     field.name
-                )));
+                ));
             }
             let empty = match default {
                 Some(_) => Some("its default".to_string()),
@@ -525,10 +614,10 @@ impl Plan<'_> {
                         self.note(format!("`{name}.{}` has another type: values alive get {empty}", field.name))
                     }
                     None => {
-                        return Err(another(format!(
+                        return Fate::Another(format!(
                             "`{name}.{}` has another type, which has no empty value to start with",
                             field.name
-                        )));
+                        ));
                     }
                 },
                 None => match empty {
@@ -540,10 +629,10 @@ impl Plan<'_> {
                             TyKind::Fn(..) => format!("make it `({shown})?`, or start the program again"),
                             _ => format!("give it a default, `{}: {shown} = ...`, or make it `{shown}?`", field.name),
                         };
-                        return Err(another(format!(
+                        return Fate::Another(format!(
                             "`{name}.{}` is new and `{shown}` has no empty value to start with: {instead}",
                             field.name
-                        )));
+                        ));
                     }
                 },
             }
@@ -553,7 +642,7 @@ impl Plan<'_> {
                 self.note(format!("`{name}.{}` is gone", field.name));
             }
         }
-        Ok(())
+        fate
     }
 
     /// Whether a value of `old` becomes one of a type of another name, as a
@@ -564,22 +653,17 @@ impl Plan<'_> {
         before != now && !matches!(*self.types.kind(new), TyKind::Option(inner) if before == self.types.display(inner))
     }
 
-    /// Whether a variant's payload converts.
-    fn payload(&mut self, name: &str, from: &Payload, to: &Payload) -> Result<(), Misfit> {
+    /// What becomes of a variant's payload.
+    fn payload(&mut self, name: &str, from: &Payload, to: &Payload) -> Fate {
         match (from, to) {
-            (Payload::Unit, Payload::Unit) => Ok(()),
+            (Payload::Unit, Payload::Unit) => Fate::Converts,
             (Payload::Tuple(a), Payload::Tuple(b)) if a.len() == b.len() => {
-                a.iter().zip(b).try_for_each(|(&x, &y)| self.fits(x, y))
+                a.iter().zip(b).fold(Fate::Converts, |fate, (&x, &y)| fate.and(self.fits(x, y)))
             }
             (Payload::Record(a), Payload::Record(b)) => self.fields(name, a, b, None),
-            _ => Err(another(format!("`{name}` carries something else"))),
+            _ => Fate::Another(format!("`{name}` carries something else")),
         }
     }
-}
-
-/// A misfit of two types that are not the same one.
-fn another(why: String) -> Misfit {
-    Misfit { why, refused: false }
 }
 
 /// Which old field each new field takes its value from: the one of its
@@ -650,7 +734,7 @@ fn empty_text(types: &Types, ty: Ty) -> Option<String> {
 /// The conversion functions, written as the checker writes a program.
 struct Generate<'a> {
     program: &'a mut Program,
-    checked: HashMap<(Ty, Ty), Result<(), Misfit>>,
+    checked: HashMap<(Ty, Ty), Fate>,
     memo: HashMap<(Ty, Ty), FnId>,
 }
 
@@ -676,14 +760,19 @@ fn pattern(kind: PatKind, ty: Ty) -> Pattern {
 }
 
 impl Generate<'_> {
+    /// Whether the plan has a conversion of `old` to `new`, which gives
+    /// `none` for a value that does not convert.
     fn converts(&self, old: Ty, new: Ty) -> bool {
-        old == new || self.checked.get(&(old, new)).is_some_and(Result::is_ok)
+        old == new || self.checked.get(&(old, new)).is_some_and(Fate::kept)
     }
 
     /// The function that converts a value of `old` to `new`, or gives `none`.
     fn function(&mut self, old: Ty, new: Ty) -> FnId {
         if let Some(&id) = self.memo.get(&(old, new)) {
             return id;
+        }
+        if matches!(self.checked.get(&(old, new)), Some(Fate::Never(_))) {
+            return self.refusal(old, new);
         }
         self.written(old, new, &mut |this, body, value| this.convert(body, value, old, new))
     }
@@ -1010,20 +1099,11 @@ impl Generate<'_> {
     /// and those of another type getting empty values.
     fn record_fits(&self, from: &Payload, to: &[Field]) -> bool {
         let Payload::Record(from) = from else { return false };
-        // As the plan does, a field whose value may not be lost is renamed no less.
-        let found = sources(from, to, &mut |a, b| self.fits(a, b) || self.refused(a, b));
-        to.iter().zip(found).all(|(field, source)| match source.map(|i| from[i].ty) {
-            Some(old) if self.fits(old, field.ty) => true,
-            Some(old) if self.refused(old, field.ty) => false,
-            _ => empty_text(&self.program.types, field.ty).is_some(),
+        let found = sources(from, to, &mut |a, b| self.fits(a, b));
+        to.iter().zip(found).all(|(field, source)| {
+            source.is_some_and(|i| self.fits(from[i].ty, field.ty))
+                || empty_text(&self.program.types, field.ty).is_some()
         })
-    }
-
-    /// Whether nothing stands for a value of `old` where the new code has
-    /// one of `new`.
-    fn refused(&self, old: Ty, new: Ty) -> bool {
-        let refused = |new: Ty| matches!(self.checked.get(&(old, new)), Some(Err(misfit)) if misfit.refused);
-        refused(new) || matches!(*self.program.types.kind(new), TyKind::Option(inner) if refused(inner))
     }
 
     /// A new collection of the converted items of `old`.
