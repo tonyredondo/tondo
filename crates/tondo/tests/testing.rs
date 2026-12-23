@@ -4864,6 +4864,30 @@ test stops {
     }
 }
 
+/// A deadline waits for a statement of SQLite in an order of the tasks: the
+/// clock of the order does not go on to it while SQLite works.
+#[test]
+fn an_order_ends_the_statements_of_sqlite() {
+    let tests = "import std.sql
+import std.time
+
+test inTime {
+    let db = sql.open(\"sqlite::memory:\")?
+    defer db.close()
+    let done = within time.seconds(3600) {
+        let count = db.queryOne[Int](\"WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 20000) SELECT count(*) FROM n\")?
+        assert(count == 20000)
+    }
+    assert(done.isOk())
+}
+";
+    let dir = project("sqlite-in-an-order", tests);
+    for orders in ["all", "20"] {
+        let (stdout, stderr, status) = tondo(&dir, &["test", "--schedules", orders]);
+        assert_eq!(status, 0, "{orders}: {stdout}{stderr}");
+    }
+}
+
 /// `--schedules` widens the windows the system leaves between two steps
 /// another task sees: a client that calls a Unix socket once its file is
 /// there, which happens a moment before the server listens, is refused in

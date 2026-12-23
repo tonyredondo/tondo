@@ -80,6 +80,92 @@ fn late(db: sql.Database): !sql.SqlError {
     _ = db.execute("DELETE FROM t WHERE x = 3")?
 }
 
+// A text stopped in a query, inside a transaction that it began, leaves none
+// open, as SQLite by itself would: what is written next on the connection, by
+// who knows nothing of it, stays.
+fn ownTransaction(db: sql.Database): !sql.SqlError {
+    let text =
+        within time.milliseconds(20) {
+            db.execute(
+                "BEGIN; INSERT INTO t VALUES (3); WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n WHERE x < 0; COMMIT",
+            )
+        }
+    _ = db.execute("INSERT INTO t VALUES (10)")?
+    db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("DELETE FROM t WHERE x = 10")?
+        },
+    )?
+    console.println("a text with its own transaction: {text.isErr()}, {rows(db)?}")
+}
+
+// In a `defer`, a cancel stops nothing, whether it comes before the write or
+// as it runs, and the deadline of the cleanup's own `within` does.
+fn cleanups(db: sql.Database): !sql.SqlError {
+    let (started, ready) = channel[Unit](1)
+    var watched = db
+    let told = started.copy()
+    watched.use(
+        (statement, next) {
+            if statement.text.contains("RECURSIVE") {
+                told.send(())
+            }
+            next(statement)?
+        },
+    )
+    let meanwhile = spawn cleansUp(watched, 11)
+    _ = ready.receive()
+    meanwhile.cancel()
+    let before = spawn waits(db, started)
+    _ = ready.receive()
+    before.cancel()
+    console.println("cancelled as a defer writes, and before: {rows(db)?}")
+    _ = db.execute("DELETE FROM t WHERE x > 10")?
+    let bounded = spawn cleansInTime(watched)
+    _ = ready.receive()
+    bounded.cancel()
+    let nested = spawn cleansDeeper(watched)
+    _ = ready.receive()
+    nested.cancel()
+    console.println("a defer past its deadline, and one inside it: {rows(db)?}")
+}
+
+fn cleansUp(db: sql.Database, x: Int) {
+    defer {
+        _ = db.execute(
+            "INSERT INTO t WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 300000) SELECT {x} FROM n WHERE x = 300000",
+        )
+    }
+}
+
+fn waits(db: sql.Database, started: Sender[Unit]) {
+    defer cleansUp(db, 12)
+    started.send(())
+    let (_never, nothing) = channel[Unit](1)
+    _ = nothing.receive()
+}
+
+fn cleansInTime(db: sql.Database) {
+    defer {
+        let write = within time.milliseconds(20) { endlessWrite(db) }
+        assert(write.isErr())
+    }
+}
+
+// The time of a cleanup is that of what it calls too, in its `defer`s.
+fn cleansDeeper(db: sql.Database) {
+    defer {
+        let done = within time.milliseconds(20) { endsWriting(db) }
+        assert(done.isErr())
+    }
+}
+
+fn endsWriting(db: sql.Database) {
+    defer {
+        _ = endlessWrite(db)
+    }
+}
+
 fn inside(db: sql.Database): !sql.SqlError {
     // A query that is interrupted leaves the transaction open.
     db.transaction(
@@ -176,6 +262,8 @@ fn main(): !sql.SqlError {
     _ = db.execute("INSERT INTO t VALUES (1)")?
     cancelled(db)?
     late(db)?
+    ownTransaction(db)?
+    cleanups(db)?
     inside(db)?
     alarmed(db)?
 }
@@ -185,9 +273,13 @@ fn main(): !sql.SqlError {
 // expect-stdout: a query past its deadline: true
 // expect-stdout: a write past its deadline: true, [1]
 // expect-stdout: a text past its deadline: true, false
+// expect-stdout: a text with its own transaction: true, [1]
+// expect-stdout: cancelled as a defer writes, and before: [1, 11, 12]
+// expect-stdout: a defer past its deadline, and one inside it: [1]
 // expect-stdout: in a transaction: true, [1, 5, 6]
 // expect-stdout: it committed: [1, 5, 6]
 // expect-stdout: Other: the database already ended the transaction, [1, 5, 6]
 // expect-stdout: Other: the database already ended the transaction, [1, 5, 6]
 // expect-stdout: a task that panics: true, [1, 5, 6]
 // expect-no-replay: a recorded run makes the host's calls on its one thread, where nothing interrupts them
+// expect-no-schedule: in an order of the tasks a statement runs to its end, which these queries do not have

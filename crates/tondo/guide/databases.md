@@ -87,9 +87,12 @@ fn transfer(db: sql.Database, from: Int, to: Int, amount: Int): !sql.SqlError {
   an in-memory SQLite database loses its only connection, open a new
   database. The old handle keeps reporting `ErrorKind.Connection`.
 - A cancel or a deadline stops a statement that SQLite is running, and the
-  connection goes on. What a write had done is undone, but in a text of
-  several statements those that ended stay. The wait for another
-  connection's lock is not stopped: it takes up to five seconds.
+  connection goes on. What a write had done is undone. In a text of
+  several statements, those that ended stay, unless a transaction holds
+  them: one that the text began is rolled back, and so is all of the one
+  around a write that is stopped. In a `defer`, only a `within` inside it
+  stops a statement. The wait for another connection's lock is not
+  stopped: it takes up to five seconds.
 - The database can end the transaction before the closure does: SQLite
   with `OR ROLLBACK`, a trigger's `RAISE(ROLLBACK, ...)` or a write stopped
   by a `within` in the closure, inside a nested transaction too, MySQL on a

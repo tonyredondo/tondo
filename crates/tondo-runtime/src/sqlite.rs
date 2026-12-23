@@ -305,11 +305,18 @@ pub unsafe extern "C" fn tondo_rt_sqlite_run(
         connection.answer = (number, None);
         connection.runs.starts(number);
         connection.ended.set(false);
+        let none_open = connection.db.is_autocommit();
         let done = match batch != 0 {
             true => connection.batch(&sql).map(|done| outcome(done, &[], 0, Vec::new())),
             false => single(connection, &sql, &parameters, first_only != 0),
         };
         connection.runs.ends();
+        // A text that was stopped or failed after a BEGIN of its own leaves
+        // that transaction to nobody: what others write next on the
+        // connection would be lost with it.
+        if done.is_err() && none_open && !connection.db.is_autocommit() {
+            _ = connection.db.execute_batch("ROLLBACK");
+        }
         connection.answer.1 = Some(done.is_ok());
         done.unwrap_or_else(|error| refused(&error, &sql))
     };

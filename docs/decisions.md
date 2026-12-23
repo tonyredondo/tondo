@@ -16828,10 +16828,10 @@ only when the report goes out has changed.
 
 ## A cancel interrupts SQLite
 
-Decision 481. A cancel, a deadline or a `recover`'s alarm did nothing to a statement that
-SQLite was running: the task waited for its end, which an unbounded
-recursive query never reaches. It asks SQLite to stop now, and still waits
-until it has. The connection is what the task's cleanups use next, as a
+Decision 481. A cancel, a deadline or a `recover`'s alarm did nothing to a
+statement that SQLite was running: the task waited for its end, which an
+unbounded recursive query never reaches. It asks SQLite to stop now, and still
+waits until it has. The connection is what the task's cleanups use next, as a
 transaction's rollback, and a database in memory has only that one.
 
 SQLite interrupts a connection and not a statement, so a request that comes
@@ -16844,9 +16844,14 @@ interrupt with no statement running is nothing.
 
 `BEGIN`, `COMMIT`, `ROLLBACK` and a savepoint's statements are never asked
 to stop: they are short, and what became of them matters more than when they
-end. The same words in a statement of the program's may be. What the library
-believes of a transaction after any statement is what the connection says of
-it, not what the text was.
+end. The same words in a statement of the program's may be. Inside
+`transaction`, what the library believes of it after a statement is what the
+connection says, not what the text was. Outside, a text that began a
+transaction of its own and was stopped before its end leaves it open, and what
+others wrote next on that connection would be lost with it. So a run that
+found none open, did not do all it was asked and leaves one rolls it back
+before it gives the connection up. A text that ends well and leaves one open
+did what it says.
 
 An interrupted query leaves its transaction open. An interrupted write makes
 SQLite roll back the whole transaction, past its savepoints. That is the
@@ -16866,11 +16871,23 @@ between two runs of the same compiler. A statement goes to a thread of the
 host and back, and both sides switch the same number of times, 4.04 for an
 empty transaction and 2.02 for an `INSERT`: the change adds no wake.
 
-Two waits are left. A statement in a `defer` of a task already cancelled
-runs whole, as every wait there does, so one with no end needs a `within`.
-The wait for another connection's lock lasts up to its five seconds, in
-[what is pending](pending.md). A recorded run or a replay makes the calls of
-the system on its one thread, and nothing interrupts them there.
+In a `defer` a statement runs whole, whether the cancel came before it or
+comes as it runs: what a cleanup writes must not depend on which was first.
+Only the deadline of a `within` entered in a `defer` stops it, so a statement
+with no end needs one there. A deadline or a cancel from outside does not. The
+grace that such a `within` gives its task says which is which (11.11); a
+statement gives none of its own, so what it did leaves a program that ends no
+time.
+
+In an order of the tasks, as `--schedules` explores, a statement runs whole
+too. The clock of such a run is not the system's, and it went on to the
+deadline while SQLite worked, so that no statement in a `within` ended, and a
+seed gave more than one result.
+
+Two waits are left. The wait for another connection's lock lasts up to its five
+seconds, in [what is pending](pending.md). A recorded run, its replay and an
+explored order wait for the end of a statement as before, and one with no end
+hangs them.
 
 This replaces "Cancellation cannot interrupt SQLite's own calls" of "A
 transaction lends its connection for one callback". sql_interrupt.to holds

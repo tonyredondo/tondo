@@ -68,6 +68,13 @@ pub(crate) fn within_starts(task: &mut Task, level: usize) {
     }
 }
 
+/// Whether the running task is in a `defer`, and in no `within` that one
+/// entered, whose deadline would say how long the cleanup may take: work that
+/// a cancel could stop is then done whole.
+pub(crate) fn cleans_whole() -> bool {
+    unsafe { current().as_ref() }.is_some_and(|task| task.deferring > 0 && task.grace.is_none())
+}
+
 /// The `within` at `level` ended, and the grace it gave with it.
 pub(crate) fn within_ends(task: &mut Task, level: usize) {
     if let Some((_, former)) = task.withins.get_mut(level).and_then(|within| within.gave.take()) {

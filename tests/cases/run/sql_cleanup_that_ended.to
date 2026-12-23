@@ -1,0 +1,43 @@
+// A statement of SQLite in a `within` of a cleanup that ended well before a
+// panic leaves the program no time as it ends (language 11.11): it ends five
+// seconds after the panic, with a task that computes on, and not after the
+// half hour that the cleanup had.
+import std.console
+import std.sql
+import std.time
+
+/// Computes, with no wait that a cancellation could end: time is what is
+/// under test. Only so long that the case fails, rather than hangs, when
+/// nothing ends the program.
+fn computes(started: Sender[Unit]) {
+    started.send(())
+    let from = time.now()
+    var turns = 0
+    for from.elapsed() < time.seconds(60) {
+        for n in 0..200_000 {
+            turns = (turns + n) % 1_000_003
+        }
+    }
+    console.println("nothing ended the program, {turns}")
+}
+
+fn cleans(db: sql.Database) {
+    defer {
+        _ = within time.minutes(30) { db.execute("INSERT INTO t VALUES (1)") }
+    }
+}
+
+fn main(): !sql.SqlError {
+    let db = sql.open("sqlite::memory:")?
+    _ = db.execute("CREATE TABLE t (x INTEGER)")?
+    cleans(db)
+    console.println("{db.query[Int]("SELECT x FROM t")?}")
+    let (started, starts) = channel[Unit](1)
+    spawn detached computes(started)
+    _ = starts.receive()
+    panic("the end")
+}
+
+// expect-panic: P0008
+// expect-stdout: [1]
+// expect-no-replay: the end cuts a task as it computes, which its recording does not say

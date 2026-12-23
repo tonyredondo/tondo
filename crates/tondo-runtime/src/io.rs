@@ -147,13 +147,18 @@ struct Ending<R> {
 /// `host_cancellable` does, whether the work saw the request or had done
 /// all it was asked: the caller learns that from what it worked on.
 ///
-/// In a `defer` of a task cancelled before, whose waits end at once, the
-/// work runs whole, as that of `host` does.
+/// In a `defer` the work runs whole, as that of `host` does, whether the
+/// cancel came before it or comes meanwhile: a cleanup does not depend on
+/// which was first. Only the deadline of a `within` of the `defer` stops it.
+///
+/// It runs whole too in a recorded run and its replay, whose one thread
+/// makes the call, and in an order of the tasks, whose clock would go on to
+/// the deadline while the work runs, and which would not be the same twice.
 pub(crate) fn host_stopped<R: Send + 'static>(
     job: impl FnOnce() -> R + Send + 'static,
     stop: impl FnOnce(),
 ) -> Option<R> {
-    if current().is_null() || super::replay::on() || (super::tasks::cancelled() && !super::tasks::stops()) {
+    if current().is_null() || super::replay::on() || super::tasks::deterministic() || super::tasks::cleans_whole() {
         return Some(host(true, job));
     }
     let ending = Arc::new(Mutex::new(Ending { value: None, asked: None }));
