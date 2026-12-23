@@ -1175,12 +1175,14 @@ renamed keeping its values; reload says what it did to them. Closures follow
 too, when another closure comes before them or what they capture changes
 shape; one that captures now what it did not, by its name, has no value for
 it and goes on with its old code. What a `Ref`, a channel or a `Mutex` holds converts once, in place,
-while every task stops at a statement: a task waiting for a channel, a lock
+while every task stops where a statement starts: a task waiting for a channel, a lock
 or a line starts that statement again with the new code. Reload refuses, and
 `--watch` starts the program again, when a statement may still use what they
 hold with the old code after a wait it cannot end, as reading a file or a
 spawn's wait for a place, or when a task holds the lock; write such a wait
-in a `let` statement of its own. A value kept in a task or a `std.sync`
+in a `let` statement of its own. It refuses too when a call, a closure or a
+function taken as a value that cannot move would read them later, and says
+which and why. A value kept in a task or a `std.sync`
 collection does not convert. Old code is never freed, and a call that moves
 leaves its old frame below it: each reload takes a little memory, and each
 move one frame of stack, which only reloading in the middle of very deep

@@ -21,6 +21,13 @@ pub(super) struct Moves {
     pub again: Vec<String>,
     /// What a frame may bring to the new code given away.
     pub gone: Vec<Gone>,
+    /// The sites of the old code whose frames move, each with why one may
+    /// stay for the values it has.
+    pub moving: HashMap<i64, Option<String>>,
+    /// Why the frames at others stay, and those of the functions, by
+    /// identity, that the new code has nothing for.
+    pub staying: HashMap<i64, String>,
+    pub unmatched: HashMap<String, String>,
 }
 
 /// A binding, a parameter or a capture, by its function's identity and its
@@ -131,6 +138,7 @@ pub(super) fn moves(
     let mut wanted = super::CatchUps::new();
     let mut again = Vec::new();
     let mut gone = Vec::new();
+    let (mut moving, mut staying, mut unmatched) = (HashMap::new(), HashMap::new(), HashMap::new());
     // Frames move to the same function, or to the one a function whose
     // signature reaches a type of another shape is now, of the same name
     // and signature, with their parameters converted.
@@ -175,7 +183,10 @@ pub(super) fn moves(
                 }
                 pairs.push((entry, target.as_str(), plan))
             }
-            Err(why) => stays.push(format!("frames of `{}` finish on the old code: {why}", shown(identity))),
+            Err(why) => {
+                stays.push(format!("frames of `{}` finish on the old code: {why}", shown(identity)));
+                unmatched.insert(identity.clone(), why);
+            }
         }
     }
     for (before, target, passed) in pairs {
@@ -271,6 +282,7 @@ pub(super) fn moves(
                 };
                 let reason = format!("running {what} again may wait, and nothing there sees a wait cut short");
                 let line = after["top"].as_u64().unwrap_or(0) + target["line"].as_u64().unwrap_or(0);
+                staying.insert(site, reason.clone());
                 match reasons.iter_mut().find(|(r, _)| *r == reason) {
                     Some((_, lines)) => lines.push(line),
                     None => reasons.push((reason, vec![line])),
@@ -322,11 +334,16 @@ pub(super) fn moves(
                     }
                     let taken = taken_gone(point, target, &paths, &running.bindings);
                     gone.extend(taken.into_iter().map(|key| (identity.to_string(), key)));
+                    let params = passed.params.iter().filter_map(|p| p.conversion.as_ref()).map(|(index, _)| *index);
+                    let run = conversions.iter().filter(|(.., spent, _)| !spent);
+                    let mut converted = run.map(|(_, _, index, ..)| *index as usize).chain(params);
+                    moving.insert(site, converted.find_map(|index| migrations.doubts.get(&index).cloned()));
                     let word = |key: &str| target[key].as_u64().unwrap_or(0) as u32;
                     entries.push((site, slot, word("point"), word("size"), copies, conversions, passed.clone()));
                     // `passed` is what the frame's call of the new code takes.
                 }
                 Err(reason) => {
+                    staying.insert(site, reason.clone());
                     let line = after["top"].as_u64().unwrap_or(0) + target["line"].as_u64().unwrap_or(0);
                     match reasons.iter_mut().find(|(r, _)| *r == reason) {
                         Some((_, lines)) => lines.push(line),
@@ -403,7 +420,7 @@ pub(super) fn moves(
         });
         write_gone(&mut bytes, &of.flatten().collect::<Vec<_>>());
     }
-    Moves { bytes, count, stays, stay_lines, wanted, again, gone }
+    Moves { bytes, count, stays, stay_lines, wanted, again, gone, moving, staying, unmatched }
 }
 
 /// The bindings a frame at `old` passed that must run again to move to
@@ -916,6 +933,8 @@ pub(super) struct Migrations {
     pub refused: HashMap<String, String>,
     /// The conversions back, from a new type to the old, that lose nothing.
     pub backs: HashMap<(String, String), usize>,
+    /// Of `conversions`, those that give `none` for some values, and why.
+    pub doubts: HashMap<usize, String>,
     /// The types of `conversions` whose values have identity: one is itself,
     /// as what it holds converts in place.
     pub handles: HashSet<(String, String)>,

@@ -483,7 +483,7 @@ impl Rt {
             Rt::KeepRegisters => ("tondo_rt_keep_registers", &[], &[]),
             Rt::KeepNumbers => ("tondo_rt_keep_numbers", &[I64], &[]),
             Rt::MetricsWatch => ("tondo_rt_metrics_watch", &[I64], &[]),
-            Rt::DebugLine => ("tondo_rt_debug_line", &[I64, I64, I64], &[I8]),
+            Rt::DebugLine => ("tondo_rt_debug_line", &[I64, I64, I64, I8], &[I8]),
             Rt::DebugFailed => ("tondo_rt_debug_failed", &[I64, I64, I64, I64, I64, I64], &[]),
             Rt::DebugReturned => ("tondo_rt_debug_returned", &[I64, I64, I64], &[]),
             Rt::DebugState => ("tondo_rt_debug_state", &[I64, I8], &[I64]),

@@ -15625,6 +15625,33 @@ Running the `let` again was the other way out, as a reload does for a
 binding the old code lacks. It would make a second channel or a second
 task that the rest of the program does not know.
 
+## No old code reads what a reload converted
+
+A reload converts in place what a `Ref`, a channel, a context or a
+`std.sync` value holds, and code of before the change that goes on would
+read it with the layout it had. The reload was refused only for the rest of
+the statement where a task waits. It is refused now for whatever may go on:
+a frame that stays, for any reason that the report gives, a closure or a
+function taken as a value that is nothing in the new code, and what these
+call. Each says its place and its reason.
+
+What a frame may do is known by its value for some, as one whose variant
+is gone: that counts as old code too. The runtime could look at the values
+instead, but it would ask every frame of every task for what it holds, with
+the program stopped, to allow a few reloads more.
+
+A task that runs stops for this where a statement starts. It stopped at any
+line, in the middle of a statement of several lines too, whose rest then read
+the new values with the old code.
+
+A function that only calls by its name reach, and that the change takes
+out, is no reason: with no frame of it alive and no old code that calls it,
+nobody runs it again. Deleting a helper beside a change of the type it takes
+is an everyday edit.
+
+Refusing costs a restart, which `--watch` does by itself. Reading a value
+with another's layout gives numbers that look right.
+
 ## A constant is evaluated where it is declared, whatever it is inside
 
 A tuple, record, variant or collection is a constant when its parts are

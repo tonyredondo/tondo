@@ -637,9 +637,10 @@ fn commit(staged: Vec<Staged>, held: &[Held]) {
 }
 
 /// While a reload stops every task at a statement: the tasks there, each
-/// with the wait it waits in.
+/// with the statement's site and the wait it waits in.
 static BARRIER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static WAITING: std::sync::Mutex<Vec<(u64, std::sync::Arc<super::tasks::Wait>)>> = std::sync::Mutex::new(Vec::new());
+static WAITING: std::sync::Mutex<Vec<(u64, i64, std::sync::Arc<super::tasks::Wait>)>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// Whether a reload stops every task at its next statement.
 pub(crate) fn barrier() -> bool {
@@ -648,16 +649,16 @@ pub(crate) fn barrier() -> bool {
 
 /// At a statement's probe while a reload stops every task: waits there,
 /// leaving its worker to others, until the reload is done.
-pub(crate) fn park() {
+pub(crate) fn park(site: i64) {
     let wait = super::tasks::Wait::new();
-    WAITING.lock().unwrap_or_else(|e| e.into_inner()).push((super::tasks::current_id(), wait.clone()));
+    WAITING.lock().unwrap_or_else(|e| e.into_inner()).push((super::tasks::current_id(), site, wait.clone()));
     if BARRIER.load(Ordering::Acquire) {
         wait.block();
     } else {
         // Let go before it waited: `release` may have claimed the wait.
         wait.leave();
     }
-    WAITING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, w)| !std::sync::Arc::ptr_eq(w, &wait));
+    WAITING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(.., w)| !std::sync::Arc::ptr_eq(w, &wait));
 }
 
 /// `barrier`: every task stops at its next statement, unless it waits or
@@ -702,7 +703,7 @@ pub(crate) fn again(ids: &str) -> String {
 /// `release`: the tasks the barrier stopped go on.
 pub(crate) fn let_go() -> String {
     BARRIER.store(false, Ordering::Release);
-    for (_, wait) in WAITING.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+    for (.., wait) in WAITING.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         if let Some(claim) = wait.claim(0) {
             claim.deliver();
         }
@@ -715,7 +716,7 @@ pub(crate) fn let_go() -> String {
 fn settle(ids: &[u64]) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     while std::time::Instant::now() < deadline {
-        let stopped: Vec<u64> = WAITING.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(id, _)| *id).collect();
+        let stopped: Vec<u64> = WAITING.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(id, ..)| *id).collect();
         if super::tasks::settled() && ids.iter().all(|id| stopped.contains(id)) {
             return;
         }
@@ -726,11 +727,15 @@ fn settle(ids: &[u64]) {
 /// Where each task is: at a statement, waiting, in C, or still running; and
 /// the places of its frames, innermost first.
 fn report() -> String {
-    let stopped: Vec<u64> = WAITING.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(id, _)| *id).collect();
+    let stopped: Vec<(u64, i64)> =
+        WAITING.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(id, site, _)| (*id, *site)).collect();
     let tasks: Vec<String> = super::tasks::snapshot(None)
         .into_iter()
         .map(|shot| {
-            let state = if stopped.contains(&shot.id) { "statement" } else { shot.state };
+            let site = stopped.iter().find(|(id, _)| *id == shot.id).map(|(_, site)| *site);
+            let state = if site.is_some() { "statement" } else { shot.state };
+            // The statement's own site, which tells the version of the code.
+            let site = site.map_or(String::new(), |site| format!("\"site\":{site},"));
             let frames: Vec<String> = shot
                 .stack
                 .iter()
@@ -743,7 +748,7 @@ fn report() -> String {
                     )
                 })
                 .collect();
-            format!("{{\"id\":{},\"state\":\"{state}\",\"frames\":[{}]}}", shot.id, frames.join(","))
+            format!("{{\"id\":{},\"state\":\"{state}\",{site}\"frames\":[{}]}}", shot.id, frames.join(","))
         })
         .collect();
     format!("{{\"tasks\":[{}]}}", tasks.join(","))

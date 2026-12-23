@@ -9,7 +9,7 @@
 mod migrate;
 mod osr;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 /// What codegen needs of a live build, and what it tells of it.
@@ -385,13 +385,51 @@ pub(crate) fn held(types: &crate::types::Types, locals: &[crate::types::Ty], con
     reachable(types, &inner, false).into_iter().map(|id| adt_name(types, crate::types::AdtId(id))).collect()
 }
 
+/// The functions a body calls, by their places in the program, and those it
+/// takes as values: anything may call them, and a closure's is its own.
+pub(crate) fn functions_of(body: &crate::mir::Body) -> (BTreeSet<u32>, BTreeSet<u32>) {
+    let (mut calls, mut values) = (BTreeSet::new(), BTreeSet::new());
+    for statement in body.blocks.iter().flat_map(|block| &block.stmts) {
+        calls.extend(called(statement));
+        if let crate::mir::Statement::Assign(_, rvalue, _) = statement
+            && let crate::mir::Rvalue::FnValue(id) | crate::mir::Rvalue::Callback(id, _) = &**rvalue
+        {
+            values.insert(id.0);
+        }
+    }
+    (calls, values)
+}
+
+/// The function a statement calls, registers as a `defer`, or makes the
+/// body of a task or of a closure.
+fn called(statement: &crate::mir::Statement) -> Option<u32> {
+    use crate::mir::{Rvalue, Statement};
+    match statement {
+        Statement::Assign(_, rvalue, _) => match &**rvalue {
+            Rvalue::Call(crate::hir::Callee::Fn(id), _) | Rvalue::Erase(_, id, _) => Some(id.0),
+            _ => None,
+        },
+        Statement::DeferPush(id, _) => Some(id.0),
+        _ => None,
+    }
+}
+
+/// A call a frame may be in: where it is, the nominal types that the rest of
+/// its statement may reach, the functions it calls there, and the points of
+/// the statements that may follow it.
+type Touched = (crate::source::Span, BTreeSet<String>, BTreeSet<u32>, BTreeSet<u32>);
+
 /// For each call a frame may be in, by where it is: the nominal types that
 /// the rest of its statement, up to where the next starts, may reach through
-/// values with identity, which a reload converts in place.
+/// values with identity, which a reload converts in place, the functions of
+/// the program that it calls, and the points where the next may start. One
+/// that starts in the middle of a line has no probe, `sited`, for its frame
+/// to move at: it goes on with this one.
 pub(crate) fn touches(
     types: &crate::types::Types,
     body: &crate::mir::Body,
-) -> Vec<(crate::source::Span, std::collections::BTreeSet<String>)> {
+    sited: &dyn Fn(u32) -> bool,
+) -> Vec<Touched> {
     use crate::mir::{Rvalue, Statement, Terminator};
     let reached: Vec<Vec<String>> = body.locals.iter().map(|&ty| held(types, &[ty], true)).collect();
     let mut out = Vec::new();
@@ -404,7 +442,7 @@ pub(crate) fn touches(
             ) {
                 continue;
             }
-            let mut names = std::collections::BTreeSet::new();
+            let (mut names, mut after, mut points) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
             let (mut seen, mut next) = (HashSet::new(), vec![(index, at + 1)]);
             while let Some((index, from)) = next.pop() {
                 if !seen.insert((index, from)) {
@@ -413,15 +451,23 @@ pub(crate) fn touches(
                 let block = &body.blocks[index];
                 let mut used = Vec::new();
                 let mut stops = false;
+                // Past one without a probe: its frame does not move there.
+                let mut past = None;
                 for statement in &block.stmts[from..] {
                     if let Statement::Assign(_, rvalue, _) = statement
-                        && matches!(**rvalue, Rvalue::Restart(_))
+                        && let Rvalue::Restart(point) = **rvalue
                     {
+                        match sited(point) {
+                            true => _ = points.insert(point),
+                            false => past = Some(body.points[point as usize].continues),
+                        }
                         stops = true;
                         break;
                     }
                     reaching(statement, &mut used);
+                    after.extend(called(statement));
                 }
+                next.extend(past.map(|block| (block.0 as usize, 0)));
                 if !stops {
                     // What it returns is the caller's, whichever code it runs.
                     if !matches!(block.terminator, Terminator::Return(_)) {
@@ -445,7 +491,7 @@ pub(crate) fn touches(
             for local in used {
                 names.extend(reached[local.0 as usize].iter().cloned());
             }
-            out.push((*span, names));
+            out.push((*span, names, after, points));
         }
     }
     out
@@ -1021,6 +1067,9 @@ fn patch(
                 refusals.insert(build.migrations.len(), format!("{what}: {why}"));
             }
         }
+        if let Some(why) = migrated.doubts.get(&keys) {
+            migrations.doubts.insert(build.migrations.len(), why.clone());
+        }
         migrations.conversions.insert(keys, build.migrations.len());
         build.migrations.push(function);
     }
@@ -1088,7 +1137,8 @@ fn patch(
     // What values with identity hold converts in place, while every task
     // waits at a statement for it.
     let held_now = !build.objects.is_empty();
-    if held_now && let Err(why) = stop_tasks(ask, manifest, &reshaped) {
+    let old = OldCode { manifest, code: &build.code, set: &set, moves: &moves, reshaped: &reshaped };
+    if held_now && let Err(why) = stop_tasks(ask, &old) {
         let _ = std::fs::remove_file(&patch_file);
         let _ = ask("release");
         return Err(why);
@@ -1222,11 +1272,9 @@ type FramePlace = (String, String, u64, u64);
 /// those that wait start their statements again, where they can. A frame
 /// that, before its next statement, may reach a value with identity holding
 /// a type that changed shape, or a task that does not stop, refuses it.
-fn stop_tasks(
-    ask: &mut dyn FnMut(&str) -> Result<serde_json::Value, String>,
-    manifest: &serde_json::Value,
-    reshaped: &[String],
-) -> Result<(), Refused> {
+fn stop_tasks(ask: &mut dyn FnMut(&str) -> Result<serde_json::Value, String>, old: &OldCode) -> Result<(), Refused> {
+    let (manifest, reshaped) = (old.manifest, old.reshaped);
+    old.values()?;
     // Each call a frame may be in, by function and place: what the rest of
     // its statement reaches, and whether a wait there starts its statement
     // again.
@@ -1294,7 +1342,7 @@ fn stop_tasks(
         }
     }
     if again.is_empty() {
-        return Ok(());
+        return old.frames(&report, &place);
     }
     let report = ask(&format!("again {}", again.join(" ")))?;
     for task in report["tasks"].as_array().into_iter().flatten() {
@@ -1304,7 +1352,159 @@ fn stop_tasks(
             return Err(Refused::Restart(format!("{WAITS} {at}{CANNOT}")));
         }
     }
-    Ok(())
+    old.frames(&report, &place)
+}
+
+/// The code of the running program that may go on after a reload that
+/// converts values in place, which it would read with their old layout.
+struct OldCode<'a> {
+    manifest: &'a serde_json::Value,
+    /// The code of the new program, by identity, and that which changes.
+    code: &'a HashMap<String, u64>,
+    set: &'a [String],
+    moves: &'a osr::Moves,
+    reshaped: &'a [String],
+}
+
+impl OldCode<'_> {
+    /// Whether a version of a function is the code that runs after the
+    /// reload too, which reads what it converts as the new code does.
+    fn same(&self, identity: &String, entry: &serde_json::Value) -> bool {
+        let current = self.manifest["points"].get(identity).is_some_and(|now| std::ptr::eq(now, entry));
+        current && self.code.contains_key(identity) && !self.set.contains(identity)
+    }
+
+    /// Why a frame of a version of a function, at a statement of this site,
+    /// may stay on that code.
+    fn stays(&self, identity: &str, site: i64) -> Option<String> {
+        if let Some(doubt) = self.moves.moving.get(&site) {
+            return doubt.clone();
+        }
+        let why = self.moves.staying.get(&site).or_else(|| self.moves.unmatched.get(identity));
+        Some(why.map_or(NOTHING, String::as_str).to_string())
+    }
+
+    /// The points of a version's statements and their sites, the first where
+    /// a call starts.
+    fn sites(entry: &serde_json::Value) -> impl Iterator<Item = (u64, i64)> + '_ {
+        let points = entry["points"].as_array().into_iter().flatten();
+        points.filter_map(|p| Some((p["point"].as_u64()?, p["site"].as_i64()?)))
+    }
+
+    /// Why a call of a function that old code makes may read what the reload
+    /// converted: it is no function of the new program, its frame stays, and
+    /// it, or a function it calls, reaches a type that changed shape.
+    fn starts(&self, identity: &str, seen: &mut HashSet<String>) -> Option<String> {
+        if self.code.contains_key(identity) || !seen.insert(identity.to_string()) {
+            return None;
+        }
+        let (_, entry) = versions(self.manifest).find(|(known, _)| *known == identity)?;
+        let why = match Self::sites(entry).next() {
+            Some((_, site)) => self.stays(identity, site)?,
+            None => NOTHING.to_string(),
+        };
+        self.reads(entry, seen).then_some(why)
+    }
+
+    /// Whether a version's own code, or that of an old function it calls,
+    /// may read what the reload converts.
+    fn reads(&self, entry: &serde_json::Value, seen: &mut HashSet<String>) -> bool {
+        // An earlier `tondo` did not say.
+        let Some(reaches) = entry["reaches"].as_array() else { return true };
+        reaches.iter().any(|t| t.as_str().is_some_and(|t| self.reshaped.iter().any(|r| r == t)))
+            || self.calls(&entry["uses"], seen).is_some()
+    }
+
+    fn calls(&self, uses: &serde_json::Value, seen: &mut HashSet<String>) -> Option<String> {
+        uses.as_array().into_iter().flatten().filter_map(|f| f.as_str()).find_map(|f| self.starts(f, seen))
+    }
+
+    /// Refuses the reload when a closure or a function taken as a value,
+    /// which may be anywhere, would go on with the old code.
+    fn values(&self) -> Result<(), Refused> {
+        let taken = versions(self.manifest)
+            .flat_map(|(_, entry)| entry["takes"].as_array().into_iter().flatten())
+            .filter_map(|f| f.as_str());
+        let closures = versions(self.manifest).map(|(f, _)| f.as_str()).filter(|f| f.starts_with("closure in "));
+        for identity in closures.chain(taken) {
+            if let Some(why) = self.starts(identity, &mut HashSet::new()) {
+                let name = osr::shown_name(identity);
+                let what = match name.strip_prefix("closure in ") {
+                    Some(function) => format!("a closure of `{function}` made before the reload"),
+                    None => format!("`{name}`, which the program took as a value,"),
+                };
+                return Err(goes_on(&what, &why));
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses the reload when a frame would go on with the old code. One
+    /// stopped at a statement goes on from there; one that waits for a call
+    /// to return, with the rest of that statement and then from the next.
+    fn frames(
+        &self,
+        report: &serde_json::Value,
+        place: &dyn Fn(&serde_json::Value) -> FramePlace,
+    ) -> Result<(), Refused> {
+        for task in report["tasks"].as_array().into_iter().flatten() {
+            let site = task["site"].as_i64();
+            for (index, frame) in task["frames"].as_array().into_iter().flatten().enumerate() {
+                let at = place(frame);
+                // Its version, which the site tells; else any of them.
+                let site = site.filter(|&site| {
+                    index == 0 && versions(self.manifest).any(|(_, e)| Self::sites(e).any(|(_, s)| s == site))
+                });
+                let old = versions(self.manifest)
+                    .filter(|(identity, entry)| {
+                        // One without statements has no file either.
+                        osr::shown_name(identity) == at.0
+                            && entry["file"].as_str().is_none_or(|file| file == at.1)
+                            && !self.same(identity, entry)
+                    })
+                    .find_map(|(identity, entry)| self.frame(identity, entry, &at, site));
+                if let Some(why) = old {
+                    return Err(goes_on(&format!("a frame of `{}` ({}:{})", at.0, at.1, at.2), &why));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Why a frame of this version may read what the reload converts, at a
+    /// site, or in a call at a place.
+    fn frame(&self, identity: &str, entry: &serde_json::Value, at: &FramePlace, site: Option<i64>) -> Option<String> {
+        let stays = match site {
+            Some(site) => Self::sites(entry).find(|&(_, s)| s == site).and_then(|_| self.stays(identity, site)),
+            None if Self::sites(entry).next().is_none() => Some(NOTHING.to_string()),
+            None => {
+                let calls = entry["calls"].as_array().into_iter().flatten();
+                let calls: Vec<_> = calls.filter(|call| call["line"] == at.2 && call["column"] == at.3).collect();
+                if let Some(why) = calls.iter().find_map(|call| self.calls(&call["uses"], &mut HashSet::new())) {
+                    return Some(why);
+                }
+                // An earlier `tondo` did not say which may be next, nor does
+                // a place that is no call's.
+                let next = |point: u64| {
+                    calls.is_empty()
+                        || calls
+                            .iter()
+                            .any(|call| call["next"].as_array().is_none_or(|n| n.iter().any(|p| *p == point)))
+                };
+                Self::sites(entry).filter(|&(point, _)| next(point)).find_map(|(_, site)| self.stays(identity, site))
+            }
+        };
+        stays.filter(|_| self.reads(entry, &mut HashSet::new()))
+    }
+}
+
+const NOTHING: &str = "the new code has nothing for it to go on at";
+
+/// The refusal of a reload for `what` stays on the old code.
+fn goes_on(what: &str, why: &str) -> Refused {
+    Refused::Restart(format!(
+        "{what} may go on with the old code, which would read what a `Ref`, a channel, a context or a `std.sync` value of a type that changed shape holds: {why}. Change that, or start the program again"
+    ))
 }
 
 const WAITS: &str = "a task waits at";

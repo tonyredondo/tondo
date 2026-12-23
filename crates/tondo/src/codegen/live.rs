@@ -207,7 +207,22 @@ impl Codegen<'_> {
                 .zip(&body.points)
                 .filter(|(number, point)| point.span != Span::default() && live.layouts.contains_key(&(index, *number)))
                 .collect();
-            let Some(&(_, first)) = placed.first() else { continue };
+            // The functions it calls and those it takes as values, and the
+            // types it reaches in what a reload converts in place: what its
+            // code may read if it goes on after a reload.
+            let (calls, values) = crate::live::functions_of(body);
+            let named = |ids: &std::collections::BTreeSet<u32>| -> Vec<&String> {
+                ids.iter().map(|&id| &live.identities[id as usize]).collect()
+            };
+            let reaches = crate::live::held(self.types, &body.locals, true);
+            let Some(&(_, first)) = placed.first() else {
+                if !(reaches.is_empty() && calls.is_empty() && values.is_empty()) {
+                    let entry =
+                        serde_json::json!({ "reaches": reaches, "uses": named(&calls), "takes": named(&values) });
+                    functions.insert(live.identities[index].clone(), entry);
+                }
+                continue;
+            };
             let lines: Vec<usize> = placed.iter().map(|(_, p)| self.sources.position(p.span.start).1).collect();
             let (top, bottom) = (*lines.iter().min().expect("a point"), *lines.iter().max().expect("a point"));
             let text = &self.sources.file_of(first.span.start).text;
@@ -325,17 +340,25 @@ impl Codegen<'_> {
             // Each call a frame may be in: what the rest of its statement
             // reaches through values with identity, and for a wait, whether
             // its statement can start again.
-            let mut calls: Vec<serde_json::Value> = crate::live::touches(self.types, body)
+            let mut sites: Vec<serde_json::Value> = crate::live::touches(self.types, body, &|point| live.point_sites.contains_key(&(index, point)))
                 .into_iter()
-                .map(|(span, touches)| {
+                .map(|(span, touches, after, next)| {
                     let (_, line, column) = self.sources.position(span.start);
                     let again = body.pauses.iter().find(|(at, _)| *at == span).map(|&(_, again)| again);
-                    serde_json::json!({ "line": line, "column": column, "touches": touches, "again": again })
+                    let mut call =
+                        serde_json::json!({ "line": line, "column": column, "touches": touches, "next": next, "again": again });
+                    if !after.is_empty() {
+                        call["uses"] = serde_json::json!(named(&after));
+                    }
+                    call
                 })
                 .collect();
-            calls.dedup();
+            sites.dedup();
             let entry = serde_json::json!({
-                "calls": calls,
+                "calls": sites,
+                "reaches": reaches,
+                "uses": named(&calls),
+                "takes": named(&values),
                 "file": file,
                 "top": top,
                 "body": [body.name, body.span.start],

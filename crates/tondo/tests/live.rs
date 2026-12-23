@@ -1247,6 +1247,356 @@ fn closures_of_a_line_are_told_apart_by_their_text() {
     server.stop();
 }
 
+/// What a reload says of `source` with `edits` after a first line, and what
+/// the program answers to a second: whether it was applied, first.
+fn reloaded(name: &str, source: &str, first: &str, edits: &[(&str, &str)]) -> (bool, String, String) {
+    let dir = dir(name);
+    let file = dir.join("old.to");
+    std::fs::write(&file, source).unwrap();
+    let mut server = Running::start(&dir, &["run", "old.to", "--live"]);
+    assert_eq!(server.answer("a"), first, "{name}");
+    edits.iter().for_each(|(old, new)| edit(&file, old, new));
+    let (done, said) = reload(&dir, &server.pid());
+    let answer = server.answer("b");
+    server.stop();
+    (done, said, answer)
+}
+
+/// A loop in a function, whose `State` the edits below give a field before
+/// the one it reads.
+const READER: &str = r#"import std.console
+
+type State = { n: Int }
+
+fn next(): String? {
+    console.readLine()
+}
+
+fn kept(state: Ref[State]): Int {
+    state.value.n
+}
+
+fn serve(state: Ref[State]) {
+    defer noted()
+    let all = [state.value.n]
+    for {
+        match next() {
+            some(line) => {
+                let n = state.value.n
+                console.println("{line} {n} {all[0]}")
+            }
+            none => break
+        }
+    }
+}
+
+fn noted() {}
+
+fn main() {
+    let state = Ref(State { n: 7 })
+    serve(state)
+    console.println("end {kept(state)}")
+}
+"#;
+
+type Edits<'a> = &'a [(&'a str, &'a str)];
+
+const WIDER: (&str, &str) = ("type State = { n: Int }", "type State = { k: Int = 5, n: Int }");
+
+/// A statement that waits, which a frame past it cannot run again.
+const WAITS: &str = "    let (_, more) = channel[Int](1)\n    let first = more.receive() ?? 0\n";
+
+/// A frame that goes on with the old code would read a `Ref`'s value, which
+/// the reload converts, with its old layout: the reload is refused, whatever
+/// keeps the frame there, and the program goes on as it was.
+#[test]
+fn a_reload_is_refused_when_a_frame_that_stays_would_read_what_it_converts() {
+    let first = format!("{WAITS}    for {{");
+    let end = "    console.println(\"end {kept(state)}\")\n";
+    let last = format!("{WAITS}{end}    console.println(\"{{first}}\")\n");
+    let whys: [(&str, Edits, &str, &str); 5] = [
+        ("wait", &[("    for {", &first), ("{line} {n}", "{line} {n} {first}")], "serve", "may wait"),
+        ("defer", &[("    defer noted()\n", "")], "serve", "the `defer`s registered there changed"),
+        (
+            "signature",
+            &[
+                ("fn serve(state: Ref[State])", "fn serve(state: Ref[State], by: Int)"),
+                ("serve(state)\n", "serve(state, 1)\n"),
+            ],
+            "serve",
+            "its parameters or result changed",
+        ),
+        ("gone", &[("fn serve(", "fn answer("), ("    serve(state)", "    answer(state)")], "serve", ""),
+        ("caller", &[(end, &last)], "main", "may wait"),
+    ];
+    std::thread::scope(|scope| {
+        for (name, edits, function, why) in whys {
+            scope.spawn(move || {
+                let edits: Vec<_> = [WIDER].iter().chain(edits).copied().collect();
+                let (done, said, answer) = reloaded(&format!("live_old_{name}"), READER, "a 7 7", &edits);
+                let what = format!("a frame of `{function}`");
+                assert!(!done && said.contains(&what) && said.contains(why), "{name}: {said}");
+                assert!(said.contains("may go on with the old code"), "{name}: {said}");
+                assert_eq!(answer, "b 7 7", "{name}");
+            });
+        }
+    });
+}
+
+/// A frame inside a lock, whose value it was lent.
+const IN_A_LOCK: &str = r#"import std.console
+import std.sync
+
+type State = { n: Int }
+
+fn main() {
+    let state = Ref(State { n: 7 })
+    let count = sync.Mutex(0)
+    count.update((seen) {
+        for {
+            match console.readLine() {
+                some(line) => {
+                    seen += 1
+                    let n = state.value.n
+                    console.println("{line} {n} {seen}")
+                }
+                none => break
+            }
+        }
+    })
+}
+"#;
+
+/// A frame that was lent a value stays while it has it, and so does the
+/// reload, when it would read what that converts.
+#[test]
+fn a_reload_is_refused_when_a_frame_inside_a_lock_would_read_what_it_converts() {
+    let (done, said, answer) = reloaded("live_old_lent", IN_A_LOCK, "a 7 1", &[WIDER]);
+    assert!(!done && said.contains("may go on with the old code"), "{said}");
+    assert!(said.contains("it is inside a `lock` or borrows a value there"), "{said}");
+    assert_eq!(answer, "b 7 2");
+}
+
+/// A `defer` that keeps a `Ref`.
+const DEFERRED: &str = r#"import std.console
+
+type State = { n: Int }
+
+fn serve(state: Ref[State]) {
+    defer {
+        console.println("bye {state.value.n}")
+    }
+    for {
+        match console.readLine() {
+            some(line) => {
+                let n = state.value.n
+                console.println("{line} {n}")
+            }
+            none => break
+        }
+    }
+}
+
+fn main() {
+    let state = Ref(State { n: 7 })
+    serve(state)
+}
+"#;
+
+/// A block that `defer` left to run keeps the frame it is of where it is,
+/// when what it captured changed shape: a wait of the frame that starts its
+/// statement again is no way past it.
+#[test]
+fn a_reload_is_refused_when_a_deferred_block_would_read_what_it_converts() {
+    let (done, said, answer) = reloaded("live_old_deferred", DEFERRED, "a 7", &[WIDER]);
+    assert!(!done && said.contains("a frame of `serve`"), "{said}");
+    assert!(said.contains("may go on with the old code"), "{said}");
+    assert_eq!(answer, "b 7");
+}
+
+/// A task that a frame starts, which reads a context.
+const STARTED: &str = r#"import std.console
+
+context Work = {
+    n: Int = 3
+}
+
+fn work(): Int {
+    Work.n
+}
+
+fn noted() {}
+
+fn serve() {
+    defer noted()
+    for {
+        match console.readLine() {
+            some(line) => {
+                let job = spawn work()
+                console.println("{line} {job.wait()}")
+            }
+            none => break
+        }
+    }
+}
+
+fn main() {
+    serve()
+}
+"#;
+
+/// Old code that stays starts its tasks with old code: a body that is gone
+/// would read what the reload converted.
+#[test]
+fn a_reload_is_refused_when_a_task_started_later_would_read_what_it_converts() {
+    let edits = [
+        ("    n: Int = 3", "    k: Int = 5\n    n: Int = 3"),
+        ("    defer noted()\n", ""),
+        ("fn work(", "fn toil("),
+        ("spawn work(", "spawn toil("),
+    ];
+    let (done, said, answer) = reloaded("live_old_started", STARTED, "a 3", &edits);
+    assert!(!done && said.contains("a frame of `serve`"), "{said}");
+    assert!(said.contains("may go on with the old code"), "{said}");
+    assert_eq!(answer, "b 3");
+}
+
+/// Tasks that always run, in a statement of several lines.
+const LINES: &str = r#"import std.console
+import std.sync
+
+type State = { n: Int }
+
+fn reads(state: Ref[State], stopped: sync.Atomic[Bool]): Int {
+    var wrong = 0
+    for not stopped.load() {
+        let sum = state.value.n
+            + state.value.n
+            + state.value.n
+            + state.value.n
+        if sum != 28 {
+            wrong += 1
+        }
+    }
+    wrong
+}
+
+fn main() {
+    let state = Ref(State { n: 7 })
+    let stopped = sync.Atomic(false)
+    let tasks = for _ in 0..8 { spawn reads(state, stopped) }
+    for {
+        let line = console.readLine() ?? "b"
+        if line == "b" {
+            break
+        }
+        console.println("{line} 0")
+    }
+    stopped.store(true)
+    let wrong = tasks.wait().sum()
+    console.println("b {wrong}")
+}
+"#;
+
+/// A task that runs stops for a reload where a statement starts, not where
+/// a line does: the rest of one under way would read with the old code what
+/// the reload converted.
+#[test]
+fn a_reload_stops_a_task_where_a_statement_starts() {
+    let (done, said, answer) = reloaded("live_old_lines", LINES, "a 0", &[WIDER]);
+    assert!(done, "{said}");
+    assert_eq!(answer, "b 0");
+}
+
+/// Where every frame moves, or what stays reads nothing that changed, the
+/// reload is applied: a function that is gone and was only called by its
+/// name is no code that stays, though it takes a `Ref` of what changed.
+#[test]
+fn a_reload_is_applied_when_no_old_code_would_read_what_it_converts() {
+    let edits: [(&str, Edits); 2] = [
+        ("moves", &[]),
+        (
+            "helper",
+            &[("fn kept(state: Ref[State]): Int {\n    state.value.n\n}\n", ""), ("{kept(state)}", "{state.value.n}")],
+        ),
+    ];
+    std::thread::scope(|scope| {
+        for (name, edits) in edits {
+            scope.spawn(move || {
+                let edits: Vec<_> = [WIDER, ("{line} {n}", "{line} new {n}")].iter().chain(edits).copied().collect();
+                let (done, said, answer) = reloaded(&format!("live_all_{name}"), READER, "a 7 7", &edits);
+                assert!(done, "{name}: {said}");
+                assert_eq!(answer, "b new 7 7", "{name}");
+            });
+        }
+    });
+}
+
+/// Code taken as a value: closures and a function by its name.
+const TAKEN: &str = r#"import std.console
+
+type State = { n: Int }
+
+context Work = {
+    n: Int = 3
+}
+
+fn read(state: Ref[State]): Int {
+    state.value.n
+}
+
+fn main() {
+    let state = Ref(State { n: 7 })
+    let by: Array[fn(Ref[State]): Int] = [read]
+    let all: Array[fn(): Int] = [() => state.value.n, () => Work.n]
+    for {
+        match console.readLine() {
+            some(line) => {
+                let shown = "{(by[0])(state)} {(all[0])()} {(all[1])()}"
+                console.println("{line} {shown}")
+            }
+            none => break
+        }
+    }
+}
+"#;
+
+/// A closure or a function taken as a value may be anywhere: with no code of
+/// its own in the new program, it would go on with the old one.
+#[test]
+fn a_reload_is_refused_when_a_function_s_value_would_read_what_it_converts() {
+    let whys: [(&str, Edits, &str); 3] = [
+        (
+            "function",
+            &[WIDER, ("fn read(", "fn peek("), ("= [read]", "= [peek]")],
+            "`read`, which the program took as a value,",
+        ),
+        (
+            "closure",
+            &[WIDER, ("[() => state.value.n, () => Work.n]", "[() => Work.n]"), (" {(all[1])()}", "")],
+            "a closure of `main` made before the reload",
+        ),
+        (
+            "context",
+            &[
+                ("    n: Int = 3", "    k: Int = 5\n    n: Int = 3"),
+                ("[() => state.value.n, () => Work.n]", "[() => state.value.n]"),
+                (" {(all[1])()}", ""),
+            ],
+            "a closure of `main` made before the reload",
+        ),
+    ];
+    std::thread::scope(|scope| {
+        for (name, edits, what) in whys {
+            scope.spawn(move || {
+                let (done, said, answer) = reloaded(&format!("live_taken_{name}"), TAKEN, "a 7 7 3", edits);
+                assert!(!done && said.contains(what) && said.contains("may go on with the old code"), "{name}: {said}");
+                assert_eq!(answer, "b 7 7 3", "{name}");
+            });
+        }
+    });
+}
+
 /// Values with identity inside others', and an edit that takes them out.
 const REFS_INSIDE: &str = r#"import std.console
 import std.sync
@@ -1444,7 +1794,10 @@ fn a_type_that_does_not_convert_is_not_lost_inside_another() {
     let (done, said) = reload(&dir, &server.pid());
     assert!(done && said.contains("`Code` wraps another type now"), "{said}");
     assert_eq!(server.answer("f"), "v2 f 1 42 11 true 9 1");
-    // A context's value is in place, where the new code would read it.
+    // A context's value is in place, where the new code would read it: the
+    // frame moves again.
+    edit(&file, "type Code = String", "type Code = Int");
+    edit(&file, "Code(\"nine\")", "Code(9)");
     edit(&file, "    n: Int = 1\n", "    n: Int = 1\n    k: fn(Int): Int = half\n");
     edit(&file, "{Work.n}", "{Work.k(8)}");
     let (done, said) = reload(&dir, &server.pid());

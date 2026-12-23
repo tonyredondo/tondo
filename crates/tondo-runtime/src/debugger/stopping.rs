@@ -377,18 +377,21 @@ pub(crate) fn sending() -> std::sync::MutexGuard<'static, ()> {
 
 /// The probe where a line starts: stops the task when the debugger asked
 /// for it here. In a live build, whether the frame is to restart: the
-/// statement after the probe then returns and calls its function again.
+/// statement after the probe then returns and calls its function again. A
+/// line may start in the middle of a statement: `begins` says that none is
+/// under way.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize, alive: *const u64) -> u8 {
+pub unsafe extern "C" fn tondo_rt_debug_line(site: i64, addresses: *const usize, alive: *const u64, begins: u8) -> u8 {
     // The probes the program passes place a replay's calls: not those of
     // the code the debugger runs, to show a value or make a call.
     if crate::replay::on() && !showing() && CALLING.load(Ordering::Relaxed) != crate::tasks::current_id() {
         crate::replay::tick();
     }
     // A reload that converts values with identity stops every task at a
-    // statement first.
-    if crate::live::barrier() {
-        crate::live::park();
+    // statement first: the rest of one under way would go on with the old
+    // code, over what the reload converted.
+    if begins != 0 && crate::live::barrier() {
+        crate::live::park(site);
     }
     // A stop of the world, as a dump's, takes the thread here, where the
     // task's bindings are as its last line left them.
