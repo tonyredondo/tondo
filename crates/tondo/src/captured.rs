@@ -8,6 +8,7 @@ use crate::hir::{Callee, FnId};
 use crate::mir::{Body, Const, Local, Operand, Place, Proj, Rvalue, Statement};
 use crate::source::Span;
 use crate::types::Types;
+use std::collections::HashSet;
 
 /// What the closures' bodies are given: each capture's constant, the
 /// same wherever the closure is made, or none.
@@ -16,8 +17,9 @@ type Given = Vec<Option<Const>>;
 pub fn captured(bodies: &mut [Body], types: &Types) {
     // A closure made inside another reads its captures there: once the
     // outer one's are known, the inner one's may be too.
+    let loans: Vec<Vec<bool>> = bodies.iter().map(|body| body.loans.clone()).collect();
     for _ in 0..4 {
-        if !round(bodies, types) {
+        if !round(bodies, types, &loans) {
             break;
         }
     }
@@ -25,13 +27,13 @@ pub fn captured(bodies: &mut [Body], types: &Types) {
 
 /// One round: the closures made anywhere, what they are given, and each
 /// body that reads a constant capture given the constant. Whether any did.
-fn round(bodies: &mut [Body], types: &Types) -> bool {
+fn round(bodies: &mut [Body], types: &Types, loans: &[Vec<bool>]) -> bool {
     // By closure: what every place that makes or calls it gives it; none
     // when one gives what is not known, or uses its code otherwise.
     let mut given: std::collections::HashMap<FnId, Option<Given>> = Default::default();
     // The functions given a closure first: its body, and those that take
     // one to call, which no code outside the program's calls.
-    let closures: std::collections::HashSet<FnId> = (bodies.iter().enumerate())
+    let closures: HashSet<FnId> = (bodies.iter().enumerate())
         .filter(|(_, body)| body.params.first().is_some_and(|env| types.is_closure(body.locals[env.0 as usize])))
         .map(|(index, _)| FnId(index as u32))
         .collect();
@@ -48,7 +50,7 @@ fn round(bodies: &mut [Body], types: &Types) -> bool {
         };
     };
     for body in bodies.iter() {
-        let made = made_once(body);
+        let made = made_once(body, types, &closures, loans);
         let constant = |operand: &Operand| -> Option<Const> {
             match operand {
                 Operand::Const(constant) => scalar(constant),
@@ -100,8 +102,9 @@ fn round(bodies: &mut [Body], types: &Types) -> bool {
 }
 
 /// What each local is made of, when it is written once, by an assignment
-/// of it whole, and nothing lends it.
-fn made_once(body: &Body) -> Vec<Option<Rvalue>> {
+/// of it whole, and nothing lends it, but a closure to its own body, which
+/// `read_as_given` asks what it changes.
+fn made_once(body: &Body, types: &Types, closures: &HashSet<FnId>, loans: &[Vec<bool>]) -> Vec<Option<Rvalue>> {
     let count = body.locals.len();
     let (mut writes, mut lent) = (vec![0u32; count], vec![false; count]);
     let mut made: Vec<Option<Rvalue>> = vec![None; count];
@@ -113,6 +116,11 @@ fn made_once(body: &Body) -> Vec<Option<Rvalue>> {
         crate::mir::statement_locals(statement, &mut used, &mut defined);
         for local in defined {
             writes[local.0 as usize] += 1;
+        }
+        let of_closure = matches!(statement, Statement::Assign(_, rvalue, _)
+            if matches!(&**rvalue, Rvalue::Call(Callee::Fn(id), _) if closures.contains(id)));
+        for (index, place) in crate::mir::lent_to_call(statement, body, types, loans) {
+            lent[place.local.0 as usize] |= index > 0 || !of_closure;
         }
         match statement {
             Statement::Assign(place, rvalue, _) => {

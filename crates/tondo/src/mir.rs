@@ -1171,6 +1171,47 @@ pub(crate) fn rvalue_places(rvalue: &Rvalue, visit: &mut impl FnMut(&Place)) {
     }
 }
 
+/// The places a statement lends to the function it calls, which may write
+/// them, each with its place among the arguments: those of its `mut` and
+/// `var` parameters, by `loans`, what each function takes lent
+/// (`Body::loans`), or by the type of the value it is called through. No
+/// assignment tells of such a write: what asks whether a local keeps what
+/// it was assigned asks this too.
+pub(crate) fn lent_to_call<'a>(
+    statement: &'a Statement,
+    body: &Body,
+    types: &'a Types,
+    loans: &'a [Vec<bool>],
+) -> impl Iterator<Item = (usize, &'a Place)> {
+    // What is not known to be lent or not counts as lent.
+    let mut lent: Box<dyn Fn(usize) -> bool> = Box::new(|_| true);
+    let mut operands: &[Operand] = &[];
+    if let Statement::Assign(_, rvalue, _) = statement {
+        match &**rvalue {
+            Rvalue::Call(Callee::Fn(id), arguments) => {
+                operands = arguments;
+                if let Some(loans) = loans.get(id.0 as usize) {
+                    lent = Box::new(|index| loans.get(index).copied().unwrap_or(true));
+                }
+            }
+            Rvalue::CallIndirect(callee, arguments) => {
+                operands = arguments;
+                if let Operand::Copy(callee) = callee
+                    && let TyKind::Fn(_, _, _, modes, _) = types.kind(types.repr(body.place_ty(types, callee)))
+                {
+                    lent = Box::new(|index| modes.get(index).is_none_or(|mode| *mode != crate::ast::Mode::Value));
+                }
+            }
+            Rvalue::CallOsr(_, arguments, _) => operands = arguments,
+            _ => {}
+        }
+    }
+    operands.iter().enumerate().filter_map(move |(index, operand)| match operand {
+        Operand::Copy(place) if lent(index) => Some((index, place)),
+        _ => None,
+    })
+}
+
 /// The locals a statement reads, and those it writes whole.
 pub(crate) fn statement_locals(statement: &Statement, used: &mut Vec<Local>, defined: &mut Vec<Local>) {
     match statement {

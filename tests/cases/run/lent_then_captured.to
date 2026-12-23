@@ -1,0 +1,160 @@
+import std.console
+
+// What a call is lent it may write, and no assignment says so: a local that
+// is assigned a constant and then lent holds what the call wrote, for a
+// closure that captures it, and for a comparison of a `Float` made of it.
+
+fn quiet() {}
+
+fn set(value: var Int) {
+    value = 9
+}
+
+fn setKept(value: var Int) {
+    defer quiet()
+    value = 9
+}
+
+type Counter = { count: Int }
+
+fn Counter.next(mut self): Int {
+    defer quiet()
+    self.count += 1
+    self.count
+}
+
+fn Counter.reset(var self) {
+    defer quiet()
+    self = Counter { count: 40 }
+}
+
+fn swapped[T](first: var T, second: var T) {
+    defer quiet()
+    let held = first
+    first = second
+    second = held
+}
+
+fn number(value: Int): fn(): Int {
+    () => value
+}
+
+fn inlined(): Int {
+    var value = 1
+    set(var value)
+    let get = () => value
+    get()
+}
+
+fn called(): Int {
+    var value = 1
+    setKept(var value)
+    let get = () => value
+    get()
+}
+
+// Captured before it is lent: a closure keeps what it captured.
+fn before(): (Int, Int) {
+    var value = 1
+    let get = () => value
+    setKept(var value)
+    (get(), value)
+}
+
+fn arm(lends: Bool): Int {
+    var value = 1
+    if lends {
+        setKept(var value)
+    }
+    let get = () => value
+    get()
+}
+
+fn turns(count: Int): Int {
+    var (value, sum) = (1, 0)
+    for _ in 0..count {
+        let get = () => value
+        sum += get()
+        setKept(var value)
+    }
+    sum
+}
+
+fn through(change: fn(var Int)): Int {
+    var value = 1
+    change(var value)
+    let get = () => value
+    get()
+}
+
+fn methods(): (Int, Int, Int) {
+    var counter = Counter { count: 1 }
+    let first = counter.next()
+    let get = () => counter.count
+    counter.reset()
+    let late = () => counter.count
+    (first, get(), late())
+}
+
+// Two values of one closure's type change places.
+fn places(): (Int, Int) {
+    let makes = for each in [3, 4] {
+        let step = each
+        () => step
+    }
+    var (one, two) = (makes[0], makes[1])
+    swapped(var one, var two)
+    (one(), two())
+}
+
+fn negate(value: var Int) {
+    defer quiet()
+    value = 0 - value
+}
+
+fn positive(from: Int): Bool {
+    var value = from + 1
+    let real = Float(value)
+    negate(var value)
+    real > 0.0
+}
+
+fn positiveLent(value: var Int): Bool {
+    let real = Float(value)
+    negate(var value)
+    real > 0.0
+}
+
+fn positiveThrough(change: fn(var Int), from: Int): Bool {
+    var value = from + 1
+    let real = Float(value)
+    change(var value)
+    real > 0.0
+}
+
+// A closure opened where it is made reads what it captured, and not what
+// the local holds by then.
+fn changedFirst(get: fn(): Int, value: var Int): Int {
+    negate(var value)
+    get()
+}
+
+fn opened(from: Int): Int {
+    var value = from
+    let get = () => value
+    changedFirst(get, var value) * 100 + value
+}
+
+fn main() {
+    console.println("{inlined()} {called()} {before()}")
+    console.println("{arm(true)} {arm(false)} {turns(3)} {through(setKept)}")
+    console.println("{methods()} {places()} {number(5)()}")
+    var last = 2
+    console.println("{positive(4)} {positiveLent(var last)} {last} {positiveThrough(negate, 4)}")
+    console.println("{opened(7)}")
+}
+// expect-stdout: 9 9 (1, 9)
+// expect-stdout: 9 1 19 9
+// expect-stdout: (2, 2, 40) (4, 3) 5
+// expect-stdout: true true -2 true
+// expect-stdout: 693

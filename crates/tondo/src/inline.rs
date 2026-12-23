@@ -1462,11 +1462,13 @@ impl CalleeSlot {
         CalleeSlot { body: body.clone(), base: std::sync::OnceLock::new(), tried: std::sync::Mutex::new(Vec::new()) }
     }
 
-    fn base_metrics(&self, types: &crate::types::Types) -> Metrics {
-        *self.base.get_or_init(|| evaluate_trial(&self.body, &vec![ArgClue::Param; self.body.params.len()], types))
+    fn base_metrics(&self, types: &crate::types::Types, loans: &[Vec<bool>]) -> Metrics {
+        *self
+            .base
+            .get_or_init(|| evaluate_trial(&self.body, &vec![ArgClue::Param; self.body.params.len()], types, loans))
     }
 
-    fn trial_metrics(&self, clues: &[ArgClue], types: &crate::types::Types) -> Metrics {
+    fn trial_metrics(&self, clues: &[ArgClue], types: &crate::types::Types, loans: &[Vec<bool>]) -> Metrics {
         let tried = || self.tried.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let find =
             |list: &[(Vec<ArgClue>, Metrics)]| list.iter().find(|(c, _)| c == clues).map(|&(_, metrics)| metrics);
@@ -1475,7 +1477,7 @@ impl CalleeSlot {
         }
         // Worked out without the lock, which a caller weighed on another
         // thread may take meanwhile for the same call: the first kept stays.
-        let metrics = evaluate_trial(&self.body, clues, types);
+        let metrics = evaluate_trial(&self.body, clues, types, loans);
         let mut list = tried();
         find(&list).unwrap_or_else(|| {
             list.push((clues.to_vec(), metrics));
@@ -1492,8 +1494,8 @@ fn trial_eligible(body: &Body) -> bool {
 }
 
 /// What `elide` and `thread` fold of a body, done to it alone.
-fn simplify_trial(body: &mut Body, types: &crate::types::Types) {
-    crate::elide::elide_one(body, types);
+fn simplify_trial(body: &mut Body, types: &crate::types::Types, loans: &[Vec<bool>]) {
+    crate::elide::elide_one(body, types, loans);
     crate::thread::thread_one(body, types);
 }
 
@@ -1534,7 +1536,7 @@ pub(crate) fn reachable(body: &Body) -> Vec<bool> {
 /// What `callee` costs opened at a call that knows `arg_clues`: a function
 /// of one block that makes the arguments known and calls it, opened and
 /// simplified.
-fn evaluate_trial(callee: &Body, arg_clues: &[ArgClue], types: &crate::types::Types) -> Metrics {
+fn evaluate_trial(callee: &Body, arg_clues: &[ArgClue], types: &crate::types::Types, lent: &[Vec<bool>]) -> Metrics {
     use crate::types::Ty;
 
     let mut locals: Vec<Ty> = Vec::new();
@@ -1654,7 +1656,7 @@ fn evaluate_trial(callee: &Body, arg_clues: &[ArgClue], types: &crate::types::Ty
     }) else {
         return Metrics::of(callee);
     };
-    simplify_trial(&mut inlined, types);
+    simplify_trial(&mut inlined, types, lent);
     Metrics::of(&inlined)
 }
 
@@ -1787,6 +1789,8 @@ fn callees_first(bodies: &[Body]) -> Vec<Vec<usize>> {
 fn inline_by_trial(bodies: &mut [Body], types: &crate::types::Types) -> HashMap<CallSite, String> {
     let mut refused: HashMap<CallSite, String> = HashMap::new();
     let total: usize = bodies.iter().map(cost).sum();
+    // What each function takes lent, which opening a call does not change.
+    let loans: &[Vec<bool>] = &bodies.iter().map(|body| body.loans.clone()).collect::<Vec<_>>();
     let mut program_room = room_for_program(total);
     let program_limit = program_room;
     // The functions a trial may open, made when a caller first calls them:
@@ -1818,7 +1822,7 @@ fn inline_by_trial(bodies: &mut [Body], types: &crate::types::Types) -> HashMap<
             continue;
         }
         let tried: Vec<Weighed> =
-            crate::parallel::map(&callers, 16, |&caller| trials(bodies, caller, &candidates, types));
+            crate::parallel::map(&callers, 16, |&caller| trials(bodies, caller, &candidates, types, loans));
         let mut trials: Vec<Trial> = Vec::new();
         for (found, unweighed) in tried {
             trials.extend(found);
@@ -1915,9 +1919,9 @@ fn inline_by_trial(bodies: &mut [Body], types: &crate::types::Types) -> HashMap<
                 let Rvalue::Call(Callee::Fn(id), _) = &**rvalue else { return None };
                 candidates[id.0 as usize].as_ref().map(|slot| &slot.body)
             })?;
-            simplify_trial(&mut inlined, types);
+            simplify_trial(&mut inlined, types, loans);
             let mut alone = caller_body.clone();
-            simplify_trial(&mut alone, types);
+            simplify_trial(&mut alone, types, loans);
             let grown = cost(&inlined).saturating_sub(cost(&alone));
             Some((inlined, grown))
         });
@@ -1982,7 +1986,13 @@ fn growth_allowed(foreseen: usize) -> usize {
 /// `TRIALS` of them in the order of its blocks, and why the others stay
 /// calls. A live build, whose frames move to new code at its points
 /// (toolchain 7.10), is a debug build and is never weighed.
-fn trials(bodies: &[Body], index: usize, candidates: &[Option<CalleeSlot>], types: &crate::types::Types) -> Weighed {
+fn trials(
+    bodies: &[Body],
+    index: usize,
+    candidates: &[Option<CalleeSlot>],
+    types: &crate::types::Types,
+    loans: &[Vec<bool>],
+) -> Weighed {
     let caller = &bodies[index];
     let candidate = |rvalue: &Rvalue| match rvalue {
         Rvalue::Call(Callee::Fn(id), args) if id.0 as usize != index => candidates[id.0 as usize]
@@ -2036,8 +2046,8 @@ fn trials(bodies: &[Body], index: usize, candidates: &[Option<CalleeSlot>], type
             callee,
             scope: site.1,
             span: *span,
-            before: info.base_metrics(types),
-            after: info.trial_metrics(&clues, types),
+            before: info.base_metrics(types, loans),
+            after: info.trial_metrics(&clues, types, loans),
             depth: depth[b],
         });
     }

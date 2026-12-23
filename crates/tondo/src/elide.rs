@@ -11,12 +11,14 @@ use crate::mir::*;
 use crate::types::{TyKind, Types};
 
 pub fn elide(bodies: &mut [Body], types: &Types) {
-    crate::parallel::each_mut(bodies, |body| elide_one(body, types));
+    let loans: Vec<Vec<bool>> = bodies.iter().map(|body| body.loans.clone()).collect();
+    crate::parallel::each_mut(bodies, |body| elide_one(body, types, &loans));
 }
 
 /// What `elide` does to one body, which a trial does to a call opened
-/// alone, and to a caller whose calls it opened.
-pub(crate) fn elide_one(body: &mut Body, types: &Types) {
+/// alone, and to a caller whose calls it opened; `loans` are what each
+/// function takes lent.
+pub(crate) fn elide_one(body: &mut Body, types: &Types, loans: &[Vec<bool>]) {
     // A chain of copies goes in one round; a second finds what the first
     // made possible.
     for _ in 0..2 {
@@ -24,8 +26,8 @@ pub(crate) fn elide_one(body: &mut Body, types: &Types) {
             break;
         }
     }
-    forward_captures(body, types);
-    signs(body, types);
+    forward_captures(body, types, loans);
+    signs(body, types, loans);
 }
 
 /// A comparison with zero of a `Float` converted from an `Int` compares the
@@ -35,7 +37,7 @@ pub(crate) fn elide_one(body: &mut Body, types: &Types) {
 /// `Float` is written once, right after the `Int`, in the same block, and
 /// neither is lent: wherever the `Float` is read, the `Int` is the one it
 /// was made of.
-fn signs(body: &mut Body, types: &Types) {
+fn signs(body: &mut Body, types: &Types, loans: &[Vec<bool>]) {
     use crate::ast::BinOp;
     let converts = |statement: &Statement| matches!(statement, Statement::Assign(_, rvalue, _) if matches!(&**rvalue, Rvalue::Convert(_)));
     if !body.blocks.iter().flat_map(|block| &block.stmts).any(converts) {
@@ -54,6 +56,9 @@ fn signs(body: &mut Body, types: &Types) {
             crate::mir::statement_locals(statement, &mut used, &mut defined);
             for local in defined {
                 writes[local.0 as usize] += 1;
+            }
+            for (_, place) in crate::mir::lent_to_call(statement, body, types, loans) {
+                lent[place.local.0 as usize] = true;
             }
             match statement {
                 Statement::Assign(place, rvalue, _) => {
@@ -147,7 +152,7 @@ fn signs(body: &mut Body, types: &Types) {
 /// closure, its captures and what they hold are each written once and lent
 /// to nothing, so that what was captured is what is read; and only a value
 /// that needs no release, which the closure's could outlive.
-fn forward_captures(body: &mut Body, types: &Types) {
+fn forward_captures(body: &mut Body, types: &Types, loans: &[Vec<bool>]) {
     let count = body.locals.len();
     let erases = |statement: &Statement| matches!(statement, Statement::Assign(_, rvalue, _) if matches!(&**rvalue, Rvalue::Erase(..)));
     if !body.blocks.iter().flat_map(|block| &block.stmts).any(erases) {
@@ -159,6 +164,9 @@ fn forward_captures(body: &mut Body, types: &Types) {
         writes[local.0 as usize] += 1;
     }
     for statement in body.blocks.iter().flat_map(|block| &block.stmts) {
+        for (_, place) in crate::mir::lent_to_call(statement, body, types, loans) {
+            lent[place.local.0 as usize] = true;
+        }
         match statement {
             Statement::Assign(place, rvalue, _) => {
                 writes[place.local.0 as usize] += 1;
