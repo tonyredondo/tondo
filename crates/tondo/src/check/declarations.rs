@@ -918,10 +918,11 @@ impl<'a> Checker<'a> {
                         (def.equatable, def.key, def.send, def.share) = (true, true, true, true);
                     }
                     let bounds = self.bounds.entry(param).or_default();
-                    if bounds.contains(&(trait_id, args.clone())) {
-                        self.diags.error("E1115", bound.span, "this bound is repeated");
-                    } else {
+                    if !bounds.contains(&(trait_id, args.clone())) {
                         bounds.push((trait_id, args));
+                    } else if !self.sources.file_of(bound.span.start).derived() {
+                        // A derived `impl` adds its trait to what the type asks.
+                        self.diags.error("E1115", bound.span, "this bound is repeated");
                     }
                 }
             }

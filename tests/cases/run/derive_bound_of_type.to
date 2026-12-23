@@ -1,0 +1,32 @@
+// A type whose parameter asks for the trait that the compiler derives for it,
+// under any name of its module, derives it.
+import std.console
+import std.json
+import std.reflect
+import std.serialization
+import std.serialization as formats
+
+type Holder[T: serialization.Encode + serialization.Decode] = {
+    value: T
+}
+
+enum Either[T: Display + formats.Encode] {
+    One(T)
+    Many(Array[T])
+}
+
+type Seen[T: reflect.Reflect] = {
+    value: T
+}
+
+fn main() {
+    let text = json.encode(Holder { value: 1 }) ?? "no"
+    let back: Holder[Int] = json.decode(text) ?? Holder { value: 0 }
+    console.println("{text} {back.value}")
+    console.println(json.encode([Either.One("a"), Either.Many(["b", "c"])]) ?? "no")
+    console.println("{reflect.valueOf(Seen { value: 2 }).fields().length()}")
+}
+
+// expect-stdout: {"value":1} 1
+// expect-stdout: [{"One":"a"},{"Many":["b","c"]}]
+// expect-stdout: 1
