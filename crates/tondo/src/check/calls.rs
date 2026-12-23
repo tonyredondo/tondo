@@ -854,11 +854,12 @@ impl<'a> Checker<'a> {
                 return self.clock_method(cx, value, method, args, span);
             }
             // A cancelled task's `defer` ends at a wait: a lock another holds.
-            // An `Atomic` of a type the processor does not change at once takes one too.
+            // An `Atomic` of a type the processor does not change at once takes one too,
+            // which nobody knows yet of a type parameter.
             let scalar = atomic_scalar(&self.types, state);
             let waits = match handle {
                 Handle::Mutex | Handle::RwLock => method.name != "tryUpdate",
-                Handle::Atomic => !scalar,
+                Handle::Atomic => !scalar && self.types.param(state).is_none(),
                 _ => false,
             };
             if cx.deferred && waits {

@@ -16246,7 +16246,8 @@ on one worker.
 wait for it, and advised an `Atomic`. An `Atomic` of a type the processor does
 not change at once, as a text or a struct, takes a lock too, and nothing said
 so. The warning covers it, its advice names the types that take none, and it
-offers to make a `Mutex` a counter only when its value is one of those.
+offers to make a `Mutex` a counter only when its value is one of those. Of an
+`Atomic[T]` in a generic function it says nothing, as `T` may be any type.
 `deferred_atomic.to` holds both sides.
 
 ## The program says when it registered its contexts

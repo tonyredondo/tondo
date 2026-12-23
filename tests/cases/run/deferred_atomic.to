@@ -2,7 +2,8 @@
 // it is warned of as one that takes a `Mutex` is (W1017): in a cancelled
 // task it would end at a lock another task holds. One of an integer, a
 // `Bool` or a `Char` takes none, and neither does a `Mutex` whose lock is
-// only tried.
+// only tried. Of the type of a generic function's parameter nothing is known,
+// and nothing is said.
 
 import std.console
 import std.sync
@@ -10,6 +11,13 @@ import std.sync
 type Place = {
     x: Int
     y: Int
+}
+
+fn closes[T: Copy](cell: sync.Atomic[T], last: T) {
+    defer {
+        cell.store(last)
+    }
+    console.println("closing")
 }
 
 fn main() {
@@ -30,9 +38,11 @@ fn main() {
         place.store(Place { x: 3, y: 4 })
         console.println("{hits.load()} {closed.load()} {mark.load()} {state.tryUpdate((n) => n)}")
     }
+    closes(hits, 0)
     console.println("{place.load().x}")
 }
 
 // expect-warning: W1017 another task holds the lock that an `Atomic` of `Place` takes
+// expect-stdout: closing
 // expect-stdout: 1
 // expect-stdout: 2 true b some(2)
