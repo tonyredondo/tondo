@@ -316,17 +316,24 @@ fn watch(status: i32, own: Option<&'static graces::Word>, from: Instant) {
     if done() {
         return;
     }
+    let ending = ENDING.load(Ordering::SeqCst);
+    cut_short(if ending == usize::MAX { status } else { ending as i32 })
+}
+
+/// Ends the program from a thread that is not its own, whose cleanups go on: a
+/// recording says that it ended here.
+fn cut_short(status: i32) -> ! {
+    crate::replay::cut(status, true);
     flush_what_goes();
     crate::terminal::give_back();
     crate::process::cancel_live();
-    let ending = ENDING.load(Ordering::SeqCst);
-    exit(if ending == usize::MAX { status } else { ending as i32 })
+    exit(status)
 }
 
 /// Delivers the output that is left, for no longer than `LEAST`: a cleanup may
 /// hold it as it writes where nobody reads, which a write here would wait for
 /// too.
-fn flush_what_goes() {
+pub(crate) fn flush_what_goes() {
     static FLUSHED: AtomicBool = AtomicBool::new(false);
     let flush = || {
         flush_stdout();

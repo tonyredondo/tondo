@@ -1746,7 +1746,7 @@ pub(super) fn kept(table: &Table) -> i32 {
                 given.iter().for_each(|&fd| unsafe {
                     libc::close(fd);
                 });
-                crate::replay::shown_from(shown);
+                crate::replay::goes_on_from(shown);
                 return debugger;
             }
             pid => {
@@ -2642,12 +2642,7 @@ pub(super) fn calling_here() -> bool {
 /// Stops the running task where it is for good: each `continue` stops it
 /// there again. Without a debugger the program ends, saying why.
 pub(crate) fn stop_for_good(why: String) -> ! {
-    // Each stop holds the task until the debugger lets it go.
-    loop {
-        if !attached() || !stop_here(why.clone()) {
-            break;
-        }
-    }
+    stops_for_good(&why);
     // Straight to the descriptor: the program may be writing to its
     // standard error, whose lock it holds.
     let message = format!("tondo: {why}\n");
@@ -2658,6 +2653,13 @@ pub(crate) fn stop_for_good(why: String) -> ! {
     // and not Rust's, which takes standard output's buffer again: a replay
     // that ends inside a write to it would panic there.
     unsafe { libc::exit(70) }
+}
+
+/// `stop_for_good`, which comes back once no debugger holds the task.
+#[cfg_attr(not(all(tondo_staticlib, any(target_os = "linux", target_os = "macos"))), allow(dead_code))]
+pub(crate) fn stops_for_good(why: &str) {
+    // Each stop holds the task until the debugger lets it go.
+    while attached() && stop_here(why.into()) {}
 }
 
 /// Stops the running task, from inside the runtime, where the program's

@@ -261,6 +261,9 @@ fn record(id: u32, result: i64, outs: &[(*mut u8, usize)]) {
     // the recording's own.
     let _outside = Outside::enter();
     let mut log = log();
+    if log.cut {
+        return;
+    }
     let buffer = &mut log.buffer;
     buffer.extend_from_slice(&id.to_le_bytes());
     buffer.extend_from_slice(&TICKS.load(Ordering::Relaxed).to_le_bytes());
@@ -299,6 +302,12 @@ fn replay(id: u32, name: &str, outs: impl FnOnce(i64) -> Vec<(*mut u8, usize)>) 
     if called != id {
         let tick = u64::from_le_bytes(head[4..12].try_into().expect("8 bytes"));
         drop(log);
+        if called == END {
+            if ticks() >= tick {
+                ends_here();
+            }
+            ended(&format!("the program calls `{name}`, and the recorded run ended {tick} probes after the start"));
+        }
         let recorded = NAMES.iter().find(|n| self::id(n) == called).map_or("another call".into(), |n| format!("`{n}`"));
         ended(&format!("the program calls `{name}` where the recording has {recorded}, {tick} probes after the start"));
     }
@@ -320,7 +329,11 @@ fn replay(id: u32, name: &str, outs: impl FnOnce(i64) -> Vec<(*mut u8, usize)>) 
         next += length;
     }
     *at = next;
+    let ends = end_comes(&log);
     drop(log);
+    if ends {
+        watch_the_end();
+    }
     unsafe { *errno() = error };
     result
 }
@@ -334,6 +347,10 @@ fn ended(why: &str) -> ! {
 
 pub(super) fn waiting() {
     let log = log();
+    if end_comes(&log) {
+        drop(log);
+        ends_here();
+    }
     if log.at >= log.recorded.len() {
         drop(log);
         set_inside(true);

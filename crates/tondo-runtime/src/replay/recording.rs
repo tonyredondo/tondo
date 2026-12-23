@@ -224,9 +224,14 @@ pub(crate) fn replay_from(segment: u32, debugger: i32) {
     let mut log = log();
     log.recorded = recorded;
     log.at = 0;
+    let ends = end_comes(&log);
+    drop(log);
     LAST.store(0, Ordering::Relaxed);
     DEBUGGER.store(debugger, Ordering::Relaxed);
     MODE.store(REPLAY, Ordering::Relaxed);
+    if ends {
+        watch_the_end();
+    }
 }
 
 /// Writes what the recording holds so far, where a crash may have left
@@ -237,9 +242,12 @@ pub(crate) fn flush() {
 
 /// Writes what the recording holds so far as a block, compressed if asked.
 pub(super) fn store(compressed: bool) {
+    store_in(&mut log(), compressed);
+}
+
+pub(super) fn store_in(log: &mut Log, compressed: bool) {
     use std::io::Write;
-    let mut log = log();
-    let Log { file, buffer, .. } = &mut *log;
+    let Log { file, buffer, .. } = log;
     if let Some(file) = file.as_mut().filter(|_| !buffer.is_empty()) {
         let _outside = Outside::enter();
         let packed = compressed.then(|| packed(buffer)).flatten().filter(|packed| packed.len() < buffer.len());

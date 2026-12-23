@@ -26,4 +26,3 @@ fn main() {
 }
 
 // expect-panic: P0008
-// expect-no-replay: the end cuts it as it waits, which its recording does not say

@@ -393,6 +393,11 @@ pub(crate) fn soon<T>(lock: &'static Mutex<T>) -> Option<MutexGuard<'static, T>>
     held_within(lock, Waiting::Each)
 }
 
+/// A lock, unless another thread keeps it until `until`.
+pub(crate) fn soon_until<T>(lock: &'static Mutex<T>, until: Instant) -> Option<MutexGuard<'static, T>> {
+    held_within(lock, Waiting::Until(until))
+}
+
 /// How long a fork waits for the locks another thread may keep: fifty
 /// tries a millisecond apart for each; or, until a deadline, a stopper for
 /// its turn and the copy of a dump or a logpoint for its locks

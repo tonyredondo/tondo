@@ -39,4 +39,3 @@ fn main() {
 // expect-exit: 143
 // expect-stdout: computing
 // expect-stderr: panic[P0008]: explicit-panic: in the within
-// expect-no-replay: the end cuts it as it computes, which its recording does not say

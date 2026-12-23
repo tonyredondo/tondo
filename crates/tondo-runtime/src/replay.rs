@@ -82,12 +82,14 @@ const MAGIC: &[u8; 8] = b"TONDORR2";
 struct Log {
     file: Option<std::fs::File>,
     buffer: Vec<u8>,
+    /// Its end is in it (`cut`), after which it holds nothing.
+    cut: bool,
     /// While replaying, the recording and where the next call is.
     recorded: Vec<u8>,
     at: usize,
 }
 
-static LOG: Mutex<Log> = Mutex::new(Log { file: None, buffer: Vec::new(), recorded: Vec::new(), at: 0 });
+static LOG: Mutex<Log> = Mutex::new(Log { file: None, buffer: Vec::new(), cut: false, recorded: Vec::new(), at: 0 });
 
 fn log() -> std::sync::MutexGuard<'static, Log> {
     LOG.lock().unwrap_or_else(|e| e.into_inner())
@@ -135,6 +137,23 @@ const STUCK: std::time::Duration = std::time::Duration::from_secs(30);
 /// of C in the place of a result, how it was let go in that of `errno`, and
 /// the thread it went to and the function that thread called.
 const HAND: u32 = 0x4841_4e44;
+
+/// The end of a run that another thread than the program's ended, the last of
+/// its recording: the probe it came after, the exit status in the place of a
+/// result, and in that of `errno` whether the output that was left was
+/// delivered.
+const END: u32 = 0x454e_4421;
+/// The probe the run ended at: in a replay, once nothing else of its recording
+/// is left, and in a recorded run, once `cut`. The program passes no other.
+static END_AT: AtomicU64 = AtomicU64::new(u64::MAX);
+/// The exit status of that end, and whether it delivers the output.
+static END_STATUS: AtomicI32 = AtomicI32::new(0);
+static END_DELIVERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How many looks, ten milliseconds apart, find a replay at the end of its
+/// recording, with no probe passed and no call made, as in a query of SQLite,
+/// before a thread ends it. Looks and not a time, which passes too while a
+/// machine that is busy runs none of its threads.
+const STAYS: u32 = 100;
 
 thread_local! {
     /// This thread, as `Baton::owner` says; the first one is the program's.
@@ -201,6 +220,7 @@ fn take() {
     crate::shared::none_pinned("a thread waits for the baton");
     // Its waits read the clock, which is not the program's.
     let _outside = Outside::enter();
+    let mut ends = false;
     let mut baton = baton();
     if MODE.load(Ordering::Relaxed) == RECORD {
         let ticket = baton.tickets;
@@ -212,9 +232,9 @@ fn take() {
             baton.known += 1;
             NUMBER.set(baton.known);
         }
-        if baton.owner != NUMBER.get() {
+        let mut log = log();
+        if baton.owner != NUMBER.get() && !log.cut {
             baton.owner = NUMBER.get();
-            let mut log = log();
             let buffer = &mut log.buffer;
             buffer.extend_from_slice(&HAND.to_le_bytes());
             buffer.extend_from_slice(&TICKS.load(Ordering::Relaxed).to_le_bytes());
@@ -240,11 +260,13 @@ fn take() {
                 match next.filter(|hand| hand.how == how || how == ANY) {
                     Some(hand) if hand.to == number => {
                         log.at += hand.size;
+                        ends = end_comes(&log);
                         baton.owner = number;
                         break;
                     }
                     Some(hand) if number == 0 && hand.to > baton.known && hand.called == CALLED.get() => {
                         log.at += hand.size;
+                        ends = end_comes(&log);
                         NUMBER.set(hand.to);
                         baton.known = hand.to;
                         baton.owner = hand.to;
@@ -274,6 +296,10 @@ fn take() {
     baton.held = true;
     set_holds(true);
     MOVED.notify_all();
+    drop(baton);
+    if ends {
+        watch_the_end();
+    }
 }
 
 /// This thread lets go of the baton, if it has it.
@@ -390,9 +416,14 @@ pub(crate) fn on() -> bool {
     MODE.load(Ordering::Relaxed) != OFF
 }
 
-/// From the probe `tick` on, a replay shows what the program writes.
-pub(crate) fn shown_from(tick: u64) {
+/// A replay goes on in a copy of its process, from a checkpoint, and shows
+/// what the program writes from the probe `tick` on. The thread that watches
+/// for the end stayed in the other.
+pub(crate) fn goes_on_from(tick: u64) {
     SHOWN_FROM.store(tick, Ordering::Relaxed);
+    if replaying() && END_AT.load(Ordering::Relaxed) != u64::MAX {
+        watch_the_end();
+    }
 }
 
 /// Whether what the runtime says for itself shows, as what the program writes
@@ -409,9 +440,118 @@ pub(crate) fn replaying() -> bool {
 /// A probe the program's thread passed.
 #[inline]
 pub(crate) fn tick() {
-    if program() {
-        TICKS.fetch_add(1, Ordering::Relaxed);
+    if program() && TICKS.fetch_add(1, Ordering::Relaxed) >= END_AT.load(Ordering::Relaxed) {
+        past_the_end();
     }
+}
+
+/// The program passed the last probe of its run, which another thread ended:
+/// a replay ends as the run did, and in the run it stays here until then, so
+/// that it does nothing its replay would not.
+#[cold]
+#[inline(never)]
+fn past_the_end() -> ! {
+    if replaying() {
+        ends_here()
+    }
+    let _outside = Outside::enter();
+    loop {
+        // The report of a `kill -QUIT` says where it is.
+        crate::tasks::stop_point();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Whether what comes next in the recording is the end of a run that another
+/// thread ended, which is kept where a probe reads it.
+fn end_comes(log: &Log) -> bool {
+    let Some(head) = log.recorded.get(log.at..log.at + 25) else { return false };
+    if u32::from_le_bytes(head[0..4].try_into().expect("4 bytes")) != END {
+        return false;
+    }
+    END_STATUS.store(i64::from_le_bytes(head[12..20].try_into().expect("8 bytes")) as i32, Ordering::Relaxed);
+    END_DELIVERS.store(head[20] != 0, Ordering::Relaxed);
+    END_AT.store(u64::from_le_bytes(head[4..12].try_into().expect("8 bytes")), Ordering::Release);
+    true
+}
+
+/// Nothing but the end of the run is left of the recording: a thread ends the
+/// replay if the program neither passes a probe nor makes a call past it, as
+/// in a query of SQLite, which runs again here. Not while a debugger holds it.
+fn watch_the_end() {
+    let _outside = Outside::enter();
+    let _ = crate::tasks::try_spawn_thread(Some(64 * 1024), || {
+        let mut looks = 0;
+        while looks < STAYS {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            looks = match crate::debugger::holding() || ticks() < END_AT.load(Ordering::Acquire) {
+                true => 0,
+                false => looks + 1,
+            };
+        }
+        end_as_the_run()
+    });
+}
+
+/// A replay is where its run was as another thread ended it: with a debugger
+/// the program stops there, and otherwise it ends the same.
+fn ends_here() -> ! {
+    set_inside(true);
+    let status = END_STATUS.load(Ordering::Relaxed);
+    crate::debugger::stops_for_good(&format!(
+        "the replay ends here: a signal, or the end of the time its cleanups had, \
+         ended the recorded run here, with exit status {status}"
+    ));
+    end_as_the_run()
+}
+
+fn end_as_the_run() -> ! {
+    static ENDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ENDS.swap(true, Ordering::SeqCst) {
+        loop {
+            std::thread::park();
+        }
+    }
+    if END_DELIVERS.load(Ordering::Relaxed) && shows() {
+        crate::tasks::flush_what_goes();
+    }
+    // As `stop_for_good` ends.
+    unsafe { libc::exit(END_STATUS.load(Ordering::Relaxed)) }
+}
+
+/// Another thread than the program's ends the run now, with `status`, and
+/// `delivers` the output that is left or not: the recording says so and is
+/// written, and holds nothing after it. The first that ends it does, and
+/// another stays here meanwhile.
+pub(crate) fn cut(status: i32, delivers: bool) {
+    if !on() || replaying() {
+        return;
+    }
+    let _outside = Outside::enter();
+    // Whoever adds to it, or writes it, does in a moment; its end does not
+    // wait for a disk that takes no more.
+    let Some(mut log) = log_soon() else { return };
+    if log.cut {
+        drop(log);
+        loop {
+            std::thread::park();
+        }
+    }
+    let at = ticks();
+    let buffer = &mut log.buffer;
+    buffer.extend_from_slice(&END.to_le_bytes());
+    buffer.extend_from_slice(&at.to_le_bytes());
+    buffer.extend_from_slice(&i64::from(status).to_le_bytes());
+    buffer.extend_from_slice(&i32::from(delivers).to_le_bytes());
+    buffer.push(0);
+    log.cut = true;
+    END_AT.store(at, Ordering::Relaxed);
+    store_in(&mut log, false);
+}
+
+/// The recording, unless whoever has it keeps it for a second.
+fn log_soon() -> Option<std::sync::MutexGuard<'static, Log>> {
+    crate::tasks::soon_until(&LOG, std::time::Instant::now() + std::time::Duration::from_secs(1))
 }
 
 /// The probes the program's thread passed so far.
@@ -506,7 +646,9 @@ pub(crate) fn start() -> bool {
             fn __cxa_atexit(function: extern "C" fn(*mut u8), argument: *mut u8, object: *mut u8) -> i32;
         }
         extern "C" fn flushed(_: *mut u8) {
-            store(true);
+            if let Some(mut log) = log_soon() {
+                store_in(&mut log, true);
+            }
         }
         unsafe { __cxa_atexit(flushed, std::ptr::null_mut(), std::ptr::null_mut()) };
     } else if let Some(path) = config.replay.clone().map(PathBuf::from) {
@@ -528,6 +670,9 @@ pub(crate) fn start() -> bool {
 /// From here on, this thread's calls are the program's.
 pub(crate) fn begin() {
     if on() {
+        if replaying() && end_comes(&log()) {
+            watch_the_end();
+        }
         set_program(true);
         NUMBER.set(1);
         set_holds(true);
@@ -617,8 +762,10 @@ pub(crate) fn signal_waits(turn: u64) -> bool {
 /// The process ends on a fault, its exit handlers not run: the recording
 /// is written, unless the fault came while it was being added to.
 pub(crate) fn ending() {
-    if MODE.load(Ordering::Relaxed) == RECORD && LOG.try_lock().is_ok() {
-        flush();
+    if MODE.load(Ordering::Relaxed) == RECORD
+        && let Ok(mut log) = LOG.try_lock()
+    {
+        store_in(&mut log, false);
     }
 }
 

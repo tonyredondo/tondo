@@ -17112,3 +17112,30 @@ recording, which the runtime makes.
 - Leaving names that look like a secret's out of the environment was not
   taken: the replay gives the program the environment it had, and what is
   left out by its name says nothing of the others.
+
+## A recording says where another thread ended its run
+
+A recorded run may be ended by another thread than the program's, as when its
+cleanups have had their time. The recording said nothing of it, so a replay
+went on until the program asked for something the recording did not have. One
+that computes asks for nothing, and its replay never ended; one that waits
+ended with 70, not with the status of the run.
+
+The end is the last entry of the recording now: the probe the program was at,
+the exit status, and whether the output that was left was delivered. A replay
+ends there with that status: at the probe that would come next, at a call or
+at a wait, and, in a query of SQLite or in C, where no probe passes, by a
+thread a second later. With a debugger it stops there and says so. In the run
+the program's thread passes no other probe once the entry is written, so that
+it prints nothing that its replay would not.
+
+- The entry is written by a thread that does not hold the turn of the
+  program's, which the program may keep for as long as it runs. It waits for
+  the recording's lock for a second at most, as a disk that takes no more may
+  keep it: then the run ends all the same, and its recording has no end.
+- The format has one more kind of entry and the same mark at its start. A
+  recording holds its own program, whose runtime reads it, so one of before
+  replays as it did, with no error, and nothing reads the new entry with an
+  older runtime. One that `SIGKILL`, a fault of the machine or a loss of
+  power cuts has no end either, and its replay stops where its calls do, as
+  before.
