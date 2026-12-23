@@ -1072,11 +1072,11 @@ let ok = Code.Ok
 
 Es una constante como las demás: las mismas reglas de evaluación, de tipo
 declarado si es `pub`, y de visibilidad (`E1501` fuera de su módulo si no es
-`pub`). No es un nombre del módulo: `Nombre` solo no la nombra. Una función del
-tipo puede llevar su mismo nombre: `Tipo.Nombre(...)` llama a la función, aunque
-la constante contenga otra. Declararla de un tipo de otro módulo, de uno con
-parámetros de tipo, de un alias o de un tipo intrínseco es `E1504`; con el nombre
-de una variante del enum, `E1002`.
+`pub`). No es un nombre del módulo: `Nombre` solo no la nombra. Declararla de
+un tipo de otro módulo, de uno con parámetros de tipo, de un alias o de un
+tipo intrínseco es `E1504`; con el nombre de una variante del enum, `E1002`.
+Una función del tipo puede llevar su mismo nombre: `Tipo.Nombre(...)` llama a la
+función, aunque la constante contenga otra.
 
 ### 6.6 Módulos ejecutables
 
