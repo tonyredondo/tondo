@@ -1223,7 +1223,8 @@ pub unsafe extern "C" fn tondo_rt_http_ws_send(
 }
 
 /// The next text or binary message; pings are answered and skipped, and a
-/// close is the end.
+/// close is the end. So is the stop of the server that accepted the socket,
+/// once what had come is given: the messages are asked for first.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_http_ws_receive(socket: *mut NativeObject) -> *mut NativeObject {
     use futures_util::StreamExt;
@@ -1233,10 +1234,17 @@ pub extern "C" fn tondo_rt_http_ws_receive(socket: *mut NativeObject) -> *mut Na
     let Some(stream) = native::get::<Socket>(socket).and_then(|s| s.stream.clone()) else {
         return received(2, String::new(), Vec::new());
     };
+    let stops = super::server::stops(socket);
     let outcome = wait(async move {
         let mut stream = stream.lock().await;
+        let mut stops = std::pin::pin!(stops);
         loop {
-            match stream.next().await {
+            let next = tokio::select! {
+                biased;
+                next = stream.next() => next,
+                _ = &mut stops => None,
+            };
+            match next {
                 Some(Ok(Frame::Text(text))) => return Ok((0, text.to_string(), Vec::new())),
                 Some(Ok(Frame::Binary(data))) => return Ok((1, String::new(), data.to_vec())),
                 Some(Ok(Frame::Close(_))) | None => return Ok((2, String::new(), Vec::new())),
@@ -1279,14 +1287,26 @@ pub extern "C" fn tondo_rt_http_ws_data(
     crate::arrays::byte_array_in(region, native::get::<Received>(received).map_or(&[][..], |r| r.data.as_slice()))
 }
 
-/// Closes a WebSocket, telling the server; the error, or an empty string.
+/// Closes a WebSocket, telling the other side, with the code 1001, `going
+/// away`, from a server that stops; the error, or an empty string.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_http_ws_close(socket: *mut NativeObject, region: *mut crate::regions::Region) -> *mut Str {
     use futures_util::SinkExt;
     let Some(sink) = native::get::<Socket>(socket).and_then(|s| s.sink.clone()) else {
         return crate::strings::str_in(region, b"");
     };
-    match wait(async move { sink.lock().await.close().await }) {
+    let stopping = super::server::stopping(socket);
+    let closed = wait(async move {
+        let mut sink = sink.lock().await;
+        if stopping {
+            use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+            // Refused where a Close went or came already: `close` ends that.
+            let away = CloseFrame { code: CloseCode::Away, reason: "".into() };
+            let _ = sink.send(Frame::Close(Some(away))).await;
+        }
+        sink.close().await
+    });
+    match closed {
         Some(Ok(())) | Some(Err(tokio_tungstenite::tungstenite::Error::ConnectionClosed)) => {
             crate::strings::str_in(region, b"")
         }

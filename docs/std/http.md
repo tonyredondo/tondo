@@ -1188,7 +1188,9 @@ Sends a binary message.
 pub fn WebSocket.receive(self): Message? ! HttpError
 ```
 
-The next message, or `none` once the connection closed.
+The next message, or `none` once the connection closed. In a server's
+handler it is also `none` as `Server.stop` begins, after the messages that
+had come: the handler can still send, and ends the connection by returning.
 
 #### WebSocket.close
 
@@ -2165,8 +2167,10 @@ pub fn App.websocket(mut self, path: String, handler: fn(Request, WebSocket): !H
 
 Answers WebSockets at a path: the handler talks to each until it
 returns, with the request that opened it, and inside the contexts the
-middleware set, as a route's handler is. `Server.stop` waits for it to
-return, and cancels it once its `grace` passed.
+middleware set, as a route's handler is. As `Server.stop` begins, its
+`receive` gives what had come and then `none`, and it can still send; the
+connection closes when it returns, with the code 1001 (going away), and
+it is cancelled once the `grace` passed.
 
 #### App
 

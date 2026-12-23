@@ -1,0 +1,167 @@
+// A server that stops tells the handlers of its WebSockets: `receive` gives
+// what had come already and then `none`, the handler can still send, and as
+// it returns the connection closes with the code 1001. A client that never
+// answers that Close holds nothing up, one that closed first gets its own
+// code back, and a handler that receives nothing more is waited for.
+
+import std.console
+import std.http
+import std.net
+import std.time
+
+/// Opens a WebSocket by hand, as a client that sees the frames themselves
+/// and answers none.
+fn opened(server: http.Server, path: String): net.Stream ! net.NetError {
+    let address = server.address()
+    let port = Int.parse(address.split(":").last() ?? "") ?? 0
+    let stream = net.connect("127.0.0.1", port)?
+    stream.write(
+        "GET {path} HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n",
+    )?
+    stream.write("Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")?
+    for {
+        if (stream.readLine()? ?? "").isEmpty() {
+            return stream
+        }
+    }
+}
+
+/// A client's frame, a text (129) or a Close (136), whose mask of zeros leaves
+/// the bytes as they are.
+fn frame(kind: Byte, content: Array[Byte]): Array[Byte] {
+    let length = Byte(128 + content.length()) ?? 0
+    [kind, length, 0, 0, 0, 0].concat(content)
+}
+
+/// What the server's frames say, short ones.
+fn said(bytes: Array[Byte]): String {
+    var frames: Array[String] = []
+    var at = 0
+    for at + 1 < bytes.length() {
+        let length = Int(bytes[at + 1])
+        let content = bytes.slice(at + 2, at + 2 + length) ?? []
+        frames.push(
+            if bytes[at] == 136 {
+                if length < 2 { "close" } else { "close {Int(content[0]) * 256 + Int(content[1])}" }
+            } else {
+                String.fromBytes(content) ?? "not a text"
+            },
+        )
+        at += 2 + length
+    }
+    frames.join(", ")
+}
+
+/// Starts to stop the server, and comes back once it drains: its port is
+/// closed then.
+fn draining(server: http.Server, stopped: Sender[Unit]): !net.NetError {
+    let port = Int.parse(server.address().split(":").last() ?? "") ?? 0
+    spawn detached stopThenSay(server, stopped)
+    for {
+        match net.connect("127.0.0.1", port) {
+            ok(stream) => stream.close()?
+            err(_) => return
+        }
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+fn stopThenSay(server: http.Server, stopped: Sender[Unit]) {
+    // No run waits for this grace: that `stop` returns says that nothing did.
+    server.stop(grace: time.hours(1))
+    stopped.send(())
+}
+
+fn main(): !(http.HttpError | net.NetError) {
+    let (heard, hearing) = channel[String](16)
+    let (release, released) = channel[Unit](1)
+    let (idleHeard, leftHeard) = (heard.copy(), heard.copy())
+    var app = http.App()
+    // Takes its first message, and the others once it is told to.
+    app.websocket(
+        "/count",
+        (_, talking) {
+            heard.send("{talking.receive()?}")
+            _ = released.receive()
+            var count = 1
+            for message in talking {
+                heard.send("{message?}")
+                count += 1
+            }
+            heard.send("none")
+            talking.sendText("bye after {count}")?
+        },
+    )
+    // Waits for a message that does not come.
+    app.websocket(
+        "/idle",
+        (_, talking) {
+            talking.sendText("here")?
+            idleHeard.send("{talking.receive()?.isNone()}")
+            talking.sendText("last words")?
+        },
+    )
+    // Goes on after its client left.
+    app.websocket(
+        "/left",
+        (_, talking) {
+            leftHeard.send("{talking.receive()?.isNone()}")
+            _ = released.receive()
+        },
+    )
+
+    // What had come when the server stopped is given before `none`: the
+    // three messages come in one write, and the first one's `receive` takes
+    // them all from the network.
+    let first = app.start()?
+    let counting = opened(first, "/count")?
+    var three: Array[Byte] = []
+    for text in ["one", "two", "three"] {
+        three.extend(frame(129, text.bytes()))
+    }
+    counting.writeBytes(three)?
+    console.println("{hearing.receive()}")
+    let (stopped, stopping) = channel[Unit](1)
+    draining(first, stopped.copy())?
+    release.send(())
+    for _ in 0..3 {
+        console.println("{hearing.receive()}")
+    }
+    console.println("the client got: {said(counting.readAll()?)}")
+    _ = stopping.receive()
+    console.println("stopped")
+
+    // One that waits hears it at once, and its client reads the last message.
+    let second = app.start()?
+    let idle = http.WebSocket.connect("ws://{second.address()}/idle")?
+    console.println("{idle.receive()?}")
+    second.stop(grace: time.hours(1))
+    console.println("the handler had none: {hearing.receive()}")
+    console.println("{idle.receive()?}")
+    console.println("{idle.receive()?}")
+
+    // A client that closed first gets its code back, and no other.
+    let third = app.start()?
+    let leaving = opened(third, "/left")?
+    leaving.writeBytes(frame(136, [3, 232]))?
+    console.println("the handler had none: {hearing.receive()}")
+    draining(third, stopped)?
+    release.send(())
+    console.println("the client got: {said(leaving.readAll()?)}")
+    _ = stopping.receive()
+    console.println("stopped")
+}
+
+// expect-stdout: some(some(one))
+// expect-stdout: some(two)
+// expect-stdout: some(three)
+// expect-stdout: some(none)
+// expect-stdout: the client got: bye after 3, close 1001
+// expect-stdout: stopped
+// expect-stdout: some(here)
+// expect-stdout: the handler had none: some(true)
+// expect-stdout: some(last words)
+// expect-stdout: none
+// expect-stdout: the handler had none: some(true)
+// expect-stdout: the client got: close 1000
+// expect-stdout: stopped

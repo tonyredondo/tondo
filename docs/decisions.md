@@ -16148,10 +16148,9 @@ wait ends and its `defer`s run.
 
 - The count goes with the socket and not with the task that answered the
   request, which ends at the upgrade.
-- An idle WebSocket holds `stop` for its whole grace, as a stream that never
-  ends does, since nothing tells its client that the server goes. To send it
-  a Close as the drain starts is a change of what a client sees, and is not
-  made here.
+- An idle WebSocket held `stop` for its whole grace, as nothing told its
+  handler that the server goes: "A server that stops tells the handlers of its
+  WebSockets", below, does.
 
 `http_stop_websocket.to` stops a server with a handler that ends within the
 grace, and with one that does not.
@@ -16278,3 +16277,39 @@ and unwinds, and the reader goes on with the others.
 
 `stream_reader_shared.to` has two tasks read one stream that a third writes,
 on one worker.
+
+## A server that stops tells the handlers of its WebSockets
+
+`Server.stop` waited for the handlers of WebSockets and told them nothing. One
+that waits in `receive`, as most do, waited for a client that had no reason to
+speak, so an idle WebSocket held the stop for the whole grace and was then cut
+with no Close.
+
+As the drain starts, the `receive` of each open WebSocket gives `none`, after
+the messages that had come. The handler can still send, and when it returns the
+server closes the connection with the code 1001, going away, where a Close with
+no code went.
+
+- What a handler sees: the end of its messages, as when a client leaves, but
+  with a connection that still takes a last word. A handler written as
+  `for message in socket` ends by itself.
+- The Close goes when the handler ended and not as the drain starts, as
+  nothing may be sent after one (RFC 6455, 5.5.1).
+- A client that never answers the Close costs nothing: the server sends it and
+  closes the connection, as it did, and does not wait for the answer. One that
+  does not even read, with its window full, holds its handler until the grace
+  passes, as any reply does.
+- What had come is given first, since the client was told nothing when it sent
+  it. A message still on its way when the server stops may be lost, as with any
+  close; a client that sends without a pause keeps its handler reading until
+  the grace.
+- A handler that receives nothing is told nothing, and is cancelled once the
+  grace passed, as before. A client that closed first gets its own code back.
+- A handler that closes the socket itself while the server stops sends 1001
+  too.
+
+The maintainer approved on 2026-12-23 the sentences of 14.24.1 that say this,
+with the ones that say a WebSocket counts as open until its handler returns.
+
+`http_stop_websocket_drain.to` holds the messages that had come, the last word
+and the code, with a client that never answers, and a client that closed first.

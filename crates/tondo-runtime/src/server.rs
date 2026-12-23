@@ -2731,6 +2731,23 @@ pub extern "C" fn tondo_rt_http_websocket_served(socket: *mut NativeObject) {
     drop(super::http::served(socket).and_then(|counted| lock(counted).take()));
 }
 
+/// Whether the server that accepted the socket stops, while its handler runs.
+pub(crate) fn stopping(socket: *mut NativeObject) -> bool {
+    serving_life(socket).is_some_and(|life| *life.phase.borrow() != Phase::Serving)
+}
+
+/// Ends once the server that accepted the socket stops; for a client's
+/// socket, or one whose handler ended, never.
+pub(crate) fn stops(socket: *mut NativeObject) -> impl Future<Output = ()> + Send + 'static {
+    let phase = serving_life(socket).map(|life| life.phase.subscribe());
+    async move {
+        match phase {
+            Some(mut phase) => _ = phase.wait_for(|phase| *phase != Phase::Serving).await,
+            None => std::future::pending().await,
+        }
+    }
+}
+
 /// The life of the server that accepted the socket, while its handler runs.
 fn serving_life(socket: *mut NativeObject) -> Option<Arc<Life>> {
     lock(super::http::served(socket)?).as_ref().map(|counted| counted.0.clone())
