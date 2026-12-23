@@ -5985,6 +5985,35 @@ fn a_recorded_run_answers_a_quit() {
     assert_eq!((again, &shown), (Some(131), &printed), "{said}");
 }
 
+/// What a recording holds of its run, its environment and what the program
+/// read, is its user's alone also in a directory that others read, and where
+/// an older recording was.
+#[test]
+fn a_recording_is_its_users_in_any_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-open");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("open.rec")).unwrap();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let everyones = |path: &Path, mode| std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+    everyones(&dir.join("open.rec"), 0o755);
+    for file in ["run.json", "calls"] {
+        std::fs::write(dir.join("open.rec").join(file), "older").unwrap();
+        everyones(&dir.join("open.rec").join(file), 0o644);
+    }
+    let source = "import std.console\n\nfn main() {\n    console.eprintln(\"ready\")\n    _ = console.readLine()\n}\n";
+    let (tondo, _errors, _) = recording_ready(&dir, "open", source, "off");
+    assert!(common::ended(tondo.take(), "tondo run --record").status.success());
+    assert_eq!(mode(&dir.join("open.rec")), 0o755);
+    for file in ["run.json", "calls"] {
+        assert_eq!(mode(&dir.join("open.rec").join(file)), 0o600, "{file}");
+    }
+    assert_eq!(replayed_alone(&dir, "open").0, Some(0));
+}
+
 /// `kill -QUIT` ends a program whose output nobody reads, recorded or not:
 /// what it left to print is waited for no longer than its report is.
 #[test]
@@ -6049,6 +6078,52 @@ static void *calls(void *given) {
     for (int turn = 0;; turn++) {
         usleep(50 * (1 + ((long)given + turn) % 5));
         called(0);
+    }
+}
+
+void start(void (*call)(void *)) {
+    called = call;
+    for (long each = 0; each < 4; each++) {
+        pthread_t thread;
+        pthread_create(&thread, 0, calls, (void *)each);
+        pthread_detach(thread);
+    }
+}
+";
+    const PROGRAM: &str = "import std.console
+import std.ffi
+import std.time
+
+extern fn start(call: extern fn(Pointer[ffi.Void]?))
+
+unsafe fn called(_: Pointer[ffi.Void]?) {
+    console.println(\"called\")
+}
+
+fn main() {
+    unsafe { start(called) }
+    for turn in 0..200 {
+        console.println(\"main {turn}\")
+        time.sleep(time.microseconds(100))
+    }
+    console.println(\"ends\")
+}
+";
+    let Some(dir) = built_with_c("threads-print", CODE, PROGRAM, &["--debug"]) else { return };
+    let run = |mode: &str, round: usize| {
+        let mut program = common::command(dir.join("app"));
+        program.env(mode, dir.join(format!("calls{round}"))).env("TONDO_RT_SCHEDULE", format!("{:x}", 7919 * round));
+        program.env("TONDO_DUMP", "off").stdout(Stdio::piped()).stderr(Stdio::piped());
+        let ran = common::ended(program.spawn().unwrap(), &format!("{mode} {round}"));
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert_eq!(ran.status.code(), Some(0), "{mode} {round}: {said}");
+        let printed = String::from_utf8_lossy(&ran.stdout).into_owned();
+        printed.split_once("ends\n").unwrap_or_else(|| panic!("{mode} {round}: {printed}{said}")).0.to_string()
+    };
+    for round in 1..=8 {
+        let printed = run("TONDO_RT_RECORD", round);
+        assert!(printed.contains("called\n"), "no thread of C printed: {printed}");
+        assert_eq!(run("TONDO_RT_REPLAY", round), printed, "round {round}");
     }
 }
 

@@ -17109,8 +17109,9 @@ could read. It is made with the mode 0700 now, as the directory of the dumps
 is, with those above it that are missing, and so is that of a child's
 recording, which the runtime makes.
 
-- One that is there already keeps its mode: whoever made it chose it, and a
-  job of CI may read it as another user.
+- One that is there already keeps its mode: whoever made it chose it. Its
+  `run.json` and its calls are made with 0600 there too, and those of an older
+  recording take that mode, as they hold the environment and what was read.
 - Leaving names that look like a secret's out of the environment was not
   taken: the replay gives the program the environment it had, and what is
   left out by its name says nothing of the others.

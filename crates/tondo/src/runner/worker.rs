@@ -311,9 +311,8 @@ fn worker(
             "test": test,
             "tondo": crate::driver::VERSION,
         });
-        let file = recording.join("run.json");
-        let written = serde_json::to_vec_pretty(&run).unwrap_or_default();
-        std::fs::write(&file, written).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+        let cannot = |e| format!("cannot write {}: {e}", recording.join("run.json").display());
+        crate::debug::write_run(recording, &run).map_err(cannot)?;
         crate::debug::keep_sources(executable, recording);
     }
     // Its own process group, so that a timeout ends what it started too.

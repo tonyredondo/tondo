@@ -1101,8 +1101,8 @@ values that differ, and of those only what that line reads, since that is
 what decided: a clock that differs in every run is listed apart. `tondo test
 --record rec --repeat 50` does it by itself for a test that passes and fails.
 A recording holds the whole environment of the run, with any token in it, and
-what the program read, so only its user can read the directory it makes: look
-at its `run.json` before sharing it. It keeps the program's sources, so the
+what the program read, so only its user can read the directory it makes, and
+those files in one that was there: look at its `run.json` before sharing it. It keeps the program's sources, so the
 directory replays the same on another machine of the same system, as one
 CI uploads; with `--static`, on Linux, it does not depend on that machine's
 C library either. Recording again into a directory replaces the recording there.

@@ -755,7 +755,7 @@ pub(crate) fn start() -> bool {
         let cannot = |e: std::io::Error| -> ! {
             super::runtime_fault(&format!("cannot record to {}: {e}", std::path::Path::new(&path).display()))
         };
-        let mut file = std::fs::File::create(&path).unwrap_or_else(|e| cannot(e));
+        let mut file = made(&path).unwrap_or_else(|e| cannot(e));
         std::io::Write::write_all(&mut file, MAGIC).unwrap_or_else(|e| cannot(e));
         let mut log = log();
         log.file = Some(file);

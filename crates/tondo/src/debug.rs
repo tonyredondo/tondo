@@ -286,10 +286,22 @@ pub(crate) fn source_for_editor(root: &Path, file: &str, dumped: bool) -> Option
 
 /// Makes the directory of a recording, which only its user reads: it holds
 /// the environment of the run, and what the program read and wrote. One that
-/// is there already keeps its mode.
+/// is there already keeps its mode, and what it holds is its user's alone all
+/// the same (`write_run`).
 pub fn make_recording(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+}
+
+/// Writes `run.json` of a recording, which only its user reads, whatever the
+/// mode of the directory or of an older one there.
+pub fn write_run(dir: &Path, run: &Value) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut options = std::fs::OpenOptions::new();
+    let mut file = options.write(true).create(true).truncate(true).mode(0o600).open(dir.join("run.json"))?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(&serde_json::to_vec_pretty(run).unwrap_or_default())
 }
 
 /// Takes out of `dir`, where a run is about to be recorded, what an older

@@ -14,6 +14,15 @@ pub(super) fn directory_of(calls: &Path) {
     let _ = RECORDING.set(calls.parent().unwrap_or(Path::new("/")).to_path_buf());
 }
 
+/// A file of the recording, made or written again, which only its user reads:
+/// it holds what the program read, and its directory may be open to others.
+pub(super) fn made(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(file)
+}
+
 /// Where a child of the program records its run, when it is a debug build
 /// of Tondo: a directory of its own there, named by its process.
 pub(crate) fn children() -> Option<PathBuf> {
@@ -161,7 +170,7 @@ pub(crate) fn copy(copied: impl FnOnce(u32)) {
     if log.cut {
         return;
     }
-    let Ok(mut file) = std::fs::File::create(segment_path(&calls, segment)) else { return };
+    let Ok(mut file) = made(&segment_path(&calls, segment)) else { return };
     if std::io::Write::write_all(&mut file, MAGIC).is_err() {
         return;
     }

@@ -3433,7 +3433,7 @@ fn record_run(
         "seed": format!("{seed:x}"),
         "tondo": driver::VERSION,
     });
-    std::fs::write(dir.join("run.json"), serde_json::to_vec_pretty(&run).unwrap_or_default()).map_err(cannot)?;
+    tondo::debug::write_run(dir, &run).map_err(cannot)?;
     catch_endings();
     let mut child = std::process::Command::new(&program)
         .args(program_args)
