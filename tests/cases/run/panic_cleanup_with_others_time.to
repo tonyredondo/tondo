@@ -4,33 +4,35 @@
 // that of the task that panicked, and the others are cancelled once its own is
 // over. Before, a job took the place of a request that had ended with the time
 // it had left, and gave it to the task that waited: the program went on.
+// The jobs wait for a word that no one sends, and not for a time: a timer of
+// each would outlast it.
 import std.console
 import std.time
 
-fn request(): Int {
+fn request(never: Receiver[Int]): Int {
     defer {
-        _ = within time.milliseconds(1) { time.sleep(time.hours(1)) }
+        _ = within time.milliseconds(1) { never.receive() }
     }
-    time.sleep(time.hours(1))
+    _ = never.receive()
     1
 }
 
-fn serves() {
+fn serves(never: Receiver[Int]) {
     for {
-        let job = spawn request()
+        let job = spawn request(never)
         _ = job.wait(timeout: time.milliseconds(1))
     }
 }
 
-fn asks(): Int {
-    time.sleep(time.hours(1))
+fn asks(never: Receiver[Int]): Int {
+    _ = never.receive()
     1
 }
 
-fn fails() {
+fn fails(never: Receiver[Int]) {
     defer {
         for {
-            let job = spawn asks()
+            let job = spawn asks(never)
             _ = job.wait(timeout: time.milliseconds(1))
         }
     }
@@ -39,13 +41,15 @@ fn fails() {
 }
 
 fn main() {
+    let (words, never) = channel[Int]()
     for _ in 0..32 {
-        spawn detached serves()
+        spawn detached serves(never)
     }
-    spawn detached fails()
+    spawn detached fails(never)
     // Time is what is under test: only so long that the case fails, rather
     // than hangs, when nothing ends the program.
     time.sleep(time.minutes(1))
+    words.close()
     console.println("nothing ended the program")
 }
 

@@ -149,10 +149,11 @@ fn count_down(status: i32) -> bool {
 /// Ends the program when its cleanups have had their time, counted `from`
 /// then. That of the first task whose panic ends it comes first, with what
 /// its `within`s say in `own`. Once it is over the others are cancelled, if
-/// that task has not ended and done it: from there no task goes on that is
-/// not at its cleanups, and no `within` but theirs gives time. Cancelled
-/// sooner, a job that a cleanup of that task started and waits for would be
-/// cut.
+/// that task has not ended and done it: from there none of those goes on but
+/// at its cleanups, whose `within`s give time. A task that a cleanup starts
+/// later is not among them: it goes on, and its `within`s give time too.
+/// Were the others cancelled sooner, a job that a cleanup of that task
+/// started and waits for would be cut.
 fn watch(status: i32, own: Option<&'static graces::Word>, from: Instant) {
     let mut held = Duration::ZERO;
     let its_own = || (from + PANIC_GRACE).max(own.map_or(from, graces::said));

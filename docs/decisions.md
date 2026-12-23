@@ -15186,30 +15186,34 @@ one that is about to go on look the same.
 A cleanup that waits for a task it cancelled has the time of that one's
 cleanups too, for as long as it waits, and that of the one which that one
 waits for in turn. So a job that it started before the wait goes on
-meanwhile, and one that the next cleanup starts, and waits for, has the five
-seconds that follow the `within` of the task waited for. The word that says
-the time of the waiting task names the other, whose own is read each time,
-rather than a copy: a `within` of half an hour that ends after a second
-leaves five seconds, whatever its task does next. As a task ends it leaves
-that rest to whoever follows it, and to the end of the program, and takes it
-out of its place, which another task has next: in a server that goes on
-serving, the time of its requests is not that of the task that panicked.
+meanwhile, and one that the next cleanup starts, and waits for, has the
+five seconds that follow the `within` of the task waited for. The word that
+says the time of the waiting task names the other, whose own is read each
+time, rather than a copy: a `within` of half an hour that ends after a
+second leaves five seconds, whatever its task does next. As a task ends it
+leaves that rest to whoever follows it, and to the end of the program, and
+takes it out of its place, which another task has next: in a server that
+goes on serving, the time of its requests is not that of the task that
+panicked. The end still waits once for what is left of those that ended
+before it, five seconds at most.
 
 Three limits are left. When two tasks panic, the jobs that a cleanup of one
 started are cancelled with the other tasks once the cleanups of either have
-ended, or those of the first have had their time, also the jobs that it waits
-for in a `within`: the `within` holds its own waits and not the tasks it
-waits for. To leave out what these cleanups started would leave a detached
-job of theirs with nobody to cancel it, and cut one that computes with no
-second to clean up. A cleanup that cancels several tasks, as those of a
-group, waits for them one after another, and has the time of the one whose
-turn it is: not that of another still in its `within`, nor what is left of
-one that ended before its turn. A `within` of its own around them holds what
-it waits for there. To follow all of them would take a list of tasks in each
-word, which the thread that ends the program would read while it changes, for
-a cleanup that also has a job in flight. And a cleanup that waits for the value of a job that the end
-cancelled gets none: that cancels its task, as anywhere (11.15), so the plain
-waits of its cleanups end at once from there, and those in a `within` do not.
+ended, or those of the first have had their time, also the jobs that it
+waits for in a `within`: the `within` holds its own waits and not the tasks
+it waits for. To leave out what these cleanups started would leave a
+detached job of theirs with nobody to cancel it, and cut one that computes
+with no second to clean up. A cleanup that cancels several tasks, as those
+of a group, waits for them one after another, and has the time of the one
+whose turn it is: not that of another still in its `within`, nor what is
+left of one that ended before its turn. A `within` of its own around them
+holds what it waits for there, when no other task panics. To follow all of
+them would take a list of tasks in each word, which the thread that ends
+the program would read while it changes, for a cleanup that also has a job
+in flight. And a cleanup that waits for the value of a job that the end
+cancelled gets none: that cancels its task, as anywhere (11.15), so the
+plain waits of its cleanups end at once from there, and those in a `within`
+do not.
 
 The clock does not run while a debugger holds a task of the program: stopped
 in a cleanup for longer than that, one goes on to its end. It ran before
