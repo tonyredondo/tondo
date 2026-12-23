@@ -304,6 +304,12 @@ whether it ran or slept, the processor time it had, and the lock or the
 system call it waited in; under an emulator the call is the emulator's, and
 is not told.
 
+After a fault the thread that faulted may hold one of those locks itself,
+so the runtime asks for them, for the same 50 ms, before it reads the tasks
+too. When one does not come the dump is written without what they guard:
+`tasks`, `unread` and `counters` are empty lists, `scheduler` is `null`,
+and `values_left_out` names the lock.
+
 `tondo dump read` gives either reason in a line that begins `no values:`,
 or `values cut short:` when the dump kept some of them. `locals` and `print`
 give it as well: as their answer when the dump has no values, and after

@@ -539,7 +539,8 @@ same file a crash leaves, read with the same commands
 ready says where it waits for a worker, as in `blocked`, and the dump keeps
 the scheduler as it stood, `scheduler` in the file: each worker with the
 task it runs, how many sleep, whether one waits for the network's events,
-and what the monitor was doing.
+and what the monitor was doing. The dump a fault leaves may have `null`
+there ([Debugging](debugging.md#a-failure-somewhere-else-dumps)).
 
 The memory is given for the heap and for regions apart. Of a program that
 filled an array of two hundred thousand numbers which never leaves `main`,
