@@ -51,7 +51,8 @@
 //! itself under an order or a recording); with
 //! `TONDO_CASES_LIVE`, live builds (`--live`). With `TONDO_CASES_REPLAY`,
 //! debug builds whose runs are recorded, each checked as ever and then
-//! replayed, which must write the same and end the same. With
+//! replayed, which must write the same and end the same. The replay has a
+//! place for dumps, which the run had not, and so the tools watch it. With
 //! `TONDO_CASES_SCHEDULE`, a seed, the tasks of each case run in the order it
 //! gives (testing 8.10): what a case says of its output holds in any order.
 //! With `TONDO_CASES_REPEAT`, a number, each case that starts tasks runs that
@@ -490,10 +491,19 @@ fn run_case(path: &Path, scratch: &Path, extra: &[String], slower: &Mutex<Vec<Sl
                 return Err(format!("missing `{missing}` in stderr:\n{stderr}"));
             }
             if let Some((calls, seed)) = &recording {
+                // The replay alone has a place for dumps, and so the tools watch
+                // it: what they do is of each run, and none of it parts the
+                // replay from the run. A fault leaves its dump there.
+                let crashes = binary.with_extension("crashes");
+                let _ = std::fs::remove_dir_all(&crashes);
                 let mut replay = program();
+                replay.env("TONDO_RT_REPLAY", calls).env("TONDO_RT_SCHEDULE", seed).env("TONDO_DUMP", &crashes);
+                let left = || {
+                    let dumps = std::fs::read_dir(&crashes).into_iter().flatten().flatten().map(|entry| entry.path());
+                    dumps.map(|dump| format!("\nits replay left a dump in {}", dump.display())).collect::<String>()
+                };
                 let again =
-                    run_with_timeout(replay.env("TONDO_RT_REPLAY", calls).env("TONDO_RT_SCHEDULE", seed), 60, &stops)
-                        .map_err(|e| format!("its replay: {e}"))?;
+                    run_with_timeout(&mut replay, 60, &stops).map_err(|e| format!("its replay: {e}{}", left()))?;
                 if checks {
                     check_coverage(&again.stderr).map_err(|e| format!("its replay: {e}"))?;
                 }
@@ -501,9 +511,11 @@ fn run_case(path: &Path, scratch: &Path, extra: &[String], slower: &Mutex<Vec<Sl
                     let (out, err) = (String::from_utf8_lossy(&again.stdout), String::from_utf8_lossy(&again.stderr));
                     let status = (run.status, again.status);
                     return Err(format!(
-                        "its replay differs: {status:?}\n--- recorded\n{stdout}--- replayed\n{out}--- stderr\n{err}"
+                        "its replay differs: {status:?}\n--- recorded\n{stdout}--- replayed\n{out}--- stderr\n{err}{}",
+                        left()
                     ));
                 }
+                let _ = std::fs::remove_dir_all(&crashes);
             }
             Ok(())
         };
