@@ -8037,6 +8037,51 @@ fn blocked_says_what_each_kind_of_wait_is_for() {
     assert!(ended.success(), "{ended}");
 }
 
+/// A signal that comes before `main`'s task exists cancels it as it starts:
+/// its first wait ends, and its `defer`s run. The program stands still there
+/// for a debugger, which holds it until the signal was sent.
+#[test]
+fn a_signal_before_main_starts_cancels_it() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("early-signal");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = "import std.console\nimport std.time\n\n\
+        fn main() {\n    defer console.println(\"cleaned up\")\n    console.println(\"main runs\")\n    \
+        time.sleep(time.minutes(60))\n    console.println(\"slept whole\")\n}\n";
+    std::fs::write(dir.join("early.to"), program).unwrap();
+    let tondo_bin = env!("CARGO_BIN_EXE_tondo");
+    let built = common::command(tondo_bin)
+        .args(["build", "early.to", "--debug", "--output", "early"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let child = Started::new(
+        common::command(dir.join("early"))
+            .env("TONDO_DIAGNOSTICS", "1")
+            .env("TONDO_DEBUG", "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let pid = child.id();
+    let mut adapter = Adapter::start();
+    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+    until("the program's answer to the debugger", || {
+        let attached = adapter.respond("attach", json!({ "processId": pid, "cwd": dir }));
+        (attached["success"] == true).then_some(())
+    });
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
+    adapter.ask("configurationDone", json!({}));
+    let run = common::ended(child.take(), "a program told to end before it starts");
+    let (stdout, stderr) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    assert_eq!((run.status.code(), &*stdout), (Some(143), "main runs\ncleaned up\n"), "{stderr}");
+}
+
 #[test]
 fn a_dump_says_who_waits_for_whom() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {

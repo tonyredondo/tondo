@@ -16176,3 +16176,16 @@ task computes the initial value.
 
 `blocked_says_what_each_kind_of_wait_is_for` and `panic_deadlock_group.to`
 hold them.
+
+## A signal before the main task cancels it as it starts
+
+A SIGTERM or a SIGINT cancels every task there is and gives them five
+seconds. One that came after signals were caught and before `main`'s task
+existed cancelled nothing, `main` ran as if nothing had come, and the process
+ended five seconds later without its `defer`s. `main`'s task now starts
+cancelled when the end is already marked: its first wait ends, and its
+`defer`s run. The signal marks the end before it lists the tasks, and `main`
+is listed before it reads the mark, so one of the two always sees the other.
+
+`a_signal_before_main_starts_cancels_it` sends the signal while a debugger
+holds the program before `main`.

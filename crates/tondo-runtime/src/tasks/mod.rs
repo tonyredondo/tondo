@@ -983,6 +983,12 @@ pub fn run_main(code: unsafe extern "C" fn() -> i32) -> i32 {
         std::ptr::null_mut(),
         None,
     );
+    // A signal that came before cancelled every task there was. Either it
+    // finds this one, or its mark is read here: it marks the end first, and
+    // both take the lock of the tasks after.
+    if ENDING.load(Ordering::SeqCst) != usize::MAX {
+        unsafe { cancel_task(task) };
+    }
     schedule(task);
     let status = work(true);
     // After a panic, the other tasks' cleanups, which no other worker runs
