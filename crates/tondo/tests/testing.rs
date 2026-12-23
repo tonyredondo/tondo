@@ -2178,6 +2178,33 @@ test badId {
     assert_eq!(status, 1);
 }
 
+/// `withVirtualTime` shows `F: Send`, as the task may change thread (testing
+/// 11.2), and asks it of what the closure captures.
+#[test]
+fn a_virtual_clock_takes_a_closure_that_is_send() {
+    let tests = "\
+import std.ffi
+import std.testing
+
+fn on[T](value: T) {
+    testing.withVirtualTime((_) { _ = value })
+}
+
+test keepsAPointer {
+    let place = ffi.allocate[Int](1)
+    testing.withVirtualTime(unsafe (_) { _ = place })
+    on(1)
+    on(place)
+}
+";
+    let dir = project("testing-virtual-send", tests);
+    let (_, stderr, status) = tondo(&dir, &["test"]);
+    assert_ne!(status, 0, "{stderr}");
+    assert!(stderr.contains("this closure captures `Pointer[Int]`, which is not `Send`"), "{stderr}");
+    assert!(stderr.contains("`Pointer[Int]` does not implement `Send`, which `on` requires of `T`"), "{stderr}");
+    assert_eq!(stderr.matches("error[").count(), 2, "{stderr}");
+}
+
 #[test]
 fn runs_on_a_virtual_clock() {
     let tests = "\

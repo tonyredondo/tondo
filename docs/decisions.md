@@ -16106,6 +16106,12 @@ and `executor.actor`, `grpc.serverStream` and `bidiStream`, and `check`,
 tasks. Where only a closure in the body asked it, as in the means of a
 `Tensor` or a `Bag`'s `count`, the body is a loop now and asks nothing.
 
+A closure becomes a `fn(...)` when what it captures is `Copy` and `Send`,
+where 11.8 asks for `Share` too. No type is `Copy` and `Send` and not `Share`,
+but for an `impl` result that publishes `Send` alone, so it stays so.
+`testing.withVirtualTime`, which the compiler makes, now asks the `Send` that
+its signature shows.
+
 The compiler checks once more, as it makes each instance of a function, that
 the types have what was found: a use this forgets stops there and never
 becomes a race.

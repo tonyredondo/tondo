@@ -466,6 +466,17 @@ impl<'a> Checker<'a> {
         let value =
             self.closure_with(cx, parts, Some(expected), kind, span, |this, cx, success| this.block(cx, body, success));
         let Some((_, _, info)) = self.types.closure(value.ty) else { return Self::error_expr(span) };
+        // The task that runs it may go on in another thread.
+        self.asked.clear();
+        if let Some(part) = self.types.capability(value.ty, false, &mut self.asked) {
+            let message = format!(
+                "this closure captures {}, which is not `Send`, as `withVirtualTime` requires: make it inside the closure",
+                self.display(part)
+            );
+            self.diags.error("E1105", arg.value.span, message);
+            return Self::error_expr(span);
+        }
+        self.open(span, "`withVirtualTime` requires it of what its closure captures");
         // `let clock = begin(); defer end(); body(clock)`
         let local = |this: &mut Self, cx: &mut FnCx, ty: Ty| {
             let local = this.hidden_local(cx, ty);
