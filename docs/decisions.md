@@ -17944,7 +17944,8 @@ at once the last one whole stays.
   HTTP/1 a client may send it whole before it reads the answer, and a
   connection closed on it loses the answer, so the server reads on and
   drops what comes: up to 64 MiB, for 30 seconds at the most, the time that
-  nginx and Apache give it, or `bodyTimeout` if that is less. A server that
+  nginx and Apache give it, or `bodyTimeout` if that is less. So it does with
+  one found past its limit as it is read, by whatever reads it. A server that
   stops waits for none of it. HTTP/2 needs none, as it ends the stream.
 
 Decision 487. A `PUT` to `App.uploads` still writes in the file itself, and

@@ -170,9 +170,13 @@ impl Limits {
 }
 
 /// A request's body that fails when none of it arrives for `idle`
-/// (`http.ServerLimits.bodyTimeout`), and marks its request `stalled`.
+/// (`http.ServerLimits.bodyTimeout`), and marks its request `stalled`, or
+/// `exceeded` when more than `left` arrives. One that goes past that is read
+/// on as it is dropped (`read_on`).
 struct Idle {
-    inner: Incoming,
+    /// None once dropped.
+    inner: Option<Incoming>,
+    left: usize,
     idle: std::time::Duration,
     sleep: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
     answering: Arc<Answering>,
@@ -201,9 +205,17 @@ impl hyper::body::Body for Idle {
         if this.answering.stalled.load(std::sync::atomic::Ordering::Acquire) {
             return Poll::Ready(Some(Err(stalled())));
         }
-        match std::pin::Pin::new(&mut this.inner).poll_frame(cx) {
+        let Some(inner) = &mut this.inner else { return Poll::Ready(None) };
+        match std::pin::Pin::new(inner).poll_frame(cx) {
             Poll::Ready(frame) => {
                 this.sleep = None;
+                if let Some(Ok(frame)) = &frame {
+                    match this.left.checked_sub(frame.data_ref().map_or(0, Bytes::len)) {
+                        Some(left) => this.left = left,
+                        // `Limited` refuses the frame.
+                        None => this.answering.exceeded.store(true, std::sync::atomic::Ordering::Release),
+                    }
+                }
                 Poll::Ready(frame.map(|frame| frame.map_err(Into::into)))
             }
             Poll::Pending => {
@@ -221,11 +233,21 @@ impl hyper::body::Body for Idle {
     }
 
     fn is_end_stream(&self) -> bool {
-        self.inner.is_end_stream()
+        self.inner.as_ref().is_none_or(hyper::body::Body::is_end_stream)
     }
 
     fn size_hint(&self) -> hyper::body::SizeHint {
-        self.inner.size_hint()
+        self.inner.as_ref().map(hyper::body::Body::size_hint).unwrap_or_default()
+    }
+}
+
+impl Drop for Idle {
+    fn drop(&mut self) {
+        if self.answering.exceeded.load(std::sync::atomic::Ordering::Acquire)
+            && let Some(body) = self.inner.take()
+        {
+            read_on(body, &self.answering, self.idle);
+        }
     }
 }
 
@@ -322,6 +344,9 @@ impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Unhurried<S> {
 /// allows.
 #[derive(Default)]
 struct Answering {
+    /// The server's phase, for a request of HTTP/1, whose body `read_on` may
+    /// read.
+    phase: Option<watch::Receiver<Phase>>,
     task: std::sync::atomic::AtomicU64,
     /// 0 until the response went out. The status, rather than a flag, is
     /// the same one store, and what an access log reads (`App.accessLog`).
@@ -353,14 +378,6 @@ impl Drop for Abandoned {
     fn drop(&mut self) {
         self.0.gone.store(true, std::sync::atomic::Ordering::SeqCst);
         self.0.cancel_if_gone();
-    }
-}
-
-/// Marks `exceeded` when a body failed to read because it went past its
-/// limit.
-fn note_exceeded(error: &(dyn std::error::Error + 'static), exceeded: &std::sync::atomic::AtomicBool) {
-    if error.is::<http_body_util::LengthLimitError>() {
-        exceeded.store(true, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -400,8 +417,6 @@ struct Request {
     answering: Arc<Answering>,
     /// Whether the task that took it answers it itself.
     in_turn: bool,
-    /// The server's phase, none for the mark that it stopped.
-    phase: Option<watch::Receiver<Phase>>,
 }
 
 impl Request {
@@ -425,7 +440,6 @@ impl Request {
             upgrade: Mutex::new(None),
             answering: Arc::default(),
             in_turn: false,
-            phase: None,
         }
     }
 
@@ -434,7 +448,13 @@ impl Request {
         let limit = self.limit.load(std::sync::atomic::Ordering::Acquire);
         self.taken.store(true, std::sync::atomic::Ordering::Release);
         lock(&self.body).take().map(|body| {
-            let idle = Idle { inner: body, idle: self.body_timeout, sleep: None, answering: self.answering.clone() };
+            let idle = Idle {
+                inner: Some(body),
+                left: limit,
+                idle: self.body_timeout,
+                sleep: None,
+                answering: self.answering.clone(),
+            };
             http_body_util::Limited::new(idle, limit)
         })
     }
@@ -443,12 +463,6 @@ impl Request {
     fn past_limit(&self) -> bool {
         let limit = self.limit.load(std::sync::atomic::Ordering::Acquire) as u64;
         lock(&self.body).as_ref().is_some_and(|body| hyper::body::Body::size_hint(body).lower() > limit)
-    }
-
-    /// Records a failure to read the body: past its limit, or another.
-    fn body_failed(&self, error: &(dyn std::error::Error + 'static)) -> String {
-        note_exceeded(error, &self.answering.exceeded);
-        error.to_string()
     }
 
     /// The first value of a header, by its lowercase name.
@@ -471,57 +485,63 @@ impl Request {
 /// after it, as Go's does.
 const UNREAD_BODY: usize = 256 * 1024;
 
-/// How much it reads of one refused for its length, and for how long at
+/// How much it reads of one past its limit, and for how long at
 /// the most, whose client may send it whole before it reads the answer: a
 /// bound for what a client can make the server read for nothing. nginx and
 /// Apache bound only the time, at 30 seconds too.
 const REFUSED_BODY: (usize, std::time::Duration) = (64 * 1024 * 1024, std::time::Duration::from_secs(30));
 
 impl Drop for Request {
-    /// A body of HTTP/1 that the program did not read: hyper reads what
-    /// came with the head and closes the connection on the rest, which a
-    /// client still sending it meets as a reset, often before it has read
-    /// the response. The server reads up to 256 KiB of it, within the
-    /// body's time, so that the connection stays open; past that it closes.
-    /// One refused for its length it reads for longer, `REFUSED_BODY`, but
-    /// not once the server stops, which waits for no body nobody wants.
     fn drop(&mut self) {
-        let body = self.body.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-        let Some(mut body) = body.filter(|body| !hyper::body::Body::is_end_stream(body)) else { return };
-        if self.version >= hyper::Version::HTTP_2 {
-            return;
+        if let Some(body) = self.body.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+            read_on(body, &self.answering, self.body_timeout);
         }
-        // Unread at a library's end, once its runtime closed, it closes with
-        // its connection.
-        let Some(using) = super::http::using() else { return };
-        let refused = self.answering.exceeded.load(std::sync::atomic::Ordering::Acquire);
-        let (most, within) = match refused {
-            true => (REFUSED_BODY.0, REFUSED_BODY.1.min(self.body_timeout)),
-            false => (UNREAD_BODY, self.body_timeout),
-        };
-        let phase = self.phase.take().filter(|_| refused);
-        using.runtime().spawn(async move {
-            let stops = async {
-                match phase {
-                    Some(mut phase) => _ = phase.wait_for(|phase| *phase != Phase::Serving).await,
-                    None => std::future::pending().await,
-                }
-            };
-            let drained = async {
-                let mut read = 0;
-                while read <= most {
-                    match body.frame().await {
-                        Some(Ok(frame)) => read += frame.data_ref().map_or(0, Bytes::len),
-                        _ => break,
-                    }
-                }
-            };
-            tokio::select! {
-                _ = tokio::time::timeout(within, drained) => {}
-                _ = stops => {}
-            }
-        });
     }
+}
+
+/// Reads on a body of HTTP/1 that the program did not read, or that went
+/// past its limit: hyper reads what came with the head and closes the
+/// connection on the rest, which a client still sending it meets as a
+/// reset, often before it has read the response. The server reads up to
+/// 256 KiB of it, within the body's time, `idle`, so that the connection
+/// stays open; past that it closes. One past its limit it reads for longer,
+/// `REFUSED_BODY`, but not once the server stops, which waits for no body
+/// nobody wants.
+fn read_on(mut body: Incoming, answering: &Answering, idle: std::time::Duration) {
+    if hyper::body::Body::is_end_stream(&body) {
+        return;
+    }
+    let Some(phase) = &answering.phase else { return };
+    // Unread at a library's end, once its runtime closed, it closes with
+    // its connection.
+    let Some(using) = super::http::using() else { return };
+    let refused = answering.exceeded.load(std::sync::atomic::Ordering::Acquire);
+    let (most, within) = match refused {
+        true => (REFUSED_BODY.0, REFUSED_BODY.1.min(idle)),
+        false => (UNREAD_BODY, idle),
+    };
+    let phase = refused.then(|| phase.clone());
+    using.runtime().spawn(async move {
+        let stops = async {
+            match phase {
+                Some(mut phase) => _ = phase.wait_for(|phase| *phase != Phase::Serving).await,
+                None => std::future::pending().await,
+            }
+        };
+        let drained = async {
+            let mut read = 0;
+            while read <= most {
+                match body.frame().await {
+                    Some(Ok(frame)) => read += frame.data_ref().map_or(0, Bytes::len),
+                    _ => break,
+                }
+            }
+        };
+        tokio::select! {
+            _ = tokio::time::timeout(within, drained) => {}
+            _ = stops => {}
+        }
+    });
 }
 
 /// Where an object of the server keeps its failure.
@@ -1550,7 +1570,7 @@ async fn handle(
         .headers()
         .get(hyper::header::UPGRADE)
         .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"));
-    let phase = Some(life.phase.subscribe());
+    let phase = (request.version() < hyper::Version::HTTP_2).then(|| life.phase.subscribe());
     let upgrade = websocket.then(|| (hyper::upgrade::on(&mut request), Counted::new(life)));
     let (parts, body) = request.into_parts();
     let (reply, answer) = oneshot::channel();
@@ -1571,9 +1591,8 @@ async fn handle(
         body_timeout: limits.body_timeout,
         reply: Mutex::new(Some(reply)),
         upgrade: Mutex::new(upgrade),
-        answering: Arc::default(),
+        answering: Arc::new(Answering { phase, ..Default::default() }),
         in_turn: false,
-        phase,
     };
     // Dropped with this future when the client goes away first.
     let _abandoned = Abandoned(incoming.answering.clone());
@@ -1767,7 +1786,6 @@ type BodyFrame = Option<Result<Frame<Bytes>, Box<dyn std::error::Error + Send + 
 struct RequestBody {
     body: crate::io::Arriving<Option<http_body_util::Limited<Idle>>>,
     chunk: Bytes,
-    answering: Arc<Answering>,
     waiting: bool,
 }
 
@@ -1818,10 +1836,7 @@ impl Host for RequestBody {
                         self.chunk = data;
                     }
                 }
-                Some(Err(error)) => {
-                    note_exceeded(error.as_ref(), &self.answering.exceeded);
-                    return Err(std::io::Error::other(error));
-                }
+                Some(Err(error)) => return Err(std::io::Error::other(error)),
                 None => return Ok(0),
             }
         }
@@ -1893,12 +1908,7 @@ pub extern "C" fn tondo_rt_http_request_status(object: *mut NativeObject) -> i64
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_http_request_body(object: *mut NativeObject) -> *mut StreamObject {
     let r = request(object);
-    let body = RequestBody {
-        body: crate::io::Arriving::Alone(r.take_body()),
-        chunk: Bytes::new(),
-        answering: r.answering.clone(),
-        waiting: false,
-    };
+    let body = RequestBody { body: crate::io::Arriving::Alone(r.take_body()), chunk: Bytes::new(), waiting: false };
     crate::io::stream(Box::new(body), Mode::Ready, false)
 }
 
@@ -1915,7 +1925,7 @@ pub extern "C" fn tondo_rt_http_request_read(
         None if super::panics::unwinds() => std::ptr::null_mut(),
         outcome => {
             let message = match outcome {
-                Some(Err(error)) => r.body_failed(error.as_ref()),
+                Some(Err(error)) => error.to_string(),
                 _ => "the task was cancelled".into(),
             };
             *lock(&r.failure) = Some(("body", message));
@@ -2638,7 +2648,6 @@ fn save<B>(
 where
     B: hyper::body::Body<Data = Bytes, Error = Box<dyn std::error::Error + Send + Sync>> + Send + Unpin + 'static,
 {
-    let answering = r.answering.clone();
     let saved = wait(async move {
         let offset = u64::try_from(offset).unwrap_or(0);
         let mut landing = blocking(false, move || -> std::io::Result<_> {
@@ -2658,10 +2667,7 @@ where
         .await??;
         if let Some(mut body) = body {
             while let Some(frame) = body.frame().await {
-                let frame = frame.map_err(|error| {
-                    note_exceeded(error.as_ref(), &answering.exceeded);
-                    std::io::Error::other(error)
-                })?;
+                let frame = frame.map_err(std::io::Error::other)?;
                 if let Ok(data) = frame.into_data() {
                     landing.write(data).await?;
                 }
@@ -2790,11 +2796,6 @@ pub unsafe extern "C" fn tondo_rt_http_request_form(
     let body = r.take_body();
     match (boundary, body) {
         (Ok(boundary), Some(body)) => {
-            let answering = r.answering.clone();
-            let body = body.map_err(move |error| {
-                note_exceeded(error.as_ref(), &answering.exceeded);
-                error
-            });
             let reader = form_reader(body, boundary);
             native::new(Form { failure: Mutex::new(None), reader: Some(Arc::new(tokio::sync::Mutex::new(reader))) })
         }

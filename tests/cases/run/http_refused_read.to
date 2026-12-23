@@ -1,0 +1,88 @@
+// A body found past its limit as it is read, by its bytes, as a form, as a
+// stream or saved from chunks of no length told before, is `413` too, and
+// the server reads on what is left of it, up to a bound, so that a client
+// that sends it whole before it reads has the answer.
+
+import std.console
+import std.fs
+import std.http
+import std.net
+import std.path
+
+const Boundary = "part"
+
+/// The first line of the answer to a body of 16 MiB, more than the system
+/// holds for the two ends, sent whole before the answer is read.
+fn answer(port: Int, way: String, chunked: Bool): String ! net.NetError {
+    let stream = net.connect("127.0.0.1", port)?
+    let start = "--{Boundary}\r\nContent-Disposition: form-data; name=\"f\"; filename=\"f\"\r\n\r\n"
+    let length = if chunked { "Transfer-Encoding: chunked" } else { "Content-Length: 16777216" }
+    stream.write(
+        "POST /{way} HTTP/1.1\r\nHost: a\r\nContent-Type: multipart/form-data; boundary={Boundary}\r\n{length}\r\n\r\n",
+    )?
+    let piece = "x".repeat(1_048_576)
+    for turn in 0..16 {
+        let bytes = if turn == 0 {
+            "{start}{"x".repeat(1_048_576 - start.byteLength())}"
+        } else {
+            piece
+        }
+        stream.write(if chunked { "100000\r\n{bytes}\r\n" } else { bytes })?
+    }
+    if chunked {
+        stream.write("0\r\n\r\n")?
+    }
+    let line = stream.readLine()?
+    stream.close()?
+    line ?? "nothing"
+}
+
+fn main(): !(http.HttpError | fs.FsError) {
+    let directory = fs.createTemporaryDirectory()?
+    var app = http.App()
+    app.post("/bytes", request => http.Reply.text("{request.limitBody(1000).bytes()?.length()}"))
+    app.post(
+        "/form",
+        (request) {
+            for part in request.limitBody(1000).uploads() {
+                _ = part?.bytes()?
+            }
+            http.Reply.text("read")
+        },
+    )
+    app.post(
+        "/stream",
+        request => match request.limitBody(1000).body().readBytes() {
+            ok(bytes) => http.Reply.text("{bytes.length()}")
+            err(_) => http.Reply.text("too large", status: 413)
+        },
+    )
+    app.post(
+        "/save",
+        request => http.Reply.text(
+            "{request.limitBody(1000).saveTo(path.join(directory, "file"))?}",
+        ),
+    )
+    let server = app.start()?
+    let port = Int.parse(server.address().split(":").last() ?? "") ?? 0
+    for way in ["bytes", "form", "stream", "save"] {
+        for chunked in [false, true] {
+            let line = match answer(port, way, chunked) {
+                ok(line) => line
+                err(error) => "no answer: {error}"
+            }
+            console.println("{way}, {if chunked { "chunks" } else { "its length" }}: {line}")
+        }
+    }
+    server.stop()
+    fs.remove(directory, recursive: true)?
+}
+
+// expect-stdout: bytes, its length: HTTP/1.1 413 Payload Too Large
+// expect-stdout: bytes, chunks: HTTP/1.1 413 Payload Too Large
+// expect-stdout: form, its length: HTTP/1.1 413 Payload Too Large
+// expect-stdout: form, chunks: HTTP/1.1 413 Payload Too Large
+// expect-stdout: stream, its length: HTTP/1.1 413 Payload Too Large
+// expect-stdout: stream, chunks: HTTP/1.1 413 Payload Too Large
+// expect-stdout: save, its length: HTTP/1.1 413 Payload Too Large
+// expect-stdout: save, chunks: HTTP/1.1 413 Payload Too Large
