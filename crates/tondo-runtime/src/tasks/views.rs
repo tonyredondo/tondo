@@ -87,7 +87,9 @@ pub(crate) fn unmoved_looks() -> Vec<(usize, u64)> {
 /// and the looks of `unmoved`, or of the checker at its panic; and the
 /// `scheduler` object, of the workers, each with the task of `shots` found
 /// running on it, the slots marked, a retired worker's among them, and the
-/// monitor.
+/// monitor. A worker that has taken a task and not run it yet, as one that
+/// waits for the end of a stop, names none and is not `free`: the task's
+/// shot says `ready`.
 pub(crate) fn viewed(
     shots: &[Shot],
     timed: bool,
@@ -121,7 +123,7 @@ pub(crate) fn viewed(
     let mut workers = Vec::new();
     for (slot, state) in look.slots.iter().enumerate().filter(|(_, state)| state.alive) {
         let runner = slots.get(slot).map_or(std::ptr::null_mut(), |next| next.runner.load(Ordering::Acquire));
-        let on = |shot: &&Shot| shot.runner != 0 && shot.runner == runner as usize;
+        let on = |shot: &&Shot| shot.runner != 0 && shot.runner == runner as usize && shot.state != "ready";
         let task = shots.iter().find(on).map_or(String::new(), |shot| format!("\"task\":{},", shot.id));
         workers.push(format!(
             "{{\"worker\":{slot},{task}\"turns\":{},\"held\":{},\"beside\":{},\"free\":{},\"in_c\":{},\"replaced\":{}}}",

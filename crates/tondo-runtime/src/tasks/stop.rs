@@ -177,6 +177,8 @@ pub(crate) fn enter_tondo() {
         while STOPPING.load(Ordering::SeqCst) {
             resumed = RESUMED.wait(resumed).unwrap_or_else(|e| e.into_inner());
         }
+        drop(resumed);
+        super::stalls::here(super::stalls::Point::Gate);
     }
 }
 

@@ -13,6 +13,8 @@
 //! Held where it took its places of limits (`TONDO_RT_STALLS_HOLD`), a
 //! spawn whose deadline passed or whose task was cancelled meanwhile starts
 //! nothing and gives the places to the next task that waits.
+//! Held with a task that it took as a stop was given up, a worker is in a
+//! dump one that runs no task yet.
 //! Held as it puts a task in the queue while the program ends, main's
 //! thread leaves none there that nobody was told of.
 //! Given its choices, a run asks one of the clock at each pick, whether the
@@ -721,6 +723,83 @@ fn a_task_taken_and_not_run_is_shown_where_it_is() {
         let shown = |place: &str| lines[1..].iter().any(|line| line.contains(place));
         assert!(shown(stands) && shown(";main;profile.tasks 1"), "{said}");
     }
+}
+
+/// A loop that no stop of the world ends, so that every stop is given up, and
+/// `main`, which a worker takes a thousand times a second.
+const PASSING: &str = "import std.console
+import std.time
+
+fn spin(n: Int): Int {
+    var total = 0
+    for i in 0..n {
+        total += i % 7
+    }
+    total
+}
+
+fn main() {
+    let job = spawn spin(4_000_000_000_000)
+    console.println(\"started\")
+    _ = console.flush()
+    for time.unixTime().seconds() > 0 {
+        time.sleep(time.milliseconds(1))
+    }
+    _ = job.wait()
+}
+";
+
+/// A worker that took a task and waits for the end of a stop has not run it.
+/// Once the stop is given up, and before that worker goes on, a dump says so
+/// of both: the task is ready, in no queue, and the worker names no task and
+/// is not free. It is held there (`stalls::Point::Gate`) as the dump looks.
+#[test]
+fn a_worker_that_has_not_run_its_task_names_none() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-gate");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("passing.to"), PASSING).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "passing.to", "--output", "passing"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let child = common::command(dir.join("passing"))
+        .env("TONDO_DIAGNOSTICS", "1")
+        .env("TONDO_CHECK_SCHEDULER", "1")
+        .env("TONDO_RT_STALLS_HOLD", "gate 1")
+        .env("TONDO_RT_STALLS_NOTE", &dir)
+        .env("TONDO_WORKERS", "2")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut child = common::Started::new(child);
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.as_mut().unwrap()), &mut line).unwrap();
+    assert_eq!(line, "started\n");
+    let pid = child.id().to_string();
+    let dump = || -> serde_json::Value {
+        let file = dir.join("passing.dump.json");
+        let asked = common::command(tondo).args(["dump", &pid, "--output"]).arg(&file).output().unwrap();
+        assert!(asked.status.success(), "{}", String::from_utf8_lossy(&asked.stderr));
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap()
+    };
+    // The stop of a dump is what a worker with `main` in hand waits for.
+    common::until("a worker held at the end of a stop", || {
+        dump();
+        dir.join("gate").exists().then_some(())
+    });
+    let dump = dump();
+    assert_eq!(dump["stopped"], false, "{dump}");
+    let tasks = dump["tasks"].as_array().unwrap();
+    let main = tasks.iter().find(|task| task["main"] == true).unwrap();
+    assert!(main["state"] == "ready" && main["ready"].is_null(), "{main}");
+    let workers = dump["scheduler"]["workers"].as_array().unwrap();
+    for worker in workers.iter().filter(|worker| worker["task"].is_number()) {
+        let task = tasks.iter().find(|task| task["id"] == worker["task"]).unwrap();
+        assert_eq!(task["state"], "runs", "{worker} {task}");
+    }
+    assert!(workers.iter().any(|worker| worker["task"].is_null() && worker["free"] == false), "{workers:?}");
+    assert!(dir.join("gate").exists(), "the hold ended before the dump did");
 }
 
 /// A task inside a function of C is where it called it in a program that no

@@ -15914,6 +15914,13 @@ The snapshot of a stopped world is taken once and waits for no worker.
 - **With the world not stopped**, as when a task computes with no point to
   stop at, the thousand tries stay, and a task may still be shown as running
   with no frame: nothing then says that its worker did not run it meanwhile.
+- **The worker of a task not run yet** names none in a dump's `scheduler`,
+  whose `task` is the one a worker runs, and is not `free` either. It named
+  the task it had in hand while the task said `ready`, with the world stopped
+  and, for a moment, once a stop was given up: the worker waits then to be
+  told that it ended. On a busy machine that moment lasted long enough for
+  `a_dump_shows_the_schedulers_state` to meet it. The stall point `gate`
+  holds a worker there for the test.
 
 Refused: a word for a task taken and not run. The snapshot would tell it
 from one ready only by a store at each switch, which every program would pay
