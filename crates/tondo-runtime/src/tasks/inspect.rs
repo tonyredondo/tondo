@@ -3,6 +3,7 @@
 //! and who holds what it waits for (docs/refactor.md, phase 2).
 
 use super::*;
+use crate::trace::Caller;
 
 /// A task as a dump shows it.
 pub(crate) struct Shot {
@@ -47,7 +48,9 @@ pub(crate) fn answer_where(pc: usize, fp: usize) {
     let bounds = stack_bounds().unwrap_or((0, 0));
     let mut count = 0;
     // The place it runs at is kept one past it, as a return address is.
-    for (slot, address) in runner.answer.iter().zip(std::iter::once(pc + 1).chain(crate::trace::walk(fp, bounds))) {
+    for (slot, address) in
+        runner.answer.iter().zip(std::iter::once(pc + 1).chain(crate::trace::interrupted(pc, fp, bounds)))
+    {
         slot.store(address, Ordering::Relaxed);
         count += 1;
     }
@@ -221,17 +224,6 @@ impl Places {
     }
 }
 
-/// A frame of a task's stack (`callers`).
-pub(crate) struct Caller {
-    /// Its frame pointer.
-    pub fp: usize,
-    /// The return address into it.
-    pub address: usize,
-    /// Whether it is known by its call of C and not by the frames below it,
-    /// which say nothing of its registers.
-    pub apart: bool,
-}
-
 /// The callers on a task's stack from the frame `fp` on, innermost first, as
 /// `trace::callers` gives them, through the functions of C that called the
 /// program back: C built without frame pointers ends that walk, or takes it
@@ -244,21 +236,8 @@ pub(crate) fn callers(fp: usize, bounds: (usize, usize)) -> Vec<Caller> {
 }
 
 fn callers_through(threads: &[&InC], fp: usize, bounds: (usize, usize)) -> Vec<Caller> {
-    let function = |address| crate::trace::function_at(address).map(|(function, _)| function);
-    let caller = |(fp, address)| Caller { fp, address, apart: false };
-    let (mut out, mut at): (Vec<Caller>, _) = (Vec::new(), fp);
-    let calls = threads.iter().flat_map(|thread| thread.calls_on(bounds)).filter(|&(frame, _)| frame > fp);
-    for (frame, from) in calls {
-        out.extend(crate::trace::callers(at, bounds).take_while(|&(fp, _)| fp != 0 && fp <= frame).map(caller));
-        // C with frame pointers returns into the function that called it.
-        let reached = out.last().is_some_and(|last| last.fp == frame && function(last.address) == function(from));
-        if !reached {
-            out.push(Caller { fp: frame, address: from, apart: true });
-        }
-        at = frame;
-    }
-    out.extend(crate::trace::callers(at, bounds).map(caller));
-    out
+    let calls = threads.iter().flat_map(|thread| thread.calls_on(bounds));
+    crate::trace::callers(fp, bounds, calls).collect()
 }
 
 /// Every task and where it is, for a dump: best while the world stands

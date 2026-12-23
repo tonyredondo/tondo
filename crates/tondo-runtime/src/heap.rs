@@ -250,7 +250,7 @@ fn stack() -> [usize; FRAMES] {
     // Outside a task, as where the host's futures are polled, no compiled
     // code is above to search the stack for.
     let fp = if super::tasks::current().is_null() { fp } else { super::trace::through(fp, bounds) };
-    let walk = super::trace::walk(fp, bounds);
+    let walk = super::trace::own(fp, bounds);
     for (slot, frame) in frames.iter_mut().zip(walk) {
         *slot = frame;
     }
@@ -451,7 +451,7 @@ pub(crate) fn track(address: usize, size: usize) {
     }
     let bounds = super::tasks::stack_bounds().unwrap_or((0, 0));
     let fp = super::trace::through(super::trace::frame_pointer(), bounds);
-    let site = super::trace::walk(fp, bounds).find(|&a| super::trace::describe(a).is_some_and(|d| d.at.is_some()));
+    let site = super::trace::own(fp, bounds).find(|&a| super::trace::describe(a).is_some_and(|d| d.at.is_some()));
     if let Some(site) = site {
         shard(address).insert(address, (size, site));
     }

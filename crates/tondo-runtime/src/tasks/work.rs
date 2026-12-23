@@ -1080,20 +1080,21 @@ pub(super) fn deadlock() -> ! {
 /// a function C called, or from here for the running one.
 pub(super) unsafe fn waiting_at(task: *mut Task) -> String {
     unsafe {
-        let walk = if task == current() {
+        let walk: Vec<usize> = if task == current() {
             let Some(stack) = (*task).stack.as_ref() else { return String::new() };
             let bounds = (stack.base as usize + GUARD, stack.top() as usize);
-            crate::trace::walk(crate::trace::frame_pointer(), bounds)
+            crate::trace::own(crate::trace::frame_pointer(), bounds).collect()
         } else if (*task).state.load(Ordering::Acquire) == PARKED {
-            parked_walk(task)
+            parked_walk(task).collect()
         } else {
             let pinned = queue().pinned.iter().find(|&&(pinned, _)| pinned == task).copied();
             let (Some((_, frame)), Some(stack)) = (pinned, (*task).stack.as_ref()) else {
                 return "\nTITLE: a call to C".into();
             };
-            crate::trace::walk(frame, (stack.base as usize + GUARD, stack.top() as usize))
+            let bounds = (stack.base as usize + GUARD, stack.top() as usize);
+            callers(frame, bounds).into_iter().map(|caller| caller.address).collect()
         };
-        crate::trace::stack(walk, (*task).origin, "TITLE")
+        crate::trace::stack(walk.into_iter(), (*task).origin, "TITLE")
     }
 }
 

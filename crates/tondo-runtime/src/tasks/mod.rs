@@ -771,7 +771,7 @@ pub(crate) fn join_flight(flight: u64) {
 /// one.
 pub(crate) fn flight_step(did: impl FnOnce() -> super::diagnostics::Did) {
     if let Some(task) = unsafe { current().as_ref() }.filter(|task| task.flight != 0) {
-        let here = super::trace::walk(super::trace::frame_pointer(), stack_bounds().unwrap_or((0, 0)));
+        let here = super::trace::own(super::trace::frame_pointer(), stack_bounds().unwrap_or((0, 0)));
         super::diagnostics::step(task.flight, task.id, did(), super::diagnostics::At::here(here));
     }
 }

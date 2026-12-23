@@ -563,14 +563,111 @@ pub(crate) fn walk(fp: usize, (bottom, top): (usize, usize)) -> Walk {
     Walk { fp, bottom, top }
 }
 
-/// The callers on a stack from the frame `fp` on, innermost first: each
-/// one's frame pointer, and the return address into it.
-pub(crate) fn callers(fp: usize, bounds: (usize, usize)) -> impl Iterator<Item = (usize, usize)> {
-    let mut walk = walk(fp, bounds);
-    std::iter::from_fn(move || {
-        let address = walk.next()?;
-        Some((walk.fp, address))
-    })
+/// A frame of a task's stack (`callers`).
+pub(crate) struct Caller {
+    /// Its frame pointer.
+    pub fp: usize,
+    /// The return address into it.
+    pub address: usize,
+    /// Whether it is known by its call of C and not by the frames below it,
+    /// which say nothing of its registers.
+    pub apart: bool,
+}
+
+/// The callers on a stack from the frame `fp` on, innermost first, through
+/// the functions of C that called the program back: C built without frame
+/// pointers ends a walk, or takes it past the function that called C. `calls`
+/// are the calls of C made on that stack, innermost first: the frame of the
+/// code that made each, and where in it.
+pub(crate) fn callers<C: Iterator<Item = (usize, usize)> + Clone>(
+    fp: usize,
+    bounds: (usize, usize),
+    calls: C,
+) -> Callers<impl Iterator<Item = (usize, usize)> + Clone> {
+    let mut calls = calls.filter(move |&(frame, _)| frame > fp);
+    let call = calls.next().unwrap_or(NO_CALL);
+    Callers { walk: walk(fp, bounds), calls, call, last: (0, 0) }
+}
+
+/// What `Callers` has for the next call of C when there is none: a frame
+/// above all.
+const NO_CALL: (usize, usize) = (usize::MAX, 0);
+
+#[derive(Clone)]
+pub(crate) struct Callers<C> {
+    walk: Walk,
+    /// The next call of C, and those after it.
+    call: (usize, usize),
+    calls: C,
+    /// The frame it gave last, and the address in it.
+    last: (usize, usize),
+}
+
+impl<C: Iterator<Item = (usize, usize)>> Iterator for Callers<C> {
+    type Item = Caller;
+
+    #[inline]
+    fn next(&mut self) -> Option<Caller> {
+        let address = self.walk.next();
+        // One comparison for a frame past the call's and for one of 0, where
+        // the chain breaks.
+        match address.filter(|_| self.walk.fp.wrapping_sub(1) < self.call.0) {
+            Some(address) => {
+                self.last = (self.walk.fp, address);
+                Some(Caller { fp: self.walk.fp, address, apart: false })
+            }
+            None => self.past(address),
+        }
+    }
+}
+
+impl<C: Iterator<Item = (usize, usize)>> Callers<C> {
+    /// Where the chain ends, or passes the next call of C: goes on at that
+    /// call.
+    #[cold]
+    fn past(&mut self, address: Option<usize>) -> Option<Caller> {
+        if self.call == NO_CALL {
+            return address.map(|address| Caller { fp: self.walk.fp, address, apart: false });
+        }
+        let (frame, from) = std::mem::replace(&mut self.call, self.calls.next().unwrap_or(NO_CALL));
+        self.walk.fp = frame;
+        // C with frame pointers returns into the function that called it.
+        let function = |address| function_at(address).map(|(function, _)| function);
+        if self.last.0 == frame && function(self.last.1) == function(from) {
+            return self.next();
+        }
+        self.last = (frame, from);
+        Some(Caller { fp: frame, address: from, apart: true })
+    }
+}
+
+/// `callers` on the running task's own stack.
+pub(crate) fn own_callers(fp: usize, bounds: (usize, usize)) -> Callers<impl Iterator<Item = (usize, usize)> + Clone> {
+    callers(fp, bounds, crate::tasks::own_calls(bounds))
+}
+
+/// The return addresses of the running task's own stack from the frame `fp`
+/// on, innermost first.
+pub(crate) fn own(fp: usize, bounds: (usize, usize)) -> impl Iterator<Item = usize> + Clone {
+    own_callers(fp, bounds).map(|caller| caller.address)
+}
+
+/// The call of C that the running task is inside at `pc`, with the frame
+/// pointer `fp`, as a signal finds it: the frame of the code that made it,
+/// and where in it. The runtime's own code, which a function that C called
+/// back may have called, is in none: its frames lead to that function.
+pub(crate) fn in_c(pc: usize, fp: usize, bounds: (usize, usize)) -> Option<(usize, usize)> {
+    let call = crate::tasks::c_frame().filter(|_| !compiled(pc))?;
+    let below = callers(fp, bounds, std::iter::empty()).take_while(|caller| caller.fp != 0 && caller.fp < call.0);
+    (!below.map(|caller| caller.address).any(|address| find(address).is_some())).then_some(call)
+}
+
+/// The return addresses of the running task's stack where a signal stopped
+/// it, at `pc` with the frame pointer `fp`: in C, which may keep no frame
+/// pointers, from where the program called it.
+pub(crate) fn interrupted(pc: usize, fp: usize, bounds: (usize, usize)) -> impl Iterator<Item = usize> + Clone {
+    let (fp, from) = in_c(pc, fp, bounds).map_or((fp, None), |(called, from)| (called, Some(from)));
+    from.into_iter().chain(own(fp, bounds))
 }
 
 impl Iterator for Walk {
@@ -614,9 +711,9 @@ pub(crate) fn here_compiled() -> Vec<(&'static str, &'static str, u32, u32)> {
 /// The running task's stack from here: from the function this inlines
 /// into, which it does whatever the compiler would choose.
 #[inline(always)]
-fn here() -> Walk {
+fn here() -> impl Iterator<Item = usize> + Clone {
     let fp = frame_pointer();
-    walk(fp, crate::tasks::stack_bounds().unwrap_or((0, 0)))
+    own(fp, crate::tasks::stack_bounds().unwrap_or((0, 0)))
 }
 
 /// Where a task was started: the trace of its spawn and its spawner's
@@ -880,7 +977,7 @@ pub(crate) fn running(stack: &[usize], origin: Option<&Origin>, title: &str) -> 
 }
 
 /// A stack and the origins of its task, under `title`.
-pub(crate) fn stack(walk: Walk, origin: Option<&Origin>, title: &str) -> String {
+pub(crate) fn stack(walk: impl Iterator<Item = usize> + Clone, origin: Option<&Origin>, title: &str) -> String {
     let mut out = String::new();
     write_stack(&mut out, title, || walk.clone(), origin);
     out
@@ -1385,7 +1482,8 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
         let mut out = Stderr { buffer: [0; 512], len: 0 };
         let task = crate::tasks::current();
         let bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
-        let in_c = find(pc).is_none() && crate::tasks::c_frame().is_some();
+        let called = in_c(pc, fp, bounds);
+        let in_c = called.is_some();
         let json = crate::panics::json_reports();
         let overflow = (bounds.0.saturating_sub(crate::tasks::GUARD)..bounds.0).contains(&address);
         let touched = matches!(signal, libc::SIGSEGV | libc::SIGBUS);
@@ -1457,11 +1555,8 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
         }
         // A fault inside C starts the trace where the program called it;
         // one in compiled code, at the call it may have been making.
-        let (fp, link) = match crate::tasks::c_frame() {
-            Some(called) if in_c => called,
-            _ => (fp, link),
-        };
-        let walk = walk(fp, bounds);
+        let (fp, link) = called.unwrap_or((fp, link));
+        let walk = own(fp, bounds);
         let first = (resolve(link).is_some() && walk.clone().next() != Some(link)).then_some(link);
         let origin = if task.is_null() { None } else { crate::tasks::origin_of(task) };
         match json {
@@ -1690,6 +1785,55 @@ mod tests {
         record(4, 0, 0x1010);
         let walked: Vec<usize> = super::walk(at(0), (at(0), at(16))).collect();
         assert_eq!(walked, [0x1000, 0x1010]);
+    }
+
+    /// Callers go on at each call of C made on the stack, where the frames of
+    /// C end the chain, take it past the function that called C, or hold any
+    /// number; and give one frame once where C keeps frame pointers.
+    #[test]
+    fn callers_go_on_at_each_call_of_c() {
+        #[repr(align(16))]
+        struct Stack([usize; 40]);
+        let mut stack = Stack([0; 40]);
+        let base = stack.0.as_mut_ptr();
+        let at = |index: usize| base as usize + 8 * index;
+        let record = |index: usize, caller: usize, address: usize| unsafe {
+            base.add(index).write(caller);
+            base.add(index + 1).write(address);
+        };
+        // The function whose frame is at 10 called C, which called back the
+        // one at 4, from which it starts; and the one at 30, the one at 20.
+        let calls = [(at(10), 0x2000), (at(30), 0x4000)];
+        let found = |calls: &[(usize, usize)]| -> Vec<(usize, usize, bool)> {
+            let callers = super::callers(at(4), (at(0), at(40)), calls.iter().copied());
+            callers.map(|caller| (caller.fp.saturating_sub(at(0)) / 8, caller.address, caller.apart)).collect()
+        };
+        record(10, at(20), 0x3000);
+        record(30, at(36), 0x5000);
+        record(36, 3, 0x6000);
+        // C that uses the register for a value, 1 and one past the stack.
+        for value in [1, at(80)] {
+            record(4, value, 0x1000);
+            record(20, value, 0x1000);
+            let through = [(10, 0x2000, true), (20, 0x3000, false), (30, 0x4000, true), (36, 0x5000, false)];
+            assert_eq!(found(&calls)[..4], through);
+        }
+        // C that leaves it to its caller's caller, or on a record of its own
+        // whose chain ends.
+        record(4, at(20), 0x1000);
+        record(20, at(36), 0x1000);
+        assert_eq!(found(&calls)[..3], [(10, 0x2000, true), (20, 0x3000, false), (30, 0x4000, true)]);
+        record(4, at(6), 0x1000);
+        record(6, 0, 0);
+        assert_eq!(found(&calls)[..3], [(6, 0x1000, false), (10, 0x2000, true), (20, 0x3000, false)]);
+        // C with frame pointers, whose return is into the function that called
+        // it: the one frame, once.
+        record(4, at(10), 0x2008);
+        record(20, at(30), 0x4008);
+        let once = [(10, 0x2008, false), (20, 0x3000, false), (30, 0x4008, false), (36, 0x5000, false)];
+        assert_eq!(found(&calls)[..4], once);
+        // A call made below where it starts is over for it.
+        assert_eq!(found(&[(at(2), 0x7000), calls[0], calls[1]])[..4], once);
     }
 
     /// Where the chain of frame pointers breaks, a search of the stack

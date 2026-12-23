@@ -39,7 +39,7 @@ pub(crate) fn on() -> bool {
 
 fn here() -> Vec<usize> {
     let bounds = super::tasks::stack_bounds().unwrap_or((0, 0));
-    super::trace::walk(super::trace::frame_pointer(), bounds).take(FRAMES).collect()
+    super::trace::own(super::trace::frame_pointer(), bounds).take(FRAMES).collect()
 }
 
 /// The code of the program a list of callers comes to, as `file:line in

@@ -15913,12 +15913,10 @@ The snapshot of a stopped world is taken once and waits for no worker.
 - **Through C.** A walk by frame pointers ends at, or passes, the function
   that called C where C was built without them, as most Linux systems build
   their library. The walk of a task's stack goes on there at the call its
-  thread keeps, for a profile, a reload, a dump and the debugger alike, when
-  another thread looks at the task. The stack a running task takes of itself,
-  as in a panic's report, its own line of a profile or a fault's dump, is
-  still walked by frame pointers alone, and ends or skips there (pending).
-  The registers of a frame found so are not known, and a dump leaves out the
-  values that were in them.
+  thread keeps, for a profile, a reload, a dump and the debugger alike, and
+  for the stack a running task takes of itself ("A running task's own stack
+  goes through C"). The registers of a frame found so are not known, and a
+  dump leaves out the values that were in them.
 - **A task's own collection.** With one worker a task collects by itself at
   a safe point, and letting go of the garbage may wait for a task whose
   `Join` it held: the task switches out, which a pause does not allow, as its
@@ -17745,3 +17743,31 @@ on arm64 and under Rosetta, `raise`, `kill` and a real fault of the same
 signal come with the same code. So every one is raised again there; the
 report has what the fault was, and what the system's own report says of the
 second signal was not looked at.
+
+## A running task's own stack goes through C (2026-12-23)
+
+A task that another thread looks at was walked through the calls of C its
+thread keeps, and the running one, which walks its own stack, was not. A
+function that C called back, from C built without frame pointers, so ended
+its stack there or lost the function that called C: a panic's report gave
+the one function that panicked, `profile.tasks()` the same of the task that
+asked, and the dump of that panic gave the values of a caller that its stack
+did not name. One walk does both now (`trace::callers`), with the calls of C
+as what differs: those of every thread for another's stack, and those of its
+own thread for its own, which it reads without a lock, as a signal's handler
+must. It is a comparison for a frame, and the rest is done only at a call of
+C. It serves whatever walks the running task's stack: a report, a dump, a
+profile's samples and waits, the origin of a task spawned there, the places
+of a race, the logpoints and the debugger's stops.
+
+The runtime's code has frame pointers and is not the program's, and was taken
+for C when a call of C was under way below it: a fault, or a sample of a
+profile, in the runtime called by the function that C had called back was
+given to the function that called C, and the one called back was missing.
+Where a walk from the runtime's frame reaches the program's code before that
+of the call, it is not in C.
+
+Not mended: an allocation sampled inside Rust's standard library, whose own
+frames may have no pointers, is looked for on the stack by a record whose
+chain holds to the stack's end (`trace::through`), and none does under C
+without them. Read in the code and not seen (pending).

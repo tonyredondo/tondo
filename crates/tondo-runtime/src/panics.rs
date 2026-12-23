@@ -659,7 +659,7 @@ pub extern "C" fn tondo_rt_panic_held() -> u8 {
     }
     let fp = crate::trace::frame_pointer();
     let bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
-    let callers = crate::trace::walk(fp, bounds);
+    let callers = crate::trace::own(fp, bounds);
     let mut places = callers.filter_map(|address| Some(crate::trace::scopes_at(address).first()?.1.clone()));
     let Some(place) = places.next().filter(|place| !place.starts_with("<std>/")) else { return 0 };
     if !std::mem::take(&mut task.retrying) {

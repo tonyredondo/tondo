@@ -28,7 +28,7 @@ impl InC {
     /// made, innermost first: the frame of the code that called C, which
     /// says whose the call is, so that no call pays to say it, and where in
     /// it it called. Of more than are kept (`deeper`), the first ones.
-    pub(super) fn calls_on(&self, bounds: (usize, usize)) -> impl Iterator<Item = (usize, usize)> {
+    pub(super) fn calls_on(&self, bounds: (usize, usize)) -> impl Iterator<Item = (usize, usize)> + Clone {
         let kept = self.depth.load(Ordering::SeqCst).min(self.frames.len());
         let call = |at: usize| (self.frames[at].load(Ordering::Relaxed), self.returns[at].load(Ordering::Relaxed));
         (0..kept).rev().map(call).filter(move |&(frame, _)| within(frame, bounds))
@@ -145,6 +145,13 @@ pub extern "C" fn tondo_rt_foreign_enter() {
     }
 }
 
+/// The calls of C in progress that the running task, whose stack has these
+/// bounds, made, innermost first (`InC::calls_on`): it stays on its thread
+/// meanwhile, which keeps them.
+pub(crate) fn own_calls(bounds: (usize, usize)) -> impl Iterator<Item = (usize, usize)> + Clone {
+    unsafe { in_c_here().as_ref() }.into_iter().flat_map(move |state| state.calls_on(bounds))
+}
+
 /// Where a fault inside C goes back to: the frame of the code that made the
 /// running worker's innermost call of C, and the address it called from.
 pub(crate) fn c_frame() -> Option<(usize, usize)> {
@@ -174,7 +181,7 @@ pub extern "C" fn tondo_rt_foreign_leave() {
         if took >= LONG_CALL {
             let (frame, from) =
                 (state.frames[depth].load(Ordering::Relaxed), state.returns[depth].load(Ordering::Relaxed));
-            let walk = crate::trace::walk(frame, stack_bounds().unwrap_or((0, 0)));
+            let walk = crate::trace::own(frame, stack_bounds().unwrap_or((0, 0)));
             let at = recorder::frames(std::iter::once(from).chain(walk));
             let task = unsafe { current().as_ref().map_or(0, |task| task.id) };
             recorder::record(recorder::Event::Call { task, took, at });

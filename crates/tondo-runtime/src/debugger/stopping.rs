@@ -2373,9 +2373,9 @@ pub(super) fn hold(mut state: std::sync::MutexGuard<'static, State>, mut stop: S
     let frozen = |state: &State| state.frozen.contains(&task);
     // Where its code is: the call of the probe that stopped it.
     let bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
-    let code = crate::trace::callers(crate::trace::frame_pointer(), bounds).find(|&(fp, _)| fp == stop.frame);
+    let code = crate::trace::own_callers(crate::trace::frame_pointer(), bounds).find(|caller| caller.fp == stop.frame);
     state.code.retain(|&(held, _)| held != task);
-    state.code.extend(code.map(|(_, address)| (task, address)));
+    state.code.extend(code.map(|caller| (task, caller.address)));
     if let Some(why) = why {
         stop.why = why;
         crate::console::flush_stdout_ready();
@@ -2701,7 +2701,9 @@ pub(super) fn stop_here(why: String) -> bool {
     let task = crate::tasks::current_id();
     let bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
     let mut found = None;
-    for (frame, address) in crate::trace::callers(crate::trace::frame_pointer(), bounds) {
+    for crate::trace::Caller { fp: frame, address, .. } in
+        crate::trace::own_callers(crate::trace::frame_pointer(), bounds)
+    {
         let Some(described) = crate::trace::describe(address) else { continue };
         let Some((file, line)) = described.at else { continue };
         let function = table.function_at(address, described.function);

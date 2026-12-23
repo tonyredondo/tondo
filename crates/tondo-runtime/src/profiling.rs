@@ -620,7 +620,7 @@ fn shown_at(shot: &super::tasks::Shot) -> Vec<usize> {
 pub extern "C" fn tondo_rt_profile_tasks() -> *mut super::native::NativeObject {
     let here: Vec<usize> = {
         let bounds = super::tasks::stack_bounds().unwrap_or((0, 0));
-        super::trace::walk(super::trace::frame_pointer(), bounds).collect()
+        super::trace::own(super::trace::frame_pointer(), bounds).collect()
     };
     // This thread stands still too while the others stop.
     let paused = super::tasks::pause_here(super::trace::frame_pointer());

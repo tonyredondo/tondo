@@ -644,7 +644,7 @@ extern "C" fn hit(saved: *const usize) {
     // In a file, or with `-` in the hit itself, for a tool that reads it
     // from another machine.
     let dumped = dump.map_or(String::new(), |path| {
-        let here = std::iter::once(address).chain(super::trace::walk(fp, bounds)).collect();
+        let here = std::iter::once(address).chain(super::trace::own(fp, bounds)).collect();
         let text = super::diagnostics::dump_here(here, (site, fp, bounds), &registers, &floats);
         match path.as_str() {
             "-" => format!(",\"whole\":{text}"),
@@ -654,7 +654,7 @@ extern "C" fn hit(saved: *const usize) {
     });
     // Where a task that stops is, which is what a debugger shows first.
     let stack = stop.map_or(String::new(), |seconds| {
-        let here = std::iter::once(address).chain(super::trace::walk(fp, bounds));
+        let here = std::iter::once(address).chain(super::trace::own(fp, bounds));
         let places = here.flat_map(super::trace::scopes_at).map(|(_, place)| super::diagnostics::quoted(&place));
         format!(",\"stopped\":{seconds},\"stack\":[{}]", places.collect::<Vec<_>>().join(","))
     });
@@ -671,7 +671,7 @@ extern "C" fn hit(saved: *const usize) {
     // step that found no task here would leave this one standing until its
     // time ended.
     if let Some(seconds) = stop {
-        let code = std::iter::once(site).chain(super::trace::walk(fp, bounds)).collect();
+        let code = std::iter::once(site).chain(super::trace::own(fp, bounds)).collect();
         let tool = fd_identity(std::os::fd::AsRawFd::as_raw_fd(&client));
         let holding = Holding { id: shown, seconds, task, fp, code, tool };
         *HOLDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(holding);

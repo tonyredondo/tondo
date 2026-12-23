@@ -1390,6 +1390,133 @@ fn a_fault_that_was_sent_ends_the_program() {
     }
 }
 
+/// Functions of C that call the program back: one built without frame
+/// pointers that leaves the register as it is, so that a walk by them
+/// passes the function that called it, and on x86-64 Linux one that uses it
+/// for a value, where the walk ends.
+const CALLS_BACK: &str = r#"
+__attribute__((optimize("omit-frame-pointer"))) int kept(int (*f)(int), int n) { return f(n) + 1; }
+#if defined(__x86_64__) && defined(__linux__)
+__asm__(".text\n.globl ended\nended:\n push %rbp\n mov %rdi, %rax\n mov %esi, %edi\n"
+        " mov $1, %ebp\n call *%rax\n pop %rbp\n ret\n");
+#else
+int ended(int (*f)(int), int n) { return f(n) + 1; }
+#endif
+const char *nowhere(void) { return (const char *)16; }
+"#;
+
+const CALLED_BACK: &str = r#"import std.console
+import std.env
+import std.ffi
+import std.profile
+
+extern fn kept(f: extern fn(ffi.CInt): ffi.CInt, n: ffi.CInt): ffi.CInt
+extern fn ended(f: extern fn(ffi.CInt): ffi.CInt, n: ffi.CInt): ffi.CInt
+extern fn nowhere(): ffi.CString
+
+fn work(n: Int): Int {
+    var text = ""
+    for i in 0..n {
+        text = "{text}{i}é"
+    }
+    text.length()
+}
+
+fn back(n: ffi.CInt): ffi.CInt {
+    match n {
+        1 => console.println(profile.tasks().folded().lines()[0])
+        2 => panic("under C")
+        4 => {
+            for i in 0..5_000 {
+                _ = work(2_000 + i)
+            }
+        }
+        _ => console.println(unsafe { ffi.fromCString(nowhere()) })
+    }
+    0
+}
+
+fn outer(way: String, n: ffi.CInt) {
+    if way == "ended" {
+        _ = unsafe { ended(back, n) }
+    } else {
+        _ = unsafe { kept(back, n) }
+    }
+    console.println("after")
+}
+
+fn main() {
+    let args = env.args()
+    outer(args[0], Int32(Int.parse(args[1]) ?? 1) ?? 1i32)
+}
+"#;
+
+/// The running task's own stack goes through C built without frame
+/// pointers: a profile it takes, the report and the dump of its panic, and
+/// those of a fault in the runtime, which the function that C called back
+/// called, name every function on both sides of the call of C.
+#[test]
+fn a_running_task_shows_its_stack_through_c() {
+    let Some(dir) = built_with_c("through-c", CALLS_BACK, CALLED_BACK, &[]) else { return };
+    let in_order = |text: &str, frames: [&str; 3]| {
+        let mut rest = text;
+        frames.iter().all(|frame| rest.split_once(frame).map(|(_, after)| rest = after).is_some())
+    };
+    for way in ["kept", "ended"] {
+        for (n, what) in [("1", "profile"), ("2", "panic"), ("3", "fault")] {
+            let dumps = dir.join(format!("dumps-{way}-{what}"));
+            let mut command = common::command(dir.join("app"));
+            command.args([way, n]).env("TONDO_DUMP", &dumps).stdout(Stdio::piped()).stderr(Stdio::piped());
+            let output = common::ended(command.spawn().unwrap(), "through-c");
+            let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+            let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+            if what == "profile" {
+                assert!(in_order(&stdout, ["main;", "outer;", "back;"]), "{way}: {stdout}{stderr}");
+                continue;
+            }
+            assert!(in_order(&stderr, ["\n  back ", "\n  outer ", "\n  main "]), "{way}, {what}: {stderr}");
+            let dump = dumps_in(&dumps).pop().expect("a dump");
+            let dump: Value = serde_json::from_slice(&std::fs::read(dump).unwrap()).unwrap();
+            let task = dump["tasks"].as_array().unwrap().iter().find(|task| task["main"] == true).unwrap();
+            let mut functions = String::new();
+            for address in task["stack"].as_array().unwrap() {
+                let frame = &dump["frames"][address.as_str().unwrap()];
+                let inlined = frame["inlined"].as_array().into_iter().flatten();
+                for function in std::iter::once(frame).chain(inlined).filter_map(|frame| frame["function"].as_str()) {
+                    functions += &format!("{function};");
+                }
+            }
+            assert!(in_order(&functions, ["back;", "outer;", "main;"]), "{way}, {what}: {functions}");
+        }
+    }
+}
+
+/// A profile gives the function that C called back the time of the runtime's
+/// code that it calls, which is not C's: here nearly all of the program's.
+#[test]
+fn a_profile_gives_a_callback_its_time_in_the_runtime() {
+    let Some(dir) = built_with_c("callback-profile", CALLS_BACK, CALLED_BACK, &[]) else { return };
+    for way in ["kept", "ended"] {
+        let profile = dir.join(format!("{way}.pprof"));
+        let profile = profile.to_str().unwrap();
+        let tondo = |args: &[&str]| {
+            let output = common::command(env!("CARGO_BIN_EXE_tondo")).args(args).current_dir(&dir).output().unwrap();
+            assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        tondo(&["profile", "--cpu", "--output", profile, "--", "./app", way, "4"]);
+        let shown: Value =
+            serde_json::from_str(&tondo(&["profile", "show", profile, "--top", "1000", "--json"])).unwrap();
+        let time = |name: &str| {
+            let functions = shown["functions"].as_array().expect("the functions of the profile");
+            let function = functions.iter().find(|function| function["function"] == name);
+            function.and_then(|function| function["cum"].as_i64()).unwrap_or(0)
+        };
+        let (back, outer) = (time("back"), time("outer"));
+        assert!(outer > 0 && back * 4 >= outer * 3, "{way}: back has {back} ns of outer's {outer}: {shown}");
+    }
+}
+
 /// A trap that C reaches to end the program on purpose, as `__builtin_trap`
 /// or `int3`, is reported as a trap, with the output written before it and
 /// the trap's own signal: the system's allocator ends so on a block freed
