@@ -337,7 +337,9 @@ pub const CODES: &[(&str, &str, &str)] = &[
         "W1017",
         "lock-in-defer",
         "A lock taken in a `defer`: in a cancelled task a `defer` does what needs no wait, so if another task holds \
-         the lock it ends there and what it does is lost. Use an `Atomic`, or send to a channel with room.",
+         the lock it ends there and what it does is lost. An `Atomic` of a text, a struct or another type that is no \
+         integer of up to 64 bits, `Bool` or `Char` takes a lock too. Use an `Atomic` of one of those, send to a \
+         channel with room, or take the lock in a `within`.",
     ),
     (
         "W1018",

@@ -1,0 +1,38 @@
+// An `Atomic` whose type is no scalar takes a lock, so a `defer` that uses
+// it is warned of as one that takes a `Mutex` is (W1017): in a cancelled
+// task it would end at a lock another task holds. One of an integer, a
+// `Bool` or a `Char` takes none, and neither does a `Mutex` whose lock is
+// only tried.
+
+import std.console
+import std.sync
+
+type Place = {
+    x: Int
+    y: Int
+}
+
+fn main() {
+    let place = sync.Atomic(Place { x: 1, y: 2 })
+    let hits = sync.Atomic(1)
+    let closed = sync.Atomic(false)
+    let mark = sync.Atomic('a')
+    let state = sync.Mutex(1)
+    defer {
+        hits.store(2)
+        closed.store(true)
+        mark.store('b')
+        _ = state.tryUpdate(
+            (n) {
+                n += 1
+            },
+        )
+        place.store(Place { x: 3, y: 4 })
+        console.println("{hits.load()} {closed.load()} {mark.load()} {state.tryUpdate((n) => n)}")
+    }
+    console.println("{place.load().x}")
+}
+
+// expect-warning: W1017 another task holds the lock that an `Atomic` of `Place` takes
+// expect-stdout: 1
+// expect-stdout: 2 true b some(2)

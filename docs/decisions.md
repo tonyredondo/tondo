@@ -16231,3 +16231,12 @@ writes to it.
 
 `stream_writers_shared.to` has two tasks write to a full pipe through each,
 on one worker.
+
+## The warning of a lock in a `defer` covers an `Atomic` that takes one
+
+`W1017` tells of a `Mutex` taken in a `defer`, where a cancelled task may not
+wait for it, and advised an `Atomic`. An `Atomic` of a type the processor does
+not change at once, as a text or a struct, takes a lock too, and nothing said
+so. The warning covers it, its advice names the types that take none, and it
+offers to make a `Mutex` a counter only when its value is one of those.
+`deferred_atomic.to` holds both sides.

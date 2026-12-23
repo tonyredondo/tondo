@@ -310,7 +310,9 @@ its deadline, also when the cancel comes while it waits. The panic of
 another task of the block does the same in any `defer`: it lets the `defer`
 end first. A library's `stop()` that sends what it has left wraps the
 send in `within time.seconds(5) { ... }`, and `defer tracer.stop()` is all
-its caller writes.
+its caller writes. A lock that another task holds is such a wait, and an
+`Atomic` takes one too unless it holds an integer of up to 64 bits, a `Bool`
+or a `Char`: `W1017` says where.
 
 A program ended by a panic or a signal gives its cleanups five seconds in
 all, counted from there, also those of the task that panicked, and not while

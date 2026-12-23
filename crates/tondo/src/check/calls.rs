@@ -854,13 +854,26 @@ impl<'a> Checker<'a> {
                 return self.clock_method(cx, value, method, args, span);
             }
             // A cancelled task's `defer` ends at a wait: a lock another holds.
-            if cx.deferred && matches!(handle, Handle::Mutex | Handle::RwLock) && method.name != "tryUpdate" {
-                let message = "in a cancelled task this `defer` ends here if another task holds the lock, and what it \
-                               does is lost: use an `Atomic`, or send to a channel with room, which need no wait, or \
-                               take the lock in a `within`, whose waits go on until its deadline";
+            // An `Atomic` of a type the processor does not change at once takes one too.
+            let scalar = atomic_scalar(&self.types, state);
+            let waits = match handle {
+                Handle::Mutex | Handle::RwLock => method.name != "tryUpdate",
+                Handle::Atomic => !scalar,
+                _ => false,
+            };
+            if cx.deferred && waits {
+                let lock = match handle {
+                    Handle::Atomic => format!("the lock that an `Atomic` of {} takes", self.display(state)),
+                    _ => "the lock".to_string(),
+                };
+                let message = format!(
+                    "in a cancelled task this `defer` ends here if another task holds {lock}, and what it does is \
+                     lost: use an `Atomic` of an integer of up to 64 bits, a `Bool` or a `Char`, or send to a channel \
+                     with room, which need no wait, or take the lock in a `within`, whose waits go on until its deadline"
+                );
                 self.diags.warning("W1017", span, message);
                 let receiver = Span::new(span.start, method.span.start.saturating_sub(1));
-                if let Some(edits) = self.as_counter(self.sources.slice(receiver), span) {
+                if scalar && let Some(edits) = self.as_counter(self.sources.slice(receiver), span) {
                     self.diags.fix("make it a counter: an `Atomic`, which needs no lock", false, edits);
                 }
             }
