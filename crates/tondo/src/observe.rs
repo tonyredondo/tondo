@@ -3898,8 +3898,12 @@ fn summary(dump: &Value) -> String {
             *places.entry(format!("{} {at}", task["state"].as_str().unwrap_or_default())).or_default() += 1;
         }
     }
+    // A program has one task at least: a dump with none did not read them.
     let states: Vec<String> = states.iter().map(|(state, n)| format!("{n} {state}")).collect();
-    out.push_str(&format!("tasks: {} ({})\n", tasks.len(), states.join(", ")));
+    match tasks.is_empty() {
+        true => out.push_str("tasks: not read\n"),
+        false => out.push_str(&format!("tasks: {} ({})\n", tasks.len(), states.join(", "))),
+    }
     let mut places: Vec<(String, usize)> = places.into_iter().collect();
     places.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     for (place, count) in places.iter().take(5) {
@@ -3910,8 +3914,9 @@ fn summary(dump: &Value) -> String {
     let parts = [("live memory, sampled", &heap), ("in regions, sampled", regions)];
     for (index, (title, part)) in parts.into_iter().enumerate() {
         let total = part["bytes"].as_f64().unwrap_or(0.0);
-        // What regions hold, when they hold something.
-        if index > 0 && total == 0.0 {
+        // What regions hold, when they hold something; and the rest unless
+        // there is no sample and no counter that says how much it is.
+        if total == 0.0 && (index > 0 || counter("memory.held").is_none()) {
             continue;
         }
         out.push_str(&format!("{title}: about {}\n", bytes(total)));
@@ -4192,11 +4197,13 @@ mod tests {
     }
 
     /// The memory line is of the counters: a dump with none does not say that
-    /// the program held nothing.
+    /// the program held nothing, nor one that did not read the tasks that it
+    /// had none.
     #[test]
     fn a_dump_without_counters_says_nothing_of_the_memory() {
         let mut dump = serde_json::json!({ "reason": "fault", "tasks": [], "counters": [] });
-        assert!(!super::summary(&dump).contains("memory: "));
+        let said = super::summary(&dump);
+        assert!(!said.contains("memory") && said.ends_with("\ntasks: not read\n"), "{said}");
         dump["counters"] = serde_json::json!([{ "name": "memory.held", "value": 0 }]);
         assert!(super::summary(&dump).contains("\nmemory: 0 B held, 0 objects, 0 B resident\n"));
     }
