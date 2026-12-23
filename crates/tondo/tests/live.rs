@@ -1044,6 +1044,64 @@ fn more_calls_of_c_than_are_kept_refuse_a_new_shape() {
     assert!(said.contains("inside more than 8 calls of C") && said.contains("reload again once they return"), "{said}");
 }
 
+/// With one worker the task collects by itself. `holds` keeps a `State` in
+/// a collection that does not convert, and makes garbage that takes long to
+/// let go of, without ever switching out.
+const LETS_GO: &str = r#"import std.console
+import std.sync
+import std.time
+
+type State = { count: Int }
+
+type Node = { next: sync.Mutex[Array[Ref[Node]]], texts: Array[String] }
+
+fn cycle() {
+    var texts: Array[String] = []
+    for i in 0..300 {
+        texts.push("a text that is long enough to be on the heap {i}")
+    }
+    let node = Ref(Node { next: sync.Mutex([]), texts: texts })
+    node.value.next.update((list) { list.push(node) })
+}
+
+fn holds() {
+    let kept = sync.Map[Int, State]()
+    kept.insert(1, State { count: 7 })
+    console.println("holds")
+    for time.unixTime().seconds() > 0 {
+        cycle()
+    }
+    console.println("{kept.get(1)?.count ?? 0}")
+}
+
+fn main() {
+    time.sleep(time.nanoseconds(1))
+    holds()
+}
+"#;
+
+/// While one worker lets go of what it collected, a reload waits for it and
+/// finds the task where it is, and not where it last switched out.
+#[test]
+fn a_task_that_lets_garbage_go_keeps_a_type_as_it_is() {
+    let dir = dir("live_lets_go");
+    let file = dir.join("kept.to");
+    std::fs::write(&file, LETS_GO).unwrap();
+    let server = Running::with(&dir, &["run", "kept.to", "--live"], &[("TONDO_RT_SCHEDULE", "0")]);
+    assert_eq!(server.lines.recv_timeout(BUILDING).expect("the program's line"), "holds");
+    edit(&file, "type State = { count: Int }", "type State = { more: Bool, count: Int }");
+    edit(&file, "State { count: 7 }", "State { more: true, count: 7 }");
+    // Each comes at another moment of the collections.
+    for _ in 0..20 {
+        let (done, said) = reload(&dir, &server.pid());
+        assert!(
+            !done && said.contains("`holds` (kept.to:") && said.contains("may keep values of the old shape"),
+            "{said}"
+        );
+    }
+    server.stop();
+}
+
 #[test]
 fn a_stopped_frame_restarts() {
     let dir = dir("live_restart");

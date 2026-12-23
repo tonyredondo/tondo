@@ -208,10 +208,9 @@ pub(crate) fn pause_here(frame: usize) -> bool {
 /// of the program runs in one: what a dump shows of the contexts and of the
 /// errors nobody read is their structure, a value's `debug.View` runs in the
 /// dump's copy, a task the debugger stopped is back in Tondo code for what
-/// it is asked to run, and a collection this thread makes itself, whose
-/// garbage may hold the `Join` of a task that runs and wait for it, is in no
-/// pause (`safe_point`). A runtime fault in debug builds and with the heap's
-/// checks; nothing in a release.
+/// it is asked to run, and so is one that collected itself for what the
+/// garbage runs and waits for (`cycles::assist`). A runtime fault in debug
+/// builds and with the heap's checks; nothing in a release.
 #[inline(always)]
 pub(super) fn none_paused() {
     #[cfg(any(debug_assertions, feature = "heap-checks"))]
@@ -245,13 +244,9 @@ pub(crate) fn stop_point() {
 pub(super) fn safe_point() {
     stop_point();
     if cycles::owed() {
-        // With one worker this thread collects itself, and the task may
-        // switch out as it lets the garbage go: out of Tondo code, for the
-        // collection's stop, and at no place.
-        match deterministic() {
-            true => leave_tondo(),
-            false => _ = pause_here(crate::trace::frame_pointer()),
-        }
+        // With one worker this thread collects itself, and is back in Tondo
+        // code before it lets the garbage go.
+        pause_here(crate::trace::frame_pointer());
         cycles::assist();
         go_on_here();
     }

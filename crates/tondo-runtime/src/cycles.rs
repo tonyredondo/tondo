@@ -140,12 +140,17 @@ pub(crate) fn owed() -> bool {
 
 /// Waits until the collector has caught up, out of Tondo code; not for
 /// long, since a task that runs long without a safe point holds it back.
+/// With the tasks on one thread, that thread collects here, in the pause its
+/// caller began, and is back in Tondo code before it lets the garbage go:
+/// that may run the program's code and switch the task out, and a stop of the
+/// world meanwhile waits for it, where one in neither would find the task
+/// where it last switched out.
 pub(crate) fn assist() {
     if OWES.with(|owes| owes.replace(false)) {
         super::tasks::attend(false);
     }
     if super::tasks::deterministic() {
-        collect();
+        collect_then(super::tasks::go_on_here);
         return;
     }
     let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
@@ -333,10 +338,16 @@ pub(crate) fn without_collections<R>(f: impl FnOnce() -> R) -> R {
 /// Frees the garbage cycles; returns how many objects they held, or `None`
 /// when the workers did not stop in time.
 pub(crate) fn collect() -> Option<usize> {
+    collect_then(|| {})
+}
+
+/// `collect`, with what this thread does once the world goes on and before
+/// it lets the garbage go.
+fn collect_then(resumed: fn()) -> Option<usize> {
     let _one = COLLECTING.lock().unwrap_or_else(|e| e.into_inner());
     // An allocation failing while it collects does not wait for itself.
     let _busy = Busy::enter();
-    let freed = count_and_free()?;
+    let freed = count_and_free(resumed)?;
     super::diagnostics::COLLECTIONS.add(1);
     super::diagnostics::COLLECTED.add(freed as i64);
     *DONE.lock().unwrap_or_else(|e| e.into_inner()) += 1;
@@ -344,7 +355,7 @@ pub(crate) fn collect() -> Option<usize> {
     Some(freed)
 }
 
-fn count_and_free() -> Option<usize> {
+fn count_and_free(resumed: fn()) -> Option<usize> {
     {
         let mut registry = registry();
         if registry.cells.is_empty() {
@@ -414,6 +425,7 @@ fn count_and_free() -> Option<usize> {
         super::events::add(super::events::What::Paused(paused as u64));
     }
     drop(registry);
+    resumed();
     // Nothing reaches the garbage, so the workers may run meanwhile; no
     // other collection does. Releasing the cells' states frees the cycles,
     // and the cells unregister.
