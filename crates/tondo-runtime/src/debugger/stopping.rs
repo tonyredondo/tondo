@@ -2649,6 +2649,7 @@ pub(crate) fn stop_for_good(why: String) -> ! {
     unsafe { libc::write(2, message.as_ptr().cast(), message.len()) };
     // Out of Tondo code for good, as `tasks::exit`, whose exit is Rust's.
     crate::tasks::pause_here(crate::trace::frame_pointer());
+    crate::replay::ends_with_its_status();
     // The C library's exit runs what the runtime registered for the end,
     // and not Rust's, which takes standard output's buffer again: a replay
     // that ends inside a write to it would panic there.

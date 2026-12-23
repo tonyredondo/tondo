@@ -84,6 +84,8 @@ struct Log {
     buffer: Vec<u8>,
     /// Its end is in it (`cut`), after which it holds nothing.
     cut: bool,
+    /// The program ended by itself, but for what the C library does last.
+    finished: bool,
     /// The writes to the standard output or error made or being made that it
     /// does not have yet (`Printing`).
     printing: u32,
@@ -96,6 +98,7 @@ static LOG: Mutex<Log> = Mutex::new(Log {
     file: None,
     buffer: Vec::new(),
     cut: false,
+    finished: false,
     printing: 0,
     recorded: Vec::new(),
     at: 0,
@@ -530,6 +533,9 @@ fn ends_here() -> ! {
 
 fn end_as_the_run() -> ! {
     static ENDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    // Out of Tondo code for good, as `tasks::exit`: it may wait for whoever
+    // reads the output.
+    crate::tasks::pause_here(crate::trace::frame_pointer());
     if ENDS.swap(true, Ordering::SeqCst) {
         loop {
             std::thread::park();
@@ -538,37 +544,81 @@ fn end_as_the_run() -> ! {
     if END_DELIVERS.load(Ordering::Relaxed) && shows() {
         crate::tasks::flush_what_goes();
     }
+    // The program may be in `exit` already, in a handler of C's that does not
+    // return, and another call of it would wait for that one.
+    let _ = crate::tasks::try_spawn_thread(Some(64 * 1024), || ends_already(SOON * 5));
     // As `stop_for_good` ends.
+    ends_with_its_status();
     unsafe { libc::exit(END_STATUS.load(Ordering::Relaxed)) }
+}
+
+/// Another thread ends the program, with `END_STATUS`: it does in a moment,
+/// unless what it waits for never comes, as a handler of C's in `exit`, and
+/// then the program ends here `after` that, with the same status.
+pub(crate) fn ends_already(after: std::time::Duration) -> ! {
+    let _outside = Outside::enter();
+    std::thread::sleep(after);
+    crate::terminal::give_back();
+    unsafe { libc::_exit(END_STATUS.load(Ordering::Relaxed)) }
+}
+
+/// The thread that calls `exit` with the status the process is to have,
+/// whatever the recording says (`finishes`).
+static ENDER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub(crate) fn ends_with_its_status() {
+    ENDER.store(crate::tasks::this_thread(), Ordering::SeqCst);
+}
+
+/// The process ends, the handlers of `exit` run. Unless `ENDER` ends it, the
+/// program did by itself. Its recording is written, or has an end already:
+/// then another thread ends the run. A replay where the recording says that
+/// another thread ended the run, as a signal that came this late did, ends
+/// with the run's status.
+extern "C" fn finishes(_: *mut u8) {
+    if ENDER.load(Ordering::SeqCst) == crate::tasks::this_thread() {
+        return;
+    }
+    if replaying() {
+        if END_AT.load(Ordering::Relaxed) != u64::MAX {
+            unsafe { libc::_exit(END_STATUS.load(Ordering::Relaxed)) }
+        }
+        return;
+    }
+    let Some(mut log) = log_soon() else { return };
+    if log.cut {
+        drop(log);
+        ends_already(SOON);
+    }
+    store_in(&mut log, true);
+    log.finished = true;
 }
 
 /// Another thread than the program's ends the run now, with `status`, and
 /// `delivers` the output that is left or not: the recording says so and is
-/// written, and holds nothing after it. The first that ends it does, and
-/// another stays here meanwhile.
-pub(crate) fn cut(status: i32, delivers: bool) {
+/// written, and holds nothing after it. The first that ends it does; to
+/// another it says false.
+pub(crate) fn cut(status: i32, delivers: bool) -> bool {
     if !on() || replaying() {
-        return;
+        return true;
     }
     let _outside = Outside::enter();
     // Whoever adds to it, or writes it, does in a moment; its end does not
     // wait for a disk that takes no more.
-    let Some(mut log) = log_soon() else { return };
+    let Some(mut log) = log_soon() else { return true };
     let by = std::time::Instant::now() + SOON;
     if !log.cut {
         // The program goes no further than its next probe, and what it prints
-        // now is in the recording first, unless nobody reads it.
+        // now is in the recording first, unless nobody reads it. One that
+        // ended by itself ends the process meanwhile, with its own status.
         END_AT.store(ticks(), Ordering::Relaxed);
     }
-    while !log.cut && log.printing > 0 {
+    while !log.cut && (log.printing > 0 || log.finished) {
         let Some(left) = by.checked_duration_since(std::time::Instant::now()) else { break };
         log = PRINTED.wait_timeout(log, left).unwrap_or_else(|e| e.into_inner()).0;
     }
     if log.cut {
-        drop(log);
-        loop {
-            std::thread::park();
-        }
+        return false;
     }
     let at = ticks();
     let buffer = &mut log.buffer;
@@ -578,15 +628,19 @@ pub(crate) fn cut(status: i32, delivers: bool) {
     buffer.extend_from_slice(&i32::from(delivers).to_le_bytes());
     buffer.push(0);
     log.cut = true;
+    END_STATUS.store(status, Ordering::Relaxed);
     END_AT.store(at, Ordering::Relaxed);
     store_in(&mut log, false);
+    true
 }
 
 /// How long the end of a run waits for what another thread does in a moment.
-const SOON: std::time::Duration = std::time::Duration::from_secs(1);
+pub(crate) const SOON: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The recording, unless whoever has it keeps it for a second.
 fn log_soon() -> Option<std::sync::MutexGuard<'static, Log>> {
+    // It reads the clock, which is not the program's.
+    let _outside = Outside::enter();
     crate::tasks::soon_until(&LOG, std::time::Instant::now() + SOON)
 }
 
@@ -706,15 +760,6 @@ pub(crate) fn start() -> bool {
         let hold = config.record_hold.as_deref().and_then(|ms| ms.parse().ok());
         unsafe { std::env::remove_var("TONDO_RT_RECORD_HOLD") };
         HOLD_FOR.store(hold.unwrap_or(HOUR), Ordering::Relaxed);
-        unsafe extern "C" {
-            fn __cxa_atexit(function: extern "C" fn(*mut u8), argument: *mut u8, object: *mut u8) -> i32;
-        }
-        extern "C" fn flushed(_: *mut u8) {
-            if let Some(mut log) = log_soon() {
-                store_in(&mut log, true);
-            }
-        }
-        unsafe { __cxa_atexit(flushed, std::ptr::null_mut(), std::ptr::null_mut()) };
     } else if let Some(path) = config.replay.clone().map(PathBuf::from) {
         unsafe { std::env::remove_var("TONDO_RT_REPLAY") };
         directory_of(&path);
@@ -727,6 +772,12 @@ pub(crate) fn start() -> bool {
         SHOWN_FROM.store(from, Ordering::Relaxed);
         unsafe { std::env::remove_var("TONDO_RT_SHOWN_FROM") };
         DEBUGGER.store(unsafe { libc::getppid() }, Ordering::Relaxed);
+    }
+    if on() {
+        unsafe extern "C" {
+            fn __cxa_atexit(function: extern "C" fn(*mut u8), argument: *mut u8, object: *mut u8) -> i32;
+        }
+        unsafe { __cxa_atexit(finishes, std::ptr::null_mut(), std::ptr::null_mut()) };
     }
     on()
 }

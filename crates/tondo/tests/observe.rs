@@ -6049,6 +6049,73 @@ static void *calls(void *given) {
     }
 }
 
+/// A second signal that comes as the program ends by itself ends the run, and
+/// its replay, which would end by itself too, ends with the status of the run.
+/// The recording is one whose program ended, with the end that such a signal
+/// adds.
+#[test]
+fn a_replay_that_ends_by_itself_ends_as_a_run_cut_there() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay-cut-late");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ends = [("returns", "", 0), ("panics", "    panic(\"ends\")\n", 101)];
+    for (name, end, status) in ends {
+        let source = format!(
+            "import std.console\n\nfn main() {{\n    console.eprintln(\"ready\")\n    \
+             _ = console.readLine()\n    console.println(\"printed\")\n{end}}}\n"
+        );
+        let (tondo, _errors, _) = recording_ready(&dir, name, &source, "off");
+        let ran = common::ended(tondo.take(), "tondo run --record");
+        assert_eq!((ran.status.code(), &ran.stdout[..]), (Some(status), &b"printed\n"[..]), "{name}");
+        assert_eq!(replayed_alone(&dir, name).0, Some(status), "{name}");
+        let calls = dir.join(format!("{name}.rec/calls"));
+        const END: u32 = 0x454e_4421;
+        let mut end = [&END.to_le_bytes()[..], &(u64::MAX / 2).to_le_bytes(), &143i64.to_le_bytes()].concat();
+        end.extend([0; 5]);
+        let length = (end.len() as u32).to_le_bytes();
+        let whole = [&std::fs::read(&calls).unwrap()[..], &length, &length, &end].concat();
+        std::fs::write(&calls, whole).unwrap();
+        let (again, shown, said) = replayed_alone(&dir, name);
+        assert_eq!((again, &shown[..]), (Some(143), "printed\n"), "{name}: {said}");
+    }
+}
+
+/// A handler of C's that does not return as the program exits holds the end of
+/// a recorded run past the time its cleanups had, and a second signal ends it
+/// then too, as it does before and in a run that is not recorded.
+#[test]
+fn a_second_signal_ends_a_recorded_run_that_cannot_exit() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let code = "#include <stdlib.h>\n#include <unistd.h>\n\nstatic void stays(void) {\n    for (;;) {\n        \
+        pause();\n    }\n}\n\nvoid arm(void) {\n    atexit(stays);\n}\n";
+    let program = "import std.console\n\nextern fn arm()\n\nfn main() {\n    unsafe { arm() }\n    \
+        console.eprintln(\"ready\")\n}\n";
+    let Some(dir) = built_with_c("cannot-exit", code, program, &["--debug"]) else { return };
+    let calls = dir.join("calls");
+    let mut app = common::command(dir.join("app"));
+    app.env("TONDO_RT_RECORD", &calls).env("TONDO_RT_SCHEDULE", "7").env("TONDO_DUMP", "off");
+    let mut app = Started::new(app.stderr(Stdio::piped()).spawn().unwrap());
+    let mut errors = BufReader::new(app.stderr.take().unwrap());
+    let mut said = String::new();
+    assert!(errors.read_line(&mut said).unwrap() > 0 && said == "ready\n", "{said}");
+    let pid = app.id() as i32;
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
+    // Once its time is over the recording has its end, the last of the file.
+    let end = 0x454e_4421u32.to_le_bytes();
+    soon("the end in the recording", || {
+        let file = std::fs::read(&calls).unwrap();
+        file.len() > 25 && file[file.len() - 25..].starts_with(&end)
+    });
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
+    let ran = common::ended(app.take(), "a run that cannot exit");
+    assert_eq!(ran.status.code(), Some(130));
+}
+
 /// A run that a signal ends as it prints replays all that it printed, to its
 /// last line: the recording has the write under way as the signal came.
 #[test]

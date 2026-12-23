@@ -17137,6 +17137,13 @@ part of it may have been taken.
   program's, which the program may keep for as long as it runs. It waits for
   the recording's lock for a second at most, as a disk that takes no more may
   keep it: then the run ends all the same, and its recording has no end.
+- Whoever comes second, as a second signal once the time of the cleanups
+  ended the run, gives the first a second to end the process, which a handler
+  of C's in `exit` may hold for good, and then ends it with the status that the
+  recording has. A program that ended by itself, its recording written, has
+  that second too, and its own status.
+- A replay that comes to its own end with that entry next, as a signal came as
+  the run was ending, ends with the status of the entry.
 - A thread that writes to the standard output or error keeps the turn of the
   program's meanwhile. It let go of it, as in any call that waits, while it
   held the output's lock: another that had the turn and printed waited for that

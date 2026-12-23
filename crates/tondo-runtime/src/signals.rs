@@ -93,7 +93,9 @@ fn came_recorded(signal: i32) {
     let cancels = cancels(signal);
     // In this order: one is taken out once `ENDING` says it.
     if cancels && (one_cancels() || ENDING.load(Ordering::SeqCst)) {
-        super::replay::cut(128 + signal, false);
+        if !super::replay::cut(128 + signal, false) {
+            super::replay::ends_already(super::replay::SOON);
+        }
         super::terminal::give_back();
         unsafe { libc::_exit(128 + signal) };
     }
@@ -331,7 +333,9 @@ pub(crate) fn watch() -> bool {
                     super::diagnostics::dump_on_signal();
                     continue;
                 }
-                super::replay::cut(128 + signal, true);
+                if !super::replay::cut(128 + signal, true) {
+                    super::replay::ends_already(super::replay::SOON);
+                }
                 super::diagnostics::tasks_to_stderr();
                 super::terminal::give_back();
                 super::tasks::flush_what_goes();

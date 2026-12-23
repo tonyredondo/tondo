@@ -32,7 +32,7 @@ thread_local! {
 
 /// This thread, by the address of a thread-local of its own, which a fork
 /// keeps for the thread it copies.
-fn this_thread() -> usize {
+pub(crate) fn this_thread() -> usize {
     HERE.with(|here| here as *const u8 as usize)
 }
 

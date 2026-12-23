@@ -323,7 +323,11 @@ fn watch(status: i32, own: Option<&'static graces::Word>, from: Instant) {
 /// Ends the program from a thread that is not its own, whose cleanups go on: a
 /// recording says that it ended here.
 fn cut_short(status: i32) -> ! {
-    crate::replay::cut(status, true);
+    while !crate::replay::cut(status, true) {
+        // Another thread ends it.
+        std::thread::park();
+    }
+    crate::replay::ends_with_its_status();
     flush_what_goes();
     crate::terminal::give_back();
     crate::process::cancel_live();
