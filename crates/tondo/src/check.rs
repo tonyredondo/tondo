@@ -837,6 +837,16 @@ struct MethodVisibility {
     standard: bool,
 }
 
+/// A call whose result nothing uses, told once its function is known.
+struct DroppedCall {
+    function: FnId,
+    span: Span,
+    /// Whether it ends the body of a `for`.
+    turn: TurnHint,
+    /// The head and the place of the arrow it is the body of.
+    arrow: Option<(String, Span)>,
+}
+
 struct Checker<'a> {
     /// What an editor asks to know: each declaration and each name that
     /// refers to one.
@@ -939,9 +949,8 @@ struct Checker<'a> {
     implementing: Option<(TraitId, Vec<Ty>)>,
     traits: Vec<TraitDef>,
     trait_names: HashMap<String, TraitId>,
-    /// Calls whose result nothing uses, of functions not all known yet,
-    /// and whether each ends the body of a `for`.
-    dropped_calls: Vec<(FnId, Span, TurnHint)>,
+    /// Calls whose result nothing uses, of functions not all known yet.
+    dropped_calls: Vec<DroppedCall>,
     /// The `wait()`s of tuples of tasks that can fail, by where they are
     /// written: E1621 when one is used as one result.
     tuple_waits: HashSet<Span>,

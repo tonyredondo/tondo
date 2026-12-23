@@ -2818,6 +2818,10 @@ fn save(n: Int): Int ! String {
     n
 }
 
+fn doubled(n: Int): Int {
+    n * 2
+}
+
 fn each(f: fn(Int)) {
     f(1)
 }
@@ -2845,6 +2849,7 @@ fn main() {
         job.wait() => console.println("saved or not")
     }
     each(n => save(n))
+    each(n => doubled(n))
     run(true, () => save(0))
     run(false, () => 1)
 }

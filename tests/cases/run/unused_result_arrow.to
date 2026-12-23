@@ -1,0 +1,27 @@
+// An arrow's body is one expression, so what it gives and nothing uses is
+// discarded in a block: of a method of the language, told as the closure is
+// checked, and of a function of the program, told once all are known.
+
+import std.console
+
+fn doubled(n: Int): Int {
+    n * 2
+}
+
+fn each(f: fn(Int)) {
+    f(1)
+}
+
+fn main() {
+    let words = ["a"]
+    each(_ => words.length())
+    each(n => doubled(n))
+    each((n) { doubled(n) })
+    each((n) { _ = doubled(n) })
+    console.println("done")
+}
+
+// expect-stdout: done
+// expect-warning: W1018 use it, or discard it with `(_) { _ = ... }`
+// expect-warning: W1018 use it, or discard it with `(n) { _ = ... }`
+// expect-warning: W1018 use it, or discard it with `_ = ...`

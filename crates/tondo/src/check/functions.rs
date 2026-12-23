@@ -456,7 +456,7 @@ impl<'a> Checker<'a> {
             called = tail;
         }
         if let hir::ExprKind::Call(Callee::Fn(id), ..) = &called.kind {
-            self.dropped_calls.push((*id, value.span, turn));
+            self.dropped_calls.push(DroppedCall { function: *id, span: value.span, turn, arrow: None });
         } else if let ast::ExprKind::Call { callee, .. } = call
             && let Some(method) = match &callee.kind {
                 ast::ExprKind::Field(_, method) => Some(method),
@@ -799,10 +799,16 @@ impl<'a> Checker<'a> {
             cx.arrow_body = arrow;
             cx.arrow_head = head.filter(|_| plain);
             cx.cleanup = deferred;
-            let told = this.diags.list.len();
+            let (told, calls) = (this.diags.list.len(), this.dropped_calls.len());
             let block = this.block(cx, closure_body, success);
             if arrow {
-                this.discards_in_a_block(closure_params, span, closure_body.span, told);
+                let names: Vec<&str> = closure_params.iter().map(|p| p.name.name.as_str()).collect();
+                let head = format!("({})", names.join(", "));
+                this.discards_in_a_block(&head, span, closure_body.span, told);
+                // What is told once every function is known (`W1018`).
+                for call in this.dropped_calls[calls..].iter_mut().filter(|call| call.span == closure_body.span) {
+                    call.arrow = Some((head.clone(), span));
+                }
             }
             this.changed_capture(cx, closure_body.span);
             block
@@ -812,9 +818,7 @@ impl<'a> Checker<'a> {
 
     /// An arrow's body is one expression (11.8), so what was told of it since
     /// `told` discards it in a block: `n => f(n)` is `(n) { _ = f(n) }`.
-    fn discards_in_a_block(&mut self, params: &[ast::ClosureParam], closure: Span, body: Span, told: usize) {
-        let names: Vec<&str> = params.iter().map(|p| p.name.name.as_str()).collect();
-        let head = format!("({})", names.join(", "));
+    pub(super) fn discards_in_a_block(&mut self, head: &str, closure: Span, body: Span, told: usize) {
         for said in self.diags.list[told..].iter_mut().filter(|d| d.span == Some(body)) {
             for discard in ["_ = ...", "_ = spawn detached ..."] {
                 said.message = said.message.replace(&format!("`{discard}`"), &format!("`{head} {{ {discard} }}`"));

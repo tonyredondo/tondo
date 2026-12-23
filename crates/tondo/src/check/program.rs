@@ -180,9 +180,13 @@ impl<'a> Checker<'a> {
             }
         }
         self.check_reached(&bodies, &mut reach);
-        for (id, span, turn) in std::mem::take(&mut self.dropped_calls) {
-            if self.only_computes(&bodies, id, &mut HashSet::new()) {
+        for DroppedCall { function, span, turn, arrow } in std::mem::take(&mut self.dropped_calls) {
+            if self.only_computes(&bodies, function, &mut HashSet::new()) {
+                let told = self.diags.list.len();
                 self.result_unused(span, turn);
+                if let Some((head, closure)) = arrow {
+                    self.discards_in_a_block(&head, closure, span, told);
+                }
             }
         }
 
