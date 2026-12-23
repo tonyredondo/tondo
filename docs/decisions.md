@@ -15858,8 +15858,11 @@ The snapshot of a stopped world is taken once and waits for no worker.
 - **Through C.** A walk by frame pointers ends at, or passes, the function
   that called C where C was built without them, as most Linux systems build
   their library. The walk of a task's stack goes on there at the call its
-  thread keeps, for a profile, a reload, a dump and the debugger alike. The
-  registers of a frame found so are not known, and a dump leaves out the
+  thread keeps, for a profile, a reload, a dump and the debugger alike, when
+  another thread looks at the task. The stack a running task takes of itself,
+  as in a panic's report, its own line of a profile or a fault's dump, is
+  still walked by frame pointers alone, and ends or skips there (pending).
+  The registers of a frame found so are not known, and a dump leaves out the
   values that were in them.
 - **No pause around a task's own collection.** With one worker a task
   collects by itself at a safe point, and letting go of the garbage may wait
