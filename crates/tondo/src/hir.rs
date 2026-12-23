@@ -21,6 +21,13 @@ pub struct Program {
     /// After monomorphization: the user `Display.display` of each type whose
     /// values are displayed inside collections.
     pub display: HashMap<Ty, FnId>,
+    /// After monomorphization: the records and enums without one that show
+    /// their parts, each of which has it.
+    pub shown_parts: HashSet<Ty>,
+    /// Before monomorphization: the traits each type parameter must have, and
+    /// the parameters bound by how they are called.
+    pub bounds: HashMap<Ty, Vec<(TraitId, Vec<Ty>)>>,
+    pub called: HashSet<Ty>,
     /// After monomorphization: the `debug.View.view` of each type a
     /// function holds that has one, which the debugger shows its values as
     /// (toolchain 7.6).
@@ -1185,6 +1192,13 @@ pub enum ReflectOp {
     /// `main` shows it: its `Display`, a string, `Type.Variant`, or the
     /// type's name.
     Describe,
+    /// The second value; or, when the types given cannot call the function
+    /// named by the first, nothing, with the arm it guards or the element of
+    /// an array it is. Only before monomorphization, as the next.
+    Callable,
+    /// The first value as its `Display` shows it, or the second when the
+    /// types given do not have what the `impl` asks.
+    Displayed,
 }
 
 /// The raw operations of a `Pointer[T]` that touch memory or move it.

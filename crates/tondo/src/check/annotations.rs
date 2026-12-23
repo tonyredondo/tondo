@@ -339,13 +339,7 @@ impl<'a> Checker<'a> {
             Some(ast::ExprKind::Int { value, .. }) => *value as u32,
             _ => 0,
         };
-        let method = match args.get(3).map(|a| &a.value.kind) {
-            Some(ast::ExprKind::Str(segments)) => match segments.as_slice() {
-                [ast::StrSegment::Text(text)] => text.clone(),
-                _ => String::new(),
-            },
-            _ => String::new(),
-        };
+        let method = args.get(3).map_or("", |a| text_of(&a.value)).to_string();
         let ty = self.owner_key(ty);
         let function = self.methods.get(&(ty, method)).copied();
         let (index, part) = (number(1), number(2));
@@ -369,6 +363,20 @@ impl<'a> Checker<'a> {
             })
             .collect();
         Self::mk(hir::ExprKind::Array(items), result, span)
+    }
+
+    /// The method of `ty` that a derived reflection names, as a function
+    /// with the types that a call on a `ty` gives it.
+    pub(super) fn method_value(&mut self, ty: Ty, name: &ast::Arg) -> hir::Expr {
+        let span = name.value.span;
+        let key = (self.owner_key(ty), text_of(&name.value).to_string());
+        let id = self.methods[&key];
+        let signature = &self.signatures[id.0 as usize];
+        let (generics, receiver) = (signature.generics.clone(), signature.params[0]);
+        let mut map = HashMap::new();
+        self.types.matches(receiver, ty, &generics, &mut map);
+        let types = generics.iter().map(|g| map.get(g).copied().unwrap_or(Ty::ERROR)).collect();
+        Self::mk(hir::ExprKind::FnValue(id, types), Ty::UNIT, span)
     }
 
     /// `knownMessages()` of `std.protobuf`, which an `Any` in JSON reads:
@@ -486,5 +494,16 @@ impl<'a> Checker<'a> {
                 Self::mk(hir::ExprKind::Record(vec![(0, kept)]), result, span)
             }
         }
+    }
+}
+
+/// The text of a literal, which code the compiler writes gives.
+fn text_of(value: &ast::Expr) -> &str {
+    match &value.kind {
+        ast::ExprKind::Str(segments) => match segments.as_slice() {
+            [ast::StrSegment::Text(text)] => text,
+            _ => "",
+        },
+        _ => "",
     }
 }

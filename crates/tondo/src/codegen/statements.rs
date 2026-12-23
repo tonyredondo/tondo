@@ -687,6 +687,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                         let value = self.operand(&operands[0]);
                         Val::Scalar(self.e.describe(*ty, value, true))
                     }
+                    ReflectOp::Callable | ReflectOp::Displayed => unreachable!("only before monomorphization"),
                     ReflectOp::Capabilities => {
                         let types = self.e.cg.types();
                         let bits = types.is_copy(*ty) as i64

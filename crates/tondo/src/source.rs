@@ -39,6 +39,17 @@ pub struct SourceFile {
 }
 
 impl SourceFile {
+    /// Whether it is the program's to change: not a dependency's, the
+    /// standard library's or the compiler's own.
+    pub fn editable(&self) -> bool {
+        !self.dependency && !self.logical.starts_with('<')
+    }
+
+    /// Whether the compiler wrote it, as the code it derives.
+    pub fn derived(&self) -> bool {
+        self.logical.starts_with("<derived>/")
+    }
+
     /// The code the search of `--fuzz` counts (testing 10.6): the project's,
     /// its dependencies' and the standard library's, but for the loop of
     /// `testing.fuzz` itself.

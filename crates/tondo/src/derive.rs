@@ -1234,8 +1234,17 @@ impl Generator<'_> {
             && let Some(start) = out.find("    fn reflectShow(")
             && let Some(length) = out[start..].find("\n    }\n\n")
         {
-            let shown = "    fn reflectShow(self, __nested: Bool): String {\n        \"{self}\"\n    }\n\n";
-            out.replace_range(start..start + length + 8, shown);
+            let open = "    fn reflectShow(self, __nested: Bool): String {\n        ";
+            // Its `impl` may ask more of a type parameter than reflection
+            // does; a type that lacks it shows its parts.
+            let shown = match self.declared.generics.is_empty() {
+                true => "\"{self}\"".to_string(),
+                false => {
+                    let parts = &out[start + open.len()..start + length];
+                    format!("__displayed[{}](self, {parts})", self.target())
+                }
+            };
+            out.replace_range(start..start + length + 8, &format!("{open}{shown}\n    }}\n\n"));
         }
         out.push_str(&self.reflect_methods(methods));
         out.push_str(&self.reflect_description(item, methods));
@@ -1259,6 +1268,16 @@ impl Generator<'_> {
     /// derived code imports.
     fn validating(&self) -> &str {
         self.validate.as_deref().unwrap_or("__validate")
+    }
+
+    /// `value`, with what holds it, only where the types given to a generic
+    /// type can call `method`, whose body may need more of them than its
+    /// type says (16.13).
+    fn if_callable(&self, method: &str, value: String) -> String {
+        match self.declared.generics.is_empty() {
+            true => value,
+            false => format!("__callable[{}]({method:?}, {value})", self.target()),
+        }
     }
 
     /// `reflectDescription`: the kind, generic arguments, visible fields
@@ -1383,14 +1402,15 @@ impl Generator<'_> {
                     })
                     .collect();
                 let annotated = if m.annotated { notes(4, 0, 0, &m.name) } else { String::new() };
-                format!(
+                let described = format!(
                     "{r}.MethodInfo.of({:?}, {r}.ParameterMode.{receiver}, {r}.FunctionInfo.of([{}], {}, {}, false)){annotated}{}",
                     m.name,
                     params.join(", "),
                     info(&m.result),
                     m.variadic,
                     documented(m.docs.clone())
-                )
+                );
+                self.if_callable(&m.name, described)
             })
             .collect();
         if !described.is_empty() {
@@ -1679,7 +1699,7 @@ impl Generator<'_> {
             return String::new();
         }
         let (r, name) = (self.alias, &self.declared.name);
-        let listed: Vec<String> = methods.iter().map(|m| format!("{:?}", m.name)).collect();
+        let listed: Vec<String> = methods.iter().map(|m| self.if_callable(&m.name, format!("{:?}", m.name))).collect();
         let mut out = String::new();
         for (function, receiver) in [("reflectCall", "self"), ("reflectCallMut", "mut self")] {
             out.push_str(&format!(
@@ -1687,8 +1707,14 @@ impl Generator<'_> {
             ));
             for method in methods {
                 let m = &method.name;
+                let guard = match self.declared.generics.is_empty() {
+                    true => String::new(),
+                    false => format!(" if {}", self.if_callable(m, "true".into())),
+                };
                 if method.mutating && receiver == "self" {
-                    out.push_str(&format!("            {m:?} => fail {r}.ReflectError.needsMut({name:?}, __method)\n"));
+                    out.push_str(&format!(
+                        "            {m:?}{guard} => fail {r}.ReflectError.needsMut({name:?}, __method)\n"
+                    ));
                     continue;
                 }
                 // A call gives the arguments up to those with defaults, and
@@ -1696,7 +1722,7 @@ impl Generator<'_> {
                 let fixed = method.params.len() - usize::from(method.variadic);
                 let arg =
                     |i: usize| if method.values[i] { format!("__args[{i}]") } else { format!("__args[{i}].to()?") };
-                out.push_str(&format!("            {m:?} => match __args.length() {{\n"));
+                out.push_str(&format!("            {m:?}{guard} => match __args.length() {{\n"));
                 let last = if method.variadic { fixed } else { fixed + 1 };
                 for count in method.required..last {
                     let args: Vec<String> = (0..count).map(arg).collect();

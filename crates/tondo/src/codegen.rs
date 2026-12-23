@@ -472,6 +472,7 @@ pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options:
         identities: HashMap::new(),
         loans: bodies.iter().map(|body| body.loans.clone()).collect(),
         display: &program.display,
+        shown_parts: &program.shown_parts,
         views: &program.views,
         fn_values: HashMap::new(),
         pending_thunks: Vec::new(),
@@ -865,6 +866,7 @@ struct Codegen<'a> {
     loans: Vec<Vec<bool>>,
     /// The user `Display.display` of types displayed inside collections.
     display: &'a HashMap<Ty, FnId>,
+    shown_parts: &'a HashSet<Ty>,
     views: &'a HashMap<Ty, (FnId, Ty)>,
     /// The static `fn(...)` object of each named function used as a value,
     /// and its thunk with the uniform calling convention.
@@ -1729,6 +1731,8 @@ trait Gen<'t> {
     fn types(&self) -> &'t Types;
     fn sources(&self) -> &'t SourceMap;
     fn display(&self) -> &'t HashMap<Ty, FnId>;
+    /// The records and enums that show their parts, which can.
+    fn shown_parts(&self) -> &'t HashSet<Ty>;
     /// The `debug.View.view` of each type that has one, and the type of
     /// the view.
     fn views(&self) -> &'t HashMap<Ty, (FnId, Ty)>;
@@ -1868,6 +1872,9 @@ impl<'t> Gen<'t> for Codegen<'t> {
     }
     fn display(&self) -> &'t HashMap<Ty, FnId> {
         self.display
+    }
+    fn shown_parts(&self) -> &'t HashSet<Ty> {
+        self.shown_parts
     }
     fn views(&self) -> &'t HashMap<Ty, (FnId, Ty)> {
         self.views
@@ -3405,7 +3412,10 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
         }
         // A standard error, a duration or a date, or a record or an enum
         // that shows its parts: the text interpolation gives it.
-        if display && (self.cg.types().shown.contains_key(&ty) || self.shows_parts(ty)) {
+        if display
+            && (self.cg.types().shown.contains_key(&ty)
+                || (self.shows_parts(ty) && self.cg.shown_parts().contains(&ty)))
+        {
             let data = StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3);
             let slot = self.fb.create_sized_stack_slot(data);
             let builder = self.fb.ins().stack_addr(POINTER, slot, 0);

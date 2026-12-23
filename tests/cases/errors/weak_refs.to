@@ -1,0 +1,27 @@
+// A `WeakRef` gives its `Ref` to who asks it, so it goes to another task
+// only when the `Ref` can (language 16.10, 16.13).
+import std.ffi
+
+fn hand[T: Send](x: T): T {
+    x
+}
+
+fn show[T: Share](_: T) {}
+
+fn weakly[T](x: T): WeakRef[T] {
+    hand(WeakRef(Ref(x)))
+}
+
+fn main() {
+    let weak = WeakRef(Ref(ffi.allocate[Int](1)))
+    show(weak)
+    _ = hand(weak)
+    _ = weakly(ffi.allocate[Int](1))
+    _ = hand(WeakRef(Ref(1)))
+    _ = weakly("text")
+}
+
+// expect-error: E1105 `WeakRef[Pointer[Int]]` does not implement `Share`, which `show` requires of `T`
+// expect-error: E1105 `WeakRef[Pointer[Int]]` does not implement `Send`, which `hand` requires of `T`
+// expect-error: E1105 `Pointer[Int]` does not implement `Send`, which `weakly` requires of `T`
+// expect-error: E1105 `Pointer[Int]` does not implement `Share`, which `weakly` requires of `T`

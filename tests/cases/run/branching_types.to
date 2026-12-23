@@ -1,0 +1,222 @@
+// A type whose parts branch at each of forty levels: what it can do is asked
+// of each part once, not once for every way to reach it, which would not end.
+
+import std.console
+
+type T0 = {
+    n: Int
+}
+
+type T1 = {
+    a: Array[T0]
+    b: Array[T0]
+}
+
+type T2 = {
+    a: Array[T1]
+    b: Array[T1]
+}
+
+type T3 = {
+    a: Array[T2]
+    b: Array[T2]
+}
+
+type T4 = {
+    a: Array[T3]
+    b: Array[T3]
+}
+
+type T5 = {
+    a: Array[T4]
+    b: Array[T4]
+}
+
+type T6 = {
+    a: Array[T5]
+    b: Array[T5]
+}
+
+type T7 = {
+    a: Array[T6]
+    b: Array[T6]
+}
+
+type T8 = {
+    a: Array[T7]
+    b: Array[T7]
+}
+
+type T9 = {
+    a: Array[T8]
+    b: Array[T8]
+}
+
+type T10 = {
+    a: Array[T9]
+    b: Array[T9]
+}
+
+type T11 = {
+    a: Array[T10]
+    b: Array[T10]
+}
+
+type T12 = {
+    a: Array[T11]
+    b: Array[T11]
+}
+
+type T13 = {
+    a: Array[T12]
+    b: Array[T12]
+}
+
+type T14 = {
+    a: Array[T13]
+    b: Array[T13]
+}
+
+type T15 = {
+    a: Array[T14]
+    b: Array[T14]
+}
+
+type T16 = {
+    a: Array[T15]
+    b: Array[T15]
+}
+
+type T17 = {
+    a: Array[T16]
+    b: Array[T16]
+}
+
+type T18 = {
+    a: Array[T17]
+    b: Array[T17]
+}
+
+type T19 = {
+    a: Array[T18]
+    b: Array[T18]
+}
+
+type T20 = {
+    a: Array[T19]
+    b: Array[T19]
+}
+
+type T21 = {
+    a: Array[T20]
+    b: Array[T20]
+}
+
+type T22 = {
+    a: Array[T21]
+    b: Array[T21]
+}
+
+type T23 = {
+    a: Array[T22]
+    b: Array[T22]
+}
+
+type T24 = {
+    a: Array[T23]
+    b: Array[T23]
+}
+
+type T25 = {
+    a: Array[T24]
+    b: Array[T24]
+}
+
+type T26 = {
+    a: Array[T25]
+    b: Array[T25]
+}
+
+type T27 = {
+    a: Array[T26]
+    b: Array[T26]
+}
+
+type T28 = {
+    a: Array[T27]
+    b: Array[T27]
+}
+
+type T29 = {
+    a: Array[T28]
+    b: Array[T28]
+}
+
+type T30 = {
+    a: Array[T29]
+    b: Array[T29]
+}
+
+type T31 = {
+    a: Array[T30]
+    b: Array[T30]
+}
+
+type T32 = {
+    a: Array[T31]
+    b: Array[T31]
+}
+
+type T33 = {
+    a: Array[T32]
+    b: Array[T32]
+}
+
+type T34 = {
+    a: Array[T33]
+    b: Array[T33]
+}
+
+type T35 = {
+    a: Array[T34]
+    b: Array[T34]
+}
+
+type T36 = {
+    a: Array[T35]
+    b: Array[T35]
+}
+
+type T37 = {
+    a: Array[T36]
+    b: Array[T36]
+}
+
+type T38 = {
+    a: Array[T37]
+    b: Array[T37]
+}
+
+type T39 = {
+    a: Array[T38]
+    b: Array[T38]
+}
+
+type T40 = {
+    a: Array[T39]
+    b: Array[T39]
+}
+
+fn counted(seen: Map[(Int, Bool), T40]): Int {
+    seen.length()
+}
+
+fn main() {
+    let top = T40 { a: [], b: [] }
+    let same = top
+    let seen: Map[(Int, Bool), T40] = [(1, true): top]
+    let task = spawn counted(seen)
+    console.println("{same == top} {task.wait()}")
+}
+
+// expect-stdout: true 1

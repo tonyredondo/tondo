@@ -1,0 +1,114 @@
+// `expect` and `context` take any error, so nothing asks it for a `Display`:
+// one that has it shows with it, and one that lacks what its `impl` asks, or
+// a part that cannot be shown, by the name of its type.
+import std.console
+import std.ffi
+
+type Sent[T] = {
+    value: T
+}
+
+impl[T: Send] Display for Sent[T] {
+    fn display(self): String {
+        "sent"
+    }
+}
+
+type Shown[T] = {
+    value: T
+}
+
+impl[T: Display] Display for Shown[T] {
+    fn display(self): String {
+        "shown {self.value}"
+    }
+}
+
+trait Named {
+    fn name(self): String
+}
+
+impl Named for Bool {
+    fn name(self): String {
+        "bool {self}"
+    }
+}
+
+type Titled[T] = {
+    value: T
+}
+
+impl[T: Named] Display for Titled[T] {
+    fn display(self): String {
+        self.value.name()
+    }
+}
+
+type Run[F] = {
+    run: F
+}
+
+impl[F: Call[fn(): Int]] Display for Run[F] {
+    fn display(self): String {
+        "runs {self.run()}"
+    }
+}
+
+// It shows its parts, one of which cannot be shown.
+type Place = {
+    at: Pointer[Int]
+}
+
+type Plain = {
+    count: Int
+}
+
+fn failing[E](error: E): Int ! E {
+    fail error
+}
+
+fn told[E](error: E): String {
+    match recover { failing(error).expect("no") } {
+        ok(_) => "ok"
+        err(problem) => problem.message
+    }
+}
+
+fn caused[E](error: E): String {
+    match failing(error).context("why") {
+        ok(_) => "ok"
+        err(failure) => "{failure}"
+    }
+}
+
+fn either(first: Bool): Int ! (Sent[Pointer[Int]] | Shown[Int]) {
+    if first {
+        fail Sent { value: ffi.allocate[Int](1) }
+    }
+    fail Shown { value: 4 }
+}
+
+fn main() {
+    let place = ffi.allocate[Int](1)
+    console.println("{told(Sent { value: 1 })}; {told(Sent { value: place })}")
+    console.println("{told(Shown { value: 1 })}; {told(Shown { value: place })}")
+    console.println("{told(Titled { value: true })}; {told(Titled { value: 1 })}")
+    console.println("{told(Run { run: () => 3 })}; {told(Run { run: 3 })}")
+    console.println("{told(Plain { count: 1 })}; {told(Place { at: place })}")
+    console.println("{caused(Shown { value: 2 })}; {caused(Sent { value: place })}")
+    for first in [true, false] {
+        match recover { either(first).expect("no") } {
+            ok(_) => console.println("ok")
+            err(problem) => console.println(problem.message)
+        }
+    }
+}
+
+// expect-stdout: no: sent; no: Sent[Pointer[Int]]
+// expect-stdout: no: shown 1; no: Shown[Pointer[Int]]
+// expect-stdout: no: bool true; no: Titled[Int]
+// expect-stdout: no: runs 3; no: Run[Int]
+// expect-stdout: no: Plain { count: 1 }; no: Place
+// expect-stdout: why: shown 2; why: Sent[Pointer[Int]]
+// expect-stdout: no: Sent[Pointer[Int]]
+// expect-stdout: no: shown 4

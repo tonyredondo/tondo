@@ -1,0 +1,94 @@
+// The reflection the compiler writes for a generic type needs nothing that
+// its author cannot see (language 16.13): a method whose body needs `Send`
+// is left out for a type that is not, and a `Display` that asks more than
+// the type given has is not used.
+import std.console
+import std.ffi
+import std.reflect
+
+pub type Box[T] = {
+    value: T
+}
+
+fn echo[T](x: T): T {
+    x
+}
+
+pub fn Box[T].fetch(self): T {
+    let job = spawn echo(self.value)
+    job.wait()
+}
+
+pub fn Box[T].later(mut self, value: T): Bool {
+    self.value = value
+    let given: fn(): T = () => value
+    _ = given()
+    true
+}
+
+pub fn Box[T].size(self): Int {
+    1
+}
+
+impl[T: Send] Display for Box[T] {
+    fn display(self): String {
+        "a box"
+    }
+}
+
+// A `Display` that asks one of its parameter.
+type Tag[T] = {
+    value: T
+}
+
+impl[T: Display] Display for Tag[T] {
+    fn display(self): String {
+        "<{self.value}>"
+    }
+}
+
+enum Slot[T] {
+    Full(T)
+    Empty
+}
+
+impl[T: Send] Display for Slot[T] {
+    fn display(self): String {
+        "a slot"
+    }
+}
+
+// Not `Send`, and with no `Display` that a program gives it.
+type Place = {
+    at: Pointer[Int]
+}
+
+fn methods(info: reflect.TypeInfo): Array[String] {
+    info.methods().map(method => method.name())
+}
+
+fn main(): !reflect.ReflectError {
+    let number = reflect.valueOf(Box { value: 7 })
+    console.println("{number} {number.call("fetch")?} {number.call("size")?}")
+    console.println("{methods(reflect.typeInfo[Box[Int]]())}")
+
+    let place = Place { at: ffi.allocate[Int](1) }
+    let held = reflect.valueOf(Box { value: place })
+    console.println("{held} {held.call("size")?}")
+    console.println("{methods(reflect.typeInfo[Box[Place]]())}")
+    match held.call("fetch") {
+        ok(value) => console.println("{value}")
+        err(error) => console.println("{error}")
+    }
+
+    console.println("{reflect.valueOf(Tag { value: 1 })} {reflect.valueOf(Tag { value: place })}")
+    console.println("{reflect.valueOf(Slot.Full(1))} {reflect.valueOf(Slot.Full(place))}")
+}
+
+// expect-stdout: a box 7 1
+// expect-stdout: [fetch, later, size]
+// expect-stdout: Box { value: Place { at: <Pointer[Int]> } } 1
+// expect-stdout: [size]
+// expect-stdout: `Box` has no `pub` method `fetch`; its methods are `size`
+// expect-stdout: <1> Tag { value: Place { at: <Pointer[Int]> } }
+// expect-stdout: a slot Full(Place { at: <Pointer[Int]> })

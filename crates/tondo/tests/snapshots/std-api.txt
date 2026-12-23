@@ -939,7 +939,7 @@ pub fn Actor[M, E].stop(self): !E
 pub fn Pool.shutdown(self)
 pub fn Pool.submit[T: Send](self, job: fn(): T): Join[T] ! SubmitError
 pub fn Pool.trySubmit[T: Send](self, job: fn(): T): Join[T] ! SubmitError
-pub fn actor[S: Send, M: Send, E](
+pub fn actor[S: Send, M: Send, E: Send](
     state: S,
     capacity: Int,
     handle: fn(var S, M): !E,

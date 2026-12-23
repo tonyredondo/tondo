@@ -7,7 +7,7 @@ use crate::ast::BinOp;
 use crate::diag::Diagnostics;
 use crate::hir::{
     Arm, Block, Callee, Expr, ExprKind, FnId, Function, ImplInfo, Local, LocalId, PatKind, Pattern, Place, PlaceStep,
-    Program, Segment, Stmt, TraitId, TraitInfo,
+    Program, ReflectOp, Segment, Stmt, TraitId, TraitInfo,
 };
 use crate::source::Span;
 use crate::types::{AdtKind, CursorKind, Payload, SOME, Ty, TyKind, Types};
@@ -37,6 +37,8 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], diags: &mut Diagnosti
         contexts,
         field_defaults,
         unchecked,
+        bounds,
+        called,
         ..
     } = program;
     let index = ImplIndex::new(&types, &impls);
@@ -50,6 +52,8 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], diags: &mut Diagnosti
         impls: &impls,
         index: &index,
         unchecked: &unchecked,
+        bounds: &bounds,
+        called: &called,
         instances: HashMap::new(),
         queue: VecDeque::new(),
         out: Vec::new(),
@@ -80,7 +84,7 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], diags: &mut Diagnosti
     if let Some(main) = main
         && let TyKind::Result(_, error) = *mono.types.kind(functions[main.0 as usize].result)
     {
-        mono.collect_display(error);
+        mono.collect_described(error);
     }
     let main = main.map(|main| mono.instance(main, Vec::new()));
     // What C calls is reached from C.
@@ -156,6 +160,7 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], diags: &mut Diagnosti
         return None;
     }
     let display = std::mem::take(&mut mono.display);
+    let shown_parts = std::mem::take(&mut mono.shown_parts);
     // Each view with the type it gives.
     let views: HashMap<Ty, (FnId, Ty)> = views
         .into_iter()
@@ -170,6 +175,9 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], diags: &mut Diagnosti
         traits,
         impls,
         display,
+        shown_parts,
+        bounds: HashMap::new(),
+        called: HashSet::new(),
         views,
         externs,
         exports,
@@ -296,6 +304,8 @@ struct Mono<'a> {
     index: &'a ImplIndex,
     /// The functions whose bodies were not checked, which none reaches.
     unchecked: &'a HashSet<FnId>,
+    bounds: &'a HashMap<Ty, Vec<(TraitId, Vec<Ty>)>>,
+    called: &'a HashSet<Ty>,
     instances: HashMap<(FnId, Vec<Ty>), FnId>,
     /// The user `Display.display` of types displayed inside collections.
     display: HashMap<Ty, FnId>,
@@ -336,7 +346,27 @@ struct Mono<'a> {
     named: HashMap<&'a str, FnId>,
 }
 
-impl Mono<'_> {
+impl<'a> Mono<'a> {
+    /// The first type given to `id` that is not `Send` or `Share` where its
+    /// body needs it, with the parameter it is given for.
+    fn untaken(&self, id: FnId, args: &[Ty]) -> Option<(Ty, Ty)> {
+        let generics = self.functions[id.0 as usize].generics.iter().copied();
+        generics.zip(args.iter().copied()).find(|&(param, arg)| {
+            self.types
+                .param(param)
+                .is_some_and(|def| (def.send && !self.types.is_send(arg)) || (def.share && !self.types.is_share(arg)))
+        })
+    }
+
+    /// Whether `e` is left out with what holds it: what the reflection of a
+    /// generic type says of a method that the types given cannot call.
+    fn left_out(&mut self, e: &Expr, map: &HashMap<Ty, Ty>) -> bool {
+        let ExprKind::Reflect(ReflectOp::Callable, _, values) = &e.kind else { return false };
+        let ExprKind::FnValue(id, types) = &values[0].kind else { unreachable!("a method") };
+        let types: Vec<Ty> = types.iter().map(|&t| self.ty(t, map)).collect();
+        self.untaken(*id, &types).is_some()
+    }
+
     /// The concrete function for `id` applied to `args`, queued on first use.
     fn instance(&mut self, id: FnId, args: Vec<Ty>) -> FnId {
         // `sum`, `sumBy` and `math.dot` of floats add in the order 18.5
@@ -358,13 +388,11 @@ impl Mono<'_> {
             !self.unchecked.contains(&id),
             "`{name}` is compiled but its body was not checked: check/reach.rs misses what reaches it"
         );
-        for (&param, &arg) in self.functions[id.0 as usize].generics.iter().zip(&args) {
-            let Some(def) = self.types.param(param) else { continue };
-            assert!(
-                (!def.send || self.types.is_send(arg)) && (!def.share || self.types.is_share(arg)),
+        if let Some((param, arg)) = self.untaken(id, &args) {
+            panic!(
                 "`{name}` is compiled with {} for `{}`, which it cannot take: check/needs.rs misses what gives it",
                 self.types.display(arg),
-                def.name
+                self.types.display(param)
             );
         }
         let instance = FnId(self.out.len() as u32);
@@ -587,6 +615,15 @@ impl Mono<'_> {
             self.note_held(ty, e.span);
         }
         e.ty = self.fixed(ty);
+        if let ExprKind::Reflect(op @ (ReflectOp::Callable | ReflectOp::Displayed), ty, values) = &mut e.kind {
+            let ty = self.ty(*ty, map);
+            let last = values.pop().expect("two values");
+            if *op == ReflectOp::Callable || !self.displays(ty, &mut HashSet::new()) {
+                *e = last;
+                return self.expr(e, map);
+            }
+            *op = ReflectOp::Describe;
+        }
         match &mut e.kind {
             ExprKind::Int(_)
             | ExprKind::Float(_)
@@ -603,8 +640,8 @@ impl Mono<'_> {
             ExprKind::Reflect(op, ty, values) => {
                 *ty = self.ty(*ty, map);
                 self.exprs(values, map);
-                if *op == crate::hir::ReflectOp::Describe {
-                    self.collect_display(*ty);
+                if *op == ReflectOp::Describe {
+                    self.collect_described(*ty);
                 }
             }
             // `Array.join` displays each element, as an interpolation of
@@ -613,8 +650,11 @@ impl Mono<'_> {
                 self.exprs(operands, map);
                 self.collect_display(operands[0].ty);
             }
+            ExprKind::Array(items) => {
+                items.retain(|item| !self.left_out(item, map));
+                self.exprs(items, map);
+            }
             ExprKind::Aggregate(items)
-            | ExprKind::Array(items)
             | ExprKind::Set(items)
             | ExprKind::ArrayOp(_, items)
             | ExprKind::StrOp(_, items)
@@ -645,6 +685,7 @@ impl Mono<'_> {
             ExprKind::TestMembers(members) => members.iter_mut().for_each(|(_, member)| self.expr(member, map)),
             ExprKind::Match(scrutinee, arms) => {
                 self.expr(scrutinee, map);
+                arms.retain(|arm| !arm.guard.as_ref().is_some_and(|guard| self.left_out(guard, map)));
                 for arm in arms {
                     self.pattern(&mut arm.pattern, map);
                     if let Some(guard) = &mut arm.guard {
@@ -826,18 +867,7 @@ impl Mono<'_> {
                 return Resolved::Made(self.union_codec(trait_id, self_ty, &members, own));
             }
         }
-        for at in self.index.candidates(self.types, trait_id, self_ty) {
-            let implementation = &self.impls[at];
-            let mut map = HashMap::new();
-            let matched = self.types.matches(implementation.target, self_ty, &implementation.generics, &mut map)
-                && implementation
-                    .trait_args
-                    .iter()
-                    .zip(trait_args)
-                    .all(|(&p, &a)| self.types.matches(p, a, &implementation.generics, &mut map));
-            if !matched {
-                continue;
-            }
+        if let Some((implementation, map)) = self.implementation(trait_id, self_ty, trait_args) {
             if implementation.intrinsic && method == 0 {
                 return Resolved::Cursor(self.types.cursor(self_ty).expect("an intrinsic cursor"));
             }
@@ -1142,6 +1172,131 @@ impl Mono<'_> {
         for part in parts {
             self.collect_view(view, part, seen, views);
         }
+    }
+
+    /// `collect_display` for an error that is described: each member of a
+    /// union by itself, and by its name one that has no `Display`, which
+    /// nothing asks.
+    fn collect_described(&mut self, ty: Ty) {
+        if let TyKind::Union(members) = self.types.kind(ty).clone() {
+            members.into_iter().for_each(|member| self.collect_described(member));
+        } else if self.displays(ty, &mut HashSet::new()) {
+            self.collect_display(ty);
+        }
+    }
+
+    /// The implementation of a trait for a type, with what its parameters
+    /// are.
+    fn implementation(
+        &mut self,
+        trait_id: TraitId,
+        ty: Ty,
+        trait_args: &[Ty],
+    ) -> Option<(&'a ImplInfo, HashMap<Ty, Ty>)> {
+        let impls = self.impls;
+        self.index.candidates(self.types, trait_id, ty).into_iter().find_map(|at| {
+            let implementation = &impls[at];
+            let generics = &implementation.generics;
+            let mut map = HashMap::new();
+            let matched = self.types.matches(implementation.target, ty, generics, &mut map)
+                && implementation
+                    .trait_args
+                    .iter()
+                    .zip(trait_args)
+                    .all(|(&p, &a)| self.types.matches(p, a, generics, &mut map));
+            matched.then_some((implementation, map))
+        })
+    }
+
+    /// Whether a type has a `Display`, which the checker does not know of an
+    /// error that depends on type parameters. A type seen already shows if
+    /// the rest does.
+    fn displays(&mut self, ty: Ty, seen: &mut HashSet<Ty>) -> bool {
+        if !seen.insert(ty) || self.types.shown.contains_key(&ty) {
+            return true;
+        }
+        let parts = match self.types.kind(ty).clone() {
+            TyKind::Int(_)
+            | TyKind::Float(_)
+            | TyKind::Char
+            | TyKind::Byte
+            | TyKind::Bool
+            | TyKind::String
+            | TyKind::Never
+            | TyKind::Vector(..)
+            | TyKind::Mask(..) => return true,
+            TyKind::Array(part) | TyKind::Deque(part) | TyKind::Set(part) | TyKind::Option(part) => vec![part],
+            TyKind::Map(left, right) | TyKind::Result(left, right) => vec![left, right],
+            TyKind::Tuple(parts) | TyKind::Union(parts) => parts,
+            TyKind::Adt(id) => {
+                if let Some((implementation, map)) = self.implementation(DISPLAY, ty, &[]) {
+                    return implementation.generics.iter().all(|&param| self.holds(param, &map, seen));
+                }
+                let adt = self.types.adt(id);
+                match &adt.kind {
+                    _ if adt.module.is_some() && adt.secret => return true,
+                    AdtKind::Record(fields) if adt.module.is_some() => {
+                        fields.iter().filter(|f| !f.secret).map(|f| f.ty).collect()
+                    }
+                    AdtKind::Enum(variants) => {
+                        let parts: Vec<Ty> = variants
+                            .iter()
+                            .flat_map(|v| match &v.payload {
+                                Payload::Record(fields) => fields.iter().filter(|f| !f.secret).map(|f| f.ty).collect(),
+                                payload => payload.types(),
+                            })
+                            .collect();
+                        if adt.module.is_none() && !parts.is_empty() {
+                            return false;
+                        }
+                        parts
+                    }
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        };
+        parts.into_iter().all(|part| self.displays(part, seen))
+    }
+
+    /// Whether what `map` gives a parameter of an implementation has what
+    /// its bounds ask.
+    fn holds(&mut self, param: Ty, map: &HashMap<Ty, Ty>, seen: &mut HashSet<Ty>) -> bool {
+        let actual = map[&param];
+        let types = &mut *self.types;
+        if let Some(def) = types.param(param) {
+            let (copy, equatable, key, send, share) = (def.copy, def.equatable, def.key, def.send, def.share);
+            if (copy && !types.is_copy(actual))
+                || (equatable && !types.is_equatable(actual))
+                || (key && !types.is_key(actual))
+                || (send && !types.is_send(actual))
+                || (share && !types.is_share(actual))
+            {
+                return false;
+            }
+        }
+        let called = self.called.contains(&param);
+        if called && !matches!(types.kind(actual), TyKind::Fn(..)) && types.closure(actual).is_none() {
+            return false;
+        }
+        let bounds = self.bounds;
+        bounds.get(&param).into_iter().flatten().all(|(trait_id, args)| {
+            if *trait_id == DISPLAY {
+                return self.displays(actual, seen);
+            }
+            // What the compiler does itself: the arithmetic of a number or a
+            // duration, and what a union is written with.
+            let own = matches!(self.types.kind(actual), TyKind::Int(_) | TyKind::Float(_))
+                || self.types.shown.get(&actual) == Some(&crate::types::Shown::Duration);
+            if (own && self.traits[trait_id.0 as usize].arithmetic)
+                || matches!(self.types.kind(actual), TyKind::Union(_))
+            {
+                return true;
+            }
+            let args: Vec<Ty> = args.iter().map(|&arg| self.types.subst(arg, map)).collect();
+            self.implementation(*trait_id, actual, &args)
+                .is_some_and(|(found, map)| found.generics.iter().all(|&param| self.holds(param, &map, seen)))
+        })
     }
 
     /// Records the user `Display` of the types a displayed collection holds,

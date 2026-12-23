@@ -46,7 +46,7 @@ capacity is an error.
 #### actor
 
 ```tondo
-pub fn actor[S: Send, M: Send, E](
+pub fn actor[S: Send, M: Send, E: Send](
     state: S,
     capacity: Int,
     handle: fn(var S, M): !E,

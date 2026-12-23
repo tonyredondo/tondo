@@ -1,6 +1,7 @@
 //! Interned semantic types.
 
 pub use crate::ast::Mode;
+use crate::hash::FastSet;
 use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 
@@ -1861,16 +1862,16 @@ impl Types {
     /// The closed `Key` capability (8.12): equality is total and hashing is
     /// stable, so floats and collections are excluded.
     pub fn is_key(&self, ty: Ty) -> bool {
-        self.key_in(ty, &mut Vec::new())
+        self.key_in(ty, &mut FastSet::default())
     }
 
-    fn key_in(&self, ty: Ty, visiting: &mut Vec<Ty>) -> bool {
-        if visiting.contains(&ty) {
+    fn key_in(&self, ty: Ty, seen: &mut FastSet<Ty>) -> bool {
+        // The first part that is not ends the walk: one seen already is.
+        if !seen.insert(ty) {
             return true;
         }
-        visiting.push(ty);
         let repr = self.repr(ty);
-        let result = match self.kind(repr) {
+        match self.kind(repr) {
             TyKind::Int(_)
             | TyKind::Char
             | TyKind::Byte
@@ -1890,15 +1891,13 @@ impl Types {
             | TyKind::CFn(..)
             | TyKind::Handle(..) => false,
             TyKind::Param(index) => self.params[*index as usize].key,
-            TyKind::Opaque(id, _) => self.key_in(self.opaques[*id as usize].carrier, visiting),
+            TyKind::Opaque(id, _) => self.key_in(self.opaques[*id as usize].carrier, seen),
             _ => match (self.components(repr), self.variants(repr)) {
-                (Some(items), _) => items.iter().all(|&t| self.key_in(t, visiting)),
-                (None, Some(variants)) => variants.concat().iter().all(|&t| self.key_in(t, visiting)),
+                (Some(items), _) => items.iter().all(|&t| self.key_in(t, seen)),
+                (None, Some(variants)) => variants.concat().iter().all(|&t| self.key_in(t, seen)),
                 (None, None) => false,
             },
-        };
-        visiting.pop();
-        result
+        }
     }
 
     /// The closed `Copy` capability (8.10): values are duplicated implicitly
@@ -1906,27 +1905,21 @@ impl Types {
     /// it (`~Copy`, or a type's or trait's), and composites holding them,
     /// are affine.
     pub fn is_copy(&self, ty: Ty) -> bool {
-        self.copy_in(ty, &mut Vec::new())
+        self.copy_in(ty, &mut FastSet::default())
     }
 
     /// `Copy`, structural and computed coinductively: a type parameter has
     /// what it declares; a handle is `Copy` only when it is shared.
-    fn copy_in(&self, ty: Ty, visiting: &mut Vec<Ty>) -> bool {
-        if visiting.contains(&ty) {
+    fn copy_in(&self, ty: Ty, seen: &mut FastSet<Ty>) -> bool {
+        // The first part that is not ends the walk: one seen already is.
+        if !seen.insert(ty) {
             return true;
         }
-        visiting.push(ty);
         let repr = self.repr(ty);
         let parts: Vec<Ty> = match self.kind(repr) {
-            TyKind::Param(index) => {
-                visiting.pop();
-                return self.params[*index as usize].copy;
-            }
+            TyKind::Param(index) => return self.params[*index as usize].copy,
             TyKind::Handle(handle, _) if handle.shared() => Vec::new(),
-            TyKind::Handle(..) => {
-                visiting.pop();
-                return false;
-            }
+            TyKind::Handle(..) => return false,
             TyKind::Opaque(id, _) => vec![self.opaques[*id as usize].carrier],
             // A raw address copies whatever it points to (8.10).
             TyKind::Pointer(_) | TyKind::CFn(..) => Vec::new(),
@@ -1939,9 +1932,7 @@ impl Types {
                 (None, None) => Vec::new(),
             },
         };
-        let result = parts.iter().all(|&t| self.copy_in(t, visiting));
-        visiting.pop();
-        result
+        parts.iter().all(|&t| self.copy_in(t, seen))
     }
 
     /// The closed `Send` capability (16.13): a value may move or be copied
@@ -1967,33 +1958,34 @@ impl Types {
     /// The part comes from the walk that checks the capability: searching
     /// again for a failing field can follow a recursive type forever.
     pub fn capability(&self, ty: Ty, share: bool, open: &mut Vec<(Ty, bool)>) -> Option<Ty> {
-        self.missing_capability(ty, share, &mut Vec::new(), open)
+        self.missing_capability(ty, share, &mut FastSet::default(), open)
     }
 
     fn missing_capability(
         &self,
         ty: Ty,
         share: bool,
-        visiting: &mut Vec<(Ty, bool)>,
+        seen: &mut FastSet<(Ty, bool)>,
         open: &mut Vec<(Ty, bool)>,
     ) -> Option<Ty> {
-        // A recursive proof closes only on the same question. Ref can
-        // ask for Share while proving Send, and a channel the converse.
-        if visiting.contains(&(ty, share)) {
+        // The first part that lacks it ends the walk, so what was seen, as
+        // what is being proven, has it. Ref can ask for Share while proving
+        // Send, and a channel the converse: each is a question of its own.
+        if !seen.insert((ty, share)) {
             return None;
         }
-        visiting.push((ty, share));
         let repr = self.repr(ty);
-        let missing = match *self.kind(repr) {
+        match *self.kind(repr) {
             TyKind::Pointer(_) => Some(ty),
             TyKind::Handle(Handle::Join | Handle::Group, _) if share => Some(ty),
-            TyKind::Handle(Handle::Ref, value) => self
-                .missing_capability(value, false, visiting, open)
-                .or_else(|| self.missing_capability(value, true, visiting, open).map(|_| ty)),
+            // A `WeakRef` gives its `Ref` to who asks it.
+            TyKind::Handle(Handle::Ref | Handle::Weak, value) => self
+                .missing_capability(value, false, seen, open)
+                .or_else(|| self.missing_capability(value, true, seen, open).map(|_| ty)),
             // Both capabilities of either endpoint require Send of the
             // payload. Tasks exchange it through the channel.
             TyKind::Handle(Handle::Sender | Handle::Receiver | Handle::Join | Handle::Group, value) => {
-                self.missing_capability(value, false, visiting, open)
+                self.missing_capability(value, false, seen, open)
             }
             TyKind::Handle(..) | TyKind::Fn(..) | TyKind::CFn(..) => None,
             TyKind::Param(index) => {
@@ -2006,40 +1998,43 @@ impl Types {
             // Only what it publishes is known of it (12.8).
             TyKind::Opaque(id, _) => {
                 let mut unpublished = Vec::new();
-                self.missing_capability(self.opaques[id as usize].carrier, share, visiting, &mut unpublished);
+                self.missing_capability(
+                    self.opaques[id as usize].carrier,
+                    share,
+                    &mut FastSet::default(),
+                    &mut unpublished,
+                );
                 (!unpublished.is_empty()).then_some(ty)
             }
             TyKind::Array(t) | TyKind::Deque(t) | TyKind::Set(t) | TyKind::Option(t) | TyKind::CArray(t, _) => {
-                self.missing_capability(t, share, visiting, open)
+                self.missing_capability(t, share, seen, open)
             }
-            TyKind::Map(a, b) | TyKind::Result(a, b) => self
-                .missing_capability(a, share, visiting, open)
-                .or_else(|| self.missing_capability(b, share, visiting, open)),
+            TyKind::Map(a, b) | TyKind::Result(a, b) => {
+                self.missing_capability(a, share, seen, open).or_else(|| self.missing_capability(b, share, seen, open))
+            }
             TyKind::Tuple(ref items) | TyKind::Union(ref items) => {
-                items.iter().find_map(|&t| self.missing_capability(t, share, visiting, open))
+                items.iter().find_map(|&t| self.missing_capability(t, share, seen, open))
             }
             _ => {
                 let parts = self.components(repr).or_else(|| self.variants(repr).map(|cases| cases.concat()));
-                parts.into_iter().flatten().find_map(|t| self.missing_capability(t, share, visiting, open))
+                parts.into_iter().flatten().find_map(|t| self.missing_capability(t, share, seen, open))
             }
-        };
-        visiting.pop();
-        missing
+        }
     }
 
     /// The closed `Equatable` capability (8.11), computed coinductively for
     /// recursive types.
     pub fn is_equatable(&self, ty: Ty) -> bool {
-        self.equatable_in(ty, &mut Vec::new())
+        self.equatable_in(ty, &mut FastSet::default())
     }
 
-    fn equatable_in(&self, ty: Ty, visiting: &mut Vec<Ty>) -> bool {
-        if visiting.contains(&ty) {
+    fn equatable_in(&self, ty: Ty, seen: &mut FastSet<Ty>) -> bool {
+        // The first part that is not ends the walk: one seen already is.
+        if !seen.insert(ty) {
             return true;
         }
-        visiting.push(ty);
         let repr = self.repr(ty);
-        let result = match self.kind(repr) {
+        match self.kind(repr) {
             TyKind::Int(_)
             | TyKind::Float(_)
             | TyKind::Char
@@ -2051,27 +2046,23 @@ impl Types {
             | TyKind::Error
             | TyKind::Vector(..)
             | TyKind::Mask(..) => true,
-            TyKind::Array(element) | TyKind::Deque(element) | TyKind::Set(element) => {
-                self.equatable_in(*element, visiting)
-            }
-            TyKind::Map(key, value) => self.equatable_in(*key, visiting) && self.equatable_in(*value, visiting),
+            TyKind::Array(element) | TyKind::Deque(element) | TyKind::Set(element) => self.equatable_in(*element, seen),
+            TyKind::Map(key, value) => self.equatable_in(*key, seen) && self.equatable_in(*value, seen),
             TyKind::Param(index) => self.params[*index as usize].equatable || self.params[*index as usize].key,
             // References compare by identity (16.10).
             TyKind::Handle(Handle::Ref, _) => true,
             // A C array of a few elements compares each, in place, as
             // `ffi.Guid`'s eight bytes; a union's fields overlap.
-            TyKind::CArray(element, count) => *count <= 64 && self.equatable_in(*element, visiting),
+            TyKind::CArray(element, count) => *count <= 64 && self.equatable_in(*element, seen),
             TyKind::Fn(..) | TyKind::CFn(..) | TyKind::Handle(..) => false,
             TyKind::Adt(id) if self.foreign.get(id).is_some_and(|l| l.union) => false,
-            TyKind::Opaque(id, _) => self.equatable_in(self.opaques[*id as usize].carrier, visiting),
+            TyKind::Opaque(id, _) => self.equatable_in(self.opaques[*id as usize].carrier, seen),
             _ => match (self.components(repr), self.variants(repr)) {
-                (Some(items), _) => items.iter().all(|&t| self.equatable_in(t, visiting)),
-                (None, Some(variants)) => variants.concat().iter().all(|&t| self.equatable_in(t, visiting)),
+                (Some(items), _) => items.iter().all(|&t| self.equatable_in(t, seen)),
+                (None, Some(variants)) => variants.concat().iter().all(|&t| self.equatable_in(t, seen)),
                 (None, None) => false,
             },
-        };
-        visiting.pop();
-        result
+        }
     }
 
     /// Whether a type mentions the recovery type of an earlier error.

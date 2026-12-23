@@ -2325,7 +2325,7 @@ impl Server {
         let (header, docs) = match declared.filter(|d| matches!(d.kind, DefKind::Function | DefKind::Method)) {
             Some(def) => {
                 let file = analyzed.analysis.sources.file_of(def.decl_span.start);
-                (header(file.slice(def.decl_span)), docs_before(file, def.decl_span.start))
+                (header(&index.bounded(file, def.decl_span)), docs_before(file, def.decl_span.start))
             }
             None => self.builtin(analyzed, file, name_start, name)?,
         };
@@ -3289,7 +3289,7 @@ impl Server {
         let file = analyzed.analysis.sources.file_of(def.decl_span.start);
         let detail = match def.kind {
             DefKind::Local | DefKind::Parameter => def.ty.clone().unwrap_or_default(),
-            DefKind::Function | DefKind::Method => header(file.slice(def.decl_span)),
+            DefKind::Function | DefKind::Method => header(&index.bounded(file, def.decl_span)),
             DefKind::Module => format!("module {}", file.module),
             _ => file.slice(def.decl_span).lines().next().unwrap_or_default().trim().to_string(),
         };

@@ -176,6 +176,19 @@ impl<'a> Checker<'a> {
             return self.unsupported_expr(span, "generic calls");
         };
         let names: Vec<&str> = segments.iter().map(|s| s.name.as_str()).collect();
+        // What the reflection of a generic type leaves out (`ReflectOp`).
+        if let ([op @ ("__callable" | "__displayed")], [ty], [first, second]) = (names.as_slice(), type_args, args)
+            && self.sources.file_of(span.start).derived()
+        {
+            let ty = self.resolve_type(ty);
+            let (op, first) = match *op {
+                "__callable" => (hir::ReflectOp::Callable, self.method_value(ty, first)),
+                _ => (hir::ReflectOp::Displayed, self.expr(cx, &first.value, None)),
+            };
+            let second = self.expr(cx, &second.value, None);
+            let result = second.ty;
+            return Self::mk(hir::ExprKind::Reflect(op, ty, vec![first, second]), result, span);
+        }
         // `pointer.cast[U]()`, `address.toPointer[T]()` and their qualified
         // forms `Pointer.cast[U](pointer)` and `UInt64.toPointer[T](address)`.
         // `record.field.cast[U]()`: a receiver of several segments.

@@ -408,6 +408,8 @@ fn a_hover_shows_what_a_body_needs() {
     let uri = editor.open(&dir.join("main.to"));
     let hover = editor.at("textDocument/hover", &uri, NEEDS, "let kept = later(1)", "later", json!({}));
     assert_eq!(hover["contents"]["value"], "```tondo\nfn later[T: Send](x: T): fn(): T\n```", "{hover}");
+    let help = editor.at("textDocument/signatureHelp", &uri, NEEDS, "later(1)", "1)", json!({}));
+    assert_eq!(help["signatures"][0]["label"], "fn later[T: Send](x: T): fn(): T", "{help}");
     editor.stop();
 }
 

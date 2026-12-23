@@ -1,0 +1,29 @@
+// A constant's types are known wherever it is first read, the default of a
+// generic record's field too: what a function asks of them is checked there.
+trait Named {
+    fn name(self): String
+}
+
+fn named[T: Named](x: T): String {
+    x.name()
+}
+
+fn plain(x: Int): String {
+    "{x}"
+}
+
+type Rule[T] = {
+    value: T
+    show: fn(Int): String = Shown
+}
+
+const First: Rule[Int] = Rule { value: 1, show: plain }
+
+const Shown: fn(Int): String = named
+
+fn main() {
+    _ = (First.show)(1)
+    _ = Shown(1)
+}
+
+// expect-error: E1105 `Int` does not implement `Named`, which `named` requires of `T`

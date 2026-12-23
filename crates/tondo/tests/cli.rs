@@ -1087,6 +1087,31 @@ fn a_lock_in_a_defer_has_a_repair() {
     assert_eq!(written, ["sync.Atomic", ".store", ".add(2)", ".load()"], "{found}");
 }
 
+/// The bound an `impl` has to write has its edit in a program of one file
+/// too, and none in a trait that is not the program's.
+#[test]
+fn a_bound_to_write_has_its_edit() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("bound-edit");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = "import std.serialization\n\nfn later[T](x: T): fn(): T {\n    () => x\n}\n\ntype Box[T] = {\n    value: T\n}\n\n\
+        impl[T] serialization.Encode for Box[T] {\n    fn encode[S: serialization.Sink](self, out: S) {\n        \
+        _ = later(self.value)\n        _ = later(out)\n    }\n}\n\nfn main() {}\n";
+    std::fs::write(dir.join("fix.to"), program).unwrap();
+    let ran = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["check", "fix.to", "--json"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let found: serde_json::Value = serde_json::from_slice(&ran.stdout).unwrap();
+    let errors: Vec<&serde_json::Value> =
+        found["diagnostics"].as_array().unwrap().iter().filter(|d| d["code"] == "E1105").collect();
+    assert_eq!(errors.len(), 2, "{found}");
+    assert_eq!(errors[0]["fixes"][0]["edits"][0]["replacement"], ": Send", "{found}");
+    assert!(errors[1]["message"].as_str().unwrap().contains("its trait is not the program's to change"), "{found}");
+    assert!(errors[1]["fixes"].as_array().is_none_or(Vec::is_empty), "{found}");
+}
+
 /// A module in a directory `internal` is for its package: the others cannot
 /// import it, nor see it among what the package offers.
 #[test]

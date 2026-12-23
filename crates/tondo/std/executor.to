@@ -258,7 +258,7 @@ pub type ActorRef[M] = {
 /// An actor that starts with `state` and changes it with `handle`, one
 /// message at a time, keeping at most `capacity` messages waiting. An
 /// error of `handle` stops it, and `stop` gives that error.
-pub fn actor[S: Send, M: Send, E](
+pub fn actor[S: Send, M: Send, E: Send](
     state: S,
     capacity: Int,
     handle: fn(var S, M): !E,

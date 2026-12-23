@@ -742,6 +742,8 @@ impl<'a> Checker<'a> {
         self.consts[id].resolving = true;
         let module = std::mem::replace(&mut self.module, decl.module);
         let naming = std::mem::replace(&mut self.naming, decl.name.name.clone());
+        // Its types are known, though a generic record's default names it.
+        let template = std::mem::take(&mut self.template_default);
         let outer_types = std::mem::take(&mut self.type_params);
         let outer_self = self.self_type.take();
         let ty = decl.ty.as_ref().map(|t| self.resolve_type(t));
@@ -766,6 +768,7 @@ impl<'a> Checker<'a> {
         }
         self.module = module;
         self.naming = naming;
+        self.template_default = template;
         self.type_params = outer_types;
         self.self_type = outer_self;
         self.consts[id].value = Some(value.clone());

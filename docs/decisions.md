@@ -16087,13 +16087,30 @@ callers. The error is at the call that gives the type that cannot be, with a
 note for each function on the way to the one that asks.
 
 Where a use does not say which body runs, the need is written (decision 496),
-and an error says where and what: a type parameter of an `impl`, of a trait or of a trait's
-method, and `Self` in a method's default. An `impl` result has what it
+and an error says where and what: a type parameter of an `impl`, of a trait or
+of a trait's method, and `Self` in a method's default. An `impl` result has what it
 publishes and no more, as 12.8 says. A function value needs nothing special:
 the types are known where the function is named. The function of
 `@plugin.Export` cannot write more than its contract, `impl api.Exporter`, and
 the host calls what it gives from any task: the compiler holds it to `Send`
 and `Share` itself.
+
+Nobody can write it in an `impl` that the compiler derives, so what one
+needs is found too. It becomes a bound of that `impl`, and each use of its
+trait in the program is asked again; the error is there, and names the
+derived code only in a note. The reflection of a generic type calls every
+`pub` method it has, whatever each needs. Asking that of the type would refuse
+`reflect.valueOf(box)` for a method nobody calls, so an instance leaves out
+the methods its types cannot call: `methods()` does not list them and calling
+one is `noMethod`. In the same way it shows a value with the type's `Display`
+only when the types given have what that `impl` asks, and by its parts
+otherwise. This holds for any bound: beside `std.reflect`,
+`impl[T: Display] Display for Box[T]` was an error in the derived file.
+
+`expect` and `context` take any error, so they ask nothing of it. The text of
+one that lacks what its `impl Display` asks, or that holds a part without
+`Display`, is the name of its type. Before, the compiler stopped, or
+compiled the `impl` for a type it does not take.
 
 What is found is part of the signature, so `tondo api` shows it as if it
 were written, `tondo api --diff` says that a body started to need it, and an
@@ -16101,7 +16118,8 @@ editor shows it over the function. When one of the two versions has errors
 `--diff` compares only what is written, and says so. The standard library's
 API is read from its text, so its public functions write what they need, and
 a test says which does not. Nine say it since: `Pool.submit` and `trySubmit`
-and `executor.actor`, `grpc.serverStream` and `bidiStream`, and `check`,
+and `executor.actor` (its error too, which `stop` gives another task),
+`grpc.serverStream` and `bidiStream`, and `check`,
 `machine`, `follows` and `watch` of `std.model`, whose values do go to other
 tasks. Where only a closure in the body asked it, as in the means of a
 `Tensor` or a `Bag`'s `count`, the body is a loop now and asks nothing.
@@ -16112,9 +16130,15 @@ but for an `impl` result that publishes `Send` alone, so it stays so.
 `testing.withVirtualTime`, which the compiler makes, now asks the `Send` that
 its signature shows.
 
+A `WeakRef[T]` is `Send` and `Share` when its `Ref[T]` is, which `get` gives to
+who asks: it was always both.
+
 The compiler checks once more, as it makes each instance of a function, that
-the types have what was found: a use this forgets stops there and never
-becomes a race.
+the types have what was found: one that was found and not carried to a caller
+stops there. A need that nothing records passes both, so this does not prove
+that no race is left. Two kinds are known: the types of `std.sync` are `Send`
+and `Share` whatever they hold, and so are a `reflect.Value` and the cause
+of a `Failure`, which hide the type of what they hold.
 
 ## A count goes only where nothing between it and its release could need it
 

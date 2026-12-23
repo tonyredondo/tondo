@@ -1,0 +1,41 @@
+// The advice for a need that must be written compiles as it is given: with
+// the parameters of a trait that has some, and none in a trait that is not
+// the program's (language 16.13).
+import std.serialization
+
+fn later[T](x: T): fn(): T {
+    () => x
+}
+
+trait Keep[A] {
+    fn keep(self): A
+
+    fn ends(self): Int {
+        let (sender, _receiver) = channel[Self]()
+        sender.close()
+        1
+    }
+}
+
+impl Keep[Int] for Int {
+    fn keep(self): Int {
+        self
+    }
+}
+
+type Id = {
+    number: Int
+}
+
+impl serialization.Encode for Id {
+    fn encode[S: serialization.Sink](self, out: S) {
+        later(out)().int(self.number)
+    }
+}
+
+fn main() {
+    _ = 1.ends()
+}
+
+// expect-error: E1105 as `fn work[A, T: Keep[A] + Send](value: T)`
+// expect-error: E1105 this needs `S` to be `Send`, which `serialization.Encode.encode` does not ask of it, and its trait is not the program's to change

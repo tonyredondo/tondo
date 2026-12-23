@@ -96,7 +96,9 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            hir::ExprKind::Reflect(hir::ReflectOp::Describe, ty, _) => self.reach_display(*ty, reach),
+            hir::ExprKind::Reflect(hir::ReflectOp::Describe | hir::ReflectOp::Displayed, ty, _) => {
+                self.reach_display(*ty, reach)
+            }
             hir::ExprKind::ArrayOp(hir::ArrayOp::Join, operands) => self.reach_display(operands[0].ty, reach),
             _ => {}
         }

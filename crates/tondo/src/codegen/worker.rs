@@ -44,6 +44,7 @@ pub(super) struct Shared<'s, 't> {
     types: &'t Types,
     sources: &'t SourceMap,
     display: &'t HashMap<Ty, FnId>,
+    shown_parts: &'t HashSet<Ty>,
     views: &'t HashMap<Ty, (FnId, Ty)>,
     externs: &'t [crate::hir::Extern],
     meta: bool,
@@ -84,6 +85,7 @@ impl<'s, 't> Shared<'s, 't> {
             types: cg.types,
             sources: cg.sources,
             display: cg.display,
+            shown_parts: cg.shown_parts,
             views: cg.views,
             externs: cg.externs,
             meta: cg.meta,
@@ -222,6 +224,9 @@ impl<'t> Gen<'t> for Worker<'_, '_, 't> {
     }
     fn display(&self) -> &'t HashMap<Ty, FnId> {
         self.shared.display
+    }
+    fn shown_parts(&self) -> &'t HashSet<Ty> {
+        self.shared.shown_parts
     }
     fn views(&self) -> &'t HashMap<Ty, (FnId, Ty)> {
         self.shared.views
