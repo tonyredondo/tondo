@@ -821,8 +821,9 @@ impl<'a> Checker<'a> {
         let mut cycles: Vec<(&Vec<TraitId>, &Matrix, Span)> = known
             .iter()
             .filter(|((from, to, matrix), _)| {
-                let shrinks = (0..matrix.len()).any(|i| matrix[i][i] == Size::Less);
-                from == to && compose(matrix, matrix) == *matrix && !shrinks
+                // Square only when it returns to the same trait.
+                let shrinks = || (0..matrix.len()).any(|i| matrix[i][i] == Size::Less);
+                from == to && compose(matrix, matrix) == *matrix && !shrinks()
             })
             .map(|((_, _, matrix), (path, span))| (path, matrix, *span))
             .collect();

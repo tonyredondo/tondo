@@ -1,0 +1,19 @@
+// An `impl` whose bound is a trait with more parameters than its own, which
+// has no measure to come back to (language 12.6).
+import std.console
+
+type Walks[I] = {
+    value: I
+}
+
+impl[I: Iterator[Int]] Display for Walks[I] {
+    fn display(self): String {
+        "walks"
+    }
+}
+
+fn main() {
+    console.println("{Walks { value: (0..3).map(x => x) }}")
+}
+
+// expect-stdout: walks
