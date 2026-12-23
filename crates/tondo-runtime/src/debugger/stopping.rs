@@ -2613,7 +2613,9 @@ pub(crate) fn waited(task: u64, waited: std::time::Duration) {
     if waited.as_millis() < u128::from(longest) || calling_here() {
         return;
     }
-    use crate::tasks::{JOIN, LOCK, RECEIVING, SENDING};
+    use crate::tasks::{BARRIER, GROUP, GROUP_NEXT, JOIN, LOCK, PERMIT, RECEIVING, SENDING};
+    // What `waits_for` counts of these, as the tasks at a barrier, is no
+    // longer what it was while the task waited.
     let what = match crate::tasks::blocked_of(task) {
         Some((LOCK, _)) => "for a std.sync lock".to_string(),
         Some((RECEIVING, _)) => "to receive from a channel".to_string(),
@@ -2621,6 +2623,9 @@ pub(crate) fn waited(task: u64, waited: std::time::Duration) {
         Some((JOIN, object)) => {
             crate::tasks::joined(object).map_or("for a task to end".into(), |t| format!("for task {t} to end"))
         }
+        Some((PERMIT, _)) => "for a permit of a semaphore".to_string(),
+        Some((BARRIER, _)) => "for the tasks of a barrier".to_string(),
+        Some((GROUP | GROUP_NEXT, _)) => "for tasks of a group to end".to_string(),
         _ => waits_for(task).map_or("in a wait".into(), |(text, _)| format!("for {text}")),
     };
     stop_here(format!("waited {} ms {what}", waited.as_millis()));

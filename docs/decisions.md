@@ -16177,6 +16177,8 @@ task computes the initial value.
   up, where it followed the first: through a group whose first task waits
   for something else, too.
 - `break on wait` stops at these waits as well, as it goes by the same mark.
+  It stops once the wait ended, so it names a barrier, a semaphore or a group
+  and counts nothing of them: the count is another by then.
 - The maintainer approved on 2026-12-23 the sentences of the toolchain's
   specification that say so, in 7.5, 7.6 and 7.17.
 

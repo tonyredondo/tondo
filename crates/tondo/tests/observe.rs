@@ -9812,6 +9812,36 @@ fn debugger_stops_at_events_and_freezes_tasks() {
     adapter.stop();
 }
 
+/// A wait that ended says what it was for, and nothing that changed as it
+/// ended: of a barrier not how many tasks reached it, as all of them had.
+#[test]
+fn a_wait_that_ended_at_a_barrier_counts_no_tasks() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("debug-barrier");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Whichever of the two comes first waits for the other.
+    let program = "import std.sync\n\nfn meets(meeting: sync.Barrier) {\n    meeting.wait()\n}\n\n\
+        fn main() {\n    let meeting = sync.Barrier(2)\n    let other = spawn meets(meeting)\n    \
+        meeting.wait()\n    other.wait()\n}\n";
+    std::fs::write(dir.join("met.to"), program).unwrap();
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--json", "met.to"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // More than the waits there are: at the barrier, and for the other task.
+    let script = format!("break on wait 0\n{}", "continue\n".repeat(4));
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let lines = text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok());
+    let whys: Vec<String> = lines.filter_map(|l| l["stopped"]["why"].as_str().map(str::to_string)).collect();
+    let waited = whys.iter().find(|why| why.contains("barrier")).unwrap_or_else(|| panic!("{text}"));
+    assert!(waited.starts_with("waited ") && waited.ends_with(" ms for the tasks of a barrier"), "{waited}");
+}
+
 const HELD_FIRST: &str = r#"import std.console
 import std.diagnostics
 import std.env
