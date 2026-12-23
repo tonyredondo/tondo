@@ -180,10 +180,13 @@ pub struct Body {
     /// Parameters passed as the address of the caller's place (a `mut self`
     /// or `var self` loan); reads and writes go through it.
     pub loans: Vec<bool>,
-    /// Parameters the function takes rather than borrows (`takes`): every
-    /// call gives each a reference, which the function releases where it
-    /// returns, unless it moved it. Empty when it takes none.
+    /// Parameters owned by the function. Lowering sets this for affine
+    /// values and `takes` can add a count for an optimization. Empty when
+    /// it takes none.
     pub takes: Vec<bool>,
+    /// Owned parameters of calls inlined here, each with its call's
+    /// scope. The verifier checks the same exits as before inlining.
+    pub inlined_takes: Vec<(Local, u32)>,
     /// The local that holds the result, unless it is `Unit` or `Never`.
     pub ret: Option<Local>,
     pub result: Ty,
@@ -290,6 +293,10 @@ pub struct Point {
     /// there on only lets go of.
     pub gone: Vec<Local>,
     pub unread: Vec<Local>,
+    /// The function's own parameters, which the state leaves out, that a
+    /// frame may have given away by then, the closure among them where its
+    /// body gave a capture away: no call can pass them again.
+    pub given: Vec<Local>,
     /// What the statement is, for matching it with one of the new code,
     /// and how many `defer`s are registered there.
     pub kind: &'static str,
@@ -540,6 +547,11 @@ pub enum Rvalue {
 /// One operation of a `select`.
 #[derive(Clone)]
 pub struct SelectCase {
+    /// Whether a value it sends stays its binding's when another operation
+    /// wins, as one that is not `Copy` does: the binding holds its only
+    /// reference, and the `select` empties it when this one wins, before
+    /// anything asks whether the task unwinds.
+    pub stays: bool,
     /// `receive`, `send`, `wait` or `next`; `None` for `time.sleep`.
     pub op: Option<TaskOp>,
     pub operands: Vec<Operand>,
@@ -947,7 +959,9 @@ pub fn needed_in(blocks: &[BlockData], locals: usize, named: Option<Vec<bool>>) 
 /// away from where a local only points: the checker refuses to move one out
 /// of a loan, as inside a `lock`, and out of a `Ref` (`E1406`). A closure
 /// takes a binding it captures into itself, which clears it, and its body
-/// counts a capture it gives away rather than empty the closure.
+/// moves a capture it gives away out of the closure. An element moved out
+/// of an array leaves the array: a loop took it, and its cursor, which goes
+/// along, is past it.
 pub fn gone_in(blocks: &[BlockData], locals: usize) -> Vec<Vec<u64>> {
     let mut gone = vec![vec![0u64; locals.div_ceil(64).max(1)]; blocks.len()];
     let mut next: Vec<usize> = (0..blocks.len()).collect();
@@ -960,6 +974,8 @@ pub fn gone_in(blocks: &[BlockData], locals: usize) -> Vec<Vec<u64>> {
         for statement in &blocks[index].stmts {
             match statement {
                 Statement::Clear(local) => set(*local, true),
+                Statement::Moved(place)
+                    if place.path.iter().any(|p| matches!(p, Proj::Index(..) | Proj::InBounds(_))) => {}
                 Statement::Moved(place) => set(place.local, true),
                 _ => {
                     let (mut used, mut defined) = (Vec::new(), Vec::new());

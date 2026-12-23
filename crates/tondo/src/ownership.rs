@@ -560,12 +560,15 @@ impl Checker<'_> {
                 }
                 Some(flow)
             }
-            // The closure gives a capture away, so a call consumes it; the
-            // capture still holds its reference until the closure goes.
+            // A call that gives a capture away consumes the closure.
+            // Lowering moves that field out of the environment.
             ExprKind::Field(base, index) if !copy && let Some(capture) = self.capture(base, *index) => {
                 self.use_origin(capture, expr.span, &flow);
                 let mut flow = flow;
                 self.give_away(&mut flow, capture);
+                if !self.quiet {
+                    self.moves.insert((capture.local, expr.span));
+                }
                 self.gives = true;
                 Some(flow)
             }
@@ -867,6 +870,9 @@ impl Checker<'_> {
         } else {
             self.gives |= root.capture.is_some();
             self.give_away(&mut flow, root);
+            if !self.quiet {
+                self.moves.insert((root.local, callee.span));
+            }
         }
         flow
     }

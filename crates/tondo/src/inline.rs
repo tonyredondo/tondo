@@ -799,6 +799,16 @@ fn inline_matching<'b>(
             let given: Vec<Local> =
                 callee.params.iter().chain(&callee.arguments).filter_map(|l| local_of(*l)).collect();
             body.arguments.extend(given);
+            // Keep each affine parameter's ownership tied to the call
+            // that receives it, including calls already inlined inside.
+            for (&param, &owned) in callee.params.iter().zip(&callee.takes) {
+                if owned {
+                    body.inlined_takes.push((rename.locals[&param], call));
+                }
+            }
+            for &(param, scope) in &callee.inlined_takes {
+                body.inlined_takes.push((rename.locals[&param], base + scope));
+            }
             body.inlined.extend(callee.inlined.iter().map(|inlined| Inlined {
                 parent: Some(inlined.parent.map_or(call, |parent| base + parent)),
                 ..inlined.clone()
@@ -1178,7 +1188,9 @@ fn bind(
                     rename.places.insert(param, place.clone());
                 }
             }
-            Operand::Copy(place) if place.path.is_empty() && !defined.contains(&param) => {
+            Operand::Copy(place)
+                if place.path.is_empty() && !defined.contains(&param) && callee.takes.get(index) != Some(&true) =>
+            {
                 rename.locals.insert(param, place.local);
             }
             _ => {}
@@ -1626,6 +1638,7 @@ fn evaluate_trial(callee: &Body, arg_clues: &[ArgClue], types: &crate::types::Ty
         params,
         loans,
         takes: Vec::new(),
+        inlined_takes: Vec::new(),
         ret: ret_local,
         result: callee.result,
         blocks: vec![BlockData { stmts, terminator }],

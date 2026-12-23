@@ -467,6 +467,22 @@ struct Entering<'a> {
     function: &'a str,
 }
 
+impl Entering<'_> {
+    /// Why the frame stays where it is: it gave `what` away.
+    fn without(&self, what: &str, why: &str) -> String {
+        let gone = format!("{what} may have been given away");
+        match (self.leaves, self.function) {
+            (false, _) => gone,
+            (true, "main") => {
+                format!("{gone} by then, and {why}: start the program again for the change to take effect")
+            }
+            (true, name) => {
+                format!("{gone} by then, and {why}: the change takes effect the next time `{name}` is called")
+            }
+        }
+    }
+}
+
 fn bound_name(key: &str) -> &str {
     key.rsplit_once('/').map_or(key, |(name, _)| name)
 }
@@ -724,6 +740,10 @@ fn copies(
     if old["defers"].as_u64().unwrap_or(0) + running.defers != new["defers"].as_u64().unwrap_or(0) {
         return Err("the `defer`s registered there changed".into());
     }
+    // The frame passes its parameters on, those it gave away as zeros.
+    if let Some(what) = list(old, "given").iter().find(|what| !list(new, "given").contains(what)) {
+        return Err(running.without(what.as_str().unwrap_or_default(), "the new code may read it"));
+    }
     let mut given = given_state(old, paths);
     let named = |key: &str| bound_name(key).to_string();
     // A value borrowed there keeps the frame where it is, whatever else
@@ -756,16 +776,7 @@ fn copies(
         let reads = item["unread"] != true;
         if from["gone"] == true && (reads || from["type"] != item["type"]) {
             let what = if made { "a value of the statement around it".into() } else { format!("`{}`", named(key)) };
-            let why = if reads { "the new code reads it" } else { "its type changed" };
-            return Err(match (running.leaves, running.function) {
-                (false, _) => format!("{what} may have been given away"),
-                (true, "main") => format!(
-                    "{what} may have been given away by then, and {why}: start the program again for the change to take effect"
-                ),
-                (true, name) => format!(
-                    "{what} may have been given away by then, and {why}: the change takes effect the next time `{name}` is called"
-                ),
-            });
+            return Err(running.without(&what, if reads { "the new code reads it" } else { "its type changed" }));
         }
         let word = |v: &Value, key: &str| v[key].as_u64().unwrap_or(0) as u32;
         let (old_type, new_type) =

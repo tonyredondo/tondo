@@ -1,0 +1,182 @@
+// What is not `Copy` has one owner, whatever way it is given on: an element
+// a loop takes, the parts and the remainder a pattern binds, a field of a
+// value made there, what a `select` sends, and what a closure called once
+// leaves. The one that takes it lets go of it as its scope ends, in every
+// kind of build, and the one it came from no longer holds it.
+import std.console
+
+type Parcel = {
+    out: Sender[Int]
+    name: String
+}
+
+fn see(out: Sender[Int], inbox: Receiver[Int]): Bool {
+    if true {
+        let _owned = out
+    }
+    inbox.isClosed()
+}
+
+fn open(parcel: Parcel, inbox: Receiver[Int]): Bool {
+    if true {
+        let _owned = parcel
+    }
+    inbox.isClosed()
+}
+
+fn made(out: Sender[Int]): Parcel {
+    Parcel { out, name: "one" }
+}
+
+fn closed(inboxes: Array[Receiver[Int]]): String {
+    "{inboxes.map((inbox) { inbox.isClosed() })}"
+}
+
+fn pairs(count: Int): (Array[Sender[Int]], Array[Receiver[Int]]) {
+    var outs: Array[Sender[Int]] = []
+    var inboxes: Array[Receiver[Int]] = []
+    for _ in 0..count {
+        let (out, inbox) = channel[Int]()
+        outs.push(out)
+        inboxes.push(inbox)
+    }
+    (outs, inboxes)
+}
+
+fn dropAll(outs: Array[Sender[Int]], inboxes: Array[Receiver[Int]]): String {
+    if true {
+        let _owned = outs
+    }
+    closed(inboxes)
+}
+
+fn split(outs: Array[Sender[Int]], inboxes: Array[Receiver[Int]], wanted: Bool): String {
+    match outs {
+        [_, _, ..rest] if wanted => dropAll(rest, inboxes)
+        [first, second] => "{see(second, inboxes[1])} {see(first, inboxes[0])}"
+        [first, ..rest] => {
+            let others = dropAll(rest, inboxes)
+            "{others} {see(first, inboxes[0])}"
+        }
+        [] => "none"
+    }
+}
+
+fn guarded(maybe: Sender[Int]?, inbox: Receiver[Int], wanted: Bool): Bool {
+    match maybe {
+        some(out) if wanted => see(out, inbox)
+        some(out) => {
+            console.println("not wanted {inbox.isClosed()}")
+            see(out, inbox)
+        }
+        none => false
+    }
+}
+
+fn given(outs: Array[Sender[Int]], inboxes: Array[Receiver[Int]]): String {
+    match outs {
+        [first, ..rest] if inboxes.length() > rest.length() + 1 => {
+            "{dropAll(rest, inboxes)} {see(first, inboxes[0])}"
+        }
+        [first, ..rest] => {
+            let others = dropAll(rest, inboxes)
+            "{others} {see(first, inboxes[0])}"
+        }
+        [] => "none"
+    }
+}
+
+fn main() {
+    let (outs, inboxes) = pairs(3)
+    var index = 0
+    for out in outs {
+        console.println("loop {see(out, inboxes[index])} {closed(inboxes)}")
+        index += 1
+    }
+    let (left, seen) = pairs(3)
+    for _out in left {
+        console.println("break {closed(seen)}")
+        break
+    }
+    console.println("after the loop {closed(seen)}")
+    for (count, wanted) in [(3, true), (3, false), (2, false), (0, false)] {
+        let (some, others) = pairs(count)
+        console.println("split {split(some, others, wanted)} {closed(others)}")
+    }
+    let (back, kept) = pairs(3)
+    console.println("given back {given(back, kept)} {closed(kept)}")
+    for wanted in [true, false] {
+        let (a, b) = channel[Int]()
+        console.println("guard {guarded(a, b, wanted)} {b.isClosed()}")
+    }
+    let (c, d) = channel[Int]()
+    console.println("with {open(made(c) with { name: "two" }, d)} {d.isClosed()}")
+    let (e, f) = channel[Int]()
+    console.println("field {see(made(e).out, f)} {f.isClosed()}")
+    let (carrier, taken) = channel[Sender[Int]](capacity: 1)
+    let (g, h) = channel[Int]()
+    select {
+        carrier.send(g) => {}
+    }
+    console.println("sent {h.isClosed()}")
+    _ = taken.receive()
+    console.println("taken {h.isClosed()}")
+    let (full, _full) = channel[Sender[Int]](capacity: 1)
+    let (q, r) = channel[Int]()
+    let caught =
+        recover {
+            select {
+                full.send(q) => panic("sent")
+            }
+        }
+    console.println("sent and stopped {caught.isErr()} {r.isClosed()}")
+    let (s, t) = channel[Int]()
+    let (ready, waits) = channel[Int](capacity: 1)
+    ready.send(1)
+    select {
+        full.send(s) => console.println("no place")
+        waits.receive() => console.println("not sent {t.isClosed()}")
+    }
+    let (i, j) = channel[Int]()
+    let (k, l) = channel[Int]()
+    let once = (both: Bool) {
+        _ = i
+        if both {
+            _ = k
+        }
+        "{j.isClosed()} {l.isClosed()}"
+    }
+    console.println("once {once(false)} {j.isClosed()} {l.isClosed()}")
+    var (m, n) = channel[Int]()
+    for _ in 0..2 {
+        console.println("again {see(m, n)} {n.isClosed()}")
+        let (o, p) = channel[Int]()
+        m = o
+        n = p
+    }
+    console.println("the last {n.isClosed()}")
+}
+
+// expect-stdout: loop true [true, false, false]
+// expect-stdout: loop true [true, true, false]
+// expect-stdout: loop true [true, true, true]
+// expect-stdout: break [false, false, false]
+// expect-stdout: after the loop [true, true, true]
+// expect-stdout: split [false, false, true] [true, true, true]
+// expect-stdout: split [false, true, true] true [true, true, true]
+// expect-stdout: split true true [true, true]
+// expect-stdout: split none []
+// expect-stdout: given back [false, true, true] true [true, true, true]
+// expect-stdout: guard true true
+// expect-stdout: not wanted false
+// expect-stdout: guard true true
+// expect-stdout: with true true
+// expect-stdout: field true true
+// expect-stdout: sent false
+// expect-stdout: taken true
+// expect-stdout: sent and stopped true false
+// expect-stdout: not sent false
+// expect-stdout: once true false true true
+// expect-stdout: again true true
+// expect-stdout: again true true
+// expect-stdout: the last false

@@ -62,6 +62,14 @@ fn pairs_in(body: &mut Body, types: &Types) {
     if gone.is_empty() {
         return;
     }
+    // What a call written in place was given goes with its caller's count:
+    // `verify` looks no more for where the call lets go of it.
+    let released = gone.iter().filter_map(|&(block, at)| match &body.blocks[block].stmts[at] {
+        Statement::Release(place) => Some(place.local),
+        _ => None,
+    });
+    let released = released.collect::<HashSet<_>>();
+    body.inlined_takes.retain(|(param, _)| !released.contains(param));
     for (block, data) in body.blocks.iter_mut().enumerate() {
         let mut at = 0;
         data.stmts.retain(|_| {

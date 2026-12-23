@@ -1,0 +1,157 @@
+// A by-value parameter moves into the called scope. Only the new
+// owner holds the channel open, even when the call is not inlined.
+import std.console
+
+type Parcel = {
+    out: Sender[Int]
+}
+
+fn see(out: Sender[Int], inbox: Receiver[Int]): Bool {
+    if true {
+        let _owned = out
+    }
+    inbox.isClosed()
+}
+
+fn wrapped(p: Parcel, inbox: Receiver[Int]): Bool {
+    let Parcel { out } = p
+    see(out, inbox)
+}
+
+fn report(out: Sender[Int], inbox: Receiver[Int]) {
+    let inside = see(out, inbox)
+    console.println("deferred {inside}")
+}
+
+fn observed(inbox: Receiver[Int]) {
+    console.println("defer before exit {inbox.isClosed()}")
+}
+
+fn leave(_out: Sender[Int], inbox: Receiver[Int]) {
+    defer observed(inbox)
+}
+
+fn wait(_out: Sender[Int], signal: Sender[Unit], stop: Receiver[Unit]) {
+    signal.send(())
+    _ = stop.receive()
+}
+
+fn kept(out: Sender[Int], inbox: Receiver[Int]): Bool {
+    defer observed(inbox)
+    if true {
+        let _owned = out
+    }
+    inbox.isClosed()
+}
+
+fn drop[T: ~Copy](value: T, closed: fn(): Bool): Bool {
+    if true {
+        let _owned = value
+    }
+    closed()
+}
+
+trait Ender {
+    fn end(self, out: Sender[Int], inbox: Receiver[Int]): Bool
+}
+
+type Loud = {}
+
+impl Ender for Loud {
+    fn end(self, out: Sender[Int], inbox: Receiver[Int]): Bool {
+        see(out, inbox)
+    }
+}
+
+fn end[E: Ender](ender: E, out: Sender[Int], inbox: Receiver[Int]): Bool {
+    ender.end(out, inbox)
+}
+
+fn again(out: Sender[Int], inbox: Receiver[Int], more: Int): Bool {
+    if more > 0 {
+        return again(out, inbox, more - 1)
+    }
+    see(out, inbox)
+}
+
+fn same(out: Sender[Int]): Sender[Int] {
+    out
+}
+
+fn main() {
+    let (a, b) = channel[Int]()
+    let direct = see(a, b)
+    console.println("direct {direct} {b.isClosed()}")
+    let (r, s) = channel[Int]()
+    let outside = kept(r, s)
+    console.println("retained {outside} {s.isClosed()}")
+    let calls = [see]
+    let (c, d) = channel[Int]()
+    let indirect = calls[0](c, d)
+    console.println("indirect {indirect} {d.isClosed()}")
+    let (e, f) = channel[Int]()
+    let record = wrapped(Parcel { out: e }, f)
+    console.println("record {record} {f.isClosed()}")
+    let (g, h) = channel[Int]()
+    let task = spawn see(g, h)
+    console.println("spawn {task.wait()} {h.isClosed()}")
+    let (i, j) = channel[Int]()
+    {
+        defer report(i, j)
+        console.println("registered {j.isClosed()}")
+    }
+    let (k, l) = channel[Int]()
+    leave(k, l)
+    console.println("exit {l.isClosed()}")
+    let (m, n) = channel[Int]()
+    let (signal, ready) = channel[Unit]()
+    let (_hold, stop) = channel[Unit]()
+    let child = spawn wait(m, signal, stop)
+    _ = ready.receive()
+    child.cancel()
+    console.println("cancelled {n.isClosed()}")
+    let (p, q) = channel[Int]()
+    let once = () => see(p, q)
+    console.println("capture {once()} {q.isClosed()}")
+    let (r2, s2) = channel[Int]()
+    let look = (out: Sender[Int], inbox: Receiver[Int]) {
+        if true {
+            let _here = out
+        }
+        inbox.isClosed()
+    }
+    console.println("closure {look(r2, s2)} {s2.isClosed()}")
+    let (t, u) = channel[Int]()
+    console.println("generic {drop(t, () { u.isClosed() })} {drop("text", () { true })}")
+    let (v, w) = channel[Int]()
+    console.println("trait {end(Loud {}, v, w)} {w.isClosed()}")
+    let (x, y) = channel[Int]()
+    console.println("tail {again(x, y, 2)} {y.isClosed()}")
+    let (z, last) = channel[Int]()
+    let back = same(z)
+    console.println("given back {last.isClosed()}")
+    _ = back
+    console.println("let go {last.isClosed()}")
+}
+
+// expect-stdout: direct true true
+// expect-stdout: defer before exit true
+// expect-stdout: retained true true
+// expect-stdout: indirect true true
+// expect-stdout: record true true
+// expect-stdout: spawn true true
+// expect-stdout: registered false
+// expect-stdout: deferred true
+// expect-stdout: defer before exit false
+// expect-stdout: exit true
+// expect-stdout: cancelled true
+// expect-stdout: capture true true
+// expect-stdout: closure true true
+// expect-stdout: generic true true
+// expect-stdout: trait true true
+// expect-stdout: tail true true
+// expect-stdout: given back false
+// expect-stdout: let go true
+
+// expect-optimization: 83:18 inlined is inlined: the body of `see` is copied here
+// expect-optimization: 86:19 call stays a call of `kept`: it has a `defer`

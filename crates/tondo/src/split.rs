@@ -416,6 +416,19 @@ fn split_in(body: &mut Body, types: &Types, loans: &[Vec<bool>], bindings: &[Loc
     body.scoped.retain(|(local, ..)| nodes[local.0 as usize].is_none());
     body.scoped.extend(scoped);
     body.arguments.retain(|local| nodes[local.0 as usize].is_none());
+    // Replacing a parameter by its fields replaces its cleanup
+    // obligations too. Each counted field keeps the call's scope.
+    for (param, call) in std::mem::take(&mut body.inlined_takes) {
+        if let Some(node) = &nodes[param.0 as usize] {
+            for (_, part) in node.all() {
+                if types.needs_drop(body.locals[part.0 as usize]) {
+                    body.inlined_takes.push((part, call));
+                }
+            }
+        } else {
+            body.inlined_takes.push((param, call));
+        }
+    }
     let mut rewriter = Rewriter { locals: std::mem::take(&mut body.locals), nodes: &nodes, out: Vec::new(), types };
     for (block, touched) in body.blocks.iter_mut().zip(&touched) {
         for (statement, &touched) in std::mem::take(&mut block.stmts).into_iter().zip(touched) {

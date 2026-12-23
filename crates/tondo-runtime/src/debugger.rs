@@ -83,6 +83,9 @@ struct Site {
     /// Its line goes on here from the code before, which a stop at the line
     /// already stopped at.
     goes_on: bool,
+    /// What its frame may have given away there of what it was called with,
+    /// in words, in a live build.
+    gone: Option<String>,
 }
 
 impl Site {
@@ -944,11 +947,12 @@ unsafe fn parse(raw: *const Raw, base: usize) -> (Vec<Function>, Vec<Site>, Vec<
                     _ => Layout::Other,
                 });
             }
-            ["S", file, line, function, goes_on] => sites.push(Site {
+            ["S", file, line, function, goes_on, gone] => sites.push(Site {
                 file: file.to_string(),
                 line: line.parse().unwrap_or(0),
                 function: function.parse().unwrap_or(0),
                 goes_on: *goes_on == "1",
+                gone: (!gone.is_empty()).then(|| gone.to_string()),
             }),
             _ => {}
         }

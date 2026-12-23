@@ -95,7 +95,6 @@ impl<'a> Checker<'a> {
         cx.per_call = f.name.name != "main";
         cx.written = f.written;
         let mut params = Vec::new();
-        let mut loans = Vec::new();
         for (param, ty) in f.params.iter().zip(signature.params) {
             // `mut` and `var` parameters, receivers included, borrow the
             // caller's place (16.3); `ref` and values are read-only values.
@@ -104,7 +103,6 @@ impl<'a> Checker<'a> {
             let local = self.declare_with(&mut cx, &param.name, ty, loan, Some(key));
             cx.params[local.0 as usize] = Some(param.mode);
             params.push(local);
-            loans.push(loan);
         }
         let success = (!cx.infer_result).then_some(cx.result);
         cx.result_span = f.result.as_ref().map(|t| (t.span, f.public));
@@ -158,7 +156,7 @@ impl<'a> Checker<'a> {
             name: self.naming.clone(),
             generics: signature.generics,
             params,
-            loans,
+            modes: signature.modes,
             fallible: cx.error.is_some(),
             locals: cx.locals,
             result,
@@ -237,7 +235,7 @@ impl<'a> Checker<'a> {
             name: "main".into(),
             generics: Vec::new(),
             params: Vec::new(),
-            loans: Vec::new(),
+            modes: Vec::new(),
             fallible: cx.error.is_some(),
             locals: cx.locals,
             result,
@@ -1010,16 +1008,15 @@ impl<'a> Checker<'a> {
         let info = self.types.closure_info_mut(template);
         info.result = result;
         info.mutates = inner.mutates;
-        // The closure itself and its `mut` and `var` parameters are loans.
-        let loans =
-            [true].into_iter().chain(modes.iter().map(|m| matches!(m, ast::Mode::Mut | ast::Mode::Var))).collect();
+        // The body borrows the closure even when called only once.
+        let modes = std::iter::once(ast::Mode::Mut).chain(modes).collect();
         let mut params = inner.params;
         params[locals[0].0 as usize] = Some(ast::Mode::Mut);
         let mut function = hir::Function {
             name,
             generics,
             params: locals,
-            loans,
+            modes,
             fallible: inner.error.is_some() || infer_failure,
             locals: inner.locals,
             result,
@@ -1206,7 +1203,7 @@ impl<'a> Checker<'a> {
             name: name.into(),
             generics,
             params: vec![LocalId(0)],
-            loans: vec![true],
+            modes: vec![ast::Mode::Mut],
             fallible: false,
             locals: vec![hir::Local { name: format!("<{name}>"), ty: env_ty, mutable: false, span }],
             result,

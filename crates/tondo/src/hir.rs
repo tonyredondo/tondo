@@ -295,9 +295,9 @@ pub struct Function {
     /// one copy per combination of arguments it is called with.
     pub generics: Vec<Ty>,
     pub params: Vec<LocalId>,
-    /// Parameters that borrow the caller's place instead of a value: the
-    /// `mut self` and `var self` receivers (11.6).
-    pub loans: Vec<bool>,
+    /// After specialization, the mode and the concrete type together
+    /// say whether a parameter owns an affine value (8.10).
+    pub modes: Vec<crate::ast::Mode>,
     pub locals: Vec<Local>,
     pub result: Ty,
     /// Whether the result is `T ! E` with the body, `return` and `?`

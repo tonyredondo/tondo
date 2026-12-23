@@ -1,4 +1,4 @@
-//! Parameters a function takes rather than borrows. A call borrows its
+//! Parameters a function takes rather than borrows. A call borrows its copyable
 //! arguments, so a function that copies a parameter into a local it then
 //! changes, as `var next = store` before `next.values.remove(key)`, gave
 //! the copy a count of its own: the value was shared, and the change copied
@@ -57,6 +57,10 @@ pub fn takes(bodies: &mut [Body], types: &Types, program: &crate::hir::Program) 
         .map(|(index, body)| {
             (0..body.params.len())
                 .map(|at| {
+                    if body.takes.get(at) == Some(&true) {
+                        // Already transferred by lowering (8.10).
+                        return None;
+                    }
                     let copies = copies(body, types, at);
                     if copies.is_empty() {
                         return None;
@@ -123,7 +127,10 @@ pub fn takes(bodies: &mut [Body], types: &Types, program: &crate::hir::Program) 
                     }
                 }
             }
-            body.takes = takes.clone();
+            body.takes.resize(takes.len(), false);
+            for (owns, take) in body.takes.iter_mut().zip(takes) {
+                *owns |= *take;
+            }
         }
         give(body, types, &taken);
     }

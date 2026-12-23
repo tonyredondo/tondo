@@ -518,6 +518,16 @@ fn overlap(a: &Place, b: &Place) -> bool {
         })
 }
 
+/// Whether a read of `read` reads what `moved` named: two indices held by
+/// different locals name different elements, as those of a pattern do.
+fn reads_moved(read: &Place, moved: &Place) -> bool {
+    overlap(read, moved)
+        && read.path.iter().zip(&moved.path).all(|pair| match pair {
+            (Proj::Index(i, _) | Proj::InBounds(i), Proj::Index(j, _) | Proj::InBounds(j)) => i == j,
+            _ => true,
+        })
+}
+
 fn read_after_move(body: &Body, block: usize, from: usize, moved: &Place) -> Option<String> {
     let mut seen: std::collections::HashSet<(usize, Local)> = std::collections::HashSet::new();
     let mut ways = vec![(block, from, moved.clone())];
@@ -599,6 +609,25 @@ fn read_after_move(body: &Body, block: usize, from: usize, moved: &Place) -> Opt
                 }
                 _ => {}
             }
+            // The element moved out is another one once its index is written,
+            // as a loop does on its way to the next.
+            let (mut used, mut defined) = (Vec::new(), Vec::new());
+            statement_locals(statement, &mut used, &mut defined);
+            let index = |proj: &Proj| matches!(proj, Proj::Index(i, _) | Proj::InBounds(i) if defined.contains(i));
+            if place.path.iter().any(index) {
+                done = true;
+                break;
+            }
+            // Nor is an array's length one of its elements.
+            if let Statement::Assign(target, value, _) = statement
+                && let Rvalue::Length(Operand::Copy(of)) = &**value
+                && of.local == place.local
+                && of.path.len() < place.path.len()
+                && place.path[..of.path.len()] == of.path[..]
+                && !overlap(target, &place)
+            {
+                continue;
+            }
             // A tag is not the payload moved out of it.
             if let Statement::Assign(target, value, _) = statement
                 && let Rvalue::Discriminant(of) = &**value
@@ -609,9 +638,20 @@ fn read_after_move(body: &Body, block: usize, from: usize, moved: &Place) -> Opt
             {
                 continue;
             }
+            // A live build's frame hands on what it was called with as it is,
+            // to the new code or to the call that starts it again, which the
+            // debugger refuses past a move.
+            if body.osr.is_some()
+                && body.params.contains(&place.local)
+                && let Statement::Assign(_, value, _) = statement
+                && matches!(&**value, Rvalue::Call(crate::hir::Callee::Fn(_), args) | Rvalue::CallOsr(_, args, _)
+                    if args.contains(&Operand::local(place.local)))
+            {
+                continue;
+            }
             let mut read = false;
             crate::inline::visit_statement(&mut statement.clone(), &mut |seen_place: &mut Place| {
-                read |= overlap(seen_place, &place);
+                read |= reads_moved(seen_place, &place);
             });
             // A write of the part, or of one that holds it, gives it a value
             // again.
@@ -631,7 +671,7 @@ fn read_after_move(body: &Body, block: usize, from: usize, moved: &Place) -> Opt
         }
         let mut read = false;
         crate::inline::visit_terminator(&mut data.terminator.clone(), &mut |seen_place: &mut Place| {
-            read |= overlap(seen_place, &place);
+            read |= reads_moved(seen_place, &place);
         });
         if read {
             return Some(format!("b{block}'s end reads `l{}`", place.local.0));
@@ -757,10 +797,18 @@ fn joined(a: Taken, b: Taken) -> Option<Taken> {
 /// where one way moved it, returns still holding it on a way, or comes to
 /// one block having released it on one way and holding it on another.
 pub fn taken_once(body: &Body) -> Option<String> {
-    for (at, &param) in body.params.iter().enumerate() {
-        if !body.takes.get(at).copied().unwrap_or(false) {
-            continue;
-        }
+    use crate::hir::{Callee, StdFn};
+    let own = body.params.iter().zip(&body.takes).filter_map(|(&p, &taken)| taken.then_some((p, None)));
+    let inlined = body.inlined_takes.iter().map(|&(p, call)| (p, Some(call)));
+    for (param, owner) in own.chain(inlined) {
+        let inside = |block| {
+            let mut scope = body.scope(block);
+            while scope != owner {
+                let Some(call) = scope else { return false };
+                scope = body.inlined[call as usize].parent;
+            }
+            true
+        };
         let names = |statement: &Statement| {
             let (mut used, mut defined) = (Vec::new(), Vec::new());
             statement_locals(statement, &mut used, &mut defined);
@@ -778,18 +826,65 @@ pub fn taken_once(body: &Body) -> Option<String> {
         };
         let handed = |block: usize, index: usize| {
             body.blocks.iter().enumerate().all(|(other, data)| {
+                if !inside(other) {
+                    return true;
+                }
                 let statements = if other == block { &data.stmts[index + 1..] } else { &data.stmts[..] };
                 let mut used = Vec::new();
                 terminator_uses(&data.terminator, &mut used);
                 !used.contains(&param) && statements.iter().all(|statement| !names(statement) || part_copy(statement))
             })
         };
-        let mut entry: Vec<Option<Taken>> = vec![None; body.blocks.len()];
-        entry[0] = Some(Taken::Owned);
-        let mut pending = vec![0usize];
+        let mut entry: Vec<Option<(Taken, usize)>> = vec![None; body.blocks.len()];
+        let mut pending = Vec::new();
+        // An inlined call begins on an edge entering its scope. A loop
+        // can enter it many times, each time with a fresh owner.
+        if owner.is_none() {
+            pending.push(0);
+        } else {
+            for (block, data) in body.blocks.iter().enumerate() {
+                if !inside(block) {
+                    pending.extend(successors(&data.terminator).into_iter().filter(|&b| inside(b)));
+                }
+            }
+        }
+        for &block in &pending {
+            entry[block] = Some((Taken::Owned, 0));
+        }
         while let Some(block) = pending.pop() {
-            let mut state = entry[block].expect("a block reached");
+            let (mut state, mut handlers) = entry[block].expect("a block reached");
+            // A frame of the old code comes to a point with what the point's
+            // other ways give: one that gave the parameter on does not come
+            // where it is still held (`osr`).
+            if body.blocks[block].stmts.iter().any(|statement| matches!(statement, Statement::OsrLoad(_))) {
+                continue;
+            }
+            let mut ends = false;
             for (index, statement) in body.blocks[block].stmts.iter().enumerate() {
+                // A parameter belongs outside all handlers its function
+                // enters. A move into a local can put it inside one.
+                if body.scope(block) == owner
+                    && let Statement::Assign(_, value, _) = statement
+                    && let Rvalue::Call(Callee::Std(op), _) = &**value
+                {
+                    match op {
+                        StdFn::RecoverEnter | StdFn::WithinEnter => handlers += 1,
+                        StdFn::RecoverLeave | StdFn::WithinLeave | StdFn::RecoverCatch | StdFn::WithinCatch => {
+                            handlers = handlers.saturating_sub(1)
+                        }
+                        // A failed end goes to RecoverCatch with the
+                        // handler still in place. Success leaves it.
+                        StdFn::RecoverEnd => ends = true,
+                        _ => {}
+                    }
+                }
+                // The new code of a live frame that moves takes its handlers
+                // with it, and leaves them before it returns or unwinds here.
+                if let Statement::Assign(_, value, _) = statement
+                    && let Rvalue::CallOsr(..) = &**value
+                {
+                    handlers = 0;
+                }
                 if part_copy(statement) && state == Taken::Owned && handed(block, index) {
                     state = Taken::Moved;
                     continue;
@@ -800,6 +895,12 @@ pub fn taken_once(body: &Body) -> Option<String> {
                     (Statement::Release(place), Taken::Owned | Taken::Either)
                         if place.local == param && place.path.is_empty() =>
                     {
+                        if body.scope(block) != owner || handlers != 0 {
+                            return Some(format!(
+                                "releases its parameter `l{}` in the wrong cleanup scope in b{block}",
+                                param.0
+                            ));
+                        }
                         Taken::Released
                     }
                     (Statement::Release(place), Taken::Released) if place.local == param => {
@@ -818,6 +919,15 @@ pub fn taken_once(body: &Body) -> Option<String> {
                     (Statement::Clear(local), _) if *local == param => Taken::Moved,
                     (_, Taken::Released) if used.contains(&param) => {
                         return Some(format!("reads its parameter `l{}` after releasing it, in b{block}", param.0));
+                    }
+                    // A live build's frame hands it to the call that starts
+                    // it again, which the debugger refuses past a move.
+                    (Statement::Assign(..), Taken::Either)
+                        if body.osr.is_some()
+                            && matches!(body.blocks[block].stmts.get(index + 1),
+                                Some(Statement::Clear(local)) if *local == param) =>
+                    {
+                        Taken::Either
                     }
                     (_, Taken::Either) if used.contains(&param) || defined.contains(&param) => {
                         return Some(format!(
@@ -840,12 +950,22 @@ pub fn taken_once(body: &Body) -> Option<String> {
             if matches!(data.terminator, Terminator::Return(_)) && matches!(state, Taken::Owned | Taken::Either) {
                 return Some(format!("returns from b{block} still holding its parameter `l{}` ({state:?})", param.0));
             }
-            for next in successors(&data.terminator) {
-                let Some(before) = entry[next] else {
-                    entry[next] = Some(state);
+            for (way, next) in successors(&data.terminator).into_iter().enumerate() {
+                if !inside(next) {
+                    if matches!(state, Taken::Owned | Taken::Either) {
+                        return Some(format!("leaves the inlined call at b{block} still holding `l{}`", param.0));
+                    }
+                    continue;
+                }
+                let depth = handlers.saturating_sub(usize::from(ends && way == 1));
+                let Some((before, previous)) = entry[next] else {
+                    entry[next] = Some((state, depth));
                     pending.push(next);
                     continue;
                 };
+                if depth != previous {
+                    return Some(format!("reaches b{next} under different handlers for `l{}`", param.0));
+                }
                 match joined(before, state) {
                     None => {
                         return Some(format!(
@@ -855,7 +975,7 @@ pub fn taken_once(body: &Body) -> Option<String> {
                         ));
                     }
                     Some(after) if after != before => {
-                        entry[next] = Some(after);
+                        entry[next] = Some((after, depth));
                         pending.push(next);
                     }
                     Some(_) => {}
@@ -1379,6 +1499,7 @@ fn cleanups(body: &Body) -> Vec<Option<Way>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::Span;
 
     /// A program's MIR passes, and fails once the assignment of a local
     /// read later is taken out.
@@ -1482,6 +1603,94 @@ mod tests {
         body.takes = vec![true, false];
         body.blocks = blocks(p, flag, other);
         body
+    }
+
+    #[test]
+    fn a_parameter_is_released_outside_the_recover_it_was_passed_into() {
+        use crate::hir::{Callee, StdFn};
+        let mut body = taking(|p, _, temp| {
+            let marker = |op| {
+                Statement::Assign(Place::local(temp), Box::new(Rvalue::Call(Callee::Std(op), vec![])), Span::default())
+            };
+            vec![block(
+                vec![marker(StdFn::RecoverEnter), marker(StdFn::RecoverLeave), Statement::Release(Place::local(p))],
+                back(),
+            )]
+        });
+        assert_eq!(taken_once(&body), None);
+        body.blocks[0].stmts.swap(1, 2);
+        let problem = taken_once(&body).expect("a release inside the recover");
+        assert!(problem.contains("wrong cleanup scope"), "{problem}");
+    }
+
+    /// Inside a `recover`, a live frame that moves to new code comes back with
+    /// none, as it does where it moves outside one.
+    #[test]
+    fn a_frame_that_moved_to_new_code_left_its_recovers_there() {
+        use crate::hir::{Callee, FnId, StdFn};
+        let ways = |moves: bool| {
+            let body = taking(|p, temp, given| {
+                let set = |value| Statement::Assign(Place::local(temp), Box::new(value), Span::default());
+                let enter = set(Rvalue::Call(Callee::Std(StdFn::RecoverEnter), vec![]));
+                let hand = || {
+                    let state = Operand::Const(Const::Int(1, Ty::INT));
+                    let call = match moves {
+                        true => Rvalue::CallOsr(FnId(0), vec![Operand::local(given)], state),
+                        false => Rvalue::Use(state),
+                    };
+                    let give = Rvalue::Use(Operand::local(p));
+                    let give = Statement::Assign(Place::local(given), Box::new(give), Span::default());
+                    vec![give, Statement::Clear(p), set(call)]
+                };
+                let inside = std::iter::once(enter).chain(hand()).collect();
+                vec![
+                    block(Vec::new(), Terminator::Branch(Operand::local(temp), BlockId(1), BlockId(2))),
+                    block(inside, Terminator::Goto(BlockId(3))),
+                    block(hand(), Terminator::Goto(BlockId(3))),
+                    block(Vec::new(), back()),
+                ]
+            });
+            taken_once(&body)
+        };
+        assert_eq!(ways(true), None);
+        let problem = ways(false).expect("one way still inside the recover");
+        assert!(problem.contains("different handlers"), "{problem}");
+    }
+
+    /// `let x = values[i]` moved out, then `values[j]` read; `i` is written
+    /// between them when `next`.
+    fn element_moved(same: bool, next: bool) -> Option<String> {
+        let mut body = taking(|_, _, _| Vec::new());
+        let values = body.params[0];
+        let mut local = |ty| {
+            body.locals.push(ty);
+            Local(body.locals.len() as u32 - 1)
+        };
+        let (i, j, x, y) = (local(Ty::INT), local(Ty::INT), local(Ty::INT), local(Ty::INT));
+        let copy = |to, place| {
+            Statement::Assign(Place::local(to), Box::new(Rvalue::Use(Operand::Copy(place))), Span::default())
+        };
+        let element = Place::local(values).in_bounds(i);
+        let mut stmts = vec![copy(x, element.clone()), Statement::Moved(element)];
+        if next {
+            stmts.push(Statement::Assign(
+                Place::local(i),
+                Box::new(Rvalue::Increment(Operand::local(i))),
+                Span::default(),
+            ));
+        }
+        let read = Place::local(values).in_bounds(if same { i } else { j });
+        let sum = Rvalue::Binary(crate::ast::BinOp::Add, Operand::Copy(read), Operand::local(x));
+        stmts.push(Statement::Assign(Place::local(y), Box::new(sum), Span::default()));
+        body.blocks = vec![block(stmts, back())];
+        moved_read(&body)
+    }
+
+    #[test]
+    fn an_element_moved_out_is_not_read_until_its_index_goes_on() {
+        assert!(element_moved(true, false).is_some());
+        assert_eq!(element_moved(true, true), None);
+        assert_eq!(element_moved(false, false), None);
     }
 
     fn block(stmts: Vec<Statement>, terminator: Terminator) -> BlockData {
@@ -1724,6 +1933,7 @@ mod tests {
                 waits: false,
                 entry_of: None,
                 runs: Vec::new(),
+                given: Vec::new(),
             }];
             released_read(&body)
         };

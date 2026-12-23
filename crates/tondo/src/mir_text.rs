@@ -103,7 +103,18 @@ pub fn text(body: &Body, types: &Types, sources: &SourceMap) -> String {
         .enumerate()
         .map(|(index, param)| {
             let loan = body.loans.get(index).copied().unwrap_or(false);
-            format!("{}{}", if loan { "var " } else { "" }, local(param))
+            let own = body.takes.get(index).copied().unwrap_or(false);
+            format!(
+                "{}{}",
+                if loan {
+                    "var "
+                } else if own {
+                    "own "
+                } else {
+                    ""
+                },
+                local(param)
+            )
         })
         .collect();
     out.push_str(&format!("params ({})", params.join(", ")));

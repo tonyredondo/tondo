@@ -1,0 +1,75 @@
+// A task that a function lets go of inside its `recover` gives its panic
+// there, when the `recover` it was started in has ended (15.9). Before the
+// call begins, the caller still owns each argument it evaluated.
+import std.console
+
+fn crash(go: Receiver[Int]): Int {
+    _ = go.receive()
+    panic("oops")
+}
+
+fn consume(job: Join[Int], go: Sender[Int]): Bool {
+    let stopped =
+        recover {
+            let _owned = job
+            go.send(1)
+            return false
+        }
+    match stopped {
+        err(_) => true
+    }
+}
+
+fn accept(_out: Sender[Int], _value: Int) {
+    console.println("unexpected entry")
+}
+
+fn failLater(): Int ! String {
+    fail "later"
+}
+
+fn fallible(out: Sender[Int]): !String {
+    accept(out, failLater()?)
+}
+
+fn mark(out: Sender[Int]): Sender[Int] {
+    console.println("unexpected argument")
+    out
+}
+
+fn badCallee(out: Sender[Int]) {
+    let functions = [accept]
+    match recover { functions[2](mark(out), 1) } {
+        ok(_) => console.println("unexpected success")
+        err(caught) => console.println("callee {caught.code}")
+    }
+}
+
+fn main() {
+    let calls = [consume]
+    let (go, waits) = channel[Int](capacity: 1)
+    match recover { spawn crash(waits) } {
+        ok(job) => console.println("returned {calls[0](job, go)}")
+        err(_) => console.println("unexpected panic")
+    }
+    let (a, b) = channel[Int]()
+    match fallible(a) {
+        ok(_) => console.println("unexpected success")
+        err(reason) => console.println("{reason} {b.isClosed()}")
+    }
+    let (c, d) = channel[Int]()
+    let values = [1]
+    match recover { accept(c, values[2]) } {
+        ok(_) => console.println("unexpected success")
+        err(caught) => console.println("{caught.code} {d.isClosed()}")
+    }
+    let (e, f) = channel[Int]()
+    badCallee(e)
+    console.println("caller left {f.isClosed()}")
+}
+
+// expect-stdout: returned true
+// expect-stdout: later true
+// expect-stdout: P0001 true
+// expect-stdout: callee P0001
+// expect-stdout: caller left true

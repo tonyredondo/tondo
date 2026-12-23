@@ -1166,16 +1166,18 @@ fn main() {
 /// to `new` and reloaded, then restarted or let go on, as `restart` says:
 /// what the program and the debugger wrote, and its error stream.
 fn changed_while_stopped(name: &str, old: &str, new: &str, restart: bool) -> (Vec<String>, Vec<String>) {
-    program_changed_while_stopped(name, RESTARTED, old, new, restart)
+    changed_at(name, RESTARTED, 6, (old, new), restart.then_some("\"stopped\""))
 }
 
-/// The same of `program`.
-fn program_changed_while_stopped(
+/// The same of `program` stopped at `line`, its change `edited`, from the
+/// first text to the second; `restart` is what the debugger's answer to it
+/// holds.
+fn changed_at(
     name: &str,
     program: &str,
-    old: &str,
-    new: &str,
-    restart: bool,
+    line: u32,
+    edited: (&str, &str),
+    restart: Option<&str>,
 ) -> (Vec<String>, Vec<String>) {
     let dir = dir(name);
     let file = dir.join("work.to");
@@ -1197,16 +1199,16 @@ fn program_changed_while_stopped(
         debugger.input.flush().unwrap();
     };
     said(&mut debugger, "\"start\"");
-    send(&mut debugger, "break work.to:6");
+    send(&mut debugger, &format!("break work.to:{line}"));
     said(&mut debugger, "breakpoint");
     send(&mut debugger, "continue");
     let mut lines = said(&mut debugger, "\"stopped\"");
-    edit(&file, old, new);
+    edit(&file, edited.0, edited.1);
     send(&mut debugger, "reload");
     lines.extend(said(&mut debugger, "reloaded"));
-    if restart {
+    if let Some(answer) = restart {
         send(&mut debugger, "restart");
-        lines.extend(said(&mut debugger, "\"stopped\""));
+        lines.extend(said(&mut debugger, answer));
     }
     send(&mut debugger, "delete 1");
     lines.extend(said(&mut debugger, "deleted"));
@@ -1260,7 +1262,7 @@ fn main() {
 }
 "#;
     let (name, old, new) = ("live_restart_defer_panics", "defer fails()", "defer console.println(\"mended\")");
-    let (lines, errors) = program_changed_while_stopped(name, FAILS, old, new, true);
+    let (lines, errors) = changed_at(name, FAILS, 6, (old, new), Some("\"stopped\""));
     assert!(lines.iter().any(|l| l == "the other defer"), "{lines:#?}{errors:#?}");
     assert!(lines.iter().any(|l| l == "done, of a defer"), "{lines:#?}{errors:#?}");
 }
@@ -1288,6 +1290,91 @@ fn a_recover_in_a_restarted_function_is_its_own() {
     assert!(lines.iter().any(|l| l == "done false"), "{lines:#?}{errors:#?}");
     let defers = lines.iter().filter(|l| *l == "defer of work 1 of the list").count();
     assert_eq!(defers, 2, "{lines:#?}{errors:#?}");
+}
+
+const OWNER: &str = r#"import std.console
+
+fn work(out: Sender[Int], inbox: Receiver[Int]): Bool {
+    console.println("start {inbox.isClosed()}")
+    _ = out
+    console.println("closed {inbox.isClosed()}")
+    inbox.isClosed()
+}
+
+fn main() {
+    let (out, inbox) = channel[Int]()
+    let inside = work(out, inbox)
+    console.println("done {inside} {inbox.isClosed()}")
+}
+"#;
+
+/// A frame that restarts gives the parameters it owns to its new call, which
+/// lets go of them once.
+#[test]
+fn a_restarted_frame_gives_its_parameters_on() {
+    let (lines, errors) = changed_at("live_restart_owner", OWNER, 5, ("\"closed {", "\"now {"), Some("\"stopped\""));
+    let starts = lines.iter().filter(|l| *l == "start false").count();
+    assert_eq!(starts, 2, "{lines:#?}{errors:#?}");
+    assert!(lines.iter().any(|l| l == "now true"), "{lines:#?}{errors:#?}");
+    assert!(lines.iter().any(|l| l == "done true true"), "{lines:#?}{errors:#?}");
+}
+
+/// One that gave a parameter away has none to run again with: the debugger
+/// says so, and the program goes on.
+#[test]
+fn a_frame_that_gave_its_parameter_away_does_not_restart() {
+    let (lines, errors) = changed_at("live_restart_given", OWNER, 6, ("\"done {", "\"end {"), Some("cannot restart"));
+    let refused = lines.iter().find(|l| l.contains("cannot restart")).unwrap();
+    assert!(refused.contains("gave its parameter `out` away"), "{refused}");
+    assert_eq!(lines.iter().filter(|l| *l == "start false").count(), 1, "{lines:#?}{errors:#?}");
+    assert!(lines.iter().any(|l| l == "closed true"), "{lines:#?}{errors:#?}");
+}
+
+/// Nor does one that sent it in a `select`. A closure called once, whose
+/// frame never restarts, goes on past a reload with what it has left.
+#[test]
+fn a_frame_that_sent_its_parameter_in_a_select_does_not_restart() {
+    let sends = OWNER.replace(
+        "    _ = out\n",
+        "    let (carrier, _taken) = channel[Sender[Int]](1)\n    select {\n        carrier.send(out) => {}\n    }\n",
+    );
+    let edited = ("\"done {", "\"end {");
+    let (lines, errors) = changed_at("live_restart_sent", &sends, 9, edited, Some("cannot restart"));
+    let refused = lines.iter().find(|l| l.contains("cannot restart")).unwrap();
+    assert!(refused.contains("gave its parameter `out` away"), "{refused}{errors:#?}");
+    let (lines, errors) = changed_at("live_captured_given", ONCE, 8, ("\"closed {", "\"now {"), None);
+    let closed = lines.iter().filter(|l| *l == "closed true" || *l == "now true").count();
+    assert_eq!(closed, 1, "{lines:#?}{errors:#?}");
+    assert!(lines.iter().any(|l| l == "done true true"), "{lines:#?}{errors:#?}");
+}
+
+const ONCE: &str = r#"import std.console
+
+fn main() {
+    let (out, inbox) = channel[Int]()
+    let once = () {
+        console.println("start {inbox.isClosed()}")
+        _ = out
+        console.println("closed {inbox.isClosed()}")
+        inbox.isClosed()
+    }
+    let inside = once()
+    console.println("done {inside} {inbox.isClosed()}")
+}
+"#;
+
+/// Nor does it move to new code that still has the parameter there: it ends
+/// in the old one.
+#[test]
+fn a_frame_stays_where_the_new_code_reads_what_it_gave_away() {
+    let program = OWNER.replace("    inbox.isClosed()\n}", "    let last = inbox.isClosed()\n    last\n}");
+    let edited = ("    _ = out\n", "    console.println(\"kept\")\n");
+    let (lines, errors) = changed_at("live_move_given", &program, 6, edited, None);
+    assert!(
+        lines.iter().any(|l| l.contains("its parameter `out` may have been given away by then")),
+        "{lines:#?}{errors:#?}"
+    );
+    assert!(lines.iter().any(|l| l == "done true true"), "{lines:#?}{errors:#?}");
 }
 
 /// A running frame moves to the new code at its next line, with the values
@@ -2392,10 +2479,38 @@ fn main() {
     assert_eq!(answers, ["v2 b 7", "v2 c 7"]);
 }
 
-/// A closure that gave its capture away still holds it, called or running,
-/// so the new code calls it again and reads the capture.
+/// A `for` over senders takes each out of the array it goes over, which is not
+/// gone for that: a frame in its body moves, with the element it has.
 #[test]
-fn a_closure_that_gave_its_capture_away_still_holds_it() {
+fn a_frame_in_a_for_over_what_is_not_copied_moves() {
+    let source = r#"import std.console
+
+fn main() {
+    let (tx, rx) = channel[Int](4)
+    let senders = [tx]
+    for mine in senders {
+        mine.send(1)
+        for {
+            match console.readLine() {
+                some(line) => {
+                    console.println("v1 {line} {rx.receive() ?? -1}")
+                }
+                none => break
+            }
+        }
+    }
+}
+"#;
+    let (said, answers) = given_away("live_given_element", source, &[READS]);
+    assert!(!said.contains("given away"), "{said}");
+    assert_eq!(answers, ["v2 b 2", "v2 c 2"]);
+}
+
+/// A closure that gives a capture away holds it no more, called or running:
+/// a frame stays on the old code when the new one calls the closure again, and
+/// so does the closure's own when its new code still has the capture there.
+#[test]
+fn a_closure_that_gave_its_capture_away_does_not_hold_it() {
     let called = GIVEN.replace("    consume(mine)\n", "    let give = () { consume(mine) }\n    give()\n");
     let source = called.replace(
         "            none => break\n        }\n",
@@ -2403,18 +2518,14 @@ fn a_closure_that_gave_its_capture_away_still_holds_it() {
     );
     assert_ne!(source, called);
     let source = source + "\nfn done(): Bool {\n    false\n}\n";
-    let dir = dir("live_given_called");
-    let file = dir.join("given.to");
-    std::fs::write(&file, source).unwrap();
-    let mut server = Running::start(&dir, &["run", "given.to", "--live"]);
-    assert_eq!(server.answer("a"), "v1 a 1");
-    edit(&file, "    give()\n", "");
-    edit(&file, "                console.println(\"v1", "                give()\n                console.println(\"v2");
-    edit(&file, "        if done() {\n            break\n        }\n", "        break\n");
-    let (done, said) = reload(&dir, &server.pid());
-    assert!(done && !said.contains("given away"), "{said}");
-    assert_eq!(server.answer("b"), "v2 b 1");
-    server.stop();
+    let edits = [
+        ("    give()\n", ""),
+        ("                console.println(\"v1", "                give()\n                console.println(\"v2"),
+        ("        if done() {\n            break\n        }\n", "        break\n"),
+    ];
+    let (said, answers) = given_away("live_given_called", &source, &edits);
+    assert!(said.contains("`give` may have been given away by then"), "{said}");
+    assert_eq!(answers, ["v1 b -1", "v1 c -1"]);
 
     let within =
         GIVEN.replace("    consume(mine)\n    for", "    let give = () {\n    consume(mine)\n    for").replace(
@@ -2422,8 +2533,8 @@ fn a_closure_that_gave_its_capture_away_still_holds_it() {
             "            none => break\n        }\n    }\n    }\n    give()\n",
         );
     let (said, answers) = given_away("live_given_within", &within, &[("    consume(mine)\n", ""), READS]);
-    assert!(!said.contains("given away"), "{said}");
-    assert_eq!(answers, ["v2 b 2", "v2 c 2"]);
+    assert!(said.contains("what its closure captured may have been given away by then"), "{said}");
+    assert_eq!(answers, ["v1 b -1", "v1 c -1"]);
 }
 
 /// The debugger's `goto` does not take a frame above the line that gave a

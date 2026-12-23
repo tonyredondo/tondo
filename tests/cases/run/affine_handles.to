@@ -1,0 +1,71 @@
+// The function that takes a file, a permit or a group lets go of it as its
+// own scope ends: the file is written, the place is free and the group's
+// tasks are waited for before the caller goes on, and a `recover` of the
+// function stops the panic of a task it let go of, when the `recover` that
+// the task was started in has ended (15.9).
+import std.console
+import std.fs
+import std.path
+import std.sync
+
+fn keep(file: fs.File, name: String): String ! fs.FsError {
+    if true {
+        let _owned = file
+    }
+    fs.readText(name)?
+}
+
+fn free(places: sync.Semaphore): Bool {
+    match places.tryAcquire() {
+        some(_) => true
+        none => false
+    }
+}
+
+fn hold(permit: sync.Permit, places: sync.Semaphore): Bool {
+    if true {
+        let _owned = permit
+    }
+    free(places)
+}
+
+fn crash(go: Receiver[Int]) {
+    _ = go.receive()
+    panic("oops")
+}
+
+fn end(tasks: Group[Unit], go: Sender[Int]): Bool {
+    let stopped =
+        recover {
+            let _owned = tasks
+            go.send(1)
+            return false
+        }
+    stopped.isErr()
+}
+
+fn main(): !fs.FsError {
+    let dir = fs.createTemporaryDirectory()?
+    let name = path.join(dir, "kept.txt")
+    var file = fs.open(name, fs.OpenMode.Write)?
+    file.write("written")?
+    console.println("file {keep(file, name)?}")
+    fs.remove(dir, recursive: true)?
+    let places = sync.Semaphore(1)
+    console.println("permit {hold(places.acquire(), places)} {free(places)}")
+    let (go, waits) = channel[Int](capacity: 1)
+    let given =
+        recover {
+            var tasks = Group[Unit]()
+            tasks.add(spawn crash(waits))
+            tasks
+        }
+    match given {
+        ok(tasks) => console.println("group {end(tasks, go)}")
+        err(_) => console.println("unexpected panic")
+    }
+}
+
+// expect-stdout: file written
+// expect-stdout: permit true true
+// expect-stdout: group true

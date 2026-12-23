@@ -275,7 +275,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     self.e.refcount(item, value, false);
                 }
                 let source = self.copy_to_stack(item, value);
-                if self.e.cg.types().needs_drop(item) {
+                if self.e.cg.types().needs_drop(item) && !case.stays {
                     sent.push((index, source, item));
                 }
                 source
@@ -306,6 +306,16 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     self.write(&place, value);
                 }
             }
+            self.e.fb.ins().jump(next, &[]);
+            self.e.fb.switch_to_block(next);
+        }
+        for (index, case) in cases.iter().enumerate().filter(|(_, case)| case.stays) {
+            let Operand::Copy(place) = &case.operands[1] else { continue };
+            let (gone, next) = (self.e.fb.create_block(), self.e.fb.create_block());
+            let is_this = self.e.fb.ins().icmp_imm_s(IntCC::Equal, won, index as i64);
+            self.e.fb.ins().brif(is_this, gone, &[], next, &[]);
+            self.e.fb.switch_to_block(gone);
+            self.zero(place, true);
             self.e.fb.ins().jump(next, &[]);
             self.e.fb.switch_to_block(next);
         }

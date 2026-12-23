@@ -32,6 +32,9 @@ pub(super) struct LiveCodegen {
     /// What each point's state is in its function, as `point_layout` lays
     /// it out, by function and point.
     pub(super) layouts: HashMap<(usize, u32), StateLayout>,
+    /// The parameters that a frame may have given away at each point, which
+    /// a restart could not pass again, by function and point.
+    given: HashMap<(usize, u32), Vec<String>>,
 }
 
 impl LiveCodegen {
@@ -112,8 +115,36 @@ impl LiveCodegen {
             sites: Vec::new(),
             point_sites: HashMap::new(),
             layouts: HashMap::new(),
+            given: (bodies.iter().enumerate())
+                .flat_map(|(index, body)| {
+                    (0u32..).zip(&body.points).map(move |(at, point)| (index, at, given(body, point)))
+                })
+                .filter(|(.., names)| !names.is_empty())
+                .map(|(index, at, names)| ((index, at), names))
+                .collect(),
         })
     }
+
+    /// The first parameter that a frame may have given away at each site
+    /// where it may have given one.
+    pub(super) fn given_at(&self) -> HashMap<u32, &str> {
+        self.given
+            .iter()
+            .filter_map(|(point, names)| Some((*self.point_sites.get(point)?, names[0].as_str())))
+            .collect()
+    }
+}
+
+/// What a frame of `body` at `point` may have given away of what it was
+/// called with, in words: its parameters, and what its closure captured.
+fn given(body: &Body, point: &crate::mir::Point) -> Vec<String> {
+    let params = body.params.iter().filter(|param| point.given.contains(param));
+    params
+        .map(|param| match &body.names[param.0 as usize] {
+            Some(name) => format!("its parameter `{name}`"),
+            None => "what its closure captured".to_string(),
+        })
+        .collect()
 }
 
 /// What a live build's code hashes see of the names it refers to.
@@ -219,6 +250,7 @@ impl Codegen<'_> {
                     "site": live.point_sites.get(&(index, number)),
                     "size": size,
                     "state": state,
+                    "given": given(body, point),
                 }));
             }
             let file = self.sources.position(first.span.start).0;

@@ -699,7 +699,7 @@ impl Generate<'_> {
             name,
             generics: Vec::new(),
             params: vec![LocalId(0)],
-            loans: vec![false],
+            modes: vec![crate::ast::Mode::Ref],
             locals: Vec::new(),
             result: option,
             fallible: false,

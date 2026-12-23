@@ -276,6 +276,13 @@ pub(crate) fn command(line: &str) -> Option<String> {
                         .into(),
                 );
             }
+            if let Some(gone) = &at.gone {
+                let message = format!(
+                    "the frame gave {gone} away, so it cannot restart: step out of it with `finish`, and restart its \
+                     caller"
+                );
+                return Some(format!("{{\"error\":{}}}", quoted(&message)));
+            }
             RESTART_TASK.store(stop.task, Ordering::Relaxed);
             RESTART_FRAME.store(stop.frame, Ordering::Relaxed);
             *RESTARTED.lock().unwrap_or_else(|e| e.into_inner()) = function;

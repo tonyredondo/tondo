@@ -17378,3 +17378,39 @@ sql_rows_cancel.to a read cancelled as it waits. In sql_rows_memory.to 10 MB of
 rows pass, and `memory.held`, the bytes of the heap in use, stays under a tenth
 of them. `tests/sql.rs` holds the same against PostgreSQL and MySQL, with
 queries that never end, on one connection that every part must leave ready.
+
+## A function owns what is not `Copy` from its call on
+
+A parameter by value was lent: the caller let go of it after the call. For
+what is `Copy` nobody can tell. For a `Sender`, a `Join`, a `Group`, a file or
+a permit it shows, as letting go closes a channel, waits for a task or writes
+a file: in a debug build the caller did it after the call, and in a release
+build the function's own local did, once inlining and `moves` had left it the
+last count. The same program closed its channel inside the function or after
+it, and a `recover` in the function stopped the panic of a task it was given,
+one whose own `recover` had ended, or did not.
+
+The maintainer decided it on 2026-12-12: the function owns the parameter from
+the moment the call is entered and lets go of it as its scope ends, in every
+kind of build. The lowering does it, before any pass: it marks each parameter
+by value whose type is not `Copy` as one the body takes, the convention that
+`takes` already had for a release build, and releases it in the outermost
+scope, after the `defer`s. The type and the mode of a parameter tell it, so a
+direct call, a `fn` value, a closure, a method of a trait and `spawn` agree
+with nothing said between them. The caller hands the arguments over once all
+of them are evaluated: a panic or a `?` in one leaves the others with it. A
+loan, and what is `Copy`, are passed as they were.
+
+- An inlined call keeps the owner in a local of its own, and
+  `Body::inlined_takes` says which, so that `verify` follows each one: it is
+  let go of once, in the scope of its function and outside the `recover`s
+  that function enters.
+- What a value came from held it too, where the lowering copied rather than
+  moved: an element that a `for` takes, the parts and the remainder that a
+  pattern binds, a field of a value just made, what a `select` sends, and what
+  a closure called once leaves. Each is moved out now, or the function would
+  not have been its one owner.
+- A native function lets its caller release after it returns, which nothing
+  can tell from inside.
+- A frame of a live build that gave a parameter away cannot restart, and does
+  not move to new code that reads it there: the debugger says so.

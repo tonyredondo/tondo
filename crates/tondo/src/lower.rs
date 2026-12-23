@@ -1,7 +1,9 @@
 //! HIR to MIR lowering.
 //!
 //! Ownership of reference-counted values follows three rules:
-//! - parameters are borrowed: the caller keeps them alive during the call;
+//! - parameters are borrowed: the caller keeps them alive during the call,
+//!   but for one by value whose type is not `Copy`, which the function owns
+//!   from its entry and releases as its outermost scope ends (`takes`);
 //! - results of calls, string construction and aggregates are owned
 //!   temporaries, released when the enclosing statement ends unless moved
 //!   into a binding or another aggregate;
@@ -56,13 +58,14 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
         let indices: Vec<usize> = (0..program.functions.len()).collect();
         crate::parallel::map(&indices, 1, |&i| {
             let f = &program.functions[i];
-            let functions = debug.then_some(&program.functions[..]);
+            let functions = &program.functions[..];
             let entries = catch_ups.and_then(|plan| plan.get(&(f.name.clone(), f.span.start)));
             let unwinding = recovering.then_some(held);
             lower_function(
                 &program.types,
                 f,
                 functions,
+                debug,
                 waits,
                 live,
                 restart(i, f),
@@ -661,9 +664,8 @@ struct Builder<'a> {
     lets: HashMap<u32, hir::Stmt>,
     types: &'a Types,
     function: &'a hir::Function,
-    /// In a debug build, the program's functions, for where an error
-    /// comes from.
-    functions: Option<&'a [hir::Function]>,
+    functions: &'a [hir::Function],
+    debug: bool,
     /// The fields of each context whose initial values are computed.
     computed: &'a [u64],
     /// The level of processor the code is for.
@@ -700,6 +702,8 @@ struct Builder<'a> {
     /// again; and its parameters.
     restart: Option<hir::FnId>,
     params: Vec<Local>,
+    /// Whether the outermost scope is the parameters the function owns.
+    owns_parameters: bool,
     /// In a live build: the points, where each local comes from, the
     /// statement being lowered, and how many blocks each statement has
     /// lowered and locals each has made.
@@ -725,6 +729,12 @@ struct Builder<'a> {
     /// rather than copy them: the arm has no guard, so the match uses
     /// nothing of it after them.
     moving: Option<Local>,
+    /// The bindings of the arm being lowered that took their values so, and
+    /// where from: a guard that is false gives them back.
+    taken: Vec<(Local, Place)>,
+    /// The arrays whose remainder a pattern took so, and where it starts:
+    /// their own hold on its elements goes once the arm is chosen.
+    rests: Vec<(Place, usize)>,
     /// Whether the program has a `recover`: then a statement that may panic
     /// is followed by a check that unwinds to the nearest one (15.9).
     recovering: bool,
@@ -755,7 +765,8 @@ struct Builder<'a> {
 fn lower_function(
     types: &Types,
     function: &hir::Function,
-    functions: Option<&[hir::Function]>,
+    functions: &[hir::Function],
+    debug: bool,
     waits: Option<&Waits>,
     live: bool,
     restart: Option<hir::FnId>,
@@ -770,6 +781,7 @@ fn lower_function(
         entries,
         lets: HashMap::new(),
         functions,
+        debug,
         computed,
         level,
         locals: Vec::new(),
@@ -791,6 +803,7 @@ fn lower_function(
         live,
         restart,
         params: Vec::new(),
+        owns_parameters: false,
         points: Vec::new(),
         origins: Vec::new(),
         again: None,
@@ -804,6 +817,8 @@ fn lower_function(
         deferring: 0,
         held_panics: HashMap::new(),
         moving: None,
+        taken: Vec::new(),
+        rests: Vec::new(),
         recovering: unwinding.is_some(),
         held: unwinding.unwrap_or_default(),
         copies: HashSet::new(),
@@ -821,6 +836,20 @@ fn lower_function(
         b.origins[param.0 as usize] = Origin::Param(index as u32);
     }
     b.params = params.clone();
+    // The parameters the function owns (8.10) are its outermost scope's: a
+    // way out lets go of them last, after what the body holds and defers.
+    let mut takes: Vec<bool> = params
+        .iter()
+        .zip(&function.modes)
+        .map(|(&param, &mode)| owns_argument(types, mode, b.locals[param.0 as usize]))
+        .collect();
+    b.owns_parameters = takes.contains(&true);
+    if b.owns_parameters {
+        let owned = params.iter().zip(&takes).filter(|&(_, &own)| own);
+        b.scopes.push(owned.map(|(&param, _)| Exit::Release(param)).collect());
+    } else {
+        takes.clear();
+    }
     let osr = restart.map(|_| b.new_local(Ty::INT));
     let start = b.new_block();
     b.terminate(Terminator::Goto(start));
@@ -875,13 +904,14 @@ fn lower_function(
         // A `Copy` value is never given away, and few functions hold another.
         let moves = |ty: Ty| types.needs_drop(ty) && !types.is_copy(ty);
         let moves: Vec<bool> = b.locals.iter().map(|&ty| moves(ty)).collect();
-        if points.iter().flat_map(|point| &point.state).any(|local| moves[local.0 as usize]) {
+        if points.iter().flat_map(|point| &point.state).chain(&params).any(|local| moves[local.0 as usize]) {
             let named = b.origins.iter().map(|origin| !matches!(origin, Origin::Made(..))).collect();
             let read = crate::mir::needed_in(&blocks, b.locals.len(), Some(named));
             let gone = crate::mir::gone_in(&blocks, b.locals.len());
             let has = |bits: &[u64], local: Local| bits[local.0 as usize / 64] & (1 << (local.0 % 64)) != 0;
             for point in &mut points {
                 let at = point.continues.0 as usize;
+                point.given = params.iter().copied().filter(|&param| has(&gone[at], param)).collect();
                 for &local in point.state.iter().filter(|local| moves[local.0 as usize]) {
                     if has(&gone[at], local) {
                         point.gone.push(local);
@@ -905,7 +935,11 @@ fn lower_function(
         parts: Vec::new(),
         arguments: Vec::new(),
         params,
-        loans: function.loans.clone(),
+        loans: function
+            .modes
+            .iter()
+            .map(|mode| matches!(mode, crate::ast::Mode::Mut | crate::ast::Mode::Var))
+            .collect(),
         ret: b.ret,
         result: function.result,
         blocks,
@@ -922,7 +956,8 @@ fn lower_function(
         needs: function.needs,
         widest: false,
         lasting: None,
-        takes: Vec::new(),
+        takes,
+        inlined_takes: Vec::new(),
         region: Vec::new(),
         loops: Vec::new(),
         copy_of: None,
@@ -934,6 +969,12 @@ fn lower_function(
         crate::mir_text::remark(&mut body, span, "heap", || text);
     }
     body
+}
+
+/// Whether a function owns what it is given for a parameter: a value that
+/// is not `Copy`, passed as one and not lent (8.10).
+fn owns_argument(types: &Types, mode: crate::ast::Mode, ty: Ty) -> bool {
+    mode == crate::ast::Mode::Value && types.needs_drop(ty) && !types.is_copy(ty)
 }
 
 impl Builder<'_> {
@@ -1473,9 +1514,9 @@ impl Builder<'_> {
             let call = Rvalue::Call(hir::Callee::Std(hir::StdFn::TestWhere), Vec::new());
             self.temp(Ty::UNIT, call, span);
         }
-        if let Some(functions) = self.functions {
+        if self.debug {
             let called = match from.map(|e| &e.kind) {
-                Some(hir::ExprKind::Call(hir::Callee::Fn(id), ..)) => Some(functions[id.0 as usize].span),
+                Some(hir::ExprKind::Call(hir::Callee::Fn(id), ..)) => Some(self.functions[id.0 as usize].span),
                 _ => None,
             };
             self.push(Statement::Failing(error.clone(), span, called));
@@ -1516,6 +1557,15 @@ impl Builder<'_> {
         self.own(local);
         self.push(Statement::Moved(place));
         Operand::local(local)
+    }
+
+    /// Moves a value that is not `Copy` out of where a closure or a binding
+    /// holds it, which the statement could not do again.
+    fn give(&mut self, place: Place, span: Span) -> Operand {
+        if let Some(again) = &mut self.again {
+            again.moved = true;
+        }
+        self.move_out(place, span)
     }
 
     /// Whether `value` is a whole temporary owned by the current frame, which
@@ -1710,11 +1760,13 @@ impl Builder<'_> {
             hir::PatKind::Binding(id) => {
                 let local = self.bind(*id);
                 let inside = |p: &Proj| matches!(p, Proj::Field(_) | Proj::Variant(..));
-                match self.moving == Some(place.local) && place.path.iter().all(inside) {
+                let affine = !self.types.is_copy(self.locals[local.0 as usize]);
+                match self.moving == Some(place.local) && (affine || place.path.iter().all(inside)) {
                     true => {
                         self.assign(Place::local(local), Rvalue::Use(Operand::Copy(place.clone())), pattern.span);
                         if self.needs_drop(self.locals[local.0 as usize]) {
                             self.push(Statement::Moved(place.clone()));
+                            self.taken.push((local, place.clone()));
                         }
                     }
                     false => self.store(Place::local(local), Operand::Copy(place.clone()), pattern.span),
@@ -1735,19 +1787,53 @@ impl Builder<'_> {
             }
             hir::PatKind::Newtype(inner) => self.bind_pattern(inner, place),
             hir::PatKind::Array { items, rest } => {
+                // The remainder is a new array (14.3), made while the array
+                // still holds every element.
+                let rest = rest.flatten().map(|id| {
+                    let local = self.bind(id);
+                    let start = Some(Operand::Const(Const::Int(items.len() as i128, Ty::INT)));
+                    let remainder = Rvalue::Slice(Operand::Copy(place.clone()), [start, None, None], pattern.span);
+                    self.assign(Place::local(local), remainder, pattern.span);
+                    local
+                });
                 for (index, item) in items.iter().enumerate() {
                     let element = self.element(place, index, pattern.span);
                     self.bind_pattern(item, &element);
                 }
-                if let Some(Some(id)) = rest {
-                    // The remainder is a new array (14.3).
-                    let local = self.bind(*id);
-                    let start = Some(Operand::Const(Const::Int(items.len() as i128, Ty::INT)));
-                    let remainder = Rvalue::Slice(Operand::Copy(place.clone()), [start, None, None], pattern.span);
-                    self.assign(Place::local(local), remainder, pattern.span);
+                if let Some(local) = rest {
                     self.scopes.last_mut().unwrap().push(Exit::Release(local));
+                    if self.moving == Some(place.local) && !self.types.is_copy(self.locals[local.0 as usize]) {
+                        self.rests.push((place.clone(), items.len()));
+                    }
                 }
             }
+        }
+    }
+
+    /// Lets go of the elements that the remainder a pattern bound took from
+    /// the array it is of, which are not `Copy`: the remainder is their one
+    /// owner.
+    fn leave_rests(&mut self, span: Span) {
+        for (array, start) in std::mem::take(&mut self.rests) {
+            let length = self.temp(Ty::INT, Rvalue::Length(Operand::Copy(array.clone())), span);
+            let cursor = self.new_local(Ty::INT);
+            let start = Rvalue::Use(Operand::Const(Const::Int(start as i128, Ty::INT)));
+            self.assign(Place::local(cursor), start, span);
+            let (head, body, exit) = (self.new_block(), self.new_block(), self.new_block());
+            self.goto(head);
+            self.switch_to(head);
+            let more = self.temp(Ty::BOOL, Rvalue::Binary(BinOp::Lt, Operand::local(cursor), length), span);
+            self.terminate(Terminator::Branch(more, body, exit));
+            self.switch_to(body);
+            let element = array.in_bounds(cursor);
+            let ty = self.place_ty(&element);
+            let left = self.new_local(ty);
+            self.assign(Place::local(left), Rvalue::Use(Operand::Copy(element.clone())), span);
+            self.push(Statement::Moved(element));
+            self.push(Statement::Release(Place::local(left)));
+            self.assign(Place::local(cursor), Rvalue::Increment(Operand::local(cursor)), span);
+            self.goto(head);
+            self.switch_to(exit);
         }
     }
 
@@ -1770,20 +1856,30 @@ impl Builder<'_> {
             let scope_depth = self.scopes.len();
             self.scopes.push(Vec::new());
             self.test_pattern(&arm.pattern, &place, next);
-            self.moving = (held && arm.guard.is_none()).then_some(place.local);
+            // A value that is not `Copy` has one owner, so its parts move
+            // before a guard too, which cannot use them (14.1).
+            let moves = held && (arm.guard.is_none() || !self.types.is_copy(scrutinee.ty));
+            self.moving = moves.then_some(place.local);
+            self.taken.clear();
             self.bind_pattern(&arm.pattern, &place);
             self.moving = None;
+            let taken = std::mem::take(&mut self.taken);
             if let Some(guard) = &arm.guard {
                 let passed = self.in_frame(|b| b.expr(guard));
                 let (body, failed) = (self.new_block(), self.new_block());
                 self.terminate(Terminator::Branch(passed, body, failed));
                 // A false guard releases the arm's bindings before trying the next arm.
                 self.switch_to(failed);
+                for (local, from) in taken {
+                    self.assign(from, Rvalue::Use(Operand::local(local)), arm.pattern.span);
+                    self.push(Statement::Clear(local));
+                }
                 let frames = self.frames.len();
                 self.cleanup_to(scope_depth, frames);
                 self.goto(next);
                 self.switch_to(body);
             }
+            self.leave_rests(arm.pattern.span);
             // A branch is each arm of a match the program wrote, and the
             // two ways of a `??` or a `?.`, whose patterns are where the
             // value they look at is: it was there, or it was none or an
@@ -2000,7 +2096,22 @@ impl Builder<'_> {
         self.switch_to(check);
         let moves = is(self, 2);
         self.terminate(Terminator::Branch(moves, transfer, next));
-        let arguments: Vec<Operand> = self.params.iter().map(|&p| Operand::local(p)).collect();
+        // The parameters it owns, in its outermost scope, go to the call.
+        let owns = |p: &Local| self.scopes[0].iter().any(|exit| matches!(exit, Exit::Release(own) if own == p));
+        let owned: Vec<Local> = self.params.iter().copied().filter(|p| self.owns_parameters && owns(p)).collect();
+        let params = self.params.clone();
+        let arguments = |b: &mut Self| -> Vec<Operand> {
+            let give = |p: Local| match owned.contains(&p) {
+                true => {
+                    let given = b.new_local(b.locals[p.0 as usize]);
+                    b.assign(Place::local(given), Rvalue::Use(Operand::local(p)), span);
+                    b.push(Statement::Clear(p));
+                    Operand::local(given)
+                }
+                false => Operand::local(p),
+            };
+            params.iter().copied().map(give).collect()
+        };
         // The new code returns for this frame, which returns its result.
         let finish = |b: &mut Self, call: Rvalue| {
             let result = match b.ret {
@@ -2030,10 +2141,11 @@ impl Builder<'_> {
         };
         self.switch_to(again);
         self.cleaning += 1;
-        self.cleanup_to(0, 0);
+        self.cleanup_to(usize::from(self.owns_parameters), 0);
         self.std_call(hir::StdFn::DefersRan, span);
         self.cleaning -= 1;
-        alone(self, Rvalue::Call(hir::Callee::Fn(function), arguments.clone()));
+        let again = arguments(self);
+        alone(self, Rvalue::Call(hir::Callee::Fn(function), again));
         // What the frame owns goes to the new one, which releases it.
         self.switch_to(transfer);
         let state = self.new_local(Ty::INT);
@@ -2043,7 +2155,8 @@ impl Builder<'_> {
         self.assign(Place::local(given), compare, span);
         self.terminate(Terminator::Branch(Operand::local(given), moving, next));
         self.switch_to(moving);
-        alone(self, Rvalue::CallOsr(function, arguments, Operand::local(state)));
+        let given = arguments(self);
+        alone(self, Rvalue::CallOsr(function, given, Operand::local(state)));
         let defers = self.scopes.iter().flatten().filter(|exit| matches!(exit, Exit::Defer(_))).count() as u32;
         let loops = self.loops.len() as u32;
         let (binds, reads, entry_of, runs, path) = (Vec::new(), Vec::new(), None, Vec::new(), self.path.clone());
@@ -2055,6 +2168,7 @@ impl Builder<'_> {
             state: Vec::new(),
             gone: Vec::new(),
             unread: Vec::new(),
+            given: Vec::new(),
             kind,
             defers,
             binds,
@@ -2630,7 +2744,11 @@ impl Builder<'_> {
             hir::Stmt::Destructure(pattern, value) => {
                 let value = self.expr(value);
                 let place = self.place_of(value, pattern.ty);
+                let takes = !self.types.is_copy(pattern.ty) && place.path.is_empty() && self.owned(place.local);
+                self.moving = takes.then_some(place.local);
                 self.bind_pattern(pattern, &place);
+                self.moving = None;
+                self.leave_rests(pattern.span);
             }
             hir::Stmt::Assign { local, path, op, value, span } => {
                 if op.is_none()
@@ -2779,6 +2897,10 @@ impl Builder<'_> {
                 // Iterate a snapshot: the loop sees the collection as it was
                 // when the loop started, even if the body changes the binding.
                 let value = self.expr(array);
+                // Elements that are not `Copy` move out of a collection the
+                // loop took, one at a time, to their one owner.
+                let takes = !self.types.is_copy(array.ty)
+                    && matches!(&value, Operand::Copy(place) if place.path.is_empty() && self.owned(place.local));
                 let snapshot = self.new_local(array.ty);
                 self.store(Place::local(snapshot), value, array.span);
                 self.frames.last_mut().unwrap().push(snapshot);
@@ -2827,7 +2949,10 @@ impl Builder<'_> {
                         false => Place::local(snapshot).index(cursor, array.span),
                     }
                 };
+                self.moving = takes.then_some(snapshot);
                 self.bind_pattern(pattern, &element);
+                self.moving = None;
+                self.leave_rests(pattern.span);
                 self.in_frame(|b| b.block(body));
                 self.leave_scope();
                 self.loops.pop();
@@ -3075,7 +3200,12 @@ impl Builder<'_> {
     /// through the loan cannot reach them; a region is lent as a copy of its
     /// elements, which the callee changes but cannot resize and which go
     /// back in place after the call (16.4).
-    fn call_operands(&mut self, args: &[hir::Expr], span: Span) -> (Vec<Operand>, Vec<RegionCopy>) {
+    fn call_operands(
+        &mut self,
+        args: &[hir::Expr],
+        modes: &[crate::ast::Mode],
+        span: Span,
+    ) -> (Vec<Operand>, Vec<RegionCopy>) {
         let lent: Vec<hir::LocalId> = args
             .iter()
             .filter_map(|a| match &a.kind {
@@ -3084,6 +3214,7 @@ impl Builder<'_> {
             })
             .collect();
         let mut operands = Vec::new();
+        let transfers = self.takes_some(args, modes);
         let mut loans: Vec<Lent> = Vec::new();
         let mut regions = Vec::new();
         let later = later_written(&args.iter().collect::<Vec<_>>());
@@ -3135,7 +3266,7 @@ impl Builder<'_> {
                     if lent.iter().any(|&l| self.root_local(l) == Some(place.local)));
             if let (true, Operand::Copy(place)) = (loan, &operand) {
                 loans.push(Lent { place: place.clone(), region: None, shared: false });
-                if effects && indexed(place) {
+                if (effects || transfers) && indexed(place) {
                     // Bounds are checked in the order of the arguments.
                     for (_, region) in unchecked.drain(..) {
                         self.check_bounds(&region);
@@ -3144,8 +3275,9 @@ impl Builder<'_> {
                 }
             }
             // An indexed read can panic. Force it before evaluating a
-            // later argument even when that argument writes nothing.
-            let indexed = index + 1 < args.len()
+            // later argument even when that argument writes nothing, and
+            // before the call takes any.
+            let indexed = (index + 1 < args.len() || transfers)
                 && !loan
                 && matches!(&operand, Operand::Copy(place)
                 if place.path.iter().any(|step| matches!(step, Proj::Index(..))));
@@ -3172,7 +3304,44 @@ impl Builder<'_> {
         self.check_disjoint(&loans, early, span);
         // A shared view goes back nowhere.
         regions.retain(|region| !region.shared);
+        // Only now does the callee take the arguments: until the call is
+        // entered, what leaves the evaluation of one finds the others here.
+        // The call of a `defer` or a `spawn` takes them from what the
+        // closure captured.
+        if transfers {
+            for (index, operand) in operands.iter_mut().enumerate() {
+                let takes = modes.get(index).is_some_and(|&mode| owns_argument(self.types, mode, args[index].ty));
+                if !takes || self.take_temporary(operand) {
+                    continue;
+                }
+                if let Operand::Copy(place) = operand {
+                    *operand = self.give(place.clone(), args[index].span);
+                    self.take_temporary(operand);
+                }
+            }
+        }
         (operands, regions)
+    }
+
+    /// Whether a call with these arguments takes any of them.
+    fn takes_some(&self, args: &[hir::Expr], modes: &[crate::ast::Mode]) -> bool {
+        args.iter().zip(modes).any(|(arg, &mode)| owns_argument(self.types, mode, arg.ty))
+    }
+
+    /// The closure that a call consumes (`CallOnce`, 11.8), moved out of its
+    /// binding into a temporary of the statement, which the call borrows.
+    fn called_once(&mut self, args: &[hir::Expr]) -> Option<Local> {
+        let callee = args.first()?;
+        let hir::ExprKind::Loan(place) = &callee.kind else { return None };
+        let consumed = place.path.is_empty() && self.function.moves.contains(&(place.local, callee.span));
+        if !consumed || self.types.is_copy(callee.ty) || !self.needs_drop(callee.ty) {
+            return None;
+        }
+        let place = self.place(place.local, &place.path);
+        match self.give(place, callee.span) {
+            Operand::Copy(place) => Some(place.local),
+            Operand::Const(_) => None,
+        }
     }
 
     /// After a call: nothing follows a call that never returns; otherwise
@@ -3205,12 +3374,8 @@ impl Builder<'_> {
                 let local = self.hir_locals[id.0 as usize].expect("local lowered before use");
                 // A binding whose type is not `Copy` gives its references
                 // away where it moves, so a `Sender` closes its channel and a
-                // `Join` waits when its new owner is done with it. Parameters
-                // are the caller's.
-                if self.function.moves.contains(&(*id, e.span))
-                    && !self.types.is_copy(e.ty)
-                    && !self.function.params.contains(id)
-                {
+                // `Join` waits when its new owner is done with it.
+                if !self.types.is_copy(e.ty) && self.function.moves.contains(&(*id, e.span)) {
                     let moved = self.temp(e.ty, Rvalue::Use(Operand::local(local)), e.span);
                     let Operand::Copy(Place { local: temp, .. }) = moved else { unreachable!() };
                     self.own(temp);
@@ -3242,6 +3407,15 @@ impl Builder<'_> {
                 for (index, value) in updates {
                     components[*index as usize] = self.expr(value);
                 }
+                // A base that is not `Copy` gives the rest of its fields up.
+                if !self.types.is_copy(e.ty) && base.path.is_empty() && self.owned(base.local) {
+                    for index in (0..count).filter(|index| updates.iter().all(|(updated, _)| updated != index)) {
+                        let part = base.field(index);
+                        if !self.types.is_copy(self.place_ty(&part)) {
+                            components[index as usize] = self.move_out(part, e.span);
+                        }
+                    }
+                }
                 self.aggregate(e.ty, components, e.span)
             }
             // A field whose initial value is computed, in the `Ref` that
@@ -3257,8 +3431,24 @@ impl Builder<'_> {
                 self.cancellation_point(e.span, true);
                 Operand::Copy(Place::local(held).deref().field(*index))
             }
+            // A capture its closure gives away, as the call consumes it.
+            hir::ExprKind::Field(base, index)
+                if let hir::ExprKind::Local(env) = base.kind
+                    && !self.types.is_copy(e.ty)
+                    && self.function.moves.contains(&(env, e.span)) =>
+            {
+                let local = self.hir_locals[env.0 as usize].expect("the closure is a parameter");
+                self.give(Place::local(local).field(*index), e.span)
+            }
             hir::ExprKind::Field(base, index) => match self.expr(base) {
-                Operand::Copy(place) => Operand::Copy(place.field(*index)),
+                Operand::Copy(place) => {
+                    let part = place.field(*index);
+                    // A temporary gives up a part that is not `Copy`.
+                    match self.types.is_copy(e.ty) || !place.path.is_empty() || !self.owned(place.local) {
+                        true => Operand::Copy(part),
+                        false => self.move_out(part, e.span),
+                    }
+                }
                 Operand::Const(_) => unreachable!("aggregates are places"),
             },
             // Newtypes share their value's representation.
@@ -3446,19 +3636,23 @@ impl Builder<'_> {
             }
             hir::ExprKind::CursorNext(cursor, kind) => self.cursor_next(cursor, *kind, e),
             hir::ExprKind::CallValue(callee, args) => {
+                let modes = match self.types.kind(callee.ty) {
+                    TyKind::Fn(_, _, _, modes, _) => modes.as_slice(),
+                    _ => &[],
+                };
                 let value = self.expr(callee);
                 let mut changed = Vec::new();
                 for arg in args {
                     hir::written(arg, &mut |id, _| changed.push(id));
                 }
-                // An indexed callee can panic before the arguments run (5.12).
-                let callee = match matches!(&value, Operand::Copy(place) if indexed(place))
-                    && !args.iter().all(waits_for_call)
-                {
+                // An indexed callee can panic before the arguments run (5.12),
+                // and always does before the call takes any of them.
+                let early = !args.iter().all(waits_for_call) || self.takes_some(args, modes);
+                let callee = match matches!(&value, Operand::Copy(place) if indexed(place)) && early {
                     true => self.copy_operand(value, callee.ty, callee.span),
                     false => self.kept(value, &changed, callee),
                 };
-                let (operands, regions) = self.call_operands(args, e.span);
+                let (operands, regions) = self.call_operands(args, modes, e.span);
                 let result = self.temp(e.ty, Rvalue::CallIndirect(callee, operands), e.span);
                 self.finish_call(e.ty, regions);
                 if e.ty != Ty::NEVER {
@@ -3510,8 +3704,23 @@ impl Builder<'_> {
                 if let Some(known) = known_cpu(e, self.level) {
                     return Operand::Const(Const::Bool(known));
                 }
-                let (operands, regions) = self.call_operands(args, e.span);
+                let modes = match callee {
+                    hir::Callee::Fn(id) => self.functions[id.0 as usize].modes.as_slice(),
+                    _ => &[],
+                };
+                let once = self.called_once(args);
+                let (mut operands, regions) = self.call_operands(args, modes, e.span);
+                if let Some(closure) = once {
+                    operands[0] = Operand::local(closure);
+                }
                 let result = self.temp(e.ty, Rvalue::Call(*callee, operands), e.span);
+                // The call consumed the closure: what it did not give away
+                // goes as the call ends.
+                if let Some(closure) = once
+                    && self.take_temporary(&Operand::local(closure))
+                {
+                    self.push(Statement::Release(Place::local(closure)));
+                }
                 self.finish_call(e.ty, regions);
                 if e.ty != Ty::NEVER && self.call_waits(*callee) {
                     // A virtual clock moved.
@@ -3686,6 +3895,9 @@ impl Builder<'_> {
     fn select(&mut self, e: &hir::Expr, arms: &[hir::SelectArm], otherwise: Option<&hir::Expr>) -> Operand {
         let span = e.span;
         let mut cases = Vec::new();
+        // Of each arm, the binding of the value it sends, when it is not
+        // `Copy`: it moves only when its send wins, which empties it.
+        let mut given = Vec::new();
         for arm in arms {
             let (op, operands) = match &arm.operation.kind {
                 hir::ExprKind::TaskOp(op, operands) => (Some(*op), operands),
@@ -3696,17 +3908,33 @@ impl Builder<'_> {
             let values: Vec<Operand> = self.in_order(operands);
             let values = self.read_before_taking(values, &types, arm.operation.span);
             let out = self.new_local(arm.operation.ty);
-            cases.push(SelectCase { op, operands: values, out, retain: false });
+            cases.push(SelectCase { op, operands: values, out, retain: false, stays: false });
         }
         // Taken once every operand was read, whose panic lets go of them.
         for (case, arm) in cases.iter_mut().zip(arms) {
+            let mut sent = None;
             if case.op == Some(hir::TaskOp::Send)
                 && let hir::ExprKind::TaskOp(_, operands) = &arm.operation.kind
             {
-                case.retain = self.move_flags(&case.operands[1..], &[true], &[operands[1].ty])[0];
+                let ty = operands[1].ty;
+                let held = self.needs_drop(ty)
+                    && matches!(case.operands[1], Operand::Copy(_))
+                    && !self.take_temporary(&case.operands[1]);
+                case.stays = held && !self.types.is_copy(ty);
+                case.retain = held && !case.stays;
+                if case.stays
+                    && let Operand::Copy(place) = &case.operands[1]
+                {
+                    sent = Some(place.clone());
+                }
             }
+            given.push(sent);
         }
         let outs: Vec<Local> = cases.iter().map(|c| c.out).collect();
+        // The statement could not send it again (`give`).
+        if let Some(again) = &mut self.again {
+            again.moved |= given.iter().any(Option::is_some);
+        }
         let won = self.temp(Ty::INT, Rvalue::Select(cases, otherwise.is_none(), span), span);
         self.cancellation_point(span, true);
         let has_value = e.ty != Ty::UNIT && e.ty != Ty::NEVER;
@@ -3721,6 +3949,11 @@ impl Builder<'_> {
                 let block = self.new_block();
                 self.terminate(Terminator::Branch(this, block, next));
                 self.switch_to(block);
+            }
+            match given.get_mut(index).and_then(Option::take) {
+                Some(Place { local, path }) if path.is_empty() => self.push(Statement::Clear(local)),
+                Some(place) => self.push(Statement::Moved(place)),
+                None => {}
             }
             self.scopes.push(Vec::new());
             if let Some(&out) = outs.get(index) {
