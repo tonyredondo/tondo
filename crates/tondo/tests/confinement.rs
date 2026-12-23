@@ -720,6 +720,10 @@ fn main() {
                 std::os::unix::fs::symlink(format!("../{to}"), beside.join(from).join("to")).unwrap();
             }
         }
+        Beside::LinkAbove => {
+            std::fs::create_dir(beside.join("sub")).unwrap();
+            std::os::unix::fs::symlink("../..", beside.join("sub/up")).unwrap();
+        }
         Beside::Fifo => {
             let path = std::ffi::CString::new(beside.join("pipe.txt").to_str().unwrap()).unwrap();
             assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o644) }, 0, "{}", std::io::Error::last_os_error());

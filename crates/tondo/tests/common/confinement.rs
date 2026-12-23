@@ -788,6 +788,8 @@ pub enum Beside {
     LinkBack,
     /// `one` and `two`, directories, each with `to`, a link to the other.
     LinksRound,
+    /// `sub`, a directory with `up`, a link to the package's.
+    LinkAbove,
 }
 
 /// What a build of the program does.
@@ -845,6 +847,12 @@ pub const EMBEDDED: &[EmbedCase] = &[
         Beside::LinksRound,
         Embeds::Refused("/to` leads back to `static/"),
         "two links that lead back to where they are, one through the other",
+    ),
+    embed_case(
+        Embedding::Files,
+        Beside::LinkAbove,
+        Embeds::Refused("`static/sub/up` leads back to `static`"),
+        "a link to a directory above the one embedded, which is on the way down again",
     ),
     embed_case(
         Embedding::Files,

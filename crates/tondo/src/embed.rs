@@ -210,8 +210,13 @@ fn walk(top: &PackageFile) -> Result<Vec<(String, PackageFile)>, String> {
                 Ok(entry) if entry.is_dir() => {
                     let id = (entry.dev(), entry.ino());
                     if let Some((_, back)) = way.iter().find(|(on_the_way, _)| *on_the_way == id) {
+                        // The link may lead above it, and this be on the way
+                        // down again.
+                        let linked = |path: &&str| root.entry(path).is_ok_and(|entry| entry.is_symlink());
+                        let on_the_way = way.iter().rev().map(|(_, at)| at.as_str());
+                        let link = std::iter::once(path.as_str()).chain(on_the_way).find(linked).unwrap_or(&path);
                         return Err(format!(
-                            "`{path}` leads back to `{back}`, a directory it is in, so its files would have no end: take the link out of `{}`",
+                            "`{link}` leads back to `{back}`, a directory it is in, so its files would have no end: take the link out of `{}`",
                             shown(top)
                         ));
                     }
