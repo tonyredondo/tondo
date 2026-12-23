@@ -182,7 +182,7 @@ pub(super) fn serve(listener: UnixListener) {
     let _ = listener.set_nonblocking(true);
     let mut clients: Vec<(UnixStream, Vec<u8>)> = Vec::new();
     // Until it waits for a request, no copy of the program is taken.
-    let mut working = crate::debugger::Commanding::enter();
+    let mut working = crate::debugger::Working::enter();
     loop {
         let descriptors = std::iter::once(listener.as_raw_fd()).chain(clients.iter().map(|(c, _)| c.as_raw_fd()));
         let mut polled: Vec<libc::pollfd> =
@@ -193,7 +193,7 @@ pub(super) fn serve(listener: UnixListener) {
         let timeout = if tracing { 100 } else { -1 };
         drop(working);
         let ready = unsafe { libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, timeout) };
-        working = crate::debugger::Commanding::enter();
+        working = crate::debugger::Working::enter();
         if ready < 0 {
             continue;
         }

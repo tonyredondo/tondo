@@ -177,6 +177,8 @@ fn keep_draining() {
         super::diagnostics::retire_here();
         while !super::tasks::stopping() {
             std::thread::sleep(std::time::Duration::from_millis(50));
+            // No copy of a recorded run is taken meanwhile.
+            let _working = super::debugger::Working::enter();
             super::recorder::sample_new_threads();
             drain();
         }

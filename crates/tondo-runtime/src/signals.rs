@@ -270,6 +270,8 @@ pub(crate) fn watch() -> bool {
                 -1 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => continue,
                 _ => break,
             }
+            // No copy of a recorded run is taken meanwhile.
+            let _working = super::debugger::Working::enter();
             let signal = byte as i32;
             // Ctrl-Z, and `fg`: the terminal goes back as it was and is
             // taken again, here, whether the run is recorded or not.
