@@ -400,6 +400,8 @@ struct Request {
     answering: Arc<Answering>,
     /// Whether the task that took it answers it itself.
     in_turn: bool,
+    /// The server's phase, none for the mark that it stopped.
+    phase: Option<watch::Receiver<Phase>>,
 }
 
 impl Request {
@@ -423,6 +425,7 @@ impl Request {
             upgrade: Mutex::new(None),
             answering: Arc::default(),
             in_turn: false,
+            phase: None,
         }
     }
 
@@ -468,12 +471,20 @@ impl Request {
 /// after it, as Go's does.
 const UNREAD_BODY: usize = 256 * 1024;
 
+/// How much it reads of one refused for its length, and for how long at
+/// the most, whose client may send it whole before it reads the answer: a
+/// bound for what a client can make the server read for nothing. nginx and
+/// Apache bound only the time, at 30 seconds too.
+const REFUSED_BODY: (usize, std::time::Duration) = (64 * 1024 * 1024, std::time::Duration::from_secs(30));
+
 impl Drop for Request {
     /// A body of HTTP/1 that the program did not read: hyper reads what
     /// came with the head and closes the connection on the rest, which a
     /// client still sending it meets as a reset, often before it has read
     /// the response. The server reads up to 256 KiB of it, within the
     /// body's time, so that the connection stays open; past that it closes.
+    /// One refused for its length it reads for longer, `REFUSED_BODY`, but
+    /// not once the server stops, which waits for no body nobody wants.
     fn drop(&mut self) {
         let body = self.body.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         let Some(mut body) = body.filter(|body| !hyper::body::Body::is_end_stream(body)) else { return };
@@ -483,18 +494,32 @@ impl Drop for Request {
         // Unread at a library's end, once its runtime closed, it closes with
         // its connection.
         let Some(using) = super::http::using() else { return };
-        let idle = self.body_timeout;
+        let refused = self.answering.exceeded.load(std::sync::atomic::Ordering::Acquire);
+        let (most, within) = match refused {
+            true => (REFUSED_BODY.0, REFUSED_BODY.1.min(self.body_timeout)),
+            false => (UNREAD_BODY, self.body_timeout),
+        };
+        let phase = self.phase.take().filter(|_| refused);
         using.runtime().spawn(async move {
+            let stops = async {
+                match phase {
+                    Some(mut phase) => _ = phase.wait_for(|phase| *phase != Phase::Serving).await,
+                    None => std::future::pending().await,
+                }
+            };
             let drained = async {
                 let mut read = 0;
-                while read <= UNREAD_BODY {
+                while read <= most {
                     match body.frame().await {
                         Some(Ok(frame)) => read += frame.data_ref().map_or(0, Bytes::len),
                         _ => break,
                     }
                 }
             };
-            let _ = tokio::time::timeout(idle, drained).await;
+            tokio::select! {
+                _ = tokio::time::timeout(within, drained) => {}
+                _ = stops => {}
+            }
         });
     }
 }
@@ -1525,6 +1550,7 @@ async fn handle(
         .headers()
         .get(hyper::header::UPGRADE)
         .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"));
+    let phase = Some(life.phase.subscribe());
     let upgrade = websocket.then(|| (hyper::upgrade::on(&mut request), Counted::new(life)));
     let (parts, body) = request.into_parts();
     let (reply, answer) = oneshot::channel();
@@ -1547,6 +1573,7 @@ async fn handle(
         upgrade: Mutex::new(upgrade),
         answering: Arc::default(),
         in_turn: false,
+        phase,
     };
     // Dropped with this future when the client goes away first.
     let _abandoned = Abandoned(incoming.answering.clone());
@@ -2589,10 +2616,11 @@ fn saved_as(r: &Request, saved: Option<std::io::Result<u64>>) -> i64 {
 }
 
 /// Writes the body that arrives as `save` does. One whose length says
-/// already that it is past its limit fails before a file is touched.
+/// already that it is past its limit fails before a file is touched, and is
+/// left where it is, for the request's end to read (`REFUSED_BODY`).
 fn save_arriving(r: &Request, offset: i64, open: impl FnOnce(u64) -> std::io::Result<Landing> + Send + 'static) -> i64 {
     if r.past_limit() {
-        r.take_body();
+        r.taken.store(true, std::sync::atomic::Ordering::Release);
         r.answering.exceeded.store(true, std::sync::atomic::Ordering::Release);
         return saved_as(r, Some(Err(ErrorKind::FileTooLarge.into())));
     }

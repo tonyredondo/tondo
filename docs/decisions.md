@@ -17939,7 +17939,12 @@ at once the last one whole stays.
   container always is, would find its own names taken: it goes on to the
   next count.
 - A body whose `Content-Length` is past its limit answers `413` before a
-  file is touched, which holds for a `PUT` to `App.uploads` too.
+  file is touched, which holds for a `PUT` to `App.uploads` too. Over
+  HTTP/1 a client may send it whole before it reads the answer, and a
+  connection closed on it loses the answer, so the server reads on and
+  drops what comes: up to 64 MiB, for 30 seconds at the most, the time that
+  nginx and Apache give it, or `bodyTimeout` if that is less. A server that
+  stops waits for none of it. HTTP/2 needs none, as it ends the stream.
 
 Decision 487. A `PUT` to `App.uploads` still writes in the file itself, and
 one that is cut leaves there what arrived. A client resumes from the length

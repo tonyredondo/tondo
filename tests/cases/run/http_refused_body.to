@@ -1,0 +1,46 @@
+// A body whose length is past the limit is `413` before a file is touched,
+// and the server goes on to read it, up to a bound, so that a client that
+// sends it whole before it reads has the answer. One that sends no more of
+// it does not hold the server's stop.
+
+import std.console
+import std.fs
+import std.http
+import std.net
+import std.path
+import std.time
+
+fn main(): !(http.HttpError | net.NetError | fs.FsError) {
+    let directory = fs.createTemporaryDirectory()?
+    let file = path.join(directory, "file")
+    fs.writeText(file, "the file that was there")?
+    var app = http.App()
+    app.post("/save", request => http.Reply.text("{request.limitBody(1000).saveTo(file)?}"))
+    let limits = http.ServerLimits.Default with { bodyTimeout: time.hours(1) }
+    let server = app.start(limits: limits)?
+    let port = Int.parse(server.address().split(":").last() ?? "") ?? 0
+
+    // 16 MiB, more than the system holds for the two ends.
+    let whole = net.connect("127.0.0.1", port)?
+    whole.write("POST /save HTTP/1.1\r\nHost: a\r\nContent-Length: 16777216\r\n\r\n")?
+    let piece = "x".repeat(1_048_576)
+    for _ in 0..16 {
+        whole.write(piece)?
+    }
+    console.println("{whole.readLine()? ?? "nothing"}, [{fs.readText(file)?}]")
+
+    let part = net.connect("127.0.0.1", port)?
+    part.write("POST /save HTTP/1.1\r\nHost: a\r\nContent-Length: 16777216\r\n\r\nsome of it")?
+    console.println(part.readLine()? ?? "nothing")
+    // Time is what is under test: the server reads a refused body for 30
+    // seconds at the most, and a stop that waited for that would take them.
+    let begun = time.now()
+    server.stop(grace: time.hours(1))
+    console.println("stopped at once: {begun.elapsed() < time.seconds(20)}")
+    part.close()?
+    fs.remove(directory, recursive: true)?
+}
+
+// expect-stdout: HTTP/1.1 413 Payload Too Large, [the file that was there]
+// expect-stdout: HTTP/1.1 413 Payload Too Large
+// expect-stdout: stopped at once: true
