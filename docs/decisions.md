@@ -16303,8 +16303,9 @@ no code went.
   passes, as any reply does.
 - What had come is given first, since the client was told nothing when it sent
   it. A message still on its way when the server stops may be lost, as with any
-  close; a client that sends without a pause keeps its handler reading until
-  the grace.
+  close. The first moment with nothing to read ends the messages, which a
+  client that sends without a pause gave within 160 ms in five stops out of
+  five; one that never does is cut by the grace.
 - A handler that receives nothing is told nothing, and is cancelled once the
   grace passed, as before. A client that closed first gets its own code back.
 - A handler that closes the socket itself while the server stops sends 1001
