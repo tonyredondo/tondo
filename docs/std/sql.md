@@ -712,5 +712,6 @@ that it can run twice, with `CREATE TABLE IF NOT EXISTS` and the like.
 pub fn Database.close(self)
 ```
 
-Closes the connections the pool holds. A transaction cannot close its
-pool, so calling `close` on its database has no effect.
+Closes the connections the pool holds, and each of those in use as its
+call or its transaction ends. A transaction cannot close its pool, so
+calling `close` on its database has no effect.

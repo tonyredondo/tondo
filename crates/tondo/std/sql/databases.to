@@ -49,6 +49,7 @@ type Pool = {
     // Neither taking one nor giving it back waits, so no cancellation comes
     // between that and the `defer` which undoes it.
     idle: __sync.Stack[Session]
+    closed: __sync.Atomic[Bool]
     inMemory: Bool
     permits: __sync.Semaphore
 }
@@ -77,6 +78,7 @@ pub fn open(url: String, connections: Int = 10, driver: Driver? = none): Databas
                 name
                 host
                 idle: __sync.Stack[Session.of(first)]
+                closed: __sync.Atomic(false)
                 inMemory
                 permits: __sync.Semaphore(most)
             },
@@ -218,7 +220,7 @@ pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T
                     if session.state.value.broken.load() {
                         session.state.value.connection.discard()
                     } else {
-                        pool.value.idle.push(session.renewed())
+                        pool.value.give(session.renewed())
                     }
                 }
             }
@@ -311,12 +313,26 @@ fn Database.resume(self): !SqlError {
     }
 }
 
-/// Closes the connections the pool holds. A transaction cannot close its
-/// pool, so calling `close` on its database has no effect.
+// Gives a connection back. After `close`, which may have looked already, one
+// idle is closed for each that comes. Call it in a defer.
+fn Pool.give(self, session: Session) {
+    self.idle.push(session)
+    if self.closed.load() {
+        match self.idle.pop() {
+            some(last) => last.state.value.connection.discard()
+            none => {}
+        }
+    }
+}
+
+/// Closes the connections the pool holds, and each of those in use as its
+/// call or its transaction ends. A transaction cannot close its pool, so
+/// calling `close` on its database has no effect.
 pub fn Database.close(self) {
     if self.pinned.isSome() {
         return
     }
+    self.pool.value.closed.store(true)
     for {
         match self.pool.value.idle.pop() {
             some(session) => (session.state.value.connection.close)()
@@ -436,7 +452,7 @@ fn Database.step(
                 if reply == Sent or (unfinished and not pool.value.emptied(session)) {
                     session.state.value.connection.discard()
                 } else {
-                    pool.value.idle.push(session)
+                    pool.value.give(session)
                 }
             }
             let outcome = (session.state.value.connection.run)(statement)

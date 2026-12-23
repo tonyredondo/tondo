@@ -653,6 +653,24 @@ fn cancelled(inside: Bool) {
     assert(opened.load() == closed.load(), "opened {opened.load()}, closed {closed.load()}")
 }
 
+fn closedMeanwhile(inside: Bool) {
+    let opened = sync.Atomic(0)
+    let closed = sync.Atomic(0)
+    let db = sql.open("recording:", connections: 1, driver: driver(opened, closed)) ?? panic("open")
+    let job = spawn work(db, inside)
+    db.close()
+    job.wait()
+    assert(opened.load() == closed.load(), "opened {opened.load()}, closed {closed.load()}")
+}
+
+test closedDuringAQuery {
+    closedMeanwhile(false)
+}
+
+test closedDuringATransaction {
+    closedMeanwhile(true)
+}
+
 test cancelledQuery {
     cancelled(false)
 }
@@ -845,7 +863,12 @@ fn a_boundary_never_sent_leaves_the_connection() {
 
 #[test]
 fn a_cancelled_checkout_loses_no_connection() {
-    passes("sql-checkout", CHECKOUT, &["--schedules", "all"], &["cancelledQuery", "cancelledTransaction"]);
+    passes(
+        "sql-checkout",
+        CHECKOUT,
+        &["--schedules", "all"],
+        &["cancelledQuery", "cancelledTransaction", "closedDuringAQuery", "closedDuringATransaction"],
+    );
 }
 
 /// In the first of the orders, which are thousands: a wait that is told

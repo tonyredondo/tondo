@@ -16995,3 +16995,15 @@ This replaces what the decision "A text that fails leaves no transaction in
 the pool" and decision 481 say of a text that ends well and leaves one open.
 sql_text_fails.to holds SQLite's, sql_tx_mysql.to MySQL's, with what the
 server receives, and `tests/sql.rs` both servers'.
+
+## A connection that comes back to a closed pool closes
+
+`Database.close` closed the connections that were idle, and one in use then
+came back to a pool that nobody would close again, so it stayed open until the
+last copy of the database went, and a driver of a package never had its
+`close` called. The pool now keeps that it was closed, and a connection that
+comes back after that ends one of those idle, itself or another: whichever of
+the two comes last, `close` or the connection, finds it. A statement on a
+closed database still opens a connection, as before, and that one closes with
+its statement. Two tests of the pool in `tests/sql.rs` hold it in every order
+of the tasks.
