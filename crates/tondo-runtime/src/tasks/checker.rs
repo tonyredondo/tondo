@@ -558,25 +558,37 @@ pub(super) fn start() {
     }
     super::stalls::start();
     spawn_thread(Some(256 * 1024), || {
-        let mut watch = Watch::default();
-        let given = crate::config::workers();
-        loop {
-            std::thread::sleep(Duration::from_millis(1));
-            if stopping() {
-                return;
-            }
-            let look = looked();
-            CHECKS.fetch_add(1, Ordering::Relaxed);
-            if let Some(broken) = judge(&mut watch, &look, given, &named) {
-                // What it counted of each ready task, which its dump shows.
-                if matches!(broken.rule, "ready-while-idle" | "called-while-idle" | "late-while-idle") {
-                    let looks = |since: u64| watch.look - since + 1;
-                    super::views::judged(watch.ready.iter().map(|(&task, &(since, _))| (task, looks(since))).collect());
-                }
-                report(&broken, &look);
-            }
+        if let Some((broken, look)) = watched() {
+            report(&broken, &look);
         }
     });
+}
+
+/// Looks at the scheduler every millisecond until a rule breaks, and gives
+/// which with the look that broke it, or until the runtime stops. Never
+/// inlined, so that the address of the keys of its hash maps, a
+/// thread-local, stays here and out of the report, whose dump runs the
+/// program's code (toolchain 7.19).
+#[inline(never)]
+fn watched() -> Option<(Broken, Look)> {
+    let mut watch = Watch::default();
+    let given = crate::config::workers();
+    loop {
+        std::thread::sleep(Duration::from_millis(1));
+        if stopping() {
+            return None;
+        }
+        let look = looked();
+        CHECKS.fetch_add(1, Ordering::Relaxed);
+        if let Some(broken) = judge(&mut watch, &look, given, &named) {
+            // What it counted of each ready task, which its dump shows.
+            if matches!(broken.rule, "ready-while-idle" | "called-while-idle" | "late-while-idle") {
+                let looks = |since: u64| watch.look - since + 1;
+                super::views::judged(watch.ready.iter().map(|(&task, &(since, _))| (task, looks(since))).collect());
+            }
+            return Some((broken, look));
+        }
+    }
 }
 
 /// Once a library's runtime ended, whose checker's thread ended with it:

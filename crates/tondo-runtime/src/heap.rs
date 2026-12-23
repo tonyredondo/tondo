@@ -384,13 +384,18 @@ thread_local! {
 /// While it lives, what this thread allocates is the debugger's.
 pub(crate) struct Quiet(bool);
 
+// Neither is inlined, so that each takes the address of `QUIET` on the thread
+// its task is on: a dump goes quiet before and after it runs the program's
+// code, which may switch the task to another (toolchain 7.19).
 impl Quiet {
+    #[inline(never)]
     pub(crate) fn enter() -> Quiet {
         Quiet(QUIET.replace(true))
     }
 }
 
 impl Drop for Quiet {
+    #[inline(never)]
     fn drop(&mut self) {
         QUIET.set(self.0);
     }

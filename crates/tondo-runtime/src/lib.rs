@@ -273,7 +273,18 @@ pub unsafe extern "C" fn tondo_rt_main(
     signals::start();
     debugger::start_stopped();
     replay::begin();
-    let mut status = tasks::run_main(tondo_main);
+    let status = tasks::run_main(tondo_main);
+    end_main(status)
+}
+
+/// What `tondo_rt_main` does once the program's tasks ended, and the status
+/// it gives. Never inlined, so that the thread-locals it reads have their
+/// addresses taken here, after the calls that run the tasks (toolchain
+/// 7.19): this thread runs no task and stays the same one, which the
+/// machine code does not show.
+#[cfg(tondo_staticlib)]
+#[inline(never)]
+fn end_main(mut status: i32) -> i32 {
     replay::same_keys();
     // A terminal still taken, as by a task main did not wait for.
     terminal::give_back();

@@ -13459,6 +13459,25 @@ since, as `worker` and `undelivered` are:
   used, and its own uses are the one allowed, as it runs on a thread with
   no task, which no call switches.
 
+What it found on AArch64 alone, where the compiler inlines other functions
+and keeps other addresses, none of them a read on the wrong thread:
+- `tondo_rt_main` read `HELD` and the keys of Rust's hash maps after its
+  tasks had run. The main thread runs its loop with no task, so it is the
+  same thread. What it does at the end is `end_main` now.
+- The scheduler's checker had the keys of its maps in the function that
+  makes the report, whose dump runs the program's code. Its thread runs no
+  task either. The looks are in `watched` now.
+- On macOS a dump took the address of `heap::QUIET` before the program's
+  code ran, in a register that holds the task by then: the check joins a
+  path that a fault takes with one that it does not. `Quiet` reads and sets
+  it through functions now.
+
+All three are functions never inlined rather than allowed uses: an allowed
+use must be in the runtime of every platform, or it is refused there as no
+longer in the code. A build of the runtime with `TONDO_RUNTIME_FAST` inlines
+otherwise too, so only the runtime that ships shows such a use, on each
+platform.
+
 ## A call through a pointer that may switch goes through an entry the check knows
 
 The thread-local check took a call through a pointer for one that does
