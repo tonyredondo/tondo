@@ -1,0 +1,169 @@
+// A body that arrives takes the place of a file only once it is whole:
+// `Request.saveTo`, an upload's `saveTo` and the parts that `App.uploads`
+// takes write beside the file, and one that fails leaves it as it was, with
+// nothing beside it. Here it passes its limit, by the length it gives or
+// as it arrives, stops arriving, or loses its client. One that arrives
+// whole keeps the permissions of the file, writes the file that a link
+// names and leaves to who has the old one open what it was; of two at
+// once, each whole, the file is the last one's to end. A `PUT` to
+// `App.uploads` whose length is past the limit answers before it touches
+// the file too.
+
+import std.console
+import std.fs
+import std.http
+import std.io
+import std.net
+import std.path
+import std.time
+
+const Old: String = "the file that was there"
+
+// A request that says it is longer than what it sends.
+fn promise(
+    port: Int,
+    method: String,
+    to: String,
+    head: String,
+    sent: String,
+): net.Stream ! net.NetError {
+    let client = net.connect("127.0.0.1", port)?
+    client.write("{method} {to} HTTP/1.1\r\nHost: a\r\n{head}\r\n{sent}")?
+    client
+}
+
+fn status(client: net.Stream): String ! net.NetError {
+    (client.readLine()? ?? "").removePrefix("HTTP/1.1 ")
+}
+
+fn main(): !(http.HttpError | net.NetError | fs.FsError | io.IoError) {
+    let directory = fs.createTemporaryDirectory()?
+    let file = path.join(directory, "file")
+    let (saving, started) = channel[Unit](1)
+    var app = http.App()
+    app.post("/save", request => http.Reply.text("{request.limitBody(40).saveTo(file)?}"))
+    app.post(
+        "/told",
+        (request) {
+            _ = saving.send(())
+            http.Reply.text("{request.saveTo(file)?}")
+        },
+    )
+    app.post(
+        "/part",
+        (request) {
+            for part in request.limitBody(400).uploads() {
+                _ = part?.saveTo(file)?
+            }
+            http.Reply.text("saved")
+        },
+    )
+    app.use(
+        (request, next) =>
+            next(if request.method() == "PUT" { request.limitBody(40) } else { request })?,
+    )
+    app.uploads("/files", directory)
+    let limits = http.ServerLimits.Default with { bodyTimeout: time.milliseconds(300) }
+    let server = app.start(limits: limits)?
+    let port = Int.parse(server.address().split(":").last() ?? "") ?? 0
+    let show = (what: String, answer: String): !fs.FsError {
+        console.println("{what}: {answer}, [{fs.readText(file)?}]")
+    }
+    let form = "Content-Type: multipart/form-data; boundary=X\r\n"
+    let part = "--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\"file\"\r\n\r\n"
+    let long = "x".repeat(500)
+    fs.writeText(file, Old)?
+    for (what, method, to, head, sent) in [
+        ("its length is past the limit", "POST", "/save", "Content-Length: 500\r\n", ""),
+        (
+            "it passes the limit as it arrives",
+            "POST",
+            "/save",
+            "Transfer-Encoding: chunked\r\n",
+            "1f4\r\n{long}\r\n",
+        ),
+        ("it stops arriving", "POST", "/save", "Content-Length: 30\r\n", "half of it"),
+        (
+            "a part passes the limit",
+            "POST",
+            "/part",
+            "{form}Transfer-Encoding: chunked\r\n",
+            "240\r\n{part}{long}\r\n",
+        ),
+        (
+            "a part stops arriving",
+            "POST",
+            "/part",
+            "{form}Content-Length: 300\r\n",
+            "{part}half of it",
+        ),
+        (
+            "a part for the folder stops",
+            "POST",
+            "/files/",
+            "{form}Content-Length: 300\r\n",
+            "{part}half of it",
+        ),
+        (
+            "a `PUT` whose length is past the limit",
+            "PUT",
+            "/files/file",
+            "Content-Length: 500\r\n",
+            "",
+        ),
+    ] {
+        show(what, status(promise(port, method, to, head, sent)?)?)?
+        console.println("beside it: {fs.list(directory)?}")
+    }
+
+    // The client goes before the end; the server's stop waits for the task.
+    let leaves = promise(port, "POST", "/told", "Content-Length: 30\r\n", "half of it")?
+    _ = started.receive()
+    leaves.close()?
+    server.stop()
+    show("its client goes", "no answer")?
+
+    let client = app.client()
+    fs.setPermissions(file, 0o640)?
+    let link = path.join(directory, "link")
+    fs.createSymlink("file", link)?
+    var held = fs.open(file, fs.OpenMode.Read)?
+    app.post("/link", request => http.Reply.text("{request.saveTo(link)?}"))
+    show("whole", app.client().post("/link", body: http.Body.text("the new one"))?.text()?)?
+    let kept =
+        fs.metadata(file)?.permissions == 0o640 and fs.metadata(link)?.kind == fs.FileKind.Symlink
+    console.println("held [{held.readText()?}], permissions and link kept {kept}")
+
+    // One arrives while another, of the same file, is halfway.
+    let (output, input) = io.pipe()
+    let slow = spawn client.post("/told", body: http.Body.stream(input))
+    _ = started.receive()
+    output.write("the slow one, ")?
+    show("another meanwhile", client.post("/save", body: http.Body.text("the quick one"))?.text()?)?
+    output.write("whole")?
+    output.close()?
+    show("the slow one", slow.wait()?.text()?)?
+    console.println("at the end: {fs.list(directory)?}")
+    fs.remove(directory, recursive: true)?
+}
+
+// expect-stdout: its length is past the limit: 413 Payload Too Large, [the file that was there]
+// expect-stdout: beside it: [file]
+// expect-stdout: it passes the limit as it arrives: 413 Payload Too Large, [the file that was there]
+// expect-stdout: beside it: [file]
+// expect-stdout: it stops arriving: 408 Request Timeout, [the file that was there]
+// expect-stdout: beside it: [file]
+// expect-stdout: a part passes the limit: 413 Payload Too Large, [the file that was there]
+// expect-stdout: beside it: [file]
+// expect-stdout: a part stops arriving: 408 Request Timeout, [the file that was there]
+// expect-stdout: beside it: [file]
+// expect-stdout: a part for the folder stops: 408 Request Timeout, [the file that was there]
+// expect-stdout: beside it: [file]
+// expect-stdout: a `PUT` whose length is past the limit: 413 Payload Too Large, [the file that was there]
+// expect-stdout: beside it: [file]
+// expect-stdout: its client goes: no answer, [the file that was there]
+// expect-stdout: whole: 11, [the new one]
+// expect-stdout: held [the file that was there], permissions and link kept true
+// expect-stdout: another meanwhile: 13, [the quick one]
+// expect-stdout: the slow one: 19, [the slow one, whole]
+// expect-stdout: at the end: [file, link]

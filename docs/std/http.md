@@ -1658,7 +1658,9 @@ The body as a stream, read as the program asks for it.
 pub fn Request.saveTo(self, path: String): Int ! Problem
 ```
 
-Writes the body to a file as it arrives; how many bytes.
+Writes the body to a file as it arrives; how many bytes. A file that is
+there stays as it was until the body is whole, and keeps its
+permissions: a body that fails, as one past its limit, leaves it.
 
 #### Request.cookie
 
@@ -1798,7 +1800,9 @@ The file as UTF-8 text; one that is not is a `400` problem.
 pub fn Upload.saveTo(self, path: String): Int ! Problem
 ```
 
-Writes the part to a file as it arrives; how many bytes.
+Writes the part to a file as it arrives; how many bytes. A file that is
+there stays as it was until the part is whole, as with
+`Request.saveTo`.
 
 ### Uploads
 
@@ -2335,6 +2339,11 @@ that folder by its file name. What they write stays inside the
 directory: a path with `..` is `403`, and one that a link would take out
 of it `404`. Both answer with the JSON of what they wrote, `201` for a
 new file.
+
+A part of a form takes the place of a file that is there once it is
+whole. A `PUT` writes in the file itself, and one that is cut leaves in
+it what arrived, which `HEAD` tells: an upload that must not lose the
+file that is there goes up under another name.
 
 #### App.compress
 

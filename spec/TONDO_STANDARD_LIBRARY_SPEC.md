@@ -5482,7 +5482,9 @@ pub alias TlsVersion = net.TlsVersion
   tamaño y un enlace para descargarlo; y si no, es `404`.
 - `App.uploads` recibe archivos en una carpeta: `PUT` escribe el cuerpo en ese
   archivo, desde el byte que diga `Content-Range: bytes inicio-fin/total`, así
-  que una subida se reanuda tras un `HEAD` que dice cuánto llegó; `POST` con un
+  que una subida se reanuda tras un `HEAD` que dice cuánto llegó. Un `PUT` sobre
+  un archivo que existe escribe en él: uno cortado deja lo que llegó, y el que no
+  deba perder el anterior se sube con otro nombre. `POST` con un
   formulario multipart guarda cada parte con archivo bajo esa carpeta con su
   nombre. Lo que escribe queda dentro de la carpeta, como lo que `App.files`
   sirve: un path con `..` es `403`, y uno que un enlace sacaría de ella, `404`

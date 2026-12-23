@@ -17879,3 +17879,41 @@ which is another tree.
   does it on purpose, with its seeds, orders and stalls. It runs the tests of
   the workspace on neither musl nor a Mac, so there only the branch's run is
   left.
+
+## A body saved to a file takes its place once it is whole
+
+`Request.saveTo`, `Upload.saveTo` and the parts of a form that
+`App.uploads` takes emptied the file that was there before the body came,
+so one past its limit, one that stopped arriving or one whose client left
+had lost it. Two at once of the same name mixed their bytes in one file.
+Now each writes a temporary file beside it, `confined::Beside`, which takes
+the name by a rename once the body is whole, as `fs.writeBytes` does with
+the bytes it has. Who has the old file open reads it to its end, and of two
+at once the last one whole stays.
+
+- The file replaced must be one the process may write, and is opened to
+  see so, as before: a rename alone would replace a read-only one. The new
+  one has its permissions, and before its first byte is open to nobody the
+  old one was not. Its owner is the process's, and another hard link of the
+  old file keeps the old content, as after `fs.writeBytes`.
+- A link is followed to the file it names. Below `App.uploads`' directory
+  the temporary file is made, and renamed, from the file's own directory
+  held open, so a parent replaced meanwhile takes neither out. A device, a
+  pipe, or what a link to nothing names, is written in place, as before.
+- While the body arrives, the directory holds the temporary file too, and
+  so does a listing that `App.files` shows of it.
+- A body that fails, or whose task is cancelled, takes its temporary file
+  with it. A process killed meanwhile leaves it, `.{name}.tondo-{process}-{count}`,
+  and nothing removes it. A process of the same number, as the first of a
+  container always is, would find its own names taken: it goes on to the
+  next count.
+- A body whose `Content-Length` is past its limit answers `413` before a
+  file is touched, which holds for a `PUT` to `App.uploads` too.
+
+Decision 487. A `PUT` to `App.uploads` still writes in the file itself, and
+one that is cut leaves there what arrived. A client resumes from the length
+that `HEAD` gives. With the old file kept until the new one is whole, that
+length would be the old one's: the client would join its tail to the old
+content, or, with an old file as long as the new one, believe that it had
+uploaded it, with no error. A loss that shows and can be resumed is better.
+An upload that must not lose the old file goes up under another name.

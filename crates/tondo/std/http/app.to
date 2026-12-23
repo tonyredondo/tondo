@@ -416,6 +416,11 @@ fn escaped(text: String): String {
 /// directory: a path with `..` is `403`, and one that a link would take out
 /// of it `404`. Both answer with the JSON of what they wrote, `201` for a
 /// new file.
+///
+/// A part of a form takes the place of a file that is there once it is
+/// whole. A `PUT` writes in the file itself, and one that is cut leaves in
+/// it what arrived, which `HEAD` tells: an upload that must not lose the
+/// file that is there goes up under another name.
 pub fn App.uploads(mut self, prefix: String, directory: String) {
     let pattern = "{prefix.removeSuffix("/")}/*path"
     self.route(

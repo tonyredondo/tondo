@@ -7,6 +7,7 @@
 //! out with ranges, so a download can resume, and uploads go to disk as they
 //! arrive.
 
+use super::confined::{Beside, Root};
 use super::http::{Failure, Source, blocking, runtime, socket, stream_of, strings, text, texts, wait};
 use super::native::{self, NativeObject};
 use super::net::{Polled, Wire};
@@ -15,10 +16,12 @@ use super::{ArrayHeader, Kept, Str, str_new};
 use crate::array_items;
 use crate::io::{Host, Mode, StreamObject};
 use bytes::{Buf, Bytes};
+use cap_std::fs::Dir;
 use http_body_util::{BodyExt, StreamBody};
 use hyper::body::{Frame, Incoming};
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
+use std::io::ErrorKind;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -431,6 +434,12 @@ impl Request {
             let idle = Idle { inner: body, idle: self.body_timeout, sleep: None, answering: self.answering.clone() };
             http_body_util::Limited::new(idle, limit)
         })
+    }
+
+    /// Whether the length the client gave the body is past its limit.
+    fn past_limit(&self) -> bool {
+        let limit = self.limit.load(std::sync::atomic::Ordering::Acquire) as u64;
+        lock(&self.body).as_ref().is_some_and(|body| hyper::body::Body::size_hint(body).lower() > limit)
     }
 
     /// Records a failure to read the body: past its limit, or another.
@@ -2176,6 +2185,15 @@ impl Disk {
         self.0 = Some(file);
         result
     }
+
+    /// Gives the file, whole now, the place of the one it was written
+    /// beside, when it was.
+    async fn place(self, beside: Option<Beside<Dir>>) -> std::io::Result<()> {
+        match (self.0, beside) {
+            (Some(file), Some(beside)) => blocking(false, move || beside.place(file)).await?,
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Responds with an embedded file (standard library 14.27) as with a file
@@ -2261,24 +2279,21 @@ fn respond_entity(r: &Request, mut extra: Vec<String>, entity: Entity, body: imp
     r.send(response(status, extra.iter().map(String::as_str), body(first, size)));
 }
 
-/// Writes the body to a file as it arrives, from `offset` on, which keeps
-/// the bytes before it: an upload that resumes. How many bytes the file
-/// has after, or -1 with the failure recorded.
+/// Writes the body to a file as it arrives, which takes the place of the
+/// one there once it is whole. How many bytes, or -1 with the failure
+/// recorded.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tondo_rt_http_save_body(object: *mut NativeObject, path: *const Str, offset: i64) -> i64 {
-    let r = request(object);
+pub unsafe extern "C" fn tondo_rt_http_save_body(object: *mut NativeObject, path: *const Str) -> i64 {
     let path = text(path);
-    // The path the program gave, as it gave it.
-    save(r, offset, r.take_body(), move |offset| {
-        make_folders(&path)?;
-        std::fs::OpenOptions::new().create(true).write(true).truncate(offset == 0).open(&path)
-    })
+    save_arriving(request(object), 0, move |_| whole(&path))
 }
 
-/// Writes the body, as `tondo_rt_http_save_body` does, to the file at
-/// `path` below the directory `root`, as `App.uploads` takes one: the path
-/// stays inside the directory (`confined.rs`), and one that would leave it
-/// fails as `outside`.
+/// Writes the body as it arrives to the file at `path` below the directory
+/// `root`, as `App.uploads` takes one, from `offset` on, which keeps the
+/// bytes before it: an upload that resumes. The path stays inside the
+/// directory (`confined.rs`), and one that would leave it fails as
+/// `outside`. How many bytes the file has after, or -1 with the failure
+/// recorded.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_http_save_body_below(
     object: *mut NativeObject,
@@ -2286,8 +2301,7 @@ pub unsafe extern "C" fn tondo_rt_http_save_body_below(
     path: *const Str,
     offset: i64,
 ) -> i64 {
-    let r = request(object);
-    save(r, offset, r.take_body(), below(text(root), text(path)))
+    save_arriving(request(object), offset, below(text(root), text(path)))
 }
 
 /// Writes the bytes that a middleware gave on for the body to a file. They
@@ -2345,24 +2359,69 @@ fn make_folders(path: &str) -> std::io::Result<()> {
 
 /// The directory `root`, which is made, held open, with the directories
 /// that `path` is in below it made too.
-fn folders_below(root: &str, path: &str) -> std::io::Result<super::confined::Root> {
+fn folders_below(root: &str, path: &str) -> std::io::Result<Root> {
     // The directory the program gave, made as it gave it.
     std::fs::create_dir_all(root)?;
-    let tree = super::confined::Root::open(root)?;
+    let tree = Root::open(root)?;
     if let Some(parent) = std::path::Path::new(path).parent().and_then(|parent| parent.to_str()) {
         tree.create_directories(parent)?;
     }
     Ok(tree)
 }
 
-/// Opens the file at `path` below the directory `root` to write it from an
-/// offset, whole from 0, with the directories it is in made.
-fn below(root: String, path: String) -> impl FnOnce(u64) -> std::io::Result<std::fs::File> + Send + 'static {
+/// The file that takes what arrives, and, when it takes the place of
+/// another only once it is whole, where it is until then: dropped before,
+/// as when the body fails or its task is cancelled, it goes, and the other
+/// stays as it was.
+type Landing = (std::fs::File, Option<Beside<Dir>>);
+
+/// Opens the file at `path` below the directory `root` to write in it from
+/// an offset, from 0 emptied, with the directories it is in made.
+fn below(root: String, path: String) -> impl FnOnce(u64) -> std::io::Result<Landing> + Send + 'static {
     move |offset| {
         let mut options = cap_std::fs::OpenOptions::new();
         options.create(true).write(true).truncate(offset == 0);
-        folders_below(&root, &path)?.open_file(&path, &options)
+        Ok((folders_below(&root, &path)?.open_file(&path, &options)?, None))
     }
+}
+
+/// A file that takes the place of the one at `path` below the directory
+/// `root` once it is whole, with the directories it is in made. The one
+/// there must be one that may be written.
+fn whole_below(root: &str, path: &str) -> std::io::Result<Landing> {
+    let tree = folders_below(root, path)?;
+    let mut options = cap_std::fs::OpenOptions::new();
+    match tree.open_file(path, options.write(true)) {
+        // A link to nothing: the file it names, which it may name.
+        Err(error) if error.kind() == ErrorKind::NotFound && tree.entry(path).is_ok() => {
+            return Ok((tree.open_file(path, options.create(true))?, None));
+        }
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    tree.beside(path).map(|(file, beside)| (file, Some(beside)))
+}
+
+/// `whole_below` for a path that the program gave, as it gave it, which may
+/// be that of a device or a pipe too: that one is written as it is.
+fn whole(path: &str) -> std::io::Result<Landing> {
+    make_folders(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    match options.write(true).open(path) {
+        Ok(there) if !there.metadata()?.is_file() => return Ok((there, None)),
+        Err(error) if error.kind() == ErrorKind::NotFound && std::fs::symlink_metadata(path).is_ok() => {
+            return Ok((options.create(true).open(path)?, None));
+        }
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    // The file a link names, not the link.
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
+    let name = real.file_name().ok_or(ErrorKind::InvalidInput)?;
+    let parent = real.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let directory = Dir::open_ambient_dir(parent, cap_std::ambient_authority())?;
+    let permissions = directory.metadata(name).ok().map(|found| found.permissions());
+    Beside::new(directory, name, permissions).map(|(file, beside)| (file, Some(beside)))
 }
 
 /// The kind of a failure to write a file: `outside` for a path that would
@@ -2383,13 +2442,24 @@ fn saved_as(r: &Request, saved: Option<std::io::Result<u64>>) -> i64 {
     -1
 }
 
+/// Writes the body that arrives as `save` does. One whose length says
+/// already that it is past its limit fails before a file is touched.
+fn save_arriving(r: &Request, offset: i64, open: impl FnOnce(u64) -> std::io::Result<Landing> + Send + 'static) -> i64 {
+    if r.past_limit() {
+        r.take_body();
+        r.answering.exceeded.store(true, std::sync::atomic::Ordering::Release);
+        return saved_as(r, Some(Err(ErrorKind::FileTooLarge.into())));
+    }
+    save(r, offset, r.take_body(), open)
+}
+
 /// Writes a body to the file `open` gives for an offset, from that offset
-/// on, as `tondo_rt_http_save_body` says.
+/// on. How many bytes the file has after, or -1 with the failure recorded.
 fn save<B>(
     r: &Request,
     offset: i64,
     body: Option<B>,
-    open: impl FnOnce(u64) -> std::io::Result<std::fs::File> + Send + 'static,
+    open: impl FnOnce(u64) -> std::io::Result<Landing> + Send + 'static,
 ) -> i64
 where
     B: hyper::body::Body<Data = Bytes, Error = Box<dyn std::error::Error + Send + Sync>> + Send + Unpin + 'static,
@@ -2399,7 +2469,7 @@ where
         let offset = u64::try_from(offset).unwrap_or(0);
         let opened = blocking(false, move || -> std::io::Result<_> {
             use std::io::Seek;
-            let mut file = open(offset)?;
+            let (mut file, beside) = open(offset)?;
             let length = file.metadata()?.len();
             if offset > length {
                 return Err(std::io::Error::other(format!(
@@ -2408,10 +2478,10 @@ where
             }
             file.set_len(offset)?;
             file.seek(std::io::SeekFrom::Start(offset))?;
-            Ok(file)
+            Ok((file, beside))
         })
         .await??;
-        let mut file = Disk(Some(opened));
+        let (mut file, beside) = (Disk(Some(opened.0)), opened.1);
         if let Some(mut body) = body {
             while let Some(frame) = body.frame().await {
                 let frame = frame.map_err(|error| {
@@ -2423,7 +2493,9 @@ where
                 }
             }
         }
-        file.run(|file| Ok(file.metadata()?.len())).await
+        let length = file.run(|file| Ok(file.metadata()?.len())).await?;
+        file.place(beside).await?;
+        Ok(length)
     });
     saved_as(r, saved)
 }
@@ -2625,18 +2697,12 @@ pub extern "C" fn tondo_rt_http_upload_read(
     }
 }
 
-/// Writes a part to a file as it arrives; how many bytes, or -1 with the
-/// failure recorded.
+/// Writes a part to a file as it arrives, which takes the place of the one
+/// there once it is whole; how many bytes, or -1 with the failure recorded.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_http_upload_save(object: *mut NativeObject, path: *const Str) -> i64 {
     let path = text(path);
-    // The path the program gave, as it gave it.
-    upload_save(object, move || {
-        if let Some(parent) = std::path::Path::new(&path).parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::File::create(&path)
-    })
+    upload_save(object, move || whole(&path))
 }
 
 /// Writes a part, as `tondo_rt_http_upload_save` does, to the file at
@@ -2649,20 +2715,17 @@ pub unsafe extern "C" fn tondo_rt_http_upload_save_below(
     root: *const Str,
     path: *const Str,
 ) -> i64 {
-    let open = below(text(root), text(path));
-    upload_save(object, move || open(0))
+    let (root, path) = (text(root), text(path));
+    upload_save(object, move || whole_below(&root, &path))
 }
 
 /// Writes a part to the file `open` gives, as `tondo_rt_http_upload_save`
 /// says.
-fn upload_save(
-    object: *mut NativeObject,
-    open: impl FnOnce() -> std::io::Result<std::fs::File> + Send + 'static,
-) -> i64 {
+fn upload_save(object: *mut NativeObject, open: impl FnOnce() -> std::io::Result<Landing> + Send + 'static) -> i64 {
     let Some(u) = native::get::<Upload>(object) else { return -1 };
     let field = lock(&u.field).take();
     let saved = wait(async move {
-        let created = blocking(false, open).await??;
+        let (created, beside) = blocking(false, open).await??;
         let (mut file, mut total) = (Disk(Some(created)), 0u64);
         if let Some(mut field) = field {
             while let Some(chunk) = field.chunk().await.map_err(std::io::Error::other)? {
@@ -2670,6 +2733,7 @@ fn upload_save(
                 file.run(move |file| std::io::Write::write_all(file, &chunk)).await?;
             }
         }
+        file.place(beside).await?;
         Ok::<u64, std::io::Error>(total)
     });
     match saved {

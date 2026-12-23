@@ -1093,8 +1093,8 @@ pub fn reaching(source: &str, reaches: impl Fn(&str) -> bool) -> Vec<(String, us
 /// `std::fs` or `tokio::fs`, a `File` opened or created by its path, std's
 /// `OpenOptions`, a path's `canonicalize()`, `exists()`, `read_dir()`,
 /// `read_link()`, `symlink_metadata()` or `try_exists()`, a function of the
-/// runtime that takes such a path for its caller, `fs::replace` and
-/// `make_folders`, or an import of `std::fs` or `tokio::fs`, which would
+/// runtime that takes such a path for its caller, `fs::replace`,
+/// `make_folders` and `whole`, or an import of `std::fs` or `tokio::fs`, which would
 /// hide such a call's name. A path's
 /// `metadata()`, `is_file()` and `is_dir()` have the names of an open
 /// file's and a metadata's, which do not, and are not told apart.
@@ -1103,10 +1103,10 @@ pub fn rust_reaches(code: &str) -> bool {
         rest.starts_with(|c: char| c.is_ascii_lowercase())
             || rest.starts_with("File::")
             || rest.starts_with("OpenOptions")
-    }) || ["tokio::fs", "use std::fs", "File::open(", "File::create(", "fs::replace("]
+    }) || ["tokio::fs", "use std::fs", "File::open(", "File::create(", "fs::replace(", "open_ambient_dir("]
         .iter()
         .any(|name| called(code, name, |_| true))
-        || called(code, "make_folders(", |rest| rest.starts_with('&'))
+        || ["make_folders(", "whole("].iter().any(|name| called(code, name, |rest| rest.starts_with('&')))
         || [".canonicalize()", ".exists()", ".read_dir()", ".read_link()", ".symlink_metadata()", ".try_exists()"]
             .iter()
             .any(|method| code.contains(method))

@@ -2260,7 +2260,7 @@ pub const NATIVES: &[Native] = {
         http("respondFile", &[Object, Strings, String, String], String, "tondo_rt_http_respond_file"),
         http("respondBelow", &[Object, Strings, Strings, String], String, "tondo_rt_http_respond_below"),
         http("respondBytes", &[Object, Strings, String, Bytes, String], Unit, "tondo_rt_http_respond_bytes"),
-        http("saveBody", &[Object, String, Int], Int, "tondo_rt_http_save_body"),
+        http("saveBody", &[Object, String], Int, "tondo_rt_http_save_body"),
         http("saveBodyBelow", &[Object, String, String, Int], Int, "tondo_rt_http_save_body_below"),
         http("saveGiven", &[Object, String, Bytes], Int, "tondo_rt_http_save_given"),
         http("saveGivenBelow", &[Object, String, String, Int, Bytes], Int, "tondo_rt_http_save_given_below"),

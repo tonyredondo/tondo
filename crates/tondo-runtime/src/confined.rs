@@ -14,7 +14,8 @@
 //! is the table of places every user of this file is held to.
 
 use cap_fs_ext::DirExt as _;
-use cap_std::fs::{Dir, Metadata, OpenOptions, OpenOptionsExt, Permissions};
+use cap_std::fs::{Dir, Metadata, OpenOptions, OpenOptionsExt, Permissions, PermissionsExt};
+use std::borrow::Borrow;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Component, Path};
@@ -99,11 +100,19 @@ impl Root {
         }
     }
 
-    /// Writes the file at `relative` through a temporary file beside it,
-    /// `.{name}.tondo-{process}-{count}`, and a rename, so that a reader sees
-    /// it whole or not at all: the file a link names, when it is a link,
-    /// keeping the permissions of the one it replaces.
+    /// Writes the file at `relative` through a temporary file beside it
+    /// (`Beside`), so that a reader sees it whole or not at all: the file a
+    /// link names, when it is a link, keeping the permissions of the one it
+    /// replaces.
     pub fn write_atomically(&self, relative: &str, data: &[u8]) -> io::Result<()> {
+        let (mut file, beside) = self.beside(relative)?;
+        io::Write::write_all(&mut file, data)?;
+        beside.place(file)
+    }
+
+    /// A temporary file to write what the file at `relative` is to have, as
+    /// `write_atomically` does, for who has its bytes a piece at a time.
+    pub fn beside(&self, relative: &str) -> io::Result<(std::fs::File, Beside<Dir>)> {
         let real = match self.dir.canonicalize(at(relative)) {
             Ok(real) => real,
             Err(error) if error.kind() == io::ErrorKind::NotFound => at(relative).to_path_buf(),
@@ -115,7 +124,7 @@ impl Root {
             _ => self.dir.try_clone()?,
         };
         let permissions = parent.metadata(name).ok().map(|found| found.permissions());
-        write_beside(&parent, name, data, permissions)
+        Beside::new(parent, name, permissions)
     }
 
     /// The directory at `relative`, each step of it made when missing and
@@ -177,28 +186,72 @@ pub enum Unlinked {
     Failed(io::Error),
 }
 
-/// Writes `name` in `directory` through a temporary file beside it,
-/// `.{name}.tondo-{process}-{count}`, given `permissions` before its first
-/// byte, and a rename over the name, which replaces what is there, a link
-/// too, rather than write through it.
-pub fn write_beside(directory: &Dir, name: &OsStr, data: &[u8], permissions: Option<Permissions>) -> io::Result<()> {
-    let temporary = temporary_name(name);
-    let written = (|| {
-        let mut file = directory.open_with(&temporary, OpenOptions::new().write(true).create_new(true))?;
-        if let Some(permissions) = permissions {
-            file.set_permissions(permissions)?;
+/// A temporary file beside the one it is to be, `.{name}.tondo-{process}-{count}`,
+/// which `place` gives the name. One dropped before that is removed.
+pub struct Beside<D: Borrow<Dir>> {
+    directory: D,
+    name: OsString,
+    /// None once it has the name.
+    temporary: Option<OsString>,
+}
+
+impl<D: Borrow<Dir>> Beside<D> {
+    /// The file for `name` in `directory`, given `permissions` before its
+    /// first byte.
+    pub fn new(directory: D, name: &OsStr, permissions: Option<Permissions>) -> io::Result<(std::fs::File, Self)> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        // Never open to more than the file replaced, not even while empty.
+        if let Some(permissions) = &permissions {
+            options.mode(permissions.mode() & 0o777);
         }
-        io::Write::write_all(&mut file, data)?;
-        io::Write::flush(&mut file)?;
+        loop {
+            let temporary = temporary_name(name);
+            match directory.borrow().open_with(&temporary, &options) {
+                Ok(file) => {
+                    let beside = Beside { directory, name: name.to_os_string(), temporary: Some(temporary) };
+                    if let Some(permissions) = permissions {
+                        file.set_permissions(permissions)?;
+                    }
+                    return Ok((file.into_std(), beside));
+                }
+                // One that a process of the same number left as it died, as
+                // the first of a container always is: the next count.
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Gives `file`, which `new` made and is now whole, its name, replacing
+    /// what is there, a link too, rather than write through it.
+    pub fn place(mut self, file: std::fs::File) -> io::Result<()> {
         // Closed before it takes the name: inotify tells a close under the
         // name the file has then, as one more change of it.
         drop(file);
-        directory.rename(&temporary, directory, name)
-    })();
-    if written.is_err() {
-        let _ = directory.remove_file(&temporary);
+        if let Some(temporary) = &self.temporary {
+            let directory = self.directory.borrow();
+            directory.rename(temporary, directory, &self.name)?;
+        }
+        self.temporary = None;
+        Ok(())
     }
-    written
+}
+
+impl<D: Borrow<Dir>> Drop for Beside<D> {
+    fn drop(&mut self) {
+        if let Some(temporary) = self.temporary.take() {
+            let _ = self.directory.borrow().remove_file(temporary);
+        }
+    }
+}
+
+/// Writes `name` in `directory` through a temporary file beside it
+/// (`Beside`), given `permissions` before its first byte.
+pub fn write_beside(directory: &Dir, name: &OsStr, data: &[u8], permissions: Option<Permissions>) -> io::Result<()> {
+    let (mut file, beside) = Beside::new(directory, name, permissions)?;
+    io::Write::write_all(&mut file, data)?;
+    beside.place(file)
 }
 
 /// Whether a failure of a `Root` is a path that would leave it, which the
@@ -351,6 +404,26 @@ mod tests {
         seen.none();
         assert_eq!(Outside::take(&layout), before);
         assert!(confinement::no_temporary_files(&layout.root), "a write left its temporary file");
+    }
+
+    #[test]
+    fn a_temporary_file_that_a_process_left_stops_no_write() {
+        let layout = laid_out("left");
+        let root = Root::open(&layout.root).unwrap();
+        // The names that this process's next writes would use, as another
+        // of its number left them.
+        let next = super::temporary_name("new.txt".as_ref()).into_string().unwrap();
+        let (stem, count) = next.rsplit_once('-').unwrap();
+        let count: usize = count.parse().unwrap();
+        let left: Vec<_> = (count + 1..count + 50).map(|n| layout.root.join(format!("{stem}-{n}"))).collect();
+        for path in &left {
+            std::fs::write(path, "left").unwrap();
+        }
+        root.write_atomically("new.txt", b"written\n").unwrap();
+        assert_eq!(std::fs::read_to_string(layout.root.join("new.txt")).unwrap(), "written\n");
+        for path in &left {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), "left");
+        }
     }
 
     /// What a write gave: the text of the place the table says it lands in,

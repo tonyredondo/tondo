@@ -121,7 +121,9 @@ fn find(id: Int): User? {
   `tags: Array[String]?`; a missing or unreadable one is a 400 that names
   the parameter. A multipart form reads the same way, each file into a
   field of type `http.UploadedFile`, in memory; `request.uploads()` reads
-  its parts one by one, for files too large for memory.
+  its parts one by one, for files too large for memory. `saveTo(path)`, of
+  the request or of a part, writes it to a file as it arrives, and a file
+  that is there stays as it was until the new one is whole.
 - A body is read once, as it arrives: a middleware that reads it gives it
   on with `next(request.withBody(bytes))`, and the handler reads it again.
 - A middleware reads and changes the reply: `reply.status()`,
