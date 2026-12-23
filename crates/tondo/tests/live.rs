@@ -1060,6 +1060,57 @@ fn a_union_an_earlier_tondo_did_not_describe_is_not_converted() {
     server.stop();
 }
 
+/// An enum whose variant is renamed by the edit that gives a field of what
+/// it carries another type.
+const CARRIED: &str = r#"import std.console
+
+type In = { q: Int, n: Int }
+
+enum Step {
+    Doing(In)
+    Done
+}
+
+fn seen(step: Step): String {
+    match step {
+        Doing(inside) => "doing {inside.n} <{inside.q}>"
+        Done => "done"
+    }
+}
+
+let step = Step.Doing(In { q: 42, n: 7 })
+for {
+    match console.readLine() {
+        some(line) => console.println("v1 {line} {seen(step)}")
+        none => break
+    }
+}
+"#;
+
+/// Finding which variant is which leaves nothing unsaid of what converting
+/// does to the values they carry.
+#[test]
+fn what_a_renamed_variant_carries_says_what_it_loses() {
+    let dir = dir("live_carried");
+    let file = dir.join("carried.to");
+    std::fs::write(&file, CARRIED).unwrap();
+    let mut server = Running::start(&dir, &["run", "carried.to", "--live"]);
+    assert_eq!(server.answer("a"), "v1 a doing 7 <42>");
+    edit(&file, "type In = { q: Int", "type In = { q: String");
+    edit(&file, "In { q: 42", "In { q: \"x\"");
+    edit(&file, "    Doing(In)", "    Going(In)");
+    edit(&file, "        Doing(inside)", "        Going(inside)");
+    edit(&file, "Step.Doing", "Step.Going");
+    edit(&file, "\"v1 {line}", "\"v2 {line}");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && said.contains("`Step.Doing` is `Going` now"), "{said}");
+    assert!(said.contains("`In.q` has another type: values alive get \"\""), "{said}");
+    // The frame waits for the line in the old code, and then moves.
+    assert_eq!(server.answer("b"), "v1 b doing 7 <>");
+    assert_eq!(server.answer("c"), "v2 c doing 7 <>");
+    server.stop();
+}
+
 /// Values with identity inside others', and an edit that takes them out.
 const REFS_INSIDE: &str = r#"import std.console
 import std.sync

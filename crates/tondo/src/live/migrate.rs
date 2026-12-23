@@ -638,10 +638,13 @@ impl Plan<'_> {
                 fate => fate,
             },
             (AdtKind::Enum(from), AdtKind::Enum(to)) => {
-                // Trying pairs says nothing; the pairs chosen do.
-                let notes = std::mem::take(&mut self.notes);
+                // Trying pairs says nothing and leaves nothing checked, so
+                // that the pairs chosen say what becomes of their values.
+                let tried = (self.notes.len(), self.checked.clone(), self.trail.len());
                 let found = targets(&from, &to, &mut |a, b| self.payload(name, a, b).kept());
-                self.notes = notes;
+                self.notes.truncate(tried.0);
+                self.checked = tried.1;
+                self.trail.truncate(tried.2);
                 let mut fate = Fate::Converts;
                 for (variant, target) in from.iter().zip(found) {
                     let shown = format!("`{name}.{}`", variant.name);
