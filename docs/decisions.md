@@ -16148,12 +16148,17 @@ wait ends and its `defer`s run.
 
 - The count goes with the socket and not with the task that answered the
   request, which ends at the upgrade.
+- The count goes too as any other answer than the upgrade is sent, from a
+  plain route or from a middleware that refuses after `next`, whoever keeps
+  the request. The task that would talk ends as the reply with the WebSocket
+  is dropped, where it waited 30 seconds for a socket that never came.
 - An idle WebSocket held `stop` for its whole grace, as nothing told its
   handler that the server goes: "A server that stops tells the handlers of its
   WebSockets", below, does.
 
 `http_stop_websocket.to` stops a server with a handler that ends within the
-grace, and with one that does not.
+grace, and with one that does not. `http_stop_websocket_refused.to` stops one
+that answered otherwise, with its requests kept.
 
 ## `tondo blocked` lists every wait for something of the program's
 

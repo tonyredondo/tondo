@@ -289,37 +289,33 @@ pub fn App.websocket(mut self, path: String, handler: fn(Request, WebSocket): !H
         (request) {
             // Started here, inside the middleware, it keeps their contexts,
             // and talks once the connection is upgraded.
-            let handoff = __sync.Mutex(Handoff { socket: none, given: false })
-            spawn detached talk(request, handoff, handler)
+            let (talks, upgraded) = channel[WebSocket](1)
+            spawn detached talk(request, upgraded, handler)
+            let handoff = __sync.Mutex(Handoff { talks })
             Reply { code: 101, headerList: [], payload: Payload.Socket(handoff) }
         },
     )
 }
 
-/// The socket of an upgrade, once the reply went out.
+/// Where the socket of an upgrade goes, once the reply went out. It ends
+/// with the reply, as when a middleware answers another instead.
 type Handoff = {
-    socket: WebSocket?
-    given: Bool
+    talks: Sender[WebSocket]
 }
 
 fn talk(
     request: Request,
-    handoff: __sync.Mutex[Handoff],
+    upgraded: Receiver[WebSocket],
     handler: fn(Request, WebSocket): !HttpError,
 ) {
-    // A middleware that answered instead never upgrades: the wait ends.
-    let upgraded =
-        within __time.seconds(30) {
-            handoff.updateWhen(pending => pending.given, pending => pending.socket)
-        }
-    match upgraded {
-        ok(some(socket)) => {
+    match upgraded.receive() {
+        some(socket) => {
             // The server's `stop` waits for the handler, whatever ends it.
             httpNative.webSocketServing(socket.native)
             defer httpNative.webSocketServed(socket.native)
             _ = handler(request, socket)
             _ = socket.close()
         }
-        _ => {}
+        none => {}
     }
 }

@@ -391,7 +391,8 @@ struct Request {
     body_timeout: std::time::Duration,
     reply: Mutex<Option<oneshot::Sender<hyper::Response<Body>>>>,
     /// The connection to be, of a request for a WebSocket, which the server
-    /// counts from here: the one that brought it ends at the upgrade.
+    /// counts from here until another answer: the one that brought it ends at
+    /// the upgrade.
     upgrade: Mutex<Option<(hyper::upgrade::OnUpgrade, Counted)>>,
     answering: Arc<Answering>,
     /// Whether the task that took it answers it itself.
@@ -444,6 +445,9 @@ impl Request {
     }
 
     fn send(&self, response: hyper::Response<Body>) {
+        // Answered otherwise than by `accept_websocket`, which took this, it
+        // opens no WebSocket for the server to wait for, whoever keeps it.
+        drop(lock(&self.upgrade).take());
         self.answering.sent.store(response.status().as_u16(), std::sync::atomic::Ordering::SeqCst);
         if let Some(reply) = lock(&self.reply).take() {
             let _ = reply.send(response);
