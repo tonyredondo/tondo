@@ -16892,3 +16892,35 @@ hangs them.
 This replaces "Cancellation cannot interrupt SQLite's own calls" of "A
 transaction lends its connection for one callback". sql_interrupt.to holds
 each case, and two tests of the runtime hold the request to its own run.
+
+## A text that fails leaves no transaction in the pool
+
+`db.execute("BEGIN; ...; COMMIT")` outside `transaction` that failed in the
+middle gave its connection back with the transaction open. In SQLite and
+MySQL the next writes of anyone answered well and nobody else saw them. In
+SQLite `transaction` then failed, and in MySQL its `BEGIN` committed what the
+text had left. In PostgreSQL the connection refused every statement from
+then on. A run that began with no transaction open, fails and ends with one
+now rolls it back before the connection goes back, and its error arrives as it
+is. One that does what it was asked and leaves a transaction open means it,
+and one that fails in a transaction opened before leaves it to who opened it.
+If the rollback fails the error is a `Connection`, so the pool closes the
+connection.
+
+- SQLite says before and after each run whether a transaction is open, and
+  the rollback is part of the run, stopped or failed (decision 481 above).
+- PostgreSQL says it after each text. The rollback is a round trip, only
+  when there is something to undo.
+- MySQL says nothing with an error, and one statement is enough to leave a
+  transaction open: a `CALL` whose procedure begins one and fails. So each
+  statement that the server refuses outside a transaction is followed by a
+  `ROLLBACK`, which is a round trip, and undoing nothing costs the same as
+  asking. The driver keeps from the last status whether one was open before.
+  Reading the text for a `CALL` would save the trip, and a comment or a
+  string would fool it.
+
+A statement that does what it was asked pays no round trip in any of them.
+Middleware does not see the rollback, which is no statement of the program.
+
+sql_text_fails.to holds SQLite's, sql_tx_mysql.to MySQL's, with what the
+server receives, and `tests/sql.rs` both servers'.

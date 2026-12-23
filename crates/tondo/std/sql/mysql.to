@@ -351,7 +351,34 @@ fn MySql.command(self, code: Int, body: Array[Byte]): !SqlError {
 }
 
 fn MySql.run(self, statement: Statement): Outcome ! SqlError {
-    self.said.set(0)
+    // An error has no status, so what was open before is kept until a
+    // result says otherwise.
+    let alone = self.said.update(
+        (said) {
+            said = said & SaidOpen
+            said == 0
+        },
+    )
+    match self.perform(statement) {
+        ok(outcome) => outcome
+        err(error) => {
+            // A text that began a transaction may have failed in it, and so
+            // may the one statement that calls a procedure. The server says
+            // neither: undoing nothing costs the same as asking.
+            if alone and self.said.get() & SaidError != 0 {
+                fail error.undone(self.rollback())
+            }
+            fail error
+        }
+    }
+}
+
+fn MySql.rollback(self): Outcome ! SqlError {
+    self.command(3, "ROLLBACK".bytes())?
+    self.result(none)?.1
+}
+
+fn MySql.perform(self, statement: Statement): Outcome ! SqlError {
     // Without parameters, a statement that writes may be several, as a
     // migration is: COM_QUERY runs them.
     if statement.parameters.isEmpty() and not statement.operation.reads() {

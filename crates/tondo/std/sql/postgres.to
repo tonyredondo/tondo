@@ -297,6 +297,7 @@ fn Postgres.settle(self): !SqlError {
 }
 
 fn Postgres.simple(self, statement: Statement): Outcome ! SqlError {
+    let alone = self.idle.get()
     self.wire.send(framed('Q', cstring(statement.text)))?
     var affected = 0
     var failure: SqlError? = none
@@ -332,6 +333,14 @@ fn Postgres.simple(self, statement: Statement): Outcome ! SqlError {
             'Z' => {
                 self.idle.set(body.get(0) == Byte(UInt8.wrapping('I'.code())))
                 match failure {
+                    some(error) if alone and not self.idle.get() => {
+                        // The text began a transaction and failed in it.
+                        let undo = statement with {
+                            text: "ROLLBACK"
+                            operation: Operation.Rollback
+                        }
+                        fail error.undone(self.simple(undo))
+                    }
                     some(error) => fail error
                     none => return Outcome { columns: [], rows: [], affected, lastId: none }
                 }

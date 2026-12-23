@@ -620,7 +620,9 @@ it, change it or refuse it. The first added is the outermost.
 pub fn Database.execute(self, query: Query): Done ! SqlError
 ```
 
-Runs a statement that writes, and says what it changed.
+Runs a statement that writes, and says what it changed. If a text of
+several fails inside a transaction that it began, the transaction is
+rolled back. `transaction` is the way to make changes that go together.
 
 #### Database.query
 

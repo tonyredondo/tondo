@@ -3,6 +3,8 @@
 // here: a definition, a COMMIT and a deadlock end the transaction of a
 // callback, seen with the statement or asked with a ping, which is sent only
 // before something that depends on it and that middleware does not see.
+// Outside a transaction, what a text that fails may have left open is
+// undone before its connection goes back to the pool.
 import std.net
 import std.sql
 import std.sync
@@ -79,6 +81,7 @@ fn serve(server: Server, stream: net.Stream, unanswered: sync.Mutex[Sender[Unit]
     stream.writeBytes(framed(2, accepted(2)))?
     var open = 0
     var silent = false
+    var stuck = false
     for {
         let command = received(stream)?
         let code = Int(command.get(0) ?? Byte(1u8))
@@ -104,7 +107,16 @@ fn serve(server: Server, stream: net.Stream, unanswered: sync.Mutex[Sender[Unit]
             match part {
                 "BEGIN" => open = 1
                 "COMMIT" => open = 0
+                "ROLLBACK" if stuck => failure = refusal(1399, "not now")
                 "ROLLBACK" => open = 0
+                "CALL" => {
+                    open = 1
+                    failure = refusal(1062, "duplicate")
+                }
+                "STUCK" => {
+                    stuck = true
+                    failure = refusal(1062, "duplicate")
+                }
                 "CREATE" => open = 0
                 "CREATE AGAIN" => {
                     open = 0
@@ -313,6 +325,34 @@ fn main(): !(net.NetError | sql.SqlError) {
         ["BEGIN", "SILENCE", "ping", "open", "AFTER"],
         ["BEGIN", "SILENCE", "INSERT", "ROLLBACK", "AFTER"],
     )
+
+    // Outside a transaction, a text that fails is undone at once, as the
+    // server does not say if it left one open. What is done adds nothing,
+    // and one opened on purpose stays.
+    for text in ["BEGIN; TWICE", "COMMIT; BEGIN; TWICE", "CALL", "TWICE"] {
+        match db.execute(sql.raw(text)) {
+            ok(_) => panic("{text} was done")
+            err(error) => assert(error.kind == sql.ErrorKind.Unique, "{error}")
+        }
+        expect([text, "ROLLBACK"], [text])
+    }
+    _ = db.execute("INSERT")?
+    _ = db.execute("BEGIN")?
+    assert(db.execute("TWICE").isErr() and db.execute("TWICE").isErr())
+    _ = db.execute("COMMIT")?
+    let kept = ["INSERT", "BEGIN", "TWICE", "TWICE", "COMMIT"]
+    expect(kept, kept)
+
+    // One that cannot be undone ends with its connection.
+    match db.execute("STUCK") {
+        ok(_) => panic("STUCK was done")
+        err(error) => assert(
+            error.kind == sql.ErrorKind.Connection and error.message == "duplicate",
+            "{error}",
+        )
+    }
+    _ = db.execute("AFTER")?
+    expect(["STUCK", "ROLLBACK", "open", "AFTER"], ["STUCK", "AFTER"])
 
     db.close()
     server.listener.close()

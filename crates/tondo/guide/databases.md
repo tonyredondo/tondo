@@ -103,6 +103,10 @@ fn transfer(db: sql.Database, from: Int, to: Int, amount: Int): !sql.SqlError {
   `Conflict`, and run the whole transaction again.
 - Do not write `BEGIN` or `START TRANSACTION` in the closure: MySQL commits
   what came before it, and no error says so. Use `tx.transaction(...)`.
+- Outside `transaction`, a text that writes its own `BEGIN` and fails after
+  it is rolled back. One that ends well without its `COMMIT` leaves the
+  transaction open on a connection of the pool, for whoever comes next:
+  write `db.transaction(...)` instead.
 - If middleware fails after a confirmed commit, the error keeps its kind
   and says that the transaction was committed. Do not retry it.
 - `migrate(files)` applies the `.sql` files of a tree in the order of

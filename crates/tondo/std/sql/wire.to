@@ -72,6 +72,15 @@ fn lost(why: String): SqlError {
     SqlError.of(ErrorKind.Connection, why)
 }
 
+/// The error of a text, once the transaction it began and left was undone.
+/// If that failed, the connection is lost, and the pool closes it.
+fn SqlError.undone(self, rollback: Outcome ! SqlError): SqlError {
+    match rollback {
+        ok(_) => self
+        err(_) => self with { kind: ErrorKind.Connection }
+    }
+}
+
 /// The integer of `count` bytes at `at`, the most significant first, with
 /// its sign: a length of -1 is a null.
 fn bigEndian(bytes: Array[Byte], at: Int, count: Int): Int {

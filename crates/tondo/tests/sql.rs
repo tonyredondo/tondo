@@ -346,6 +346,78 @@ fn main(): !sql.SqlError {
 }
 "#;
 
+/// A text that fails in a transaction of its own, on a pool of one: who has
+/// the connection next finds none open, on the same connection.
+const FAILS: &str = r#"
+import std.env
+import std.sql
+
+fn rows(db: sql.Database): Array[Int] ! sql.SqlError {
+    db.query[Int]("SELECT v FROM fails ORDER BY v")?
+}
+
+fn main(): !sql.SqlError {
+    let url = env.get("DATABASE_URL") ?? ""
+    let postgres = url.startsWith("postgres")
+    let db = sql.open(url, connections: 1)?
+    let other = sql.open(url, connections: 1)?
+    _ = db.execute("DROP TABLE IF EXISTS fails")?
+    _ = db.execute("CREATE TABLE fails (v INT PRIMARY KEY)")?
+    _ = db.execute("CREATE TEMPORARY TABLE mine (v INT)")?
+    var texts: Array[(sql.Query, Array[Int])] = [
+        ("BEGIN; INSERT INTO fails VALUES (1); INSERT INTO fails VALUES (1); COMMIT", []),
+        ("START TRANSACTION; INSERT INTO fails VALUES (1); SELECT nothing FROM fails; COMMIT", []),
+        ("BEGIN; INSERT INTO fails VALUES (1); COMMIT; BEGIN; INSERT INTO fails VALUES (2); INSERT INTO fails VALUES (2)", [1]),
+        ("INSERT INTO fails VALUES (NULL)", []),
+    ]
+    if not postgres {
+        // The server gives only the error of what a procedure began.
+        _ = db.execute("DROP PROCEDURE IF EXISTS opens")?
+        _ = db.execute("CREATE PROCEDURE opens(n INT) BEGIN START TRANSACTION; INSERT INTO fails VALUES (n); INSERT INTO fails VALUES (n); COMMIT; END")?
+        texts.push(("CALL opens(1)", []))
+        texts.push(("CALL opens({1})", []))
+    }
+    for (index, (text, stays)) in texts.iter().enumerate() {
+        match db.execute(text) {
+            ok(_) => panic("text {index} was done")
+            err(error) => assert(error.kind != sql.ErrorKind.Connection, "{error}")
+        }
+        _ = db.execute("INSERT INTO fails VALUES (10)")?
+        assert(rows(other)? == stays.concat([10]), "{index}: {rows(other)?}")
+        db.transaction((tx): !sql.SqlError { _ = tx.execute("DELETE FROM fails")? })?
+        assert(rows(other)? == [], "{index}: {rows(other)?}")
+    }
+    // One left open by a text that did all it was asked stays, also when it
+    // was a procedure, and a later failure does not undo it.
+    var leaves: Array[sql.Query] = ["BEGIN; INSERT INTO fails VALUES (1)"]
+    if not postgres {
+        _ = db.execute("DROP PROCEDURE IF EXISTS leaves")?
+        _ = db.execute("CREATE PROCEDURE leaves(n INT) BEGIN START TRANSACTION; INSERT INTO fails VALUES (n); END")?
+        leaves.push("CALL leaves(1)")
+        leaves.push("CALL leaves({1})")
+    }
+    for text in leaves {
+        _ = db.execute(text)?
+        assert(rows(db)? == [1] and rows(other)? == [])
+        if not postgres {
+            assert(db.execute("INSERT INTO fails VALUES (1)").isErr())
+            assert(db.execute("INSERT INTO fails VALUES ({1})").isErr())
+        }
+        _ = db.execute("COMMIT")?
+        assert(rows(other)? == [1])
+        _ = db.execute("DELETE FROM fails")?
+    }
+    assert(db.queryOne[Int]("SELECT count(*) FROM mine")? == 0)
+    _ = db.execute("DROP TABLE fails")?
+    if not postgres {
+        _ = db.execute("DROP PROCEDURE opens")?
+        _ = db.execute("DROP PROCEDURE leaves")?
+    }
+    other.close()
+    db.close()
+}
+"#;
+
 /// The waits of a rollback, with a clock that moves only when told. Once
 /// `settle` returns, every task waits: a cancellation, or a second, comes
 /// after the rollback started to wait for its answer.
@@ -764,10 +836,12 @@ fn check(name: &str, variable: &str, program: &str, expected: &str) {
 fn postgres() {
     check("postgres", "TONDO_TEST_POSTGRES", PROGRAM, EXPECTED);
     check("postgres-ends", "TONDO_TEST_POSTGRES", ENDS, "");
+    check("postgres-fails", "TONDO_TEST_POSTGRES", FAILS, "");
 }
 
 #[test]
 fn mysql() {
     check("mysql", "TONDO_TEST_MYSQL", PROGRAM, EXPECTED);
     check("mysql-ends", "TONDO_TEST_MYSQL", ENDS, "");
+    check("mysql-fails", "TONDO_TEST_MYSQL", FAILS, "");
 }
