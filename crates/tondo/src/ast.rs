@@ -475,6 +475,8 @@ pub enum Mode {
 }
 
 impl Mode {
+    pub const ALL: [Mode; 4] = [Mode::Value, Mode::Ref, Mode::Mut, Mode::Var];
+
     pub fn keyword(self) -> &'static str {
         match self {
             Mode::Value => "",

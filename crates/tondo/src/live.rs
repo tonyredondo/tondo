@@ -537,9 +537,15 @@ pub(crate) fn describe(
         TyKind::Map(k, v) => json!({ "map": keys(&[k, v], out) }),
         TyKind::Result(a, b) => json!({ "result": keys(&[a, b], out) }),
         TyKind::Tuple(items) => json!({ "tuple": keys(&items, out) }),
-        // What a patch does not rebuild: scalars, which do not change, and
-        // values with identity or code.
+        TyKind::Union(items) => json!({ "union": keys(&items, out) }),
+        TyKind::Fn(params, result, variadic, modes, is_unsafe) => {
+            let modes: Vec<&str> = modes.iter().map(|mode| mode.keyword()).collect();
+            let (params, result) = (keys(&params, out), keys(&[result], out));
+            json!({ "fn": params, "result": result[0], "modes": modes, "variadic": variadic, "unsafe": is_unsafe })
+        }
         TyKind::Handle(handle, state) => json!({ "handle": handle.name(), "of": keys(&[state], out) }),
+        // What a patch does not rebuild: scalars, which do not change, and
+        // what `unsafe` code handles.
         _ => json!({ "other": types.display(ty) }),
     };
     out.insert(key.clone(), described);

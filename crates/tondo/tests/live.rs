@@ -902,6 +902,164 @@ fn a_reload_is_refused_when_what_a_ref_holds_is_not_rebuilt() {
     server.stop();
 }
 
+/// Unions and function values of a type that changes.
+const MEMBERS: &str = r#"import std.console
+import std.sync
+
+type In = { q: Int }
+
+type State = {
+    n: Int
+    value: In | String
+    maybe: (Int | In)?
+    each: Array[fn(In): Int]
+}
+
+context Work = {
+    value: In | String = In { q: 41 }
+}
+
+fn twice(value: In): Int {
+    value.q * 2
+}
+
+fn shown(value: In | String): String {
+    match value {
+        In(inside) => "In {inside.q}"
+        String(text) => text
+    }
+}
+
+fn seen(state: State): String {
+    let maybe = match state.maybe {
+        some(Int(n)) => "{n}"
+        some(In(inside)) => "In {inside.q}"
+        none => "none"
+    }
+    "{state.n} {shown(state.value)} {maybe} {state.each.length()}"
+}
+
+fn total(all: Array[State]): Int {
+    all.length()
+}
+
+let shared = sync.Mutex(State { n: 7, value: In { q: 42 }, maybe: In { q: 43 }, each: [] })
+_ = total([shared.get()])
+for {
+    match console.readLine() {
+        some(line) => {
+            if line == "add" {
+                shared.update((s) {
+                    s.each.push(twice)
+                })
+            }
+            let all = "{seen(shared.get())} | {shown(Work.value)}"
+            console.println("v1 {line} {all}")
+        }
+        none => break
+    }
+}
+"#;
+
+/// A union's value converts by its member, wherever it is; and a function
+/// made before the reload that takes a type that changed is the old one's,
+/// so that a reload whose `Mutex` holds one is refused.
+#[test]
+fn a_union_converts_by_its_member_and_a_function_of_an_old_type_does_not() {
+    let dir = dir("live_members");
+    let file = dir.join("members.to");
+    std::fs::write(&file, MEMBERS).unwrap();
+    let mut server = Running::start(&dir, &["run", "members.to", "--live"]);
+    assert_eq!(server.answer("a"), "v1 a 7 In 42 In 43 0 | In 41");
+    edit(&file, "type In = { q: Int }", "type In = { tags: Array[Int] = [5], q: Int }");
+    edit(&file, "\"v1 {line}", "\"v2 {line}");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && said.contains("`In.tags` is new: values alive get its default"), "{said}");
+    assert_eq!(server.answer("b"), "v2 b 7 In 42 In 43 0 | In 41");
+    // A member that goes is lost only by a value of it: here, none is.
+    edit(&file, "maybe: (Int | In)?", "maybe: (In | Bool)?");
+    edit(&file, "some(Int(n)) => \"{n}\"", "some(Bool(b)) => \"{b}\"");
+    edit(&file, "\"v2 {line}", "\"v3 {line}");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && said.contains("`State.maybe` is `(Bool | In)?` now"), "{said}");
+    assert_eq!(server.answer("c"), "v3 c 7 In 42 In 43 0 | In 41");
+    // And here one is.
+    edit(&file, "value: In | String\n    maybe", "value: Int | String\n    maybe");
+    edit(&file, "{shown(state.value)}", "{state.n}");
+    edit(&file, "State { n: 7, value: In { q: 42 }", "State { n: 7, value: 42");
+    edit(&file, "\"v3 {line}", "\"v4 {line}");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(!done && said.contains("`In` is no member of `Int | String` now"), "{said}");
+    assert_eq!(server.answer("d"), "v3 d 7 In 42 In 43 0 | In 41");
+    edit(&file, "value: Int | String\n    maybe", "value: In | String\n    maybe");
+    edit(&file, "State { n: 7, value: 42", "State { n: 7, value: In { q: 42 }");
+    // The function in the array is of the old `In`.
+    assert_eq!(server.answer("add"), "v3 add 7 In 42 In 43 1 | In 41");
+    edit(&file, "type In = { tags", "type In = { z: Int = 3, tags");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(!done && said.contains("`In` changed, and a `fn(In): Int` made before"), "{said}");
+    assert_eq!(server.answer("e"), "v3 e 7 In 42 In 43 1 | In 41");
+    server.stop();
+}
+
+/// In a frame a union's value converts by its member too, and the frame
+/// stays, with its value, when it is of one that is gone.
+#[test]
+fn a_union_in_a_frame_converts_by_its_member() {
+    let dir = dir("live_members_frame");
+    let file = dir.join("members.to");
+    std::fs::write(&file, in_a_frame(MEMBERS)).unwrap();
+    let mut server = Running::start(&dir, &["run", "members.to", "--live"]);
+    assert_eq!(server.answer("a"), "v1 a 7 In 42 In 43 0");
+    edit(&file, "type In = { q: Int }", "type In = { tags: Array[Int] = [5], q: Int }");
+    edit(&file, "maybe: (Int | In)?", "maybe: (In | Bool)?");
+    edit(&file, "some(Int(n)) => \"{n}\"", "some(Bool(b)) => \"{b}\"");
+    edit(&file, "\"v1 {line}", "\"v2 {line}");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && said.contains("`State.maybe` is `(Bool | In)?` now"), "{said}");
+    assert_eq!(server.answer("b"), "v2 b 7 In 42 In 43 0");
+    edit(&file, "value: In | String\n    maybe", "value: Int | String\n    maybe");
+    edit(&file, "{shown(state.value)}", "{state.n}");
+    edit(&file, "State { n: 7, value: In { q: 42 }", "State { n: 7, value: 42");
+    edit(&file, "\"v2 {line}", "\"v3 {line}");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && said.contains("a frame holding one of a member that is gone stays on the old code"), "{said}");
+    assert_eq!(server.answer("c"), "v2 c 7 In 42 In 43 0");
+    server.stop();
+}
+
+/// The manifest an earlier `tondo` wrote does not say what a union or a
+/// function type is made of: what holds one is not rebuilt, and a reload
+/// that would convert it is refused.
+#[test]
+fn a_union_an_earlier_tondo_did_not_describe_is_not_converted() {
+    let dir = dir("live_undescribed");
+    let file = dir.join("undescribed.to");
+    std::fs::write(&file, MEMBERS).unwrap();
+    let mut server = Running::start(&dir, &["run", "undescribed.to", "--live"]);
+    assert_eq!(server.answer("a"), "v1 a 7 In 42 In 43 0 | In 41");
+    // A reload leaves the process a manifest of its own.
+    edit(&file, "\"v1 {line}", "\"v2 {line}");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done, "{said}");
+    let manifest = manifest(&dir, &server.pid());
+    let mut written: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
+    let mut before = 0;
+    for (key, structure) in written["structures"].as_object_mut().unwrap() {
+        if structure.get("union").is_some() || structure.get("fn").is_some() {
+            *structure = serde_json::json!({ "other": key.split(" @").next().unwrap() });
+            before += 1;
+        }
+    }
+    assert!(before > 2, "{before}");
+    std::fs::write(&manifest, written.to_string()).unwrap();
+    edit(&file, "type In = { q: Int }", "type In = { tags: Array[Int] = [5], q: Int }");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(!done && said.contains("which a reload does not convert"), "{said}");
+    assert_eq!(server.answer("b"), "v2 b 7 In 42 In 43 0 | In 41");
+    server.stop();
+}
+
 /// Values with identity inside others', and an edit that takes them out.
 const REFS_INSIDE: &str = r#"import std.console
 import std.sync
@@ -2226,6 +2384,24 @@ fn an_expression_runs_in_a_running_program() {
     server.stop();
 }
 
+/// Where the manifests of live builds are.
+fn live_cache() -> PathBuf {
+    common::cache().join("tondo").join("live")
+}
+
+/// The manifest a patch left a process of a program of this directory.
+fn manifest(dir: &Path, pid: &str) -> PathBuf {
+    let mark = format!("-{pid}");
+    let ours = |path: &PathBuf| {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|m| m["dir"].as_str() == dir.to_str())
+    };
+    let left = std::fs::read_dir(live_cache()).unwrap().filter_map(|entry| entry.ok()).map(|entry| entry.path());
+    let mut left: Vec<PathBuf> = left.filter(|path| path.to_string_lossy().contains(&mark) && ours(path)).collect();
+    left.sort_by_key(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok());
+    left.pop().unwrap_or_else(|| panic!("no manifest of {mark} in {}", live_cache().display()))
+}
+
 /// A process of a live build reads the manifest of its own patches, never
 /// one that an earlier process of the build left under the same pid, as the
 /// first processes of every container have: the manifest an eval in one
@@ -2245,16 +2421,9 @@ fn a_manifest_left_under_its_pid_by_another_process_is_not_read() {
     assert_eq!(String::from_utf8_lossy(&told.stdout), "26\n", "{told:?}");
     // The manifest of the first process's patches: `<build>-<pid>`, and
     // what else names it, of this program's directory.
-    let live = common::cache().join("tondo").join("live");
+    let live = live_cache();
     let mark = format!("-{}", first.pid());
-    let ours = |path: &PathBuf| {
-        let text = std::fs::read_to_string(path).unwrap_or_default();
-        serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|m| m["dir"].as_str() == dir.to_str())
-    };
-    let left = std::fs::read_dir(&live).unwrap().filter_map(|entry| entry.ok()).map(|entry| entry.path());
-    let mut left: Vec<PathBuf> = left.filter(|path| path.to_string_lossy().contains(&mark) && ours(path)).collect();
-    left.sort_by_key(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok());
-    let left = left.pop().unwrap_or_else(|| panic!("no manifest of {mark} in {}", live.display()));
+    let left = manifest(&dir, &first.pid());
     let stem = left.file_stem().unwrap().to_string_lossy().into_owned();
     let (build, after) = stem.split_once(&mark).unwrap();
     first.stop();

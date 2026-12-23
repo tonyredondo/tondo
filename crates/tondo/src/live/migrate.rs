@@ -121,7 +121,7 @@ pub(super) fn add(
         .collect();
     let checked = plan.checked;
     migrations.notes = notes;
-    let mut generate = Generate { program, checked, memo: HashMap::new() };
+    let mut generate = Generate { program, checked, memo: HashMap::new(), renamed };
     for (key, old, new) in pairs {
         let function = generate.function(old, new);
         let doubts = match &generate.checked[&(old, new)] {
@@ -185,6 +185,10 @@ fn lossless(types: &Types, renamed: &HashMap<String, String>, from: Ty, to: Ty, 
         (TyKind::Tuple(a), TyKind::Tuple(b)) => all(&a, &b, seen),
         // A value with identity is itself, what it holds converted in place.
         (TyKind::Handle(..), TyKind::Handle(..)) => follows(types, renamed, from, to),
+        (TyKind::Union(a), TyKind::Union(b)) => {
+            let found = members(types, renamed, &a, &b);
+            a.iter().zip(found).all(|(&x, y)| y.is_some_and(|y| lossless(types, renamed, x, b[y], seen)))
+        }
         _ => types.numeric_conversion(from, to) == Some(false),
     }
 }
@@ -226,8 +230,23 @@ fn follows(types: &Types, renamed: &HashMap<String, String>, old: Ty, new: Ty) -
             }
             (TyKind::Tuple(a), TyKind::Tuple(b)) => each(a, b),
             (TyKind::Handle(a, x), TyKind::Handle(b, y)) => a == b && each(&[*x], &[*y]),
+            (TyKind::Fn(a, r, v, m, u), TyKind::Fn(b, s, w, n, z)) => {
+                (v, m, u) == (w, n, z) && each(a, b) && each(&[*r], &[*s])
+            }
+            // The members of the two may be in another order.
+            (TyKind::Union(a), TyKind::Union(b)) => {
+                a.len() == b.len() && members(types, renamed, a, b).iter().all(Option::is_some)
+            }
             _ => false,
         }
+}
+
+/// Which member of a union each member of another is, if it is one: the
+/// same type before and after the change.
+fn members(types: &Types, renamed: &HashMap<String, String>, from: &[Ty], to: &[Ty]) -> Vec<Option<usize>> {
+    from.iter()
+        .map(|&a| to.iter().position(|&b| follows(types, renamed, a, b) || follows(types, renamed, b, a)))
+        .collect()
 }
 
 /// The types of the running program, rebuilt from its manifest: those that
@@ -298,7 +317,7 @@ impl<'a> Rebuild<'a> {
         if let Some(now) = self.unchanged(key) {
             return Some(now);
         }
-        self.composite(&structure, &mut |r: &mut Self, key| r.old(key))
+        self.composite(&structure, false, &mut |r: &mut Self, key| r.old(key))
     }
 
     /// The type of the new program a value of the old type of a key becomes:
@@ -310,10 +329,15 @@ impl<'a> Rebuild<'a> {
             return self.named.get(name).copied();
         }
         let shown = key.split(" @").next().unwrap_or(key);
-        self.composite(&structure, &mut |r: &mut Self, key| r.now(key)).or_else(|| self.shown.get(shown).copied())
+        self.composite(&structure, true, &mut |r: &mut Self, key| r.now(key)).or_else(|| self.shown.get(shown).copied())
     }
 
-    fn composite(&mut self, structure: &Value, each: &mut dyn FnMut(&mut Self, &str) -> Option<Ty>) -> Option<Ty> {
+    fn composite(
+        &mut self,
+        structure: &Value,
+        written: bool,
+        each: &mut dyn FnMut(&mut Self, &str) -> Option<Ty>,
+    ) -> Option<Ty> {
         let parts = |r: &mut Self, name: &str, each: &mut dyn FnMut(&mut Self, &str) -> Option<Ty>| {
             let keys = structure[name].as_array()?.clone();
             keys.iter().map(|k| each(r, k.as_str()?)).collect::<Option<Vec<Ty>>>()
@@ -332,12 +356,23 @@ impl<'a> Rebuild<'a> {
             TyKind::Result(items[0], items[1])
         } else if let Some(items) = parts(self, "tuple", each) {
             TyKind::Tuple(items)
-        } else if let Some(items) = parts(self, "of", each) {
+        } else if let Some(items) = parts(self, "union", each) {
+            // The members of a type that is another are in the order they
+            // had, which is that of its values' tags.
+            return Some(match written {
+                true => self.types.union(&items),
+                false => self.types.intern(TyKind::Union(items)),
+            });
+        } else if let Some(params) = parts(self, "fn", each) {
+            let result = each(self, structure["result"].as_str()?)?;
+            let mode = |shown: &Value| crate::ast::Mode::ALL.into_iter().find(|m| Some(m.keyword()) == shown.as_str());
+            let modes = structure["modes"].as_array()?.iter().map(mode).collect::<Option<Vec<_>>>()?;
+            TyKind::Fn(params, result, structure["variadic"].as_bool()?, modes, structure["unsafe"].as_bool()?)
+        } else {
+            let items = parts(self, "of", each)?;
             let name = structure["handle"].as_str().unwrap_or_default();
             let handle = crate::types::Handle::CONVERTED.into_iter().find(|h| h.name() == name)?;
             return Some(self.types.handle(handle, items[0]));
-        } else {
-            return None;
         };
         Some(self.types.intern(kind))
     }
@@ -539,6 +574,33 @@ impl Plan<'_> {
             // holds in place, to what its type is now and to no other, or is
             // not applied.
             (TyKind::Handle(..), TyKind::Handle(..)) if follows(types, self.renamed, old, new) => Fate::Converts,
+            // A union's value is one of a member, which converts to the
+            // member it is now.
+            (TyKind::Union(from), TyKind::Union(to)) => {
+                let found = members(types, self.renamed, &from, &to);
+                if found.iter().all(Option::is_none) {
+                    return Fate::Another(format!(
+                        "a `{}` does not convert to a `{}`",
+                        types.display(old),
+                        types.display(new)
+                    ));
+                }
+                from.iter().zip(found).fold(Fate::Converts, |fate, (&member, target)| {
+                    fate.and(match target {
+                        Some(target) => self.may_hold(member, to[target]),
+                        None => Fate::ByValue(vec![format!(
+                            "`{}` is no member of `{}` now",
+                            types.display(member),
+                            types.display(new)
+                        )]),
+                    })
+                })
+            }
+            // A function made before the reload takes and gives values of the
+            // old types.
+            (TyKind::Fn(..), TyKind::Fn(..)) if follows(types, self.renamed, old, new) => {
+                Fate::Never(self.of_old_types(old, new))
+            }
             // A number converts as `T(x)` does.
             _ => match types.numeric_conversion(old, new) {
                 Some(false) => Fate::Converts,
@@ -550,6 +612,20 @@ impl Plan<'_> {
                 }
             },
         }
+    }
+
+    /// Why no function of a type converts to the type it is now: the first
+    /// type of its parameters and result that changed.
+    fn of_old_types(&self, old: Ty, new: Ty) -> String {
+        let named = |ty: Ty| super::reachable(self.types, &[ty], true).into_iter().map(crate::types::AdtId);
+        let shape = |id| super::adt_shape(self.types, id);
+        let changed = named(old).find(|&a| {
+            let now = named(new).find(|&b| same(self.types, self.renamed, a, b));
+            now.is_none_or(|b| shape(a) != shape(b) || super::adt_name(self.types, a) != super::adt_name(self.types, b))
+        });
+        let shown = self.types.display(old);
+        let changed = changed.map_or(shown.clone(), |id| super::adt_name(self.types, id));
+        format!("`{changed}` changed, and a `{shown}` made before that takes or gives the old one")
     }
 
     /// What becomes of a nominal type's values, by its fields, variants or
@@ -655,6 +731,12 @@ impl Plan<'_> {
                             "`{name}.{}` is `{to}` now: values alive convert when they fit, and a frame holding one that does not stays on the old code",
                             field.name
                         )),
+                        None if matches!(self.types.kind(field.ty), TyKind::Union(_)) && self.renames(old.ty, field.ty) => {
+                            self.note(format!(
+                                "`{name}.{}` is `{to}` now: values alive convert to the same member, and a frame holding one of a member that is gone stays on the old code",
+                                field.name
+                            ))
+                        }
                         None if self.renames(old.ty, field.ty) => self.note(format!(
                             "`{name}.{}` is `{to}` now: values alive keep what the two types have by the same name",
                             field.name
@@ -798,6 +880,7 @@ struct Generate<'a> {
     program: &'a mut Program,
     checked: HashMap<(Ty, Ty), Fate>,
     memo: HashMap<(Ty, Ty), FnId>,
+    renamed: &'a HashMap<String, String>,
 }
 
 /// A conversion function being written: its locals and statements.
@@ -1025,6 +1108,27 @@ impl Generate<'_> {
                 return self.choose(old, arms, option);
             }
             (TyKind::Handle(..), TyKind::Handle(..)) => expr(ExprKind::Retype(Box::new(old)), to),
+            (TyKind::Union(old_members), TyKind::Union(new_members)) => {
+                let found = members(types, self.renamed, &old_members, &new_members);
+                let mut arms = Vec::new();
+                for (index, (&member, target)) in old_members.iter().zip(found).enumerate() {
+                    let x = body.local("member", member);
+                    let value = match target {
+                        Some(target) => {
+                            let value = self.value(expr(ExprKind::Local(x), member), member, new_members[target]);
+                            self.some(expr(ExprKind::Variant(target as u32, vec![(0, value)]), to))
+                        }
+                        None => expr(ExprKind::Variant(0, Vec::new()), option),
+                    };
+                    let bound = pattern(PatKind::Binding(x), member);
+                    arms.push(Arm {
+                        pattern: pattern(PatKind::Variant(index as u32, vec![bound]), from),
+                        guard: None,
+                        body: value,
+                    });
+                }
+                return expr(ExprKind::Match(Box::new(old), arms), option);
+            }
             (TyKind::Tuple(items), TyKind::Tuple(targets)) => {
                 let values = items.iter().zip(&targets).enumerate().map(|(i, (&a, &b))| (i, a, b)).collect::<Vec<_>>();
                 let values = values.into_iter().map(|(i, a, b)| self.value(field(&old, i, a), a, b)).collect();
