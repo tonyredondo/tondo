@@ -16343,7 +16343,8 @@ not trying the orders of a test does what it did.
   gives its memory again with nothing said.
 - Forgetting too much would be worse than too little, as an object with a new
   name in the middle of its life hides what its tasks share, so each release
-  gives the bytes of its own object and no more.
+  gives the bytes of its own object and no more, and before it frees them, as
+  a thread of the host may get them at once.
 
 `every_order_that_differs_is_all_there_is_to_try` holds one order for tasks
 that share nothing, of each kind, beside the ones that do share.

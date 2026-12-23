@@ -605,7 +605,8 @@ impl Objects {
     }
 
     /// The same for an object that `tasks::touch` names, whose memory, `size`
-    /// bytes at `address`, another may have next.
+    /// bytes at `address`, another may have next: before it is freed, as
+    /// another thread may get it at once.
     #[inline(always)]
     pub(crate) fn gone_at(&self, address: usize, size: usize) {
         if hooks() & (EXACT | WATCHED | ORDERED) != 0 {

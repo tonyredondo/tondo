@@ -760,9 +760,9 @@ pub unsafe extern "C" fn tondo_rt_sync_release(object: *mut SyncObject) {
         }
         free_value(o, o.value, o.size, o.align);
         let layout = cell_layout(o.room).0;
+        LIVE_OBJECTS.gone_at(object as usize, layout.size());
         std::ptr::drop_in_place(object);
         std::alloc::dealloc(object as *mut u8, layout);
-        LIVE_OBJECTS.gone_at(object as usize, layout.size());
     }
 }
 
@@ -887,8 +887,8 @@ pub unsafe extern "C" fn tondo_rt_semaphore_release(semaphore: *mut SemaphoreObj
             return;
         }
         std::sync::atomic::fence(Ordering::Acquire);
-        drop(Box::from_raw(semaphore));
         LIVE_OBJECTS.gone_at(semaphore as usize, std::mem::size_of::<SemaphoreObject>());
+        drop(Box::from_raw(semaphore));
     }
 }
 
@@ -1085,8 +1085,8 @@ pub unsafe extern "C" fn tondo_rt_barrier_release(barrier: *mut BarrierObject) {
             return;
         }
         std::sync::atomic::fence(Ordering::Acquire);
-        drop(Box::from_raw(barrier));
         LIVE_OBJECTS.gone_at(barrier as usize, std::mem::size_of::<BarrierObject>());
+        drop(Box::from_raw(barrier));
     }
 }
 

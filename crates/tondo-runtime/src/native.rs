@@ -29,8 +29,8 @@ unsafe fn drop_inner<T>(object: *mut NativeObject, free: bool) {
     let inner = object as *mut Inner<T>;
     match free {
         true => {
-            drop(unsafe { Box::from_raw(inner) });
             LIVE_OBJECTS.gone_at(object as usize, std::mem::size_of::<Inner<T>>());
+            drop(unsafe { Box::from_raw(inner) });
         }
         false => unsafe { std::ptr::drop_in_place(&raw mut (*inner).value) },
     }
