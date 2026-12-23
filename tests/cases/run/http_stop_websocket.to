@@ -1,0 +1,77 @@
+// A server that stops waits for the handlers of its WebSockets, as for its
+// requests: `stop` returns once the handler ended, also what it does after
+// its client left. One that goes on past the grace is cancelled, as that of
+// a request is, and its client finds the connection closed.
+
+import std.console
+import std.http
+import std.sync
+import std.time
+
+fn stopThenSay(server: http.Server, stopped: Sender[Unit]) {
+    server.stop()
+    stopped.send(())
+}
+
+fn main(): !http.HttpError {
+    let (left, leaving) = channel[Unit](1)
+    let (release, released) = channel[Unit](1)
+    let ended = sync.Atomic(false)
+    var app = http.App()
+    app.websocket(
+        "/last",
+        (_, talking) {
+            _ = talking.receive()?
+            left.send(())
+            _ = released.receive()
+            ended.store(true)
+        },
+    )
+    let server = app.start()?
+    let socket = http.WebSocket.connect("ws://{server.address()}/last")?
+    socket.close()?
+    _ = leaving.receive()
+    let (stopped, stopping) = channel[Unit](1)
+    spawn detached stopThenSay(server, stopped)
+    // Time is what is under test: that `stop` does not return meanwhile.
+    match stopping.receive(timeout: time.milliseconds(200)) {
+        some(_) => console.println("stopped before the handler")
+        none => console.println("waiting for the handler")
+    }
+    release.send(())
+    _ = stopping.receive()
+    console.println("stopped, the handler ended: {ended.load()}")
+
+    let cut = sync.Atomic(false)
+    var endless = http.App()
+    endless.websocket(
+        "/endless",
+        (_, talking) {
+            defer {
+                cut.store(true)
+            }
+            talking.sendText("here")?
+            time.sleep(time.hours(1))
+        },
+    )
+    let other = endless.start()?
+    let open = http.WebSocket.connect("ws://{other.address()}/endless")?
+    console.println("{open.receive()?}")
+    other.stop(grace: time.milliseconds(100))
+    console.println("stopped with one open")
+    for not cut.load() {
+        time.sleep(time.milliseconds(1))
+    }
+    console.println("cancelled")
+    match open.receive() {
+        ok(some(_)) => console.println("still open")
+        _ => console.println("closed")
+    }
+}
+
+// expect-stdout: waiting for the handler
+// expect-stdout: stopped, the handler ended: true
+// expect-stdout: some(here)
+// expect-stdout: stopped with one open
+// expect-stdout: cancelled
+// expect-stdout: closed

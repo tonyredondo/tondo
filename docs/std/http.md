@@ -2165,7 +2165,8 @@ pub fn App.websocket(mut self, path: String, handler: fn(Request, WebSocket): !H
 
 Answers WebSockets at a path: the handler talks to each until it
 returns, with the request that opened it, and inside the contexts the
-middleware set, as a route's handler is.
+middleware set, as a route's handler is. `Server.stop` waits for it to
+return, and cancels it once its `grace` passed.
 
 #### App
 

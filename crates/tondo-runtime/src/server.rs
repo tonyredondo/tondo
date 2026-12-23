@@ -43,10 +43,26 @@ struct Server {
     socket: Option<String>,
 }
 
-/// Where a server is in its life, and how many connections it has open.
+/// Where a server is in its life, and how many connections it has open, a
+/// WebSocket counting until its handler ends.
 struct Life {
     phase: watch::Sender<Phase>,
     open: watch::Sender<usize>,
+    /// The tasks that run the handlers of its WebSockets, by their numbers.
+    talking: Mutex<Vec<u64>>,
+}
+
+impl Life {
+    /// The grace passed: what is left closes as it is, and as a connection
+    /// that closes cancels the task that answers its request, so does this
+    /// the handlers of WebSockets, whose connections are theirs.
+    fn close(&self) {
+        self.phase.send_replace(Phase::Closed);
+        let talking = std::mem::take(&mut *lock(&self.talking));
+        for task in talking {
+            super::tasks::cancel_by_id(task);
+        }
+    }
 }
 
 /// Serving; after `stop`, draining, as its connections end the requests
@@ -59,7 +75,7 @@ enum Phase {
 }
 
 /// A connection the server counts while it is open.
-struct Counted(Arc<Life>);
+pub(crate) struct Counted(Arc<Life>);
 
 impl Counted {
     fn new(life: Arc<Life>) -> Counted {
@@ -374,7 +390,9 @@ struct Request {
     /// `answering`'s.
     body_timeout: std::time::Duration,
     reply: Mutex<Option<oneshot::Sender<hyper::Response<Body>>>>,
-    upgrade: Mutex<Option<hyper::upgrade::OnUpgrade>>,
+    /// The connection to be, of a request for a WebSocket, which the server
+    /// counts from here: the one that brought it ends at the upgrade.
+    upgrade: Mutex<Option<(hyper::upgrade::OnUpgrade, Counted)>>,
     answering: Arc<Answering>,
     /// Whether the task that took it answers it itself.
     in_turn: bool,
@@ -840,7 +858,11 @@ fn started(
     socket: Option<String>,
     limits: Limits,
 ) -> *mut NativeObject {
-    let life = Arc::new(Life { phase: watch::channel(Phase::Serving).0, open: watch::channel(0).0 });
+    let life = Arc::new(Life {
+        phase: watch::channel(Phase::Serving).0,
+        open: watch::channel(0).0,
+        talking: Mutex::default(),
+    });
     native::new(Server {
         failure: Mutex::new(None),
         address,
@@ -1345,6 +1367,7 @@ async fn serving(
     exchange: Arc<Exchange>,
 ) {
     use hyper_util::rt::{TokioIo, TokioTimer};
+    let life = counted.0.clone();
     let _counted = counted;
     let secure = tls.is_some();
     let (stream, client): (Box<dyn Connected>, _) = match tls {
@@ -1357,7 +1380,7 @@ async fn serving(
         }
         None => (stream, Vec::new()),
     };
-    let (client, answering) = (Arc::new(client), stopping.clone());
+    let client = Arc::new(client);
     let remote: Arc<str> = Arc::from(remote);
     // Weak: the exchange holds this future, which would keep it alive.
     let exchange = Arc::downgrade(&exchange);
@@ -1365,7 +1388,7 @@ async fn serving(
     let serve = hyper::service::service_fn(move |mut request| {
         // Here, not in `handle`: hyper reads again before it polls that.
         detach_head(&mut request);
-        handle(request, exchange.clone(), remote.clone(), secure, client.clone(), limits, answering.clone())
+        handle(request, exchange.clone(), remote.clone(), secure, client.clone(), limits, life.clone())
     });
     let mut builder = hyper_util::server::conn::auto::Builder::new(streams);
     builder.http1().timer(TokioTimer::new()).header_read_timeout(limits.head_timeout).max_buf_size(limits.head);
@@ -1447,9 +1470,9 @@ async fn handle(
     secure: bool,
     client: Arc<Vec<u8>>,
     limits: Limits,
-    stopped: watch::Receiver<Phase>,
+    life: Arc<Life>,
 ) -> Result<hyper::Response<Body>, Infallible> {
-    if *stopped.borrow() == Phase::Closed {
+    if *life.phase.borrow() == Phase::Closed {
         return Ok(plain(503, "the server is stopping"));
     }
     super::diagnostics::HTTP_SERVER_REQUESTS.add(1);
@@ -1458,7 +1481,7 @@ async fn handle(
         .headers()
         .get(hyper::header::UPGRADE)
         .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"));
-    let upgrade = websocket.then(|| hyper::upgrade::on(&mut request));
+    let upgrade = websocket.then(|| (hyper::upgrade::on(&mut request), Counted::new(life)));
     let (parts, body) = request.into_parts();
     let (reply, answer) = oneshot::channel();
     let incoming = Request {
@@ -1521,7 +1544,7 @@ pub extern "C" fn tondo_rt_http_server_stop(server: *mut NativeObject, grace: i6
                 let grace = std::time::Duration::from_millis(grace.max(0) as u64);
                 let mut open = life.open.subscribe();
                 let _ = tokio::time::timeout(grace, open.wait_for(|open| *open == 0)).await;
-                life.phase.send_replace(Phase::Closed);
+                life.close();
             });
         }
     }
@@ -2655,7 +2678,7 @@ pub extern "C" fn tondo_rt_http_accept_websocket(object: *mut NativeObject) -> *
         let socket = super::http::Socket::failed("protocol", message.to_string());
         native::new(socket)
     };
-    let (Some(upgrade), Some(key)) = (lock(&r.upgrade).take(), r.header("sec-websocket-key")) else {
+    let (Some((upgrade, counted)), Some(key)) = (lock(&r.upgrade).take(), r.header("sec-websocket-key")) else {
         r.send(plain(400, "a WebSocket handshake was expected"));
         return failed("the request does not open a WebSocket");
     };
@@ -2668,11 +2691,49 @@ pub extern "C" fn tondo_rt_http_accept_websocket(object: *mut NativeObject) -> *
         Ok::<_, hyper::Error>(tokio_tungstenite::WebSocketStream::from_raw_socket(io, Role::Server, None).await)
     });
     match upgraded {
-        Some(Ok(connection)) => native::new(socket(connection)),
+        Some(Ok(connection)) => {
+            let mut socket = socket(connection);
+            socket.served = Mutex::new(Some(counted));
+            native::new(socket)
+        }
         Some(Err(error)) => failed(&error.to_string()),
         None if super::panics::unwinds() => std::ptr::null_mut(),
         None => failed("the task was cancelled"),
     }
+}
+
+/// The running task takes the socket a server accepted, to run its handler:
+/// the server's `stop` waits for it (`tondo_rt_http_websocket_served`), and
+/// cancels it once its grace passed.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_http_websocket_serving(socket: *mut NativeObject) {
+    let Some(life) = serving_life(socket) else { return };
+    let me = super::tasks::current_id();
+    // Under the lock `Life::close` takes after it says the phase: either it
+    // finds the task there, or this finds the server closed.
+    let mut talking = lock(&life.talking);
+    match *life.phase.borrow() {
+        Phase::Closed => {
+            drop(talking);
+            super::tasks::cancel_by_id(me);
+        }
+        _ => talking.push(me),
+    }
+}
+
+/// The handler of a socket a server accepted ended: the server waits for it
+/// no more.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_http_websocket_served(socket: *mut NativeObject) {
+    let Some(life) = serving_life(socket) else { return };
+    let me = super::tasks::current_id();
+    lock(&life.talking).retain(|&task| task != me);
+    drop(super::http::served(socket).and_then(|counted| lock(counted).take()));
+}
+
+/// The life of the server that accepted the socket, while its handler runs.
+fn serving_life(socket: *mut NativeObject) -> Option<Arc<Life>> {
+    lock(super::http::served(socket)?).as_ref().map(|counted| counted.0.clone())
 }
 
 #[cfg(test)]

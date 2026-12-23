@@ -1067,11 +1067,19 @@ pub(crate) struct Socket {
     pub(crate) failure: Failure,
     sink: Option<Arc<tokio::sync::Mutex<FrameSink>>>,
     stream: Option<Arc<tokio::sync::Mutex<FrameStream>>>,
+    /// For one a server accepted, that the server counts it, until its
+    /// handler ends.
+    pub(crate) served: Mutex<Option<super::server::Counted>>,
+}
+
+/// Where a socket keeps that its server counts it.
+pub(crate) fn served<'a>(socket: *mut NativeObject) -> Option<&'a Mutex<Option<super::server::Counted>>> {
+    native::get::<Socket>(socket).map(|socket| &socket.served)
 }
 
 impl Socket {
     pub(crate) fn failed(kind: &'static str, message: String) -> Socket {
-        Socket { failure: Mutex::new(Some((kind, message))), sink: None, stream: None }
+        Socket { failure: Mutex::new(Some((kind, message))), sink: None, stream: None, served: Mutex::default() }
     }
 }
 
@@ -1086,6 +1094,7 @@ where
         failure: Mutex::new(None),
         sink: Some(Arc::new(tokio::sync::Mutex::new(Box::pin(sink)))),
         stream: Some(Arc::new(tokio::sync::Mutex::new(Box::pin(stream)))),
+        served: Mutex::default(),
     }
 }
 

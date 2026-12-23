@@ -2231,6 +2231,8 @@ pub const NATIVES: &[Native] = {
         http("uploadSave", &[Object, String], Int, "tondo_rt_http_upload_save"),
         http("uploadSaveBelow", &[Object, String, String], Int, "tondo_rt_http_upload_save_below"),
         http("acceptWebSocket", &[Object], Object, "tondo_rt_http_accept_websocket"),
+        http("webSocketServing", &[Object], Unit, "tondo_rt_http_websocket_serving"),
+        http("webSocketServed", &[Object], Unit, "tondo_rt_http_websocket_served"),
         toml("parse", &[String, Int], Object, "tondo_rt_toml_parse"),
         toml("next", &[Object], Int, "tondo_rt_toml_next"),
         toml("text", &[Object], String, "tondo_rt_toml_text"),

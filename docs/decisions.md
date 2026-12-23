@@ -16132,3 +16132,26 @@ its time, and all 15 with the new one did, each with a block past 47 bits.
 Opened on the same thread, all 15 ended with either.
 `the_heap_takes_memory_past_47_bits` asks the allocator for its map, as no
 x86-64 processor's kernel gives such an address by itself.
+
+## A server's stop waits for the handlers of its WebSockets
+
+`Server.stop` promises to come back when every open connection closed. The
+runtime counted a connection until its upgrade and handed the socket off,
+and the handler ran on, counted by nobody: `stop` returned with it still at
+work, and one that outlived the grace was never told to end.
+
+An upgrade is now counted from its request until its handler returns and its
+socket is closed, in the same count as the open connections, so the wait and
+the grace are the ones there were. Once the grace passes, the task of each
+handler that still talks is cancelled, as the handler of a request is: its
+wait ends and its `defer`s run.
+
+- The count goes with the socket and not with the task that answered the
+  request, which ends at the upgrade.
+- An idle WebSocket holds `stop` for its whole grace, as a stream that never
+  ends does, since nothing tells its client that the server goes. To send it
+  a Close as the drain starts is a change of what a client sees, and is not
+  made here.
+
+`http_stop_websocket.to` stops a server with a handler that ends within the
+grace, and with one that does not.

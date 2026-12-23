@@ -276,7 +276,8 @@ fn failed(sent: httpNative.Native): !HttpError {
 
 /// Answers WebSockets at a path: the handler talks to each until it
 /// returns, with the request that opened it, and inside the contexts the
-/// middleware set, as a route's handler is.
+/// middleware set, as a route's handler is. `Server.stop` waits for it to
+/// return, and cancels it once its `grace` passed.
 pub fn App.websocket(mut self, path: String, handler: fn(Request, WebSocket): !HttpError) {
     self.route(
         "GET",
@@ -309,6 +310,9 @@ fn talk(
         }
     match upgraded {
         ok(some(socket)) => {
+            // The server's `stop` waits for the handler, whatever ends it.
+            httpNative.webSocketServing(socket.native)
+            defer httpNative.webSocketServed(socket.native)
             _ = handler(request, socket)
             _ = socket.close()
         }
