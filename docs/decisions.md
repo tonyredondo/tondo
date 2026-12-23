@@ -16097,3 +16097,32 @@ over numbers at 160.3 thousand, where they take 170.4.
 - A check of the MIR, in a debug `tondo`, that what holds a copy with no count
   outlives it was written beside that mend, and is not kept: it refused right
   code, whose count is taken under one name and let go under another.
+
+## The heap on x86-64 takes addresses of 48 bits (2026-12-23)
+
+A program that loaded a library Tondo built ended now and then with `memory
+allocation of 51 bytes failed`, only in the Nightly's job that runs x86-64
+under qemu on an arm64 host. mimalloc finds the page of a block in a map
+that covers the addresses a program may have: 47 bits on x86-64, where the
+kernel gives none higher unless asked. qemu gives the program the host's
+own, and an arm64 kernel's have 48. A page above the map is refused, which
+the program sees as no memory.
+
+It showed in libraries alone. A program's first block goes at an address
+mimalloc suggests, a low one. A thread that calls a library which another
+thread loaded has no heap in the library's own mimalloc yet, which then
+suggests none, and the system chooses. A block aligned by luck is used as it
+is, and any other is asked for again at a fixed low address, which the first
+copy of the library still holds when a second one is loaded.
+
+On Linux the map covers 48 bits on x86-64 as on arm64 (`bits.h` and
+`page-map.c`, marked `Tondo:`). It is 2 MiB more of addresses reserved in
+each copy, of which only what is used takes memory. Neither kernel gives
+more than those bits unasked, also with five levels of pages on x86-64 or 52
+bits on arm64, and mimalloc suggests none above 32 TiB. macOS keeps 47: it
+puts memory far below, for a program of x86-64 under Rosetta too, where 40
+GiB asked for in turn ended below 48 GiB. To have mimalloc always suggest a
+low address was the other way: one that is taken would still leave the
+choice to the system.
+`the_heap_takes_memory_past_47_bits` asks the allocator for its map, as no
+x86-64 processor's kernel gives such an address by itself.

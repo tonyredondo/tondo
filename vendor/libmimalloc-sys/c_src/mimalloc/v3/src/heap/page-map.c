@@ -71,7 +71,7 @@ static bool mi_page_map_init_once(void) {
   size_t vbits = (size_t)mi_option_get_clamp(mi_option_max_vabits, 0, MI_MAX_VABITS);
   if (vbits == 0) {
     vbits = _mi_os_virtual_address_bits();
-    #if MI_ARCH_X64  // canonical address is limited to the first 128 TiB
+    #if MI_ARCH_X64 && MI_MAX_VABITS < 48  // canonical address is limited to the first 128 TiB; Tondo: not under qemu (see `bits.h`)
     if (vbits >= 48) { vbits = 47; }
     #endif
   }

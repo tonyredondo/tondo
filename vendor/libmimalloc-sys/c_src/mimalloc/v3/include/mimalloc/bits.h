@@ -135,7 +135,9 @@ typedef int32_t  mi_ssize_t;
 // maximum virtual address bits in a user-space pointer
 #if MI_DEFAULT_VIRTUAL_ADDRESS_BITS > 0
 #define MI_MAX_VABITS     MI_DEFAULT_VIRTUAL_ADDRESS_BITS
-#elif MI_ARCH_X64 && (MI_INTPTR_SIZE > 4)   // not on x32
+#elif MI_ARCH_X64 && (MI_INTPTR_SIZE > 4) && !defined(__linux__)   // not on x32
+// Tondo: 48 on Linux, whose own addresses end at 47 bits, as qemu gives a
+// program those of an arm64 host's kernel, which have 48.
 #define MI_MAX_VABITS     (47)
 #elif MI_INTPTR_SIZE > 4
 #define MI_MAX_VABITS     (48)

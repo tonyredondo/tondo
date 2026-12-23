@@ -1545,3 +1545,53 @@ fn main(): !ffi.LibraryError {{
         assert!(String::from_utf8_lossy(&built.stderr).contains("and a build with --target"));
     }
 }
+
+/// Tells mimalloc of two pages where an arm64 host's kernel puts memory,
+/// the second at the end of its 48 bits, and looks them up.
+#[cfg(target_os = "linux")]
+const HIGH_PAGES: &str = r#"#include "static.c"
+#include <stdio.h>
+
+int main(void) {
+    mi_free(mi_malloc(1));
+    const uintptr_t places[] = { 0xff31f70d0000, 0xffffffff0000 };
+    for (int i = 0; i < 2; i++) {
+        mi_page_t page = { 0 };
+        page.page_start = (uint8_t *)places[i];
+        page.block_size = 64;
+        page.reserved = 1;
+        printf("kept %d", _mi_page_map_register(&page));
+        printf(" found %d", _mi_safe_ptr_page(page.page_start) == &page);
+        _mi_page_map_unregister(&page);
+        printf(" gone %d\n", _mi_safe_ptr_page(page.page_start) == NULL);
+    }
+    return 0;
+}
+"#;
+
+/// The allocator takes memory at any address of 48 bits, on x86-64 too,
+/// whose own end at 47: qemu gives a program of x86-64 those of an arm64
+/// host's kernel, and a library, whose first block the system puts where it
+/// likes, ended there with `memory allocation of 51 bytes failed`. No run on
+/// a processor of x86-64 gets such an address, so the allocator is asked.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_heap_takes_memory_past_47_bits() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("library/high");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("high.c"), HIGH_PAGES).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/libmimalloc-sys/c_src/mimalloc/v3");
+    let mut compile = common::command("cc");
+    compile.args(["-O1", "-DMI_DEBUG=0", "high.c", "-o", "high", "-lpthread"]);
+    let compiled = compile
+        .arg("-I")
+        .arg(source.join("include"))
+        .arg("-I")
+        .arg(source.join("src"))
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let run = common::command(dir.join("high")).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "kept 1 found 1 gone 1\n".repeat(2));
+}
