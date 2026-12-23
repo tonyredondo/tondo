@@ -1206,6 +1206,47 @@ fn a_closure_that_captures_something_new_goes_on_with_the_old_code() {
     server.stop();
 }
 
+/// Closures that share a line.
+const BESIDE: &str = r#"import std.console
+
+type State = { n: Int }
+
+fn main() {
+    let state = Ref(State { n: 7 })
+    var all: Array[fn(): Int] = [() => state.value.n, () => state.value.n * 2, () => 3]
+    for {
+        match console.readLine() {
+            some(line) => {
+                let shown = "{(all[0])()} {(all[1])()} {(all[2])()}"
+                console.println("{line} {shown}")
+            }
+            none => break
+        }
+    }
+}
+"#;
+
+/// Closures of one line, which their lines do not tell apart, are told by
+/// their own text: each goes on with its new code, wherever it is now.
+#[test]
+fn closures_of_a_line_are_told_apart_by_their_text() {
+    let dir = dir("live_beside");
+    let file = dir.join("beside.to");
+    std::fs::write(&file, BESIDE).unwrap();
+    let mut server = Running::start(&dir, &["run", "beside.to", "--live"]);
+    assert_eq!(server.answer("a"), "a 7 14 3");
+    edit(&file, "type State = { n: Int }", "type State = { k: Int = 5, n: Int }");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && !said.contains("none of them now is it"), "{said}");
+    assert_eq!(server.answer("b"), "b 7 14 3");
+    edit(&file, "k: Int = 5, n: Int }", "k: Int = 5, j: Int = 6, n: Int }");
+    edit(&file, "[() => state.value.n, () => state.value.n * 2,", "[() => state.value.n * 2, () => state.value.n,");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && !said.contains("none of them now is it"), "{said}");
+    assert_eq!(server.answer("c"), "c 7 14 3");
+    server.stop();
+}
+
 /// Values with identity inside others', and an edit that takes them out.
 const REFS_INSIDE: &str = r#"import std.console
 import std.sync

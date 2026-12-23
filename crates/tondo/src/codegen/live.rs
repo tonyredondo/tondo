@@ -213,10 +213,11 @@ impl Codegen<'_> {
             let text = &self.sources.file_of(first.span.start).text;
             let hashes: Vec<u64> =
                 text.lines().skip(top - 1).take(bottom - top + 1).map(crate::live::line_hash).collect();
-            // A closure's text, which tells which closure it is when the
-            // number of its function's changes.
+            // A closure's lines and its own text, which tell which closure
+            // it is when the number of its function's changes.
             let shown: Vec<&str> = text.lines().skip(top - 1).take(bottom - top + 1).map(str::trim).collect();
             let shown = body.name.starts_with("closure in ").then(|| shown.join("\n"));
+            let own = shown.is_some().then(|| self.sources.slice(body.span));
             let mut points = Vec::new();
             for (&(number, point), line) in placed.iter().zip(&lines) {
                 let (items, size) = &live.layouts[&(index, number)];
@@ -348,6 +349,7 @@ impl Codegen<'_> {
                 "returns": returns,
                 "result_size": self.layout(body.result).size,
                 "text": shown,
+                "own": own,
             });
             functions.insert(live.identities[index].clone(), entry);
         }

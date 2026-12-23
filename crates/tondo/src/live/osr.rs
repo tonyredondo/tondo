@@ -615,19 +615,19 @@ pub(super) fn with_names(text: &str, renamed: &HashMap<String, String>) -> Strin
     out
 }
 
-/// Of the closures a closure may be now, the one whose text is most like
-/// its own, if it is mostly the same and no other is as close.
+/// Of the closures a closure may be now, the one whose lines are most like
+/// its own, if they are mostly the same and no other's are as close; of
+/// those that share their lines, the one whose own text is.
 fn likeliest<'a>(entry: &Value, targets: &[&'a String], new: &Value) -> Option<&'a String> {
-    let text = entry["text"].as_str()?;
-    let mut scored: Vec<(f64, &String)> = targets
+    let like = |target: &str, key: &str| Some(likeness(entry[key].as_str()?, new[target][key].as_str()?));
+    let mut scored: Vec<(f64, f64, &String)> = targets
         .iter()
-        .filter_map(|&target| Some((likeness(text, new[target.as_str()]["text"].as_str()?), target)))
+        .filter_map(|&target| Some((like(target, "text")?, like(target, "own").unwrap_or(0.0), target)))
         .collect();
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-    match scored.as_slice() {
-        [(best, target), rest @ ..] if *best >= 0.5 && rest.first().is_none_or(|r| r.0 < *best) => Some(target),
-        _ => None,
-    }
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.total_cmp(&a.1)));
+    let (lines, own, target) = *scored.first()?;
+    let alone = scored.get(1).is_none_or(|next| next.0 < lines || own >= 0.5 && next.1 < own);
+    (lines >= 0.5 && alone).then_some(target)
 }
 
 /// How alike two texts are, from 0 to 1: the share of the pairs of
