@@ -162,6 +162,12 @@ pub(super) struct Spawned {
     pub(super) result: [u64; 2],
 }
 
+const _: () = assert!(
+    size_of::<Spawned>() <= 640,
+    "a spawn's block no longer fits the allocator's size class of 640 bytes, and takes one of 768: \
+     lay the task's fields out so that they leave less padding, or put the new one behind a pointer"
+);
+
 thread_local! {
     /// The blocks of tasks that ended, which this thread's next spawns take,
     /// as Go keeps a goroutine that ended for the next: every block has the

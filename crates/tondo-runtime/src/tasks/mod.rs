@@ -137,11 +137,12 @@ static PINNED_LOCK: Mutex<()> = Mutex::new(());
 static PINNED_WAKE: Condvar = Condvar::new();
 
 /// A task, which `tondo_rt_spawn` makes in one block with its join and
-/// its result: 640 bytes, 8 under the allocator's next size class. A field
-/// more costs a page's worth of blocks to a program with many live tasks
-/// (`spawn 1000` moved 5% in instructions when the block grew 8 bytes):
-/// a new field goes into the padding the flags at the end leave, or behind
-/// a pointer, as `limits` does.
+/// its result: 640 bytes, all of one of the allocator's size classes, where
+/// the next has 768 (`join::Spawned`, which holds it to them). A field more
+/// costs a page's worth of blocks to a program with many live tasks: a new
+/// one goes into the padding that the flags leave, or behind a pointer, as
+/// `limits` does. The fields are laid out in this order, so that one wider
+/// than those beside it may cost its padding too.
 #[repr(C)]
 pub(crate) struct Task {
     /// `TASK_MARK` while the task is alive: what finds it in a core, which
@@ -173,10 +174,7 @@ pub(crate) struct Task {
     join: *mut JoinObject,
     /// Its `defer` cleanups, innermost last (13.7).
     cleanups: Vec<(Cleanup, usize)>,
-    /// The `defer`s it runs, nested: in them a cancelled task still does
-    /// what needs no wait (11.15).
-    pub(crate) deferring: u32,
-    /// In those `defer`s, a wait ended at once because the task is
+    /// In the `defer`s it runs, a wait ended at once because the task is
     /// cancelled: the code unwinds to the `defer` that runs. A bit for each,
     /// the innermost the lowest, as one cut short runs others on its way out.
     /// Past 64, one inside another, the outermost lose theirs until the
@@ -184,6 +182,9 @@ pub(crate) struct Task {
     /// of a `recover` left before that, under the grace of a `within`, is
     /// left as if nothing cancelled its task.
     pub(crate) cut: u64,
+    /// The `defer`s it runs, nested: in them a cancelled task still does
+    /// what needs no wait (11.15).
+    pub(crate) deferring: u32,
     /// Its own panic ends the program: its cleanups have the time that the end
     /// gives them, and only a signal cancels it (`cancel_task`).
     pub(crate) ends: AtomicBool,
@@ -200,6 +201,7 @@ pub(crate) struct Task {
     /// guarded by `waiting_lock`.
     waiting: *const Wait,
     waiting_lock: AtomicBool,
+    finished: bool,
     /// The wait it waited with last, which its next takes again when
     /// nothing else holds it (`Wait::new`).
     kept_wait: Option<Arc<Wait>>,
@@ -214,7 +216,6 @@ pub(crate) struct Task {
     pub(crate) locked: AtomicUsize,
     /// When it blocked there, in milliseconds of `inspect::millis`.
     blocked_since: AtomicU64,
-    finished: bool,
     /// For a task that runs a callback for a thread of C, the call.
     foreign: *const ForeignCall,
     /// Whether it runs on the stack of the thread of C that called, not on
