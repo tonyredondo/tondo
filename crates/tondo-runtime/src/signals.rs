@@ -476,10 +476,11 @@ pub unsafe extern "C" fn tondo_rt_process_signals(
 /// Ends the program as the signal of `process.Signal` number `tag` does
 /// when nothing listens for it, once a server that listened for it
 /// drained: its tasks are cancelled, the caller's too, and it ends with
-/// 128 + the signal.
+/// 128 + the signal. That one was the first: another ends it at once.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_signal_end(tag: i64) {
     if let Some(&signal) = SIGNALS.get(tag as usize) {
+        ENDING.store(true, Ordering::SeqCst);
         super::tasks::abandon_all(128 + signal);
     }
 }

@@ -1,0 +1,35 @@
+// The signal that a server drained at is the first: another ends the program
+// at once, whatever time the `within` of a cleanup still has, as where no
+// server listened (language 11.11, 20.10).
+
+import std.console
+import std.env
+import std.http
+import std.process
+import std.time
+
+fn main(): !http.HttpError {
+    defer {
+        console.println("cleaning")
+        // What is not delivered when the second signal comes is lost.
+        _ = console.flush()
+        _ =
+            within time.minutes(10) {
+                _ = process.signal(env.processId(), process.Signal.Terminate)
+                time.sleep(time.seconds(60))
+            }
+        console.println("the second signal did not end the program")
+    }
+    var app = http.App()
+    app.get("/", _ => http.Reply.text("ready"))
+    let server = app.start()?
+    spawn detached stop()
+    server.wait(grace: time.milliseconds(0))
+}
+
+fn stop() {
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+}
+
+// expect-exit: 143
+// expect-stdout: cleaning
