@@ -1,6 +1,6 @@
 // The lock that parks a task while another waits for a stream with it held
 // (crates/tondo-runtime/src/sync.rs: TaskLock). Three tasks take it three
-// times each, and one of them may be cancelled as it waits.
+// times each, and three of their waits may be cancelled, all at once too.
 //
 // What it assumes of the code, read against it on 2026-12-23:
 // - Taking it free is one compare and swap, and so is letting it go with
@@ -163,7 +163,7 @@ fn check(code: Code): model.Checked ! model.Violation {
         state: State.Free
         listed: model.Queue([])
         tasks: ([fresh, fresh, fresh])
-        cancels: 1
+        cancels: 3
     }
     let alone = model.always(
         (lock: Lock) { lock.tasks.count(each => each.pc == Pc.Holds) <= 1 },
@@ -190,7 +190,7 @@ fn broken(code: Code): String {
 }
 
 test eachTakesItInTurnAndNoneIsLeftWaiting {
-    assert(model.expect(check(Code {})).states == 15588)
+    assert(model.expect(check(Code {})).states == 34529)
 }
 
 // The lock freed and the first woken to try again: who let it go takes it

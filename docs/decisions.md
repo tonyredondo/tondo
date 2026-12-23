@@ -16305,8 +16305,8 @@ with the others.
   give it back, and allocates the permit; and what a socket's read does, to try
   the whole again once it can go on, asks for a token that can start again.
 - `task_lock.to` of the models holds that one task has it at a time, that none
-  takes it twice while another waits, and that none is left waiting, with a
-  task cancelled in between.
+  takes it twice while another waits, and that none is left waiting, with
+  three waits cancelled in between.
 - The writers let their lock go before they write; a reader cannot, as what it
   does with the bytes depends on where the value it reads is.
 - The reader of `std.messagepack` takes its bytes whole before it reads them,
