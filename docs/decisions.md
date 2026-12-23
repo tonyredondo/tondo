@@ -17930,8 +17930,11 @@ at once the last one whole stays.
   was. `Upload.saveTo`, whose path is the program's, writes in it;
   `Request.saveTo` fails, as the system does not cut one to a length; and
   below `App.uploads`' directory, where the client names the path, it is
-  refused. A body that a middleware gives on replaces it, as
-  `fs.writeBytes` does.
+  refused.
+- A body that a middleware gives on with `withBody` lands as one that
+  arrives does, by the same code. It was written as `fs.writeBytes` writes,
+  so whether a middleware had read the body decided if a mount, a link to
+  nothing, a pipe or the program's own output was kept.
 - While the body arrives, the directory holds the temporary file too, and
   so does a listing that `App.files` shows of it.
 - A body that fails, or whose task is cancelled, takes its temporary file

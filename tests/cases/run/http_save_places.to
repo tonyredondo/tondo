@@ -1,7 +1,8 @@
-// Where a body that is saved lands: a name as long as the system takes,
-// through a link to nothing in the file it names, the last whole of two, and in a file of a folder
-// where nothing can be made, which it still replaces only once it is whole.
-// A name that is a folder's is refused, and makes nothing.
+// Where a body that is saved lands, one that arrives, one that a middleware
+// gives on and one of a form: a name as long as the system takes, through a
+// link to nothing in the file it names, the last whole of two, and in a file
+// of a folder where nothing can be made, which it still replaces only once
+// it is whole. A name that is a folder's is refused, and makes nothing.
 
 import std.console
 import std.fs
@@ -17,6 +18,12 @@ fn held(file: String): String {
 fn main(): !(http.HttpError | fs.FsError | io.IoError) {
     let directory = fs.createTemporaryDirectory()?
     var app = http.App()
+    app.use(
+        (request, next) => match request.query("given") {
+            some(_) => next(request.withBody(request.bytes()?))?
+            none => next(request)?
+        },
+    )
     app.post(
         "/save",
         (request) {
@@ -41,6 +48,9 @@ fn main(): !(http.HttpError | fs.FsError | io.IoError) {
             err(error) => fail error
         }
     }
+    let given = (to: String, body: String): String ! http.HttpError {
+        client.post("/save?given", body: http.Body.text(body), query: ["to": to])?.text()?
+    }
     let sent = (folder: String, name: String, body: String): Int ! http.HttpError {
         let form = http.Body.multipart([http.Part.bytes("f", body.bytes(), fileName: name)])
         match client.post("/files/{folder}", body: form) {
@@ -53,6 +63,7 @@ fn main(): !(http.HttpError | fs.FsError | io.IoError) {
     // 255 bytes, the most a name has, and 254 in letters of three.
     for name in ["n".repeat(255), "{"名".repeat(84)}ab"] {
         console.println("long: {saved(name, "saved")?} {held(path.join(directory, name))}")
+        console.println("given: {given(name, "given")?} {held(path.join(directory, name))}")
         console.println("sent: {sent("", name, "sent")?} {held(path.join(directory, name))}")
         _ = fs.remove(path.join(directory, name))
     }
@@ -60,8 +71,12 @@ fn main(): !(http.HttpError | fs.FsError | io.IoError) {
     fs.createDirectory(path.join(directory, "in"))?
     fs.createSymlink("in/named", path.join(directory, "link"))?
     fs.createSymlink("link", path.join(directory, "again"))?
-    for (to, save) in [("saved", true), ("sent", false)] {
-        let answer = if save { saved("again", to)? } else { "{sent("", "again", to)?}" }
+    for way in ["saved", "given", "sent"] {
+        let answer = match way {
+            "saved" => saved("again", way)?
+            "given" => given("again", way)?
+            _ => "{sent("", "again", way)?}"
+        }
         let kind = fs.metadata(path.join(directory, "again"))?.kind == fs.FileKind.Symlink
         console.println("{answer}: [{held(path.join(directory, "in/named"))}] a link still {kind}")
         _ = fs.remove(path.join(directory, "in/named"))
@@ -90,6 +105,7 @@ fn main(): !(http.HttpError | fs.FsError | io.IoError) {
     fs.setPermissions(shut, 0o555)?
     console.println("too long: {saved("shut/file", "x".repeat(30))?} [{held(file)}]")
     console.println("shorter: {saved("shut/file", "short")?} [{held(file)}]")
+    console.println("given: {given("shut/file", "one given on")?} [{held(file)}]")
     console.println("sent: {sent("shut", "file", "one longer than it")?} [{held(file)}]")
     fs.setPermissions(shut, 0o755)?
 
@@ -104,15 +120,19 @@ fn main(): !(http.HttpError | fs.FsError | io.IoError) {
 }
 
 // expect-stdout: long: 5 saved
+// expect-stdout: given: 5 given
 // expect-stdout: sent: 201 sent
 // expect-stdout: long: 5 saved
+// expect-stdout: given: 5 given
 // expect-stdout: sent: 201 sent
 // expect-stdout: 5: [saved] a link still true
+// expect-stdout: 5: [given] a link still true
 // expect-stdout: 201: [sent] a link still true
 // expect-stdout: meanwhile: 13 [the quick one]
 // expect-stdout: the slow one: 19 [the slow one, whole]
 // expect-stdout: too long: 413 [the file that was there]
 // expect-stdout: shorter: 5 [short]
+// expect-stdout: given: 12 [one given on]
 // expect-stdout: sent: 201 [one longer than it]
 // expect-stdout: /slashed/: 500
 // expect-stdout: new/.: 500

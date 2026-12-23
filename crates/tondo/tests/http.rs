@@ -1783,9 +1783,9 @@ fn a_request_allocates_what_it_did() {
     }
 }
 
-/// A body saved to `/dev/stdout` is written in the file the program's output
-/// goes to, by its name or by the file's own, and what the program prints
-/// after goes there too: another file in its place would lose it. It waits
+/// A body saved to `/dev/stdout`, one that arrives or one given on, is
+/// written in the file the program's output goes to, by its name or by the
+/// file's own, and what the program prints after goes there too: another file in its place would lose it. It waits
 /// to be whole in the system's temporary directory, and where there is none,
 /// the error names it, not the path of the program, whose file stays.
 #[test]
@@ -1796,6 +1796,11 @@ import std.http
 
 fn main(): !http.HttpError {
     var app = http.App()
+    app.use((request, next) => if env.args()[1] == "given" {
+        next(request.withBody(request.bytes()?))?
+    } else {
+        next(request)?
+    })
     app.post("/", (request) {
         match request.saveTo(env.args()[0]) {
             ok(size) => http.Reply.text("saved {size}")
@@ -1819,14 +1824,16 @@ fn main(): !http.HttpError {
         .unwrap();
     assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
     let (here, gone) = (std::env::temp_dir(), dir.join("gone"));
-    for (name, temporary, says) in [
-        ("/dev/stdout", &here, "saved 10".to_string()),
-        ("output.txt", &here, "saved 10".to_string()),
-        ("output.txt", &gone, format!("the temporary directory {}: ", gone.display())),
+    for (way, name, temporary, says) in [
+        ("arrives", "/dev/stdout", &here, "saved 10".to_string()),
+        ("arrives", "output.txt", &here, "saved 10".to_string()),
+        ("given", "/dev/stdout", &here, "saved 10".to_string()),
+        ("given", "output.txt", &here, "saved 10".to_string()),
+        ("arrives", "output.txt", &gone, format!("the temporary directory {}: ", gone.display())),
     ] {
         let output = std::fs::File::create(dir.join("output.txt")).unwrap();
         let ended = common::command(dir.join("main").to_str().unwrap())
-            .arg(name)
+            .args([name, way])
             .current_dir(&dir)
             .env("TMPDIR", temporary)
             .stdout(output)
@@ -1834,7 +1841,7 @@ fn main(): !http.HttpError {
             .unwrap();
         let said = String::from_utf8_lossy(&ended.stderr).into_owned();
         let held = std::fs::read_to_string(dir.join("output.txt")).unwrap();
-        assert!(ended.status.success() && said.starts_with(&says), "{name}, {temporary:?}: {said}");
-        assert!(held.contains("printed after"), "{name}, {temporary:?}: the file has {held:?}");
+        assert!(ended.status.success() && said.starts_with(&says), "{way}, {name}, {temporary:?}: {said}");
+        assert!(held.contains("printed after"), "{way}, {name}, {temporary:?}: the file has {held:?}");
     }
 }

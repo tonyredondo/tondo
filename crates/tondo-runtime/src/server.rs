@@ -2339,10 +2339,9 @@ pub unsafe extern "C" fn tondo_rt_http_save_body_below(
     save_arriving(request(object), offset, below(text(root), text(path)))
 }
 
-/// Writes the bytes that a middleware gave on for the body to a file. They
-/// are whole already, so they replace it at once, as `fs.writeBytes` does.
-/// The body's limit is on what arrives: these are the program's own, and
-/// have none.
+/// Writes the bytes that a middleware gave on for the body to a file, as
+/// what arrives is written. The body's limit is on what arrives: these are
+/// the program's own, and have none.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_http_save_given(
     object: *mut NativeObject,
@@ -2350,16 +2349,14 @@ pub unsafe extern "C" fn tondo_rt_http_save_given(
     data: *mut ArrayHeader,
 ) -> i64 {
     let path = text(path);
-    replace(request(object), given(data), move |given| {
-        make_folders(&path)?;
-        super::fs::replace(&path, given)
-    })
+    save(request(object), 0, Some(given(data)), move |_| whole(&path))
 }
 
 /// Writes the bytes given on for the body, as `tondo_rt_http_save_given`
-/// does, to the file at `path` below the directory `root`, as
-/// `tondo_rt_http_save_body_below` writes what arrives: from offset 0 they
-/// replace the file at once, and from another they go after what it has.
+/// does, to the file at `path` below the directory `root`. They are whole
+/// already, so from offset 0 they take the place of the file at once, where
+/// what arrives is written in it (`tondo_rt_http_save_body_below`), and
+/// from another they go after what it has.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_http_save_given_below(
     object: *mut NativeObject,
@@ -2370,21 +2367,17 @@ pub unsafe extern "C" fn tondo_rt_http_save_given_below(
 ) -> i64 {
     let (r, root, path, given) = (request(object), text(root), text(path), given(data));
     if offset > 0 {
-        let body = http_body_util::Full::new(given).map_err(|never| match never {});
-        return save(r, offset, Some(body), below(root, path));
+        return save(r, offset, Some(given), below(root, path));
     }
-    replace(r, given, move |given| folders_below(&root, &path)?.write_atomically(&path, given))
+    save(r, 0, Some(given), move |_| whole_below(&root, &path))
 }
 
 /// The bytes given on for a body, copied out of the program's array.
-fn given(data: *mut ArrayHeader) -> Bytes {
-    Bytes::copy_from_slice(unsafe { array_items::<u8>(data) })
-}
-
-/// Writes a whole body with `write`, which replaces a file at once.
-fn replace(r: &Request, given: Bytes, write: impl FnOnce(&[u8]) -> std::io::Result<()> + Send + 'static) -> i64 {
-    let replaced = wait(blocking(false, move || write(&given).map(|()| given.len() as u64)));
-    saved_as(r, replaced.map(|replaced| replaced.flatten()))
+fn given(
+    data: *mut ArrayHeader,
+) -> impl hyper::body::Body<Data = Bytes, Error = Box<dyn std::error::Error + Send + Sync>> + Send + Unpin + 'static {
+    let bytes = Bytes::copy_from_slice(unsafe { array_items::<u8>(data) });
+    http_body_util::Full::new(bytes).map_err(|never| match never {})
 }
 
 /// Makes the folders the file at `path` is in.

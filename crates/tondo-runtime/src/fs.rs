@@ -150,24 +150,6 @@ fn write_atomically(path: &str, data: &[u8]) -> Outcome<()> {
     io(written)
 }
 
-/// `write_atomically` for the rest of the runtime, with an error that says
-/// what happened.
-pub(crate) fn replace(path: &str, data: &[u8]) -> std::io::Result<()> {
-    write_atomically(path, data).map_err(|error| match error {
-        FsError::NotFound => ErrorKind::NotFound.into(),
-        // With the system's number: one without it is a path that left its
-        // root (`confined::left`).
-        FsError::PermissionDenied => std::io::Error::from_raw_os_error(libc::EACCES),
-        FsError::AlreadyExists => ErrorKind::AlreadyExists.into(),
-        FsError::NotADirectory => ErrorKind::NotADirectory.into(),
-        FsError::IsADirectory => ErrorKind::IsADirectory.into(),
-        FsError::InvalidData => ErrorKind::InvalidData.into(),
-        FsError::InvalidName => ErrorKind::InvalidFilename.into(),
-        FsError::Host(number) => std::io::Error::from_raw_os_error(number),
-        FsError::TooLarge(_) => ErrorKind::FileTooLarge.into(),
-    })
-}
-
 /// From this size a file is read straight into its text, where the caller
 /// wants it, which saves a copy and its bytes for a second call of the
 /// host; a smaller one is read and copied in one.
