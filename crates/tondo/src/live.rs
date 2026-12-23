@@ -1316,6 +1316,9 @@ fn stop_tasks(ask: &mut dyn FnMut(&str) -> Result<serde_json::Value, String>, ol
     for task in report["tasks"].as_array().into_iter().flatten() {
         let state = task["state"].as_str().unwrap_or_default();
         let frames: Vec<FramePlace> = task["frames"].as_array().into_iter().flatten().map(place).collect();
+        if let Some(why) = task["unseen"].as_str() {
+            return Err(Refused::Restart(why.to_string()));
+        }
         if state == "runs" || state == "ready" {
             let at = frames.first().map_or("an unknown place".to_string(), shown);
             return Err(Refused::Restart(format!(
@@ -1346,6 +1349,9 @@ fn stop_tasks(ask: &mut dyn FnMut(&str) -> Result<serde_json::Value, String>, ol
     }
     let report = ask(&format!("again {}", again.join(" ")))?;
     for task in report["tasks"].as_array().into_iter().flatten() {
+        if let Some(why) = task["unseen"].as_str() {
+            return Err(Refused::Restart(why.to_string()));
+        }
         if again.contains(&task["id"].to_string()) && task["state"] != "statement" {
             let at = task["frames"].as_array().and_then(|f| f.first()).map(place);
             let at = at.as_ref().map_or("an unknown place".to_string(), shown);

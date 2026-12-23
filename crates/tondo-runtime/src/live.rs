@@ -231,17 +231,7 @@ pub(crate) fn patch(request: &str) -> String {
         // It may be in a function whose frames hold values of the old shape.
         if let Some(unseen) = shot.unseen {
             super::tasks::resume_world();
-            return error(match unseen {
-                Unseen::Bounds => {
-                    "a call from a thread of C runs on a stack whose bounds the system did not tell, so what it may hold is not known: reload again once it returns"
-                }
-                Unseen::Threads => {
-                    "the threads of C that call the program were not looked at in time, so what their calls may hold is not known: reload again"
-                }
-                Unseen::Deep => {
-                    "a task is inside more than 8 calls of C, each made by a function the one before called back, so what it may hold is not all known: reload again once they return"
-                }
-            });
+            return error(not_known(unseen));
         }
         for &address in &shot.stack {
             let Some(frame) = super::trace::describe(address) else { continue };
@@ -724,8 +714,23 @@ fn settle(ids: &[u64]) {
     }
 }
 
-/// Where each task is: at a statement, waiting, in C, or still running; and
-/// the places of its frames, innermost first.
+/// Why a reload that needs every frame of a task cannot go in.
+fn not_known(unseen: Unseen) -> &'static str {
+    match unseen {
+        Unseen::Bounds => {
+            "a call from a thread of C runs on a stack whose bounds the system did not tell, so what it may hold is not known: reload again once it returns"
+        }
+        Unseen::Threads => {
+            "the threads of C that call the program were not looked at in time, so what their calls may hold is not known: reload again"
+        }
+        Unseen::Deep => {
+            "a task is inside more than 8 calls of C, each made by a function the one before called back, so what it may hold is not all known: reload again once they return"
+        }
+    }
+}
+
+/// Where each task is: at a statement, waiting, in C, or still running; the
+/// places of its frames, innermost first; and why they are not all there.
 fn report() -> String {
     let stopped: Vec<(u64, i64)> =
         WAITING.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(id, site, _)| (*id, *site)).collect();
@@ -748,7 +753,10 @@ fn report() -> String {
                     )
                 })
                 .collect();
-            format!("{{\"id\":{},\"state\":\"{state}\",{site}\"frames\":[{}]}}", shot.id, frames.join(","))
+            let unseen = shot
+                .unseen
+                .map_or(String::new(), |why| format!("\"unseen\":{},", super::diagnostics::quoted(not_known(why))));
+            format!("{{\"id\":{},\"state\":\"{state}\",{site}{unseen}\"frames\":[{}]}}", shot.id, frames.join(","))
         })
         .collect();
     format!("{{\"tasks\":[{}]}}", tasks.join(","))

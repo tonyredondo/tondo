@@ -2031,6 +2031,49 @@ fn more_calls_of_c_than_are_kept_refuse_a_new_shape() {
     assert!(said.contains("inside more than 8 calls of C") && said.contains("reload again once they return"), "{said}");
 }
 
+/// Under more nested calls of C than are kept, a frame that stays on the old
+/// code may be one that the barrier's report does not have: a reload that
+/// converts what the frame reads is refused for that too.
+#[test]
+fn more_calls_of_c_than_are_kept_refuse_what_converts_in_place() {
+    let dir = dir("live_in_c_place");
+    let file = dir.join("kept.to");
+    let start = KEPT_IN_C.find("fn made(").unwrap();
+    let end = KEPT_IN_C.find("unsafe fn compare(").unwrap();
+    let reads = r#"context Work = {
+    n: Int = 7
+}
+
+fn noted() {}
+
+fn sleeper() {
+    defer noted()
+    for {
+        match console.readLine() {
+            some(line) => {
+                let n = Work.n
+                console.println("{line} {n}")
+            }
+            none => break
+        }
+    }
+}
+
+"#;
+    let program = format!("{}{reads}{}", &KEPT_IN_C[..start], &KEPT_IN_C[end..]);
+    let program = program.replace("import std.time\n", "").replace("type State = { count: Int }\n\n", "");
+    let program = program.replace("sleeper(spawn made())", "sleeper()").replace("DEEP", "9");
+    std::fs::write(&file, program).unwrap();
+    let mut server = Running::start(&dir, &["run", "kept.to", "--live"]);
+    assert_eq!(server.answer("a"), "a 7");
+    edit(&file, "    n: Int = 7", "    k: Int = 5\n    n: Int = 7");
+    edit(&file, "    defer noted()\n", "");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(!done && said.contains("inside more than 8 calls of C"), "{said}");
+    assert_eq!(server.answer("b"), "b 7");
+    server.stop();
+}
+
 /// With one worker the task collects by itself. `holds` keeps a `State` in
 /// a collection that does not convert, and makes garbage that takes long to
 /// let go of, without ever switching out.
