@@ -1372,6 +1372,24 @@ fn a_fault_at_exit_ends_with_its_report() {
     assert!(stderr.contains("a dump of the program is in") && !stderr.contains("did not finish"), "{stderr}");
 }
 
+/// A signal of a fault that was sent, which no instruction brings back when
+/// its report returns, ends the program by it, and no line after it runs.
+#[test]
+fn a_fault_that_was_sent_ends_the_program() {
+    for (name, signal) in
+        [("SIGSEGV", libc::SIGSEGV), ("SIGBUS", libc::SIGBUS), ("SIGILL", libc::SIGILL), ("SIGFPE", libc::SIGFPE)]
+    {
+        let code = format!("#include <signal.h>\n\nvoid sends(void) {{\n    raise({name});\n}}\n");
+        let program = "import std.console\n\nextern fn sends()\n\nfn main() {\n    unsafe { sends() }\n    console.println(\"went on\")\n}\n";
+        let Some((ended, stdout, stderr)) = with_c(&format!("sent-{name}"), &code, program) else { return };
+        assert_eq!((ended, stdout.as_str()), (Some(signal), ""), "{stderr}");
+        assert!(
+            stderr.contains(&format!("fatal: {name}")) && stderr.contains("a dump of the program is in"),
+            "{stderr}"
+        );
+    }
+}
+
 /// A trap that C reaches to end the program on purpose, as `__builtin_trap`
 /// or `int3`, is reported as a trap, with the output written before it and
 /// the trap's own signal: the system's allocator ends so on a block freed

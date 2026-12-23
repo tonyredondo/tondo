@@ -17718,3 +17718,21 @@ architecture. The decoders of both are dependencies of the tests alone: a
 `tondo` reads its own runtime and carries one. The variable is not the default,
 as a runtime that an old clippy left would answer for code that has changed; a
 target that has none is an error that says what builds it.
+
+## A fault that was sent ends the program (2026-12-23)
+
+The report of a fault gives the signal back to the system and returns: the
+instruction runs again, faults again, and the process ends as it would have
+without a report, with the code and the address of its own fault in a core.
+Only an abort and a trap were raised again, as nothing brings them back. Nor
+does anything bring back a SIGSEGV, SIGBUS, SIGILL or SIGFPE that was sent,
+as by `kill -SEGV` or `raise`: the program said `fatal`, left its dump, went
+on, and ended with 0, which told whoever supervises it that all was well. A
+signal that was sent is raised again now, as language 15.7 already says of
+every fault.
+
+Linux says in `si_code` whether a signal was sent. macOS does not: measured
+on arm64 and under Rosetta, `raise`, `kill` and a real fault of the same
+signal come with the same code. So every one is raised again there; the
+report has what the fault was, and what the system's own report says of the
+second signal was not looked at.

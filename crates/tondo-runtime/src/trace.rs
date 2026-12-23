@@ -1289,6 +1289,13 @@ pub(crate) fn watch_longer(more: std::time::Duration) {
     }
 }
 
+/// Whether the signal may have been sent, by `kill`, `raise` or `sigqueue`,
+/// and not come of an instruction. macOS says the same of both, whatever the
+/// signal: every one may have been there.
+unsafe fn sent(info: *const libc::siginfo_t) -> bool {
+    cfg!(target_os = "macos") || unsafe { (*info).si_code } <= 0
+}
+
 /// Reports a fault with the trace of the code that made it, and ends the
 /// process as the signal does: the handler goes back to the default one,
 /// and the instruction faults again, or the signal comes again.
@@ -1542,8 +1549,9 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
         libc::sigaction(signal, &action, std::ptr::null_mut());
         // An abort is not an instruction that faults again when the handler
         // returns, nor is a trap past which `int3` leaves the program: each
-        // is raised once more, and ends the process then.
-        if signal == libc::SIGABRT || signal == libc::SIGTRAP {
+        // is raised once more, and ends the process then. So is a signal that
+        // was sent, as by `kill`, which no instruction brings back.
+        if signal == libc::SIGABRT || signal == libc::SIGTRAP || sent(info) {
             libc::raise(signal);
         }
     }
