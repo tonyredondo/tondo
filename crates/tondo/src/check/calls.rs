@@ -3325,9 +3325,12 @@ impl<'a> Checker<'a> {
                     _ => None,
                 };
                 let owner_ty = owner_ty?;
-                // A variant with positional data.
+                // A variant with positional data; what an enum has no method
+                // for either is one misspelt.
+                let is_method = self.method_mode(segments).is_some();
                 if let TyKind::Adt(id) = self.types.kind(self.types.repr(owner_ty))
                     && let AdtKind::Enum(variants) = &self.types.adt(*id).kind
+                    && (!is_method || variants.iter().any(|v| v.name == method.name))
                 {
                     let variant = variants.iter().find(|v| v.name == method.name)?;
                     let count = variant.payload.types().len();

@@ -1,0 +1,56 @@
+// A method of an enum is a function value where one is expected (11.7), as
+// one of any type is: declared, of a trait or `display`, beside its variants.
+import std.console
+
+enum Color {
+    Red
+    Mixed(Int)
+}
+
+fn Color.rank(self): Int {
+    match self {
+        Red => 1
+        Mixed(rank) => rank
+    }
+}
+
+fn Color.turn(mut self) {
+    self = Color.Mixed(9)
+}
+
+trait Area {
+    fn area(self): Int
+
+    fn twice(self): Int {
+        self.area() * 2
+    }
+}
+
+impl Area for Color {
+    fn area(self): Int {
+        self.rank() + 10
+    }
+}
+
+// tondo: allow W1004: the name of the trait's method
+const Color.twice: Int = 5
+
+fn change(color: mut Color, by: fn(mut Color)) {
+    by(mut color)
+}
+
+fn main() {
+    let colors = [2, 3].map(Color.Mixed)
+    let rank: fn(Color): Int = Color.rank
+    console.println("{colors.map(Color.rank)} {rank(Color.Red)}")
+    console.println("{colors.map(Color.area)} {colors.map(Color.twice)} {Color.twice}")
+    console.println("{colors.map(Color.display)}")
+    var color = Color.Red
+    change(mut color, Color.turn)
+    console.println("{color}")
+}
+
+// expect-stdout: [2, 3] 1
+// expect-stdout: [12, 13] [24, 26] 5
+// expect-stdout: [Mixed(2), Mixed(3)]
+// expect-stdout: Mixed(9)
