@@ -19,7 +19,7 @@ macro_rules! file {
 /// `std/` and their source: one file of its name, or the files of its
 /// directory, which form one module as a package's do (language 6.1), the
 /// one of its name first, with what the module is for.
-const SOURCES: &[(&str, &[(&str, &str)])] = &[
+static SOURCES: &[(&str, &[(&str, &str)])] = &[
     ("serialization", &[file!("serialization")]),
     ("json", &[file!("json")]),
     ("toml", &[file!("toml")]),

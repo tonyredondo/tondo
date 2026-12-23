@@ -27,7 +27,7 @@ const INTRINSIC: &[(&str, &str)] = &[
 
 /// The methods of the intrinsic types the compiler gives, after the
 /// prelude's.
-const BUILTINS: &str = include_str!("../std/api/builtins.to");
+static BUILTINS: &str = include_str!("../std/api/builtins.to");
 
 /// The files of the declarations of the standard modules the compiler
 /// implements, and of the intrinsic types' methods, by name, as an editor

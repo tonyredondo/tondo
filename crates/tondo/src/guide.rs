@@ -3,7 +3,7 @@
 //! compiles every example.
 
 /// The topics, in the order the overview lists them.
-pub const TOPICS: &[(&str, &str)] = &[
+pub static TOPICS: &[(&str, &str)] = &[
     ("overview", include_str!("../guide/overview.md")),
     ("syntax", include_str!("../guide/syntax.md")),
     ("types", include_str!("../guide/types.md")),
