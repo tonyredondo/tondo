@@ -7,6 +7,7 @@
 import std.console
 import std.ffi
 import std.files
+import std.fs
 import std.math
 import std.os.unix
 import std.sql
@@ -81,20 +82,22 @@ fn named(): String {
     names.join(" ")
 }
 
-fn watched(): Int {
+// It watches a directory of its own: a watch keeps each path below the
+// ones it is given, and `/tmp` has as many as the machine left there.
+fn watched(directory: String): Int ! fs.FsError {
     var started = 0
     for i in 0..2 {
-        var paths = ["/tmp"]
-        paths.push("/tmp/{i}")
-        match files.watch(paths) {
-            ok(_) => started += 1
-            err(_) => started += 1
-        }
+        var paths = ["{directory}/{i}"]
+        paths.push("{directory}/{i}/below")
+        fs.createDirectory(paths[1])?
+        _ = files.watch(paths)?
+        started += 1
     }
     started
 }
 
-fn main(): !sql.SqlError {
+fn main(): !(sql.SqlError | fs.FsError) {
+    let directory = fs.createTemporaryDirectory()?
     var db = sql.open("sqlite::memory:")?
     _ = db.execute("CREATE TABLE rows (id INTEGER, data BLOB)")?
     let (reader, writer) = unix.pipe() ?? panic("no pipe")
@@ -102,7 +105,7 @@ fn main(): !sql.SqlError {
     let c = piped(writer)
     let d = counted()
     let e = named()
-    let f = watched()
+    let f = watched(directory)?
     let quiet = noise()
     let rows: Array[Row] = db.query("SELECT id, data FROM rows ORDER BY id")?
     var read = [b(0), b(0), b(0), b(0), b(0), b(0), b(0), b(0), b(0)]
@@ -114,6 +117,7 @@ fn main(): !sql.SqlError {
     for row in rows {
         console.println("{row.id} {row.data}")
     }
+    fs.remove(directory, recursive: true)?
 }
 
 
