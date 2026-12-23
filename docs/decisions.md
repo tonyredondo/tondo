@@ -17900,6 +17900,9 @@ at once the last one whole stays.
   the temporary file is made, and renamed, from the file's own directory
   held open, so a parent replaced meanwhile takes neither out. What a link
   to nothing names is written in place.
+- A part of a form is read once. Saving one that was read or saved already,
+  or whose save failed, is an error that leaves the file: it wrote an empty
+  one over it, and said that it had saved it.
 - No body takes the place of a device or a pipe, and each goes on as it
   was. `Upload.saveTo`, whose path is the program's, writes in it;
   `Request.saveTo` fails, as the system does not cut one to a length; and

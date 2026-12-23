@@ -1,0 +1,51 @@
+// A part of a form is read once: `Upload.saveTo` of one read already, saved
+// already or whose save failed fails and leaves the file that is there. It
+// wrote an empty one over it and said that it had saved it.
+
+import std.console
+import std.fs
+import std.http
+import std.path
+
+fn main(): !(http.HttpError | fs.FsError) {
+    let directory = fs.createTemporaryDirectory()?
+    let file = path.join(directory, "file")
+    var app = http.App()
+    app.post(
+        "/:how",
+        (request) {
+            for part in request.uploads() {
+                let upload = part?
+                match request.param("how") {
+                    "read" => _ = upload.bytes()?
+                    "saved" => _ = upload.saveTo(path.join(directory, "other"))?
+                    _ => assert(upload.saveTo(directory).isErr())
+                }
+                match upload.saveTo(file) {
+                    ok(size) => console.println("saved {size} bytes")
+                    err(problem) => console.println("{problem.status}: {problem.message}")
+                }
+            }
+            http.Reply.empty()
+        },
+    )
+    let client = app.client()
+    for how in ["read", "saved", "failed"] {
+        fs.writeText(file, "the file that was there")?
+        let body = http.Body.multipart(
+            [http.Part.bytes("f", "the new content".bytes(), fileName: "f")],
+        )
+        _ = client.post("/{how}", body: body)?
+        console.println("{how}: [{fs.readText(file)?}] {fs.list(directory)?}")
+    }
+    console.println(fs.readText(path.join(directory, "other"))?)
+    fs.remove(directory, recursive: true)?
+}
+
+// expect-stdout: 500: its bytes were read or saved already
+// expect-stdout: read: [the file that was there] [file]
+// expect-stdout: 500: its bytes were read or saved already
+// expect-stdout: saved: [the file that was there] [file, other]
+// expect-stdout: 500: Is a directory (os error 21)
+// expect-stdout: failed: [the file that was there] [file, other]
+// expect-stdout: the new content

@@ -2735,15 +2735,17 @@ pub unsafe extern "C" fn tondo_rt_http_upload_save_below(
 /// says.
 fn upload_save(object: *mut NativeObject, open: impl FnOnce() -> std::io::Result<Landing> + Send + 'static) -> i64 {
     let Some(u) = native::get::<Upload>(object) else { return -1 };
-    let field = lock(&u.field).take();
+    let Some(mut field) = lock(&u.field).take() else {
+        // Why a read or a save before failed, when one did.
+        lock(&u.failure).get_or_insert_with(|| ("body", "its bytes were read or saved already".into()));
+        return -1;
+    };
     let saved = wait(async move {
         let (created, beside) = blocking(false, open).await??;
         let (mut file, mut total) = (Disk(Some(created)), 0u64);
-        if let Some(mut field) = field {
-            while let Some(chunk) = field.chunk().await.map_err(std::io::Error::other)? {
-                total += chunk.len() as u64;
-                file.run(move |file| std::io::Write::write_all(file, &chunk)).await?;
-            }
+        while let Some(chunk) = field.chunk().await.map_err(std::io::Error::other)? {
+            total += chunk.len() as u64;
+            file.run(move |file| std::io::Write::write_all(file, &chunk)).await?;
         }
         file.place(beside).await?;
         Ok::<u64, std::io::Error>(total)
