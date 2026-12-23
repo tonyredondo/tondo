@@ -33,6 +33,9 @@ pub(super) struct Migrations {
     /// Of the conversions, by their keys, those that give `none` for some
     /// values, and for which.
     pub doubts: HashMap<(String, String), String>,
+    /// Of the types whose values convert in place, those that cannot be
+    /// rebuilt, and so whose values cannot either.
+    pub unknown: Vec<String>,
 }
 
 /// Adds to the program the conversions of the old types `wanted`, by their
@@ -75,7 +78,14 @@ pub(super) fn add(
         match (rebuild.old(key), rebuild.now(key)) {
             (Some(old), Some(new)) if old != new => pairs.push((key.clone(), old, new)),
             (Some(_), Some(_)) => {}
-            _ => {
+            (None, _) => {
+                let shown = key.split(" @").next().unwrap_or(key);
+                migrations.refused.insert(key.clone(), format!("a reload does not convert a `{shown}`"));
+                if held.contains(key) {
+                    migrations.unknown.push(shown.to_string());
+                }
+            }
+            (_, None) => {
                 let shown = key.split(" @").next().unwrap_or(key);
                 migrations.refused.insert(key.clone(), format!("`{shown}` is not a type of the new code"));
             }
@@ -230,6 +240,9 @@ struct Rebuild<'a> {
     shown: HashMap<String, Ty>,
     named: HashMap<String, Ty>,
     ghosts: HashMap<String, Ty>,
+    /// The ghosts by the order they began in: when one cannot be rebuilt,
+    /// those begun since may hold it.
+    begun: Vec<String>,
     /// The new names of the types renamed, by their old ones.
     renamed: HashMap<String, String>,
 }
@@ -246,11 +259,18 @@ impl<'a> Rebuild<'a> {
                 shown.entry(types.display(ty)).or_insert(ty);
             }
         }
-        Rebuild { types, structures, shown, named, ghosts: HashMap::new(), renamed: HashMap::new() }
+        Rebuild { types, structures, shown, named, ghosts: HashMap::new(), begun: Vec::new(), renamed: HashMap::new() }
+    }
+
+    /// The type of the new program a key names, when it is the same one.
+    fn unchanged(&self, key: &str) -> Option<Ty> {
+        let shown = key.split(" @").next().unwrap_or(key);
+        self.shown.get(shown).copied().filter(|&now| super::type_key(self.types, now) == key)
     }
 
     /// The old type of a key: a type of the new program when it is the
-    /// same, or one rebuilt as it was.
+    /// same, or one rebuilt as it was; or nothing, when something in it is
+    /// not rebuilt.
     fn old(&mut self, key: &str) -> Option<Ty> {
         if let Some(&ghost) = self.ghosts.get(key) {
             return Some(ghost);
@@ -263,12 +283,22 @@ impl<'a> Rebuild<'a> {
                 return Some(now);
             }
             let (id, ghost) = self.types.declare_adt(name.to_string());
+            let before = self.begun.len();
             self.ghosts.insert(key.to_string(), ghost);
-            let kind = self.adt_kind(&structure, &mut |r: &mut Self, key| r.old(key))?;
+            self.begun.push(key.to_string());
+            let Some(kind) = self.adt_kind(&structure, &mut |r: &mut Self, key| r.old(key)) else {
+                for key in self.begun.split_off(before) {
+                    self.ghosts.remove(&key);
+                }
+                return None;
+            };
             self.types.define_adt(id, kind);
             return Some(ghost);
         }
-        self.composite(&structure, key, &mut |r: &mut Self, key| r.old(key))
+        if let Some(now) = self.unchanged(key) {
+            return Some(now);
+        }
+        self.composite(&structure, &mut |r: &mut Self, key| r.old(key))
     }
 
     /// The type of the new program a value of the old type of a key becomes:
@@ -279,15 +309,11 @@ impl<'a> Rebuild<'a> {
             let name = self.renamed.get(name).map_or(name, String::as_str);
             return self.named.get(name).copied();
         }
-        self.composite(&structure, key, &mut |r: &mut Self, key| r.now(key))
+        let shown = key.split(" @").next().unwrap_or(key);
+        self.composite(&structure, &mut |r: &mut Self, key| r.now(key)).or_else(|| self.shown.get(shown).copied())
     }
 
-    fn composite(
-        &mut self,
-        structure: &Value,
-        key: &str,
-        each: &mut dyn FnMut(&mut Self, &str) -> Option<Ty>,
-    ) -> Option<Ty> {
+    fn composite(&mut self, structure: &Value, each: &mut dyn FnMut(&mut Self, &str) -> Option<Ty>) -> Option<Ty> {
         let parts = |r: &mut Self, name: &str, each: &mut dyn FnMut(&mut Self, &str) -> Option<Ty>| {
             let keys = structure[name].as_array()?.clone();
             keys.iter().map(|k| each(r, k.as_str()?)).collect::<Option<Vec<Ty>>>()
@@ -311,8 +337,7 @@ impl<'a> Rebuild<'a> {
             let handle = crate::types::Handle::CONVERTED.into_iter().find(|h| h.name() == name)?;
             return Some(self.types.handle(handle, items[0]));
         } else {
-            // A type that does not change shape is the new program's.
-            return self.shown.get(key).copied();
+            return None;
         };
         Some(self.types.intern(kind))
     }

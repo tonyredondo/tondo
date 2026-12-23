@@ -867,6 +867,41 @@ fn a_ref_of_another_type_is_not_taken_for_it() {
     server.stop();
 }
 
+/// A type with something in it that a reload does not rebuild.
+const POINTED: &str = r#"import std.console
+
+type In = { q: Int }
+
+type Kept = { n: Int, at: Pointer[In]? }
+
+let inside = In { q: 1 }
+let kept = Ref(Kept { n: 7, at: none })
+for {
+    match console.readLine() {
+        some(line) => console.println("v1 {line} {kept.value.n} {kept.value.at.isSome()} {inside.q}")
+        none => break
+    }
+}
+"#;
+
+/// A reload is refused when a `Ref` may hold a value of a type it cannot
+/// rebuild as it was, rather than leave the value with its old layout.
+#[test]
+fn a_reload_is_refused_when_what_a_ref_holds_is_not_rebuilt() {
+    let dir = dir("live_pointed");
+    let file = dir.join("pointed.to");
+    std::fs::write(&file, POINTED).unwrap();
+    let mut server = Running::start(&dir, &["run", "pointed.to", "--live"]);
+    assert_eq!(server.answer("a"), "v1 a 7 false 1");
+    edit(&file, "type In = { q: Int }", "type In = { z: Int = 3, q: Int }");
+    edit(&file, "type Kept = { n: Int", "type Kept = { k: Int = 5, n: Int");
+    edit(&file, "\"v1 {line}", "\"v2 {line}");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(!done && said.contains("may hold a `Kept`, which a reload does not convert"), "{said}");
+    assert_eq!(server.answer("b"), "v1 b 7 false 1");
+    server.stop();
+}
+
 /// Values with identity inside others', and an edit that takes them out.
 const REFS_INSIDE: &str = r#"import std.console
 import std.sync

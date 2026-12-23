@@ -997,6 +997,11 @@ fn patch(
     let program = analysis.program.as_mut().expect("a checked program");
     let latest = manifest["types"].as_object().unwrap_or(&empty);
     let migrated = migrate::add(program, structures, &wanted, &held, &closures, &renamed, latest);
+    if let Some(unknown) = migrated.unknown.first() {
+        return Err(Refused::Restart(format!(
+            "a `Ref`, a channel, a context or a `std.sync` value may hold a `{unknown}`, which a reload does not convert: start the program again"
+        )));
+    }
     let mut migrations = osr::Migrations { refused: migrated.refused, ..osr::Migrations::default() };
     // Why what is held in place may not convert, by the place of its
     // conversion: the runtime refuses the patch if a value does not.
