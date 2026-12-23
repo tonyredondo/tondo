@@ -1036,6 +1036,14 @@ fn a_wait_under_a_call_of_c_keeps_a_type_as_it_is() {
     assert!(said.contains("`sleeper` (kept.to:") && said.contains("may keep values of the old shape"), "{said}");
 }
 
+/// Of more nested calls of C than a thread keeps, where the last ones were
+/// made is not known: a reload refuses, and says so.
+#[test]
+fn more_calls_of_c_than_are_kept_refuse_a_new_shape() {
+    let said = refused_in_c("live_in_c_deep", "9");
+    assert!(said.contains("inside more than 8 calls of C") && said.contains("reload again once they return"), "{said}");
+}
+
 #[test]
 fn a_stopped_frame_restarts() {
     let dir = dir("live_restart");

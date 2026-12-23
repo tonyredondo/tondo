@@ -27,11 +27,17 @@ impl InC {
     /// The calls in progress that the task whose stack has these bounds
     /// made, innermost first: the frame of the code that called C, which
     /// says whose the call is, so that no call pays to say it, and where in
-    /// it it called.
+    /// it it called. Of more than are kept (`deeper`), the first ones.
     pub(super) fn calls_on(&self, bounds: (usize, usize)) -> impl Iterator<Item = (usize, usize)> {
         let kept = self.depth.load(Ordering::SeqCst).min(self.frames.len());
         let call = |at: usize| (self.frames[at].load(Ordering::Relaxed), self.returns[at].load(Ordering::Relaxed));
         (0..kept).rev().map(call).filter(move |&(frame, _)| within(frame, bounds))
+    }
+
+    /// Whether it is inside more calls than are kept, so that where the last
+    /// ones were made is not known.
+    pub(super) fn deeper(&self) -> bool {
+        self.depth.load(Ordering::SeqCst) > self.frames.len()
     }
 }
 

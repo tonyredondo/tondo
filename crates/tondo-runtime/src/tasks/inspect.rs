@@ -118,6 +118,8 @@ pub(crate) enum Unseen {
     Bounds,
     /// It is one too, and another thread kept the list that says them.
     Threads,
+    /// It is inside more calls of C than are kept.
+    Deep,
 }
 
 /// The bounds of the stack a task runs on, above its guard: the thread's own
@@ -210,6 +212,12 @@ impl Places {
             .flatten()
             .filter(|place| within(place.frame(), bounds))
             .min_by_key(|place| place.frame())
+    }
+
+    /// Whether a task whose stack has these bounds is inside more calls of C
+    /// than are kept.
+    fn deep(&self, bounds: (usize, usize)) -> bool {
+        self.callers.iter().any(|caller| caller.deeper() && caller.calls_on(bounds).next().is_some())
     }
 }
 
@@ -305,6 +313,7 @@ fn snapshot_once(here: Option<Vec<usize>>) -> Vec<Shot> {
             if places.stopped && place.is_none() && (*task).native && known.is_ok() && task != me {
                 return None;
             }
+            let unseen = known.err().or(places.deep(bounds).then_some(Unseen::Deep));
             let walk = |frame| callers_through(&places.callers, frame, bounds).into_iter().map(|caller| caller.address);
             let shown = &*task;
             let answered = answers.iter().find(|(t, ..)| *t == task);
@@ -351,7 +360,7 @@ fn snapshot_once(here: Option<Vec<usize>>) -> Vec<Shot> {
                 state,
                 runner,
                 stack,
-                unseen: known.err(),
+                unseen,
                 spawned: shown.origin.map(|o| o.frames().to_vec()).unwrap_or_default(),
                 locks,
                 cancelled: shown.cancelled.load(Ordering::Relaxed),

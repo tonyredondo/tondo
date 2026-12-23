@@ -238,6 +238,9 @@ pub(crate) fn patch(request: &str) -> String {
                 Unseen::Threads => {
                     "the threads of C that call the program were not looked at in time, so what their calls may hold is not known: reload again"
                 }
+                Unseen::Deep => {
+                    "a task is inside more than 8 calls of C, each made by a function the one before called back, so what it may hold is not all known: reload again once they return"
+                }
             });
         }
         for &address in &shot.stack {
