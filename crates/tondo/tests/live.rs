@@ -813,6 +813,60 @@ fn what_holds_no_value_of_a_type_that_does_not_convert_does() {
     server.stop();
 }
 
+/// A field that holds a value with identity of another type after an edit.
+const HANDLES: &str = r#"import std.console
+
+type A = { q: Int }
+
+type B = { tags: Array[Int], q: Int }
+
+type State = {
+    n: Int
+    one: Ref[A]?
+    count: Ref[Int]?
+}
+
+fn seen(state: State): String {
+    let one = state.one.map((r) => r.value.q) ?? 0
+    let count = state.count.map((r) => r.value) ?? 0
+    "{state.n} {one} {count}"
+}
+
+let other = B { tags: [1, 2], q: 5 }
+let state = Ref(State { n: 7, one: Ref(A { q: 42 }), count: Ref(9) })
+for {
+    match console.readLine() {
+        some(line) => console.println("v1 {line} {seen(state.value)} {other.q}")
+        none => break
+    }
+}
+"#;
+
+/// A `Ref` converts to the `Ref` of what its type is now and to no other: a
+/// field that is a `Ref` of another type starts empty, and the report names
+/// it and says that the old value is let go.
+#[test]
+fn a_ref_of_another_type_is_not_taken_for_it() {
+    let dir = dir("live_handles");
+    let file = dir.join("handles.to");
+    std::fs::write(&file, HANDLES).unwrap();
+    let mut server = Running::start(&dir, &["run", "handles.to", "--live"]);
+    assert_eq!(server.answer("a"), "v1 a 7 42 9 5");
+    edit(&file, "one: Ref[A]?", "one: Ref[B]?");
+    edit(&file, "Ref(A { q: 42 })", "Ref(B { tags: [], q: 43 })");
+    edit(&file, "count: Ref[Int]?", "count: Ref[Float]?");
+    edit(&file, "Ref(9)", "Ref(9.5)");
+    edit(&file, "r.value) ?? 0", "r.value) ?? 0.5");
+    edit(&file, "\"v1 {line}", "\"v2 {line}");
+    let (done, said) = reload(&dir, &server.pid());
+    for (field, old) in [("one", "Ref[A]"), ("count", "Ref[Int]")] {
+        let note = format!("`State.{field}` has another type: values alive get none and let go of their `{old}`");
+        assert!(done && said.contains(&note), "{said}");
+    }
+    assert_eq!(server.answer("b"), "v2 b 7 0 0.5 5");
+    server.stop();
+}
+
 /// Values with identity inside others', and an edit that takes them out.
 const REFS_INSIDE: &str = r#"import std.console
 import std.sync

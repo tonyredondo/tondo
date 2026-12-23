@@ -104,7 +104,9 @@ pub(super) fn add(
     let notes = std::mem::take(&mut plan.notes);
     let backs: Vec<(String, Ty, Ty)> = pairs
         .iter()
-        .filter(|(_, old, new)| lossless(plan.types, *new, *old, &mut HashSet::new()) && plan.check(*new, *old).kept())
+        .filter(|(_, old, new)| {
+            lossless(plan.types, renamed, *new, *old, &mut HashSet::new()) && plan.check(*new, *old).kept()
+        })
         .cloned()
         .collect();
     let checked = plan.checked;
@@ -140,22 +142,22 @@ pub(super) fn add(
 /// Whether every value of `from` converts to `to` and nothing of it is
 /// lost: each field of `to` comes from one of `from`, each variant of
 /// `from` is one of `to`, and each number fits.
-fn lossless(types: &Types, from: Ty, to: Ty, seen: &mut HashSet<(Ty, Ty)>) -> bool {
+fn lossless(types: &Types, renamed: &HashMap<String, String>, from: Ty, to: Ty, seen: &mut HashSet<(Ty, Ty)>) -> bool {
     if from == to || !seen.insert((from, to)) {
         return true;
     }
     let all = |a: &[Ty], b: &[Ty], seen: &mut HashSet<(Ty, Ty)>| {
-        a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| lossless(types, x, y, seen))
+        a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| lossless(types, renamed, x, y, seen))
     };
     match (types.kind(from).clone(), types.kind(to).clone()) {
         (TyKind::Adt(a), TyKind::Adt(b)) => match (types.adt(a).kind.clone(), types.adt(b).kind.clone()) {
-            (AdtKind::Record(from), AdtKind::Record(to)) => keeps(types, &from, &to, seen),
-            (AdtKind::Newtype(x), AdtKind::Newtype(y)) => lossless(types, x, y, seen),
+            (AdtKind::Record(from), AdtKind::Record(to)) => keeps(types, renamed, &from, &to, seen),
+            (AdtKind::Newtype(x), AdtKind::Newtype(y)) => lossless(types, renamed, x, y, seen),
             (AdtKind::Enum(from), AdtKind::Enum(to)) => {
                 let payload = |p: &Payload, q: &Payload, seen: &mut HashSet<(Ty, Ty)>| match (p, q) {
                     (Payload::Unit, Payload::Unit) => true,
                     (Payload::Tuple(a), Payload::Tuple(b)) => all(a, b, seen),
-                    (Payload::Record(a), Payload::Record(b)) => keeps(types, a, b, seen),
+                    (Payload::Record(a), Payload::Record(b)) => keeps(types, renamed, a, b, seen),
                     _ => false,
                 };
                 let found = targets(&from, &to, &mut |p, q| payload(p, q, &mut seen.clone()));
@@ -166,22 +168,56 @@ fn lossless(types: &Types, from: Ty, to: Ty, seen: &mut HashSet<(Ty, Ty)>) -> bo
         (TyKind::Option(a), TyKind::Option(b))
         | (TyKind::Array(a), TyKind::Array(b))
         | (TyKind::Deque(a), TyKind::Deque(b))
-        | (TyKind::Set(a), TyKind::Set(b)) => lossless(types, a, b, seen),
+        | (TyKind::Set(a), TyKind::Set(b)) => lossless(types, renamed, a, b, seen),
         (TyKind::Map(k, v), TyKind::Map(j, w)) | (TyKind::Result(k, v), TyKind::Result(j, w)) => {
             all(&[k, v], &[j, w], seen)
         }
         (TyKind::Tuple(a), TyKind::Tuple(b)) => all(&a, &b, seen),
         // A value with identity is itself, what it holds converted in place.
-        (TyKind::Handle(a, _), TyKind::Handle(b, _)) => a == b,
+        (TyKind::Handle(..), TyKind::Handle(..)) => follows(types, renamed, from, to),
         _ => types.numeric_conversion(from, to) == Some(false),
     }
 }
 
 /// Whether each field of `to` comes from one of `from`, and its value is not
 /// lost.
-fn keeps(types: &Types, from: &[Field], to: &[Field], seen: &mut HashSet<(Ty, Ty)>) -> bool {
-    let found = sources(from, to, &mut |x, y| lossless(types, x, y, seen));
-    to.iter().zip(found).all(|(field, source)| source.is_some_and(|i| lossless(types, from[i].ty, field.ty, seen)))
+fn keeps(
+    types: &Types,
+    renamed: &HashMap<String, String>,
+    from: &[Field],
+    to: &[Field],
+    seen: &mut HashSet<(Ty, Ty)>,
+) -> bool {
+    let found = sources(from, to, &mut |x, y| lossless(types, renamed, x, y, seen));
+    to.iter()
+        .zip(found)
+        .all(|(field, source)| source.is_some_and(|i| lossless(types, renamed, from[i].ty, field.ty, seen)))
+}
+
+/// Whether two nominal types are one before and after the change.
+fn same(types: &Types, renamed: &HashMap<String, String>, a: crate::types::AdtId, b: crate::types::AdtId) -> bool {
+    let (a, b) = (super::adt_name(types, a), super::adt_name(types, b));
+    a == b || renamed.get(&a) == Some(&b) || renamed.get(&b) == Some(&a)
+}
+
+/// Whether two types are one before and after the change: written the same,
+/// but for the types renamed.
+fn follows(types: &Types, renamed: &HashMap<String, String>, old: Ty, new: Ty) -> bool {
+    let each = |a: &[Ty], b: &[Ty]| a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| follows(types, renamed, x, y));
+    old == new
+        || match (types.kind(old), types.kind(new)) {
+            (TyKind::Adt(a), TyKind::Adt(b)) => same(types, renamed, *a, *b),
+            (TyKind::Option(a), TyKind::Option(b))
+            | (TyKind::Array(a), TyKind::Array(b))
+            | (TyKind::Deque(a), TyKind::Deque(b))
+            | (TyKind::Set(a), TyKind::Set(b)) => each(&[*a], &[*b]),
+            (TyKind::Map(k, v), TyKind::Map(j, w)) | (TyKind::Result(k, v), TyKind::Result(j, w)) => {
+                each(&[*k, *v], &[*j, *w])
+            }
+            (TyKind::Tuple(a), TyKind::Tuple(b)) => each(a, b),
+            (TyKind::Handle(a, x), TyKind::Handle(b, y)) => a == b && each(&[*x], &[*y]),
+            _ => false,
+        }
 }
 
 /// The types of the running program, rebuilt from its manifest: those that
@@ -450,12 +486,6 @@ impl Plan<'_> {
         }
     }
 
-    /// Whether a nominal type is another one after the change.
-    fn same(&self, a: crate::types::AdtId, b: crate::types::AdtId) -> bool {
-        let (a, b) = (super::adt_name(self.types, a), super::adt_name(self.types, b));
-        a == b || self.renamed.get(&a) == Some(&b) || self.renamed.get(&b) == Some(&a)
-    }
-
     fn check_kinds(&mut self, old: Ty, new: Ty) -> Fate {
         let types = self.types;
         match (types.kind(old).clone(), types.kind(new).clone()) {
@@ -466,7 +496,7 @@ impl Plan<'_> {
                 let fate = self.check_adts(a, b, new, &name);
                 self.current = current;
                 match fate {
-                    Fate::Another(why) if self.same(a, b) => Fate::Never(why),
+                    Fate::Another(why) if same(types, self.renamed, a, b) => Fate::Never(why),
                     fate => fate,
                 }
             }
@@ -481,11 +511,9 @@ impl Plan<'_> {
                 from.iter().zip(&to).fold(Fate::Converts, |fate, (&a, &b)| fate.and(self.check(a, b)))
             }
             // A value with identity is itself: the reload converts what it
-            // holds in place, or is not applied.
-            (TyKind::Handle(a, x), TyKind::Handle(b, y)) if a == b => match self.check(x, y) {
-                Fate::Another(why) => Fate::Another(why),
-                _ => Fate::Converts,
-            },
+            // holds in place, to what its type is now and to no other, or is
+            // not applied.
+            (TyKind::Handle(..), TyKind::Handle(..)) if follows(types, self.renamed, old, new) => Fate::Converts,
             // A number converts as `T(x)` does.
             _ => match types.numeric_conversion(old, new) {
                 Some(false) => Fate::Converts,
@@ -609,9 +637,18 @@ impl Plan<'_> {
                         None => {}
                     }
                 }
-                Some(_) => match empty {
+                Some(old) => match empty {
                     Some(empty) => {
-                        self.note(format!("`{name}.{}` has another type: values alive get {empty}", field.name))
+                        // Another part of the program may hold it too.
+                        let held = match *self.types.kind(old.ty) {
+                            TyKind::Option(inner) => inner,
+                            _ => old.ty,
+                        };
+                        let gone = match self.types.kind(held) {
+                            TyKind::Handle(..) => format!(" and let go of their `{}`", self.types.display(held)),
+                            _ => String::new(),
+                        };
+                        self.note(format!("`{name}.{}` has another type: values alive get {empty}{gone}", field.name))
                     }
                     None => {
                         return Fate::Another(format!(
@@ -833,7 +870,7 @@ impl Generate<'_> {
         if self.program.types.numeric_conversion(old, new) == Some(false) {
             return expr(ExprKind::Convert(Box::new(value)), new);
         }
-        if matches!(self.program.types.kind(old), TyKind::Handle(..)) {
+        if matches!(self.program.types.kind(old), TyKind::Handle(..)) && self.converts(old, new) {
             return expr(ExprKind::Retype(Box::new(value)), new);
         }
         if self.converts(old, new) {
