@@ -103,7 +103,10 @@ out for the final check below, which is the build that ships.
 The runtime is built in `target/tondo-runtime`, under a key of what makes
 it (`crates/tondo/build.rs`): every way of compiling `tondo` takes it from
 there, and only a change to the runtime, its dependencies or the
-toolchains builds it again.
+toolchains builds it again. Every other worktree takes it too, from
+`~/.cache/tondo/runtime-builds`, so a new one compiles no runtime that
+another has built; `tondo clean` empties that, and `cargo clean` alone does
+not build the runtime again.
 
 Before every commit, as CI does on Linux, macOS, musl and under emulation:
 

@@ -246,6 +246,7 @@ pub fn listed() -> serde_json::Value {
         "test" => "builds of tests",
         "meta" => "builds of what derives and generators run",
         "runtime" => "the runtime, built once for each toolchain",
+        "runtime-builds" => "runtimes that the checkouts of Tondo share",
         "compiler" | "compiler-target" => "the tondo of a revision, for --compiler",
         "revision" => "the code of a revision, for --against",
         "deps" => "fetched dependencies",

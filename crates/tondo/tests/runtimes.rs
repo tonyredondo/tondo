@@ -1,14 +1,18 @@
 //! What `build.rs` builds the runtime by: the key a kept runtime has holds
-//! everything that makes it, or a build would take another's.
+//! everything that makes it, or a build would take another's; and the trees of
+//! a user share the runtimes they build, each built once.
 
 mod common;
 #[path = "../build/runtimes.rs"]
 #[allow(dead_code)]
 mod runtimes;
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
 
-use runtimes::{compiler, configurations, shapes};
+use runtimes::{LIBRARY, LINK_ARGS, Shared, compiler, configurations, keep, shapes};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("runtimes").join(name);
@@ -81,4 +85,171 @@ fn the_variables_that_shape_a_runtime_are_in_the_key() {
     for name in ["CARGO_TARGET_DIR", "CARGO_TARGET_TMPDIR", "CARGO_PROFILE_DEV_DEBUG", "CARGO_MANIFEST_DIR", "PWD"] {
         assert!(!shapes(name), "{name}");
     }
+}
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+const NAME: &str = "aarch64-unknown-linux-gnu.runtime.0123456789abcdef";
+
+/// Builds the runtime NAME in the tree at `tree`, as cargo leaves it, with
+/// `bytes` in its archive, and gives where the tree keeps it.
+fn built(tree: &Path, bytes: &str) -> PathBuf {
+    let own = tree.join("outputs").join(NAME);
+    let library = tree.join("built.a");
+    std::fs::create_dir_all(tree).unwrap();
+    std::fs::write(&library, bytes).unwrap();
+    keep(&own, &library, "-lm").unwrap();
+    own
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(dir).unwrap().flatten();
+    let mut names: Vec<String> = entries.map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
+}
+
+/// Makes `path`, a file or a directory, last changed `ago`.
+fn age(path: &Path, ago: Duration) {
+    File::open(path).unwrap().set_modified(SystemTime::now() - ago).unwrap();
+}
+
+/// A tree takes what another built, lets go of its own older one, and keeps
+/// it when the other tree and the shared place are gone.
+#[test]
+fn a_tree_takes_the_runtime_another_built() {
+    let dir = scratch("taken");
+    let shared = Shared::at(&dir.join("shared")).unwrap();
+    let own = dir.join("two/outputs").join(NAME);
+    let older = own.with_file_name("aarch64-unknown-linux-gnu.runtime.ffffffffffffffff");
+    let other = own.with_file_name("aarch64-unknown-linux-gnu.runtime-fast.ffffffffffffffff");
+    for kept in [&older, &other] {
+        std::fs::create_dir_all(kept).unwrap();
+    }
+    assert!(!shared.take(&own));
+    let first = built(&dir.join("one"), "the runtime");
+    shared.leave(&first, &[&dir.join("one")]);
+    age(&dir.join("shared").join(NAME), 3 * DAY);
+    assert!(shared.take(&own));
+    assert!(!older.exists() && other.exists());
+    let used = std::fs::metadata(dir.join("shared").join(NAME)).unwrap().modified().unwrap();
+    assert!(used.elapsed().unwrap_or_default() < DAY, "a build that takes it counts as a use");
+    // Cargo's next build in the first tree writes over what it built.
+    std::fs::write(dir.join("one/built.a"), "another").unwrap();
+    std::fs::remove_dir_all(dir.join("one/outputs")).unwrap();
+    std::fs::remove_dir_all(dir.join("shared")).unwrap();
+    assert_eq!(std::fs::read_to_string(own.join(LIBRARY)).unwrap(), "the runtime");
+    assert_eq!(std::fs::read_to_string(own.join(LINK_ARGS)).unwrap(), "-lm");
+}
+
+/// Trees that want the same runtime at once build it once: the others wait.
+#[test]
+fn builds_at_once_build_it_once() {
+    let dir = scratch("once");
+    let builds = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for tree in 0..8 {
+            let (dir, builds) = (&dir, &builds);
+            scope.spawn(move || {
+                let tree = dir.join(format!("tree-{tree}"));
+                let shared = Shared::at(&dir.join("shared")).unwrap();
+                let _building = shared.lock(NAME, common::CAP).unwrap();
+                if !shared.take(&tree.join("outputs").join(NAME)) {
+                    builds.fetch_add(1, Ordering::Relaxed);
+                    shared.leave(&built(&tree, "the runtime"), &[&tree]);
+                }
+                assert_eq!(
+                    std::fs::read_to_string(tree.join("outputs").join(NAME).join(LIBRARY)).unwrap(),
+                    "the runtime"
+                );
+            });
+        }
+    });
+    assert_eq!(builds.into_inner(), 1);
+}
+
+/// A build that is stopped holds up another only for a while, and one that
+/// ended, not at all.
+#[test]
+fn a_build_does_not_wait_for_another_for_ever() {
+    let shared = Shared::at(&scratch("patience")).unwrap();
+    let building = shared.lock(NAME, Duration::ZERO).unwrap();
+    assert!(shared.lock(NAME, Duration::ZERO).is_none());
+    assert!(shared.lock("another", Duration::ZERO).is_some());
+    drop(building);
+    // A program that another test starts now holds the lock too, as a copy of
+    // this process, until it runs its own.
+    assert!(shared.lock(NAME, common::CAP).is_some());
+}
+
+/// What a removal cut short left is not taken, and the next build mends it.
+#[test]
+fn half_a_runtime_is_built_again() {
+    let dir = scratch("half");
+    let shared = Shared::at(&dir.join("shared")).unwrap();
+    let own = dir.join("two/outputs").join(NAME);
+    for left in [LIBRARY, LINK_ARGS] {
+        let entry = dir.join("shared").join(NAME);
+        std::fs::create_dir_all(&entry).unwrap();
+        std::fs::write(entry.join(left), "half").unwrap();
+        assert!(!shared.take(&own), "only {left}");
+        assert!(!own.exists());
+        shared.leave(&built(&dir.join("one"), "the runtime"), &[&dir.join("one")]);
+        assert!(shared.take(&own));
+        assert_eq!(std::fs::read_to_string(own.join(LIBRARY)).unwrap(), "the runtime");
+        std::fs::remove_dir_all(&own).unwrap();
+        std::fs::remove_dir_all(&entry).unwrap();
+    }
+}
+
+/// A runtime that names its tree, as the debugging data of a C compiler may,
+/// is not the one another tree would build.
+#[test]
+fn a_runtime_that_names_its_tree_is_not_shared() {
+    let dir = scratch("named");
+    let shared = Shared::at(&dir.join("shared")).unwrap();
+    let tree = dir.join("one");
+    shared.leave(&built(&tree, &format!("in {}/vendor/static.c", tree.display())), &[&tree]);
+    assert_eq!(names(&dir.join("shared")), Vec::<String>::new());
+}
+
+/// The 40 used last stay, and none unused for 14 days; nor what a build that
+/// was ended left aside.
+#[test]
+fn the_shared_runtimes_are_bounded() {
+    let dir = scratch("bounded");
+    let place = dir.join("shared");
+    let shared = Shared::at(&place).unwrap();
+    let own = built(&dir.join("one"), "the runtime");
+    let aside = [".half.12".to_string(), ".old.lock".to_string()];
+    let fresh = ".building.13".to_string();
+    let entry = |name: &str, ago| {
+        std::fs::create_dir_all(place.join(name)).unwrap();
+        age(&place.join(name), ago);
+    };
+    for unused in 1..45 {
+        entry(&format!("runtime-{unused:02}"), Duration::from_secs(60) * unused);
+    }
+    entry(&aside[0], 15 * DAY);
+    std::fs::write(place.join(&aside[1]), "").unwrap();
+    age(&place.join(&aside[1]), 15 * DAY);
+    entry(&fresh, DAY);
+    shared.leave(&own, &[&dir.join("one")]);
+    let mut expected = vec![fresh.clone(), NAME.to_string()];
+    expected.extend((1..40).map(|unused| format!("runtime-{unused:02}")));
+    assert_eq!(names(&place), expected);
+
+    for unused in 1..40 {
+        age(&place.join(format!("runtime-{unused:02}")), if unused < 4 { 13 * DAY } else { 15 * DAY });
+    }
+    shared.leave(&own, &[&dir.join("one")]);
+    assert_eq!(names(&place), [&fresh, NAME, "runtime-01", "runtime-02", "runtime-03"]);
+}
+
+/// In a home that cannot be written, as a container's, each tree builds its
+/// own.
+#[test]
+fn without_a_place_nothing_is_shared() {
+    let dir = scratch("nowhere");
+    std::fs::write(dir.join("file"), "").unwrap();
+    assert!(Shared::at(&dir.join("file/shared")).is_none());
 }

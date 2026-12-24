@@ -18170,4 +18170,29 @@ whose files a panic names.
 
 The C headers of the system stay out: they are many files, found by asking
 the compiler, and they come with a version of the system. After an update
-that changes them alone, `cargo clean` builds the runtime again.
+that changes them alone, `cargo clean` and `tondo clean` build the runtime
+again.
+
+## The worktrees of a user share the runtimes they build
+
+A new worktree compiled the runtime from nothing, minutes of one core that no
+other work can share, though another had built the same one. A build now looks
+for its key beside what cargo builds in its tree, then in
+`~/.cache/tondo/runtime-builds`, or below `XDG_CACHE_HOME`, and builds only
+when neither has it; it leaves what it built in both. On one disk both are the
+same file, so a tree's copy takes no room, and `cargo clean` in one takes
+nothing from the others.
+
+- The key is what makes it safe: equal keys gave equal bytes, tree by tree.
+  A build whose archive holds the path of its tree, as what `zig cc` writes
+  for debugging, is not shared.
+- Builds that want the same one at once build it once, and the others wait:
+  ten minutes at most, as whoever builds it may be stopped, and then each
+  builds its own.
+- What is there is whole: written aside and then named. Half of one, which a
+  removal cut short leaves, is built again.
+- The 40 used last stay, some 4 GB at most, and none that no build took for
+  14 days. `tondo clean` empties it, and `tondo clean --list` says what it
+  holds.
+- A home that cannot be written shares nothing, and says nothing: the build
+  is that of before.

@@ -8,17 +8,19 @@
 //! `OUT_DIR`, which is another for each way of compiling `tondo` (its
 //! tests, clippy, release) and built the runtime again for each; what a
 //! build makes is kept there by a key of everything that makes it, which
-//! CI keeps between runs.
+//! CI keeps between runs, and in the user's cache, where the build of any
+//! other tree with the same key takes it from (`build/runtimes.rs`).
 
 use std::env;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 #[path = "build/runtimes.rs"]
 mod runtimes;
 
-use runtimes::{cargo_home, compiler, configurations, found, shapes};
+use runtimes::{LIBRARY, LINK_ARGS, Shared, cargo_home, compiler, configurations, found, keep, shapes};
 
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -244,8 +246,19 @@ fn build_runtime(runtime: &Path, root: &Path, target: &str, inputs: u64) -> (Pat
         key = fnv(key, value.map_or(&b""[..], |value| value.as_encoded_bytes()));
     }
     let kept = root.join("outputs").join(format!("{target}.{mode}.{key:016x}"));
-    let (library, arguments) = (kept.join("libtondo_runtime.a"), kept.join("link-args.txt"));
-    if let (true, Ok(link_args)) = (library.is_file(), std::fs::read_to_string(&arguments)) {
+    let library = kept.join(LIBRARY);
+    let ready = || std::fs::read_to_string(kept.join(LINK_ARGS)).ok().filter(|_| library.is_file());
+    if let Some(link_args) = ready() {
+        return (library, link_args);
+    }
+    // Another tree may have built it, or be building it now.
+    let shared = Shared::of_user();
+    let _building = shared
+        .as_ref()
+        .and_then(|shared| shared.lock(&kept.file_name().unwrap().to_string_lossy(), Duration::from_secs(10 * 60)));
+    if shared.as_ref().is_some_and(|shared| shared.take(&kept))
+        && let Some(link_args) = ready()
+    {
         return (library, link_args);
     }
     let output = command.output().expect("failed to run cargo for the Tondo runtime");
@@ -274,30 +287,12 @@ fn build_runtime(runtime: &Path, root: &Path, target: &str, inputs: u64) -> (Pat
             .expect("profiler_builtins in rustc's sysroot");
         link_args = format!("{} -Wl,-u,__llvm_profile_runtime {link_args}", profiler.display());
     }
-    keep(&kept, &target_dir.join(target).join("release/libtondo_runtime.a"), &link_args);
+    keep(&kept, &target_dir.join(target).join("release").join(LIBRARY), &link_args).unwrap();
+    if let Some(shared) = shared {
+        let tree = runtime.join("../..").canonicalize().unwrap();
+        shared.leave(&kept, &[&tree, root]);
+    }
     (library, link_args)
-}
-
-/// Keeps what a build made in `kept`, written whole or not at all, and lets
-/// go of what an earlier key of the same target and way left beside it.
-fn keep(kept: &Path, library: &Path, link_args: &str) {
-    let (outputs, name) = (kept.parent().unwrap(), kept.file_name().unwrap().to_string_lossy());
-    let writing = outputs.join(format!(".{name}.{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&writing);
-    std::fs::create_dir_all(&writing).unwrap();
-    std::fs::copy(library, writing.join("libtondo_runtime.a")).unwrap();
-    std::fs::write(writing.join("link-args.txt"), link_args).unwrap();
-    // Another build may have kept the same first.
-    if std::fs::rename(&writing, kept).is_err() {
-        let _ = std::fs::remove_dir_all(&writing);
-    }
-    let same = &name[..name.rfind('.').unwrap() + 1];
-    for entry in std::fs::read_dir(outputs).into_iter().flatten().flatten() {
-        let other = entry.file_name().to_string_lossy().into_owned();
-        if other.starts_with(same) && other != name {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
-    }
 }
 
 /// The C compiler for musl on a system that has one for each target.
