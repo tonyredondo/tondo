@@ -1579,6 +1579,10 @@ impl Builder<'_> {
         components: Vec<Operand>,
         span: Span,
     ) -> Operand {
+        let components = match self.takes_a_temporary(&components, &types) {
+            true => self.read_before_taking(components, &types, span),
+            false => components,
+        };
         let mut retains = Vec::new();
         for ((index, component), &component_ty) in components.iter().enumerate().zip(&types) {
             let copied = matches!(component, Operand::Copy(_));
@@ -2288,6 +2292,31 @@ impl Builder<'_> {
             .collect()
     }
 
+    /// Whether what is made of these takes one that is a temporary of the
+    /// frame.
+    fn takes_a_temporary(&self, operands: &[Operand], types: &[Ty]) -> bool {
+        operands.iter().zip(types).any(|(operand, &ty)| {
+            self.needs_drop(ty)
+                && matches!(operand, Operand::Copy(place) if place.path.is_empty() && self.owned(place.local))
+        })
+    }
+
+    /// The operands of what is about to take temporaries of the frame, those
+    /// an index reads read now, where a `recover` may stop the panic of one
+    /// out of bounds: the frame still owns the temporaries then and lets go
+    /// of them, and once they are taken nothing would until what takes them
+    /// is made (15.9).
+    fn read_before_taking(&mut self, operands: Vec<Operand>, types: &[Ty], span: Span) -> Vec<Operand> {
+        if !self.recovering || self.cleaning > 0 {
+            return operands;
+        }
+        let read = |(operand, &ty): (Operand, &Ty)| match &operand {
+            Operand::Copy(place) if indexed(place) => self.copy_operand(operand, ty, span),
+            _ => operand,
+        };
+        operands.into_iter().zip(types).map(read).collect()
+    }
+
     /// The bounds of an indexed place checked now, at its turn (5.12): it
     /// is lent to a binding that nothing reads, so that nothing is copied
     /// and the call that lends it later writes it back.
@@ -2895,6 +2924,35 @@ impl Builder<'_> {
             .collect()
     }
 
+    /// The operands of what takes those that `moves` says, with which of them
+    /// it retains (`move_flags`), once each index that may panic was read,
+    /// as those of the place it changes were (`read_before_taking`): it takes
+    /// a temporary, or a count more of what is not one, before it reads them.
+    fn taken(
+        &mut self,
+        operands: Vec<Operand>,
+        moves: &[bool],
+        types: &[Ty],
+        changed: Option<&Place>,
+        span: Span,
+    ) -> (Vec<Operand>, Vec<bool>) {
+        let mut operands = operands;
+        let counted = |((operand, &moves), &ty): ((&Operand, &bool), &Ty)| {
+            moves && self.needs_drop(ty) && matches!(operand, Operand::Copy(_))
+        };
+        if operands.iter().zip(moves).zip(types).any(counted) {
+            operands = self.read_before_taking(operands, types, span);
+            if let Some(place) = changed.filter(|place| indexed(place))
+                && self.recovering
+                && self.cleaning == 0
+            {
+                self.check_bounds(place);
+            }
+        }
+        let flags = self.move_flags(&operands, moves, types);
+        (operands, flags)
+    }
+
     /// A local holding the value of an index expression.
     fn index_local(&mut self, index: &hir::Expr) -> Local {
         // Fix each index before evaluating the next projection. Copying
@@ -3226,6 +3284,8 @@ impl Builder<'_> {
             hir::ExprKind::Array(items) => {
                 let TyKind::Array(element) = *self.types.kind(e.ty) else { unreachable!() };
                 let values: Vec<Operand> = self.in_order(items);
+                // The array itself is made before its elements are read.
+                let values = self.read_before_taking(values, &vec![element; items.len()], e.span);
                 let counted = self.needs_drop(element);
                 let retain = values
                     .iter()
@@ -3269,7 +3329,10 @@ impl Builder<'_> {
             hir::ExprKind::Pointer(op, operands) => {
                 let types: Vec<Ty> = operands.iter().map(|o| o.ty).collect();
                 let operands: Vec<Operand> = self.in_order(operands);
-                let retain = *op == hir::PointerOp::Write && self.move_flags(&operands[1..], &[true], &types[1..])[0];
+                let write = *op == hir::PointerOp::Write;
+                let moves: Vec<bool> = (0..operands.len()).map(|at| write && at == 1).collect();
+                let (operands, flags) = self.taken(operands, &moves, &types, None, e.span);
+                let retain = flags.contains(&true);
                 self.temp(e.ty, Rvalue::Pointer(*op, operands, retain), e.span)
             }
             hir::ExprKind::Map(entries) => {
@@ -3279,7 +3342,7 @@ impl Builder<'_> {
                 let result = self.types.lookup(&TyKind::Option(value));
                 for (key, value) in entries {
                     let operands = self.in_order([key, value]);
-                    let flags = self.move_flags(&operands, &[true, true], &[key.ty, value.ty]);
+                    let (operands, flags) = self.taken(operands, &[true, true], &[key.ty, value.ty], None, e.span);
                     let rvalue = Rvalue::Mutate(hir::Mutation::Insert, place.clone(), operands, flags, e.span);
                     // A repeated dynamic key replaces the value (10.12); the
                     // replaced one is released with this temporary.
@@ -3308,7 +3371,8 @@ impl Builder<'_> {
                 let operands: Vec<Operand> = self.in_order(values);
                 // Inserted values move into the collection; positions and
                 // looked-up keys do not.
-                let flags = self.move_flags(&operands, &mutation.moves(operands.len()), &types);
+                let moves = mutation.moves(operands.len());
+                let (operands, flags) = self.taken(operands, &moves, &types, Some(&place), e.span);
                 self.temp(e.ty, Rvalue::Mutate(*mutation, place, operands, flags, e.span), e.span)
             }
             hir::ExprKind::Try(inner) => {
@@ -3421,7 +3485,7 @@ impl Builder<'_> {
                 // A join moves into a group, a value into a channel, and a
                 // state into its cell.
                 let moves: Vec<bool> = (0..values.len()).map(|i| op.moves_in(i)).collect();
-                let flags = self.move_flags(&values, &moves, &types);
+                let (values, flags) = self.taken(values, &moves, &types, None, e.span);
                 let result = self.temp(e.ty, Rvalue::TaskOp(*op, values, flags, e.span), e.span);
                 if op.waits() {
                     // A barrier counted the task.
@@ -3615,13 +3679,19 @@ impl Builder<'_> {
                 hir::ExprKind::Call(_, _, operands) => (None, operands),
                 _ => unreachable!("the checker allows only these operations"),
             };
+            let types: Vec<Ty> = operands.iter().map(|o| o.ty).collect();
             let values: Vec<Operand> = self.in_order(operands);
-            let retain = op == Some(hir::TaskOp::Send) && {
-                let ty = operands[1].ty;
-                self.needs_drop(ty) && matches!(values[1], Operand::Copy(_)) && !self.take_temporary(&values[1])
-            };
+            let values = self.read_before_taking(values, &types, arm.operation.span);
             let out = self.new_local(arm.operation.ty);
-            cases.push(SelectCase { op, operands: values, out, retain });
+            cases.push(SelectCase { op, operands: values, out, retain: false });
+        }
+        // Taken once every operand was read, whose panic lets go of them.
+        for (case, arm) in cases.iter_mut().zip(arms) {
+            if case.op == Some(hir::TaskOp::Send)
+                && let hir::ExprKind::TaskOp(_, operands) = &arm.operation.kind
+            {
+                case.retain = self.move_flags(&case.operands[1..], &[true], &[operands[1].ty])[0];
+            }
         }
         let outs: Vec<Local> = cases.iter().map(|c| c.out).collect();
         let won = self.temp(Ty::INT, Rvalue::Select(cases, otherwise.is_none(), span), span);

@@ -1,0 +1,155 @@
+// A value made of a temporary and of an element an index does not find,
+// inside a `recover`: the panic comes once the value has taken the
+// temporary, and before there is a value that holds it, so that nothing let
+// go of the text. In an array, whose own memory was lost too, a record, a
+// tuple, a variant, a map, a `Ref`, a value sent, and what an element that
+// is not there would have taken, of a temporary or of a binding. The leak
+// check counts what is kept.
+import std.console
+
+type Pair = {
+    name: String
+    items: String
+}
+
+enum Shape {
+    Two(String, String)
+    One(Int)
+}
+
+fn quiet() {}
+
+fn text(n: Int): String {
+    defer quiet()
+    "a text long enough to be on the heap, number {n}"
+}
+
+fn array(all: Array[String], at: Int): Int {
+    [text(1), all[at]].length()
+}
+
+fn numbers(all: Array[Int], at: Int): Int {
+    [1, all[at]].length()
+}
+
+fn copied(all: Array[String], at: Int): Int {
+    let one = text(1)
+    [one, all[at]].length()
+}
+
+fn record(all: Array[String], at: Int): Int {
+    Pair { name: text(1), items: all[at] }.items.length()
+}
+
+fn updated(all: Array[Pair], at: Int): Int {
+    let pair = all[at] with { name: text(1) }
+    pair.items.length()
+}
+
+fn tuple(all: Array[String], at: Int): Int {
+    let made = (text(1), all[at])
+    made.1.length()
+}
+
+fn variant(all: Array[String], at: Int): Int {
+    match Shape.Two(text(1), all[at]) {
+        Shape.Two(_, second) => second.length()
+        Shape.One(n) => n
+    }
+}
+
+fn map(all: Array[String], at: Int): Int {
+    [text(1): all[at]].length()
+}
+
+fn boxed(all: Array[String], at: Int): Int {
+    let held = Ref((text(1), all[at]))
+    held.value.1.length()
+}
+
+fn inserted(all: Array[String], at: Int): Int {
+    var made = Map[String, String]()
+    made[text(1)] = all[at]
+    made.length()
+}
+
+/// What the element that is not there would have taken.
+fn pushed(all: Array[String], at: Int): Int {
+    var rows = [all]
+    rows[at].push(text(1))
+    rows[at].length()
+}
+
+/// What it would have taken from a binding, which keeps its own: what the
+/// place lacks, and what is read beside it.
+fn keptIn(all: Array[String], at: Int): Int {
+    let kept = text(1)
+    var rows = [all]
+    rows[at].push(kept)
+    rows[at].length() + kept.length()
+}
+
+fn keptBeside(all: Array[String], at: Int): Int {
+    let kept = text(1)
+    var maps = [Map[String, String]()]
+    maps[0][kept] = all[at]
+    _ = maps[at].insert(kept, all[0])
+    maps[at].length() + kept.length()
+}
+
+/// A value sent on a channel that is not there, and one of a `select`
+/// whose next operation is on one that is not.
+fn sent(all: Array[Int], at: Int): Int {
+    let (outbox, _inbox) = channel[String](4)
+    let ends = [outbox]
+    let _ = all.length()
+    ends[at].send(text(1))
+    1
+}
+
+fn selected(all: Array[Int], at: Int): Int {
+    let (outbox, _inbox) = channel[String](4)
+    let ends = [outbox]
+    let _ = all.length()
+    select {
+        ends[0].send(text(1)) => 1
+        ends[at].send(text(2)) => 1
+    }
+}
+
+fn main() {
+    let texts = [text(0)]
+    let pairs = [Pair { name: text(0), items: text(2) }]
+    for at in 0..2 {
+        let results = [
+            recover { array(texts, at) },
+            recover { numbers([7], at) },
+            recover { copied(texts, at) },
+            recover { record(texts, at) },
+            recover { updated(pairs, at) },
+            recover { tuple(texts, at) },
+            recover { variant(texts, at) },
+            recover { map(texts, at) },
+            recover { boxed(texts, at) },
+            recover { inserted(texts, at) },
+            recover { pushed(texts, at) },
+            recover { keptIn(texts, at) },
+            recover { keptBeside(texts, at) },
+            recover { sent([1], at) },
+            recover { selected([1], at) },
+        ]
+        var line: Array[String] = []
+        for result in results {
+            line.push(
+                match result {
+                    ok(n) => "{n}"
+                    err(_) => "panic"
+                },
+            )
+        }
+        console.println(line.join(" "))
+    }
+}
+
+// expect-stdout: 2 2 2 46 46 46 46 1 46 1 2 48 47 1 1
+// expect-stdout: panic panic panic panic panic panic panic panic panic panic panic panic panic panic panic

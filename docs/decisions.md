@@ -16617,3 +16617,25 @@ already kept.
 
 - Letting go, as a region ends, of what its values hold that is not its own was
   not taken: that walk is what a region saves.
+
+## What a value takes is read before it is taken
+
+`recover { [text(1), all[9]] }` lost the text. A value takes the temporaries it
+is made of from the frame that owned them, in the one statement that makes it,
+and an element read by an index was read in that statement too: when the index
+was out of bounds, the frame no longer owned the text and there was no value to
+hold it. An array lost its own memory as well, which is made before its elements
+are read. So did a record, a variant, an entry of a map, what a `push` puts in
+an element that is not there, and what is sent on a channel that is not there.
+What comes from a binding was lost there too, as an operation counts it once
+more before it reads its place.
+
+Where a `recover` may stop the panic, those elements are read first, to
+temporaries of the frame, and the place that changes has its bounds checked:
+nothing is taken until nothing of the statement can panic by an index. A program
+with no `recover` nor `within` is lowered as before, but for a live build.
+
+- Letting go of what was taken on the way of the unwinding, as is done of a
+  value on its way out of a function, was not taken: whether the statement had
+  taken it when it panicked depends on which of its parts did, and the array
+  begun would still be lost.
