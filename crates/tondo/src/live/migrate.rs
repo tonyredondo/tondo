@@ -38,6 +38,9 @@ pub(super) struct Migrations {
     /// Of the types whose values convert in place, those that cannot be
     /// rebuilt, and so whose values cannot either.
     pub unknown: Vec<String>,
+    /// The fields renamed of each context, by its name now: their new names
+    /// by their old ones.
+    pub contexts: HashMap<String, HashMap<String, String>>,
 }
 
 /// Adds to the program the conversions of the old types `wanted`, by their
@@ -122,6 +125,19 @@ pub(super) fn add(
         })
         .cloned()
         .collect();
+    let records: HashSet<Ty> = program
+        .contexts
+        .iter()
+        .filter_map(|fns| match *plan.types.kind(program.functions[fns.maker.0 as usize].result) {
+            TyKind::Handle(_, record) => Some(record),
+            _ => None,
+        })
+        .collect();
+    for &(_, old, new) in pairs.iter().chain(&refused).filter(|(.., new)| records.contains(new)) {
+        if let Some((context, fields)) = plan.fields_renamed(old, new) {
+            migrations.contexts.entry(context).or_default().extend(fields);
+        }
+    }
     let checked = plan.checked.into_iter().map(|(pair, (fate, _))| (pair, fate)).collect();
     migrations.notes = notes;
     let mut generate = Generate { program, checked, memo: HashMap::new(), renamed };
@@ -496,6 +512,31 @@ impl Plan<'_> {
         self.said.push(Said::Note(note));
     }
 
+    /// Whether a type has the shape that the last reload left it.
+    fn current(&self, id: crate::types::AdtId) -> bool {
+        let shape = self.latest.get(&super::adt_name(self.types, id)).and_then(Value::as_str);
+        shape == Some(super::adt_shape(self.types, id).as_str())
+    }
+
+    /// The name now of a record as the last reload left it, and of its fields
+    /// that have another one and keep their values, by the old one.
+    fn fields_renamed(&mut self, old: Ty, new: Ty) -> Option<(String, HashMap<String, String>)> {
+        let (&TyKind::Adt(a), &TyKind::Adt(b)) = (self.types.kind(old), self.types.kind(new)) else { return None };
+        if !self.current(a) {
+            return None;
+        }
+        let types = self.types;
+        let (AdtKind::Record(from), AdtKind::Record(to)) = (&types.adt(a).kind, &types.adt(b).kind) else {
+            return None;
+        };
+        let found = sources(from, to, &mut |a, b| self.fits(a, b).kept());
+        let renamed = to.iter().zip(found).filter_map(|(field, source)| {
+            let old = &from[source?].name;
+            (*old != field.name).then(|| (old.clone(), field.name.clone()))
+        });
+        Some((super::adt_name(types, b), renamed.collect()))
+    }
+
     /// What converting does to the values of the types checked: of each once,
     /// and only of those of the shapes that the last reload left. Conversions
     /// from older versions, which frames may still need, go without saying.
@@ -509,10 +550,7 @@ impl Plan<'_> {
                 Said::Note(_) => {}
                 Said::Of(old, new) => {
                     let current = match self.types.kind(old) {
-                        TyKind::Adt(id) => {
-                            let shape = self.latest.get(&super::adt_name(self.types, *id)).and_then(Value::as_str);
-                            shape == Some(super::adt_shape(self.types, *id).as_str())
-                        }
+                        TyKind::Adt(id) => self.current(*id),
                         _ => current,
                     };
                     if seen.insert((old, new, current)) {

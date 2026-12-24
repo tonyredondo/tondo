@@ -1847,6 +1847,49 @@ fn main() {
     each_reloaded("live_context_constant_held", &held, "a set 4", &[(edits, "b set 4 bob")]);
 }
 
+/// A field given another name is the same one wherever its value converts:
+/// after an edit that put the fields in another order, with its type given
+/// another name too, and with a number of another type.
+#[test]
+fn a_field_of_a_context_given_another_name_keeps_its_value() {
+    let source = |contexts: &str, with: &str, shown: &str| {
+        format!(
+            r#"import std.console
+
+{contexts}
+
+fn main() {{
+{with}    for {{
+        let line = console.readLine() ?? break
+        console.println("{{line}} {shown}")
+    }}
+}}
+"#
+        )
+    };
+    let (one, two) = ("    a: String = \"one\".toUpper()\n", "    b: String = \"two\".toUpper()\n");
+    let (before, after) = (format!("{one}{two}"), format!("{two}{one}"));
+    let crossed = source(&format!("context Work = {{\n{before}}}"), "", "{Work.a} {Work.b}");
+    let rounds: [(Edits, &str); 2] = [
+        (&[(&before, &after)], "b ONE TWO"),
+        (&[("    b:", "    p:"), ("    a:", "    q:"), ("{Work.a} {Work.b}", "{Work.q} {Work.p}")], "b ONE TWO"),
+    ];
+    each_reloaded("live_context_crossed", &crossed, "a ONE TWO", &rounds);
+    let conf = "type Conf = { port: Int }\n\nfn load(): Conf {\n    Conf { port: 80 }\n}\n\ncontext Work = {\n    conf: Conf = load()\n}";
+    let held = source(conf, "    with Work { conf: Conf { port: 9 } }\n", "{Work.conf.port}");
+    let edits: Edits = &[("Conf", "Setup"), ("conf", "setup")];
+    each_reloaded("live_context_type_too", &held, "a 9", &[(edits, "b 9")]);
+    let made = "fn made(): Int {\n    7\n}\n\ncontext Work = {\n    n: Int = made()\n}";
+    let number = source(made, "    with Work { n: 9 }\n", "{Work.n == 9}");
+    let edits: Edits = &[
+        ("(): Int {\n    7", "(): Float {\n    7.0"),
+        ("    n: Int", "    m: Float"),
+        ("n: 9", "m: 9.0"),
+        ("{Work.n == 9}", "{Work.m == 9.0}"),
+    ];
+    each_reloaded("live_context_number", &number, "a true", &[(edits, "b true")]);
+}
+
 /// A closure that an edit numbers otherwise, and its undo numbers as before.
 const NUMBERED: &str = r#"import std.console
 

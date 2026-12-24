@@ -15677,7 +15677,9 @@ which fields it set by theirs. The compiler counts both in the order of the
 code, so an edit that put a context or a field before another made the new
 code read one for the other. A live build keeps the numbers of its first
 build in its manifest, and what a reload adds comes after them. A field
-renamed keeps its number where its value is kept.
+renamed keeps its number where its value is kept: the conversion of the
+context's values says which field is which, as it has the order and the
+types that the last reload left.
 
 A reload registers the contexts again, with the functions of the new code.
 An initial value that nobody has read yet is made by the new code, with its

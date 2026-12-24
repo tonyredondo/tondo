@@ -57,18 +57,18 @@ pub struct Build {
     pub contexts: Vec<Context>,
 }
 
-/// A context of a live build: its name, and the name and the type of each of
-/// its fields, by the field's number in the program's tables, with whether
-/// its first value was computed in some version of the code; one that is gone
-/// has no name.
-pub type Context = (String, Vec<(String, String, bool)>);
+/// A context of a live build: its name, and the name of each of its fields,
+/// by the field's number in the program's tables, with whether its first
+/// value was computed in some version of the code; one that is gone has no
+/// name.
+pub type Context = (String, Vec<(String, bool)>);
 
 /// A context by its functions and its record.
 pub(crate) fn context(types: &crate::types::Types, fns: &crate::hir::ContextFns, record: crate::types::Ty) -> Context {
     let crate::types::TyKind::Adt(id) = *types.kind(record) else { unreachable!("a context is a record") };
     let crate::types::AdtKind::Record(fields) = &types.adt(id).kind else { unreachable!("a context is a record") };
     let computed = |at: u32| fns.computed.iter().any(|&(field, ..)| field == at);
-    let fields = (0..).zip(fields).map(|(at, f)| (f.name.clone(), types.display(f.ty), computed(at))).collect();
+    let fields = (0..).zip(fields).map(|(at, field)| (field.name.clone(), computed(at))).collect();
     (adt_name(types, id), fields)
 }
 
@@ -89,8 +89,8 @@ fn computed_still(program: &mut crate::hir::Program, known: &[Context]) {
     let (now, mut known): (Vec<Context>, _) = (now.collect(), known.to_vec());
     let numbers = numbered(&mut known, now.clone());
     for ((fns, (_, fields)), (number, places)) in program.contexts.iter_mut().zip(now).zip(numbers) {
-        for ((at, (name, _, computed)), place) in (0u32..).zip(fields).zip(places) {
-            if computed || !known[number as usize].1[place as usize].2 {
+        for ((at, (name, computed)), place) in (0u32..).zip(fields).zip(places) {
+            if computed || !known[number as usize].1[place as usize].1 {
                 continue;
             }
             // The maker gives `Ref(record)`, with the constant in it.
@@ -115,9 +115,7 @@ fn computed_still(program: &mut crate::hir::Program, known: &[Context]) {
 
 /// The numbers of the contexts `now` and of their fields, among those `known`,
 /// which gets the ones it has not: a program's tables and the fields a `with`
-/// set in them go by them, so that a patch keeps each one's. As many fields
-/// gone as new, of the same types, are those fields renamed, as the values
-/// alive are converted.
+/// set in them go by them, so that a patch keeps each one's.
 pub(crate) fn numbered(known: &mut Vec<Context>, now: Vec<Context>) -> Vec<(u32, Vec<u32>)> {
     let mut numbers = Vec::new();
     for (context, has) in now {
@@ -126,21 +124,15 @@ pub(crate) fn numbered(known: &mut Vec<Context>, now: Vec<Context>) -> Vec<(u32,
             known.len() - 1
         });
         let fields = &mut known[at].1;
-        let gone: Vec<usize> = (0..fields.len())
-            .filter(|&i| !fields[i].0.is_empty() && !has.iter().any(|(name, ..)| *name == fields[i].0))
-            .collect();
-        let new: Vec<&(String, String, bool)> =
-            has.iter().filter(|(name, ..)| !fields.iter().any(|(known, ..)| known == name)).collect();
-        let renamed = gone.len() == new.len() && gone.iter().zip(&new).all(|(&i, new)| fields[i].1 == new.1);
-        for (at, &index) in gone.iter().enumerate() {
-            fields[index].0 = if renamed { new[at].0.clone() } else { String::new() };
+        for (name, _) in fields.iter_mut().filter(|(name, _)| !has.iter().any(|(now, _)| now == name)) {
+            name.clear();
         }
         let mut places = Vec::new();
-        for (name, ty, computed) in has {
-            let place = fields.iter().position(|(known, ..)| *known == name).unwrap_or(fields.len());
+        for (name, computed) in has {
+            let place = fields.iter().position(|(known, _)| *known == name).unwrap_or(fields.len());
             match fields.get_mut(place) {
-                Some(field) => (field.1, field.2) = (ty, field.2 || computed),
-                None => fields.push((name, ty, computed)),
+                Some(field) => field.1 |= computed,
+                None => fields.push((name, computed)),
             }
             places.push(place as u32);
         }
@@ -1139,6 +1131,15 @@ fn patch(
     let program = analysis.program.as_mut().expect("a checked program");
     let latest = manifest["types"].as_object().unwrap_or(&empty);
     let migrated = migrate::add(program, structures, &wanted, &held, &closures, &renamed, latest);
+    // A field keeps its number where the conversions keep its value.
+    for (name, fields) in &mut build.contexts {
+        let Some(renamed) = migrated.contexts.get(name) else { continue };
+        for (name, _) in fields {
+            if let Some(now) = renamed.get(name) {
+                *name = now.clone();
+            }
+        }
+    }
     computed_still(program, &build.contexts);
     if let Some(unknown) = migrated.unknown.first() {
         return Err(Refused::Restart(format!(
