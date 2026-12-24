@@ -8,8 +8,8 @@ use serde_json::Value;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::sync::{Condvar, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 /// What `tondo debug` debugs: an executable it starts, with its arguments,
 /// or a running debug build, by its process ID or name.
@@ -179,8 +179,40 @@ checkpoints [<ms>]                              a replay: the probes of the copi
 restart                                         a live build: the stopped function again, from its start
 quit                                            end the program and the debugger (q)";
 
+/// The streams of tests still read, and those of them whose text is being
+/// shown now.
+static READ: (Mutex<(usize, usize)>, Condvar) = (Mutex::new((0, 0)), Condvar::new());
+
+/// Counts in `READ`.
+fn reading(streams: isize, showing: isize) {
+    let mut read = READ.0.lock().unwrap();
+    *read = (read.0.wrapping_add_signed(streams), read.1.wrapping_add_signed(showing));
+    READ.1.notify_all();
+}
+
+/// Waits until all that a test that ended had written is shown, however long
+/// who reads it takes. A process the test started may keep its streams open,
+/// and go on writing: past two seconds in all with nothing being shown, they
+/// are left.
+fn shown_whole() {
+    let mut left = Duration::from_secs(2);
+    let mut read = READ.0.lock().unwrap();
+    while read.0 > 0 {
+        if read.1 > 0 {
+            read = READ.1.wait(read).unwrap();
+            continue;
+        }
+        if left.is_zero() {
+            break;
+        }
+        let since = Instant::now();
+        read = READ.1.wait_timeout(read, left).unwrap().0;
+        left = left.saturating_sub(since.elapsed());
+    }
+}
+
 /// What a test writes, with the runner's frames as what they say: how the
-/// test ended, and its logs.
+/// test ended, and its logs. `shown_whole` waits for its end.
 fn tested(
     out: Option<impl std::io::Read + Send + 'static>,
     error: Option<impl std::io::Read + Send + 'static>,
@@ -191,6 +223,7 @@ fn tested(
         (error.map(|s| Box::new(s) as Box<dyn std::io::Read + Send>), false),
     ] {
         let Some(stream) = stream else { continue };
+        reading(1, 0);
         std::thread::spawn(move || {
             let mut stream = std::io::BufReader::new(stream);
             let mut line = String::new();
@@ -199,13 +232,17 @@ fn tested(
                     Some(frame) => crate::dap::test_frame(frame, &mut stream, Some(node)),
                     None => Some(std::mem::take(&mut line)),
                 };
-                match (shown, stdout) {
-                    (Some(text), true) => print!("{text}"),
-                    (Some(text), false) => eprint!("{text}"),
-                    _ => {}
-                }
+                reading(0, 1);
+                // Whoever reads it may have left.
+                let _ = match (shown, stdout) {
+                    (Some(text), true) => write!(std::io::stdout(), "{text}"),
+                    (Some(text), false) => write!(std::io::stderr(), "{text}"),
+                    _ => Ok(()),
+                };
+                reading(0, -1);
                 line.clear();
             }
+            reading(-1, 0);
         });
     }
 }
@@ -853,6 +890,7 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
                 while observe::alive(pid) {
                     std::thread::sleep(Duration::from_millis(20));
                 }
+                shown_whole();
                 return Ok(0);
             }
             None => {}
@@ -864,6 +902,7 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
     }
     let status = child.wait().map_err(|e| e.to_string())?;
     disown(-(child.id() as i32));
+    shown_whole();
     Ok(status.code().unwrap_or(1))
 }
 
@@ -1101,6 +1140,8 @@ pub(crate) fn reached(executable: &Path, running: Running, whose: Whose) -> Resu
         Ok(program) => Ok((program, running)),
         Err(message) => {
             running.end();
+            // It may have said why.
+            shown_whole();
             Err(message)
         }
     }

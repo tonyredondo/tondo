@@ -2497,6 +2497,69 @@ fn a_recording_replays_from_outside_its_project() {
     assert!(status == 101 && said.contains("the test failed") && said.contains("rolled 3"), "{shown}{said}");
 }
 
+/// The debugger shows all that a test wrote before it ends itself, however
+/// late who reads it does: here more than a pipe holds, read only once the
+/// debugger ended, or had the time to since the test did.
+#[test]
+fn the_debugger_shows_all_that_a_test_said() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dashes = "-".repeat(50);
+    let tests = format!(
+        "import std.console\n\n\
+        test fails {{\n    for i in 0..1500 {{\n        console.eprintln(\"{{i}} {dashes}\")\n    }}\n    \
+        assert(1 > 2, \"the end\")\n}}\n"
+    );
+    let dir = project("debugger-says-all", &tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--record", "target/recordings"]);
+    assert_eq!(status, 1, "{stdout}{stderr}");
+    let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--replay", "target/recordings/app.unit.app.fails"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(debugger.stdin.as_mut().unwrap(), b"catch none\ncontinue\n").unwrap();
+    drop(debugger.stdin.take());
+    let shown = std::io::BufReader::new(debugger.stdout.take().unwrap());
+    assert!(std::io::BufRead::lines(shown).any(|line| line.unwrap() == "the program ended"));
+    let since = std::time::Instant::now();
+    common::until("the debugger's end, or the time for it", || {
+        let waited = since.elapsed() > std::time::Duration::from_secs(3);
+        (waited || debugger.try_wait().unwrap().is_some()).then_some(())
+    });
+    let output = debugger.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    let whole = said.contains(&format!("\n1499 {dashes}\n")) && said.contains("the end");
+    assert!(whole && output.status.code() == Some(101), "{:?}, and {} bytes said", output.status, said.len());
+}
+
+/// A process that a test started and left keeps the test's streams open, and
+/// goes on writing: the debugger ends all the same.
+#[test]
+fn the_debugger_ends_though_a_test_s_process_goes_on_writing() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let tests = "\
+import std.process
+
+test fails {
+    process.shell(\"echo x; (for i in $(seq 600); do echo x || exit; sleep 0.1; done) &\").run()?
+    assert(1 > 2, \"the end\")
+}
+";
+    let dir = project("debugger-leaves", tests);
+    let began = std::time::Instant::now();
+    let (shown, said, status) = tondo(&dir, &["debug", "--test", "app::unit::app::fails"]);
+    assert!(status == 101 && said.contains("the end") && shown.contains("x\n"), "{status}: {shown}{said}");
+    // The process writes for a minute from the test's start.
+    assert!(began.elapsed() < std::time::Duration::from_secs(50), "{:?}", began.elapsed());
+}
+
 #[test]
 fn a_test_that_passes_and_fails_says_where_its_runs_part() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {
