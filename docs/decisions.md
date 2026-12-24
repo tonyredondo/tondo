@@ -17367,8 +17367,9 @@ the statement has closed.
 - **An error may come after the last row.** A server can refuse a statement
   that writes only as it commits, by a constraint checked then or a later
   statement of a procedure, once its rows were given. So the error is the last
-  element also there, and a loop left early has it from `Rows.close`. SQLite
-  runs such a statement to its end before the first row, and `rows` fails.
+  element also there. A loop left early loses it, as the `for` took the rows:
+  `Rows.close` gives it for those that no loop took. SQLite runs such a
+  statement to its end before the first row, and `rows` fails.
 - **The first row comes alone**, and the blocks after it grow while they come
   soon: a slow query is seen row by row, and a quick one pays the hand to the
   other task once for hundreds.

@@ -1094,9 +1094,6 @@ fn main(): !sql.SqlError {
     let twice: sql.Query = "INSERT INTO later VALUES (1), (2), (3) RETURNING v"
     said(db.rows[Int](twice))
     closed(db.rows[Int](twice)?)
-    var some = db.rows[Int](twice)?
-    _ = some.next()
-    closed(some)
     console.println("stored {db.query[Int]("SELECT v FROM later")?}")
     _ = db.execute("DROP TABLE later")?
     db.transaction(
@@ -1165,7 +1162,6 @@ row 1
 row 2
 row 3
 then Unique 23505
-closed with Unique 23505
 closed with Unique 23505
 stored [1]
 [1, 2] in a transaction
