@@ -73,7 +73,10 @@ pub enum EntryKind {
 }
 
 /// An entry of an archive: its path, with `/`, what it is, its size, when
-/// it changed, its Unix permissions, and the target of a link.
+/// it changed, its Unix permissions, and the target of a link. A tar's hard
+/// link is a `File` with the content, the size, the time and the permissions
+/// of the file it names, whatever its own header says, and `target` is the
+/// name of that file's entry.
 ///
 /// ```tondo
 /// import std.archive
@@ -170,9 +173,11 @@ pub type Archive = {
     priv shape: Format
     priv listed: Array[Entry]
     priv bodies: Array[Array[Byte]]
-    // A tar's hard links, which `entries` does not list and `extract`
-    // refuses.
-    priv hardLinks: Array[Entry]
+    // For each entry the one whose file it is, itself but for a hard link's.
+    priv sources: Array[Int]
+    // A tar's hard links to no file before them, which `entries` does not
+    // list and `extract` refuses.
+    priv dangling: Array[Entry]
 }
 
 /// The archive in the file at `path`, of the format its contents say;
@@ -238,17 +243,21 @@ pub fn Archive.entries(self): Array[Entry] {
     self.listed
 }
 
-/// The contents of the file `name`.
+/// The contents of the file `name`: of two entries of that name, those of
+/// the last, which is the one `extract` writes. A symbolic link after a file
+/// of its name leaves no file of that name.
 pub fn Archive.readBytes(self, name: String): Array[Byte] ! ArchiveError {
-    for (index, entry) in self.listed.iter().enumerate() {
-        if entry.name == name and entry.kind == EntryKind.File {
-            return self.bodies[index]
-        }
+    var index = self.listed.length() - 1
+    for index >= 0 and self.listed[index].name != name {
+        index -= 1
     }
-    fail problem("the archive has no file `{name}`")
+    if index < 0 or self.listed[index].kind != EntryKind.File {
+        fail problem("the archive has no file `{name}`")
+    }
+    self.bodies[index]
 }
 
-/// The text of the UTF-8 file `name`.
+/// The text of the UTF-8 file `name`, the last of that name.
 pub fn Archive.readText(self, name: String): String ! ArchiveError {
     match String.fromBytes(self.readBytes(name)?) {
         ok(text) => text
@@ -263,14 +272,17 @@ pub fn Archive.readText(self, name: String): String ! ArchiveError {
 /// written through a link, of the archive or one already in `into`, stops
 /// it, as does a link whose target would leave `into`, does not exist or
 /// leads back to itself. A link where a file goes is replaced, not written
-/// through. `extract` makes no hard links: a tar that has one stops it
-/// before anything is written. A tar's devices and FIFOs are not read, and
-/// a zip entry marked as one of them gives a plain file.
+/// through. A tar's hard links are made as such: the content is written
+/// once, and the names share it and its permissions. One to anything but a
+/// file before it in the tar stops `extract` before anything is written,
+/// and a file system that has no hard links stops it with its error. A
+/// tar's devices and FIFOs are not read, and a zip entry marked as one of
+/// them gives a plain file.
 pub fn Archive.extract(self, into: String): !ArchiveError {
     let root = __path.clean(into)
     // The runtime's plan checks every entry before it writes one; its
     // numbers of kinds are those of `files/extract.rs`.
-    let all = self.listed.concat(self.hardLinks)
+    let all = self.listed.concat(self.dangling)
     let kinds = self.listed
         .map(
             entry => match entry.kind {
@@ -279,13 +291,14 @@ pub fn Archive.extract(self, into: String): !ArchiveError {
                 EntryKind.Symlink => 2
             },
         )
-        .concat(self.hardLinks.map(_ => 3))
+        .concat(self.dangling.map(_ => 3))
     let started = fsNative.extractStart(
         root,
         all.map(entry => entry.name),
         kinds,
         all.map(entry => entry.target ?? ""),
         all.map(entry => entry.permissions),
+        self.sources.concat(self.dangling.map(_ => 0)),
     )
     stopped(started, root)?
     for index in fsNative.numbers(started) {
@@ -321,14 +334,16 @@ fn stopped(outcome: fsNative.Native, root: String): !ArchiveError {
     fail problem("{at}: {error}")
 }
 
-/// The files of the archive as a tree of `std.fs`, in memory.
+/// The files of the archive as a tree of `std.fs`, in memory; of two
+/// entries of one path, the last, and no file where that is a symbolic link.
 pub fn Archive.files(self): __fs.FileSystem {
     let tree = __fs.memory()
     for (index, entry) in self.listed.iter().enumerate() {
         match entry.kind {
             EntryKind.Directory => _ = tree.createDirectory(entry.name)
             EntryKind.File => _ = tree.writeBytes(entry.name, self.bodies[index])
-            EntryKind.Symlink => {}
+            // It takes the place of a file of its path.
+            EntryKind.Symlink => _ = tree.remove(entry.name)
         }
     }
     tree
@@ -608,7 +623,12 @@ fn readTar(bytes: Array[Byte], format: Format): Archive ! ArchiveError {
     }
     var entries: Array[Entry] = []
     var contents: Array[Array[Byte]] = []
-    var hardLinks: Array[Entry] = []
+    var sources: Array[Int] = []
+    var dangling: Array[Entry] = []
+    // The file at each path of the first `placed` entries, as far as the
+    // last hard link looked for the one it names.
+    var files: Map[String, Int] = [:]
+    var placed = 0
     var at = 0
     var longName: String? = none
     var longTarget: String? = none
@@ -626,9 +646,13 @@ fn readTar(bytes: Array[Byte], format: Format): Archive ! ArchiveError {
         if some(sum.reduce(0, (total, b) => total + b)) != octal(header, 148, 8) {
             fail damaged(entries)
         }
+        let kind = Int(header[156])
         // A size the bytes left hold, so that each turn moves past at least
-        // the header: the loop ends on any bytes.
+        // the header: the loop ends on any bytes. No content follows a hard
+        // link, whatever size it states, that of its file in some tars: the
+        // next header does, as GNU tar reads it.
         let declared = match extended.get("size") {
+            _ if kind == 0x31 => some(0)
             some(text) => Int.parse(text).ok()
             none => octal(header, 124, 12)
         }
@@ -636,7 +660,6 @@ fn readTar(bytes: Array[Byte], format: Format): Archive ! ArchiveError {
             some(size) if size >= 0 and size <= bytes.length() - (at + 512) => size
             _ => fail damaged(entries)
         }
-        let kind = Int(header[156])
         let data = bytes.slice(at + 512, at + 512 + size) ?? []
         at += 512 + (size + 511) / 512 * 512
         // A header of the next entry's long name or of its PAX records.
@@ -690,6 +713,7 @@ fn readTar(bytes: Array[Byte], format: Format): Archive ! ArchiveError {
         }
         match entryKind {
             some(found) => {
+                sources.push(entries.length())
                 entries.push(
                     Entry {
                         name: name
@@ -702,20 +726,47 @@ fn readTar(bytes: Array[Byte], format: Format): Archive ! ArchiveError {
                 )
                 contents.push(if found == EntryKind.File { data } else { [] })
             }
-            none if kind == 0x31 => hardLinks.push(
-                Entry {
-                    name: name
-                    kind: EntryKind.File
-                    size: size
-                    modified: modified
-                    permissions: permissions & 0o7777
-                    target: target
-                },
-            )
+            // Another name of the file, whose it all is.
+            none if kind == 0x31 => {
+                for placed < entries.length() {
+                    let path = __path.clean(entries[placed].name)
+                    if entries[placed].kind == EntryKind.File {
+                        files[path] = placed
+                    } else {
+                        _ = files.remove(path)
+                    }
+                    placed += 1
+                }
+                match files.get(__path.clean(target)) {
+                    some(index) => {
+                        sources.push(sources[index])
+                        entries.push(
+                            entries[index] with { name: name, target: target.removePrefix("./") },
+                        )
+                        contents.push(contents[index])
+                    }
+                    none => dangling.push(
+                        Entry {
+                            name: name
+                            kind: EntryKind.File
+                            size: size
+                            modified: modified
+                            permissions: permissions & 0o7777
+                            target: target
+                        },
+                    )
+                }
+            }
             none => {}
         }
     }
-    Archive { shape: format, listed: entries, bodies: contents, hardLinks: hardLinks }
+    Archive {
+        shape: format
+        listed: entries
+        bodies: contents
+        sources: sources
+        dangling: dangling
+    }
 }
 
 /// A number of a tar header: octal text, or base 256 when its first byte
@@ -961,7 +1012,8 @@ fn readZip(bytes: Array[Byte], most: Int): Archive ! ArchiveError {
         )
         contents.push(if kind == EntryKind.File { data } else { [] })
     }
-    Archive { shape: Format.Zip, listed: entries, bodies: contents, hardLinks: [] }
+    let sources: Array[Int] = (0..entries.length()).collect()
+    Archive { shape: Format.Zip, listed: entries, bodies: contents, sources: sources, dangling: [] }
 }
 
 /// The time of MS-DOS, which zip keeps, as UTC.

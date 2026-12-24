@@ -1,21 +1,25 @@
 //! `Archive.extract` (standard library 14.36): an archive's entries written
 //! below one directory held open (`confined.rs`).
 //!
-//! Every entry is checked before any is written: a path that would leave
-//! the directory, or that goes through a link of the archive, whatever the
-//! case of its letters, stops the extraction, as a link to an absolute
-//! target and a hard link do. The last entry of a path is the one written,
-//! and the zip's entry of the directory itself, `./`, adds nothing. Modes
-//! keep their permissions, without the setuid, setgid and sticky bits.
-//! Directories and files are reached without following
-//! a link, even one that was there before and stays inside, and a file
-//! replaces a link at its name rather than write through it. Links come
-//! last, each published once its target resolves inside, pass after pass,
-//! as one may name another; one that would leave, or that no pass resolves,
-//! stops it. Then every link published is resolved again, as a later one
-//! may have replaced a link it went through, and one that no longer stays
-//! inside is taken out, whatever stopped the extraction. Last, each
-//! directory gets its mode, the deepest first, after what it holds.
+//! Every entry is checked before any is written: a path that would
+//! leave the directory, or that goes through a link of the archive,
+//! whatever the case of its letters, stops the extraction, as a link to
+//! an absolute target and a hard link to no file before it do. The last
+//! entry of a path is the one written, and the zip's entry of the
+//! directory itself, `./`, adds nothing. Modes keep their permissions,
+//! without the setuid, setgid and sticky bits. Directories and files
+//! are reached without following a link, even one that was there before
+//! and stays inside, and a file replaces a link at its name rather than
+//! write through it. The entries of one file, a tar's hard links, are
+//! written once: the first of them is, and the others are made names of
+//! it at once, however many there are and whatever became of the entry
+//! they name. Links come last, each published once its target resolves
+//! inside, pass after pass, as one may name another; one that would
+//! leave, or that no pass resolves, stops it. Then every link published
+//! is resolved again, as a later one may have replaced a link it went
+//! through, and one that no longer stays inside is taken out, whatever
+//! stopped the extraction. Last, each directory gets its mode, the
+//! deepest first, after what it holds.
 
 use super::{Done, done, failure, text};
 use crate::confined::{self, Root, Unlinked};
@@ -26,7 +30,8 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::Path;
 
-/// What an entry of the archive is, as `Archive.extract` numbers it.
+/// What an entry of the archive is, as `Archive.extract` numbers it: a hard
+/// link is a file, and `HardLink` one to no file before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
     File,
@@ -36,13 +41,15 @@ pub(super) enum Kind {
 }
 
 /// An entry of the archive: its name as the archive spells it, what it is,
-/// a link's target, and its permissions, 0 when it has none.
+/// a link's target, its permissions, 0 when it has none, and the entry whose
+/// file it is, itself but for a hard link's.
 #[derive(Clone, Debug)]
 pub(super) struct Entry {
     pub name: String,
     pub kind: Kind,
     pub target: String,
     pub mode: u32,
+    pub file: usize,
 }
 
 /// Why an extraction stopped: what the archive holds, as the message says,
@@ -60,6 +67,8 @@ pub(super) struct Extraction {
     entries: Vec<Entry>,
     paths: Vec<String>,
     files: Vec<usize>,
+    /// The other names of a file of `files`.
+    shared: HashMap<usize, Vec<usize>>,
     links: Vec<usize>,
     directories: Vec<usize>,
 }
@@ -85,7 +94,7 @@ impl Extraction {
         }
         if let Some(entry) = entries.iter().find(|entry| entry.kind == Kind::HardLink) {
             return Err(refused(format!(
-                "the entry `{}` is a hard link to `{}`, which extract does not make",
+                "the entry `{}` is a hard link to `{}`, which is not a file before it in the archive",
                 entry.name, entry.target
             )));
         }
@@ -100,6 +109,8 @@ impl Extraction {
             .map(|&index| (paths[index].to_lowercase(), paths[index].as_str()))
             .collect();
         let (mut files, mut links, mut directories) = (Vec::new(), Vec::new(), Vec::new());
+        // The entry that writes each file, and those that name it after.
+        let (mut writes, mut shared) = (HashMap::new(), HashMap::<usize, Vec<usize>>::new());
         for index in written {
             let (entry, path) = (&entries[index], paths[index].as_str());
             if path == "." {
@@ -117,7 +128,10 @@ impl Extraction {
                 return Err(through(entry, link));
             }
             match entry.kind {
-                Kind::File => files.push(index),
+                Kind::File => match *writes.entry(entry.file).or_insert(index) {
+                    first if first == index => files.push(index),
+                    first => shared.entry(first).or_default().push(index),
+                },
                 Kind::Directory => directories.push(index),
                 Kind::Link if entry.target.is_empty() => {
                     return Err(refused(format!("the link `{}` has no target", entry.name)));
@@ -135,7 +149,7 @@ impl Extraction {
         let root = std::fs::create_dir_all(into)
             .and_then(|_| Root::open(into))
             .map_err(|error| Stop::Failed(String::new(), error))?;
-        let extraction = Extraction { root, entries, paths, files, links, directories };
+        let extraction = Extraction { root, entries, paths, files, shared, links, directories };
         for &index in &extraction.directories {
             extraction.reach(index, &extraction.paths[index])?;
         }
@@ -147,7 +161,8 @@ impl Extraction {
         &self.files
     }
 
-    /// Writes the file of entry `index`, one of `files`, with `data`.
+    /// Writes the file of entry `index`, one of `files`, with `data`, and
+    /// gives it its other names.
     pub(super) fn file(&self, index: usize, data: &[u8]) -> Result<(), Stop> {
         if self.files.binary_search(&index).is_err() {
             return Err(refused(format!("the entry {index} is not a file the extraction writes")));
@@ -158,7 +173,13 @@ impl Extraction {
             0 => directory.symlink_metadata(name).ok().filter(|found| found.is_file()).map(|found| found.permissions()),
             mode => Some(Permissions::from_mode(mode)),
         };
-        confined::write_beside(&directory, name, data, permissions).map_err(|error| self.failed(index, error))
+        confined::write_beside(&directory, name, data, permissions).map_err(|error| self.failed(index, error))?;
+        for &other in self.shared.get(&index).into_iter().flatten() {
+            let (beside, link) = self.parent(other)?;
+            publish(&beside, link, |temporary| directory.hard_link(name, &beside, temporary))
+                .map_err(|error| self.failed(other, error))?;
+        }
+        Ok(())
     }
 
     /// Publishes the links, takes out those that no longer stay inside and
@@ -235,7 +256,8 @@ impl Extraction {
                 if directory.symlink_metadata(name).is_ok_and(|found| found.is_dir()) {
                     return Err(refused(format!("the link `{}` would replace the directory there", entry.name)));
                 }
-                publish(&directory, name, &entry.target).map_err(|error| self.failed(index, error))?;
+                publish(&directory, name, |temporary| directory.symlink(&entry.target, temporary))
+                    .map_err(|error| self.failed(index, error))?;
                 published.push(index);
             }
             if still.len() == waiting.len() {
@@ -290,16 +312,22 @@ fn pointed(path: &str, target: &str) -> String {
     }
 }
 
-/// Makes the link `name` in `directory`, to `target`, under a temporary
-/// name renamed over it: a file or a link there gives way, a directory
-/// does not.
-fn publish(directory: &Dir, name: &OsStr, target: &str) -> std::io::Result<()> {
-    let temporary = confined::temporary_name(name);
-    directory.symlink(target, &temporary)?;
-    let renamed = directory.rename(&temporary, directory, name);
-    if renamed.is_err() {
-        let _ = directory.remove_file(&temporary);
+/// Makes the link `name` in `directory`, as `make` does under a temporary
+/// name, which is renamed over it: a file or a link there gives way, a
+/// directory does not.
+fn publish(directory: &Dir, name: &OsStr, make: impl Fn(&OsStr) -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut temporary = confined::temporary_name(name);
+    while let Err(error) = make(&temporary) {
+        // One that a process of the same number left as it died.
+        if error.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(error);
+        }
+        temporary = confined::temporary_name(name);
     }
+    let renamed = directory.rename(&temporary, directory, name);
+    // It is still there when the rename failed, and when `name` was already
+    // that file, as on a disk that ignores case: such a rename does nothing.
+    let _ = directory.remove_file(&temporary);
     renamed
 }
 
@@ -334,15 +362,17 @@ pub unsafe extern "C" fn tondo_rt_files_extract_start(
     kinds: *mut ArrayHeader,
     targets: *mut ArrayHeader,
     modes: *mut ArrayHeader,
+    files: *mut ArrayHeader,
 ) -> *mut NativeObject {
     let into = text(&into).to_string();
     let (names, targets) = (crate::http::strings(names), crate::http::strings(targets));
     let (kinds, modes) = unsafe { (crate::array_items::<i64>(kinds), crate::array_items::<i64>(modes)) };
+    let files = unsafe { crate::array_items::<i64>(files) };
     let entries: Vec<Entry> = names
         .into_iter()
         .zip(targets)
-        .zip(kinds.iter().zip(modes))
-        .map(|((name, target), (&kind, &mode))| Entry {
+        .zip(kinds.iter().zip(modes).zip(files))
+        .map(|((name, target), ((&kind, &mode), &file))| Entry {
             name,
             kind: match kind {
                 1 => Kind::Directory,
@@ -352,6 +382,7 @@ pub unsafe extern "C" fn tondo_rt_files_extract_start(
             },
             target,
             mode: (mode & 0o7777) as u32,
+            file: file as usize,
         })
         .collect();
     done(move || {
@@ -402,27 +433,40 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
+    /// The entries that `std.archive` gives of `case`.
     fn entries(case: &ExtractCase) -> Vec<Entry> {
-        let entry =
-            |name: &str, kind, target: &str, mode| Entry { name: name.into(), kind, target: target.into(), mode };
-        case.entries
-            .iter()
-            .map(|item| match *item {
+        let mut entries: Vec<Entry> = Vec::new();
+        for (file, item) in case.entries.iter().enumerate() {
+            let entry = |name: &str, kind, target: &str, mode| Entry {
+                name: name.into(),
+                kind,
+                target: target.into(),
+                mode,
+                file,
+            };
+            entries.push(match *item {
                 Item::File(name, _, mode) => entry(name, Kind::File, "", mode),
                 Item::Directory(name, mode) => entry(name, Kind::Directory, "", mode),
                 Item::Link(name, target) => entry(name, Kind::Link, target, 0),
-                Item::HardLink(name, target) => entry(name, Kind::HardLink, target, 0),
+                Item::HardLink(name, target) => {
+                    match entries.iter().rfind(|entry| entry.name == target && entry.kind != Kind::HardLink) {
+                        Some(named) if named.kind == Kind::File => Entry { name: name.into(), ..named.clone() },
+                        _ => entry(name, Kind::HardLink, target, 0),
+                    }
+                }
                 Item::Special(..) => unreachable!("the reader leaves them out"),
-            })
-            .collect()
+            });
+        }
+        entries
     }
 
     /// Extracts `case` into `into` as `Archive.extract` does: the plan,
     /// each file, then the links and the modes.
     fn extract(into: &Path, case: &ExtractCase) -> Result<(), Stop> {
-        let extraction = Extraction::start(into.to_str().unwrap(), entries(case))?;
+        let entries = entries(case);
+        let extraction = Extraction::start(into.to_str().unwrap(), entries.clone())?;
         for &index in extraction.files() {
-            let Item::File(_, text, _) = case.entries[index] else { panic!("entry {index} is not a file") };
+            let Item::File(_, text, _) = case.entries[entries[index].file] else { panic!("entry {index} is no file") };
             extraction.file(index, text.as_bytes())?;
         }
         extraction.finish()
@@ -477,7 +521,7 @@ mod tests {
     fn an_entry_that_would_replace_the_directory_is_refused() {
         let base = std::env::temp_dir().join(format!("tondo-extract-itself-{}", std::process::id()));
         for kind in [Kind::File, Kind::Link] {
-            let entry = Entry { name: ".".into(), kind, target: "file.txt".into(), mode: 0 };
+            let entry = Entry { name: ".".into(), kind, target: "file.txt".into(), mode: 0, file: 0 };
             match Extraction::start(base.to_str().unwrap(), vec![entry]) {
                 Err(Stop::Refused(message)) => assert!(message.contains("would replace the directory"), "{message}"),
                 Err(Stop::Failed(path, error)) => panic!("{path}: {error}"),

@@ -14117,10 +14117,8 @@ archive says: the setuid, setgid and sticky bits are dropped. A tar's
 devices and FIFOs are not read, as before, and a zip entry whose mode says
 it is one of them gives a plain file of the bytes it holds.
 
-`extract` makes no hard links. Making them safely, below `into` and never
-through a link, needs a kind of `EntryKind` for them, which is the public
-API: a tar that holds one stops `extract` with its own message before
-anything is written, and making them is a line of `docs/pending.md`. Tony
+`extract` made no hard links then: a tar that held one stopped it with its
+own message before anything was written. Decision 500 makes them. Tony
 approved the sentences of 14.36 that say this on 2026-12-12, with the
 setuid, setgid and sticky bits dropped.
 
@@ -18063,3 +18061,42 @@ instructions: 10 more on the 195 of a value in an array, 12 on the 130 of a
 bracket, and 5 fewer on the 242 of a member. The benchmarks that encode a
 hundred structs and a mebibyte run 0.7% and 1.0% more, and those that read
 the same.
+
+## A tar's hard link is the file it names
+
+Decision 500. A hard link is not a kind of thing but another name of a file,
+so its entry is a `File` with everything of that file, its content, size,
+time and permissions, and `target` says whose name it repeats, without the
+`./` that the names of entries lose too. A program that only wants the files
+of an archive reads it as any other, and `EntryKind` stays as it was. What it
+names is the file at that path at that place of the tar: one replaced later
+by an entry of the same path stays the content of its links, as it does for
+`tar`.
+
+`extract` writes each file once, at the first of its names that the archive
+leaves standing, and makes the rest right after, each under a temporary name
+renamed over its own, both ends reached from the directory held open and
+without following a link. To write the content at each name would be the
+simple way, and lets a compressed tar of a few kilobytes fill a disk with one large
+file named many times. A file system with no hard links, or a file with more names
+than it takes, stops `extract` with the system's error: a copy made without a
+word would be that same trap.
+
+The size that the header of a hard link may state is of its file, and no
+content follows it: the next header does, as GNU tar reads it. To skip that
+many bytes lost the entries in them without a word.
+
+A hard link to anything but a file before it, as one that comes later, a
+symbolic link or a path outside the archive, has no content to give: it is
+not in `entries`, and it stops `extract` before anything is written. What
+`into` already held is not looked at, as what an archive gives does not hang
+on where it goes.
+
+`readBytes` and `readText` gave the first of two entries of one name, where
+`files` and `extract` gave the last: a program could check one content and
+write the other. All give the last now, in a zip as in a tar, and a link that
+takes the place of a file leaves no file of that name.
+
+A tar with no hard links costs what it did to read, as the paths are looked
+at only when one asks for them; to extract, 0.8% more instructions over two
+thousand small files.

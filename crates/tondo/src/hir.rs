@@ -2104,7 +2104,7 @@ pub const NATIVES: &[Native] = {
         fs("treeCreateDirectory", &[Strings, String], Object, "tondo_rt_files_tree_create_directory"),
         fs("treeRemove", &[Strings, String, Bool], Object, "tondo_rt_files_tree_remove"),
         // An archive's extraction, below its directory (`std.archive`).
-        fs("extractStart", &[String, Strings, Ints, Strings, Ints], Object, "tondo_rt_files_extract_start"),
+        fs("extractStart", &[String, Strings, Ints, Strings, Ints, Ints], Object, "tondo_rt_files_extract_start"),
         fs("extractFile", &[Object, Int, Bytes], Object, "tondo_rt_files_extract_file"),
         fs("extractFinish", &[Object], Object, "tondo_rt_files_extract_finish"),
         fs("walk", &[String, Int, Bool], Object, "tondo_rt_files_walk"),

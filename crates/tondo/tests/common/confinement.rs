@@ -346,7 +346,7 @@ const fn only(formats: Formats, case: ExtractCase) -> ExtractCase {
 const OUTSIDE_LINK: &str = "points outside the archive";
 const OUTSIDE_ENTRY: &str = "would be written outside where the archive is extracted";
 const NOT_THERE: &str = "which is not there, or is a loop of links";
-const HARD_LINK: &str = "which extract does not make";
+const HARD_LINK: &str = "which is not a file before it in the archive";
 
 /// Archives extracted into the root, each in a layout of its own.
 pub const EXTRACTIONS: &[ExtractCase] = &[
@@ -577,12 +577,78 @@ pub const EXTRACTIONS: &[ExtractCase] = &[
     ),
     only(
         Formats::Tar,
-        stops(
+        extracts(
             "hard-link",
-            &[file("target.txt", "held"), Item::HardLink("copy", "target.txt")],
-            "the entry `copy` is a hard link to `target.txt`, which extract does not make",
-            &[("target.txt", Found::Nothing), ("copy", Found::Nothing)],
-            "a hard link stops it before anything is written",
+            &[
+                Item::File("target.txt", "held", 0o640),
+                Item::HardLink("copy", "target.txt"),
+                Item::HardLink("below/again", "copy"),
+            ],
+            &[
+                ("target.txt", Found::Text("held", 0o640)),
+                ("copy", Found::Text("held", 0o640)),
+                ("below/again", Found::Text("held", 0o640)),
+            ],
+            "hard links to a file before them, and to one another",
+        ),
+    ),
+    only(
+        Formats::Tar,
+        extracts(
+            "hard-link-to-replaced",
+            &[
+                file("target.txt", "first"),
+                Item::HardLink("copy", "target.txt"),
+                Item::HardLink("other", "target.txt"),
+                file("target.txt", "second"),
+                Item::HardLink("last", "target.txt"),
+            ],
+            &[
+                ("target.txt", text("second")),
+                ("copy", text("first")),
+                ("other", text("first")),
+                ("last", text("second")),
+            ],
+            "a hard link is to the file of its target's path at that place of the archive",
+        ),
+    ),
+    only(
+        Formats::Tar,
+        extracts(
+            "hard-link-over-link",
+            &[file("target.txt", "held"), Item::HardLink("escape-file", "target.txt")],
+            &[("escape-file", text("held"))],
+            "a hard link replaces a link at its path, not what the link names",
+        ),
+    ),
+    only(
+        Formats::Tar,
+        stops(
+            "hard-link-through-link",
+            &[file("target.txt", "held"), Item::HardLink("escape-dir/copy", "target.txt")],
+            "the link `escape-dir`",
+            &[],
+            "a hard link is not made through a link",
+        ),
+    ),
+    only(
+        Formats::Tar,
+        stops(
+            "hard-link-to-link",
+            &[link("alias", "../outside/secret.txt"), Item::HardLink("copy", "alias")],
+            HARD_LINK,
+            &[("copy", Found::Nothing)],
+            "a hard link names a file, not a link of the archive",
+        ),
+    ),
+    only(
+        Formats::Tar,
+        stops(
+            "hard-link-before",
+            &[Item::HardLink("copy", "target.txt"), file("target.txt", "held"), Item::HardLink("mine", "file.txt")],
+            HARD_LINK,
+            &[("copy", Found::Nothing), ("target.txt", Found::Nothing), ("mine", Found::Nothing)],
+            "nor one that comes later, nor what was in the directory already",
         ),
     ),
     only(

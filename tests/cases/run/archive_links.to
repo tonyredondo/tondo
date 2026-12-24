@@ -1,0 +1,148 @@
+// A tar's hard links are files: with the content of the file they name,
+// written once by `extract`, which makes the other names links of it. And of
+// two entries of one name the last is the one read, in a tar and in a zip.
+import std.archive
+import std.console
+import std.fs
+import std.io
+
+/// A tar of `entries`, a name, a content and the target of a hard link,
+/// `1`, or of a symbolic one, `2`, which the library's writer does not write:
+/// their type and target are put in the headers of empty files.
+fn tar(entries: Array[(String, String, String)]): Array[Byte] ! archive.ArchiveError {
+    let buffer = io.Buffer()
+    let out = archive.writer(buffer.writer(), archive.Format.Tar)
+    for (name, content, _) in entries {
+        out.add(name, content.bytes(), permissions: if content.isEmpty() { 0o644 } else { 0o600 })?
+    }
+    out.finish()?
+    var bytes = buffer.bytes()
+    var at = 0
+    for (_, content, link) in entries {
+        bytes = stated(bytes, at + 156, link, at)
+        at += 512 + (content.byteLength() + 511) / 512 * 512
+    }
+    bytes
+}
+
+/// The bytes with `text` at `place` of the header at `at`, and its sum.
+fn stated(bytes: Array[Byte], place: Int, text: String, at: Int): Array[Byte] {
+    var changed = bytes
+    for (index, value) in text.bytes().iter().enumerate() {
+        changed[place + index] = value
+    }
+    var sum = 0
+    for index in 0..512 {
+        sum += if index >= 148 and index < 156 { 32 } else { Int(changed[at + index]) }
+    }
+    for (index, value) in sum.toString(radix: 8).padStart(6, "0").bytes().iter().enumerate() {
+        changed[at + 148 + index] = value
+    }
+    changed
+}
+
+fn main(): !(archive.ArchiveError | fs.FsError) {
+    let dir = fs.createTemporaryDirectory()?
+    let linked =
+        archive.read(
+            tar(
+                [
+                    ("./bin/tool", "first", ""),
+                    ("./bin/alias", "", "1./bin/tool"),
+                    ("again", "", "1bin//alias"),
+                    ("bin/tool", "second one", ""),
+                    ("late", "", "1bin/tool"),
+                ],
+            )?,
+        )?
+    for entry in linked.entries() {
+        let permissions = entry.permissions.toString(radix: 8)
+        let target = entry.target ?? "-"
+        console.println("{entry.name} {entry.kind} {entry.size} {permissions} {target}")
+    }
+    console.println("{linked.readText("again")?}, {linked.readText("bin/tool")?}")
+    linked.extract("{dir}/linked")?
+    for name in ["bin/tool", "bin/alias", "again", "late"] {
+        let found = fs.metadata("{dir}/linked/{name}")?
+        let permissions = found.permissions.toString(radix: 8)
+        let text = fs.readText("{dir}/linked/{name}")?
+        console.println("{name}: {text}, {found.links} names, {permissions}")
+    }
+    let same = (one: String, other: String): Bool ! fs.FsError {
+        fs.metadata("{dir}/linked/{one}")?.inode == fs.metadata("{dir}/linked/{other}")?.inode
+    }
+    console.println(
+        "{same("bin/alias", "again")?} {same("bin/tool", "late")?} {same("late", "again")?}",
+    )
+    // Again over what is there, whose names are of the files before.
+    linked.extract("{dir}/linked")?
+    console.println(
+        "{fs.metadata("{dir}/linked/again")?.links} names, {fs.list("{dir}/linked")?.length()} entries",
+    )
+    console.println(linked.files().readText("bin/alias")?)
+
+    // One to no file before it is not listed, and stops `extract`.
+    let dangling = archive.read(tar([("a", "a", ""), ("b", "", "1missing"), ("c", "", "1a")])?)?
+    console.println("{dangling.entries().map(entry => entry.name)}")
+    match dangling.extract("{dir}/dangling") {
+        ok(_) => console.println("extracted")
+        err(error) => console.println("{error}")
+    }
+    console.println("{fs.exists("{dir}/dangling")}")
+
+    // A hard link that states its file's size has no content after it.
+    let plain = tar([("a", "content", ""), ("b", "", "1a"), ("next", "n", ""), ("last", "l", "")])?
+    for size in ["00000000007", "00000002000", "00000777777"] {
+        let sized = archive.read(stated(plain, 1024 + 124, size, 1024))?
+        let names = sized.entries().map(entry => "{entry.name} {entry.size}")
+        console.println("{names} {sized.readText("b")?} {sized.readText("next")?}")
+    }
+
+    // Of two entries of one name, the last.
+    for format in [archive.Format.Tar, archive.Format.Zip] {
+        let buffer = io.Buffer()
+        let out = archive.writer(buffer.writer(), format)
+        out.add("twice", "first".bytes())?
+        out.add("other", "other".bytes())?
+        out.add("twice", "last".bytes())?
+        out.finish()?
+        let twice = archive.read(buffer.bytes())?
+        twice.extract("{dir}/twice-{format}")?
+        let written = fs.readText("{dir}/twice-{format}/twice")?
+        console.println(
+            "{format}: {twice.readText("twice")?} {twice.files().readText("twice")?} {written}",
+        )
+    }
+    // A link that takes the place of a file leaves no file of that name.
+    let turned = archive.read(tar([("a", "a", ""), ("b", "b", ""), ("b", "", "2a")])?)?
+    match turned.readText("b") {
+        ok(text) => console.println(text)
+        err(error) => console.println("{error}")
+    }
+    console.println("{turned.files().exists("b")}")
+    fs.remove(dir, recursive: true)?
+}
+
+// expect-stdout: bin/tool File 5 600 -
+// expect-stdout: bin/alias File 5 600 bin/tool
+// expect-stdout: again File 5 600 bin//alias
+// expect-stdout: bin/tool File 10 600 -
+// expect-stdout: late File 10 600 bin/tool
+// expect-stdout: first, second one
+// expect-stdout: bin/tool: second one, 2 names, 600
+// expect-stdout: bin/alias: first, 2 names, 600
+// expect-stdout: again: first, 2 names, 600
+// expect-stdout: late: second one, 2 names, 600
+// expect-stdout: true true false
+// expect-stdout: 2 names, 3 entries
+// expect-stdout: first
+// expect-stdout: [a, c]
+// expect-stdout: the entry `b` is a hard link to `missing`, which is not a file before it in the archive
+// expect-stdout: false
+// expect-stdout: [a 7, b 7, next 1, last 1] content n
+// expect-stdout: [a 7, b 7, next 1, last 1] content n
+// expect-stdout: [a 7, b 7, next 1, last 1] content n
+// expect-stdout: tar: last last last
+// expect-stdout: zip: last last last
+// expect-stdout: the archive has no file `b`
+// expect-stdout: false

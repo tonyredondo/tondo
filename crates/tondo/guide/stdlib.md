@@ -709,10 +709,12 @@ and `archive.create` take one. `archive.create("site.zip",
 fs.disk("public"))` and `archive.open(path)?.extract(into)` write and read
 zip and tar. `extract` writes nothing through a link and drops the setuid,
 setgid and sticky bits, and an archive whose paths or links would leave
-`into`, or whose links lead nowhere, cannot use it. `extract` makes no hard
-links: a tar that has one stops it before anything is written. A tar's
-devices and FIFOs are not read, and a zip entry marked as one of them gives
-a plain file.
+`into`, or whose links lead nowhere, cannot use it. A tar's hard link is a
+`File` entry whose `target` is the file it names: `extract` writes the
+content once and links the names, and one to no file before it in the tar
+stops it before anything is written. A tar's devices and FIFOs are not
+read, and a zip entry marked as one of them gives a plain file. Of two
+entries of one name, `readText`, `files` and `extract` take the last.
 
 `fs.walk(root, enter: entry => not entry.path.endsWith("/node_modules"))`
 does not go into the directories `enter` refuses, and `skipUnreadable: true`,

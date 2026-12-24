@@ -141,7 +141,10 @@ pub type Entry = {
 ```
 
 An entry of an archive: its path, with `/`, what it is, its size, when
-it changed, its Unix permissions, and the target of a link.
+it changed, its Unix permissions, and the target of a link. A tar's hard
+link is a `File` with the content, the size, the time and the permissions
+of the file it names, whatever its own header says, and `target` is the
+name of that file's entry.
 
 ```tondo
 import std.archive
@@ -239,7 +242,9 @@ Its entries, in their order.
 pub fn Archive.readBytes(self, name: String): Array[Byte] ! ArchiveError
 ```
 
-The contents of the file `name`.
+The contents of the file `name`: of two entries of that name, those of
+the last, which is the one `extract` writes. A symbolic link after a file
+of its name leaves no file of that name.
 
 #### Archive.readText
 
@@ -247,7 +252,7 @@ The contents of the file `name`.
 pub fn Archive.readText(self, name: String): String ! ArchiveError
 ```
 
-The text of the UTF-8 file `name`.
+The text of the UTF-8 file `name`, the last of that name.
 
 #### Archive.extract
 
@@ -262,9 +267,12 @@ written. An entry whose path would leave `into`, or that would be
 written through a link, of the archive or one already in `into`, stops
 it, as does a link whose target would leave `into`, does not exist or
 leads back to itself. A link where a file goes is replaced, not written
-through. `extract` makes no hard links: a tar that has one stops it
-before anything is written. A tar's devices and FIFOs are not read, and
-a zip entry marked as one of them gives a plain file.
+through. A tar's hard links are made as such: the content is written
+once, and the names share it and its permissions. One to anything but a
+file before it in the tar stops `extract` before anything is written,
+and a file system that has no hard links stops it with its error. A
+tar's devices and FIFOs are not read, and a zip entry marked as one of
+them gives a plain file.
 
 #### Archive.files
 
@@ -272,7 +280,8 @@ a zip entry marked as one of them gives a plain file.
 pub fn Archive.files(self): fs.FileSystem
 ```
 
-The files of the archive as a tree of `std.fs`, in memory.
+The files of the archive as a tree of `std.fs`, in memory; of two
+entries of one path, the last, and no file where that is a symbolic link.
 
 ### Writer
 

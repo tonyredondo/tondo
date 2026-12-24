@@ -6880,10 +6880,17 @@ pub fn Writer.finish(self): Unit ! ArchiveError
   través de un enlace, del archivo o de los que ya hay en `into`, y ante un
   enlace cuyo destino saldría de `into`, no existe o vuelve sobre sí mismo. Un
   enlace que estaba donde va un archivo se reemplaza, sin escribir en lo que
-  nombra. `extract` no hace enlaces duros: un tar que tiene uno lo detiene
-  antes de escribir nada. Los dispositivos y los FIFO de un tar no se leen, y
-  una entrada de un zip marcada como uno de ellos da un archivo normal.
-- `files` da las entradas como un árbol en memoria de `std.fs` (10.5).
+  nombra. Los dispositivos y los FIFO de un tar no se leen, y una entrada de
+  un zip marcada como uno de ellos da un archivo normal.
+- Un enlace duro de un tar a un archivo que va antes en él es una entrada
+  `File`, con el contenido y el tamaño de ese archivo y, en `target`, el
+  nombre que el tar da. `extract` escribe el contenido una vez y hace de los
+  demás nombres enlaces duros a él, siempre bajo `into` y sin pasar por un
+  enlace; comparten así contenido y permisos. Un enlace duro a otra cosa no
+  está en `entries`, y detiene `extract` antes de escribir nada.
+- `files` da las entradas como un árbol en memoria de `std.fs` (10.5). De dos
+  entradas con el mismo nombre, `readBytes`, `readText` y `files` dan la
+  última, la que `extract` escribe, en un tar y en un zip.
 - Un `Writer` escribe un archivo entrada a entrada en un stream, comprimido si
   el formato lo es; `finish` lo termina: el directorio central de un zip, o
   los dos bloques vacíos de un tar.
