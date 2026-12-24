@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use tondo::cli::print_json;
 use tondo::driver;
+use tondo::observe::Whose;
 use tondo::target::Target;
 
 /// What a usage error ends with: `main` shows the usage of its command
@@ -1594,13 +1595,13 @@ fn debug_command(args: &[OsString]) -> Result<ExitCode, String> {
     {
         let options = BuildOptions { debug: true, live, ..BuildOptions::default() };
         match cached_executable(&path, &options)? {
-            Some(executable) => tondo::debug::Debugged::Started(executable, program_args),
+            Some(executable) => tondo::debug::Debugged::Started(executable, program_args, Whose::Built),
             None => return Ok(ExitCode::FAILURE),
         }
     } else if path.is_file() {
         // Where it is, as a bare name would be looked for on PATH.
         let path = std::path::absolute(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        tondo::debug::Debugged::Started(path, program_args)
+        tondo::debug::Debugged::Started(path, program_args, Whose::Named)
     } else {
         tondo::debug::Debugged::Running(target.to_string_lossy().into_owned())
     };
@@ -1814,7 +1815,8 @@ fn traced_target(
                 },
                 false => first.to_path_buf(),
             };
-            Ok(Some(tondo::observe::Traced::Started(executable, program[1..].to_vec())))
+            let whose = if source { Whose::Built } else { Whose::Named };
+            Ok(Some(tondo::observe::Traced::Started(executable, program[1..].to_vec(), whose)))
         }
         _ => Err(format!(
             "{command} takes a running program, its process ID or its name, or a program to start after `--`\n{USAGE}"

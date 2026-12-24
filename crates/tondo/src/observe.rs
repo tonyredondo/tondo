@@ -460,10 +460,19 @@ fn duration(seconds: f64) -> String {
 // ---------------------------------------------------------------------------
 
 /// The program `tondo trace` traces: one that runs, by process ID or name,
-/// or an executable it starts with its arguments.
+/// or an executable it starts with its arguments, and whose that one is.
 pub enum Traced {
     Running(String),
-    Started(PathBuf, Vec<std::ffi::OsString>),
+    Started(PathBuf, Vec<std::ffi::OsString>, Whose),
+}
+
+/// Whether an executable that `tondo` starts is one it built, or that of a
+/// recording, which it knows for a Tondo program; or one the user named, which
+/// may be any.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Whose {
+    Built,
+    Named,
 }
 
 static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -519,7 +528,7 @@ pub(crate) fn record(
 ) -> Result<Recorded, String> {
     let (mut program, mut child) = match traced {
         Traced::Running(name) => (connect(&name)?, None),
-        Traced::Started(executable, arguments) => {
+        Traced::Started(executable, arguments, whose) => {
             use std::os::unix::process::CommandExt;
             // Its own process group, so that Ctrl-C ends the trace first.
             let child = std::process::Command::new(&executable)
@@ -537,7 +546,7 @@ pub(crate) fn record(
                 .process_group(0)
                 .spawn()
                 .map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
-            let program = started(&executable, child.id())?;
+            let program = started(&executable, child.id(), whose)?;
             (program, Some(child))
         }
     };
@@ -685,9 +694,12 @@ pub(crate) fn ended(status: std::process::ExitStatus, who: &str) -> String {
     format!("{who} exited with status {}", status.code().unwrap_or(-1))
 }
 
-/// Connects to a program this trace started, once it listens.
-pub(crate) fn started(executable: &std::path::Path, pid: u32) -> Result<Program, String> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+/// Connects to a program this trace started, once it listens. One that `tondo`
+/// built has long to do so, as a busy machine may take over ten seconds to
+/// start it.
+pub(crate) fn started(executable: &std::path::Path, pid: u32, whose: Whose) -> Result<Program, String> {
+    let cap = Duration::from_secs(if whose == Whose::Built { 60 } else { 10 });
+    let deadline = std::time::Instant::now() + cap;
     loop {
         if let Ok(program) = Program::connect(pid) {
             return Ok(program);
@@ -696,7 +708,11 @@ pub(crate) fn started(executable: &std::path::Path, pid: u32) -> Result<Program,
             return Err(format!("{} ended before it could be traced", executable.display()));
         }
         if std::time::Instant::now() > deadline {
-            return Err(format!("{} does not answer: it is not a Tondo program", executable.display()));
+            let why = match whose {
+                Whose::Built => format!("did not start in {} s", cap.as_secs()),
+                Whose::Named => "does not answer: it is not a Tondo program".to_string(),
+            };
+            return Err(format!("{} {why}", executable.display()));
         }
         std::thread::sleep(Duration::from_millis(5));
     }

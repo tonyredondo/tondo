@@ -5428,6 +5428,30 @@ fn a_replay_names_the_recordings_of_children() {
     assert!(output.contains("child.to:5") && output.contains("child got [hi]"), "{output}");
 }
 
+/// A program that `tondo` built may take over ten seconds to start, as one on
+/// a busy machine does, here in a constructor of C's: the debugger waits for
+/// it.
+#[test]
+fn a_debugger_waits_for_a_program_slow_to_start() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    // Time is what is under test: more than the ten seconds that a program
+    // that may not be Tondo's has.
+    let code = "#include <unistd.h>\n\n__attribute__((constructor)) static void starts(void) {\n    \
+        sleep(12);\n}\n\nlong one(void) {\n    return 1;\n}\n";
+    let program = "import std.console\n\nextern fn one(): Int\n\nfn main() {\n    \
+        console.println(\"{unsafe { one() }}\")\n}\n";
+    let Some(dir) = built_with_c("slow-start", code, program, &["--debug"]) else { return };
+    let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"));
+    debugger.args(["debug", "."]).current_dir(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut debugger = debugger.spawn().unwrap();
+    debugger.stdin.take().unwrap().write_all(b"continue\n").unwrap();
+    let said = common::ended(debugger, "tondo debug");
+    let (shown, errors) = (String::from_utf8_lossy(&said.stdout), String::from_utf8_lossy(&said.stderr));
+    assert!(said.status.success() && shown.contains("the program ended"), "{}: {shown}{errors}", said.status);
+}
+
 /// A stop in the middle of a line the program prints takes nothing from its
 /// recording nor from its replay (decision 464): a run stopped there while
 /// it was recorded replays to its end, and so does one stopped there as it

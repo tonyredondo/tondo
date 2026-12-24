@@ -3,7 +3,7 @@
 //! a model gives them on its input, one a line, and with `--json` reads
 //! each answer and each event as a line of JSON.
 
-use crate::observe::{self, Program};
+use crate::observe::{self, Program, Whose};
 use serde_json::Value;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use std::time::Duration;
 /// What `tondo debug` debugs: an executable it starts, with its arguments,
 /// or a running debug build, by its process ID or name.
 pub enum Debugged {
-    Started(PathBuf, Vec<std::ffi::OsString>),
+    Started(PathBuf, Vec<std::ffi::OsString>, Whose),
     Running(String),
     /// A running program on another machine, or in a container, by the
     /// command that reaches it (`--via`) and its name there.
@@ -424,9 +424,9 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
             })
             .map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
             tested(child.stdout.take(), child.stderr.take(), node);
-            (observe::started(&executable, child.id())?, Some(child))
+            (observe::started(&executable, child.id(), Whose::Built)?, Some(child))
         }
-        Debugged::Started(executable, arguments) => {
+        Debugged::Started(executable, arguments, whose) => {
             use std::os::unix::process::CommandExt;
             // Its own process group, so that Ctrl-C pauses it instead of
             // ending it; and no input, which the debugger reads.
@@ -441,11 +441,11 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
                 child.inspect(|child| own(-(child.id() as i32)))
             })
             .map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
-            (observe::started(&executable, child.id())?, Some(child))
+            (observe::started(&executable, child.id(), whose)?, Some(child))
         }
         Debugged::Replayed(dir) if held.is_some() => {
             let first = resumed(held.unwrap_or_default(), 0, false, None)?;
-            let program = observe::started(&dir.join("program"), first.pid())?;
+            let program = observe::started(&dir.join("program"), first.pid(), Whose::Built)?;
             copied = Some(first);
             (program, None)
         }
@@ -465,7 +465,7 @@ pub fn debug(debugged: Debugged, json: bool) -> Result<i32, String> {
             if let Some(node) = test {
                 tested(child.stdout.take(), child.stderr.take(), node);
             }
-            (observe::started(&executable, child.id())?, Some(child))
+            (observe::started(&executable, child.id(), Whose::Built)?, Some(child))
         }
         Debugged::Running(name) => (crate::standing::connect(&name, None)?, None),
         Debugged::Remote(via, name) => (crate::standing::connect(&name, Some(&via))?, None),
@@ -1131,7 +1131,7 @@ impl Replaying {
             return Err(CANCELLED.to_string());
         }
         drop(search);
-        let (writer, said) = match observe::started(&executable, pid).and_then(attach) {
+        let (writer, said) = match observe::started(&executable, pid, Whose::Built).and_then(attach) {
             Ok(attached) => attached,
             Err(message) => {
                 running.end();

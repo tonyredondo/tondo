@@ -3,7 +3,7 @@
 //! debugger of debug builds; what the program says when it stops or ends
 //! goes to the editor as an event when it comes.
 
-use crate::observe;
+use crate::observe::{self, Whose};
 use crate::roots::Roots;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -1043,7 +1043,7 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
     let mut copied = None;
     let (program, child, tested) = if let (Some(dir), Some(copy)) = (&replay, held) {
         let first = crate::debug::resumed(copy, 0, true, None)?;
-        let program = observe::started(&dir.join("program"), first.pid())?;
+        let program = observe::started(&dir.join("program"), first.pid(), Whose::Built)?;
         copied = Some(first);
         (program, None, None)
     } else if let Some(dir) = &replay {
@@ -1058,7 +1058,7 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
         crate::debug::own(-(child.id() as i32));
-        (observe::started(&executable, child.id())?, Some(child), crate::debug::replayed_test(dir))
+        (observe::started(&executable, child.id(), Whose::Built)?, Some(child), crate::debug::replayed_test(dir))
     } else if command == "launch" {
         let program = arguments["program"]
             .as_str()
@@ -1069,6 +1069,7 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
         let mut plan = None;
         let mut tested = None;
         let mut environment = Vec::new();
+        let mut whose = Whose::Built;
         let executable = if let Some(test) = arguments["test"].as_str() {
             let (executable, ids) = (builds.tests)(&path)?
                 .ok_or_else(|| format!("the tests of {program} do not compile: `tondo test {program}` shows why"))?;
@@ -1083,6 +1084,7 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
             environment = crate::runner::test_environment(&path)?;
             executable
         } else if path.is_file() && path.extension().is_none_or(|e| e != "to") {
+            whose = Whose::Named;
             path
         } else {
             // A live build's code changes with the custom request `reload`.
@@ -1129,7 +1131,7 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
             .spawn()
             .map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
         crate::debug::own(-(child.id() as i32));
-        (observe::started(&executable, child.id())?, Some(child), tested)
+        (observe::started(&executable, child.id(), whose)?, Some(child), tested)
     } else {
         let name = match (&arguments["processId"], &arguments["program"]) {
             (Value::Number(pid), _) => pid.to_string(),
