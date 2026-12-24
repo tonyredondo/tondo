@@ -58,16 +58,59 @@ pub struct Build {
 }
 
 /// A context of a live build: its name, and the name and the type of each of
-/// its fields, by the field's number in the program's tables; one that is
-/// gone has no name.
-pub type Context = (String, Vec<(String, String)>);
+/// its fields, by the field's number in the program's tables, with whether
+/// its first value was computed in some version of the code; one that is gone
+/// has no name.
+pub type Context = (String, Vec<(String, String, bool)>);
 
-/// A context by its record.
-pub(crate) fn context(types: &crate::types::Types, record: crate::types::Ty) -> Context {
+/// A context by its functions and its record.
+pub(crate) fn context(types: &crate::types::Types, fns: &crate::hir::ContextFns, record: crate::types::Ty) -> Context {
     let crate::types::TyKind::Adt(id) = *types.kind(record) else { unreachable!("a context is a record") };
     let crate::types::AdtKind::Record(fields) = &types.adt(id).kind else { unreachable!("a context is a record") };
-    let fields = fields.iter().map(|field| (field.name.clone(), types.display(field.ty))).collect();
+    let computed = |at: u32| fns.computed.iter().any(|&(field, ..)| field == at);
+    let fields = (0..).zip(fields).map(|(at, f)| (f.name.clone(), types.display(f.ty), computed(at))).collect();
     (adt_name(types, id), fields)
+}
+
+/// Has the fields given a constant, whose first values the running program
+/// computed, computed still, each by a function that gives the constant. The
+/// record that a task may have read holds zeros for such a field, and the
+/// value computed, if a task read it, is where the function put it.
+fn computed_still(program: &mut crate::hir::Program, known: &[Context]) {
+    use crate::hir::{ExprKind, FnId, TaskOp};
+    use crate::types::{Handle, TyKind};
+    let (types, functions) = (&program.types, &mut program.functions);
+    let now = program.contexts.iter().map(|fns| {
+        let TyKind::Handle(Handle::Ref, record) = *types.kind(functions[fns.maker.0 as usize].result) else {
+            unreachable!("a context's maker gives a `Ref`")
+        };
+        context(types, fns, record)
+    });
+    let (now, mut known): (Vec<Context>, _) = (now.collect(), known.to_vec());
+    let numbers = numbered(&mut known, now.clone());
+    for ((fns, (_, fields)), (number, places)) in program.contexts.iter_mut().zip(now).zip(numbers) {
+        for ((at, (name, _, computed)), place) in (0u32..).zip(fields).zip(places) {
+            if computed || !known[number as usize].1[place as usize].2 {
+                continue;
+            }
+            // The maker gives `Ref(record)`, with the constant in it.
+            let mut function = functions[fns.maker.0 as usize].clone();
+            let given = |function: &mut crate::hir::Function, keep: bool| {
+                let made = function.body.tail.as_deref_mut().map(|made| &mut made.kind);
+                let Some(ExprKind::TaskOp(TaskOp::RefNew, record)) = made else { unreachable!("a `Ref`") };
+                let ExprKind::Record(values) = &mut record[0].kind else { unreachable!("a record") };
+                for (_, value) in values.iter_mut().filter(|(field, _)| (*field == at) != keep) {
+                    value.kind = ExprKind::TaskOp(TaskOp::Zeroed, Vec::new());
+                }
+            };
+            given(&mut function, true);
+            given(&mut functions[fns.maker.0 as usize], false);
+            function.name = format!("{}.{name}", function.name);
+            let named = function.name.trim_start_matches("context ").to_string();
+            functions.push(function);
+            fns.computed.push((at, FnId(functions.len() as u32 - 1), named));
+        }
+    }
 }
 
 /// The numbers of the contexts `now` and of their fields, among those `known`,
@@ -84,20 +127,20 @@ pub(crate) fn numbered(known: &mut Vec<Context>, now: Vec<Context>) -> Vec<(u32,
         });
         let fields = &mut known[at].1;
         let gone: Vec<usize> = (0..fields.len())
-            .filter(|&i| !fields[i].0.is_empty() && !has.iter().any(|(name, _)| *name == fields[i].0))
+            .filter(|&i| !fields[i].0.is_empty() && !has.iter().any(|(name, ..)| *name == fields[i].0))
             .collect();
-        let new: Vec<&(String, String)> =
-            has.iter().filter(|(name, _)| !fields.iter().any(|(known, _)| known == name)).collect();
+        let new: Vec<&(String, String, bool)> =
+            has.iter().filter(|(name, ..)| !fields.iter().any(|(known, ..)| known == name)).collect();
         let renamed = gone.len() == new.len() && gone.iter().zip(&new).all(|(&i, new)| fields[i].1 == new.1);
         for (at, &index) in gone.iter().enumerate() {
             fields[index].0 = if renamed { new[at].0.clone() } else { String::new() };
         }
         let mut places = Vec::new();
-        for (name, ty) in has {
-            let place = fields.iter().position(|(known, _)| *known == name).unwrap_or(fields.len());
+        for (name, ty, computed) in has {
+            let place = fields.iter().position(|(known, ..)| *known == name).unwrap_or(fields.len());
             match fields.get_mut(place) {
-                Some(field) => field.1 = ty,
-                None => fields.push((name, ty)),
+                Some(field) => (field.1, field.2) = (ty, field.2 || computed),
+                None => fields.push((name, ty, computed)),
             }
             places.push(place as u32);
         }
@@ -1096,6 +1139,7 @@ fn patch(
     let program = analysis.program.as_mut().expect("a checked program");
     let latest = manifest["types"].as_object().unwrap_or(&empty);
     let migrated = migrate::add(program, structures, &wanted, &held, &closures, &renamed, latest);
+    computed_still(program, &build.contexts);
     if let Some(unknown) = migrated.unknown.first() {
         return Err(Refused::Restart(format!(
             "a `Ref`, a channel, a context or a `std.sync` value may hold a `{unknown}`, which a reload does not convert: start the program again"

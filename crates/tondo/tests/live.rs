@@ -1814,6 +1814,39 @@ fn main() {
     each_reloaded("live_context_order", source, "a set computed 3", &rounds);
 }
 
+/// A field whose first value was computed is given a constant: one that a
+/// task read keeps its value, and one that nobody has read yet gets the
+/// constant, in this reload or in one after.
+#[test]
+fn a_constant_takes_the_place_of_a_computed_first_value() {
+    let source = r#"import std.console
+
+context Work = {
+    read: String = "ada".toUpper()
+    n: Int = 3
+    next: String = "bob".toUpper()
+    last: Array[String] = ["eve".toUpper()]
+}
+
+fn main() {
+    for {
+        let line = console.readLine() ?? break
+        console.println("{line} {Work.read} {Work.n}")
+    }
+}
+"#;
+    let rounds: [(Edits, &str); 3] = [
+        (&[(".toUpper()", ""), ("{Work.n}", "{Work.n} {Work.next}")], "b ADA 3 bob"),
+        (&[("\"eve\"", "\"zoe\""), ("{Work.next}", "{Work.next} {Work.last}")], "b ADA 3 bob [zoe]"),
+        (&[("\"zoe\"", "\"zoe\".toUpper()"), ("{line} ", "{line}! ")], "b! ADA 3 bob [zoe]"),
+    ];
+    each_reloaded("live_context_constant", source, "a ADA 3", &rounds);
+    // One that a `with` set, and the record that the task made from it.
+    let held = source.replace("    for {", "    with Work { read: \"set\", n: 4 }\n    for {");
+    let edits: Edits = &[(".toUpper()", ""), ("{Work.n}", "{Work.n} {Work.next}")];
+    each_reloaded("live_context_constant_held", &held, "a set 4", &[(edits, "b set 4 bob")]);
+}
+
 /// A closure that an edit numbers otherwise, and its undo numbers as before.
 const NUMBERED: &str = r#"import std.console
 

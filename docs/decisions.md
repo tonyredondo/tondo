@@ -15686,6 +15686,16 @@ reload was the other way out, but a context that nobody has read is no reason
 to start a program again. The specification says both things (toolchain 7.10,
 decision 512).
 
+A field whose first value was computed, and that an edit gives a constant,
+is still one that is computed, by a function that gives the constant. The
+code of a program that never reloaded reads a constant from the context's
+record, and here a task may have made that record already, with zeros for the
+field, while the value computed is in a place of its own. So one that was
+read keeps its value and one that was not gets the constant, as with any
+other edit. Filling the zeros in was the other way out, but tasks, frames and
+closures hold those records, and no list of them says which ones a `with`
+set. The manifest keeps which fields were ever computed.
+
 The value of a context that a reload adds is made as a task first reads it,
 and not as the reload is applied: its code would stop at its first statement,
 as the reload stops all code there.

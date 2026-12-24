@@ -160,7 +160,7 @@ impl LiveCodegen {
             slot_of.push(slot);
             identities.push(identity);
         }
-        let contexts = contexts.iter().map(|&(_, record)| crate::live::context(types, record)).collect();
+        let contexts = contexts.iter().map(|(fns, record)| crate::live::context(types, fns, *record)).collect();
         let contexts = crate::live::numbered(&mut build.contexts, contexts);
         // A patch uses the running program's slots, and says how to set them.
         let (linkage, info) = match build.patch.is_some() {
