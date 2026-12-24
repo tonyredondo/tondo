@@ -3071,6 +3071,10 @@ impl Builder<'_> {
                         let current = self.temp(ty, current, *span);
                         self.temp(ty, Rvalue::Binary(*op, current, value), *span)
                     }
+                    // The elements are counted as they are copied, after the
+                    // arrays on the way to the place are made its own: one
+                    // that is the value, or in it, is counted before.
+                    None if self.shares_written(&place, &value, ty) => self.copy_operand(value, ty, *span),
                     None => value,
                 };
                 self.temp(Ty::UNIT, Rvalue::AssignSlice(place, bounds, value, *span), *span);

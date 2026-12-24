@@ -13,6 +13,17 @@ type Pair = {
     n: Int
 }
 
+type Line = {
+    n: Int
+    next: Array[Line]
+    rest: Deque[Line]
+}
+
+type Grid = {
+    n: Int
+    rows: Array[Array[Grid]]
+}
+
 type Gen[T] = {
     value: T
     more: Array[Gen[T]]
@@ -36,6 +47,10 @@ fn put(n: var Node, m: Node) {
 
 fn within[T](g: var Gen[T]) {
     g.more[0] = g
+}
+
+fn line(n: Int, next: Array[Line]): Line {
+    Line { n, next, rest: Deque[Line]() }
 }
 
 fn main() {
@@ -96,6 +111,25 @@ fn main() {
     var gen = Gen { value: 1, more: [Gen { value: 2, more: [] }] }
     within(var gen)
     console.println("{gen}")
+
+    // In a slice, whose elements are those of an array on the way to it.
+    one = node("one", [node("a", [node("b", [node("c", [])])])])
+    one.next[0].next[0].next[0:1] = one.next
+    console.println(show(one))
+    one = node("one", [node("a", [node("b", [node("c", []), node("d", [])])])])
+    one.next[0].next[0].next[-1:] = ({ one.next })
+    console.println(show(one))
+
+    var links = line(1, [line(2, [])])
+    links.next[0].rest.push(line(3, [line(4, [])]))
+    links.next[0].rest[0].next[0:1] = links.next
+    console.println("{links}")
+
+    var grid = Grid { n: 1, rows: [[Grid { n: 2, rows: [[Grid { n: 3, rows: [] }]] }]] }
+    grid.rows[0][0].rows[0:1] = grid.rows
+    console.println("{grid}")
+    grid.rows[0][0].rows[0][0:1] = grid.rows[0]
+    console.println("{grid}")
 }
 
 // expect-stdout: one[one[a[]]]
@@ -110,3 +144,8 @@ fn main() {
 // expect-stdout: 1 0
 // expect-stdout: a[a[]] b[a[a[]]]
 // expect-stdout: Gen { value: 1, more: [Gen { value: 1, more: [Gen { value: 2, more: [] }] }] }
+// expect-stdout: one[a[b[a[b[c[]]]]]]
+// expect-stdout: one[a[b[c[],a[b[c[],d[]]]]]]
+// expect-stdout: Line { n: 1, next: [Line { n: 2, next: [], rest: [Line { n: 3, next: [Line { n: 2, next: [], rest: [Line { n: 3, next: [Line { n: 4, next: [], rest: [] }], rest: [] }] }], rest: [] }] }], rest: [] }
+// expect-stdout: Grid { n: 1, rows: [[Grid { n: 2, rows: [[Grid { n: 2, rows: [[Grid { n: 3, rows: [] }]] }]] }]] }
+// expect-stdout: Grid { n: 1, rows: [[Grid { n: 2, rows: [[Grid { n: 2, rows: [[Grid { n: 2, rows: [[Grid { n: 3, rows: [] }]] }]] }]] }]] }

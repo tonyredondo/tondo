@@ -17627,6 +17627,11 @@ The store then finds two holders and copies. The counts are those of before, in
 another order. Only a type that holds itself can ask for it, so no other
 store changes: `grid[0] = grid[1]` of an array of arrays is as it was.
 
+A slice asks the same: `w.next[0].next[0].next[0:1] = w.next` counted the
+elements as it copied them, after the arrays on the way were made its own, so
+`w.next`, which is one of them, was written where it was. With one level less
+between them the count of its element came in time, and hid it.
+
 - To count first every value that is stored in an element was not taken. It is
   right too, and simpler to say, and a sort moves its elements with such stores:
   `prelude.mergeSort` had up to 9% more instructions for texts and 51% for
