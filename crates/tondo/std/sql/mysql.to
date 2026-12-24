@@ -499,7 +499,7 @@ fn MySql.result(self, binary: Operation?): (Bool, Outcome) ! SqlError {
             let affected = lengthEncodedAt(first, var at)
             let lastId = lengthEncodedAt(first, var at)
             let status = self.told(first, at)
-            let reads = binary == Operation.Query or binary == Operation.QueryOne
+            let reads = binary?.reads() ?? false
             return (
                 status & MysqlMoreResults != 0,
                 Outcome {

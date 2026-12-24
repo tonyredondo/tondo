@@ -4154,6 +4154,7 @@ impl Display for SqlError
 impl Display for Value
 impl reflect.Reflect for Database
 impl reflect.Reflect for SqlError
+impl[T: serialization.Decode] Iterator[T ! SqlError] for Rows[T]
 pub enum ErrorKind {
     /// It could not connect, or lost the connection.
     Connection
@@ -4184,6 +4185,8 @@ pub enum Operation {
     Query
     /// Keep the first row and drain the rest, reporting any later error.
     QueryOne
+    /// A query whose rows are read one at a time, while it is open.
+    Rows
     Execute
     Begin
     Commit
@@ -4209,11 +4212,13 @@ pub fn Database.execute(self, query: Query): Done ! SqlError
 pub fn Database.migrate(self, files: fs.FileSystem): !SqlError
 pub fn Database.queryOne[T: serialization.Decode](self, query: Query): T ! SqlError
 pub fn Database.query[T: serialization.Decode](self, query: Query): Array[T] ! SqlError
+pub fn Database.rows[T: serialization.Decode](self, query: Query): Rows[T] ! SqlError
 pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T ! SqlError
 pub fn Database.use(
     mut self,
     middleware: fn(Statement, fn(Statement): Outcome ! SqlError): Outcome ! SqlError,
 )
+pub fn Rows[T].close(self): !SqlError
 pub fn SqlError.of(kind: ErrorKind, message: String): SqlError
 pub fn array[T: serialization.Encode](values: Array[T]): Query
 pub fn identifier(name: String): Query
@@ -4223,7 +4228,15 @@ pub fn raw(text: String): Query
 pub type Connection = {
     run: fn(Statement): Outcome ! SqlError
     close: fn()
+    /// Runs a query and leaves it open, for `Database.rows`. Without it,
+    /// `run` reads all the rows first.
+    rows: (fn(Statement): Cursor ! SqlError)? = none
     // private fields, each with a default
+}
+pub type Cursor = {
+    columns: Array[String]
+    next: fn(): Array[Array[Value]] ! SqlError
+    close: fn(): !SqlError
 }
 pub type Database = {
     // private fields
@@ -4249,6 +4262,9 @@ pub type Outcome = {
     lastId: Int?
 }
 pub type Query = {
+    // private fields
+}
+pub type Rows[T: serialization.Decode] = {
     // private fields
 }
 pub type SqlError = {

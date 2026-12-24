@@ -1,0 +1,398 @@
+// The rows of a query read one at a time, while its statement is open.
+//
+// Two tasks serve a read. The first, `Database.reader`, is the one `Rows`
+// holds: it watches for the end of the loop and of the transaction, and
+// stops the other. The second, `Database.pour`, runs the statement through
+// the middleware and sends its rows, a block at a time.
+
+import std.serialization as __serialization
+import std.sync as __sync
+import std.time as __time
+
+/// The rows of a query, one at a time, while the database still has more to
+/// give: what `Database.rows` gives. Each element is a row or the error that
+/// ended the read, which is the last.
+///
+/// The statement is open, on a connection of its own, until the last row or
+/// until this value is let go, as at the end of a `for` that a `break` or a
+/// `return` leaves. Letting go of it closes the statement before the program
+/// goes on.
+///
+/// ```tondo
+/// import std.console
+/// import std.sql
+///
+/// // Takes the rows of any query, and holds one at a time.
+/// fn longest(names: sql.Rows[String]): String ! sql.SqlError {
+///     var found = ""
+///     for next in names {
+///         let name = next?
+///         if name.byteLength() > found.byteLength() {
+///             found = name
+///         }
+///     }
+///     found
+/// }
+///
+/// let db = sql.open("sqlite::memory:")?
+/// _ = db.execute("CREATE TABLE cities (name TEXT)")?
+/// _ = db.execute("INSERT INTO cities VALUES ('Lugo'), ('Valencia'), ('Cuenca')")?
+/// console.println(longest(db.rows("SELECT name FROM cities")?)?)
+/// ```
+pub type Rows[T: __serialization.Decode] = {
+    // In this order, as the fields of a value are let go: the reader sees
+    // that nobody holds the first, and the last waits until it has closed.
+    priv held: Sender[Unit]
+    priv blocks: Receiver[Block]
+    priv over: Receiver[Unit]
+    priv failure: __sync.Mutex[SqlError?]
+    priv block: Block
+    priv at: Int
+    priv ended: Bool
+    priv reader: Join[Unit]
+}
+
+// A block without rows says that there are no more.
+type Block = {
+    columns: Array[String]
+    rows: Array[Array[Value]]
+}
+
+// What the two tasks and the middleware's `next` share.
+type Reading = {
+    state: Ref[ReadingState]
+}
+
+type ReadingState = {
+    blocks: Sender[Block]
+    // Closed once no more rows are wanted.
+    stopped: Receiver[Unit]
+    // Whether a statement gives its rows, or no other may: a read is one.
+    opened: __sync.Atomic[Bool]
+    // The error of the statement, which a middleware may keep to itself.
+    failure: __sync.Mutex[SqlError?]
+}
+
+/// Runs a query and gives its rows one at a time, each read into a `T` as
+/// `query` does, without waiting for the last or holding them all: for a
+/// result that is large, slow to come, or read only in part.
+///
+/// An error before the first row is this function's, and one after it is the
+/// last element. `break`, `return` or letting go of the rows closes the
+/// statement. To know that it closed well too, call `Rows.close`.
+///
+/// The rows hold a connection until the loop reaches their end, also when
+/// the last has already come. A statement on the same `Database` meanwhile
+/// takes another, and with a single connection, as SQLite in memory has, it
+/// waits for good: there, read the rows with `query` when the loop runs
+/// statements of its own. In a transaction they are on its connection, which
+/// runs nothing else until they end, and the end of the transaction ends
+/// them, with "transaction expired" as the last element. In SQLite a read
+/// that is open can keep others from writing to the file.
+///
+/// Rows that come quickly are asked for several at a time, so that when they
+/// slow down a few may wait for the next.
+///
+/// Middleware sees one statement, `Operation.Rows`, whose `next` lasts from
+/// its start to its close and gives the columns and no rows.
+///
+/// SQLite and PostgreSQL give each row as they find it, but a statement
+/// that writes, as `INSERT ... RETURNING`, runs whole before its first.
+/// MySQL reads all the rows before it gives the first, as a
+/// driver of a package does unless its connections give `Connection.rows`.
+///
+/// ```tondo
+/// import std.console
+/// import std.sql
+///
+/// pub type Order = { id: Int, total: Int }
+///
+/// // Reads only as far as it needs.
+/// fn firstOver(db: sql.Database, limit: Int): Order? ! sql.SqlError {
+///     var sum = 0
+///     for row in db.rows[Order]("SELECT id, total FROM orders ORDER BY id")? {
+///         let order = row?
+///         sum += order.total
+///         if sum > limit {
+///             return order
+///         }
+///     }
+///     none
+/// }
+///
+/// let db = sql.open("sqlite::memory:")?
+/// _ = db.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, total INTEGER)")?
+/// _ = db.execute("INSERT INTO orders (total) VALUES (30), (50), (40)")?
+/// console.println("{firstOver(db, 70)?}")
+/// ```
+pub fn Database.rows[T: __serialization.Decode](self, query: Query): Rows[T] ! SqlError {
+    let (text, parameters) = rendered(query, self.pool.value.driver)
+    let statement = self.statement(Operation.Rows, text, parameters)
+    let (blocks, given) = channel[Block](1)
+    let (held, letGo) = channel[Unit](1)
+    let (stop, stopped) = channel[Unit](1)
+    let (last, over) = channel[Unit](1)
+    let failure: __sync.Mutex[SqlError?] = __sync.Mutex(none)
+    let reading = Reading {
+        state: Ref(ReadingState { blocks, stopped, opened: __sync.Atomic(false), failure })
+    }
+    let reader = spawn self.reader(statement, reading, letGo, stop, last)
+    var rows: Rows[T] = Rows {
+        held
+        blocks: given
+        over
+        failure
+        block: Block { columns: [], rows: [] }
+        at: 0
+        ended: false
+        reader
+    }
+    if not rows.more() {
+        match failure.get() {
+            some(error) => fail error
+            none => {}
+        }
+    }
+    rows
+}
+
+/// Closes the statement now, if it is still open, and gives the error of
+/// doing so, which letting go of the rows loses.
+pub fn Rows[T].close(self): !SqlError {
+    self.finish()
+    match self.failure.get() {
+        some(error) => fail error
+        none => {}
+    }
+}
+
+impl[T: __serialization.Decode] Iterator[T ! SqlError] for Rows[T] {
+    fn next(mut self): (T ! SqlError)? {
+        for not self.ended {
+            match self.block.rows.get(self.at) {
+                some(row) => {
+                    self.at += 1
+                    let read = rowAs[T](self.block.columns, row)
+                    if read.isErr() {
+                        self.ended = true
+                        self.finish()
+                    }
+                    return read
+                }
+                none => if not self.more() {
+                    match self.failure.get() {
+                        some(error) => return err(error)
+                        none => {}
+                    }
+                }
+            }
+        }
+        none
+    }
+}
+
+// Waits for the next block, and at the end for the statement to close.
+fn Rows[T].more(mut self): Bool {
+    let next: Block? = select {
+        let block = self.blocks.receive() => block
+        self.over.receive() => none
+    }
+    match next {
+        some(block) if not block.rows.isEmpty() => {
+            self.block = block
+            self.at = 0
+            true
+        }
+        _ => {
+            self.ended = true
+            self.finish()
+            false
+        }
+    }
+}
+
+// Closes the statement. `over` closes after it, with its error in its place.
+fn Rows[T].finish(self) {
+    self.held.close()
+    _ = self.over.receive()
+}
+
+fn Database.reader(
+    self,
+    statement: Statement,
+    reading: Reading,
+    letGo: Receiver[Unit],
+    stop: Sender[Unit],
+    last: Sender[Unit],
+) {
+    // Let go of as this ends, after the failure is in its place.
+    let _last = last
+    match self.watched(statement, reading, letGo, stop) {
+        ok(_) => {}
+        err(error) => reading.state.value.failure.set(error)
+    }
+}
+
+fn Database.watched(
+    self,
+    statement: Statement,
+    reading: Reading,
+    letGo: Receiver[Unit],
+    stop: Sender[Unit],
+): !SqlError {
+    let (_never, unending) = channel[Unit](1)
+    var ending = unending
+    match self.pinned {
+        some(lease) => {
+            lease.enter(kind: Reads)?
+            ending = lease.ending().asked
+        }
+        none => {}
+    }
+    defer {
+        // A `next` that a middleware kept opens nothing after this.
+        reading.state.value.opened.store(true)
+        match self.pinned {
+            some(lease) => lease.leave(Reads)
+            none => {}
+        }
+    }
+    let job = spawn self.pour(statement, reading)
+    let ended = select {
+        let done = job.wait() => return done?
+        letGo.receive() => false
+        ending.receive() => true
+    }
+    stop.close()
+    job.wait()?
+    if ended {
+        fail expired()
+    }
+}
+
+fn Database.pour(self, statement: Statement, reading: Reading): !SqlError {
+    let outcome = self.send(statement, self.pinned, reading)?
+    match reading.state.value.failure.get() {
+        some(error) => fail error
+        none => {}
+    }
+    // A middleware answered by itself, as a cache does.
+    if not reading.state.value.opened.swap(true) {
+        if outcome.rows.isEmpty() or reading.give(outcome.columns, outcome.rows) {
+            reading.finish()
+        }
+    }
+}
+
+// Waits until the rows before were taken, and says whether more are wanted.
+fn Reading.give(self, columns: Array[String], rows: Array[Array[Value]]): Bool {
+    select {
+        self.state.value.blocks.send(Block { columns, rows }) => true
+        self.state.value.stopped.receive() => false
+    }
+}
+
+// Runs the statement on a connection and gives its rows, for who holds it.
+fn Reading.run(self, session: Session, statement: Statement): Outcome ! SqlError {
+    if self.state.value.opened.swap(true) {
+        fail SqlError.of(
+            ErrorKind.Other,
+            "the rows of this query were already read: `next` cannot run it again",
+        )
+    }
+    let connection = session.state.value.connection
+    let opened = match connection.rows {
+        some(start) => start(statement)
+        none => (connection.run)(statement).map(whole)
+    }
+    let cursor = match opened {
+        ok(cursor) => cursor
+        err(error) => {
+            // Nothing was read: a middleware may try again.
+            self.state.value.opened.store(false)
+            fail error
+        }
+    }
+    let result = self.drained(session, cursor)
+    match result {
+        err(error) => self.state.value.failure.set(error)
+        ok(_) => {}
+    }
+    self.finish()
+    result?
+    Outcome { columns: cursor.columns, rows: [], affected: 0, lastId: none }
+}
+
+// Says that there are no more rows and waits until the loop got there. Until
+// then the statement keeps its place in the transaction and its connection:
+// what a program may do inside the loop must not depend on how many rows fit
+// in a block.
+fn Reading.finish(self) {
+    if self.give([], []) {
+        _ = self.state.value.stopped.receive()
+    }
+}
+
+fn Reading.drained(self, session: Session, cursor: Cursor): !SqlError {
+    let shut = __sync.Atomic(false)
+    defer {
+        if not shut.load() {
+            // The connection goes on only after a close that went well.
+            let closed = __sync.Atomic(Sent)
+            _ = cleaned(
+                () => if (cursor.close)().isOk() {
+                    closed.store(Accepted)
+                },
+            )
+            session.state.value.reply.store(closed.load())
+        }
+    }
+    let job = spawn self.sent(cursor)
+    select {
+        let ended = job.wait() => ended?
+        // Nobody wants more. A driver that stops a statement at any point
+        // does so at once. Another has the time of a cleanup to give what it
+        // was asked for, and then loses its connection.
+        self.state.value.stopped.receive() => if session.state.value.connection.interrupted.isSome() {
+            job.cancel()
+        } else {
+            match job.wait(timeout: __time.seconds(5)) {
+                some(ended) => ended?
+                none => fail SqlError.of(
+                    ErrorKind.Connection,
+                    "the server did not end the query in time",
+                )
+            }
+        }
+    }
+    shut.store(true)
+    (cursor.close)()?
+}
+
+fn Reading.sent(self, cursor: Cursor): !SqlError {
+    for {
+        let block = (cursor.next)()?
+        if block.isEmpty() or not self.give(cursor.columns, block) {
+            return
+        }
+    }
+}
+
+// All the rows of a driver that gives them at once.
+fn whole(outcome: Outcome): Cursor {
+    let left = __sync.Mutex(outcome.rows)
+    Cursor { columns: outcome.columns, next: () => left.update(emptied), close: () {} }
+}
+
+// What was there, which nobody else gets.
+fn emptied(rows: var Array[Array[Value]]): Array[Array[Value]] {
+    let found = rows
+    rows = []
+    found
+}
+
+fn cleared[T](slot: var T?): T? {
+    let found = slot
+    slot = none
+    found
+}

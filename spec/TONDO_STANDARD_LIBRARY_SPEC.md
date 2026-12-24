@@ -6906,12 +6906,15 @@ pub fn identifier(name: String): Query
 pub fn join(parts: Array[Query], separator: String = ", "): Query
 pub fn array[T: serialization.Encode](values: Array[T]): Query
 
-pub enum Operation { Query, QueryOne, Execute, Begin, Commit, Rollback }
+pub enum Operation { Query, QueryOne, Rows, Execute, Begin, Commit, Rollback }
 pub type Statement = { text: String, parameters: Array[Value], operation: Operation,
     system: String, database: String, host: String? }
 pub type Outcome = { columns: Array[String], rows: Array[Array[Value]], affected: Int, lastId: Int? }
 pub type Done = { affected: Int, lastId: Int? }
-pub type Connection = { run: fn(Statement): Outcome ! SqlError, close: fn() }
+pub type Connection = { run: fn(Statement): Outcome ! SqlError, close: fn(),
+    rows: (fn(Statement): Cursor ! SqlError)? = none }
+pub type Cursor = { columns: Array[String], next: fn(): Array[Array[Value]] ! SqlError,
+    close: fn(): Unit ! SqlError }
 pub type Driver = { system: String, placeholder: fn(Int): String,
     identifier: fn(String): String, connect: fn(String): Connection ! SqlError,
     place: fn(String): (String, String?) }
@@ -6923,6 +6926,9 @@ pub fn Database.use(mut self,
 pub fn Database.execute(self, query: Query): Done ! SqlError
 pub fn Database.query[T: serialization.Decode](self, query: Query): Array[T] ! SqlError
 pub fn Database.queryOne[T: serialization.Decode](self, query: Query): T ! SqlError
+pub fn Database.rows[T: serialization.Decode](self, query: Query): Rows[T] ! SqlError
+pub type Rows[T]                          // Iterator[T ! SqlError]
+pub fn Rows[T].close(self): Unit ! SqlError
 pub fn Database.transaction[T: ~Copy](self, work: fn(Database): T ! SqlError): T ! SqlError
 pub fn Database.migrate(self, files: fs.FileSystem): Unit ! SqlError
 pub fn Database.close(self)
@@ -6962,6 +6968,20 @@ Filas:
   (`created_at` es `createdAt`), ignora las demás, y aplica las reglas de
   `std.validate` como cualquier lectura; una fila de una columna se lee como
   ese valor, y un record o una lista de una columna de texto, como su JSON.
+- `rows[T]` da las filas de una en una, cada una leída en un `T` como en
+  `query`, mientras la consulta sigue abierta: se recorre con `for`, y el
+  programa recibe filas sin esperar al resultado entero ni guardarlo. Cuando
+  llegan deprisa se piden varias a la vez, así que, si después tardan, alguna
+  puede esperar a la siguiente. Una sentencia que escribe, como `INSERT ...
+  RETURNING`, se ejecuta entera antes de dar la primera. Un error anterior a
+  la primera fila es el de `rows`; uno posterior, también el de una fila que
+  no es un `T`, es el último elemento.
+- `Rows` ocupa una conexión hasta que el programa llega al final o suelta el
+  valor, como hace un `for` del que se sale con `break` o `return`. Soltarlo
+  cierra la consulta antes de que el programa siga, y el error de ese cierre
+  solo lo da `Rows.close`. Mientras tanto, otra sentencia del mismo `Database`
+  usa otra conexión; si el pool tiene una sola, espera a que quede libre, y
+  dentro del propio bucle esa espera no termina.
 - Las columnas se leen como texto sin tipo, que cada escalar lee: un entero
   de SQLite es también un `Bool`; un `NUMERIC` o `DECIMAL` es un
   `math.Decimal` exacto; los arrays de PostgreSQL son listas; los bytes leen
@@ -6989,6 +7009,10 @@ Base de datos, pool y `use`:
   `postgresql`, `mysql`, como lo nombra OpenTelemetry), el nombre y el host de
   la base de datos. Una copia de un `Database` con otro `use` comparte el
   pool.
+  Una lectura con `rows` es una sola sentencia, `Operation.Rows`, cuyo `next`
+  dura desde que la consulta se abre hasta que se cierra y da las columnas sin
+  filas. Repetir `next` es un error si la consulta llegó a abrirse. Un error
+  posterior a la apertura llega al programa aunque el middleware lo oculte.
 
 Transacciones y migraciones:
 
@@ -7002,7 +7026,13 @@ Transacciones y migraciones:
   por éxito, error, cancelación, vencimiento del plazo o pánico, deja de
   admitir operaciones y se espera a las ya empezadas antes de terminar la
   transacción. Una operación es la llamada pública completa, con su
-  middleware y la lectura de sus filas. Usarlo después, también mediante un `next` de middleware
+  middleware y la lectura de sus filas.
+  `rows` es la excepción: al terminar `work` no se espera a que se lean las
+  filas que quedan, sino que se cierra la consulta, y el último elemento es
+  `transaction expired`. Mientras está abierta necesita el uso exclusivo de la
+  transacción: abrirla con otra operación en curso, o ejecutar otra sentencia
+  antes de cerrarla, da `ErrorKind.Other`.
+  Usar el `Database` después, también mediante un `next` de middleware
   guardado, da `ErrorKind.Other` con `transaction expired`. Un savepoint
   sigue la misma regla con su propio `work`; abrirlo mientras otra
   operación está en curso, o usar la transacción exterior mientras está
@@ -7068,7 +7098,9 @@ Drivers:
   savepoint, ni la de un `defer`, que solo detiene el plazo de un `within` en
   el que se entró durante un `defer`. En una ejecución grabada, en su
   repetición y con `--schedules`, toda sentencia corre hasta su final. Un
-  programa que no importa `std.sql` no lo enlaza.
+  programa que no importa `std.sql` no lo enlaza. Con `rows`, la consulta
+  avanza según se piden sus filas, también en esas ejecuciones, donde salir
+  del bucle la detiene tras las ya pedidas.
 - PostgreSQL (protocolo 3) y MySQL (protocolo 4.1, también MariaDB) están
   escritos en Tondo sobre `std.net`. Cada conexión prepara una sentencia la
   primera vez que la ve y la guarda, hasta 512; los parámetros van en texto
@@ -7094,6 +7126,14 @@ Drivers:
   una URL, `placeholder` escribe la marca del parámetro en una posición desde
   1, `identifier` cita un nombre y `place` da el nombre y el host de la base
   de datos de una URL.
+- En PostgreSQL, `rows` abre un portal y le pide un número de filas cada vez.
+  El driver de un paquete da `Connection.rows`, que abre un `Cursor`: `next`
+  da las filas que hayan llegado, esperando al menos una, y ninguna al final;
+  `close` termina la consulta donde esté y deja la conexión lista para la
+  siguiente sentencia. Si el programa deja de leer mientras `next` espera,
+  `next` tiene cinco segundos para terminar, y después la conexión se
+  descarta. Sin `Connection.rows`, `run` lee todas las filas antes de dar la
+  primera.
 
 ### 14.38 `std.image`
 

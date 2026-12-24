@@ -129,8 +129,10 @@ with migrations in the executable and tests on a database in memory.
 - [Outcome](#outcome)
 - [Done](#done)
 - [Connection](#connection)
+- [Cursor](#cursor)
 - [Driver](#driver)
-- [Database](#database): [`Database.use`](#databaseuse), [`Database.execute`](#databaseexecute), [`Database.query`](#databasequery), [`Database.queryOne`](#databasequeryone), [`Database.transaction`](#databasetransaction), [`Database.migrate`](#databasemigrate), [`Database.close`](#databaseclose)
+- [Database](#database): [`Database.use`](#databaseuse), [`Database.execute`](#databaseexecute), [`Database.query`](#databasequery), [`Database.queryOne`](#databasequeryone), [`Database.transaction`](#databasetransaction), [`Database.migrate`](#databasemigrate), [`Database.close`](#databaseclose), [`Database.rows`](#databaserows)
+- [Rows](#rows): [`Rows.close`](#rowsclose)
 
 ### Functions
 
@@ -358,6 +360,8 @@ pub enum Operation {
     Query
     /// Keep the first row and drain the rest, reporting any later error.
     QueryOne
+    /// A query whose rows are read one at a time, while it is open.
+    Rows
     Execute
     Begin
     Commit
@@ -379,6 +383,7 @@ db.use((statement, next) {
     let what = match statement.operation {
         sql.Operation.Query => "query"
         sql.Operation.QueryOne => "queryOne"
+        sql.Operation.Rows => "rows"
         sql.Operation.Execute => "execute"
         sql.Operation.Begin => "begin"
         sql.Operation.Commit => "commit"
@@ -495,6 +500,9 @@ console.println("{finished.affected} finished")
 pub type Connection = {
     run: fn(Statement): Outcome ! SqlError
     close: fn()
+    /// Runs a query and leaves it open, for `Database.rows`. Without it,
+    /// `run` reads all the rows first.
+    rows: (fn(Statement): Cursor ! SqlError)? = none
     // private fields, each with a default
 }
 ```
@@ -526,6 +534,54 @@ let driver = sql.Driver {
 }
 let db = sql.open("echo:", driver: some(driver))?
 console.println(db.queryOne[String]("SELECT * FROM {sql.identifier("users")} WHERE id = {7}")?)
+```
+
+### Cursor
+
+```tondo
+pub type Cursor = {
+    columns: Array[String]
+    next: fn(): Array[Array[Value]] ! SqlError
+    close: fn(): !SqlError
+}
+```
+
+A query that a driver left open: the names of its columns, `next`, which
+gives the rows that came since the last call, waiting for one, and none
+at the end, and `close`, which ends the query wherever it is, also when
+it already ended, and leaves the connection ready for the next statement
+or says why it could not.
+
+```tondo
+import std.console
+import std.sql
+import std.sync
+
+// Counts to three, a row at a time, on a connection that only does that.
+fn counting(_: sql.Statement): sql.Cursor ! sql.SqlError {
+    let at = sync.Atomic(0)
+    sql.Cursor {
+        columns: ["n"]
+        next: () => if at.load() == 3 { [] } else { [[sql.Value.Int(at.add(1))]] }
+        close: () {}
+    }
+}
+
+let driver = sql.Driver {
+    system: "counter"
+    placeholder: _ => "?"
+    identifier: name => name
+    place: _ => ("counter", none)
+    connect: (_) => sql.Connection {
+        run: (_) => sql.Outcome { columns: [], rows: [], affected: 0, lastId: none }
+        close: () {}
+        rows: counting
+    }
+}
+let db = sql.open("counter:", driver: some(driver))?
+for n in db.rows[Int]("COUNT")? {
+    console.println("{n?}")
+}
 ```
 
 ### Driver
@@ -715,3 +771,112 @@ pub fn Database.close(self)
 Closes the connections the pool holds, and each of those in use as its
 call or its transaction ends. A transaction cannot close its pool, so
 calling `close` on its database has no effect.
+
+#### Database.rows
+
+```tondo
+pub fn Database.rows[T: serialization.Decode](self, query: Query): Rows[T] ! SqlError
+```
+
+Runs a query and gives its rows one at a time, each read into a `T` as
+`query` does, without waiting for the last or holding them all: for a
+result that is large, slow to come, or read only in part.
+
+An error before the first row is this function's, and one after it is the
+last element. `break`, `return` or letting go of the rows closes the
+statement. To know that it closed well too, call `Rows.close`.
+
+The rows hold a connection until the loop reaches their end, also when
+the last has already come. A statement on the same `Database` meanwhile
+takes another, and with a single connection, as SQLite in memory has, it
+waits for good: there, read the rows with `query` when the loop runs
+statements of its own. In a transaction they are on its connection, which
+runs nothing else until they end, and the end of the transaction ends
+them, with "transaction expired" as the last element. In SQLite a read
+that is open can keep others from writing to the file.
+
+Rows that come quickly are asked for several at a time, so that when they
+slow down a few may wait for the next.
+
+Middleware sees one statement, `Operation.Rows`, whose `next` lasts from
+its start to its close and gives the columns and no rows.
+
+SQLite and PostgreSQL give each row as they find it, but a statement
+that writes, as `INSERT ... RETURNING`, runs whole before its first.
+MySQL reads all the rows before it gives the first, as a
+driver of a package does unless its connections give `Connection.rows`.
+
+```tondo
+import std.console
+import std.sql
+
+pub type Order = { id: Int, total: Int }
+
+// Reads only as far as it needs.
+fn firstOver(db: sql.Database, limit: Int): Order? ! sql.SqlError {
+    var sum = 0
+    for row in db.rows[Order]("SELECT id, total FROM orders ORDER BY id")? {
+        let order = row?
+        sum += order.total
+        if sum > limit {
+            return order
+        }
+    }
+    none
+}
+
+let db = sql.open("sqlite::memory:")?
+_ = db.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, total INTEGER)")?
+_ = db.execute("INSERT INTO orders (total) VALUES (30), (50), (40)")?
+console.println("{firstOver(db, 70)?}")
+```
+
+### Rows
+
+```tondo
+pub type Rows[T: serialization.Decode] = {
+    // private fields
+}
+```
+
+The rows of a query, one at a time, while the database still has more to
+give: what `Database.rows` gives. Each element is a row or the error that
+ended the read, which is the last.
+
+The statement is open, on a connection of its own, until the last row or
+until this value is let go, as at the end of a `for` that a `break` or a
+`return` leaves. Letting go of it closes the statement before the program
+goes on.
+
+```tondo
+import std.console
+import std.sql
+
+// Takes the rows of any query, and holds one at a time.
+fn longest(names: sql.Rows[String]): String ! sql.SqlError {
+    var found = ""
+    for next in names {
+        let name = next?
+        if name.byteLength() > found.byteLength() {
+            found = name
+        }
+    }
+    found
+}
+
+let db = sql.open("sqlite::memory:")?
+_ = db.execute("CREATE TABLE cities (name TEXT)")?
+_ = db.execute("INSERT INTO cities VALUES ('Lugo'), ('Valencia'), ('Cuenca')")?
+console.println(longest(db.rows("SELECT name FROM cities")?)?)
+```
+
+Implements `Iterator[T ! SqlError]`.
+
+#### Rows.close
+
+```tondo
+pub fn Rows[T].close(self): !SqlError
+```
+
+Closes the statement now, if it is still open, and gives the error of
+doing so, which letting go of the rows loses.

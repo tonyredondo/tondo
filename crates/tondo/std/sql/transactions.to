@@ -187,16 +187,20 @@ fn Connection.discard(self) {
 }
 
 // The low bit closes admission, and the next says that a drain waits for
-// the last call. The other bits hold either a single savepoint or the
-// number of admitted calls. The last call can leave from a cancelled
-// task's defer without waiting for any lock.
+// the last call. The other bits hold either a single savepoint, a single
+// read of rows with the calls its middleware makes, or the number of
+// admitted calls. The last call can leave from a cancelled task's defer
+// without waiting for any lock.
 const Sealed: Int = 1
 
 const Awaited: Int = 2
 
 const Savepoint: Int = 4
 
-const Call: Int = 8
+// A query whose rows are still read, which owns the connection too.
+const Reads: Int = 8
+
+const Call: Int = 16
 
 // What a driver answered to a call.
 const Pending: Int = 0
@@ -256,6 +260,8 @@ type LeaseState = {
     traffic: __sync.Atomic[Int]
     // Made only by a drain that finds a call still running.
     departure: __sync.Once[Departure]
+    // Made by a read of rows, or by the drain that asks it to end.
+    ending: __sync.Once[Ending]
     // The answer to the control statement this lease is for.
     control: __sync.Atomic[Int]?
 }
@@ -266,6 +272,22 @@ type Departure = {
     // takes the lock.
     finished: __sync.Mutex[Sender[Unit]]
     idle: Receiver[Unit]
+}
+
+// How a drain asks a read of rows to end, which would wait for good for a
+// loop that is over.
+type Ending = {
+    ask: __sync.Mutex[Sender[Unit]]
+    asked: Receiver[Unit]
+}
+
+fn Ending.of(): Ending {
+    let (ask, asked) = channel[Unit](1)
+    Ending { ask: __sync.Mutex(ask), asked }
+}
+
+fn Lease.ending(self): Ending {
+    self.state.value.ending.get() ?? self.state.value.ending.getOrInit(Ending.of)
 }
 
 fn Departure.of(): Departure {
@@ -281,6 +303,7 @@ fn Session.lease(self, depth: Int, control: __sync.Atomic[Int]? = none): Lease {
                 depth
                 traffic: __sync.Atomic(0)
                 departure: __sync.Once[Departure]()
+                ending: __sync.Once[Ending]()
                 control
             },
         )
@@ -333,18 +356,31 @@ fn unended(statement: String): SqlError {
 // rows, and each next, which can outlive the middleware it was given to.
 // While its statement runs, the end of the callback waits for that call,
 // so a next still gets in after the lease is sealed. A savepoint must own
-// the connection until it has ended.
-fn Lease.enter(self, savepoint: Bool = false, running: __sync.Atomic[Bool]? = none): !SqlError {
+// the connection until it has ended, and so does a read of rows, but for the
+// calls of its own middleware, which are `within` it.
+fn Lease.enter(
+    self,
+    kind: Int = Call,
+    running: __sync.Atomic[Bool]? = none,
+    within: Bool = false,
+): !SqlError {
     for {
         // Read before the flag: the exchange then fails if the call ended.
         let state = self.state.value.traffic.load()
         if (state & Sealed) != 0 and not (running?.load() ?? false) {
             fail expired()
         }
-        if state == Savepoint or (savepoint and state != 0) {
-            fail SqlError.of(ErrorKind.Other, "a savepoint needs exclusive use of the transaction")
+        if (state & Reads) != 0 and not within {
+            fail SqlError.of(
+                ErrorKind.Other,
+                "the transaction still reads the rows of a query: read them to the end, or close them, before its next statement",
+            )
         }
-        let next = if savepoint { Savepoint } else { state + Call }
+        if state == Savepoint or (kind != Call and state != 0) {
+            let what = if kind == Reads { "a query read by rows" } else { "a savepoint" }
+            fail SqlError.of(ErrorKind.Other, "{what} needs exclusive use of the transaction")
+        }
+        let next = state + kind
         match self.state.value.traffic.compareExchange(state, next) {
             __sync.CompareExchange.Exchanged(_) => return
             __sync.CompareExchange.Mismatch(_) => {}
@@ -387,6 +423,9 @@ fn Lease.drain(self) {
     if not self.busy() {
         return
     }
+    if (self.state.value.traffic.load() & Reads) != 0 {
+        self.ending().ask.update(ask => ask.close())
+    }
     let last =
         self.state.value.departure.get() ?? self.state.value.departure.getOrInit(Departure.of)
     for {
@@ -407,7 +446,12 @@ fn Lease.drain(self) {
 
 // No mutex is held over I/O. A driver reads one reply at a time, even
 // when children use the same transaction.
-fn Session.run(self, statement: Statement, control: __sync.Atomic[Int]? = none): Outcome ! SqlError {
+fn Session.run(
+    self,
+    statement: Statement,
+    control: __sync.Atomic[Int]? = none,
+    reading: Reading? = none,
+): Outcome ! SqlError {
     // Do not wait behind a call that never answers.
     self.intact()?
     let permit = self.state.value.serial.acquire()
@@ -451,9 +495,17 @@ fn Session.run(self, statement: Statement, control: __sync.Atomic[Int]? = none):
             self.decide(self.state.value.connection.fate(), statement.text)
         }
     }
-    let result = (self.state.value.connection.run)(statement)
+    let result = self.given(statement, reading)
     self.state.value.reply.store(replyOf(result))
     result?
+}
+
+// Gives a statement to the driver: whole, or for a read of its rows.
+fn Session.given(self, statement: Statement, reading: Reading?): Outcome ! SqlError {
+    match reading {
+        some(rows) => rows.run(self, statement)?
+        none => (self.state.value.connection.run)(statement)?
+    }
 }
 
 // A middleware may retain next. The permission to issue BEGIN, COMMIT

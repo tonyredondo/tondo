@@ -11,7 +11,9 @@ use rusqlite::hooks::{Action, AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+mod reading;
 
 fn text(s: *const Str) -> String {
     unsafe { crate::str_text(&s) }.to_owned()
@@ -177,13 +179,29 @@ struct Observations {
     latest: Evidence,
 }
 
+/// The observations, which the connection's callbacks share with it.
+#[derive(Clone, Default)]
+struct Evident(Arc<Mutex<Observations>>);
+
+impl Evident {
+    fn current(&self) -> std::sync::MutexGuard<'_, Observations> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 // Match rusqlite's statement cache. Retain the classifications of the
 // last CACHE writes, so every write still in that cache has one.
 const CACHE: usize = 16;
 
 struct Connection {
-    db: rusqlite::Connection,
-    evidence: Arc<Mutex<Observations>>,
+    db: reading::Shared,
+    /// The number of the run that opened the last read, and its columns.
+    read: (i64, Vec<String>),
+    /// How many rows its next block may have.
+    round: u32,
+    /// The error that came after rows of the read that were given first.
+    late: Option<rusqlite::Error>,
+    evidence: Evident,
     writes: std::collections::VecDeque<(String, Write)>,
     /// The number of the last run, and whether it did what it was asked,
     /// once it ended.
@@ -201,37 +219,72 @@ impl Connection {
         let read = Arc::clone(&runs);
         db.progress_handler(STEPS, Some(move || read.stopped.load(Ordering::Relaxed)))?;
         db.set_prepared_statement_cache_capacity(CACHE);
-        let evidence = Arc::new(Mutex::new(Observations::default()));
-        let prepared = Arc::clone(&evidence);
+        let evidence = Evident::default();
+        let prepared = evidence.clone();
         db.authorizer(Some(move |context: AuthContext<'_>| {
-            prepared.lock().unwrap_or_else(|e| e.into_inner()).latest.authorize(context);
+            prepared.current().latest.authorize(context);
             Authorization::Allow
         }))?;
-        let executed = Arc::clone(&evidence);
+        let executed = evidence.clone();
         db.update_hook(Some(move |action: Action, db: &str, table: &str, id: i64| {
             if action == Action::SQLITE_INSERT {
-                let mut current = executed.lock().unwrap_or_else(|e| e.into_inner());
+                let mut current = executed.current();
                 current.original.inserted(db, table, id);
                 current.latest.inserted(db, table, id);
             }
         }))?;
-        Ok(Self { db, evidence, writes: Default::default(), answer: (0, None), ended: Default::default(), runs })
+        let db = reading::Shared::new(db);
+        Ok(Self {
+            db,
+            read: Default::default(),
+            round: 1,
+            late: None,
+            evidence,
+            writes: Default::default(),
+            answer: (0, None),
+            ended: Default::default(),
+            runs,
+        })
     }
 
-    fn current(&self) -> std::sync::MutexGuard<'_, Observations> {
-        self.evidence.lock().unwrap_or_else(|e| e.into_inner())
+    /// The next rows of the read that is open. SQLite cannot be left while
+    /// it looks for a row, so those of a block wait for its last: the first
+    /// has one, and they grow only while the rows come quickly.
+    fn next_rows(&mut self) -> rusqlite::Result<Vec<u8>> {
+        if let Some(error) = self.late.take() {
+            return Err(error);
+        }
+        let since = Instant::now();
+        // A replay gives the same blocks as its recording.
+        let soon = || crate::replay::on() || since.elapsed() < SOON;
+        let (mut rows, mut count) = (Vec::new(), 0);
+        let read = self.db.read(|row| {
+            put_row(row, self.read.1.len(), &mut rows)?;
+            count += 1;
+            Ok(count < self.round && rows.len() < BLOCK && soon())
+        });
+        match read {
+            Err(error) if count == 0 => return Err(error),
+            Err(error) => self.late = Some(error),
+            Ok(()) => {}
+        }
+        self.round = if soon() { self.round.saturating_mul(4) } else { (count / 2).max(1) };
+        let mut out = outcome((0, None), &self.read.1, count, rows);
+        out.push(u8::from(self.db.is_open() || self.late.is_some()));
+        Ok(out)
     }
 
     /// Whether it reads the database it was opened for.
-    fn reads(&self) -> bool {
-        self.db.query_row("SELECT count(*) FROM main.sqlite_master", [], |_| Ok(())).is_ok()
+    fn reads(&mut self) -> bool {
+        self.db.alone().query_row("SELECT count(*) FROM main.sqlite_master", [], |_| Ok(())).is_ok()
     }
 
-    fn batch(&self, sql: &str) -> rusqlite::Result<(u64, Option<i64>)> {
-        let mut batch = rusqlite::Batch::new(&self.db, sql);
+    fn batch(&mut self, sql: &str) -> rusqlite::Result<(u64, Option<i64>)> {
+        let db = self.db.alone();
+        let mut batch = rusqlite::Batch::new(db, sql);
         let mut last = (0, None);
         loop {
-            *self.current() = Observations::default();
+            *self.evidence.current() = Observations::default();
             let Some(mut statement) = batch.next()? else { return Ok(last) };
             self.runs.go_on()?;
             // A row from RETURNING can precede a deferred constraint error.
@@ -239,10 +292,10 @@ impl Connection {
             let mut rows = statement.raw_query();
             while rows.next()?.is_some() {}
             drop(rows);
-            if self.db.is_autocommit() {
+            if db.is_autocommit() {
                 self.ended.set(true);
             }
-            last = self.current().latest.done(&self.db);
+            last = self.evidence.current().latest.done(db);
         }
     }
 }
@@ -263,7 +316,7 @@ pub unsafe extern "C" fn tondo_rt_sqlite_open(path: *const Str) -> *mut NativeOb
     });
     native::new(match opened {
         Ok(connection) => {
-            let stop = Stop { runs: connection.runs.clone(), handle: connection.db.get_interrupt_handle() };
+            let stop = Stop { runs: connection.runs.clone(), handle: connection.db.interrupter() };
             Database::Open(Mutex::new(Some(connection)), stop)
         }
         Err(error) => Database::Failed(error.to_string()),
@@ -298,12 +351,89 @@ pub unsafe extern "C" fn tondo_rt_sqlite_run(
     whole: u8,
     region: *mut crate::regions::Region,
 ) -> *mut ArrayHeader {
+    let (sql, parameters) = (text(sql), unsafe { array_items::<u8>(parameters) }.to_vec());
+    let work = move |connection: &mut Connection| {
+        match batch != 0 {
+            true => connection.batch(&sql).map(|done| outcome(done, &[], 0, Vec::new())),
+            false => single(connection, &sql, &parameters, first_only != 0),
+        }
+        .map_err(|error| refused(&error, &sql))
+    };
+    on_host(object, number, whole != 0, region, work)
+}
+
+/// `rows`: the first rows of a query, up to `BLOCK` bytes and at least one,
+/// as `run` gives them and then a byte that says whether the query is still
+/// open at the next, for `more`. Only one that SQLite says that writes
+/// nothing stays open; another runs to its end here, so closing it early
+/// neither undoes what it wrote nor hides an error of its end.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tondo_rt_sqlite_rows(
+    object: *mut NativeObject,
+    sql: *const Str,
+    parameters: *mut ArrayHeader,
+    number: i64,
+    region: *mut crate::regions::Region,
+) -> *mut ArrayHeader {
+    let (sql, parameters) = (text(sql), unsafe { array_items::<u8>(parameters) }.to_vec());
+    let work = move |connection: &mut Connection| {
+        opened(connection, &sql, &parameters, number).map_err(|error| refused(&error, &sql))
+    };
+    on_host(object, number, false, region, work)
+}
+
+/// `more`: the next rows of the query that run `read` opened, as `rows`
+/// gives the first.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_sqlite_more(
+    object: *mut NativeObject,
+    read: i64,
+    number: i64,
+    region: *mut crate::regions::Region,
+) -> *mut ArrayHeader {
+    let work = move |connection: &mut Connection| match (connection.db.is_open() || connection.late.is_some())
+        && connection.read.0 == read
+    {
+        true => connection.next_rows().map_err(|error| refused(&error, "")),
+        false => Err(failed(OTHER, "the rows were closed", "", "")),
+    };
+    on_host(object, number, false, region, work)
+}
+
+/// `rest`: closes the query that run `read` opened, if it is still open.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_sqlite_rest(object: *mut NativeObject, read: i64) {
+    let Some(Database::Open(connection, _)) = native::get::<Database>(object) else { return };
+    let connection = lasting(connection);
+    crate::io::host(true, move || {
+        if let Some(connection) = connection.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+            && connection.read.0 == read
+        {
+            connection.db.close();
+            connection.late = None;
+        }
+    });
+}
+
+/// The connection for a thread of the host: it outlives the work, which the
+/// program waits for.
+fn lasting(connection: &Mutex<Option<Connection>>) -> &'static Mutex<Option<Connection>> {
+    unsafe { &*(connection as *const _) }
+}
+
+/// Runs `work`, whose number is `number`, on a thread of the host, and gives
+/// its reply.
+fn on_host(
+    object: *mut NativeObject,
+    number: i64,
+    whole: bool,
+    region: *mut crate::regions::Region,
+    work: impl FnOnce(&mut Connection) -> Result<Vec<u8>, Vec<u8>> + Send + 'static,
+) -> *mut ArrayHeader {
     let Some(Database::Open(connection, stop)) = native::get::<Database>(object) else {
         return crate::arrays::byte_array_in(region, &failed(0, "the database is not open", "", ""));
     };
-    let (sql, parameters) = (text(sql), unsafe { array_items::<u8>(parameters) }.to_vec());
-    // The connection outlives the work, which the program waits for.
-    let connection: &'static Mutex<Option<Connection>> = unsafe { &*(connection as *const _) };
+    let connection = lasting(connection);
     let run = move || {
         let mut connection = connection.lock().unwrap_or_else(|e| e.into_inner());
         let Some(connection) = connection.as_mut() else { return failed(CONNECTION, "the database is closed", "", "") };
@@ -311,28 +441,24 @@ pub unsafe extern "C" fn tondo_rt_sqlite_run(
         connection.runs.starts(number);
         connection.ended.set(false);
         let none_open = connection.db.is_autocommit();
-        let done = match batch != 0 {
-            true => connection.batch(&sql).map(|done| outcome(done, &[], 0, Vec::new())),
-            false => single(connection, &sql, &parameters, first_only != 0),
-        };
+        let done = work(connection);
         connection.runs.ends();
         // A text that was stopped or failed after a BEGIN of its own leaves
         // that transaction to nobody: what others write next on the
         // connection would be lost with it.
         if done.is_err() && none_open && !connection.db.is_autocommit() {
-            _ = connection.db.execute_batch("ROLLBACK");
+            _ = connection.db.alone().execute_batch("ROLLBACK");
         }
         connection.answer.1 = Some(done.is_ok());
-        done.unwrap_or_else(|error| match refused(&error, &sql) {
+        done.unwrap_or_else(|mut refusal| {
             // Of a file that an ATTACH names: the connection is as it was.
-            mut said if said[1] == CONNECTION && connection.reads() => {
-                said[1] = OTHER;
-                said
+            if refusal[1] == CONNECTION && connection.reads() {
+                refusal[1] = OTHER;
             }
-            said => said,
+            refusal
         })
     };
-    let out = match whole != 0 {
+    let out = match whole {
         true => Some(crate::io::host(true, run)),
         false => crate::io::host_stopped(run, || stop.ask(number)),
     };
@@ -382,22 +508,59 @@ pub extern "C" fn tondo_rt_sqlite_left(object: *mut NativeObject) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_sqlite_close(object: *mut NativeObject) {
     let Some(Database::Open(connection, _)) = native::get::<Database>(object) else { return };
-    // As in a run, the program waits for the work.
-    let connection: &'static Mutex<Option<Connection>> = unsafe { &*(connection as *const _) };
+    let connection = lasting(connection);
     crate::io::host(true, move || {
         let closed = connection.lock().unwrap_or_else(|e| e.into_inner()).take();
         drop(closed);
     });
 }
 
+/// How many bytes of rows a query that is read by blocks gives at once,
+/// past which it stops at the end of a row.
+const BLOCK: usize = 16 * 1024;
+
+/// Past how long such a query gives the rows it has, and fewer the next time.
+const SOON: Duration = Duration::from_millis(5);
+
+fn opened(connection: &mut Connection, sql: &str, parameters: &[u8], number: i64) -> rusqlite::Result<Vec<u8>> {
+    let sql = begun(connection, sql)?;
+    let stays = {
+        let statement = connection.db.alone().prepare_cached(sql)?;
+        statement.readonly() && statement.column_count() > 0
+    };
+    if !stays {
+        let mut out = prepared(connection, sql, parameters, false)?;
+        out.push(0);
+        return Ok(out);
+    }
+    let Connection { db, read, round, late, .. } = connection;
+    (*round, *late) = (1, None);
+    db.open(sql, |statement| {
+        *read = (number, names(statement));
+        bind(statement, parameters)
+    })?;
+    connection.next_rows()
+}
+
 fn single(connection: &mut Connection, sql: &str, parameters: &[u8], first_only: bool) -> rusqlite::Result<Vec<u8>> {
-    use rusqlite::StatementStatus::RePrepare;
-    let sql = sql.trim();
-    *connection.current() = Observations::default();
-    // Once prepared it is in the cache, and only what is kept below, as it
-    // ends, says what it writes when it runs again.
+    let sql = begun(connection, sql)?;
+    prepared(connection, sql, parameters, first_only)
+}
+
+/// Before a statement is prepared, the only time that SQLite tells what it
+/// writes: nothing may stop the run from here until `prepared` keeps it, as
+/// the statement stays in the cache.
+fn begun<'a>(connection: &mut Connection, sql: &'a str) -> rusqlite::Result<&'a str> {
     connection.runs.go_on()?;
-    let mut statement = connection.db.prepare_cached(sql)?;
+    *connection.evidence.current() = Observations::default();
+    Ok(sql.trim())
+}
+
+/// Runs a statement of one that `begun` gave, prepared now or since then.
+fn prepared(connection: &mut Connection, sql: &str, parameters: &[u8], first_only: bool) -> rusqlite::Result<Vec<u8>> {
+    use rusqlite::StatementStatus::RePrepare;
+    let db = connection.db.alone();
+    let mut statement = db.prepare_cached(sql)?;
     if statement.readonly() {
         return execute(&mut statement, parameters, first_only)
             .map(|(columns, count, rows)| outcome((0, None), &columns, count, rows));
@@ -405,7 +568,7 @@ fn single(connection: &mut Connection, sql: &str, parameters: &[u8], first_only:
     let entry = connection.writes.iter().position(|(key, _)| key == sql).and_then(|i| connection.writes.remove(i));
     let (key, previous) = entry.unwrap_or_else(|| (sql.to_owned(), Write::None));
     {
-        let mut current = connection.current();
+        let mut current = connection.evidence.current();
         current.original.write = match std::mem::take(&mut current.latest.write) {
             Write::None => previous,
             fresh => fresh,
@@ -413,9 +576,9 @@ fn single(connection: &mut Connection, sql: &str, parameters: &[u8], first_only:
     }
     let before = statement.get_status(RePrepare);
     let result = execute(&mut statement, parameters, first_only);
-    let observations = std::mem::take(&mut *connection.current());
+    let observations = std::mem::take(&mut *connection.evidence.current());
     let evidence = if statement.get_status(RePrepare) != before { observations.latest } else { observations.original };
-    let done = evidence.done(&connection.db);
+    let done = evidence.done(db);
     if connection.writes.len() == CACHE {
         connection.writes.pop_back();
     }
@@ -428,6 +591,32 @@ fn execute(
     parameters: &[u8],
     first_only: bool,
 ) -> rusqlite::Result<(Vec<String>, u32, Vec<u8>)> {
+    bind(statement, parameters)?;
+    let columns = names(statement);
+    let mut rows = Vec::new();
+    let mut count: u32 = 0;
+    if columns.is_empty() {
+        statement.raw_execute()?;
+    } else {
+        let mut cursor = statement.raw_query();
+        while let Some(row) = cursor.next()? {
+            // Finish stepping even when the caller only wants the first
+            // row. A later step can fail or complete a write with RETURNING.
+            if first_only && count != 0 {
+                continue;
+            }
+            count += 1;
+            put_row(row, columns.len(), &mut rows)?;
+        }
+    }
+    Ok((columns, count, rows))
+}
+
+fn names(statement: &rusqlite::Statement<'_>) -> Vec<String> {
+    statement.column_names().into_iter().map(str::to_owned).collect()
+}
+
+fn bind(statement: &mut rusqlite::Statement<'_>, parameters: &[u8]) -> rusqlite::Result<()> {
     let mut at = 0;
     let mut index = 1;
     while at < parameters.len() {
@@ -458,38 +647,26 @@ fn execute(
         }
         index += 1;
     }
-    let columns: Vec<String> = statement.column_names().map(|name| name.to_string()).collect();
-    let mut rows = Vec::new();
-    let mut count: u32 = 0;
-    if columns.is_empty() {
-        statement.raw_execute()?;
-    } else {
-        let mut cursor = statement.raw_query();
-        while let Some(row) = cursor.next()? {
-            // Finish stepping even when the caller only wants the first
-            // row. A later step can fail or complete a write with RETURNING.
-            if first_only && count != 0 {
-                continue;
+    Ok(())
+}
+
+fn put_row(row: &rusqlite::Row<'_>, columns: usize, rows: &mut Vec<u8>) -> rusqlite::Result<()> {
+    for column in 0..columns {
+        match row.get_ref(column)? {
+            ValueRef::Null => rows.push(0),
+            ValueRef::Integer(value) => {
+                rows.push(1);
+                rows.extend(value.to_le_bytes());
             }
-            count += 1;
-            for column in 0..columns.len() {
-                match row.get_ref(column)? {
-                    ValueRef::Null => rows.push(0),
-                    ValueRef::Integer(value) => {
-                        rows.push(1);
-                        rows.extend(value.to_le_bytes());
-                    }
-                    ValueRef::Real(value) => {
-                        rows.push(2);
-                        rows.extend(value.to_le_bytes());
-                    }
-                    ValueRef::Text(value) => put(&mut rows, 3, value),
-                    ValueRef::Blob(value) => put(&mut rows, 4, value),
-                }
+            ValueRef::Real(value) => {
+                rows.push(2);
+                rows.extend(value.to_le_bytes());
             }
+            ValueRef::Text(value) => put(rows, 3, value),
+            ValueRef::Blob(value) => put(rows, 4, value),
         }
     }
-    Ok((columns, count, rows))
+    Ok(())
 }
 
 fn outcome((affected, last_id): (u64, Option<i64>), columns: &[String], count: u32, rows: Vec<u8>) -> Vec<u8> {
@@ -614,7 +791,7 @@ mod tests {
             let reply = single(&mut connection, sql, &parameter, false)?;
             assert_eq!(u64::from_le_bytes(word(&reply, 1)), 1);
             assert_eq!((reply[17] != 0).then(|| i64::from_le_bytes(word(&reply, 9))), expected);
-            let statement = connection.db.prepare_cached(sql)?;
+            let statement = connection.db.alone().prepare_cached(sql)?;
             assert!(statement.get_status(Run) > 0, "discarded a cached write");
             assert_eq!(statement.reset_status(RePrepare), i32::from(!ddl.is_empty()));
         }
@@ -644,8 +821,35 @@ mod tests {
 
     fn stoppable() -> rusqlite::Result<(Connection, Stop)> {
         let connection = Connection::new(rusqlite::Connection::open_in_memory()?)?;
-        let stop = Stop { runs: connection.runs.clone(), handle: connection.db.get_interrupt_handle() };
+        let stop = Stop { runs: connection.runs.clone(), handle: connection.db.interrupter() };
         Ok((connection, stop))
+    }
+
+    /// The first row waits for no other, a block grows by at most four from
+    /// the one before and is of a bounded size, and an error comes after the
+    /// rows that were found before it.
+    #[test]
+    fn rows_come_in_blocks_that_start_with_one() -> rusqlite::Result<()> {
+        let (mut connection, _) = stoppable()?;
+        let sql = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n)
+            SELECT CASE x WHEN 5001 THEN json('[') ELSE printf('%0100d', x) END FROM n";
+        let (mut most, mut all) = (1, 0);
+        let mut reply = opened(&mut connection, sql, &[], 1)?;
+        let error = loop {
+            let head = outcome((0, None), &connection.read.1, 0, Vec::new()).len();
+            let count = u32::from_le_bytes(reply[head - 4..head].try_into().unwrap());
+            assert!((1..=most).contains(&count), "{count} rows, of at most {most}");
+            assert!(reply.len() - head < BLOCK + 200, "{} bytes", reply.len());
+            assert_eq!(reply.last(), Some(&1), "it goes on");
+            (most, all) = (count.saturating_mul(4), all + count);
+            match connection.next_rows() {
+                Ok(next) => reply = next,
+                Err(error) => break error.to_string(),
+            }
+        };
+        assert_eq!((all, error.as_str()), (5000, "malformed JSON"));
+        assert!(!connection.db.is_open());
+        Ok(())
     }
 
     /// A request finds its run before it starts, while it is on and after

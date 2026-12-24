@@ -414,6 +414,7 @@ fn write(query: Query, driver: Driver, out: var String, parameters: var Array[Va
 ///     let what = match statement.operation {
 ///         sql.Operation.Query => "query"
 ///         sql.Operation.QueryOne => "queryOne"
+///         sql.Operation.Rows => "rows"
 ///         sql.Operation.Execute => "execute"
 ///         sql.Operation.Begin => "begin"
 ///         sql.Operation.Commit => "commit"
@@ -432,6 +433,8 @@ pub enum Operation {
     Query
     /// Keep the first row and drain the rest, reporting any later error.
     QueryOne
+    /// A query whose rows are read one at a time, while it is open.
+    Rows
     Execute
     Begin
     Commit
@@ -445,6 +448,7 @@ impl Display for Operation {
         match self {
             Operation.Query => "query"
             Operation.QueryOne => "queryOne"
+            Operation.Rows => "rows"
             Operation.Execute => "execute"
             Operation.Begin => "begin"
             Operation.Commit => "commit"
@@ -454,7 +458,7 @@ impl Display for Operation {
 }
 
 fn Operation.reads(self): Bool {
-    self == Operation.Query or self == Operation.QueryOne
+    self == Operation.Query or self == Operation.QueryOne or self == Operation.Rows
 }
 
 /// A statement as the driver runs it, which `use` sees and may change, as
@@ -566,6 +570,9 @@ pub type Done = {
 pub type Connection = {
     run: fn(Statement): Outcome ! SqlError
     close: fn()
+    /// Runs a query and leaves it open, for `Database.rows`. Without it,
+    /// `run` reads all the rows first.
+    rows: (fn(Statement): Cursor ! SqlError)? = none
     /// What the driver answered to a call whose task was cancelled before
     /// it saw the answer. Without it, such a call has no known answer.
     priv interrupted: (fn(): Int)? = none
@@ -578,6 +585,49 @@ pub type Connection = {
     /// Whether the last statement, which did what it was asked, left a
     /// transaction open that a statement began, where it can tell.
     priv holds: (fn(): Bool)? = none
+}
+
+/// A query that a driver left open: the names of its columns, `next`, which
+/// gives the rows that came since the last call, waiting for one, and none
+/// at the end, and `close`, which ends the query wherever it is, also when
+/// it already ended, and leaves the connection ready for the next statement
+/// or says why it could not.
+///
+/// ```tondo
+/// import std.console
+/// import std.sql
+/// import std.sync
+///
+/// // Counts to three, a row at a time, on a connection that only does that.
+/// fn counting(_: sql.Statement): sql.Cursor ! sql.SqlError {
+///     let at = sync.Atomic(0)
+///     sql.Cursor {
+///         columns: ["n"]
+///         next: () => if at.load() == 3 { [] } else { [[sql.Value.Int(at.add(1))]] }
+///         close: () {}
+///     }
+/// }
+///
+/// let driver = sql.Driver {
+///     system: "counter"
+///     placeholder: _ => "?"
+///     identifier: name => name
+///     place: _ => ("counter", none)
+///     connect: (_) => sql.Connection {
+///         run: (_) => sql.Outcome { columns: [], rows: [], affected: 0, lastId: none }
+///         close: () {}
+///         rows: counting
+///     }
+/// }
+/// let db = sql.open("counter:", driver: some(driver))?
+/// for n in db.rows[Int]("COUNT")? {
+///     console.println("{n?}")
+/// }
+/// ```
+pub type Cursor = {
+    columns: Array[String]
+    next: fn(): Array[Array[Value]] ! SqlError
+    close: fn(): !SqlError
 }
 
 /// What speaks to a kind of database, as a package gives one for another:

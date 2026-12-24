@@ -17300,3 +17300,66 @@ the specification now says it, and `parts_let_go_in_order` holds it for
 values that end with their scope, taken apart, by an assignment, by an
 error and by a panic. The order of what a closure captured stays unsaid,
 as nothing needs it.
+
+
+## The rows of a query come one at a time
+
+Decision 478. `query` gives all the rows or none, so a program that read many
+held them all and waited for the last to see the first. `Database.rows` gives
+each as it arrives, as an affine value read with `for`, the form that 10.17 of
+the language and 8.5 of the library already gave to an iteration that keeps a
+resource open. Leaving the loop closes the statement before the program goes
+on.
+
+Two tasks serve a read. One runs the statement through the middleware and
+sends its rows by blocks, through a channel of one place; the other watches
+for the end of the loop and of the transaction, and stops the first. So a read
+that waits for the network parks a task and holds no thread, and what is held
+is a few blocks however many rows there are. `Rows` closes by the order in
+which its fields go (8.10): nobody holds the first, and the last waits until
+the statement has closed.
+
+- **A callback**, `db.rows(query, (rows) { ... })`, was refused: it closes for
+  certain too, but a `return` in it leaves the closure and not the function.
+- **Middleware sees one statement**, whose `next` lasts as long as the read
+  and gives no rows. Showing it each row would make each middleware a filter
+  of a stream. The new case of `Operation` stops an exhaustive `match` from
+  compiling, so its author decides. An error that a middleware hides is given
+  all the same: an export cut short must not pass for a whole one.
+- **In a transaction** a read has it to itself, as a savepoint does, and
+  another statement meanwhile is an error rather than a wait that never ends.
+  The transaction's end closes a read left open instead of waiting for it.
+- **The first row comes alone**, and the blocks after it grow while they come
+  soon: a slow query is seen row by row, and a quick one pays the hand to the
+  other task once for hundreds.
+- **SQLite** steps the query as its rows are asked for, a block of 16 KiB at
+  most, on a thread of the host as any call of it. With 64 KiB the peak was
+  a fifth higher, and 8 KiB cost 1.1% more instructions.
+- **PostgreSQL** leaves a portal open and asks for a number of rows with
+  `Execute` and `Flush`, four times more each time while they come soon. The
+  driver reads the socket in parts of 8 KiB: with one read for all that a
+  message lacks, each worker's heap kept a page for a large buffer, and the
+  peak of a million rows was some 320 MB where it is some 150.
+
+A million rows of a number and 100 bytes, read one at a time, hold about
+0.2 MiB of the heap at most, where `query` holds 139 MiB. The peak of the
+process, which counts what each worker's heap keeps, was with `rows` 105 MiB in
+SQLite and 155 in PostgreSQL, against 409 and 498 with `query`; with 4 workers,
+34 in both.
+
+With a pool of one connection a statement inside the loop waits for good, as
+the connection it wants is the loop's. An error would need the pool to know
+which task holds the rows, which one task may hand to another. So the wait has
+a function of its own, `sql.Pool.waitForConnection`, whose name a dump and the
+report of `P0013` show, with the loop that holds the connection
+(panic_sql_rows_connection.to).
+
+`query` stays the better call for a few rows: `rows` starts two tasks. A
+driver of a package that gives no `Connection.rows` reads them all first.
+
+sql_rows.to holds what a loop, an error, a middleware and a transaction see,
+that the driver is never more than three blocks ahead of the loop, and
+sql_rows_cancel.to a read cancelled as it waits. In sql_rows_memory.to 10 MB of
+rows pass, and `memory.held`, the bytes of the heap in use, stays under a tenth
+of them. `tests/sql.rs` holds the same against PostgreSQL, with queries that
+never end, on one connection that every part must leave ready.

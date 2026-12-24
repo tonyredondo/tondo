@@ -1,0 +1,44 @@
+// What a program holds while it reads a result with `Database.rows` does not
+// grow with the rows: here 10 MB of them pass, and a few blocks are held.
+import std.console
+import std.diagnostics
+import std.sql
+
+type Line = {
+    n: Int
+    text: String
+}
+
+// The bytes of the heap in use, those of the driver's blocks too.
+fn held(): Int {
+    var bytes = 0
+    for metric in diagnostics.metrics() {
+        if metric.name == "memory.held" {
+            bytes = metric.value
+        }
+    }
+    bytes
+}
+
+fn main(): !sql.SqlError {
+    let db = sql.open("sqlite::memory:")?
+    defer db.close()
+    let before = held()
+    var most = 0
+    var passed = 0
+    let query: sql.Query =
+        "WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 10000) SELECT n, printf('%01000d', n) AS text FROM s"
+    for row in db.rows[Line](query)? {
+        let line = row?
+        passed += line.text.byteLength()
+        if line.n % 100 == 0 {
+            most = most.max(held() - before)
+        }
+    }
+    // About 120 KB.
+    console.println(
+        "{passed} bytes passed, {if most < 1_000_000 { "under a tenth" } else { "{most}" }} held",
+    )
+}
+
+// expect-stdout: 10000000 bytes passed, under a tenth held

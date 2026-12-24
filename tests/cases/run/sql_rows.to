@@ -1,0 +1,257 @@
+// `Database.rows` gives rows while its query is open: the queries here that
+// never end give their first ones, and closing them leaves the connection,
+// the only one that a database in memory has, ready for what follows.
+import std.console
+import std.sql
+import std.sync
+
+const Endless: String = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n"
+
+type Item = {
+    id: Int
+    name: String
+}
+
+fn firstOver(db: sql.Database, limit: Int): Int ! sql.SqlError {
+    var sum = 0
+    for row in db.rows[Int](sql.raw(Endless))? {
+        sum += row?
+        if sum > limit {
+            return sum
+        }
+    }
+    0
+}
+
+fn reads(db: sql.Database): !sql.SqlError {
+    for item in db.rows[Item]("SELECT id, name FROM items WHERE id > {1} ORDER BY id")? {
+        let found = item?
+        console.println("{found.id} {found.name}")
+    }
+    console.println("over ten: {firstOver(db, 10)?}")
+    var count = 0
+    for _ in db.rows[Int]("SELECT id FROM items WHERE id > {9}")? {
+        count += 1
+    }
+    console.println("none: {count}")
+    // More than a block of them.
+    var total = 0
+    for row in db.rows[Int](sql.raw("{Endless} LIMIT 50000"))? {
+        total += row?
+    }
+    console.println("many: {total}")
+    // Let go of before its first element.
+    _ = db.rows[Int](sql.raw(Endless))?
+    let rows = db.rows[Int](sql.raw(Endless))?
+    console.println("closed: {rows.close().isOk()}")
+    // Nothing is open, which would keep the table.
+    _ = db.execute("CREATE TABLE other(x)")?
+    _ = db.execute("DROP TABLE other")?
+}
+
+fn errors(db: sql.Database) {
+    match db.rows[Int]("SELECT nothing FROM nowhere") {
+        ok(_) => console.println("opened")
+        err(error) => console.println("before a row: {error.kind}")
+    }
+    let late: sql.Query = "SELECT CASE id WHEN 3 THEN json('[') ELSE id END FROM items ORDER BY id"
+    said(db.rows[Int](late))
+    // A row that is not of the type is the last too.
+    said(db.rows[Int]("SELECT CASE id WHEN 2 THEN 'two' ELSE id END FROM items ORDER BY id"))
+}
+
+fn said(opened: sql.Rows[Int] ! sql.SqlError) {
+    match opened {
+        ok(rows) => {
+            for row in rows {
+                match row {
+                    ok(value) => console.println("row {value}")
+                    err(error) => console.println("then {error.kind}")
+                }
+            }
+        }
+        err(error) => console.println("not opened: {error}")
+    }
+}
+
+fn watched(db: sql.Database): !sql.SqlError {
+    // Told at the end, as it runs beside the loop.
+    let told: sync.Mutex[Array[String]] = sync.Mutex([])
+    var seen = db
+    seen.use(
+        (statement, next) {
+            told.update(all => all.push("{statement.operation} starts"))
+            let outcome = next(statement)?
+            let again = match next(statement) {
+                ok(_) => "it ran twice"
+                err(error) => error.message
+            }
+            told.update(
+                (all) {
+                    all.push(
+                        "{statement.operation} ends: {outcome.columns}, {outcome.rows.length()} rows",
+                    )
+                    all.push("again: {again}")
+                },
+            )
+            outcome
+        },
+    )
+    for row in seen.rows[Int]("SELECT id FROM items ORDER BY id")? {
+        console.println("read {row?}")
+    }
+    console.println(told.get().join("\n"))
+    // An answer of the middleware's own.
+    var cached = db
+    cached.use(
+        (_, _) => sql.Outcome {
+            columns: ["n"]
+            rows: [[sql.Value.Int(41)]]
+            affected: 0
+            lastId: none
+        },
+    )
+    for row in cached.rows[Int]("SELECT 1")? {
+        console.println("cached {row?}")
+    }
+    // An error that it keeps to itself is told all the same.
+    var hiding = db
+    hiding.use(
+        (statement, next) => match next(statement) {
+            ok(outcome) => outcome
+            err(_) => sql.Outcome { columns: [], rows: [], affected: 0, lastId: none }
+        },
+    )
+    said(
+        hiding.rows[Int]("SELECT CASE id WHEN 2 THEN json('[') ELSE id END FROM items ORDER BY id"),
+    )
+}
+
+fn transacted(db: sql.Database): !sql.SqlError {
+    db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("INSERT INTO items VALUES (4, 'four')")?
+            for row in tx.rows[Int]("SELECT id FROM items ORDER BY id")? {
+                match tx.execute("DELETE FROM items") {
+                    ok(_) => console.println("deleted")
+                    err(error) => console.println("{row?}: {error.message}")
+                }
+                break
+            }
+            // The transaction goes on after an early end.
+            _ = tx.execute("INSERT INTO items VALUES (5, 'five')")?
+        },
+    )?
+    // Rows that outlive their transaction end with it.
+    var kept = db.transaction(tx => tx.rows[Int](sql.raw(Endless)))?
+    var last = "nothing"
+    for row in kept {
+        last = match row {
+            ok(_) => "a row"
+            err(error) => error.message
+        }
+    }
+    console.println("after it: {last}")
+    console.println("committed: {db.query[Int]("SELECT id FROM items ORDER BY id")?}")
+}
+
+// The driver goes no further ahead of the loop than the blocks between them,
+// however many rows there are: what is held does not grow with the result.
+fn ahead(): !sql.SqlError {
+    let made = sync.Atomic(0)
+    let closed = sync.Atomic(0)
+    let driver = sql.Driver {
+        system: "counter"
+        placeholder: _ => "?"
+        identifier: name => name
+        place: _ => ("counter", none)
+        connect: _ => sql.Connection {
+            run: _ => sql.Outcome { columns: [], rows: [], affected: 0, lastId: none }
+            close: () {}
+            rows: some(_ => sql.Cursor {
+                columns: ["n"]
+                next: () => [[sql.Value.Int(made.add(1))]]
+                close: () {
+                    _ = closed.add(1)
+                }
+            })
+        }
+    }
+    let db = sql.open("counter:", driver: driver)?
+    var read = 0
+    var most = 0
+    for row in db.rows[Int]("COUNT")? {
+        read += 1
+        most = most.max(made.load() - read)
+        assert(row? == read)
+        if read == 20000 {
+            break
+        }
+    }
+    console.println("read {read}, at most three ahead: {most <= 3}, closed {closed.load()}")
+}
+
+// A statement that leaves a transaction open in the pool is rolled back, read
+// by rows too, and says so.
+fn leavesOpen(db: sql.Database): !sql.SqlError {
+    match db.rows[Int]("BEGIN") {
+        ok(_) => console.println("it began")
+        err(error) => console.println("{error.message.splitOnce(":")?.0 ?? error.message}")
+    }
+    _ = db.execute("INSERT INTO items VALUES (6, 'six')")?
+    db.transaction(tx => tx.execute("DELETE FROM items WHERE id = 6"))?
+}
+
+/// A write that `rows` ran first says what it changed when `execute` runs
+/// the same text, which SQLite does not prepare again.
+fn writes(db: sql.Database): !sql.SqlError {
+    let add: sql.Query = "INSERT INTO items(name) VALUES ({"more"}) RETURNING id"
+    for id in db.rows[Int](add)? {
+        console.println("wrote {id?}")
+    }
+    let done = db.execute(add)?
+    console.println("again: {done.affected} row, {done.lastId}")
+}
+
+fn main(): !sql.SqlError {
+    let db = sql.open("sqlite::memory:")?
+    defer db.close()
+    _ = db.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT)")?
+    _ = db.execute("INSERT INTO items VALUES (1, 'one'), (2, 'two'), (3, 'three')")?
+    reads(db)?
+    errors(db)
+    watched(db)?
+    transacted(db)?
+    leavesOpen(db)?
+    writes(db)?
+    ahead()?
+}
+
+// expect-stdout: 2 two
+// expect-stdout: 3 three
+// expect-stdout: over ten: 15
+// expect-stdout: none: 0
+// expect-stdout: many: 1250025000
+// expect-stdout: closed: true
+// expect-stdout: before a row: Syntax
+// expect-stdout: row 1
+// expect-stdout: row 2
+// expect-stdout: then Other
+// expect-stdout: row 1
+// expect-stdout: then Decode
+// expect-stdout: read 1
+// expect-stdout: read 2
+// expect-stdout: read 3
+// expect-stdout: rows starts
+// expect-stdout: rows ends: [id], 0 rows
+// expect-stdout: again: the rows of this query were already read: `next` cannot run it again
+// expect-stdout: cached 41
+// expect-stdout: row 1
+// expect-stdout: then Other
+// expect-stdout: 1: the transaction still reads the rows of a query: read them to the end, or close them, before its next statement
+// expect-stdout: after it: transaction expired
+// expect-stdout: committed: [1, 2, 3, 4, 5]
+// expect-stdout: `BEGIN` left a transaction open, which was rolled back
+// expect-stdout: wrote 6
+// expect-stdout: again: 1 row, some(7)
+// expect-stdout: read 20000, at most three ahead: true, closed 1

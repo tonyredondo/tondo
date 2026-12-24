@@ -459,6 +459,7 @@ fn main(): !sql.SqlError {
         for outcome in [
             db.execute(copy).map(_ => ()),
             db.query[Int](copy).map(_ => ()),
+            db.rows[Int](copy).map(_ => ()),
             db.transaction((tx): !sql.SqlError { _ = tx.execute(copy)? }),
         ] {
             match outcome {
@@ -958,6 +959,182 @@ fn main(): !sql.SqlError {
 }
 "#;
 
+/// Rows read while the server still has more: the queries that never end give
+/// their first rows, and a connection goes on after an early end.
+const ROWS: &str = r#"
+import std.console
+import std.diagnostics
+import std.env
+import std.sql
+
+type Word = {
+    id: Int
+    word: String
+}
+
+// In the list, as in FROM the server would make every row first.
+const Endless: String = "SELECT generate_series(1, 9000000000000000)"
+
+fn first(db: sql.Database, count: Int): Array[Int] ! sql.SqlError {
+    var found: Array[Int] = []
+    for row in db.rows[Int](sql.raw(Endless))? {
+        found.push(row?)
+        if found.length() == count {
+            break
+        }
+    }
+    found
+}
+
+// The bytes of the heap in use, those of the driver's blocks too.
+fn held(): Int {
+    var bytes = 0
+    for metric in diagnostics.metrics() {
+        if metric.name == "memory.held" {
+            bytes = metric.value
+        }
+    }
+    bytes
+}
+
+// The most a read of 20 MB holds, of rows that never end.
+fn heldAtMost(db: sql.Database): Int ! sql.SqlError {
+    let before = held()
+    var most = 0
+    var passed = 0
+    for text in db.rows[String](
+        "SELECT lpad(generate_series(1, 9000000000000000)::text, 1000, '0')",
+    )? {
+        passed += text?.byteLength()
+        if passed % 100_000 == 0 {
+            most = most.max(held() - before)
+        }
+        if passed == 20_000_000 {
+            break
+        }
+    }
+    most
+}
+
+fn said(opened: sql.Rows[Int] ! sql.SqlError) {
+    match opened {
+        ok(rows) => {
+            for row in rows {
+                match row {
+                    ok(value) => console.println("row {value}")
+                    err(error) => console.println("then {error.kind} {error.code ?? ""}")
+                }
+            }
+        }
+        err(error) => console.println("not opened: {error.kind} {error.code ?? ""}")
+    }
+}
+
+fn slow(db: sql.Database, reading: Sender[Int]): !sql.SqlError {
+    // The second row comes after an hour.
+    for row in db.rows[Int](
+        "SELECT n::bigint FROM generate_series(1, 2) n WHERE n = 1 OR pg_sleep(3600) IS NOT NULL",
+    )? {
+        reading.send(row?)
+    }
+}
+
+fn main(): !sql.SqlError {
+    // One connection, which every part has to leave ready.
+    let db = sql.open(env.get("DATABASE_URL") ?? "", connections: 1)?
+    defer db.close()
+    let backend = db.queryOne[Int]("SELECT pg_backend_pid()")?
+    _ = db.execute("DROP TABLE IF EXISTS words")?
+    _ = db.execute("CREATE TABLE words (id INT PRIMARY KEY, word TEXT)")?
+    _ = db.execute("INSERT INTO words VALUES (1, 'one'), (2, 'two'), (3, NULL)")?
+    for row in db.rows[Word]("SELECT id, word FROM words WHERE id < {3} ORDER BY id")? {
+        console.println("{row?.word}")
+    }
+    console.println("{first(db, 5)?}")
+    console.println("{first(db, 3000)?.last()}")
+    var total = 0
+    for row in db.rows[Int]("SELECT generate_series(1, 200000)")? {
+        total += row?
+    }
+    console.println("total {total}")
+    let most = heldAtMost(db)?
+    console.println(
+        "20 MB passed, {if most < 2_000_000 { "under a tenth" } else { "{most}" }} held",
+    )
+    // Refused before a row, and in the middle.
+    said(db.rows[Int]("SELECT nothing FROM words"))
+    said(db.rows[Int]("SELECT id / (id - 1) FROM words ORDER BY id"))
+    said(db.rows[Int]("SELECT 6 / (3 - n) FROM generate_series(1, 3) n"))
+    said(db.rows[Int]("SELECT id FROM words WHERE id > 100"))
+    // A kept statement whose table changed.
+    for _ in db.rows[Int]("SELECT * FROM words WHERE id > {100}")? {}
+    _ = db.execute("ALTER TABLE words ADD COLUMN more INT")?
+    for _ in db.rows[Int]("SELECT * FROM words WHERE id > {100}")? {}
+    // A write gives its rows too, all of them made.
+    for row in db.rows[Int]("INSERT INTO words VALUES (4, 'four', 4), (5, 'five', 5) RETURNING id")? {
+        console.println("wrote {row?}")
+        break
+    }
+    console.println("{db.queryOne[Int]("SELECT count(*) FROM words")?} words")
+    db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("DELETE FROM words WHERE id = 1")?
+            console.println("{first(tx, 2)?} in a transaction")
+            for _ in tx.rows[Int](sql.raw(Endless))? {
+                match tx.execute("DELETE FROM words") {
+                    ok(_) => console.println("deleted")
+                    err(error) => console.println(error.message)
+                }
+                break
+            }
+            _ = tx.execute("DELETE FROM words WHERE id = 2")?
+        },
+    )?
+    let kept = db.transaction(tx => tx.rows[Int](sql.raw(Endless)))?
+    var last = ""
+    for row in kept {
+        last = match row {
+            ok(_) => "a row"
+            err(error) => error.message
+        }
+    }
+    console.println("after it: {last}")
+    console.println("{db.query[Int]("SELECT id FROM words ORDER BY id")?}")
+    console.println(
+        "the same connection: {db.queryOne[Int]("SELECT pg_backend_pid()")? == backend}",
+    )
+    // Stopped as it waits for the server, which may cost the connection.
+    let (reading, read) = channel[Int](1)
+    let job = spawn slow(db, reading)
+    console.println("slow {read.receive() ?? 0}")
+    job.cancel()
+    console.println("{db.queryOne[Int]("SELECT count(*) FROM words")?} words")
+    _ = db.execute("DROP TABLE words")?
+}
+"#;
+
+const ROWS_GIVEN: &str = "one
+two
+[1, 2, 3, 4, 5]
+some(3000)
+total 20000100000
+20 MB passed, under a tenth held
+not opened: Syntax 42703
+not opened: Other 22012
+row 3
+row 6
+then Other 22012
+wrote 4
+5 words
+[1, 2] in a transaction
+the transaction still reads the rows of a query: read them to the end, or close them, before its next statement
+after it: transaction expired
+[3, 4, 5]
+the same connection: true
+slow 1
+3 words
+";
+
 /// A process that ends between a migration and its row leaves both or
 /// neither: the next one goes on from there.
 #[test]
@@ -1010,6 +1187,7 @@ fn postgres() {
     check("postgres", "TONDO_TEST_POSTGRES", PROGRAM, EXPECTED);
     check("postgres-ends", "TONDO_TEST_POSTGRES", ENDS, "");
     check("postgres-fails", "TONDO_TEST_POSTGRES", FAILS, "");
+    check("postgres-rows", "TONDO_TEST_POSTGRES", ROWS, ROWS_GIVEN);
 }
 
 #[test]

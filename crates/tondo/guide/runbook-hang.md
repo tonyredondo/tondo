@@ -61,6 +61,9 @@ dump_read {"file": "hung.dump.json", "view": "stacks"}
 => worker.to:11 in fetch
 ```
 
+A task in `sql.Pool.waitForConnection` waits for a connection of a database,
+and each one in `sql.Database.reader` is a loop over `rows` that holds one.
+
 `fetch` waits on a channel, and the only `send` comes after it, in the same
 task. Send first, or from another task.
 

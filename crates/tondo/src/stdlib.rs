@@ -125,6 +125,7 @@ static SOURCES: &[(&str, &[(&str, &str)])] = &[
         &[
             file!("sql/sql"),
             file!("sql/databases"),
+            file!("sql/rows"),
             file!("sql/transactions"),
             file!("sql/sqlite"),
             file!("sql/wire"),

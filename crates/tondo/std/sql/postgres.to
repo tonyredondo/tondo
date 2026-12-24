@@ -83,6 +83,7 @@ fn connectPostgres(url: String): Connection ! SqlError {
             defer session.wire.close()
             _ = session.wire.send(framed('X', []))
         }
+        rows: (statement): Cursor ! SqlError { session.rows(statement)? }
         left: () => session.left()
         holds: () => not session.idle.get()
     }
@@ -261,18 +262,24 @@ fn Postgres.run(self, statement: Statement): Outcome ! SqlError {
         // A table changed under a kept statement: prepared again, once,
         // outside a transaction, which the failure ended.
         err(error) if kept.isSome() and invalidated and error.code == "0A000" and self.idle.get() => {
-            _ = self.prepared.remove(statement.text)
-            self.wire.send(
-                framed('C', [Byte(UInt8.wrapping('S'.code()))].concat(cstring(prepared.name))).concat(
-                    framed('S', []),
-                ),
-            )?
-            self.settle()?
-            self.freed.update(names => names.push(prepared.name))
+            self.forget(statement.text, prepared)?
             self.bound(self.prepare(statement.text)?, statement, var invalidated)?
         }
         err(error) => fail error
     }
+}
+
+// Ends a kept statement, whose name is then free.
+fn Postgres.forget(self, text: String, prepared: Prepared): !SqlError {
+    _ = self.prepared.remove(text)
+    self.wire.send(closing('S', prepared.name))?
+    self.settle()?
+    self.freed.update(names => names.push(prepared.name))
+}
+
+// Closes a statement (`S`) or a portal (`P`), and asks for `ReadyForQuery`.
+fn closing(kind: Char, name: String): Array[Byte] {
+    framed('C', [Byte(UInt8.wrapping(kind.code()))].concat(cstring(name))).concat(framed('S', []))
 }
 
 /// Reads up to `ReadyForQuery`, keeping the state of the transaction it
@@ -437,7 +444,65 @@ fn Postgres.bound(
     statement: Statement,
     invalidated: var Bool,
 ): Outcome ! SqlError {
-    let values = statement.parameters
+    var out = binding(prepared, statement.parameters)
+    out.extend(executing(0))
+    out.extend(framed('S', []))
+    self.wire.send(out)?
+    var rows: Array[Array[Value]] = []
+    var affected = 0
+    var bindingDone = false
+    var failure: SqlError? = none
+    for {
+        let (kind, row) = self.next()?
+        match kind {
+            '2' => bindingDone = true
+            'D' => {
+                if statement.operation == Operation.QueryOne and not rows.isEmpty() {
+                    continue
+                }
+                rows.push(cellsOf(prepared.columns, row))
+            }
+            'C' => {
+                let tag = cstringOf(row)
+                affected = affectedBy(tag)
+                if tag == "COMMIT" {
+                    self.ended.store(true)
+                }
+            }
+            'G' => {
+                // The Sync sent before went unread: a COPY passes over it.
+                failure = uncopied()
+                self.wire.send(copyFail().concat(framed('S', [])))?
+            }
+            'E' => if failure.isNone() {
+                // BindComplete precedes execution. An error in the user's
+                // function may have the same SQLSTATE after side effects.
+                let fields = postgresFields(row)
+                invalidated = not bindingDone and rows.isEmpty() and outdated(fields)
+                failure = postgresFailure(fields, connecting: false)
+            }
+            'Z' => {
+                self.idle.set(row.get(0) == Byte(UInt8.wrapping('I'.code())))
+                match failure {
+                    some(error) => fail error
+                    none => {}
+                }
+                let query = statement.operation.reads()
+                return Outcome {
+                    columns: prepared.columns.map(column => column.name)
+                    rows
+                    affected: if query { 0 } else { affected }
+                    lastId: none
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+// The message that gives a prepared statement its parameters, as text but for
+// bytes, and says how each column comes, in the portal without a name.
+fn binding(prepared: Prepared, values: Array[Value]): Array[Byte] {
     var body = cstring("").concat(cstring(prepared.name))
     body.extend(bigEndianBytes(values.length(), 2))
     for value in values {
@@ -461,74 +526,239 @@ fn Postgres.bound(
     for column in prepared.columns {
         body.extend(bigEndianBytes(if binaryOid(column.oid) { 1 } else { 0 }, 2))
     }
-    var out = framed('B', body)
-    out.extend(framed('E', cstring("").concat(bigEndianBytes(0, 4))))
-    out.extend(framed('S', []))
+    framed('B', body)
+}
+
+// The message that runs the portal for up to `rows` rows, or all with 0.
+fn executing(rows: Int): Array[Byte] {
+    framed('E', cstring("").concat(bigEndianBytes(rows, 4)))
+}
+
+fn cellsOf(columns: Array[Column], row: Array[Byte]): Array[Value] {
+    var cells: Array[Value] = []
+    var at = 2
+    for column in columns {
+        let length = bigEndian(row, at, 4)
+        at += 4
+        if length < 0 {
+            cells.push(Value.Null)
+        } else {
+            cells.push(postgresValue(column.oid, row.slice(at, at + length) ?? []))
+            at += length
+        }
+    }
+    cells
+}
+
+// Whether an error says that a table changed under a kept statement.
+fn outdated(fields: Map[String, String]): Bool {
+    fields.get("R") == "RevalidateCachedQuery"
+}
+
+// A query whose rows the server gives as they are asked for: a portal that
+// runs up to a number of rows and waits. No `Sync` goes until its end, which
+// would end the portal outside a transaction.
+type Portal = {
+    session: Postgres
+    columns: Array[Column]
+    phase: __sync.Atomic[Int]
+    // Whether a message was being sent or read, which a cancelled task leaves
+    // half.
+    halfway: __sync.Atomic[Bool]
+    round: __sync.Mutex[Round]
+    // The error that came after rows not given yet.
+    late: __sync.Mutex[SqlError?]
+}
+
+// What was asked for last. The server keeps the rows of a round until the
+// last of them is made, so the first is of one, and they grow only while they
+// come soon.
+type Round = {
+    since: __time.Instant
+    asked: Int
+    bytes: Int
+}
+
+const Flowing: Int = 0
+
+const Suspended: Int = 1
+
+const Closed: Int = 2
+
+// The bytes and the rows that a round aims at: what an early end may have to
+// read and drop.
+const RoundBytes: Int = 262144
+
+// The bytes of the messages of the rows given at once.
+const BlockBytes: Int = 65536
+
+const RoundRows: Int = 4096
+
+fn Postgres.rows(self, statement: Statement): Cursor ! SqlError {
+    self.ended.store(false)
+    let kept = self.prepared.get(statement.text)
+    let prepared = match kept {
+        some(found) => found
+        none => self.prepare(statement.text)?
+    }
+    var invalidated = false
+    match self.portal(prepared, statement.parameters, var invalidated) {
+        ok(cursor) => cursor
+        err(error) if kept.isSome() and invalidated and error.code == "0A000" and self.idle.get() => {
+            self.forget(statement.text, prepared)?
+            self.portal(self.prepare(statement.text)?, statement.parameters, var invalidated)?
+        }
+        err(error) => fail error
+    }
+}
+
+fn Postgres.portal(
+    self,
+    prepared: Prepared,
+    values: Array[Value],
+    invalidated: var Bool,
+): Cursor ! SqlError {
+    let portal = Portal {
+        session: self
+        columns: prepared.columns
+        phase: __sync.Atomic(Flowing)
+        halfway: __sync.Atomic(false)
+        round: __sync.Mutex(Round { since: __time.now(), asked: 1, bytes: 0 })
+        late: __sync.Mutex(none)
+    }
+    var out = binding(prepared, values)
+    out.extend(executing(1))
+    out.extend(framed('H', []))
     self.wire.send(out)?
+    // The server refuses the parameters before it says that it bound them.
+    let (kind, body) = portal.message()?
+    if kind == 'E' {
+        let fields = postgresFields(body)
+        invalidated = outdated(fields)
+        portal.finish()?
+        fail postgresFailure(fields, connecting: false)
+    }
+    Cursor {
+        columns: prepared.columns.map(column => column.name)
+        next: (): Array[Array[Value]] ! SqlError { portal.next()? }
+        close: (): !SqlError { portal.close()? }
+    }
+}
+
+fn Portal.message(self): (Char, Array[Byte]) ! SqlError {
+    self.halfway.store(true)
+    let message = self.session.next()?
+    self.halfway.store(false)
+    message
+}
+
+// The rows that came: as soon as there is one and the next is not here yet.
+fn Portal.next(self): Array[Array[Value]] ! SqlError {
+    match self.late.update(cleared) {
+        some(error) => fail error
+        none => {}
+    }
+    if self.phase.load() == Closed {
+        return []
+    }
+    if self.phase.load() == Suspended {
+        self.ask()?
+    }
     var rows: Array[Array[Value]] = []
-    var affected = 0
-    var bindingDone = false
-    var failure: SqlError? = none
-    for {
-        let (kind, row) = self.next()?
+    var bytes = 0
+    for rows.isEmpty() or (bytes < BlockBytes and self.session.wire.hasMessage()) {
+        let (kind, body) = self.message()?
         match kind {
-            '2' => bindingDone = true
             'D' => {
-                if statement.operation == Operation.QueryOne and not rows.isEmpty() {
-                    continue
-                }
-                var cells: Array[Value] = []
-                var at = 2
-                for column in prepared.columns {
-                    let length = bigEndian(row, at, 4)
-                    at += 4
-                    if length < 0 {
-                        cells.push(Value.Null)
-                    } else {
-                        cells.push(postgresValue(column.oid, row.slice(at, at + length) ?? []))
-                        at += length
-                    }
-                }
-                rows.push(cells)
+                rows.push(cellsOf(self.columns, body))
+                bytes += body.length()
             }
-            'C' => {
-                let tag = cstringOf(row)
-                affected = affectedBy(tag)
-                if tag == "COMMIT" {
-                    self.ended.store(true)
+            's' => {
+                self.phase.store(Suspended)
+                if not rows.isEmpty() {
+                    break
                 }
+                self.ask()?
             }
+            // The end, also of a text that holds no statement.
+            _ if kind == 'C' or kind == 'I' => {
+                self.finish()?
+                break
+            }
+            // A COPY that waits for its rows.
             'G' => {
-                // The Sync sent before went unread: a COPY passes over it.
-                failure = uncopied()
-                self.wire.send(copyFail().concat(framed('S', [])))?
+                self.halfway.store(true)
+                self.session.wire.send(copyFail())?
+                self.finish()?
+                fail uncopied()
             }
-            'E' => if failure.isNone() {
-                // BindComplete precedes execution. An error in the user's
-                // function may have the same SQLSTATE after side effects.
-                let fields = postgresFields(row)
-                invalidated =
-                    not bindingDone and
-                        rows.isEmpty() and
-                        fields.get("R") == "RevalidateCachedQuery"
-                failure = postgresFailure(fields, connecting: false)
-            }
-            'Z' => {
-                self.idle.set(row.get(0) == Byte(UInt8.wrapping('I'.code())))
-                match failure {
-                    some(error) => fail error
-                    none => {}
+            'E' => {
+                let error = postgresError(body, connecting: false)
+                self.finish()?
+                if rows.isEmpty() {
+                    fail error
                 }
-                let query = statement.operation.reads()
-                return Outcome {
-                    columns: prepared.columns.map(column => column.name)
-                    rows
-                    affected: if query { 0 } else { affected }
-                    lastId: none
-                }
+                self.late.set(error)
+                break
             }
             _ => {}
         }
+    }
+    self.round.update(
+        (round) {
+            round.bytes += bytes
+        },
+    )
+    rows
+}
+
+// Asks for the next round.
+fn Portal.ask(self): !SqlError {
+    let asked = self.round.update(
+        (round) {
+            let soon = round.since.elapsed() < __time.milliseconds(50)
+            let fits = RoundBytes * round.asked / round.bytes.max(1)
+            let wanted = if soon { round.asked * 4 } else { round.asked / 2 }
+            round = Round {
+                since: __time.now()
+                asked: wanted.min(fits).min(RoundRows).max(1)
+                bytes: 0
+            }
+            round.asked
+        },
+    )
+    self.halfway.store(true)
+    self.session.wire.send(executing(asked).concat(framed('H', [])))?
+    self.phase.store(Flowing)
+    self.halfway.store(false)
+}
+
+// After the last message of the query: the server waits for `Sync`.
+fn Portal.finish(self): !SqlError {
+    self.halfway.store(true)
+    self.session.wire.send(framed('S', []))?
+    self.settled()?
+}
+
+// Reads what is left up to `ReadyForQuery`. An error of rows that nobody
+// reads leaves the connection as sound as one that somebody does.
+fn Portal.settled(self): !SqlError {
+    self.halfway.store(true)
+    match self.session.settle() {
+        err(error) if error.kind == ErrorKind.Connection => fail error
+        _ => {}
+    }
+    self.halfway.store(false)
+    self.phase.store(Closed)
+}
+
+fn Portal.close(self): !SqlError {
+    if self.halfway.load() {
+        fail lost("the rows were left in the middle of a message")
+    }
+    if self.phase.load() != Closed {
+        self.session.wire.send(closing('P', ""))?
+        self.settled()?
     }
 }
 

@@ -18,6 +18,8 @@ type Inbox = {
     at: Int
 }
 
+const PartBytes: Int = 8192
+
 fn Wire.of(stream: __net.Stream): Wire {
     Wire { stream, inbox: __sync.Mutex(Inbox { bytes: [], at: 0 }) }
 }
@@ -40,7 +42,11 @@ fn Wire.take(self, count: Int): Array[Byte] ! SqlError {
             some(piece) => return piece
             none => {}
         }
-        let chunk = match self.stream.read() {
+        // In small parts, which the stream keeps meanwhile: a worker's heap
+        // holds on to the room of large ones, and a long result goes through
+        // them all.
+        let missing = count - self.inbox.update(inbox => inbox.bytes.length() - inbox.at)
+        let chunk = match self.stream.read(max: missing.max(PartBytes)) {
             ok(some(bytes)) => bytes
             ok(none) => fail lost("the server closed the connection")
             err(error) => fail lost("{error}")
@@ -55,6 +61,16 @@ fn Wire.take(self, count: Int): Array[Byte] ! SqlError {
             },
         )
     }
+}
+
+/// Whether the next message of PostgreSQL is here whole.
+fn Wire.hasMessage(self): Bool {
+    self.inbox.update(
+        (inbox) {
+            let here = inbox.bytes.length() - inbox.at
+            here >= 5 and here > bigEndian(inbox.bytes, inbox.at + 1, 4)
+        },
+    )
 }
 
 fn Wire.send(self, bytes: Array[Byte]): !SqlError {

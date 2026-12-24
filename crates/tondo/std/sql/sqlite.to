@@ -38,6 +38,7 @@ fn connectSqlite(url: String): Connection ! SqlError {
     let given = __sync.Atomic(0)
     Connection {
         run: (statement): Outcome ! SqlError { runSqlite(opened, given.add(1), statement)? }
+        rows: (statement): Cursor ! SqlError { rowsSqlite(opened, given, statement)? }
         close: () => sqlNative.close(opened)
         interrupted: (): Int {
             match sqlNative.answer(opened, given.load()) {
@@ -55,13 +56,10 @@ fn connectSqlite(url: String): Connection ! SqlError {
 }
 
 fn runSqlite(opened: sqlNative.Native, number: Int, statement: Statement): Outcome ! SqlError {
-    var encoded: Array[Byte] = []
-    for value in statement.parameters {
-        encoded.extend(encodedValue(value)?)
-    }
+    let encoded = encodedValues(statement.parameters)?
     // Without parameters, a statement that writes may be several.
     let batch = statement.parameters.isEmpty() and not statement.operation.reads()
-    let whole = match statement.operation {
+    let boundary = match statement.operation {
         Operation.Begin | Operation.Commit | Operation.Rollback => true
         _ => false
     }
@@ -74,8 +72,59 @@ fn runSqlite(opened: sqlNative.Native, number: Int, statement: Statement): Outco
         number,
         // A boundary of a transaction is short, and what became of it
         // matters more than when it ends.
-        whole,
+        boundary,
     )
+    let outcome = outcomeOf(reply)?
+    if statement.operation.reads() { outcome with { affected: 0, lastId: none } } else { outcome }
+}
+
+// The rows of a query that SQLite steps as they are asked for. Its runs have
+// numbers of their own, and `read` is that of the first, which opened it.
+fn rowsSqlite(
+    opened: sqlNative.Native,
+    given: __sync.Atomic[Int],
+    statement: Statement,
+): Cursor ! SqlError {
+    let encoded = encodedValues(statement.parameters)?
+    let read = given.add(1)
+    // A task cancelled as SQLite gave the first rows leaves them open.
+    let handed = __sync.Atomic(false)
+    defer {
+        if not handed.load() {
+            sqlNative.rest(opened, read)
+        }
+    }
+    let reply = sqlNative.rows(opened, statement.text, encoded, read)
+    let first = outcomeOf(reply)?
+    let block = __sync.Mutex(first.rows)
+    let going = __sync.Atomic(reply.last() == Byte(1u8))
+    let cursor = Cursor {
+        columns: first.columns
+        next: (): Array[Array[Value]] ! SqlError {
+            let rows = block.update(emptied)
+            if not rows.isEmpty() or not going.load() {
+                return rows
+            }
+            let more = sqlNative.more(opened, read, given.add(1))
+            going.store(more.last() == Byte(1u8))
+            outcomeOf(more)?.rows
+        }
+        close: (): !SqlError { sqlNative.rest(opened, read) }
+    }
+    handed.store(true)
+    cursor
+}
+
+fn encodedValues(values: Array[Value]): Array[Byte] ! SqlError {
+    var encoded: Array[Byte] = []
+    for value in values {
+        encoded.extend(encodedValue(value)?)
+    }
+    encoded
+}
+
+// What a run gave, from its bytes.
+fn outcomeOf(reply: Array[Byte]): Outcome ! SqlError {
     var at = 1
     if reply.get(0) != Byte(0u8) {
         let kind = kindOf(Int(reply.get(1) ?? Byte(10u8)))
@@ -111,13 +160,7 @@ fn runSqlite(opened: sqlNative.Native, number: Int, statement: Statement): Outco
         }
         rows.push(row)
     }
-    let query = statement.operation.reads()
-    Outcome {
-        columns
-        rows
-        affected: if query { 0 } else { affected }
-        lastId: if query or not hasId { none } else { lastId }
-    }
+    Outcome { columns, rows, affected, lastId: if hasId { lastId } else { none } }
 }
 
 /// A parameter as SQLite's bytes: its tag and its value.

@@ -38,6 +38,20 @@ fn main(): !sql.SqlError {
   `ErrorKind.NoRows`. A record reads its fields from columns of the same
   name, without case or `_` (`created_at` is `createdAt`); a JSON column
   reads into a record or a list; one column reads as a value.
+- `rows[T]` gives them one at a time, as they come, without holding the
+  result: for one that is large, slow or read only in part.
+  `for row in db.rows[User]("SELECT * FROM users")? { let user = row? }`:
+  an error after the first row is the last element, and `break` or
+  `return` closes the query. The loop holds its connection to its end, and
+  a statement inside it takes a second one. With a pool of one, as
+  `sqlite::memory:` or `connections: 1`, that statement waits for good: give
+  the pool more, or loop over `query`, which holds none. Where nothing else
+  runs the program ends with `P0013`; elsewhere a dump shows a task in
+  `sql.Pool.waitForConnection`, and one in `sql.Database.reader` for each
+  open `rows`. Inside a `transaction` such a statement is an error.
+  MySQL gives them only once it has read them all.
+  Middleware sees one `sql.Operation.Rows`, whose `next` lasts as long as
+  the loop and gives no rows.
 - Drivers and middleware see `sql.Operation.QueryOne` for `queryOne`.
   Keep the first row and read the rest through to the end so a later
   error reaches the caller. Use `query` if middleware needs every row.

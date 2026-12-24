@@ -1,0 +1,27 @@
+// A statement inside a loop over `rows` wants a second connection, which a
+// database in memory does not have: the report says what it waits for, with
+// `sql.Pool.waitForConnection` at its top. Its line is not held, as it moves
+// with the library, but the column of `main` is as wide as that name.
+import std.console
+import std.sql
+
+fn main(): !sql.SqlError {
+    let db = sql.open("sqlite::memory:")?
+    defer db.close()
+    _ = db.execute("CREATE TABLE t(x INTEGER)")?
+    _ = db.execute("INSERT INTO t VALUES (1), (2)")?
+    // With `query` the loop holds no connection.
+    for x in db.query[Int]("SELECT x FROM t")? {
+        _ = db.execute("UPDATE t SET x = {x + 10} WHERE x = {x}")?
+    }
+    for x in db.rows[Int]("SELECT x FROM t ORDER BY x")? {
+        console.println("row {x?}")
+        _ = db.execute("DELETE FROM t")?
+    }
+}
+
+// expect-stdout: row 11
+// expect-panic: P0013
+// expect-stderr: panic[P0013]: deadlock: every task waits and none of them can wake the others
+// expect-stderr: the main task waits at:
+// expect-stderr:   main                        panic_sql_rows_connection.to:19:13

@@ -1,0 +1,34 @@
+// A task cancelled as it waits for a row of `Database.rows` that never comes
+// stops the query, and the connection, the only one, goes on.
+import std.console
+import std.sql
+
+const Endless: String = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n"
+
+fn stuck(db: sql.Database, reading: Sender[Unit]): !sql.SqlError {
+    for row in db.rows[Int](sql.raw("{Endless} WHERE x < 2"))? {
+        _ = row?
+        reading.send(())
+    }
+}
+
+fn cancelled(db: sql.Database): !sql.SqlError {
+    let (reading, ready) = channel[Unit](4)
+    let job = spawn stuck(db, reading)
+    _ = ready.receive()
+    // It waits for a second row, which never comes.
+    job.cancel()
+    console.println("cancelled: {db.queryOne[Int]("SELECT count(*) FROM t")?} rows")
+}
+
+fn main(): !sql.SqlError {
+    let db = sql.open("sqlite::memory:")?
+    defer db.close()
+    _ = db.execute("CREATE TABLE t(x INTEGER)")?
+    _ = db.execute("INSERT INTO t VALUES (1), (2)")?
+    cancelled(db)?
+}
+
+// expect-stdout: cancelled: 2 rows
+// expect-no-replay: a recorded run makes the host's calls on its one thread, where nothing interrupts them
+// expect-no-schedule: in an order of the tasks a statement runs to its end, which this query does not have
