@@ -1,0 +1,178 @@
+// What a caller stores in what a call gave it: the function put its array or
+// map in the region of the caller, which lets go of nothing the array holds
+// when it ends, so that a text the region did not make was lost, one at each
+// call. In an element, an entry that is there and one that is not, a deque
+// with room, an array inside a record or another array, in a loop, by a
+// function that gives the array on, and from another array. The leak check
+// counts what is kept, and the checks of regions what is read once they end.
+import std.console
+
+type Rows = {
+    names: Array[String]
+    at: Int
+}
+
+context Kept = {
+    name: String = "a text that the program keeps, number {1 + 1}"
+}
+
+type Node = {
+    name: String
+    next: Array[Node]
+}
+
+fn quiet() {}
+
+fn text(n: Int): String {
+    defer quiet()
+    "a text long enough to be on the heap, number {n}"
+}
+
+fn array(): Array[String] {
+    defer quiet()
+    [text(1), text(2)]
+}
+
+fn map(): Map[String, String] {
+    defer quiet()
+    ["a": text(1), "b": text(2), "c": text(3)]
+}
+
+fn deque(): Deque[String] {
+    defer quiet()
+    var out = Deque[String]()
+    for i in 0..3 {
+        out.push(text(i))
+    }
+    out
+}
+
+fn rows(): Rows {
+    defer quiet()
+    Rows { names: [text(1), text(2)], at: 1 }
+}
+
+fn nested(): Array[Array[String]] {
+    defer quiet()
+    [[text(1), text(2)], [text(3)]]
+}
+
+fn nodes(): Array[Node] {
+    defer quiet()
+    [Node { name: "a", next: [Node { name: "b", next: [] }] }]
+}
+
+fn given(): Array[String] {
+    defer quiet()
+    var all = array()
+    all[0] = Kept.name
+    all
+}
+
+fn element(): String {
+    var all = array()
+    all[0] = Kept.name
+    all.join(", ")
+}
+
+fn entry(): String {
+    var all = map()
+    all["a"] = Kept.name
+    "{all}"
+}
+
+fn added(): String {
+    var all = map()
+    all["d"] = Kept.name
+    "{all.length()} {all["d"]}"
+}
+
+fn pushed(): String {
+    var all = deque()
+    all.push(Kept.name)
+    "{all.length()} {all[3]}"
+}
+
+fn inside(): String {
+    var all = rows()
+    all.names[1] = Kept.name
+    "{all.at} {all.names}"
+}
+
+fn deeper(): String {
+    var all = nested()
+    all[0][1] = Kept.name
+    "{all}"
+}
+
+/// Two levels down, of what the caller made.
+fn below(n: Int): String {
+    var all = nested()
+    all[1].push(text(n))
+    var linked = nodes()
+    linked[0].next.push(Node { name: text(n), next: [] })
+    "{all[1].length()} {linked[0].next[1].name}"
+}
+
+fn turns(): Int {
+    var total = 0
+    for i in 0..5 {
+        var all = array()
+        all[i % 2] = Kept.name
+        total += all[0].length() + all[1].length()
+    }
+    total
+}
+
+fn between(): String {
+    let own = [Kept.name]
+    var all = array()
+    all[1] = own[0]
+    let last = all[1]
+    "{all.length()} {last}"
+}
+
+/// A record's own field is not in the region, and nothing changes for it.
+fn field(): String {
+    var all = rows()
+    all.names = [Kept.name]
+    "{all.at} {all.names}"
+}
+
+fn main() {
+    for _ in 0..2 {
+        console.println(element())
+        console.println(entry())
+        console.println(added())
+        console.println(pushed())
+        console.println(inside())
+        console.println(deeper())
+        console.println(below(9))
+        console.println("{turns()} {given().join(", ")}")
+        console.println(between())
+        console.println(field())
+    }
+}
+
+// expect-stdout: a text that the program keeps, number 2, a text long enough to be on the heap, number 2
+// expect-stdout: [a: a text that the program keeps, number 2, b: a text long enough to be on the heap, number 2, c: a text long enough to be on the heap, number 3]
+// expect-stdout: 4 some(a text that the program keeps, number 2)
+// expect-stdout: 4 a text that the program keeps, number 2
+// expect-stdout: 1 [a text long enough to be on the heap, number 1, a text that the program keeps, number 2]
+// expect-stdout: [[a text long enough to be on the heap, number 1, a text that the program keeps, number 2], [a text long enough to be on the heap, number 3]]
+// expect-stdout: 2 a text long enough to be on the heap, number 9
+// expect-stdout: 425 a text that the program keeps, number 2, a text long enough to be on the heap, number 2
+// expect-stdout: 2 a text that the program keeps, number 2
+// expect-stdout: 1 [a text that the program keeps, number 2]
+// expect-stdout: a text that the program keeps, number 2, a text long enough to be on the heap, number 2
+// expect-stdout: [a: a text that the program keeps, number 2, b: a text long enough to be on the heap, number 2, c: a text long enough to be on the heap, number 3]
+// expect-stdout: 4 some(a text that the program keeps, number 2)
+// expect-stdout: 4 a text that the program keeps, number 2
+// expect-stdout: 1 [a text long enough to be on the heap, number 1, a text that the program keeps, number 2]
+// expect-stdout: [[a text long enough to be on the heap, number 1, a text that the program keeps, number 2], [a text long enough to be on the heap, number 3]]
+// expect-stdout: 2 a text long enough to be on the heap, number 9
+// expect-stdout: 425 a text that the program keeps, number 2, a text long enough to be on the heap, number 2
+// expect-stdout: 2 a text that the program keeps, number 2
+// expect-stdout: 1 [a text that the program keeps, number 2]
+// expect-optimization: 33:5 region stays on the heap: what lets the result of `array` go stores in it a value that no region made: `all[0] = Kept.name` at 74:5
+// expect-optimization: 52:19 region goes in a region that the caller of `rows` gives

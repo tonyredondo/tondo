@@ -633,7 +633,7 @@ fn place(
     // the body of its version for `x86-64-v3`, are copied together, so that
     // the copy has that version too, or neither is.
     let mut barred = vec![false; count];
-    let copied = loop {
+    let mut copied = loop {
         let mut copied = vec![false; count];
         let mut changed = true;
         while changed {
@@ -692,7 +692,7 @@ fn place(
     });
     // The region of each call of a copy that lets its result go, by
     // statement.
-    let call_regions: Vec<crate::hash::FastMap<(u32, u32), u32>> = bodies
+    let mut call_regions: Vec<crate::hash::FastMap<(u32, u32), u32>> = bodies
         .iter()
         .enumerate()
         .map(|(index, body)| {
@@ -711,6 +711,11 @@ fn place(
                 .collect()
         })
         .collect();
+    // The calls of a copy that a copy does not make after all, as its caller
+    // stores in the result what no region made (`stored_in_result`); and
+    // where the first of those of each function does.
+    let mut refused: std::collections::HashSet<(usize, (u32, u32))> = std::collections::HashSet::new();
+    let mut stored: Vec<Option<crate::mir::By>> = vec![None; count];
     // Whether a copy's result is all its region's, from all and down.
     let mut whole = copied.clone();
     let mut own: Vec<Vec<((u32, u32), u32)>> = vec![Vec::new(); count];
@@ -773,7 +778,9 @@ fn place(
             .collect();
         let lets_go = |at: (u32, u32), callee: usize| whole[callee] && call_regions[index].contains_key(&at);
         let mut placed: Vec<bool> = regions.iter().map(Option::is_some).collect();
-        for (at, (why, by)) in holding(&flows[index], body, types, loans, sites, &mut placed, &lets_go) {
+        let calls: Vec<(u32, u32)> = call_regions[index].keys().copied().collect();
+        let (held, mut out) = holding_results(&flows[index], body, types, loans, sites, &mut placed, calls, &lets_go);
+        for (at, (why, by)) in held {
             outcome[at] = Outcome::Heap(why, Some(by));
         }
         own[index] = sites
@@ -782,13 +789,13 @@ fn place(
             .zip(&placed)
             .filter_map(|((site, region), placed)| region.filter(|_| *placed).map(|region| (site.at, region)))
             .collect();
-        if !copied[index] {
+        if !copied[index] && out.is_empty() {
             outcomes[index] = outcome;
             continue;
         }
         let gives = |at: (u32, u32), callee: usize| match taking.get(&(index, at)) {
             Some(true) => whole[callee] && call_regions[index].contains_key(&at),
-            Some(false) => whole[callee],
+            Some(false) => whole[callee] && !refused.contains(&(index, at)),
             None => false,
         };
         let mut placed: Vec<bool> = sites
@@ -800,10 +807,36 @@ fn place(
                 site.placed() && verdict.region && (!verdict.own || region.is_some()) && every_turn.is_none()
             })
             .collect();
-        for (at, (why, by)) in holding(&flows[index], body, types, loans, sites, &mut placed, &gives) {
-            if !verdicts[at].own {
-                outcome[at] = Outcome::Heap(why, Some(by));
+        let called = |at: (u32, u32)| match &body.blocks[at.0 as usize].stmts[at.1 as usize] {
+            Statement::Assign(_, rvalue, _) => match &**rvalue {
+                Rvalue::Call(Callee::Fn(id), _) => id.0 as usize,
+                _ => unreachable!("a call of the program's"),
+            },
+            _ => unreachable!("a call of the program's"),
+        };
+        if out.is_empty() {
+            let passed = flows[index].results.iter().map(|&(block, at, ..)| (block as u32, at as u32)).filter(|&at| {
+                taking.get(&(index, at)) == Some(&false) && copied[called(at)] && !refused.contains(&(index, at))
+            });
+            let calls = call_regions[index].keys().copied().chain(passed).collect();
+            let (held, more) = holding_results(&flows[index], body, types, loans, sites, &mut placed, calls, &gives);
+            for (at, (why, by)) in held {
+                if !verdicts[at].own {
+                    outcome[at] = Outcome::Heap(why, Some(by));
+                }
             }
+            out = more;
+        }
+        // Without those calls, as what they give is no longer a region's.
+        if !out.is_empty() {
+            for (at, by) in out {
+                stored[called(at)].get_or_insert(by);
+                call_regions[index].remove(&at);
+                refused.insert((index, at));
+            }
+            queued[index] = true;
+            pending.push(index);
+            continue;
         }
         outcomes[index] = outcome;
         copy_own[index] = sites
@@ -828,6 +861,42 @@ fn place(
                 if !std::mem::replace(&mut queued[call.caller], true) {
                     pending.push(call.caller);
                 }
+            }
+        }
+    }
+    // A copy that no call calls is not made: those that let its result go
+    // have no region for it, or store in it what no region made.
+    let mut needed = vec![false; count];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for index in (0..count).filter(|&index| copied[index]) {
+            let needs = summaries[index].calls.iter().any(|call| match call.taken {
+                Taken::Drops => call_regions[call.caller].contains_key(&call.at),
+                Taken::Passes => needed[call.caller] && !refused.contains(&(call.caller, call.at)),
+                Taken::Keeps(..) => false,
+            });
+            changed |= needs && !std::mem::replace(&mut needed[index], true);
+        }
+        for &(base, clone) in clones {
+            if copied[base] && copied[clone] && needed[base] != needed[clone] {
+                (needed[base], needed[clone]) = (true, true);
+                changed = true;
+            }
+        }
+    }
+    for index in 0..count {
+        if needed[index] || !std::mem::replace(&mut copied[index], false) {
+            continue;
+        }
+        let name = &bodies[index].name;
+        let why = match stored[index] {
+            Some(_) => format!("what lets the result of `{name}` go stores in it a value that no region made"),
+            None => format!("no call of `{name}` that lets it go has a region for it"),
+        };
+        for (outcome, verdict) in outcomes[index].iter_mut().zip(&judged[index]) {
+            if verdict.region && !verdict.own && matches!(outcome, Outcome::Stands | Outcome::EveryTurn(_)) {
+                *outcome = Outcome::Heap(why.clone(), stored[index]);
             }
         }
     }
@@ -863,7 +932,7 @@ fn place(
                         Some(&region) => Some(region),
                         None => continue,
                     },
-                    Some(false) if in_copy => None,
+                    Some(false) if in_copy && !refused.contains(&(of, position)) => None,
                     _ => continue,
                 };
                 *id = crate::hir::FnId(copy as u32);
@@ -1632,6 +1701,79 @@ fn elements_count(body: &Body, types: &Types, operand: &Operand) -> bool {
             TyKind::Array(element) | TyKind::Deque(element) if types.needs_drop(*element)))
 }
 
+/// Where the function stores, in what the result of a call `local` holds, a
+/// value that no region made: in an array or a map the callee put in the
+/// region it was given, which lets go of nothing it holds. A record's own
+/// fields are not in the region, and the function lets go of them.
+fn stored_in_result(
+    flow: &Flow,
+    body: &Body,
+    types: &Types,
+    inner: &[Inside],
+    made: &[bool],
+    local: Local,
+) -> Option<crate::mir::By> {
+    if inner.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<Ty> =
+        types.reach(body.locals[local.0 as usize]).into_iter().map(|part| types.repr(part)).collect();
+    parts.push(types.repr(body.locals[local.0 as usize]));
+    let elsewhere = |operand: &&Operand| {
+        let Operand::Copy(from) = operand else { return false };
+        let ty = body.place_ty(types, from);
+        types.needs_drop(ty) && !made[from.local.0 as usize] || holds_object(types, ty)
+    };
+    let changes = |inside: &&Inside| {
+        inside.around.iter().any(|ty| parts.contains(ty))
+            || inside.into.is_some_and(|into| parts.contains(&into)) && inside.written.iter().any(|&o| elsewhere(&o))
+    };
+    if !inner.iter().any(|inside| changes(&inside)) {
+        return None;
+    }
+    let holders = flow.holders(types, body, local, true);
+    let inside = inner.iter().filter(changes).find(|inside| holders[inside.local.0 as usize])?;
+    Some((inside.by, body.scopes.get(inside.at.0 as usize).copied().flatten()))
+}
+
+/// As `holding`, with the results of `calls`, which a region takes too: the
+/// places it may not take, and the calls whose result it may not.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn holding_results(
+    flow: &Flow,
+    body: &Body,
+    types: &Types,
+    loans: &[Vec<bool>],
+    sites: &[Site],
+    placed: &mut [bool],
+    calls: Vec<(u32, u32)>,
+    call_made: &dyn Fn((u32, u32), usize) -> bool,
+) -> (Vec<(usize, (String, crate::mir::By))>, Vec<((u32, u32), crate::mir::By)>) {
+    if calls.is_empty() {
+        return (holding(flow, body, types, loans, sites, placed, call_made), Vec::new());
+    }
+    let mut all: Vec<(Option<usize>, Site)> =
+        sites.iter().cloned().enumerate().map(|(index, site)| (Some(index), site)).collect();
+    all.extend(calls.into_iter().filter_map(|at| {
+        let Statement::Assign(place, _, span) = &body.blocks[at.0 as usize].stmts[at.1 as usize] else { return None };
+        Some((None, Site { local: place.local, span: *span, what: RESULT, at, refused: None }))
+    }));
+    all.sort_by_key(|(_, site)| site.at);
+    let (of, sites): (Vec<Option<usize>>, Vec<Site>) = all.into_iter().unzip();
+    let mut region: Vec<bool> = of.iter().map(|of| of.is_none_or(|of| placed[of])).collect();
+    let (mut places, mut results) = (Vec::new(), Vec::new());
+    for (at, (why, by)) in holding(flow, body, types, loans, &sites, &mut region, call_made) {
+        match of[at] {
+            Some(of) => {
+                placed[of] = false;
+                places.push((of, (why, by)));
+            }
+            None => results.push((sites[at].at, by)),
+        }
+    }
+    (places, results)
+}
+
 /// The places a region would take that hold a value it did not make, why,
 /// and where they take it, until none is left: a value of a region holds
 /// only values of a region, its own or one that outlives it, or values that
@@ -1698,6 +1840,14 @@ fn holding(
         for (at, site) in sites.iter().enumerate() {
             let (local, span) = (site.local, site.span);
             if !region[at] {
+                continue;
+            }
+            if site.result() {
+                if let Some(by) = stored_in_result(flow, body, types, &inner, &made, local) {
+                    region[at] = false;
+                    changed = true;
+                    found.push((at, (String::new(), by)));
+                }
                 continue;
             }
             // The locals that are the value: its copies, whole.
@@ -1989,7 +2139,7 @@ fn made(
                 next += 1;
             }
             let here = sites.get(next).filter(|site| site.at == at);
-            let taken = |local: Local| here.is_some_and(|site| site.local == local && region[next]);
+            let taken = |local: Local| here.is_some_and(|site| !site.result() && site.local == local && region[next]);
             // What may make a local hold an array of the heap: a change of
             // it, which copies it first when it is shared and may grow it,
             // unless a region grows it; and a write of one of its elements,
@@ -2086,12 +2236,14 @@ fn made(
                     };
                     // A place that makes a value on the heap, unless a
                     // region takes it, whatever its parts are.
-                    let site = here.is_some_and(|site| site.local == place.local);
+                    let site = here.is_some_and(|site| !site.result() && site.local == place.local);
                     let from_region = taken(place.local)
                         || !site
                             && match &**rvalue {
                                 Rvalue::Use(operand) => from(operand),
-                                Rvalue::Call(Callee::Fn(id), _) => call_made(at, id.0 as usize),
+                                Rvalue::Call(Callee::Fn(id), _) => {
+                                    call_made(at, id.0 as usize) && here.is_none_or(|_| region[next])
+                                }
                                 Rvalue::Aggregate(operands)
                                 | Rvalue::Variant(_, operands)
                                 | Rvalue::Array(operands, _) => operands.iter().all(from),
@@ -2148,7 +2300,12 @@ fn positioned(body: &Body) -> impl Iterator<Item = ((u32, u32), &Statement)> {
     })
 }
 
-/// A place that makes a value on the heap.
+/// What the site of a call's result says it is.
+const RESULT: &str = "the result ";
+
+/// A place that makes a value on the heap; or, for `holding` alone, a call
+/// whose result a region of the caller takes.
+#[derive(Clone)]
 struct Site {
     /// The local that holds the value.
     local: Local,
@@ -2165,6 +2322,10 @@ struct Site {
 impl Site {
     fn placed(&self) -> bool {
         self.refused.is_none()
+    }
+
+    fn result(&self) -> bool {
+        self.what == RESULT
     }
 }
 

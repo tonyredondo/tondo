@@ -17510,3 +17510,22 @@ binding of the element, where a `break` ended the body first: a `Sender` left
 in the array closed earlier by one way out than by the other. Each value made
 now keeps how many blocks were open around it, and a way out ends the blocks
 opened since before it lets go of that value, as code that goes on does.
+
+## What a call gives takes from its caller only what a region made
+
+`var all = names()` and then `all[0] = kept` lost the text `kept` in a release
+build. A function that returns what it made has a copy that puts it in a region
+of the caller, for the callers that let it go. The caller was asked whether it
+keeps the array, and not what it stores in it: a store in place left in the
+region a text that only the heap lets go of. A `push` that grew the array did
+not, as growing copies it to the heap, which is why it was seen late.
+
+The results that a region takes are now held to the rule of the places that a
+region takes, by the same reading of what is stored inside what holds them. A
+call whose result does not keep it calls the function as it is, on the heap, as
+do the others that hold what it gave. A record's own fields are not in a region,
+and a store in one asks nothing. A copy that no call calls is not made: there
+was one too of each function whose every result lives past its turn of a loop.
+
+- Copying the array to the heap at the first such store was not taken: the
+  store would have to ask, at each element written, where its array is.

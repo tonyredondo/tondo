@@ -1,0 +1,31 @@
+// A result that lives past the turn of the loop that calls for it, in an
+// array that a loop both grows and shrinks: no region of the caller may take
+// it, so the function that makes it is called as it is, and no copy of it is
+// made that nothing calls.
+import std.console
+
+fn quiet() {}
+
+fn text(n: Int): String {
+    defer quiet()
+    "a text long enough to be on the heap, number {n}"
+}
+
+fn open(turns: Int): String {
+    var all: Array[String] = []
+    for i in 0..turns {
+        if i % 3 == 2 {
+            _ = all.pop()
+            continue
+        }
+        all.push(text(i))
+    }
+    all.join(", ")
+}
+
+fn main() {
+    console.println(open(8))
+}
+
+// expect-stdout: a text long enough to be on the heap, number 0, a text long enough to be on the heap, number 3, a text long enough to be on the heap, number 6, a text long enough to be on the heap, number 7
+// expect-optimization: 11:5 region stays on the heap: no call of `text` that lets it go has a region for it
