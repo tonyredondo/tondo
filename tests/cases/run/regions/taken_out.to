@@ -1,0 +1,135 @@
+// What a collection gives as it changes: an element that `pop`, `popFront`
+// or `removeAt` takes out, an entry that `remove` takes or an `insert`
+// replaces. It is a part of the collection, as one that is read: a function
+// that returns it returned memory of its region, which had ended, and a text
+// of no region that was stored in it was lost. Returned, kept in what the
+// function was given, past the turn that made it, and stored in; from an
+// array, a deque, a map, a record's array and what a call gave.
+import std.console
+
+type Row = {
+    name: String
+    cells: Array[String]
+}
+
+fn quiet() {}
+
+fn told(n: Int): String {
+    "a text that a task of the program made, number {n}"
+}
+
+fn array(n: Int): Array[String] {
+    defer quiet()
+    ["a text long enough to be on the heap, number {n}", "another text long enough, number {n}"]
+}
+
+fn nested(n: Int): Array[Array[String]] {
+    defer quiet()
+    [array(n), array(n + 1)]
+}
+
+fn popped(n: Int): String {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    all.pop() ?? ""
+}
+
+fn removed(n: Int): String {
+    defer quiet()
+    var all = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    all.removeAt(0) ?? ""
+}
+
+fn poppedOfCall(n: Int): Array[String] {
+    defer quiet()
+    var all = nested(n)
+    all.pop() ?? []
+}
+
+fn front(n: Int): String {
+    defer quiet()
+    var all = Deque[String]()
+    all.push("{n} and a text long enough to be on the heap")
+    all.push("{n} and another text long enough")
+    all.popFront() ?? ""
+}
+
+fn entry(n: Int): Array[String] {
+    defer quiet()
+    var all = ["a": ["{n} and a text long enough to be on the heap"]]
+    all.remove("a") ?? []
+}
+
+fn replaced(n: Int): Array[String] {
+    defer quiet()
+    var all = ["a": ["{n} and a text long enough to be on the heap"]]
+    let before = all.insert("a", ["{n}"]) ?? []
+    before
+}
+
+fn field(n: Int): Array[String] {
+    defer quiet()
+    var rows = [
+        Row { name: "{n} is its name, long enough", cells: ["{n} is its cell, long enough"] },
+    ]
+    let last = rows.pop() ?? return []
+    last.cells
+}
+
+fn kept(all: mut Array[String], n: Int) {
+    defer quiet()
+    var own = ["{n} and a text long enough to be on the heap", "{n} and another text long enough"]
+    all[n] = own.pop() ?? ""
+}
+
+/// Past the turn of the loop that made it.
+fn turns(): String {
+    var last = ""
+    var rest: Array[String] = []
+    for i in 0..3 {
+        var all = [
+            "{i} and a text long enough to be on the heap",
+            "{i} and another text long enough",
+        ]
+        last = all.pop() ?? ""
+        rest = [all.pop() ?? ""]
+    }
+    "{last}, {rest[0]}"
+}
+
+fn stored(n: Int, name: String): Int {
+    defer quiet()
+    var all = nested(n)
+    var one = all.pop() ?? []
+    one[0] = name
+    var here = [["{n} and a text long enough to be on the heap"]]
+    var other = here.removeAt(0) ?? []
+    other[0] = name
+    one[0].length() + other[0].length()
+}
+
+/// Something to write over what a region that ended had.
+fn over(n: Int): Int {
+    array(n).length() + nested(n).length()
+}
+
+fn main() {
+    for i in 0..2 {
+        let job = spawn told(i)
+        let name = job.wait()
+        let (a, b, c) = (popped(i), removed(i), poppedOfCall(i))
+        let (d, e, f, g) = (front(i), entry(i), replaced(i), field(i))
+        var given = ["", ""]
+        kept(mut given, i)
+        console.println("{over(i)} {a}, {b}, {c}")
+        console.println("{over(i)} {d}, {e}, {f}, {g}")
+        console.println("{over(i)} {given} {turns()} {stored(i, name)}")
+    }
+}
+
+// expect-stdout: 4 0 and another text long enough, 0 and a text long enough to be on the heap, [a text long enough to be on the heap, number 1, another text long enough, number 1]
+// expect-stdout: 4 0 and a text long enough to be on the heap, [0 and a text long enough to be on the heap], [0 and a text long enough to be on the heap], [0 is its cell, long enough]
+// expect-stdout: 4 [0 and another text long enough, ] 2 and another text long enough, 2 and a text long enough to be on the heap 96
+// expect-stdout: 4 1 and another text long enough, 1 and a text long enough to be on the heap, [a text long enough to be on the heap, number 2, another text long enough, number 2]
+// expect-stdout: 4 1 and a text long enough to be on the heap, [1 and a text long enough to be on the heap], [1 and a text long enough to be on the heap], [1 is its cell, long enough]
+// expect-stdout: 4 [, 1 and another text long enough] 2 and another text long enough, 2 and a text long enough to be on the heap 96

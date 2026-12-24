@@ -17679,3 +17679,19 @@ only read, or whose numbers change, stays in the region.
   same argument: a record, or an element, may hold an array of a region and a
   text of the heap. Nor once it is changed, as an element copied out is shared,
   and its change copies it to the heap.
+
+## What a collection gives as it changes is a part of it
+
+A function that ended with `all.pop() ?? ""`, with `all` its own array, returned
+a text whose memory its region had given back: a release build read there what
+was written after, and printed a wrong answer with no fault. The flow that says
+what each place may hold followed what a `push` or an `insert` puts in a
+collection, and nothing of what `pop`, `popFront`, `removeAt`, a map's `remove`
+or the value an `insert` replaces takes out. So the array was seen to stay in
+the function, and its texts with it.
+
+What a change of a collection gives is a part of the collection now, as what an
+index reads. What may outlive the region is made on the heap, as it was for the
+rest: an element read, a slice, a pattern, a loop, an iterator. Each of those
+ways was tried by returning what it gives, and none other had the gap; the
+operations that carry nothing to what they give make it anew.

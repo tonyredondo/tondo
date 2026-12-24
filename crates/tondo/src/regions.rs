@@ -2750,6 +2750,9 @@ impl Flow {
                                 .collect();
                             (How::Whole, passed)
                         }
+                        // What a collection takes in, and what it gives: the
+                        // element a `pop` takes out or a value replaced, a
+                        // part of it as one that is read.
                         Rvalue::Mutate(_, target, operands, ..) => {
                             transfers.push(Transfer {
                                 into: target.local,
@@ -2758,7 +2761,7 @@ impl Flow {
                                 from: copies(operands),
                                 variant: None,
                             });
-                            continue;
+                            (How::Whole, vec![(target.local, true, None)])
                         }
                         // A slice written in place puts the elements of
                         // what it is given in what it names, as growing does.

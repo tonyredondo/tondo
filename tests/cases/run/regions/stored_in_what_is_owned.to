@@ -291,6 +291,18 @@ fn swapped(given: Array[String]): Int {
     mine[0].length()
 }
 
+/// An array that an element held, taken out with it, whose text is of the
+/// heap where the array may be of a region.
+fn popped(given: Array[Named]): Int {
+    defer quiet()
+    var mine = given
+    let last = mine.pop() ?? return 0
+    let Named { name: text, names } = last
+    var all = names
+    all[0] = text
+    all[0].length()
+}
+
 /// An element copied out, changed and put back: the change copied it to the
 /// heap, whatever counts in it.
 fn putBack(given: Array[Array[Int]], n: Int): Int {
@@ -393,6 +405,7 @@ fn main() {
         tell.send("a text sent to the task, number {i}")
         console.println("{received(array(i), heard)} {inItself(trees(i))}")
         console.println("{putBack(cells(i), i)}")
+        console.println("{popped([Named { name, names: array(i) }])}")
         let (renew, atRenew) = channel[Int]()
         console.println("{renewed(table(i, renew), name)} {atRenew.isClosed()}")
         console.println("{inTurns(rows(i), name)} {entries(listed(i), name)}")
@@ -430,6 +443,7 @@ fn main() {
 // expect-stdout: 48 34
 // expect-stdout: 33 4
 // expect-stdout: 5
+// expect-stdout: 48
 // expect-stdout: 2 true
 // expect-stdout: 5 2
 // expect-stdout: 51
@@ -451,6 +465,7 @@ fn main() {
 // expect-stdout: 48 34
 // expect-stdout: 33 4
 // expect-stdout: 5
+// expect-stdout: 48
 // expect-stdout: 2 true
 // expect-stdout: 5 2
 // expect-stdout: 51
