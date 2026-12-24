@@ -18077,9 +18077,8 @@ on as a text that no reader takes.
 `flush` passes on a document half written, which is what a stream that shows
 something as it grows needs, and after a whole one another may start, so a
 stream of documents one after another, each flushed, is still written with
-one writer. Nothing goes between them: `1` and then `1` read as `11`, unless
-the program parts them. Two with no `flush` between them are refused:
-nothing says that the second was meant. A writer with no stream has nowhere to pass its text
+one writer. Two with no `flush` between them are refused: nothing says that
+the second was meant. A writer with no stream has nowhere to pass its text
 on, so its `flush` leaves it for `finish`, which gave the end of the
 document alone.
 
@@ -18133,3 +18132,18 @@ takes the place of a file leaves no file of that name.
 A tar with no hard links costs what it did to read, as the paths are looked
 at only when one asks for them; to extract, 0.8% more instructions over two
 thousand small files.
+
+## A space parts two documents of a JSON stream that would read as one
+
+Decision 517. Documents written one after another by one writer, each
+flushed, had nothing between them, so `1` and `1` gave `11`, and `1.5` twice
+a text that is not JSON, with success. A space goes before one that follows a
+number, `true`, `false` or `null`, in the ordinary writer and in the canonical
+one. It goes whatever the next begins with, as the end of the one before says
+enough, and is looked at only where a document begins, so that no value inside
+one pays for it. After an object, an array or a text nothing goes: they end by
+themselves, and their streams keep the bytes they had.
+
+A line for each document is still the program's to write, as is what parts one
+`encodeTo` from another or from bytes of its own: each is a writer that does
+not see what the stream took before.

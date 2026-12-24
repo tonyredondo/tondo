@@ -131,6 +131,28 @@ fn main() {
     kept.bool(true)
     console.println("kept: {said(kept.finish())}")
 
+    // Numbers and words one after another stay apart; the rest needs nothing.
+    for canonical in [false, true] {
+        let several = io.Buffer()
+        let row = json.writerTo(several.writer(), canonical: canonical)
+        for kind in [0, 0, 1, 2, 2, 3, 0, 4, 3, 1, 1, 0, 0] {
+            match kind {
+                0 => row.int(1)
+                1 => row.bool(true)
+                2 => row.string("a")
+                3 => {
+                    row.beginArray()
+                    row.endArray()
+                }
+                _ => row.float(1.5)
+            }
+            assert(row.flush().isOk())
+        }
+        let text = String.fromBytes(several.bytes()).expect("it is UTF-8")
+        let values = json.parseAll(text).expect("it is JSON")
+        console.println("{text} {values.length()}")
+    }
+
     console.println("encode: {said(json.encode(Half { n: 1 }))}")
     console.println("encode: {said(json.encode(Nothing { n: 1 }))}")
     console.println("encodeTo: {passed(json.encodeTo(Half { n: 1 }, io.Buffer().writer()))}")
@@ -164,6 +186,8 @@ fn main() {
 // expect-stdout: kept: ok
 // expect-stdout: kept: ok `[1,2]`
 // expect-stdout: kept: ok `true`
+// expect-stdout: 1 1 true "a""a"[]1 1.5 []true true 1 1 13
+// expect-stdout: 1 1 true "a""a"[]1 1.5 []true true 1 1 13
 // expect-stdout: encode: Syntax: write one complete JSON value before finishing
 // expect-stdout: encode: Syntax: write one complete JSON value before finishing
 // expect-stdout: encodeTo: Syntax: write one complete JSON value before finishing

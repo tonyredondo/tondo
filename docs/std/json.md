@@ -895,8 +895,10 @@ pub fn Writer.flush(self): !JsonError
 Passes on to the stream what is pending, though the document is half
 written, and reports the first error, of what was written or of the
 stream, which keeps what it already took. After a whole document another
-may start. In canonical mode the document must be whole, and is checked
-before any bytes are sent. Without a stream the text stays for `finish`.
+may start, with a space before it when the one that ended is a number,
+`true`, `false` or `null`. In canonical mode the document must be whole,
+and is checked before any bytes are sent. Without a stream the text stays
+for `finish`.
 
 ### Values
 

@@ -3999,7 +3999,8 @@ Lectura y escritura por eventos:
   `Syntax` en `finish` o `flush`; lo que un stream ya recibió no se retira.
   `finish` rechaza también un documento vacío o a medias. `flush` entrega lo
   escrito aunque el documento esté a medias, salvo con `canonical`, y tras un
-  documento completo puede empezar otro. Fuera de `canonical` no se buscan
+  documento completo puede empezar otro, con un espacio delante si el anterior
+  es un número, `true`, `false` o `null`. Fuera de `canonical` no se buscan
   nombres repetidos.
 - `encode` y `encodeTo` dan ese mismo error cuando un `Encode` escribe sus
   eventos en un orden que no es JSON.

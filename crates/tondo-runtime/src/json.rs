@@ -1044,6 +1044,9 @@ enum Document {
     Begun,
     /// Its stream took it whole: another may follow, or none.
     Delivered,
+    /// As `Delivered`, and it ended in a number or a word, which what follows
+    /// would go on.
+    DeliveredBare,
 }
 
 struct Writer {
@@ -1209,7 +1212,17 @@ impl Writer {
             Some(open) if !open.object => self.before_member(),
             Some(_) => self.syntax("write a JSON object key before its value"),
             None if self.document == Document::Begun => self.syntax("write only one top-level JSON value"),
-            None => self.document = Document::Begun,
+            None => {
+                self.after_a_document();
+                self.document = Document::Begun;
+            }
+        }
+    }
+
+    /// Parts two documents that would read as one, as `1` and `2`.
+    fn after_a_document(&mut self) {
+        if self.document == Document::DeliveredBare {
+            self.out.push(' ');
         }
     }
 
@@ -1404,10 +1417,18 @@ impl Writer {
                     }
                 }
             }
+            self.after_a_document();
             emit(&root, &mut self.out);
+            self.document = Document::Begun;
         }
         if self.open.is_empty() && self.document == Document::Begun {
-            self.document = if streamed { Document::Delivered } else { Document::Unwritten };
+            // With nothing here, its end went out as it was written.
+            let bare = self.out.as_bytes().last().is_none_or(u8::is_ascii_alphanumeric);
+            self.document = match streamed {
+                false => Document::Unwritten,
+                true if bare => Document::DeliveredBare,
+                true => Document::Delivered,
+            };
         }
     }
 }
