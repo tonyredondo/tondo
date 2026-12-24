@@ -613,8 +613,11 @@ pub(crate) mod checked {
         let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
         // 64 TiB is two thousand million chunks, close to an hour of
         // regions at the microsecond each costs checked; the system may give
-        // less, as an emulator's.
-        for size in [1usize << 46, 1 << 44, 1 << 40, 1 << 36, 1 << 32] {
+        // less, as an emulator's. macOS takes time to end a process by the
+        // size of the area, 0.13 s with 64 TiB and 0.01 with 4, which are 268
+        // million of its chunks.
+        let most = if cfg!(target_os = "macos") { 1usize << 42 } else { 1 << 46 };
+        for size in [most, 1 << 44, 1 << 40, 1 << 36, 1 << 32].into_iter().filter(|&size| size <= most) {
             let at = unsafe { libc::mmap(std::ptr::null_mut(), size, libc::PROT_NONE, flags, -1, 0) };
             if at != libc::MAP_FAILED {
                 PAGE.store(page, Ordering::Relaxed);
