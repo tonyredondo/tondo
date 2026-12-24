@@ -224,6 +224,11 @@ jobs:
       - run: cargo test -p tondo --test cases -- cases projects
         env:
           TONDO_CASES_TWICE: 1
+      # Each case with the runtime's checks of its heap, its regions, its
+      # scheduler and the order of its locks, which CI leaves to the night.
+      - run: cargo test -p tondo --test cases cases
+        env:
+          TONDO_CASES_CHECKS: 1
 
   # The models of the runtime, in every order of their steps, with TLC as
   # `std.model` checks them, and random formulas both must judge the same.
@@ -416,3 +421,7 @@ jobs:
       - run: cargo test -p tondo --test cases cases
         env:
           TONDO_CASES_LIVE: 1
+      # With the runtime's checks, whose system calls are macOS's own here.
+      - run: cargo test -p tondo --test cases cases
+        env:
+          TONDO_CASES_CHECKS: 1
