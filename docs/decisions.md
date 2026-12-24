@@ -18249,6 +18249,13 @@ the order they came in.
 - A queue of buffers, with a thread that writes them, was not taken: it needs
   a bound of its own, and a program that prints and ends would pay a thread.
 
+Not standing still behind a reader has its price, in medians of five runs on a
+quiet machine that count the program and not the system: a print does 27
+instructions more, of some 256, in up to 2.3% more cycles; a line and its
+`console.flush()` 12.5% more in 138 more cycles, 18% to `/dev/null` and 14% to
+a file; a line on the errors 4% more in 3% more cycles; and one on each, in
+turn, up to 12.6% more in 13.5% more cycles.
+
 `what_is_printed_while_the_output_waits_comes_after_it` and
 `tasks_that_print_while_nobody_reads_wait_with_the_buffer_full` hold it over a
 full pipe, and `a_region_let_go_as_garbage_holds_up_no_quit` the garbage;
