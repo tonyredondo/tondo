@@ -1,0 +1,77 @@
+// A `match` with an arm that takes a part that is not `Copy` takes the whole
+// value, so what a `ref` binding of another arm observes is the match's own:
+// the binding matched on is empty, and that arm may give it a value again, as
+// a state that goes to the next one does.
+import std.console
+
+type Parcel = {
+    label: String
+    alive: Sender[Unit]
+}
+
+type Own = {
+    parcel: Parcel
+    n: Int
+}
+
+enum State {
+    Step(Parcel, Int)
+    Last(Parcel)
+}
+
+fn packed(label: String): (Parcel, Receiver[Unit]) {
+    let (alive, ends) = channel[Unit](1)
+    (Parcel { label: "the parcel of {label}", alive }, ends)
+}
+
+fn run(start: State, last: Parcel): Parcel {
+    var state = start
+    var rest = [last]
+    for {
+        match state {
+            Step(ref p, n) => {
+                state = match rest.pop() {
+                    some(next) => State.Last(next)
+                    none => panic("none left")
+                }
+                console.println("{p.label}, step {n}")
+            }
+            Last(p) => return p
+        }
+    }
+}
+
+fn swapped(start: Own, next: Own): String {
+    var own = start
+    match own {
+        Own { n: 0, parcel } => parcel.label
+        Own { parcel: ref p, .. } => {
+            own = next
+            "{p.label}, then {own.parcel.label}"
+        }
+    }
+}
+
+fn main() {
+    let (one, ends) = packed("one")
+    let (two, others) = packed("two")
+    {
+        let end = run(State.Step(one, 3), two)
+        console.println("{end.label}: {ends.isClosed()} {others.isClosed()}")
+    }
+    console.println("{ends.isClosed()} {others.isClosed()}")
+    for n in 0..2 {
+        let (first, firsts) = packed("first")
+        let (second, seconds) = packed("second")
+        console.println(swapped(Own { parcel: first, n }, Own { parcel: second, n: 9 }))
+        console.println("{firsts.isClosed()} {seconds.isClosed()}")
+    }
+}
+
+// expect-stdout: the parcel of one, step 3
+// expect-stdout: the parcel of two: true false
+// expect-stdout: true true
+// expect-stdout: the parcel of first
+// expect-stdout: true true
+// expect-stdout: the parcel of first, then the parcel of second
+// expect-stdout: true true

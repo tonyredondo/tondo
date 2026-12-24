@@ -1,0 +1,140 @@
+// While an arm runs, its `ref` bindings observe what the match looks at, so
+// neither the arm nor a match inside it changes that, a part of it or what
+// holds it, nor gives it away.
+type Parcel = {
+    label: String
+    alive: Sender[Unit]
+}
+
+type Own = {
+    parcel: Parcel
+    n: Int
+}
+
+fn become(p: var Parcel, next: Parcel): Bool {
+    p = next
+    false
+}
+
+fn body(start: Own, next: Parcel): String {
+    var own = start
+    match own {
+        Own { parcel: ref p, .. } => {
+            _ = become(var own.parcel, next)
+            p.label
+        }
+    }
+}
+
+fn guarded(start: Own, next: Parcel): String {
+    var own = start
+    match own {
+        Own { parcel: ref p, .. } => match p {
+            Parcel { label: "x", .. } => "x"
+            Parcel { .. } if become(var own.parcel, next) => "no"
+            Parcel { label, .. } => label
+        }
+    }
+}
+
+fn element(start: Array[(Int, Int)]): Int {
+    var all = start
+    match all[0] {
+        (ref n, 1) => {
+            all.clear()
+            n
+        }
+        (n, _) => n
+    }
+}
+
+fn eat(own: Own): Int {
+    own.n
+}
+
+fn given(own: Own): Int {
+    match own {
+        Own { parcel: ref p, .. } => eat(own) + p.label.length()
+    }
+}
+
+fn givenLater(own: Own): Int {
+    match own {
+        Own { n: 0, .. } => eat(own)
+        Own { parcel: ref p, .. } => p.label.length()
+    }
+}
+
+// Each match has its own: the outer observes, and the inner takes what it
+// looks at.
+fn nested(start: Own, other: Own, next: Parcel): String {
+    var own = start
+    var beside = other
+    match own {
+        Own { parcel: ref p, .. } => match beside {
+            Own { n: 0, parcel } => parcel.label
+            Own { parcel: ref q, .. } => {
+                beside = Own { parcel: next, n: 1 }
+                own.n = 2
+                "{p.label} {q.label}"
+            }
+        }
+    }
+}
+
+// A match that takes what it looks at lets its arm change that, but not what
+// the loop around it observes.
+fn looped(start: Array[Parcel], next: Array[Parcel]): String {
+    var all = start
+    for ref x in all {
+        match all {
+            [first] => return first.label
+            [ref a, ..] => {
+                all = next
+                return "{a.label} {x.label}"
+            }
+            _ => return ""
+        }
+    }
+    ""
+}
+
+// Both only observe: it is said once.
+fn twice(start: Own): Int {
+    var own = start
+    match own {
+        Own { parcel: ref p, .. } => match own {
+            Own { parcel: ref q, .. } => {
+                own.n = 2
+                p.label.length() + q.label.length()
+            }
+        }
+    }
+}
+
+// An arm that borrows nothing may change it, and so may one that borrows, of
+// anything else; it may read it too.
+fn allowed(start: Own, next: Parcel): String {
+    var own = start
+    var seen = 0
+    match own {
+        Own { n: 0, .. } => {
+            _ = become(var own.parcel, next)
+            "changed"
+        }
+        Own { parcel: ref p, .. } => {
+            seen += own.n
+            "{p.label} {seen}"
+        }
+    }
+}
+
+fn main() {}
+
+// expect-error: E1401 `own` is lent to the `ref` bindings of the arm until it ends, so it cannot be given away inside it: give it away after the `match`
+// expect-error: E1403 `own` is lent to the `ref` bindings of the arm until it ends, so it cannot change inside it: change it after the `match`
+// expect-error: E1403 `own` is lent to the `ref` bindings of the arm until it ends, so it cannot change inside it: change it after the `match`
+// expect-error: E1403 `all[..]` is lent to the `ref` bindings of the arm until it ends, so it cannot change inside it: change it after the `match`
+// expect-error: E1403 `own` is lent to the `ref` bindings of the arm until it ends, so it cannot change inside it: change it after the `match`
+// expect-error: E1403 `all` is lent to the `ref` bindings of the loop until it ends, so it cannot change inside it
+// expect-error: E1403 `own` is lent to the `ref` bindings of the arm until it ends, so it cannot change inside it: change it after the `match`

@@ -17573,6 +17573,14 @@ A `match` may also look at a value with no place of its own, as `match { own.nam
 value, and one may change or give away what it was read from. So it is copied
 then, a count for one on the heap, and only then.
 
+An arm with a `ref` binding observes what its match looks at until it ends, and
+14.1 says that it cannot change meanwhile, which the checker did not hold. A
+`ref p` to a part that is not `Copy`, replaced in the arm's body or in the guard
+of a match inside it, had two owners. Such a change is `E1403` now, and its
+message says to make it after the `match`. An arm that borrows nothing may
+change what was looked at, as an arm of a state that goes to the next one does.
+Giving it away while a `ref` binding observes it is `E1401` in the same way.
+
 The checker forgot what a guard gives away as well: every arm began with what
 was there before any guard ran. `1 if big(own)` and then `own.name`, or
 `1 if huge(own)`, compiled, and read or gave a value that was gone. An arm

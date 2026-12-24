@@ -146,8 +146,9 @@ struct Checker<'a> {
     /// What each open block that a panic or a deadline may stop, and go on
     /// after, has given away so far.
     caught: Vec<HashSet<Origin>>,
-    /// What each `match` whose guard is read looks at where it is.
-    matched: Vec<Origin>,
+    /// What each `match` looks at where it is, while a guard of it is read or
+    /// an arm whose `ref` bindings observe it, and whether it is an arm.
+    matched: Vec<(Origin, bool)>,
     moves: HashSet<(LocalId, Span)>,
     /// Inside the operations of a `select`, which take their values only in
     /// the arm that wins: such moves are not recorded for lowering.
@@ -198,9 +199,17 @@ impl Checker<'_> {
 
     /// Notes that the value of `origin` moves at `span`.
     fn give_away(&mut self, flow: &mut Flow, origin: Origin, span: Span) {
-        // No guard gives away what its `match` looks at (14.1).
-        if self.matched.contains(&origin) {
+        // What a `match` looks at stays while its guards run, and while an
+        // arm observes a part of it (14.1).
+        if let Some(&(_, arm)) = self.matched.iter().find(|(looked_at, _)| *looked_at == origin) {
             let name = self.name(origin);
+            if arm {
+                let message = format!(
+                    "`{name}` is lent to the `ref` bindings of the arm until it ends, so it cannot be given away inside it: give it away after the `match`"
+                );
+                self.error("E1401", span, message);
+                return;
+            }
             let copy = match self.types.kind(self.origin_ty(origin)) {
                 TyKind::Handle(Handle::Sender, _) => format!("pass `{name}.copy()` here"),
                 _ => "give the guard a copy of what it needs".into(),
@@ -380,29 +389,12 @@ impl Checker<'_> {
 
     /// Whether a pattern binds a part that is not `Copy`, taking it.
     fn takes(&self, pattern: &Pattern) -> bool {
-        match &pattern.kind {
-            PatKind::Binding(local) => self.owns(*local),
-            PatKind::Fields(items) | PatKind::Variant(_, items) => items.iter().any(|p| self.takes(p)),
-            PatKind::Array { items, rest } => {
-                items.iter().any(|p| self.takes(p)) || matches!(rest, Some(Some(local)) if self.owns(*local))
-            }
-            PatKind::Newtype(inner) => self.takes(inner),
-            PatKind::Wildcard | PatKind::Literal(_) | PatKind::Or(_) => false,
-        }
+        pattern.binds(&|local| self.owns(local))
     }
 
     /// Whether a pattern has `ref` bindings.
     fn borrows(&self, pattern: &Pattern) -> bool {
-        match &pattern.kind {
-            PatKind::Binding(local) => self.params[local.0 as usize].is_some(),
-            PatKind::Fields(items) | PatKind::Variant(_, items) => items.iter().any(|p| self.borrows(p)),
-            PatKind::Array { items, rest } => {
-                items.iter().any(|p| self.borrows(p))
-                    || matches!(rest, Some(Some(local)) if self.params[local.0 as usize].is_some())
-            }
-            PatKind::Newtype(inner) => self.borrows(inner),
-            PatKind::Wildcard | PatKind::Literal(_) | PatKind::Or(_) => false,
-        }
+        pattern.binds(&|local| self.params[local.0 as usize].is_some())
     }
 
     /// Whether a pattern binding takes its part: it is not a loan and its
@@ -740,7 +732,7 @@ impl Checker<'_> {
                         Some(guard) => {
                             // Of the arms after it, some may be tried once
                             // the guard ran, with what it gave away gone.
-                            self.matched.extend(looked_at);
+                            self.matched.extend(looked_at.map(|origin| (origin, false)));
                             let ran = self.consume(guard, arm_flow);
                             self.matched.truncate(outer);
                             flow = merge(Some(flow), ran.clone()).unwrap_or_default();
@@ -748,7 +740,11 @@ impl Checker<'_> {
                         }
                         None => Some(arm_flow),
                     };
+                    if self.borrows(&arm.pattern) {
+                        self.matched.extend(looked_at.map(|origin| (origin, true)));
+                    }
                     end = end.and_then(|f| self.consume(&arm.body, f));
+                    self.matched.truncate(outer);
                     out = merge(out, end);
                 }
                 out

@@ -2330,7 +2330,8 @@ impl<'a> Checker<'a> {
 
     /// Reports a use of a place that is lent: any use of a collection that
     /// the bindings of a `for` borrow exclusively (13.3), a change of one that
-    /// they observe, and a change of what a `match` looks at, in a guard.
+    /// they observe, and a change of what a `match` looks at, in a guard or,
+    /// once the `match` is read, in an arm whose `ref` bindings observe it.
     pub(super) fn lent_error(&mut self, name: &str, to: LentTo, span: Span) {
         let message = match to {
             LentTo::LoopAlone => format!(
@@ -2341,6 +2342,7 @@ impl<'a> Checker<'a> {
                     "`{name}` is lent to the `ref` bindings of the loop until it ends, so it cannot change inside it"
                 )
             }
+            LentTo::Arm(of) => return self.arm_changes.push((of, name.to_string(), span)),
             LentTo::Match => format!(
                 "the `match` looks at `{name}` until it chooses an arm, so a guard cannot change it: change it in the arm's body, or have the guard work on a copy"
             ),

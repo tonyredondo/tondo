@@ -106,6 +106,7 @@ fn check_with<'a>(
         trait_names: HashMap::new(),
         dropped_calls: Vec::new(),
         tuple_waits: HashSet::new(),
+        arm_changes: Vec::new(),
         impls: Vec::new(),
         impl_heads: HashMap::new(),
         heads_indexed: 0,
@@ -958,6 +959,9 @@ struct Checker<'a> {
     /// The `wait()`s of tuples of tasks that can fail, by where they are
     /// written: E1621 when one is used as one result.
     tuple_waits: HashSet<Span>,
+    /// The changes of what a `match` looks at, by where it is, in arms with
+    /// `ref` bindings: wrong unless another arm has the `match` take it.
+    arm_changes: Vec<(u32, String, Span)>,
     impls: Vec<ImplDef>,
     /// The `impl`s of each trait by the head of the type they are for, a
     /// type parameter's as `None`, so that asking whether a type has a
@@ -1504,6 +1508,10 @@ fn loan_kind(pattern: &ast::Pattern) -> Option<bool> {
 /// What a place is lent to, the one that refuses most last.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum LentTo {
+    /// The `ref` bindings of a `match`'s arm, while it runs (14.1), if the
+    /// `match`, by where it is, only observes it. The others refuse always,
+    /// so they go before it.
+    Arm(u32),
     /// The `ref` bindings of a `for` (13.3), whose collection does not change.
     Loop,
     /// The `match` whose guard is checked, until it chooses an arm (14.1).

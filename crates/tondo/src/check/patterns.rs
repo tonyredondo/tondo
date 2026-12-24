@@ -229,6 +229,10 @@ impl<'a> Checker<'a> {
                 cx.lent.truncate(lent);
                 self.coerce(guard, Ty::BOOL)
             });
+            let lent = cx.lent.len();
+            if loan_kind(&arm.pattern).is_some() {
+                cx.lent.extend(looked_at.clone().map(|place| (place, LentTo::Arm(span.start))));
+            }
             let body = match &arm.body {
                 ast::ArmBody::Expr(body) if result.is_none() && empty_literal(body) => {
                     later.push(out.len());
@@ -236,12 +240,27 @@ impl<'a> Checker<'a> {
                 }
                 _ => self.arm_body(cx, &arm.body, &mut result, arms_want),
             };
+            cx.lent.truncate(lent);
             cx.diverged = outer;
             cx.scopes.close();
             out.push(hir::Arm { pattern, guard, body });
         }
         for index in later {
             out[index].body = self.arm_body(cx, &arms[index].body, &mut result, arms_want);
+        }
+        // An arm that takes a part that is not `Copy` has the `match` take the
+        // whole: what a `ref` observes is its own then (14.1).
+        let owns = |local: LocalId| {
+            cx.params[local.0 as usize].is_none() && !self.types.is_copy(cx.locals[local.0 as usize].ty)
+        };
+        let takes = out.iter().any(|arm| arm.pattern.binds(&owns));
+        for (_, name, at) in self.arm_changes.extract_if(.., |(of, ..)| *of == span.start) {
+            if !takes {
+                let message = format!(
+                    "`{name}` is lent to the `ref` bindings of the arm until it ends, so it cannot change inside it: change it after the `match`"
+                );
+                self.diags.error("E1403", at, message);
+            }
         }
         // Each alternative of an arm is a row of its own.
         let checked: Vec<(&hir::Pattern, bool)> = out

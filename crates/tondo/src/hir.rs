@@ -1019,6 +1019,21 @@ pub struct Pattern {
     pub span: Span,
 }
 
+impl Pattern {
+    /// Whether some binding of the pattern is as `asked`.
+    pub fn binds(&self, asked: &dyn Fn(LocalId) -> bool) -> bool {
+        match &self.kind {
+            PatKind::Binding(local) => asked(*local),
+            PatKind::Fields(items) | PatKind::Variant(_, items) => items.iter().any(|item| item.binds(asked)),
+            PatKind::Array { items, rest } => {
+                items.iter().any(|item| item.binds(asked)) || matches!(rest, Some(Some(local)) if asked(*local))
+            }
+            PatKind::Newtype(inner) => inner.binds(asked),
+            PatKind::Wildcard | PatKind::Literal(_) | PatKind::Or(_) => false,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum PatKind {
     Wildcard,
