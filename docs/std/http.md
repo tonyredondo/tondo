@@ -2486,9 +2486,10 @@ client sends. A client that goes away
 before its reply cancels the task that answers it: the handler stops at
 its next wait and runs its `defer`s. `Interrupt` (Ctrl-C) or `Terminate`
 first drains the server, as `Server.stop(grace)` does, and then ends
-the program as it would have; a second one ends it at once. It is
-`start` and then `Server.wait`, which a program that needs to know its
-port, or that it listens, calls itself.
+the program as it would have; a second one ends it at once, unless it
+comes within 200 milliseconds of the first, as the two that `timeout`
+sends, which ask once. It is `start` and then `Server.wait`, which a
+program that needs to know its port, or that it listens, calls itself.
 
 #### App.start
 
@@ -2638,9 +2639,11 @@ pub fn Server.wait(self, grace: time.Duration = time.seconds(30))
 Waits until the server stops, as when another task calls `stop`. The
 first `Interrupt` (Ctrl-C) or `Terminate` meanwhile drains it, as
 `stop(grace)` does, and then ends the program as that signal would have;
-a second one ends it at once. A task cancelled while it waits stops the
-server. Before `wait`, a signal does what it does without it: `listen`
-is `start` and then `wait`, with nothing between.
+a second one ends it at once, unless it comes within 200 milliseconds of
+the first, as the two that `timeout` sends, which ask once. A task
+cancelled while it waits stops the server. Before `wait`, a signal does
+what it does without it: `listen` is `start` and then `wait`, with
+nothing between.
 
 ```tondo
 import std.console

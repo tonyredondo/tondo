@@ -1,0 +1,48 @@
+// Two signals that come together, as those `timeout` sends to the program and
+// then to its group, ask it once to end: the server drains, the handler under
+// way answers and the cleanups run (standard library 20.1). With one worker,
+// the task started just before `wait` runs once `wait` listens for them.
+
+import std.console
+import std.env
+import std.http
+import std.process
+import std.time
+
+fn main(): !http.HttpError {
+    defer {
+        console.println("cleaned")
+    }
+    let (answering, began) = channel[Unit](1)
+    let (signalled, both) = channel[Unit](1)
+    var app = http.App()
+    app.get(
+        "/",
+        (_) {
+            answering.send(())
+            _ = both.receive()
+            console.println("answered after the signals")
+            http.Reply.text("finished")
+        },
+    )
+    let server = app.start()?
+    spawn detached ask(server.url())
+    _ = began.receive()
+    spawn detached stop(signalled)
+    server.wait(grace: time.minutes(10))
+}
+
+fn ask(url: String) {
+    _ = http.get(url)
+}
+
+fn stop(signalled: Sender[Unit]) {
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    signalled.send(())
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-stdout: answered after the signals
+// expect-stdout: cleaned
+// expect-exit: 143

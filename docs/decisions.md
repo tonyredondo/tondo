@@ -18027,6 +18027,39 @@ the one it came with or that of the bytes given on: a `Content-Length`
 changed by a middleware cut a body that was still arriving. Cookies sent in
 several headers, as HTTP/2 does, go on in one, joined by `; `.
 
+## Two signals of one request to end
+
+Decision 515. A server drains at the first `Interrupt` or `Terminate`, and a
+second one ends the program at once, for a person who will not wait. But
+`timeout` sends two for one request: it signals the program and then its
+group, which the program is in, microseconds apart. With the second taken for
+an impatient person, a server under `timeout 0.5` ended with no drain and no
+cleanup. So a signal that comes before the server hears the first, or within
+200 ms after, is the same request and does nothing more; a later one ends the
+program at once.
+
+A server with a `defer` of 300 ms, 100 runs in each cell, by the cleanups
+that never began, that were cut, and that ended:
+
+| | Release | Debug |
+| --- | --- | --- |
+| Under load, before a second signal counted in the drain | 1, 6, 93 | 6, 4, 90 |
+| Under load, once it did | 45, 7, 48 | 46, 3, 51 |
+| Later, with less load, the same compiler | 3, 1, 96 | 4, 1, 95 |
+| Beside it in turns, with the 200 ms | 0, 0, 100 | 0, 0, 100 |
+
+The 200 ms are for a busy machine, which may stop `timeout` between its two
+signals. They run from when the server heard the first to when the second
+reached its handler, not to when the thread that takes the signals read it,
+which the same machine may hold. Who presses Ctrl-C twice within them has to
+press it once more.
+
+The sender does not tell the two apart: a shell that asks twice signals from
+one process too. The rule is a server's alone, which has requests and files
+under way. A plain program still ends at once at its second signal, whenever
+it comes (language 20.10), and so under `timeout` it can lose its cleanups;
+whether that changes is open in [what is pending](pending.md).
+
 ## A JSON writer refuses an order that is not JSON
 
 Decision 499. The ordinary writer wrote its events as they came: a key with

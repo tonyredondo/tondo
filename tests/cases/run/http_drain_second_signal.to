@@ -1,0 +1,54 @@
+// While a server drains at the first signal, with a handler that does not
+// end, the second one ends the program at once: no task is cancelled and no
+// cleanup runs, whatever the grace has left (standard library 20.1). One that
+// comes with the first, as `timeout` sends two, is not a second.
+
+import std.console
+import std.env
+import std.http
+import std.net
+import std.process
+import std.time
+
+fn main(): !http.HttpError {
+    defer {
+        console.println("cleaning")
+    }
+    let (answering, began) = channel[Unit](1)
+    var app = http.App()
+    app.get(
+        "/",
+        (_) {
+            answering.send(())
+            time.sleep(time.minutes(10))
+            http.Reply.text("finished")
+        },
+    )
+    let server = app.start()?
+    spawn detached ask(server.url())
+    spawn detached stop(server.address(), began)
+    server.wait(grace: time.minutes(10))
+}
+
+fn ask(url: String) {
+    _ = http.get(url)
+}
+
+fn stop(address: String, began: Receiver[Unit]) {
+    _ = began.receive()
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    // It drains once it takes no more connections, which only asking says.
+    let port = Int.parse(address.split(":").last() ?? "") ?? 0
+    for {
+        match net.connect("127.0.0.1", port) {
+            ok(stream) => _ = stream.close()
+            err(_) => break
+        }
+        time.sleep(time.milliseconds(1))
+    }
+    // Time is what is under test: past 200 ms it no longer came with the first.
+    time.sleep(time.milliseconds(250))
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+}
+
+// expect-exit: 143

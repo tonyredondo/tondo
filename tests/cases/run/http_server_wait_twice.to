@@ -30,6 +30,8 @@ fn ask(web: http.Client, address: String, began: Receiver[Unit]) {
     let stuck = spawn web.get("/stuck")
     _ = began.receive()
     untilHeard(address)
+    // Time is what is under test: past 200 ms it no longer came with the first.
+    time.sleep(time.milliseconds(250))
     // Its channel gone, the second ends the program, as it would.
     _ = process.signal(env.processId(), process.Signal.Terminate)
     _ = stuck.wait()

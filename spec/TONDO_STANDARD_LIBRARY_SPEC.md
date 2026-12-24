@@ -5565,7 +5565,9 @@ pub alias TlsVersion = net.TlsVersion
   `Interrupt` y `Terminate` (19.2): con la primera drena así, con su
   `grace`, mientras sus handlers siguen, y después termina el programa como
   la señal lo habría terminado, con `130` o `143`; una segunda lo termina en
-  el acto. `Server.wait` es esa segunda mitad de `listen`: espera a que el
+  el acto, salvo que llegue con la primera, hasta 200 ms después de que el
+  servidor la oiga, como las dos que envía `timeout`, que son una sola
+  petición. `Server.wait` es esa segunda mitad de `listen`: espera a que el
   servidor pare, como cuando otra tarea llama a `stop`, y entonces vuelve y
   deja las señales como estaban; con la primera `Interrupt` o `Terminate`
   drena y termina el programa como `listen`, y si se cancela la tarea que

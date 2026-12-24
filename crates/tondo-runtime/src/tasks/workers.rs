@@ -369,7 +369,7 @@ fn domain_asleep(queue: &Queue, here: usize) -> Option<usize> {
 /// Nanoseconds of the system's monotonic clock, read straight: through
 /// `Instant` a stamp cost a check of its epoch and a subtraction of two
 /// readings besides the reading.
-pub(super) fn nanos() -> u64 {
+pub(crate) fn nanos() -> u64 {
     super::cancel::monotonic(false)
 }
 

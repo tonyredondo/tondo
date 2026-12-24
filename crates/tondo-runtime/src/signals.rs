@@ -35,6 +35,16 @@ unsafe impl Send for Subscriber {}
 
 /// A signal came that cancels the program: a second one ends it at once.
 static ENDING: AtomicBool = AtomicBool::new(false);
+/// When the last signal came, as its handler ran: what reads it may be late.
+static CAME: AtomicU64 = AtomicU64::new(0);
+/// When a server heard the signal it drains at (`tondo_rt_signal_first`), or
+/// 0. Both are nanoseconds of the monotonic clock.
+static HEARD: AtomicU64 = AtomicU64::new(0);
+/// How long after it another is still of the same request to end (decision
+/// 515): `timeout` signals the program and then its group, which the program
+/// is in, and a busy machine may stop it between the two. A person who asks
+/// again takes longer, or asks once more.
+const TOGETHER: u64 = 200_000_000;
 /// In a recorded run, the signals that came and the worker has not taken.
 static PENDING: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 /// Whether `PENDING` holds any, changed under its lock: read without it
@@ -82,6 +92,13 @@ fn one_cancels() -> bool {
 fn cancels(signal: i32) -> bool {
     let asked = |s: &Subscriber| s.wanted & (1 << signal) != 0 && unsafe { !super::tasks::unheard(s.sender) };
     ![OTHERS_END, libc::SIGWINCH, libc::SIGCONT].contains(&signal) && !lock().iter().any(asked)
+}
+
+/// Whether a signal that would end the program came with the one a server
+/// drains at, and asks for nothing more.
+fn came_together(signal: i32) -> bool {
+    let heard = HEARD.load(Ordering::SeqCst);
+    heard != 0 && CAME.load(Ordering::SeqCst) < heard + TOGETHER && cancels(signal)
 }
 
 /// A signal of a recorded run waits for the worker's next turn, where the
@@ -157,8 +174,12 @@ pub(crate) fn come(turn: u64) {
         return;
     }
     while let Some(signal) = first_kept() {
-        super::replay::signal_came(turn, signal);
-        handle(signal);
+        // Kept while the server's channel took it, and not recorded: a
+        // replay, whose times are others, has only those that do something.
+        if !came_together(signal) {
+            super::replay::signal_came(turn, signal);
+            handle(signal);
+        }
         taken();
     }
 }
@@ -231,6 +252,7 @@ extern "C" fn caught(signal: i32) {
         unsafe { libc::raise(signal) };
         return;
     }
+    CAME.store(super::tasks::nanos(), Ordering::SeqCst);
     let byte = signal as u8;
     unsafe { libc::write(PIPE.load(Ordering::Relaxed), (&raw const byte).cast(), 1) };
 }
@@ -345,6 +367,9 @@ pub(crate) fn watch() -> bool {
                 }
                 continue;
             }
+            if came_together(signal) {
+                continue;
+            }
             // A recorded run takes it at the worker's next turn; a
             // replay, where its recording does.
             if super::replay::on() {
@@ -405,6 +430,7 @@ pub(crate) fn stop() {
     ROUTED.store(0, Ordering::SeqCst);
     LISTENING.store(false, Ordering::SeqCst);
     ENDING.store(false, Ordering::SeqCst);
+    HEARD.store(0, Ordering::SeqCst);
 }
 
 /// Whether a channel still takes the signal: those whose receivers the
@@ -476,13 +502,22 @@ pub unsafe extern "C" fn tondo_rt_process_signals(
 /// Ends the program as the signal of `process.Signal` number `tag` does
 /// when nothing listens for it, once a server that listened for it
 /// drained: its tasks are cancelled, the caller's too, and it ends with
-/// 128 + the signal. That one was the first: another ends it at once.
+/// 128 + the signal.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_signal_end(tag: i64) {
     if let Some(&signal) = SIGNALS.get(tag as usize) {
-        ENDING.store(true, Ordering::SeqCst);
         super::tasks::abandon_all(128 + signal);
     }
+}
+
+/// A server heard the signal it drains at, whose channel it still has: that
+/// was the program's first, and another ends the program at once (language
+/// 11.11), unless it came with that one (`TOGETHER`), before this, when the
+/// channel took it, or after.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_signal_first() {
+    HEARD.store(super::tasks::nanos(), Ordering::SeqCst);
+    ENDING.store(true, Ordering::SeqCst);
 }
 
 /// Whether a channel of signals exists: then every task waiting is not a

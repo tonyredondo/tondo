@@ -13,6 +13,8 @@ fn main(): !http.HttpError {
         console.println("cleaning")
         // What is not delivered when the second signal comes is lost.
         _ = console.flush()
+        // Time is what is under test: past 200 ms it no longer came with the first.
+        _ = within time.seconds(60) { time.sleep(time.milliseconds(250)) }
         _ =
             within time.minutes(10) {
                 _ = process.signal(env.processId(), process.Signal.Terminate)

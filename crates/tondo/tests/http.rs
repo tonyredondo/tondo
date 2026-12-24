@@ -1984,3 +1984,68 @@ fn what_ends_a_program_waits_for_a_copy() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// `timeout` signals the program and then its group, a moment apart: a
+/// server takes both for one request to end, wherever the second finds the
+/// first, and no cleanup is lost in a hundred ends.
+#[test]
+fn two_signals_together_lose_no_cleanup() {
+    // With one worker, `ready` runs once `wait` listens for the signals.
+    let program = r#"
+import std.console
+import std.http
+import std.time
+
+fn main(): !http.HttpError {
+    defer {
+        console.println("cleaning")
+        _ = within time.minutes(5) { time.sleep(time.milliseconds(20)) }
+        console.println("cleaned")
+    }
+    var app = http.App()
+    app.get("/", _ => http.Reply.text("ready"))
+    let server = app.start()?
+    spawn detached ready()
+    server.wait()
+}
+
+fn ready() {
+    console.eprintln("ready")
+}
+"#;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("http_signals_together");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.to"), program).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "main.to", "--output", "server"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let run = |round: u32| {
+        let mut child = common::command(dir.join("server"))
+            .env("TONDO_WORKERS", "1")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stderr.take().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line, "ready\n");
+        let pid = child.id() as i32;
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+        // From none to under a millisecond, so that the second comes before
+        // the server heard the first, and after.
+        let apart = std::time::Instant::now();
+        while apart.elapsed() < Duration::from_micros(u64::from(round % 10) * 80) {
+            std::hint::spin_loop();
+        }
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+        let ended = common::ended(child, "the server");
+        (ended.status.code(), String::from_utf8_lossy(&ended.stdout).into_owned())
+    };
+    let whole = (Some(143), "cleaning\ncleaned\n".to_string());
+    let lost: Vec<_> = (0..100).map(|round| (round, run(round))).filter(|(_, end)| *end != whole).collect();
+    assert!(lost.is_empty(), "{} of 100 lost their cleanup: {lost:?}", lost.len());
+}
