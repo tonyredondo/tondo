@@ -276,7 +276,7 @@ pub(crate) fn command(line: &str) -> Option<String> {
                         .into(),
                 );
             }
-            if let Some(gone) = &at.gone {
+            if let Some(gone) = at.gone.get() {
                 let message = format!(
                     "the frame gave {gone} away, so it cannot restart: step out of it with `finish`, and restart its \
                      caller"

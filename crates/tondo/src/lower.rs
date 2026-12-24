@@ -717,6 +717,10 @@ struct Builder<'a> {
     /// lowered and locals each has made.
     points: Vec<Point>,
     origins: Vec<Origin>,
+    /// In a live build, where a frame that restarts or moves gives what it
+    /// was called with to the call that takes over: the block, and the
+    /// statement there.
+    hands_over: Vec<(BlockId, usize)>,
     /// In a live build, the statement being lowered: where it starts
     /// again after a wait the runtime ends for a reload (toolchain 7.10).
     again: Option<Again>,
@@ -813,6 +817,7 @@ fn lower_function(
         params: Vec::new(),
         owns_parameters: false,
         points: Vec::new(),
+        hands_over: Vec::new(),
         origins: Vec::new(),
         again: None,
         pauses: Vec::new(),
@@ -945,7 +950,7 @@ fn lower_function(
         }
     }
     if osr.is_some() {
-        arguments_at(types, &mut points, &blocks, &params, &takes, &b.locals, &b.names);
+        arguments_at(types, &mut points, &blocks, &params, &takes, &b.locals, &b.names, &b.origins, &b.hands_over);
     }
     let mut body = Body {
         name: function.name.clone(),
@@ -996,7 +1001,10 @@ fn lower_function(
 }
 
 /// What a frame may have given away of what the function owns, at each of its
-/// points: its parameters, and what a closure captured.
+/// points, and what the code from there on reads of it: its parameters, and
+/// what a closure captured. `hands_over` is where a frame that restarts or
+/// moves passes them all on, which reads none.
+#[allow(clippy::too_many_arguments)]
 fn arguments_at(
     types: &Types,
     points: &mut [Point],
@@ -1005,6 +1013,8 @@ fn arguments_at(
     takes: &[bool],
     locals: &[Ty],
     names: &[Option<String>],
+    origins: &[Origin],
+    hands_over: &[(BlockId, usize)],
 ) {
     let owned = Argument::owned(types, params, takes, locals, names);
     if owned.is_empty() {
@@ -1015,6 +1025,10 @@ fn arguments_at(
     let captured = owned.iter().filter_map(|argument| argument.capture).max().map_or(0, |last| last as usize + 1);
     let stands = |argument: &Argument| argument.capture.map_or(params[argument.param as usize], part);
     let mut blocks = blocks.to_vec();
+    for &(block, at) in hands_over {
+        blocks[block.0 as usize].stmts.truncate(at);
+        blocks[block.0 as usize].terminator = Terminator::Unreachable;
+    }
     if captured > 0 {
         let mut apart = |place: &mut Place| {
             if place.local == params[0]
@@ -1037,11 +1051,18 @@ fn arguments_at(
             crate::inline::visit_terminator(&mut block.terminator, &mut apart);
         }
     }
-    let gone = crate::mir::gone_in(&blocks, locals.len() + captured);
+    let count = locals.len() + captured;
+    let mut named: Vec<bool> = origins.iter().map(|origin| !matches!(origin, Origin::Made(..))).collect();
+    named.resize(count, true);
+    let read = crate::mir::needed_in(&blocks, count, Some(named));
+    let gone = crate::mir::gone_in(&blocks, count);
     for point in points {
-        let bits = &gone[point.continues.0 as usize];
-        let has = |local: Local| bits[local.0 as usize / 64] & (1 << (local.0 % 64)) != 0;
-        point.given = owned.iter().filter(|argument| has(stands(argument))).copied().collect();
+        let at = point.continues.0 as usize;
+        let among = |bits: &[u64]| -> Vec<Argument> {
+            let has = |local: Local| bits[local.0 as usize / 64] & (1 << (local.0 % 64)) != 0;
+            owned.iter().filter(|argument| has(stands(argument))).copied().collect()
+        };
+        (point.given, point.needs) = (among(&gone[at]), among(&read[at]));
     }
 }
 
@@ -2272,6 +2293,7 @@ impl Builder<'_> {
         self.cleanup_to(usize::from(self.owns_parameters), 0);
         self.std_call(hir::StdFn::DefersRan, span);
         self.cleaning -= 1;
+        self.hands_over.push((self.current, self.blocks[self.current.0 as usize].0.len()));
         let again = arguments(self);
         alone(self, Rvalue::Call(hir::Callee::Fn(function), again));
         // What the frame owns goes to the new one, which releases it.
@@ -2283,6 +2305,7 @@ impl Builder<'_> {
         self.assign(Place::local(given), compare, span);
         self.terminate(Terminator::Branch(Operand::local(given), moving, next));
         self.switch_to(moving);
+        self.hands_over.push((moving, 0));
         let given = arguments(self);
         alone(self, Rvalue::CallOsr(function, given, Operand::local(state)));
         let defers = self.scopes.iter().flatten().filter(|exit| matches!(exit, Exit::Defer(_))).count() as u32;
@@ -2297,6 +2320,7 @@ impl Builder<'_> {
             gone: Vec::new(),
             unread: Vec::new(),
             given: Vec::new(),
+            needs: Vec::new(),
             kind,
             defers,
             binds,

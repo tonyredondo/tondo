@@ -295,8 +295,9 @@ pub struct Point {
     pub unread: Vec<Local>,
     /// What the function owns of what it was called with, which the state
     /// leaves out, that a frame may have given away by then, as no call can
-    /// pass it again.
+    /// pass it again; and what the code from there on reads of it.
     pub given: Vec<Argument>,
+    pub needs: Vec<Argument>,
     /// What the statement is, for matching it with one of the new code,
     /// and how many `defer`s are registered there.
     pub kind: &'static str,
@@ -332,7 +333,8 @@ pub struct Argument {
 impl Argument {
     /// What a function owns of what it is called with: the parameters it
     /// takes, and what a closure captured, which its first parameter, that
-    /// has no name, holds.
+    /// has no name, holds. A closure that gives no capture away has them
+    /// too: a frame of one that did may come to its code.
     pub fn owned(
         types: &Types,
         params: &[Local],

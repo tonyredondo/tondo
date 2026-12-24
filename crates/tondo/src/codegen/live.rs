@@ -260,8 +260,10 @@ impl Codegen<'_> {
                     "state": state,
                 });
                 // As few functions own what they are called with.
-                if !point.given.is_empty() {
-                    made["given"] = point.given.iter().map(|&argument| argument_key(argument)).collect();
+                for (said, arguments) in [("given", &point.given), ("needs", &point.needs)] {
+                    if !arguments.is_empty() {
+                        made[said] = arguments.iter().map(|&argument| argument_key(argument)).collect();
+                    }
                 }
                 points.push(made);
             }

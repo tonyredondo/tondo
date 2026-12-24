@@ -1389,12 +1389,18 @@ fn main() {
 }
 "#;
 
-/// Nor does it move to new code that still has the parameter there: it ends
-/// in the old one.
+/// Nor does it move to new code that reads the parameter: it ends in the old
+/// one.
 #[test]
 fn a_frame_stays_where_the_new_code_reads_what_it_gave_away() {
-    let program = OWNER.replace("    inbox.isClosed()\n}", "    let last = inbox.isClosed()\n    last\n}");
-    let edited = ("    _ = out\n", "    console.println(\"kept\")\n");
+    let program = OWNER.replace(
+        "    _ = out\n    console.println(\"closed {inbox.isClosed()}\")\n    inbox.isClosed()\n",
+        "    _ = out\n    console.println(\"closed {inbox.isClosed()}\")\n    let last = inbox.isClosed()\n    last\n",
+    );
+    let edited = (
+        "    _ = out\n    console.println(\"closed {inbox.isClosed()}\")\n",
+        "    console.println(\"kept\")\n    console.println(\"closed {out.isAbandoned()}\")\n",
+    );
     let (lines, errors) = changed_at("live_move_given", &program, 6, edited, None);
     assert!(
         lines.iter().any(|l| l.contains("its parameter `out` may have been given away by then")),
@@ -2628,4 +2634,123 @@ fn a_closure_s_frame_knows_which_capture_it_gave_away() {
     let (said, answers) = given_away("live_kept_capture", TWO_CAPTURES, &sends);
     assert!(!said.contains("stays on the old code"), "{said}");
     assert_eq!(answers[1], "v2 c 1");
+
+    // It goes to a closure that gives none away, which does not read it,
+    // and the next change still knows that it went without it.
+    let dir = dir("live_given_capture_dropped");
+    let file = dir.join("given.to");
+    std::fs::write(&file, TWO_CAPTURES).unwrap();
+    let mut server = Running::start(&dir, &["run", "given.to", "--live"]);
+    assert_eq!(server.answer("a"), "v1 a 1");
+    edit(&file, "        _ = a\n", "");
+    edit(&file, "        _ = b\n", "");
+    edit(&file, "v1 {line}", "v2 {line}");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && !said.contains("stays on the old code"), "{said}");
+    server.answer("b");
+    assert_eq!(server.answer("c"), "v2 c 1");
+    edit(&file, "b.send(2)", "a.send(2)");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && said.contains("`a`, which its closure captured, may have been given away by then"), "{said}");
+    assert_eq!(server.answer("d"), "v2 d 1");
+    server.stop();
+}
+
+const PARAMETER: &str = r#"import std.console
+
+fn consume(out: Sender[Int]) {
+    out.send(1)
+}
+
+fn work(out: Sender[Int], inbox: Receiver[Int]) {
+    consume(out)
+    for {
+        match console.readLine() {
+            some(line) => {
+                console.println("v1 {line} {inbox.receive() ?? -1}")
+            }
+            none => break
+        }
+    }
+}
+
+fn main() {
+    let (out, inbox) = channel[Int](4)
+    work(out, inbox)
+}
+"#;
+
+/// A frame that gave a parameter away moves where the new code does not read
+/// it, with a `let` added above that runs again too, unless that `let` reads
+/// it. The parameter is gone in the new code as well: a later change that
+/// reads it finds the frame without it.
+#[test]
+fn a_frame_moves_where_the_parameter_it_gave_away_is_not_read() {
+    let shows = ("v1 {line}", "v2 {line} {extra}");
+    let added = ("    consume(out)\n", "    consume(out)\n    let extra = \"new\"\n");
+    let (said, answers) = given_away("live_parameter_let", PARAMETER, &[added, shows]);
+    assert!(said.contains("`extra` at line 9 runs again") && !said.contains("stays on the old code"), "{said}");
+    assert_eq!(answers[1], "v2 c new -1");
+    let reads = ("    consume(out)\n", "    let extra = out.isAbandoned()\n    consume(out)\n");
+    let (said, answers) = given_away("live_parameter_let_reads", PARAMETER, &[reads, shows]);
+    assert!(said.contains("its parameter `out` may have been given away by then, and the new code reads it"), "{said}");
+    assert_eq!(answers, ["v1 b -1", "v1 c -1"]);
+
+    let dir = dir("live_parameter_dropped");
+    let file = dir.join("given.to");
+    std::fs::write(&file, PARAMETER).unwrap();
+    let mut server = Running::start(&dir, &["run", "given.to", "--live"]);
+    assert_eq!(server.answer("a"), "v1 a 1");
+    edit(&file, "    consume(out)\n", "");
+    edit(&file, "v1 {line}", "v2 {line}");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && !said.contains("stays on the old code"), "{said}");
+    server.answer("b");
+    assert_eq!(server.answer("c"), "v2 c -1");
+    edit(
+        &file,
+        "                console.println(\"v2",
+        "                out.send(2)\n                console.println(\"v3",
+    );
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && said.contains("its parameter `out` may have been given away by then"), "{said}");
+    assert_eq!(server.answer("d"), "v2 d -1");
+    server.stop();
+}
+
+/// Where a frame went with a parameter given away, the debugger does not
+/// restart it, though the code there says that it has the parameter.
+#[test]
+fn a_frame_that_went_without_its_parameter_does_not_restart() {
+    let dir = dir("live_given_went");
+    let program = r#"import std.console
+
+fn work(out: Sender[Int], inbox: Receiver[Int], left: Bool) {
+    if left {
+        _ = out
+        console.println("gave {inbox.isClosed()}")
+    } else {
+        console.println("has {inbox.isClosed()}")
+    }
+}
+
+fn main() {
+    let (out, inbox) = channel[Int](4)
+    work(out, inbox, true)
+}
+"#;
+    std::fs::write(dir.join("given.to"), program).unwrap();
+    let mut child = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--json", "--live", "given.to"])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let script = "break given.to:6\ncontinue\ngoto 8\nrestart\ndelete 1\ncontinue\n";
+    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("the frame gave its parameter `out` away, so it cannot restart"), "{text}");
+    assert!(text.contains("has true") && !text.contains("SIGSEGV"), "{text}");
 }

@@ -282,7 +282,7 @@ fn apply(path: &str) -> Result<String, String> {
     if bytes.len() < moves_at || table + 40 > size {
         return Err("the patch is damaged".into());
     }
-    let (mut moves, redirects) = moves(&bytes[moves_at..])?;
+    let (mut moves, redirects, gone) = moves(&bytes[moves_at..])?;
     let length = size.next_multiple_of(65536);
     let base = map(length)?;
     let image = unsafe { std::slice::from_raw_parts_mut(base, length) };
@@ -441,6 +441,7 @@ fn apply(path: &str) -> Result<String, String> {
             .expect("the image's slots")
             .load(Ordering::Acquire);
     }
+    super::debugger::gave(&gone);
     let moving = moves.len();
     TOLD.lock().unwrap_or_else(|e| e.into_inner()).clear();
     *MOVES.write().unwrap_or_else(|e| e.into_inner()) = moves;
@@ -877,25 +878,28 @@ struct Conversion {
 
 type Convert = unsafe extern "C" fn(*const u8, *mut u8) -> u8;
 
-/// A patch's moves, by the site of the old code, and the slots that lead to
-/// another's code.
-type Moves = (Vec<(i64, Move)>, Vec<(u32, u32)>);
+/// A patch's moves, by the site of the old code, the slots that lead to
+/// another's code, and the sites a frame may move to with a parameter given
+/// away.
+type Moves = (Vec<(i64, Move)>, Vec<(u32, u32)>, Vec<(i64, String)>);
 
 /// The moves of the last patch, by the site of the old code.
 static MOVES: std::sync::RwLock<Vec<(i64, Move)>> = std::sync::RwLock::new(Vec::new());
 static PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The moves a patch ends with, after `OSR5`: their count, then each
+/// The moves a patch ends with, after `OSR6`: their count, then each
 /// one's site, slot, point, size, count of copies and the copies, count of
 /// conversions and each one's place, conversion and type's name, and count
 /// of parameters and each one's place, whether it converts, whether it is
 /// in memory, its conversion, size and type's name, and whether it goes
 /// back, by which conversion, and its old size; whether the result converts
 /// back, by which conversion, its new size and type's name; then the count
-/// of the slots that lead to another's code and each pair.
+/// of the slots that lead to another's code and each
+/// pair; and the count of the sites where a frame may be that gave a parameter
+/// away before it moved, and each one's site and the parameter, in words.
 fn moves(bytes: &[u8]) -> Result<Moves, String> {
     if bytes.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok((Vec::new(), Vec::new(), Vec::new()));
     }
     let damaged = || "the patch's moves are damaged".to_string();
     let mut at = 0usize;
@@ -905,7 +909,7 @@ fn moves(bytes: &[u8]) -> Result<Moves, String> {
         Ok(slice)
     };
     let u32_of = |b: &[u8]| u32::from_le_bytes(b.try_into().expect("4 bytes"));
-    if take(4)? != b"OSR5" {
+    if take(4)? != b"OSR6" {
         return Err(damaged());
     }
     let count = u32_of(take(4)?);
@@ -952,7 +956,13 @@ fn moves(bytes: &[u8]) -> Result<Moves, String> {
     for _ in 0..u32_of(take(4)?) {
         redirects.push((u32_of(take(4)?), u32_of(take(4)?)));
     }
-    Ok((moves, redirects))
+    let mut gone = Vec::new();
+    for _ in 0..u32_of(take(4)?) {
+        let site = i64::from_le_bytes(take(8)?.try_into().expect("8 bytes"));
+        let length = u32_of(take(4)?);
+        gone.push((site, String::from_utf8_lossy(take(length as usize)?).into_owned()));
+    }
+    Ok((moves, redirects, gone))
 }
 
 /// The move the debugger asked for one frame (`goto`): to another
@@ -976,7 +986,7 @@ pub(crate) fn forget_goto(task: u64) {
 /// writes it with no conversion: it goes there as it goes on.
 pub(crate) fn goto(task: u64, frame: usize, site: i64, bytes: &[u8]) -> Result<(), String> {
     let info = unsafe { INFO.load(Ordering::Acquire).as_ref() }.ok_or("the program is not a live build")?;
-    let (mut moves, _) = moves(bytes)?;
+    let (mut moves, _, gone) = moves(bytes)?;
     let Some((_, mut found)) = moves.pop().filter(|_| moves.is_empty()) else {
         return Err("a move to another line is one move".into());
     };
@@ -986,6 +996,7 @@ pub(crate) fn goto(task: u64, frame: usize, site: i64, bytes: &[u8]) -> Result<(
     found.code = unsafe { (info.slots.add(found.slot as usize) as *const AtomicU64).as_ref() }
         .expect("the image's slots")
         .load(Ordering::Acquire);
+    super::debugger::gave(&gone);
     *GOTO.lock().unwrap_or_else(|e| e.into_inner()) = Some((task, frame, site, found));
     GOING.store(true, Ordering::Relaxed);
     Ok(())

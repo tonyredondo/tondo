@@ -84,8 +84,9 @@ struct Site {
     /// already stopped at.
     goes_on: bool,
     /// What its frame may have given away there of what it was called with,
-    /// in words, in a live build.
-    gone: Option<String>,
+    /// in words, in a live build; or before it moved to this code, which a
+    /// reload tells.
+    gone: OnceLock<String>,
 }
 
 impl Site {
@@ -868,6 +869,17 @@ pub(crate) fn add_table(raw: *const Raw) -> usize {
     table.sites.len() - first
 }
 
+/// The sites where a frame may be that gave a parameter away before it moved
+/// there, and which.
+pub(crate) fn gave(sites: &[(i64, String)]) {
+    let Some(table) = table() else { return };
+    for (site, gone) in sites {
+        if let Some(site) = table.sites.get(*site as usize) {
+            site.gone.get_or_init(|| gone.clone());
+        }
+    }
+}
+
 /// Whether the program is a debug build.
 pub(crate) fn built() -> bool {
     TABLE.get().is_some()
@@ -952,7 +964,10 @@ unsafe fn parse(raw: *const Raw, base: usize) -> (Vec<Function>, Vec<Site>, Vec<
                 line: line.parse().unwrap_or(0),
                 function: function.parse().unwrap_or(0),
                 goes_on: *goes_on == "1",
-                gone: (!gone.is_empty()).then(|| gone.to_string()),
+                gone: match *gone {
+                    "" => OnceLock::new(),
+                    gone => OnceLock::from(gone.to_string()),
+                },
             }),
             _ => {}
         }

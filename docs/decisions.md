@@ -17415,7 +17415,10 @@ loan, and what is `Copy`, are passed as they were.
 - A frame of a live build that gave a parameter away cannot restart, and does
   not move to new code that reads it there: the debugger says so. Each point
   of a function says which parameters, and which captures of a closure, a
-  frame may have given away by then, by their places.
+  frame may have given away by then, by their places, and which of them the
+  code from there on reads, so that a frame goes where nothing reads what it
+  has not. What it went without is told to the next reload and to the
+  debugger, as the code there says that it has it.
 
 ## A parameter written `_` lets go as the call is entered
 

@@ -19,12 +19,13 @@ pub(super) struct Moves {
     /// compilation adds; and the bindings the entries it has run again.
     pub wanted: super::CatchUps,
     pub again: Vec<String>,
-    /// The bindings that a frame may bring to the new code given away.
+    /// What a frame may bring to the new code given away.
     pub gone: Vec<Gone>,
 }
 
-/// A binding, by its function's identity and its key, that a frame may hold
-/// given away where the code itself says that it has its value.
+/// A binding, a parameter or a capture, by its function's identity and its
+/// key, that a frame may hold given away where the code itself says that it
+/// has its value.
 type Gone = (String, String);
 
 /// Says so in the function's points, for the next reload: the frame may be
@@ -33,6 +34,14 @@ pub(super) fn mark_gone(points: &mut Value, gone: &[Gone]) {
     for (identity, key) in gone {
         let entry = points.get_mut(identity.as_str()).and_then(|entry| entry["points"].as_array_mut());
         for point in entry.into_iter().flatten() {
+            if key.starts_with('@') {
+                if unmarked(point, key) {
+                    let mut given = list(point, "given").to_vec();
+                    given.push(key.as_str().into());
+                    point["given"] = given.into();
+                }
+                continue;
+            }
             for item in point["state"].as_array_mut().into_iter().flatten() {
                 if item["key"] == key.as_str() && item["unread"] == true {
                     item["gone"] = true.into();
@@ -42,13 +51,44 @@ pub(super) fn mark_gone(points: &mut Value, gone: &[Gone]) {
     }
 }
 
-/// The bindings a frame at `old` may have given away that it takes to
-/// `new`, by their keys there, but for those that run again.
+/// Whether a frame may be at a point with what `key` names, of what its
+/// function was called with, given away, and the point does not say so.
+fn unmarked(point: &Value, key: &str) -> bool {
+    let has = |what: &str| list(point, what).iter().any(|item| item == key);
+    !has("needs") && !has("given")
+}
+
+/// The sites of `entry`, a function's code, where a frame may be with a
+/// parameter given away that the code says it has, for one of `keys`, and
+/// which parameter: what the debugger asks before it restarts a frame.
+fn gone_sites(entry: &Value, keys: &[String]) -> Vec<(i64, String)> {
+    let params = keys.iter().filter(|key| key.starts_with('@') && !key.contains('.'));
+    let at = |key: &String| {
+        let what = entry["owns"][key.as_str()].as_str().unwrap_or("a parameter").to_string();
+        let points = list(entry, "points").iter().filter(|point| unmarked(point, key));
+        points.filter_map(|point| point["site"].as_i64()).map(|site| (site, what.clone())).collect::<Vec<_>>()
+    };
+    params.flat_map(at).collect()
+}
+
+/// Writes them after the moves.
+fn write_gone(bytes: &mut Vec<u8>, sites: &[(i64, String)]) {
+    bytes.extend((sites.len() as u32).to_le_bytes());
+    for (site, what) in sites {
+        bytes.extend(site.to_le_bytes());
+        bytes.extend((what.len() as u32).to_le_bytes());
+        bytes.extend(what.as_bytes());
+    }
+}
+
+/// What a frame at `old` may have given away that it takes to `new`, by the
+/// keys there, but for the bindings that run again.
 fn taken_gone(old: &Value, new: &Value, paths: &HashMap<&str, &str>, runs: &[&str]) -> Vec<String> {
     let mut gone = given_state(old, paths);
     gone.retain(|(key, item)| item["gone"] == true && !runs.contains(&bound_name(key)));
     let keys = gone.into_iter().map(|(key, _)| key);
-    keys.filter(|key| list(new, "state").iter().any(|item| item["key"] == key.as_str())).collect()
+    let bindings = keys.filter(|key| list(new, "state").iter().any(|item| item["key"] == key.as_str()));
+    bindings.chain(list(old, "given").iter().filter_map(Value::as_str).map(String::from)).collect()
 }
 
 /// An identity without what changes when only the shapes of the types its
@@ -241,10 +281,11 @@ pub(super) fn moves(
             }
             // A frame in a loop of another kind starts the new one.
             let around = around_loop(&to[pair], to, &kept);
-            let copied = copies(point, target, &paths, migrations, &running, &before["owns"]);
+            let called = Called { owns: &before["owns"], passed: &passed.params };
+            let copied = copies(point, target, &paths, migrations, &running, &called);
             let (target, copied) = match (copied, around) {
                 (Err(why), Some(around)) if why == NEW_AROUND => {
-                    (around, copies(point, around, &paths, migrations, &running, &before["owns"]))
+                    (around, copies(point, around, &paths, migrations, &running, &called))
                 }
                 (copied, _) => (target, copied),
             };
@@ -303,10 +344,12 @@ pub(super) fn moves(
     again.dedup();
     redirects.sort();
     redirects.dedup();
+    gone.sort();
+    gone.dedup();
     let count = entries.len();
     let mut bytes = Vec::new();
     if count > 0 || !redirects.is_empty() {
-        bytes.extend(b"OSR5");
+        bytes.extend(b"OSR6");
         bytes.extend((count as u32).to_le_bytes());
         for (site, slot, point, size, copies, conversions, passed) in entries {
             bytes.extend(site.to_le_bytes());
@@ -342,9 +385,12 @@ pub(super) fn moves(
         for (from, to) in redirects {
             bytes.extend([from, to].into_iter().flat_map(u32::to_le_bytes));
         }
+        let of = gone.chunk_by(|a, b| a.0 == b.0).map(|each| {
+            let keys: Vec<String> = each.iter().map(|(_, key)| key.clone()).collect();
+            gone_sites(&new[each[0].0.as_str()], &keys)
+        });
+        write_gone(&mut bytes, &of.flatten().collect::<Vec<_>>());
     }
-    gone.sort();
-    gone.dedup();
     Moves { bytes, count, stays, stay_lines, wanted, again, gone }
 }
 
@@ -465,6 +511,13 @@ struct Entering<'a> {
     leaves: bool,
     /// The function, for what a frame that stays is told.
     function: &'a str,
+}
+
+/// What the old function owns of what it was called with, in words, and how
+/// its frame passes that on.
+struct Called<'a> {
+    owns: &'a Value,
+    passed: &'a [Passed],
 }
 
 impl Entering<'_> {
@@ -736,15 +789,22 @@ fn copies(
     paths: &HashMap<&str, &str>,
     migrations: &Migrations,
     running: &Entering,
-    owns: &Value,
+    called: &Called,
 ) -> Result<(Vec<(u32, u32, u32)>, Vec<(u32, u32, u32, String)>), String> {
     if old["defers"].as_u64().unwrap_or(0) + running.defers != new["defers"].as_u64().unwrap_or(0) {
         return Err("the `defer`s registered there changed".into());
     }
-    // The frame passes its parameters on, those it gave away as zeros.
-    if let Some(what) = list(old, "given").iter().find(|what| !list(new, "given").contains(what)) {
-        let what = owns[what.as_str().unwrap_or_default()].as_str().unwrap_or("what it was called with");
-        return Err(running.without(what, "the new code may read it"));
+    // The frame passes on what it was called with, zeros for what it gave
+    // away, which the code may let go of, and neither read nor convert.
+    for key in list(old, "given") {
+        let converts = |param: &Passed| param.conversion.is_some() && *key == format!("@{}", param.index);
+        let why = match list(new, "needs").contains(key) {
+            true => "the new code reads it",
+            false if called.passed.iter().any(converts) => "its type changed",
+            false => continue,
+        };
+        let what = called.owns[key.as_str().unwrap_or_default()].as_str().unwrap_or("what it was called with");
+        return Err(running.without(what, why));
     }
     let mut given = given_state(old, paths);
     let named = |key: &str| bound_name(key).to_string();
@@ -841,12 +901,13 @@ pub(super) fn goto(entry: &Value, slot: u32, from: u64, to: u64) -> Result<(Vec<
     let paths: HashMap<&str, &str> =
         points.iter().filter_map(|p| p["path"].as_str()).map(|p| (p, p)).chain([("", "")]).collect();
     let staying = Entering { bindings: Vec::new(), defers: 0, leaves: false, function: "" };
-    let (copies, _) = copies(here, there, &paths, &Migrations::default(), &staying, &entry["owns"]).map_err(|why| {
+    let called = Called { owns: &entry["owns"], passed: &[] };
+    let (copies, _) = copies(here, there, &paths, &Migrations::default(), &staying, &called).map_err(|why| {
         let why = why.replace("is new there", &format!("holds no value at line {from} yet"));
         format!("the frame does not go to line {to}: {why}")
     })?;
     let word = |key: &str| there[key].as_u64().unwrap_or(0) as u32;
-    let mut bytes = Vec::from(*b"OSR5");
+    let mut bytes = Vec::from(*b"OSR6");
     bytes.extend(1u32.to_le_bytes());
     bytes.extend(here["site"].as_i64().unwrap_or(0).to_le_bytes());
     bytes.extend([slot, word("point"), word("size"), copies.len() as u32].into_iter().flat_map(u32::to_le_bytes));
@@ -855,7 +916,9 @@ pub(super) fn goto(entry: &Value, slot: u32, from: u64, to: u64) -> Result<(Vec<
     }
     // No conversion, parameter or result of another shape, nor redirect.
     bytes.extend([0u32; 7].into_iter().flat_map(u32::to_le_bytes));
-    Ok((bytes, taken_gone(here, there, &paths, &[])))
+    let gone = taken_gone(here, there, &paths, &[]);
+    write_gone(&mut bytes, &gone_sites(entry, &gone));
+    Ok((bytes, gone))
 }
 
 /// Lines as a short list: `3, 5–8`.

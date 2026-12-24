@@ -2091,6 +2091,7 @@ mod tests {
                 entry_of: None,
                 runs: Vec::new(),
                 given: Vec::new(),
+                needs: Vec::new(),
             }];
             released_read(&body)
         };
