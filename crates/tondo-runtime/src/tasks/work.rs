@@ -32,20 +32,24 @@ pub(crate) fn stand_still(until: Instant) -> bool {
     matches!(stands(&queue, 1, due), Stalled::Deadlock)
 }
 
-/// `stalled`, with `running` workers known to run and left out, and whether
-/// a timer counts as `due`.
-fn stands(queue: &Queue, running: usize, due: bool) -> Stalled {
-    // Workers that wait with their task pinned to them count as idle ones:
-    // a task notified and about to wake on its thread is running, and one
-    // pinned to the thread of C that called (`native`) waits on no worker,
-    // which the count of threads below judges.
+/// The workers at rest: asleep, in the network's wait, or waiting with
+/// their task pinned to them. A task notified and about to wake on its
+/// thread is running, and one pinned to the thread of C that called
+/// (`native`) waits on no worker.
+pub(super) fn at_rest(queue: &Queue) -> usize {
     let pinned = queue
         .pinned
         .iter()
         .filter(|&&(task, _)| unsafe { !(*task).native && (*task).state.load(Ordering::Acquire) == PINNED });
+    queue.idle + usize::from(queue.polling) + pinned.count()
+}
+
+/// `stalled`, with `running` workers known to run and left out, and whether
+/// a timer counts as `due`.
+fn stands(queue: &Queue, running: usize, due: bool) -> Stalled {
     if !queue.runnable.is_empty()
         || due
-        || queue.idle + pinned.count() + usize::from(queue.polling) + running < queue.workers
+        || at_rest(queue) + running < queue.workers
         // A future of the host listed for a worker's turn, whose wake may
         // still wait for this lock: its turn may wake a task.
         || host_waits()
@@ -345,10 +349,12 @@ fn work_loop(main: bool, until: Option<&dyn Fn() -> bool>, seeks: Option<usize>)
                     break (task, false, back);
                 }
                 // The last worker to stop: with nothing to do, what the
-                // program wrote goes out, as it may not write again.
-                if queue.idle + 1 >= queue.workers && crate::stdout_waits() {
+                // program wrote goes out, as it may not write again. Under one
+                // hold of the lock it reads so and is counted at rest, so
+                // that one of two that stop at once finds the other.
+                if at_rest(&queue) + 1 >= queue.workers && crate::stdout_waits() {
                     drop(queue);
-                    flush_stdout();
+                    crate::console::flush_stdout_idle();
                     queue = self::queue();
                     continue;
                 }

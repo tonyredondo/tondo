@@ -61,15 +61,17 @@ impl Output {
 
     /// Delivers to `fd`, the standard output, what it takes without waiting
     /// for its reader. The rest stays, first in order, for the next
-    /// delivery, which also meets the failure if there is one.
-    fn deliver_ready(&mut self, fd: i32) {
+    /// delivery, which also meets the failure if there is one. Where the
+    /// system has no write that does not wait, `asking` first does
+    /// (`write_asking`).
+    fn deliver_ready(&mut self, fd: i32, asking: bool) {
         if self.failed.is_some() || (self.buffer.is_empty() && self.late.is_empty()) {
             return;
         }
         let mut bytes = if self.has_region() { self.redrawn() } else { std::mem::take(&mut self.buffer) };
-        bytes.drain(..write_ready(fd, &bytes));
+        bytes.drain(..write_ready(fd, &bytes, asking));
         if !bytes.is_empty() {
-            STDOUT_WAITS.store(true, Ordering::Relaxed);
+            STDOUT_WAITS.store(true, Ordering::Release);
         }
         match self.drawn {
             0 => self.buffer = bytes,
@@ -284,7 +286,9 @@ pub(crate) fn console_append(bytes: &[u8], newline: bool) {
     if out.buffer.len() >= STDOUT_FLUSH_THRESHOLD || (lines && line) || testing::ACTIVE.load(Ordering::Relaxed) {
         out.deliver();
     } else {
-        STDOUT_WAITS.store(true, Ordering::Relaxed);
+        // After what a thread that delivers said under the same lock
+        // (`flush_stdout_idle`), which whoever reads this sees too.
+        STDOUT_WAITS.store(true, Ordering::Release);
     }
 }
 
@@ -293,12 +297,52 @@ pub(crate) static STDOUT_WAITS: AtomicBool = AtomicBool::new(false);
 
 /// Whether there is output to deliver, which says so once.
 pub(crate) fn stdout_waits() -> bool {
-    STDOUT_WAITS.swap(false, Ordering::Relaxed)
+    STDOUT_WAITS.swap(false, Ordering::SeqCst)
 }
 
 /// Delivers pending output before the process reports a failure itself.
 pub fn flush_stdout() {
     stdout().deliver();
+}
+
+/// Delivers what the program wrote as its last worker stops, which goes on:
+/// what the output takes without waiting for its reader goes at once, and a
+/// thread of the runtime, one at a time, waits with the rest. That one gets
+/// to all there is once it has the output's lock, and says that it is done
+/// before it lets the lock go: what is written later is told again. A run
+/// that is recorded or replayed has its worker wait, for the same bytes at
+/// each delivery in both.
+pub(crate) fn flush_stdout_idle() {
+    static HANDED: AtomicBool = AtomicBool::new(false);
+    if super::replay::on() {
+        return flush_stdout();
+    }
+    if HANDED.load(Ordering::SeqCst) {
+        return;
+    }
+    // None behind a write that waits for the reader: the thread waits for it.
+    if let Some(mut out) = stdout_unless_full(libc::STDOUT_FILENO) {
+        match out.failed {
+            Some(_) => out.deliver(),
+            None => out.deliver_ready(libc::STDOUT_FILENO, true),
+        }
+        STDOUT_WAITS.store(false, Ordering::SeqCst);
+        if out.buffer.is_empty() && out.late.is_empty() {
+            return;
+        }
+    }
+    if HANDED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let rest = || {
+        let mut out = stdout();
+        out.deliver();
+        HANDED.store(false, Ordering::SeqCst);
+    };
+    if super::tasks::try_spawn_thread(Some(64 * 1024), rest).is_err() {
+        HANDED.store(false, Ordering::SeqCst);
+        flush_stdout();
+    }
 }
 
 /// Delivers what the program printed before a task of it stops at a
@@ -311,7 +355,7 @@ pub(crate) fn flush_stdout_ready() {
         return;
     }
     if let Some(mut out) = stdout_unless_full(libc::STDOUT_FILENO) {
-        out.deliver_ready(libc::STDOUT_FILENO);
+        out.deliver_ready(libc::STDOUT_FILENO, false);
     }
 }
 
@@ -341,9 +385,9 @@ fn stdout_unless_full(fd: i32) -> Option<std::sync::MutexGuard<'static, Output>>
 /// flag of `fd` itself, which every process with that output shares: a pipe
 /// or a terminal is opened again, for a flag of its own, or, where it may not
 /// be, as one another user made, the write alone is told not to wait. What
-/// allows neither, as a pipe or a socket on macOS, takes nothing here. A file has no
-/// reader to wait for.
-fn write_ready(fd: i32, bytes: &[u8]) -> usize {
+/// allows neither, as a pipe or a socket on macOS, takes nothing here, or
+/// what `asking` first gives. A file has no reader to wait for.
+fn write_ready(fd: i32, bytes: &[u8], asking: bool) -> usize {
     use std::os::fd::AsRawFd;
     let mut about: libc::stat = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstat(fd, &mut about) } != 0 {
@@ -351,6 +395,9 @@ fn write_ready(fd: i32, bytes: &[u8]) -> usize {
     }
     let kind = about.st_mode & libc::S_IFMT;
     let own = (kind == libc::S_IFIFO || kind == libc::S_IFCHR).then(|| opened_again(fd));
+    if asking && cfg!(not(target_os = "linux")) && kind != libc::S_IFREG && !matches!(own, Some(Some(_))) {
+        return write_asking(fd, bytes);
+    }
     let mut written = 0;
     while written < bytes.len() {
         let left = &bytes[written..];
@@ -360,6 +407,38 @@ fn write_ready(fd: i32, bytes: &[u8]) -> usize {
             Some(None) => write_alone_ready(fd, left),
             None if kind == libc::S_IFSOCK => send_ready(fd, left),
             None => unsafe { libc::write(fd, at, length) },
+        };
+        match count {
+            1.. => written += count as usize,
+            0 => break,
+            _ if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => {}
+            _ => break,
+        }
+    }
+    written
+}
+
+/// Writes what `fd` takes of `bytes`, asking it before each part, no larger
+/// than what has room where it says that it takes more, and says how much:
+/// for a system with no write that does not wait. Another writer of the same
+/// pipe may fill it in between, and the write then waits as any does. It
+/// only calls the system, as a signal's handler may.
+fn write_asking(fd: i32, bytes: &[u8]) -> usize {
+    let mut about: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut about) } != 0 {
+        return 0;
+    }
+    // A slow terminal of macOS says so with room for some hundred bytes.
+    let part = if about.st_mode & libc::S_IFMT == libc::S_IFCHR { 64 } else { libc::PIPE_BUF };
+    let mut written = 0;
+    while written < bytes.len() {
+        let mut takes = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+        let left = &bytes[written..];
+        let count = match unsafe { libc::poll(&mut takes, 1, 0) } {
+            1 if takes.revents & libc::POLLOUT != 0 => unsafe {
+                libc::write(fd, left.as_ptr().cast(), left.len().min(part))
+            },
+            asked => asked.min(0) as isize,
         };
         match count {
             1.. => written += count as usize,
@@ -490,16 +569,22 @@ mod tests {
 
     /// An output nobody reads takes a part and does not wait; the rest goes
     /// next, in order and once, before what is printed later, and nobody
-    /// else's flag of the output changes.
+    /// else's flag of the output changes. One that asks first takes a part
+    /// of any output where the system has no write that does not wait.
     #[test]
     fn a_delivery_that_does_not_wait_keeps_the_rest_in_order() {
-        for (name, mut reader, writer) in outputs() {
+        for (name, mut reader, writer, asking) in
+            [false, true].into_iter().flat_map(|asking| outputs().into_iter().map(move |(n, r, w)| (n, r, w, asking)))
+        {
             let fd = writer.as_raw_fd();
             let printed: Vec<u8> = (0..60_000).flat_map(|line| format!("line {line}\n").into_bytes()).collect();
             let mut out = Output::new();
             out.buffer.extend_from_slice(&printed);
-            out.deliver_ready(fd);
-            let no_way = name == CLOSED || (cfg!(target_os = "macos") && name != "a terminal");
+            out.deliver_ready(fd, asking);
+            let no_way = match cfg!(target_os = "macos") {
+                true => name != "a terminal" && !asking,
+                false => name == CLOSED,
+            };
             if no_way && out.buffer == printed {
                 // A system with no write that does not wait there, as macOS,
                 // and Linux before 6.5 for its pipes: it takes nothing.
@@ -510,12 +595,31 @@ mod tests {
             let mut read = Vec::new();
             while !out.buffer.is_empty() {
                 read.extend(there(&mut reader));
-                out.deliver_ready(fd);
+                out.deliver_ready(fd, asking);
             }
             read.extend(there(&mut reader));
             assert!(read == [&printed[..], b"later\n"].concat(), "{name}: {} bytes read", read.len());
             let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
             assert_eq!(flags & libc::O_NONBLOCK, 0, "{name}");
+        }
+    }
+
+    /// Asking before each part, which a signal's handler may do, takes a part
+    /// of every output nobody reads, on every system, and does not wait.
+    #[test]
+    fn what_asks_first_waits_for_no_reader() {
+        for (name, mut reader, writer) in outputs() {
+            let fd = writer.as_raw_fd();
+            let printed: Vec<u8> = (0..60_000).flat_map(|line| format!("line {line}\n").into_bytes()).collect();
+            let mut written = write_asking(fd, &printed);
+            assert!(0 < written && written < printed.len(), "{name}: {written} written");
+            let mut read = Vec::new();
+            while written < printed.len() {
+                read.extend(there(&mut reader));
+                written += write_asking(fd, &printed[written..]);
+            }
+            read.extend(there(&mut reader));
+            assert!(read == printed, "{name}: {} bytes read", read.len());
         }
     }
 
@@ -532,15 +636,15 @@ mod tests {
             let mut read = Vec::new();
             for text in ["x".repeat(30_000) + "\n", "next\n".into()] {
                 out.buffer.extend_from_slice(text.as_bytes());
-                out.deliver_ready(fd);
+                out.deliver_ready(fd, false);
                 while read_between && !out.late.is_empty() {
                     read.extend(there(&mut reader));
-                    out.late.drain(..write_ready(fd, &out.late));
+                    out.late.drain(..write_ready(fd, &out.late, false));
                 }
             }
             while !out.late.is_empty() {
                 read.extend(there(&mut reader));
-                out.late.drain(..write_ready(fd, &out.late));
+                out.late.drain(..write_ready(fd, &out.late, false));
             }
             read.extend(there(&mut reader));
             read

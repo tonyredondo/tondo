@@ -3158,6 +3158,172 @@ fn the_output_left_past_the_time_waits_for_its_reader() {
     assert_eq!(ended.status.code(), Some(101));
 }
 
+/// The numbered lines of the programs below, more than a pipe holds: the
+/// first half fits, and nobody reads it. With a task come the other workers.
+const WRITES: &str = r#"
+fn lines(from: Int) {
+    for n in from..from + 1000 {
+        console.println("{n} 01234567890123456789012345678901234")
+    }
+}
+
+fn starts() {}
+
+fn writes() {
+    let job = spawn starts()
+    job.wait()
+    lines(1000)
+    _ = console.flush()
+    lines(2000)
+}
+"#;
+
+/// The lines that `writes` wrote, each once and in order.
+fn written() -> String {
+    (1000..3000).map(|n| format!("{n} 01234567890123456789012345678901234\n")).collect()
+}
+
+/// A server with nothing to do but wait answers while nobody reads what it
+/// wrote. It all comes once somebody does, and so does what it writes from
+/// then on, while it waits.
+#[test]
+fn a_server_answers_while_nobody_reads_its_output() {
+    let main = "\nfn main(): Unit ! net.NetError {\n    let listener = net.listen(\"127.0.0.1\", 0)?\n    \
+                console.eprintln(\"{listener.address().port}\")\n    writes()\n    for n in 1..=5 {\n        \
+                let connection = listener.accept()?\n        connection.write(\"hello\\n\")?\n        \
+                connection.close()?\n        if n > 2 {\n            console.println(\"served {n}\")\n        }\n    }\n}\n";
+    let source = format!("import std.console\nimport std.net\n{WRITES}{main}");
+    for workers in ["1", "4"] {
+        let mut child = piped("idle-server", &source, &[("TONDO_WORKERS", Path::new(workers))]);
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut port = String::new();
+        BufReader::new(child.stderr.take().unwrap()).read_line(&mut port).unwrap();
+        let child = Started::new(child);
+        let answers = || {
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port.trim().parse().unwrap())).unwrap();
+            stream.set_read_timeout(Some(common::CAP)).unwrap();
+            let mut answer = String::new();
+            std::io::Read::read_to_string(&mut stream, &mut answer).expect("the server is deaf while nobody reads");
+            assert_eq!(answer, "hello\n", "{workers} workers");
+        };
+        answers();
+        answers();
+        let (told, comes) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut written = vec![0; 2000 * 41];
+            std::io::Read::read_exact(&mut output, &mut written).unwrap();
+            told.send(String::from_utf8(written).unwrap()).unwrap();
+            output.lines().map_while(Result::ok).try_for_each(|line| told.send(line))
+        });
+        let line = || comes.recv_timeout(common::CAP).expect("what the server wrote does not come");
+        assert!(line() == written(), "{workers} workers: other lines, or in another order");
+        for n in 3..=5 {
+            answers();
+            assert_eq!(line(), format!("served {n}"), "{workers} workers");
+        }
+        assert!(common::ended(child.take(), "a server that answered all").status.success());
+    }
+}
+
+/// A task that hears connections, and a program that prints while another
+/// worker waits for the network with nothing else to do: it computes a
+/// little before it prints, so that one is there. Where none is yet, a
+/// round proves less and passes all the same.
+const TOLD: &str = r#"import std.console
+import std.net
+
+fn serves(listener: net.Listener, told: Sender[Int]): Unit ! net.NetError {
+    for n in 1..=5 {
+        listener.accept()?.close()?
+        told.send(n)
+    }
+}
+
+fn main(): Unit ! net.NetError {
+    let listener = net.listen("127.0.0.1", 0)?
+    console.eprintln("{listener.address().port}")
+    let (sender, receiver) = channel[Int](8)
+    let job = spawn serves(listener, sender)
+    for _ in 1..=5 {
+        let n = receiver.receive() ?? 0
+        var sum = 0
+        for i in 0..20_000_000 {
+            sum += i % 7
+        }
+        console.println("told {n} {sum > 0}")
+    }
+    job.wait()?
+}
+"#;
+
+/// A function that C calls, which prints and waits, for whoever writes to
+/// the pipe `goes`, with C's frames on its stack and its worker with it.
+const CALLED: &str = r#"import std.console
+import std.ffi
+import std.fs
+
+extern fn qsort(
+    base: Pointer[ffi.Void],
+    count: ffi.CSize,
+    size: ffi.CSize,
+    compare: extern fn(Pointer[ffi.Void], Pointer[ffi.Void]): ffi.CInt,
+)
+
+unsafe fn called(_: Pointer[ffi.Void], _: Pointer[ffi.Void]): ffi.CInt {
+    console.println("called")
+    match fs.readText("goes") {
+        ok(_) => 0
+        err(_) => 1
+    }
+}
+
+fn main() {
+    unsafe {
+        let values = ffi.allocate[Int](2)
+        qsort(values.cast[ffi.Void](), 2u64, 8u64, called)
+        ffi.free(values)
+    }
+}
+"#;
+
+/// What a program printed comes once it has nothing to do, whoever stops
+/// last and wherever the other workers rest: each line is read before the
+/// program hears what it goes on with.
+#[test]
+fn what_was_printed_comes_whoever_stops_last() {
+    let comes = |child: &mut std::process::Child| {
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let (told, comes) = std::sync::mpsc::channel();
+        std::thread::spawn(move || output.lines().map_while(Result::ok).try_for_each(|line| told.send(line)));
+        move |what: &str| comes.recv_timeout(common::CAP).unwrap_or_else(|_| panic!("{what}: a line does not come"))
+    };
+    let pipe = Path::new(env!("CARGO_TARGET_TMPDIR")).join("last-called").join("goes");
+    std::fs::create_dir_all(pipe.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(&pipe);
+    let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    for workers in ["1", "2", "4"] {
+        let given = [("TONDO_WORKERS", Path::new(workers))];
+        let mut child = piped("last-polls", TOLD, &given);
+        let mut port = String::new();
+        BufReader::new(child.stderr.take().unwrap()).read_line(&mut port).unwrap();
+        let line = comes(&mut child);
+        let child = Started::new(child);
+        for n in 1..=5 {
+            drop(std::net::TcpStream::connect(("127.0.0.1", port.trim().parse().unwrap())).unwrap());
+            assert_eq!(line(&format!("{workers} workers, beside the network")), format!("told {n} true"));
+        }
+        assert!(common::ended(child.take(), "a program that told all").status.success());
+
+        let mut child = piped("last-called", CALLED, &given);
+        let line = comes(&mut child);
+        let child = Started::new(child);
+        assert_eq!(line(&format!("{workers} workers, called by C")), "called");
+        std::fs::write(&pipe, "go").unwrap();
+        assert!(common::ended(child.take(), "a program that C called").status.success());
+    }
+}
+
 const INTO: &str = r#"fn twice(n: Int): Int {
     n * 2
 }

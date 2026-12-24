@@ -16728,3 +16728,33 @@ error says of a value that an arrow drops, and its repair, write the block,
 
 A set of results, and a `Group` never waited for whose tasks may fail, still
 lose their failures without a word.
+
+## Only what prints waits for the reader of the output
+
+The last worker to stop delivers what the program wrote, as it may not
+write again. It did so with a write that waits for the reader. In a pipe
+nobody reads, as behind a pager left at its first page, it stood there, and a
+server with one worker running answered no connection until somebody read its
+log. The specification says that no call that prints waits for the system.
+
+That worker gives the output what it takes without waiting, and a thread of
+the runtime waits with the rest, one at a time and only while there is some.
+It holds the output's lock as it writes, so that the order is the program's.
+What a task writes meanwhile waits for that lock, as it waited for the
+reader before.
+
+The last to stop is the one that finds every other worker at rest: asleep, in
+the network's wait, or waiting inside a call of C with its task. Only those
+asleep were counted, so with a worker in the network's wait nobody was the
+last, and a line printed stayed unseen until an event came. A worker reads the
+count and takes its place in it under one hold of the queue's lock, so of two
+that stop at once the second finds the first.
+
+- A thread kept for the output was not taken: most programs would never use
+  it, and one that prints and waits by turns gives it nothing while somebody
+  reads.
+- macOS has no write to a pipe that does not wait. There the runtime asks
+  first and writes no more than a pipe with room takes. Another process that
+  fills the same pipe in between makes that write wait, as it did before.
+- A run that is recorded, and its replay, wait as they did: each delivery is
+  to have the same bytes in both.

@@ -80,6 +80,13 @@ pub(super) fn wait_pinned(task: *mut Task) {
     {
         let mut queue = queue();
         queue.pinned.push((task, frame));
+        // The last to stop, as a worker that finds nothing to do
+        // (`work_loop`).
+        if at_rest(&queue) >= queue.workers && crate::stdout_waits() {
+            drop(queue);
+            crate::console::flush_stdout_idle();
+            queue = self::queue();
+        }
         check(queue);
     }
     // One worker has no other to run what it waits for: a thread stands in
