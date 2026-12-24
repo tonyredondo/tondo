@@ -1890,6 +1890,40 @@ fn main() {{
     each_reloaded("live_context_number", &number, "a true", &[(edits, "b true")]);
 }
 
+/// The record of a context has zeros for a field whose first value is
+/// computed, and one that a `with` gives another field has them too: they
+/// stay zeros where what they stand for changes, though a collection has a
+/// null address in them, and an enum a part in a box. The value computed
+/// converts where it is.
+#[test]
+fn a_computed_field_of_a_changed_type_converts() {
+    let tree = "enum Tree {\n    Node(Tree, Item)\n    Leaf\n}\n\nfn depth(tree: Tree): Int {\n    match tree {\n        Tree.Node(inner, item) => item.n + depth(inner)\n        Tree.Leaf => 0\n    }\n}\n\n";
+    let kinds = [
+        ("array", "", "Array[Item]", "[Item { n: 1 }]", "Work.items[0].n"),
+        ("map", "", "Map[String, Item]", "[\"a\": Item { n: 1 }]", "Work.items.length()"),
+        ("set", "", "Set[Item]", "Set[Item { n: 1 }]", "Work.items.length()"),
+        (
+            "deque",
+            "",
+            "Deque[Item]",
+            "var made = Deque[Item]()\n    made.push(Item { n: 1 })\n    made",
+            "Work.items.length()",
+        ),
+        ("boxed", tree, "Tree", "Tree.Node(Tree.Leaf, Item { n: 1 })", "depth(Work.items)"),
+    ];
+    let edits: Edits = &[("type Item = { n: Int }", "type Item = { m: Int = 2, n: Int }"), ("{line} ", "{line} new ")];
+    std::thread::scope(|scope| {
+        for (kind, types, ty, made, read) in kinds {
+            let source = format!(
+                "import std.console\n\ntype Item = {{ n: Int }}\n\n{types}fn load(): {ty} {{\n    {made}\n}}\n\ncontext Work = {{\n    items: {ty} = load()\n    size: Int = \"four\".length()\n}}\n\nfn main() {{\n    with Work {{ size: 9 }}\n    for {{\n        let line = console.readLine() ?? break\n        console.println(\"{{line}} {{{read}}} {{Work.size}}\")\n    }}\n}}\n"
+            );
+            scope.spawn(move || {
+                each_reloaded(&format!("live_context_zeros_{kind}"), &source, "a 1 9", &[(edits, "b new 1 9")]);
+            });
+        }
+    });
+}
+
 /// A context that an edit takes away is gone: another given its name is
 /// itself, with what a `with` set and in its own shape, and one that comes
 /// back is new.

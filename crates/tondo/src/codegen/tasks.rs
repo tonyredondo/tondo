@@ -20,6 +20,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             TaskOp::Shared(shared) => return self.shared_op(shared, operands, retain, place),
             TaskOp::Atomic(atomic) => return Some(self.atomic_op(atomic, operands, ty, span)),
             TaskOp::Zeroed => return Some(self.zeroed(ty)),
+            TaskOp::IsZeroed => return Some(Val::Scalar(self.is_zeroed(&operands[0]))),
             TaskOp::SyncNew => {
                 let TyKind::Handle(handle, state) = *self.e.cg.types().kind(ty) else { unreachable!() };
                 if handle.collection() {
@@ -232,7 +233,9 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 Some(Val::Scalar(self.e.call_rt(Rt::ChannelClosed, &[values[0], sender]).unwrap()))
             }
             TaskOp::GroupWait => unreachable!("lowered to a loop"),
-            TaskOp::Shared(_) | TaskOp::Atomic(_) | TaskOp::Zeroed => unreachable!("handled above"),
+            TaskOp::Shared(_) | TaskOp::Atomic(_) | TaskOp::Zeroed | TaskOp::IsZeroed => {
+                unreachable!("handled above")
+            }
         }
     }
 

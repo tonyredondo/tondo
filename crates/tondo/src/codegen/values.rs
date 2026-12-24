@@ -23,6 +23,29 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         }
     }
 
+    /// Whether a value is zeros, by the address that is null in them alone.
+    pub(super) fn is_zeroed(&mut self, operand: &Operand) -> ir::Value {
+        let ty = self.operand_ty(operand);
+        let value = self.operand(operand);
+        let Some(part) = self.e.cg.types().boxed_in_zeros(ty) else {
+            let Val::Scalar(collection) = value else { unreachable!("collections are pointers") };
+            return self.e.fb.ins().icmp_imm_s(IntCC::Equal, collection, 0);
+        };
+        let Val::Memory(address) = value else { unreachable!("a value with a box is in memory") };
+        let variants = self.e.cg.types().variants(ty).is_some();
+        let part = part as u32;
+        let slot = self.e.cg.slot(ty, if variants { Proj::Variant(0, part) } else { Proj::Field(part) });
+        let cell = self.e.fb.ins().load(POINTER, flags(), address, slot.offset as i32);
+        let null = self.e.fb.ins().icmp_imm_s(IntCC::Equal, cell, 0);
+        if !variants {
+            return null;
+        }
+        // Another variant may have anything there.
+        let tag = self.e.tag(ty, value);
+        let first = self.e.fb.ins().icmp_imm_s(IntCC::Equal, tag, 0);
+        self.e.fb.ins().band(null, first)
+    }
+
     /// The address of a value an operation reads, retained first when the
     /// operation takes it over and it was copied rather than moved.
     pub(super) fn address_of(&mut self, operand: &Operand, retain: bool) -> ir::Value {

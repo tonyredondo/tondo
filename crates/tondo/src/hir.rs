@@ -813,6 +813,10 @@ pub enum TaskOp {
     /// A value of zeros, which releases nothing: the place an exchange
     /// writes what it saw.
     Zeroed,
+    /// Whether a value of a type with a null address in its zeros
+    /// (`Types::null_in_zeros`) is those zeros, as a reload's conversions
+    /// ask.
+    IsZeroed,
 }
 
 /// The operations of the shared collections (standard library 14.4.4.2).

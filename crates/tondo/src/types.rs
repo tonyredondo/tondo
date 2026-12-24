@@ -1749,6 +1749,23 @@ impl Types {
         matches!(self.kind(component), TyKind::Adt(_)) && self.reaches(component, container)
     }
 
+    /// Whether a value of zeros of `ty` has a null address where one that a
+    /// program made never does: a collection, or a part of it in a box
+    /// (`boxed_in_zeros`).
+    pub fn null_in_zeros(&self, ty: Ty) -> bool {
+        let collection =
+            matches!(self.kind(self.repr(ty)), TyKind::Array(_) | TyKind::Deque(_) | TyKind::Set(_) | TyKind::Map(..));
+        collection || self.boxed_in_zeros(ty).is_some()
+    }
+
+    /// The first part in a box of a value of zeros: of a record, or of the
+    /// first variant of an enum.
+    pub fn boxed_in_zeros(&self, ty: Ty) -> Option<usize> {
+        let ty = self.repr(ty);
+        let parts = self.components(ty).or_else(|| self.variants(ty)?.into_iter().next())?;
+        parts.iter().position(|&part| self.is_boxed(ty, part))
+    }
+
     /// Whether a value of `from` converts to `to` by shape (27.10 of the
     /// language): the optional fields of `to` the conversion leaves `none`
     /// go to `missing`; the error says why it cannot.

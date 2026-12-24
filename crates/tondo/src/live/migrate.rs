@@ -7,7 +7,7 @@
 
 use crate::hir::{
     Arm, Block, Callee, Expr, ExprKind, FnId, Function, Local, LocalId, Mutation, PatKind, Pattern, Place, Program,
-    Stmt,
+    Stmt, TaskOp,
 };
 use crate::source::Span;
 use crate::types::{AdtKind, Field, Payload, Ty, TyKind, Types};
@@ -1028,7 +1028,26 @@ impl Generate<'_> {
         if matches!(self.checked.get(&(old, new)), Some(Fate::Never(_))) {
             return self.refusal(old, new);
         }
-        self.written(old, new, &mut |this, body, value| this.convert(body, value, old, new))
+        self.written(old, new, &mut |this, body, value| {
+            let converted = this.convert(body, value.clone(), old, new);
+            match this.program.types.null_in_zeros(old) {
+                true => this.unless_zeroed(body, value, converted, new),
+                false => converted,
+            }
+        })
+    }
+
+    /// `converted`, with what `body` does for it, unless `old` is zeros,
+    /// which become those of `new`: a context's record has them for a field
+    /// whose first value is computed, which is in a place of its own.
+    fn unless_zeroed(&mut self, body: &mut Body, old: Expr, converted: Expr, new: Ty) -> Expr {
+        let option = converted.ty;
+        let zeroed = self.some(expr(ExprKind::TaskOp(TaskOp::Zeroed, Vec::new()), new));
+        let then = Block { stmts: Vec::new(), tail: Some(Box::new(zeroed)), ty: option };
+        let made = Block { stmts: std::mem::take(&mut body.stmts), tail: Some(Box::new(converted)), ty: option };
+        let asked = expr(ExprKind::TaskOp(TaskOp::IsZeroed, vec![old]), Ty::BOOL);
+        let made = expr(ExprKind::Block(made), option);
+        expr(ExprKind::If(Box::new(asked), then, Some(Box::new(made))), option)
     }
 
     /// A function from `old` to `new?`, whose body `tail` writes of its
