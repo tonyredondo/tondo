@@ -3634,6 +3634,38 @@ fn main() {
 }
 "#;
 
+/// A thread of C that calls a function which prints, once the input ends,
+/// while every worker rests: `main` waits for whoever writes to `goes`.
+const THREAD: &str = r#"import std.console
+import std.ffi
+import std.fs
+
+extern fn getchar(): ffi.CInt
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+unsafe fn prints(_: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    getchar()
+    console.println("from C")
+    none
+}
+
+fn main(): Unit ! fs.FsError {
+    unsafe {
+        let thread = ffi.allocate[UInt64]()
+        pthread_create(thread, none, prints, none)
+        ffi.free(thread)
+    }
+    console.println("rests")
+    _ = fs.readText("goes")?
+}
+"#;
+
 /// What a program printed comes once it has nothing to do, whoever stops
 /// last and wherever the other workers rest: each line is read before the
 /// program hears what it goes on with.
@@ -3669,6 +3701,16 @@ fn what_was_printed_comes_whoever_stops_last() {
         assert_eq!(line(&format!("{workers} workers, called by C")), "called");
         std::fs::write(&pipe, "go").unwrap();
         assert!(common::ended(child.take(), "a program that C called").status.success());
+
+        // The line of `main` comes as the last worker stops: they all rest.
+        let mut child = piped("last-called", THREAD, &given);
+        let (line, input) = (comes(&mut child), child.stdin.take());
+        let child = Started::new(child);
+        assert_eq!(line(&format!("{workers} workers, before C")), "rests");
+        drop(input);
+        assert_eq!(line(&format!("{workers} workers, a thread of C")), "from C");
+        std::fs::write(&pipe, "go").unwrap();
+        assert!(common::ended(child.take(), "a program with a thread of C").status.success());
     }
 }
 

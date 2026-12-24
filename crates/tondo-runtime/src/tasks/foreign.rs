@@ -324,14 +324,15 @@ pub(super) fn monitor() {
                 add_worker(queue, false);
             }
         }
+        let told = tell_of_output();
         let watched = watch_held(&mut held);
-        if !busy && watched != Watched::Looking {
+        if !busy && !told && watched != Watched::Looking {
             MONITOR_ASLEEP.store(true, Ordering::SeqCst);
             let callers = CALLERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let quiet = callers
                 .iter()
                 .all(|state| state.depth.load(Ordering::SeqCst) == 0 || state.native.load(Ordering::SeqCst));
-            if quiet && !stopping() {
+            if quiet && !stopping() && !tell_of_output() {
                 // Workers all busy with nothing waiting: the next timer may
                 // make something wait.
                 match watch_held(&mut held) {
@@ -343,6 +344,21 @@ pub(super) fn monitor() {
             MONITOR_ASLEEP.store(false, Ordering::SeqCst);
         }
     }
+}
+
+/// Output waits that a thread of C printed in a call that ended, with every
+/// worker at rest already: one is told to look, which finds itself the last
+/// to stop and delivers it (`work_loop`). It gives whether it told one.
+fn tell_of_output() -> bool {
+    if !crate::console::STDOUT_WAITS.load(Ordering::SeqCst) {
+        return false;
+    }
+    let queue = queue();
+    let rest = at_rest(&queue) >= queue.workers;
+    if rest {
+        wake_one(queue);
+    }
+    rest
 }
 
 /// Whether tasks wait for a worker: in the queues, as timers due, as events
@@ -721,6 +737,12 @@ unsafe fn run_here(inner: crate::compiled::Run, frame: *mut u8, kept: &Kept) {
         crate::clock::stopped(in_domain);
     }
     kept.calling.store(false, Ordering::Release);
+    // What it printed waits for the last worker to stop, and all may have:
+    // the monitor looks, so that a thread that calls again and again prints
+    // for many calls at once.
+    if crate::console::STDOUT_WAITS.load(Ordering::Relaxed) {
+        watch_busy();
+    }
 }
 
 #[cfg(test)]

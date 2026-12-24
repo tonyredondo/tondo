@@ -62,6 +62,18 @@ pub(super) fn park() {
     }
 }
 
+/// The last to stop, which waits with its worker, delivers what the program
+/// wrote, as a worker that finds nothing to do does (`work_loop`); and so
+/// does one that waits already, of what a thread of C printed since.
+fn delivers(queue: MutexGuard<'static, Queue>) -> MutexGuard<'static, Queue> {
+    if at_rest(&queue) < queue.workers || !crate::stdout_waits() {
+        return queue;
+    }
+    drop(queue);
+    crate::console::flush_stdout_idle();
+    self::queue()
+}
+
 /// Waits on this thread until the task is notified, as one more worker
 /// that waits for the deadlock check, which runs again now and then while
 /// only C could wake the program.
@@ -80,14 +92,7 @@ pub(super) fn wait_pinned(task: *mut Task) {
     {
         let mut queue = queue();
         queue.pinned.push((task, frame));
-        // The last to stop, as a worker that finds nothing to do
-        // (`work_loop`).
-        if at_rest(&queue) >= queue.workers && crate::stdout_waits() {
-            drop(queue);
-            crate::console::flush_stdout_idle();
-            queue = self::queue();
-        }
-        check(queue);
+        check(delivers(queue));
     }
     // One worker has no other to run what it waits for: a thread stands in
     // for it meanwhile. A call of C's on that thread's stack needs the
@@ -120,7 +125,7 @@ pub(super) fn wait_pinned(task: *mut Task) {
         // in its turn of a recorded run: a deadlock said here, at no place
         // of the recording, was one its replay did not say.
         if standing_in.is_none() {
-            check(queue());
+            check(delivers(queue()));
         }
     }
     if let Some(thread) = standing_in {

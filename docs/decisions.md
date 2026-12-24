@@ -18397,3 +18397,20 @@ program counts as one, whatever it holds.
   it.
 - A type written out more than 40 levels deep is refused too, and is told to
   name its inner part: no program seen writes one.
+
+## What a thread of C prints is delivered by a worker that the monitor wakes
+
+The last worker to stop delivers what the program wrote. A thread of C that
+calls Tondo is no worker: a line that it printed while they all rested stayed
+unseen until one of them had something to do.
+
+As such a call ends, output that waits has the monitor look, and a look that
+finds every worker at rest wakes one, which finds itself the last to stop and
+delivers. A call that printed nothing reads one flag more.
+
+- Delivering in the call itself was refused: a thread of C that calls for each
+  line would write each one apart, where the monitor's look, once a millisecond,
+  takes all the lines there are.
+- A worker in a call of C is not at rest, as it was not before: what is printed
+  while `main` waits in C for its threads comes once that call returns, or as
+  the buffer fills.
