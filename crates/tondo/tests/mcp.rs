@@ -281,12 +281,16 @@ fn a_run_times_the_program_and_not_its_build() {
     // Text of its own, so that no build of it is in the cache.
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let program = format!("import std.console\n\nfn main() {{\n    console.println(\"built {nonce}\")\n}}\n");
-    let dir = project("mcp_run_built", &[("built.to", &program), ("slow-cc", "#!/bin/sh\nsleep 2\nexec cc \"$@\"\n")]);
+    let linker = "#!/bin/sh\nsleep 2\ncc \"$@\" && echo > \"${0%/*}/linked\"\n";
+    let dir = project("mcp_run_built", &[("built.to", &program), ("slow-cc", linker)]);
     std::fs::set_permissions(dir.join("slow-cc"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    // A linker that takes two seconds, longer than the program's time.
+    // Time is what is under test: a linker that takes two seconds, longer
+    // than the program's time, and gets to its end. The program itself may
+    // not in that time, as macOS looks at one just built before it starts.
     let mut agent = Agent::start_with(&dir, &[("TONDO_CC", &dir.join("slow-cc"))]);
     let (ran, _) = agent.call("run", json!({ "path": "built.to", "timeout": 1 }));
-    assert_ne!(ran["timed_out"], true, "{ran}");
+    assert!(dir.join("linked").exists(), "{ran}");
+    let (ran, _) = agent.call("run", json!({ "path": "built.to" }));
     assert_eq!(ran["stdout"], format!("built {nonce}\n"), "{ran}");
     // A program that runs past it is still ended.
     std::fs::write(dir.join("spins.to"), "fn main() {\n    var n = 0\n    for true {\n        n += 1\n    }\n}\n")
