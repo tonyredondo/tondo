@@ -98,11 +98,12 @@ pub(super) fn add(
         defaults: &program.field_defaults,
         renamed,
         checked: HashMap::new(),
+        taken: HashMap::new(),
         trail: Vec::new(),
-        open: Vec::new(),
-        notes: Vec::new(),
+        open: HashMap::new(),
+        wrong: false,
+        said: Vec::new(),
         latest,
-        current: true,
     };
     let (pairs, refused): (Vec<_>, Vec<_>) =
         pairs.into_iter().partition(|(key, old, new)| match plan.check(*old, *new) {
@@ -113,7 +114,7 @@ pub(super) fn add(
             _ => true,
         });
     // Back, quietly: what converting does is said of the way forward.
-    let notes = std::mem::take(&mut plan.notes);
+    let notes = plan.notes();
     let backs: Vec<(String, Ty, Ty)> = pairs
         .iter()
         .filter(|(_, old, new)| {
@@ -121,7 +122,7 @@ pub(super) fn add(
         })
         .cloned()
         .collect();
-    let checked = plan.checked;
+    let checked = plan.checked.into_iter().map(|(pair, (fate, _))| (pair, fate)).collect();
     migrations.notes = notes;
     let mut generate = Generate { program, checked, memo: HashMap::new(), renamed };
     for (key, old, new) in pairs {
@@ -156,7 +157,8 @@ pub(super) fn add(
 
 /// Whether every value of `from` converts to `to` and nothing of it is
 /// lost: each field of `to` comes from one of `from`, each variant of
-/// `from` is one of `to`, and each number fits.
+/// `from` is one of `to`, and each number fits. A pair `seen` is looked at
+/// once: one that loses something says so of the whole.
 fn lossless(types: &Types, renamed: &HashMap<String, String>, from: Ty, to: Ty, seen: &mut HashSet<(Ty, Ty)>) -> bool {
     if from == to || !seen.insert((from, to)) {
         return true;
@@ -175,7 +177,7 @@ fn lossless(types: &Types, renamed: &HashMap<String, String>, from: Ty, to: Ty, 
                     (Payload::Record(a), Payload::Record(b)) => keeps(types, renamed, a, b, seen),
                     _ => false,
                 };
-                let found = targets(&from, &to, &mut |p, q| payload(p, q, &mut seen.clone()));
+                let found = targets(&from, &to, &mut |p, q| payload(p, q, seen));
                 from.iter().zip(found).all(|(v, t)| t.is_some_and(|t| payload(&v.payload, &to[t].payload, seen)))
             }
             _ => false,
@@ -464,66 +466,118 @@ struct Plan<'a> {
     types: &'a Types,
     defaults: &'a crate::hir::FieldDefaults,
     renamed: &'a HashMap<String, String>,
-    checked: HashMap<(Ty, Ty), Fate>,
-    /// The pairs checked, in order: what was found with a type taken to
-    /// convert is forgotten when it does not.
+    /// What becomes of each old type as each new one, and what to say of it.
+    checked: HashMap<(Ty, Ty), (Fate, Vec<Said>)>,
+    /// What each pair is taken to become while it is checked, where it was
+    /// found to be other than `Converts`.
+    taken: HashMap<(Ty, Ty), Fate>,
+    /// The pairs looked at since the first of them.
     trail: Vec<(Ty, Ty)>,
     /// The pairs being checked, and whether what each is taken to become has
-    /// been used.
-    open: Vec<((Ty, Ty), bool)>,
-    notes: Vec<String>,
+    /// been used; and whether one that was used turned out wrong.
+    open: HashMap<(Ty, Ty), bool>,
+    wrong: bool,
+    /// What to say of the pair being checked.
+    said: Vec<Said>,
     /// The shapes of the running program's types as the last reload left
-    /// them, by name; and whether the type being checked is of those:
-    /// conversions from older versions, which frames may still need, go
-    /// without saying.
+    /// them, by name.
     latest: &'a serde_json::Map<String, Value>,
-    current: bool,
+}
+
+/// What to say of the values of a type: something, or what to say of those
+/// of a type it is made of.
+enum Said {
+    Note(String),
+    Of(Ty, Ty),
 }
 
 impl Plan<'_> {
     fn note(&mut self, note: String) {
-        if self.current {
-            self.notes.push(note);
-        }
+        self.said.push(Said::Note(note));
     }
 
+    /// What converting does to the values of the types checked: of each once,
+    /// and only of those of the shapes that the last reload left. Conversions
+    /// from older versions, which frames may still need, go without saying.
+    fn notes(&mut self) -> Vec<String> {
+        let mut notes = Vec::new();
+        let mut seen = HashSet::new();
+        let mut next: Vec<(&Said, bool)> = self.said.iter().map(|said| (said, true)).collect();
+        while let Some((said, current)) = next.pop() {
+            match *said {
+                Said::Note(ref note) if current => notes.push(note.clone()),
+                Said::Note(_) => {}
+                Said::Of(old, new) => {
+                    let current = match self.types.kind(old) {
+                        TyKind::Adt(id) => {
+                            let shape = self.latest.get(&super::adt_name(self.types, *id)).and_then(Value::as_str);
+                            shape == Some(super::adt_shape(self.types, *id).as_str())
+                        }
+                        _ => current,
+                    };
+                    if seen.insert((old, new, current)) {
+                        let said = self.checked.get(&(old, new)).map_or(&[][..], |(_, said)| said);
+                        next.extend(said.iter().map(|said| (said, current)));
+                    }
+                }
+            }
+        }
+        self.said.clear();
+        notes
+    }
+
+    /// What becomes of a value of `old` as one of `new`. A recursive type is
+    /// taken to convert if the rest of it does. When that turns out wrong,
+    /// all that was looked at since the first type is looked at again, with
+    /// what was found of each: once for each time that the news goes around,
+    /// and not once more for each type inside another.
     fn check(&mut self, old: Ty, new: Ty) -> Fate {
         if old == new {
             return Fate::Converts;
         }
         let pair = (old, new);
-        if let Some(done) = self.checked.get(&pair) {
-            if let Some((_, used)) = self.open.iter_mut().find(|(open, _)| *open == pair) {
+        self.said.push(Said::Of(old, new));
+        if let Some((done, _)) = self.checked.get(&pair) {
+            if let Some(used) = self.open.get_mut(&pair) {
                 *used = true;
             }
             return done.clone();
         }
-        // A recursive type converts if the rest of it does. What was found
-        // with that is found again, with what becomes of it, when it is
-        // something else.
-        let (before, noted) = (self.trail.len(), self.notes.len());
-        let mut taken = Fate::Converts;
-        let done = loop {
-            self.checked.insert(pair, taken.clone());
-            self.open.push((pair, false));
-            let done = self.check_kinds(old, new);
-            let used = self.open.pop().is_some_and(|(_, used)| used);
-            if done == taken || !used {
-                break done;
+        if !self.open.is_empty() {
+            return self.look(pair);
+        }
+        loop {
+            let done = self.look(pair);
+            if !std::mem::take(&mut self.wrong) {
+                self.trail.clear();
+                self.taken.clear();
+                return done;
             }
-            for pair in self.trail.drain(before..) {
-                if matches!(self.checked.get(&pair), Some(Fate::Converts | Fate::ByValue(_))) {
-                    self.checked.remove(&pair);
+            // One that does not convert does not whatever the others do.
+            for pair in self.trail.drain(..) {
+                if matches!(self.checked[&pair].0, Fate::Converts | Fate::ByValue(_)) {
+                    let (found, _) = self.checked.remove(&pair).expect("looked at");
+                    self.taken.insert(pair, found);
                 }
             }
-            if matches!(done, Fate::Never(_) | Fate::Another(_)) {
-                break done;
+            if let Some((done, _)) = self.checked.get(&pair) {
+                self.taken.clear();
+                return done.clone();
             }
-            self.notes.truncate(noted);
-            taken = done;
-        };
+        }
+    }
+
+    fn look(&mut self, pair: (Ty, Ty)) -> Fate {
+        let taken = self.taken.get(&pair).cloned().unwrap_or(Fate::Converts);
+        self.checked.insert(pair, (taken.clone(), Vec::new()));
+        self.open.insert(pair, false);
+        let said = std::mem::take(&mut self.said);
+        let done = taken.clone().and(self.check_kinds(pair.0, pair.1));
+        let said = std::mem::replace(&mut self.said, said);
+        let used = self.open.remove(&pair) == Some(true);
+        self.wrong |= used && done != taken;
         self.trail.push(pair);
-        self.checked.insert(pair, done.clone());
+        self.checked.insert(pair, (done.clone(), said));
         done
     }
 
@@ -556,11 +610,7 @@ impl Plan<'_> {
         match (types.kind(old).clone(), types.kind(new).clone()) {
             (TyKind::Adt(a), TyKind::Adt(b)) => {
                 let name = types.display(new);
-                let shape = self.latest.get(&super::adt_name(types, a)).and_then(Value::as_str);
-                let current = std::mem::replace(&mut self.current, shape == Some(super::adt_shape(types, a).as_str()));
-                let fate = self.check_adts(a, b, new, &name);
-                self.current = current;
-                match fate {
+                match self.check_adts(a, b, new, &name) {
                     Fate::Another(why) if same(types, self.renamed, a, b) => Fate::Never(why),
                     fate => fate,
                 }
@@ -643,13 +693,11 @@ impl Plan<'_> {
                 fate => fate,
             },
             (AdtKind::Enum(from), AdtKind::Enum(to)) => {
-                // Trying pairs says nothing and leaves nothing checked, so
-                // that the pairs chosen say what becomes of their values.
-                let tried = (self.notes.len(), self.checked.clone(), self.trail.len());
+                // Trying pairs says nothing: those chosen say what becomes of
+                // their values.
+                let tried = self.said.len();
                 let found = targets(&from, &to, &mut |a, b| self.payload(name, a, b).kept());
-                self.notes.truncate(tried.0);
-                self.checked = tried.1;
-                self.trail.truncate(tried.2);
+                self.said.truncate(tried);
                 let mut fate = Fate::Converts;
                 for (variant, target) in from.iter().zip(found) {
                     let shown = format!("`{name}.{}`", variant.name);
@@ -689,12 +737,13 @@ impl Plan<'_> {
     fn fields(&mut self, name: &str, from: &[Field], to: &[Field], record: Option<Ty>) -> Fate {
         // What a closure captures is its own business; the types of the
         // values it captures are not.
-        let notes = std::mem::take(&mut self.notes);
+        let before = self.said.len();
         let checked = self.record_fields(name, from, to, record);
-        let made = std::mem::replace(&mut self.notes, notes);
+        let made = self.said.split_off(before);
         // Nothing becomes of the values of one that does not convert.
         if matches!(checked, Fate::Converts | Fate::ByValue(_)) {
-            self.notes.extend(made.into_iter().filter(|note| !note.starts_with("`closure")));
+            let own = |said: &Said| matches!(said, Said::Note(note) if note.starts_with("`closure"));
+            self.said.extend(made.into_iter().filter(|said| !own(said)));
         }
         checked
     }
@@ -702,7 +751,9 @@ impl Plan<'_> {
     fn record_fields(&mut self, name: &str, from: &[Field], to: &[Field], record: Option<Ty>) -> Fate {
         // A field whose value may not be lost is renamed no less.
         let closure = is_closure(name);
+        let tried = self.said.len();
         let found = sources(from, to, &mut |a, b| !closure && self.fits(a, b).kept());
+        self.said.truncate(tried);
         let mut fate = Fate::Converts;
         for (index, (field, source)) in to.iter().zip(&found).enumerate() {
             let default = record.and_then(|record| self.defaults.given(self.types, record, index));

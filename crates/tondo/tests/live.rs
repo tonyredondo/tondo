@@ -1653,6 +1653,42 @@ fn a_reload_is_refused_when_a_display_inside_a_value_would_read_what_it_converts
     });
 }
 
+/// Records each with arrays of itself, of the first and of the two after it,
+/// and an enum: the ways from one to another double with every two.
+fn many_types(count: usize) -> String {
+    let record = |i: usize| {
+        let after: String = (i + 1..count.min(i + 3)).map(|j| format!(", t{j}: Array[T{j}]")).collect();
+        format!("type T{i} = {{ kind: Kind, own: Array[T{i}], first: Array[T0]{after} }}\n")
+    };
+    let types: String = (0..count).map(record).collect();
+    format!(
+        r#"import std.console
+
+enum Kind {{
+    One
+    Two
+    Three
+}}
+
+{types}
+fn main() {{
+    let first = Ref(T0 {{ kind: Kind.One, own: [], first: [], t1: [], t2: [] }})
+    for {{
+        let line = console.readLine() ?? break
+        console.println("{{line}} {{first.value.kind}}")
+    }}
+}}
+"#
+    )
+}
+
+/// The check of what converts looks at each type a few times, however many
+/// hold one another: by the ways among them, this would never end.
+#[test]
+fn many_types_that_hold_themselves_convert() {
+    each_reloaded("live_many_types", &many_types(40), "a One", &[(&[("    Three\n", "")], "b One")]);
+}
+
 /// A context read only once a line says so, and one held by a `with`.
 const CONTEXTS: &str = r#"import std.console
 
