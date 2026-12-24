@@ -1,9 +1,11 @@
 // A memory profile samples what the host's futures allocate, polled
-// outside any task, with their stacks: here on the main thread, the one
+// outside any task, with their stacks: here on the thread of the one
 // worker, which looks its stack up as it polls them, never in the
-// allocator. With the tools, as cases run, it does from its first turn;
-// workers that look theirs up late, at their first turn after the profile
-// began, are held in `tests/observe.rs`.
+// allocator. That is the main thread, or, on a machine that stops the
+// program for the monitor's 100 ms, the one of the worker put beside it,
+// so either's root will do. With the tools, as cases run, a worker looks
+// from its first turn; workers that look theirs up late, at their first
+// turn after the profile began, are held in `tests/observe.rs`.
 import std.console
 import std.http
 import std.profile
@@ -20,8 +22,12 @@ fn main(): !http.HttpError {
     }
     server.stop()
     let polled = profile.memory().folded().lines().filter(line => line.contains("turn_host"))
-    let onMain = polled.filter(line => line.contains("tondo_rt_main")).length() > 0
-    console.println("{length} bytes read, the host's futures sampled with their stacks: {onMain}")
+    let whole = polled.filter(
+        line => line.contains("tondo_rt_main") or line.contains("threads::start_boxed"),
+    )
+    console.println(
+        "{length} bytes read, the host's futures sampled with their stacks: {whole.length() > 0}",
+    )
 }
 
 // expect-env: TONDO_WORKERS=1
