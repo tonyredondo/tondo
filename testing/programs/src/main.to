@@ -1,0 +1,142 @@
+import programs.generate
+import programs.reduce
+import programs.run
+import std.cli
+import std.console
+import std.fs
+import std.process
+import std.sync
+import std.time
+
+/// Hunts for faults of the compiler with random programs: each runs in Debug
+/// and in Release, where the heap check stops it at the first touch of memory
+/// that was freed, and both must do the same. What fails is made small. It
+/// ends with 1 when a program is wrong, or when the compiler refuses more
+/// than a tenth, as it would say little then.
+type Programs = {
+    /// The `tondo` to try.
+    tondo: String = "tondo"
+    /// The seed of the first program.
+    first: Int = 1
+    /// How many programs.
+    count: Int = 100
+    /// How many at a time.
+    jobs: Int = 4
+    /// Ends at this time, as `20m`: the last third is to make small what
+    /// fails.
+    limit: time.Duration = time.hours(24)
+    /// Where the programs that fail go, and the executables meanwhile.
+    out: String = "target/faults"
+}
+
+/// What a program that fails leaves: its seed and how it fails.
+type Found = {
+    seed: Int
+    fault: run.Fault
+}
+
+type Tally = {
+    right: Int = 0
+    passed: Map[String, Int] = [:]
+    found: Array[Found] = []
+}
+
+fn main(): !(fs.FsError | process.ProcessError) {
+    let options = cli.parse[Programs]()
+    let benches = for job in 0..options.jobs {
+        let directory = "{options.out}/job{job}"
+        fs.createDirectory(directory)?
+        run.Bench { tondo: options.tondo, directory }
+    }
+    let started = time.now()
+    let tally = sync.Mutex(Tally {})
+    let next = sync.Mutex(options.first)
+    benches.map(bench => spawn hunt(bench, options, next, tally, started)).waitOrCancel()?
+    let seen = tally.get()
+    let passed = for (why, count) in seen.passed { ", {count} {why}" }
+    console.println("{seen.right} right, {seen.found.length()} wrong{passed.join("")}")
+    for each in seen.found.sortedBy(each => each.seed) {
+        smaller(each, options, benches, started)?
+    }
+    let refused = seen.passed["refused"] ?? 0
+    let tried = seen.right + seen.found.length() + refused
+    if refused * 10 > tried {
+        console.println("the compiler refused {refused} of {tried} programs: more than a tenth")
+        process.exit(1)
+    }
+    if not seen.found.isEmpty() {
+        process.exit(1)
+    }
+}
+
+/// Tries one program after the other until there are no more, or no time.
+fn hunt(
+    bench: run.Bench,
+    options: Programs,
+    next: sync.Mutex[Int],
+    tally: sync.Mutex[Tally],
+    started: time.Instant,
+): !(fs.FsError | process.ProcessError) {
+    for started.elapsed().multiply(3) < options.limit.multiply(2) {
+        let seed = next.update(
+            (at) {
+                at += 1
+                at - 1
+            },
+        )
+        if seed >= options.first + options.count {
+            return
+        }
+        let program = generate.program(seed)
+        let verdict = bench.judge(program)?
+        match verdict {
+            run.Verdict.Wrong(fault) => {
+                fs.writeText("{options.out}/{seed}.to", program)?
+                let said = fault.detail.lines().first() ?? ""
+                console.println("{seed}: {fault.mode} {fault.class}: {said}")
+            }
+            _ => {}
+        }
+        tally.update(
+            all => match verdict {
+                run.Verdict.Right => {
+                    all.right += 1
+                }
+                run.Verdict.Passed(why) => {
+                    all.passed[why, default: 0] += 1
+                }
+                run.Verdict.Wrong(fault) => all.found.push(Found { seed, fault })
+            },
+        )
+    }
+}
+
+/// Makes a program that fails small, as far as the time goes, and prints it.
+fn smaller(
+    found: Found,
+    options: Programs,
+    benches: Array[run.Bench],
+    started: time.Instant,
+): !(fs.FsError | process.ProcessError) {
+    let target = "{options.out}/{found.seed}-small.to"
+    let small = reduce.reduce(
+        generate.program(found.seed),
+        benches.length(),
+        (tries: Array[String]): Int? ! (fs.FsError | process.ProcessError) {
+            if started.elapsed() > options.limit {
+                return none
+            }
+            let jobs =
+                for (index, text) in tries.enumerate() {
+                    spawn benches[index].fails(text, found.fault)
+                }
+            let first = jobs.waitOrCancel()?.findIndex(failed => failed)?
+            // What there is stays if this is stopped.
+            fs.writeText(target, tries[first])?
+            first
+        },
+    )?
+    fs.writeText(target, small)?
+    let fault = found.fault
+    console.println("\n{target}: {fault.mode} {fault.class}\n{fault.detail}\n\n{small}")
+}

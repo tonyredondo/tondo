@@ -1,0 +1,166 @@
+/// Runs a program in Debug and in Release: what Debug does is what Release
+/// must do, where the heap check and the check of regions stop it at the
+/// first touch of memory that is gone.
+import std.fs
+import std.process
+import std.time
+
+/// What became of a program.
+pub enum Verdict {
+    Right
+    /// It does not compile, or takes too long: it says nothing.
+    Passed(String)
+    Wrong(Fault)
+}
+
+/// What went wrong: in which mode, of what class, and the lines that say so.
+pub type Fault = {
+    mode: String
+    class: String
+    detail: String
+}
+
+/// A compiler, and where the executables go: one directory a job.
+pub type Bench = {
+    tondo: String
+    directory: String
+}
+
+type Outcome = {
+    code: Int
+    text: String
+    errors: String
+}
+
+type Mode = {
+    name: String
+    flags: Array[String]
+    variables: Array[(String, String)]
+}
+
+/// Release as it is, and with no regions: a value is freed as it is let go
+/// then, not with its region, so that a touch after it shows.
+fn modes(): Array[Mode] {
+    let checked = ("TONDO_HEAP_CHECK", "1")
+    [
+        Mode { name: "release", flags: [], variables: [checked, ("TONDO_CHECK_LIFETIMES", "1")] },
+        Mode { name: "no-lifetimes", flags: ["--no-lifetimes"], variables: [checked] },
+    ]
+}
+
+/// Runs a program in every mode, up to the first that fails.
+pub fn Bench.judge(self, program: String): Verdict ! (fs.FsError | process.ProcessError) {
+    self.judged(program, modes())
+}
+
+/// Whether a program fails as `fault` does.
+pub fn Bench.fails(self, program: String, fault: Fault): Bool ! (fs.FsError | process.ProcessError) {
+    match self.judged(program, modes().filter(mode => mode.name == fault.mode))? {
+        Verdict.Wrong(other) => other.mode == fault.mode and other.class == fault.class
+        _ => false
+    }
+}
+
+fn Bench.judged(
+    self,
+    program: String,
+    releases: Array[Mode],
+): Verdict ! (fs.FsError | process.ProcessError) {
+    fs.writeText(self.source(), program)?
+    let debug = Mode { name: "debug", flags: ["--debug"], variables: [] }
+    let built = self.build(debug)?
+    if built.code != 0 and not broken(built) {
+        return Verdict.Passed("refused")
+    }
+    if built.code != 0 {
+        return Verdict.Wrong(debug.fault("compiler", built))
+    }
+    let expected = self.ran(debug)?
+    match expected.class() {
+        "hang" => return Verdict.Passed("slow")
+        "output" => {}
+        class => return Verdict.Wrong(debug.fault(class, expected))
+    }
+    for mode in releases {
+        let release = self.build(mode)?
+        if release.code != 0 {
+            return Verdict.Wrong(mode.fault("compiler", release))
+        }
+        let seen = self.ran(mode)?
+        if seen.code != expected.code or seen.text != expected.text {
+            return Verdict.Wrong(mode.fault(seen.class(), seen))
+        }
+    }
+    Verdict.Right
+}
+
+fn Bench.source(self): String {
+    "{self.directory}/program.to"
+}
+
+fn Bench.build(self, mode: Mode): Outcome ! process.ProcessError {
+    let output = "{self.directory}/{mode.name}"
+    let arguments = ["build", self.source(), "--output", output].concat(mode.flags)
+    outcome(self.tondo, arguments, [], time.seconds(120))
+}
+
+fn Bench.ran(self, mode: Mode): Outcome ! process.ProcessError {
+    let always = [("TONDO_RT_CHECK_LEAKS", "1"), ("TONDO_DUMP", "off"), ("TONDO_WORKERS", "2")]
+    outcome("{self.directory}/{mode.name}", [], always.concat(mode.variables), time.seconds(30))
+}
+
+/// The exit of a program that did not end.
+const Slow: Int = -1
+
+fn outcome(
+    program: String,
+    arguments: Array[String],
+    variables: Array[(String, String)],
+    limit: time.Duration,
+): Outcome ! process.ProcessError {
+    var command = process.command(program, ...arguments)
+    for (name, value) in variables {
+        command = command.env(name, value)
+    }
+    match within limit { command.stdin(process.Input.Null).output() } {
+        ok(wrote) => {
+            Outcome {
+                code: wrote.statuses[0].code
+                text: text(wrote.stdout)
+                errors: text(wrote.stderr)
+            }
+        }
+        err(time.TimedOut(_)) => Outcome { code: Slow, text: "", errors: "it did not end" }
+        err(process.ProcessError(error)) => fail error
+    }
+}
+
+/// What was written, whose bytes a fault can spoil.
+fn text(bytes: Array[Byte]): String {
+    String.fromBytes(bytes) ?? "{bytes}"
+}
+
+/// Whether the compiler itself failed, rather than refuse the program.
+fn broken(built: Outcome): Bool {
+    built.code == Slow or built.errors.contains("panicked") or not built.errors.contains("error[")
+}
+
+fn Outcome.class(self): String {
+    if self.code == Slow {
+        "hang"
+    } else if self.errors.contains("that was freed") {
+        "freed"
+    } else if self.errors.contains("fatal: ") {
+        "fatal"
+    } else if self.errors.contains("leaked") {
+        "leak"
+    } else {
+        "output"
+    }
+}
+
+fn Mode.fault(self, class: String, seen: Outcome): Fault {
+    let words = ["fatal", "panicked", "error", "freed", "leaked"]
+    let said = seen.errors.lines().filter(line => words.any(word => line.contains(word)))
+    Fault { mode: self.name, class, detail: said.take(6).join("\n") }
+}

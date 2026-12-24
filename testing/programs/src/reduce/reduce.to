@@ -1,0 +1,207 @@
+/// Makes a program that fails small: it takes out lines, blocks, what is
+/// around them and parts of lines, while the same fault stays.
+
+/// The smallest program found for which `fails` still holds. It asks for
+/// several at once and takes the first of them.
+pub fn reduce[E](program: String, width: Int, fails: fn(Array[String]): Int? ! E): String ! E {
+    var lines = program.lines().filter(line => line.trim() != "")
+    var before: Array[String] = []
+    var tried = Set[String]()
+    for lines != before {
+        before = lines
+        for step in [ranges, unwrapped, parts] {
+            lines = settle(lines, width, step, var tried, fails)?
+        }
+    }
+    "{lines.join("\n")}\n"
+}
+
+/// Applies a step's changes one after the other, each to what the ones
+/// before it left, until none of them holds.
+fn settle[E](
+    start: Array[String],
+    width: Int,
+    step: fn(Array[String]): Array[Array[String]],
+    tried: var Set[String],
+    fails: fn(Array[String]): Int? ! E,
+): Array[String] ! E {
+    var lines = start
+    var at = 0
+    var tries = step(lines)
+    for at < tries.length() {
+        // The next ones not tried before, and where each of them is.
+        var group: Array[String] = []
+        var places: Array[Int] = []
+        for at < tries.length() and group.length() < width {
+            let text = "{tries[at].join("\n")}\n"
+            if tried.insert(text) {
+                group.push(text)
+                places.push(at)
+            }
+            at += 1
+        }
+        match fails(group)? {
+            some(index) => {
+                at = places[index]
+                lines = tries[at]
+                tries = step(lines)
+            }
+            none => {}
+        }
+    }
+    lines
+}
+
+/// Without runs of lines that open no block they do not close, the longest
+/// first: a whole block is one of them, wherever it starts.
+fn ranges(lines: Array[String]): Array[Array[String]] {
+    var found: Array[(Int, Int)] = []
+    var size = lines.length() / 2
+    for size > 0 {
+        for at in 0..=(lines.length() - 1) / size {
+            found.push((at * size, lines.length().min(at * size + size)))
+        }
+        size /= 2
+    }
+    for start in 0..lines.length() {
+        match end(lines, start) {
+            some(last) => found.push((start, last + 1))
+            none => {}
+        }
+    }
+    found
+        .filter(run => balanced(lines[run.0:run.1]))
+        .sortedBy(run => run.0 - run.1)
+        .map(run => lines.take(run.0).concat(lines[run.1:]))
+}
+
+fn balanced(lines: Array[String]): Bool {
+    var deep = 0
+    for line in lines {
+        if line.trim().startsWith("}}") {
+            deep -= 1
+        }
+        if deep < 0 {
+            return false
+        }
+        if line.endsWith("{{") {
+            deep += 1
+        }
+    }
+    deep == 0
+}
+
+/// Where the block that a line opens ends, with its `else` when it has one.
+fn end(lines: Array[String], start: Int): Int? {
+    if not lines[start].endsWith("{{") {
+        return none
+    }
+    let deep = indent(lines[start])
+    (start + 1..lines.length()).find(
+        index => indent(lines[index]) <= deep and not lines[index].endsWith("{{"),
+    )
+}
+
+/// How deep in blocks a line is.
+fn indent(line: String): Int {
+    line.length() - line.trimStart().length()
+}
+
+/// With what a block holds in its place, or one half of an `if`.
+fn unwrapped(lines: Array[String]): Array[Array[String]] {
+    var tries: Array[Array[String]] = []
+    for start in 0..lines.length() {
+        let last = end(lines, start) ?? continue
+        let inside = lines[start + 1:last]
+        let halves = match inside.findIndex(line => indent(line) == indent(lines[start])) {
+            some(half) => [inside.take(half), inside[half + 1:]]
+            none => [inside]
+        }
+        for half in halves {
+            let kept = half.map(line => line.removePrefix("    "))
+            tries.push(lines.take(start).concat(kept).concat(lines[last + 1:]))
+        }
+    }
+    tries
+}
+
+/// With one line made shorter.
+fn parts(lines: Array[String]): Array[Array[String]] {
+    var tries: Array[Array[String]] = []
+    for (index, line) in lines.enumerate() {
+        for shorter in cuts(line) {
+            var next = lines
+            next[index] = shorter
+            tries.push(next)
+        }
+    }
+    tries
+}
+
+/// A line without an argument, an element or a call, or with one of them in
+/// the place of the whole; what cuts most comes first.
+fn cuts(line: String): Array[String] {
+    let letters = line.chars().collect()
+    var found: Array[String] = []
+    var open: Array[Int] = []
+    for (at, letter) in letters.enumerate() {
+        match letter {
+            '(' | '[' | '{' => open.push(at)
+            ')' | ']' | '}' => {
+                let start = open.pop() ?? continue
+                let after = line[at + 1:]
+                var from = start
+                for from > 0 and named(letters[from - 1]) {
+                    from -= 1
+                }
+                let items = split(line[start + 1:at])
+                for (index, item) in items.enumerate() {
+                    // `name: value` gives its value, and `() => value` too.
+                    for mark in ["=> ", ": "] {
+                        match item.splitOnce(mark) {
+                            some((_, value)) => found.push("{line[:from]}{value}{after}")
+                            none => {}
+                        }
+                    }
+                    found.push("{line[:from]}{item}{after}")
+                    if items.length() > 1 {
+                        let others = items.take(index).concat(items[index + 1:])
+                        found.push("{line[:start + 1]}{others.join(", ")}{letter}{after}")
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+        .filter(shorter => shorter.length() < line.length() and shorter.trim() != "")
+        .sortedBy(shorter => shorter.length())
+}
+
+/// Whether a letter may be of the name before a bracket.
+fn named(letter: Char): Bool {
+    letter.isAlphanumeric() or letter == '.'
+}
+
+/// What commas part, outside of brackets and texts.
+fn split(inside: String): Array[String] {
+    var items: Array[String] = []
+    var item = ""
+    var (deep, quoted) = (0, false)
+    for letter in inside.chars() {
+        match letter {
+            '"' => quoted = not quoted
+            '(' | '[' | '{' => deep += 1
+            ')' | ']' | '}' => deep -= 1
+            _ => {}
+        }
+        if letter == ',' and deep == 0 and not quoted {
+            items.push(item.trim())
+            item = ""
+        } else {
+            item = "{item}{letter}"
+        }
+    }
+    items.push(item.trim())
+    items
+}

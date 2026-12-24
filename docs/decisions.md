@@ -19263,3 +19263,56 @@ hold.
 
 `a_reload_converts_nothing_that_the_collector_frees` holds the program, and
 `a_patch_that_converts_waits_for_the_collection_that_runs` the wait and its end.
+
+## Random programs hunt for the compiler's faults in counts and regions
+
+A value freed too early, let go of twice or lost comes from passes that each
+know some of the ways a value moves, and the cases hold the ways someone
+thought of. `testing/programs` writes programs at random, in Tondo: a seed
+gives the same program always. Each runs in Debug, whose output, exit and
+leaks are the reference, and in Release with regions and without them, under
+`TONDO_HEAP_CHECK` and `TONDO_CHECK_LIFETIMES`. One that fails is made small
+by itself. The Nightly tries what fits in twenty minutes, from a seed of the
+night's own; a push only checks that a seed gives the same program and that
+the reducer reduces.
+
+It is no fuzz test of `testing.fuzz`, which changes the input of a function in
+its own process: here the input is a program, and the fault may end the
+process, or show in what another build of the same program prints.
+
+The generator writes the shapes that a fault needed, and no others:
+
+- a `var` or `mut` parameter lent a part of what another argument has, and a
+  closure over a variable that was lent before;
+- a store in a part of what a function was lent, of what a call gave or of a
+  local, by a second name or in a `for mut`, of a text that no region made:
+  `told` takes it from a `Ref`, as what the program made in a region of its own
+  hides the loss;
+- a part read under a new name, and then the whole changed;
+- what `pop`, `popFront`, `removeAt`, `remove` and `insert` give, returned,
+  kept or changed;
+- the payload of an option or an enum, used past a branch that chose it;
+- a record that holds others of its type, stored in itself;
+- an index past the end, under a `recover`, amid the parts of a new value;
+- code after an `if` that returns on both sides.
+
+A larger one had tasks, mutexes, contexts, methods, tuples, sets, generic
+records, values that move, `within`, `map` and gathered arrays too. Its first
+six thousand programs found 67 wrong ones, and none of their causes, each
+reduced to a case, needed any of these; without them the generator has 800
+lines and not 1,350. A shape comes back when a fault needs it.
+
+Seeds 1 to 3,000 find by themselves the faults it was written after. With the
+compiler of e026cc39 163 are wrong, and with that of bcd264c8 19; every one is
+right with c7ead5aa8. Tried on some of the compilers between, five of them end
+with 6609da385, which kept the count of what is read out of an array that may be
+let go; two with db8213263, the payload read through its variant; the eight
+tried of those that lose an object with 296c82076; and the 19 with c7ead5aa8,
+what `pop` takes out. The wrong result that 714c371a7 mended, of a closure over
+what a call was lent, is not among them.
+
+A debug `tondo` checks the MIR after each pass, and a release one does not:
+to try a change to a pass, `--tondo` is better a debug one, which takes longer.
+
+A run fails too when the compiler refuses more than a tenth of the programs:
+a change to the language would otherwise leave it green with nothing tried.

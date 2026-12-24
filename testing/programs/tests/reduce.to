@@ -1,0 +1,28 @@
+import programs.reduce
+
+/// What the fault needs stays, and the blocks, lines and parts of lines
+/// around it go.
+test aProgramIsMadeSmall {
+    let program = r"""
+        fn other(): Int {
+            1
+        }
+        fn main() {
+            let a = other()
+            if a > 0 {
+                for i in 0..3 {
+                    keep(some(told(i)), [a, 2])
+                }
+            } else {
+                other()
+            }
+            other()
+        }
+        """
+    let small = reduce.reduce(
+        program,
+        3,
+        tries => tries.findIndex(text => text.contains("told(") and text.contains("fn main")),
+    )?
+    assert(small == "fn main() {{\n    told(i)\n}}\n", small)
+}

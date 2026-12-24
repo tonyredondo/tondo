@@ -6106,6 +6106,16 @@ fn the_parsers_of_the_standard_library_take_their_seeds() {
     assert!(stdout.contains("xmlReadsBackWhatItWrites ... ok"), "{stdout}");
 }
 
+/// The random programs of `testing/programs` are the same for a seed, and one
+/// that fails is made small; the Nightly runs them.
+#[test]
+fn the_random_programs_hold_to_their_seed() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/programs");
+    let (stdout, stderr, status) = tondo(&dir, &["test"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("aSeedGivesTheSameProgram ... ok"), "{stdout}");
+}
+
 /// A model that holds with nothing to say says so: a property whose start
 /// held in no state, and a model that never leaves its start.
 #[test]

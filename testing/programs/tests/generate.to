@@ -1,0 +1,10 @@
+import programs.generate
+
+/// A seed that failed in the Nightly is the same program here.
+test aSeedGivesTheSameProgram {
+    for seed in 1..=50 {
+        let program = generate.program(seed)
+        assert(program == generate.program(seed), "seed {seed}")
+        assert(program != generate.program(seed + 1), "seed {seed}")
+    }
+}

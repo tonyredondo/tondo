@@ -378,6 +378,34 @@ jobs:
           name: fuzz-store
           path: testing/fuzz/fuzz
 
+  # Programs written at random, which must do in Release what they do in Debug
+  # (testing/programs), other ones each night. What fails, whole and made
+  # small, is the artifact; its number is the seed.
+  programs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: ./.github/actions/runtime
+        with:
+          label: ubuntu-latest-x86_64-linux-gnu
+      - run: cargo build --release --locked -p tondo
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/runtime
+        with:
+          label: ubuntu-latest-x86_64-linux-gnu
+          save: true
+      - run: >
+          target/release/tondo run testing/programs -- --tondo target/release/tondo
+          --first "${GITHUB_RUN_NUMBER}00000" --count 100000 --limit 20m
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: programs
+          path: target/faults/*.to
+
   # Mutants of the scheduler's core and of strings and arrays, a slice a
   # night (docs/refactor.md, 0.8); what survives goes to the summary, to give
   # a test or to explain in testing/mutants/explained.txt.

@@ -355,6 +355,10 @@ Ask the toolchain before guessing why code is slow or allocates:
   the Nightly and in `local.sh heap` and one in the workspace's tests, as it
   makes the end of a region calls to the system; a change to what goes in
   regions is tried with it on the programs that run what it touches.
+- `tondo run testing/programs -- --tondo <tondo> --first <seed> --count <n>
+  --limit <time>` writes random programs and compares Release with Debug under
+  the heap's check: for a change to the passes that decide counts, regions or
+  loans. What fails is left in `target/faults/<seed>.to`, and made small beside it.
 - `tondo test --exec <command>` runs the tests' executable under a
   command: `perf stat`, `valgrind`, `gdb --args`.
 - When a row's cycles move with the same instructions and the same code,

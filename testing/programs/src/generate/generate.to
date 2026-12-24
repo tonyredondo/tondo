@@ -1,0 +1,806 @@
+/// Random programs that make, copy, change, lend, return, take out, store and
+/// drop texts, collections and records, print what they read, and end by
+/// themselves. A seed gives the same program always. Most compile; one that
+/// does not is passed over. Each shape here is one that a fault of the
+/// compiler needed: docs/decisions.md says which.
+import std.random
+
+/// A type of the program, by the place in `Types.kinds` of its parts.
+enum Kind {
+    Number
+    Text
+    List(Int)
+    Table(Int)
+    Queue(Int)
+    Maybe(Int)
+    Record(Int)
+    Choice(Int)
+}
+
+type Types = {
+    kinds: Array[Kind] = [Kind.Number, Kind.Text, Kind.List(1)]
+    /// The types of each record's fields, and of each enum's variants.
+    records: Array[Array[Int]] = []
+    choices: Array[Array[Int]] = []
+    /// What a record has of its own type, often empty.
+    again: Array[Int] = []
+}
+
+/// How a place may change: not at all, in its parts, or whole.
+enum Mode {
+    Fixed
+    Parts
+    Whole
+}
+
+/// Something in scope that an expression reads or a statement changes.
+type Place = {
+    path: String
+    kind: Int
+    mode: Mode
+    /// Of the caller, or a closure's: no closure keeps it.
+    lent: Bool = false
+}
+
+type Function = {
+    name: String
+    params: Array[Place]
+    result: Int?
+    cost: Int
+}
+
+type Writer = {
+    dice: random.Random
+    lines: Array[String] = []
+    types: Types = Types {}
+    functions: Array[Function] = []
+    scope: Array[Place] = []
+    depth: Int = 0
+    names: Int = 0
+    /// The calls a run of the function makes, and the turns of each statement.
+    cost: Int = 0
+    turns: Int = 1
+    loops: Int = 0
+    result: Int? = none
+    /// What the line being written lends, changes or takes from.
+    busy: Array[String] = []
+    /// What gives back an element for each one that the line takes out, so
+    /// that the elements read by index are there.
+    refill: Array[String] = []
+    /// Whether the line being written is the function's last.
+    ending: Bool = false
+    /// Whether an index may be past the end, under a `recover`.
+    risky: Bool = false
+}
+
+const Prologue: String = r"""
+    import std.console
+
+    fn quiet() {}
+
+    fn long(n: Int): String {
+        defer quiet()
+        "a text that is long enough to lie on the heap whatever happens, {n}"
+    }
+
+    fn told(n: Int): String {
+        defer quiet()
+        let held = Ref("a text that no region of the program makes, number {n}")
+        held.value
+    }
+
+    fn kept[T](value: T): T {
+        defer quiet()
+        value
+    }
+
+    fn sent[T: Send](value: T, other: T): T {
+        defer quiet()
+        let (out, inbox) = channel[T](capacity: 1)
+        out.send(value)
+        inbox.receive() ?? other
+    }
+
+    fn nothing[T](): Option[T] {
+        none
+    }
+
+    fn queued[T](first: T, second: T): Deque[T] {
+        var all = Deque[T]()
+        all.push(first)
+        all.push(second)
+        all
+    }
+    """
+
+/// The program of a seed.
+pub fn program(seed: Int): String {
+    var writer = Writer { dice: random.Random.seeded(seed) }
+    writer.declare()
+    for index in 0..3 + writer.roll(5) {
+        writer.function("f{index}")
+    }
+    writer.main()
+    "{Prologue}\n{writer.lines.join("\n")}\n"
+}
+
+fn Writer.roll(mut self, count: Int): Int {
+    self.dice.int(0..count)
+}
+
+fn Writer.chance(mut self, percent: Int): Bool {
+    self.dice.int(0..100) < percent
+}
+
+fn Writer.name(mut self, letter: String): String {
+    self.names += 1
+    "{letter}{self.names}"
+}
+
+/// Writes a line, and after it what gives back what it took out.
+fn Writer.line(mut self, text: String) {
+    let lines = [text].concat(self.refill)
+    self.refill = []
+    self.busy = []
+    for line in lines {
+        self.lines.push("{"    ".repeat(self.depth)}{line}")
+    }
+}
+
+/// Writes `head {`, what `body` writes in a scope of its own, and `}`.
+fn Writer.nested(mut self, head: String, body: fn(mut Writer)) {
+    self.line("{head} {{")
+    let known = self.scope.length()
+    self.depth += 1
+    body(mut self)
+    self.depth -= 1
+    self.scope = self.scope.take(known)
+    self.line("}}")
+}
+
+// Types
+
+fn Writer.declare(mut self) {
+    for index in 0..2 + self.roll(3) {
+        var fields = [1]
+        for _ in 0..1 + self.roll(3) {
+            fields.push(self.anyKind())
+        }
+        let record = self.types.kinds.length()
+        self.types.kinds.push(Kind.Record(index))
+        if self.chance(35) {
+            self.types.again.push(record + 1)
+            let more = if self.chance(50) { Kind.List(record) } else { Kind.Maybe(record) }
+            self.types.kinds.push(more)
+            fields.push(record + 1)
+        }
+        self.types.records.push(fields)
+        self.compound()
+        self.compound()
+    }
+    for index in 0..1 + self.roll(2) {
+        let variants = [self.anyKind(), self.anyKind()]
+        self.types.choices.push(variants)
+        self.types.kinds.push(Kind.Choice(index))
+        self.compound()
+    }
+    let types = self.types
+    for (index, fields) in types.records.enumerate() {
+        self.nested(
+            "type R{index} =",
+            (writer) {
+                for (at, kind) in fields.enumerate() {
+                    writer.line("p{at}: {types.typed(kind)}")
+                }
+            },
+        )
+    }
+    for (index, variants) in types.choices.enumerate() {
+        self.nested(
+            "enum C{index}",
+            (writer) {
+                writer.line("None")
+                for (at, kind) in variants.enumerate() {
+                    writer.line("V{at}({types.typed(kind)})")
+                }
+            },
+        )
+    }
+}
+
+/// One more type, made of one there is.
+fn Writer.compound(mut self) {
+    let of = self.anyKind()
+    let kind = match self.roll(6) {
+        0 => Kind.Table(of)
+        1 => Kind.Queue(of)
+        2 if not self.types.optional(of) => Kind.Maybe(of)
+        _ => Kind.List(of)
+    }
+    self.types.kinds.push(kind)
+}
+
+fn Writer.anyKind(mut self): Int {
+    self.roll(self.types.kinds.length())
+}
+
+fn Types.optional(self, kind: Int): Bool {
+    match self.kinds[kind] {
+        Kind.Maybe(_) => true
+        _ => false
+    }
+}
+
+/// The type that a collection holds.
+fn Types.element(self, kind: Int): Int? {
+    match self.kinds[kind] {
+        Kind.List(of) => of
+        Kind.Table(of) => of
+        Kind.Queue(of) => of
+        _ => none
+    }
+}
+
+/// Whether it is an array.
+fn Types.listed(self, kind: Int): Bool {
+    match self.kinds[kind] {
+        Kind.List(_) => true
+        _ => false
+    }
+}
+
+fn Types.typed(self, kind: Int): String {
+    match self.kinds[kind] {
+        Kind.Number => "Int"
+        Kind.Text => "String"
+        Kind.List(of) => "Array[{self.typed(of)}]"
+        Kind.Table(of) => "Map[String, {self.typed(of)}]"
+        Kind.Queue(of) => "Deque[{self.typed(of)}]"
+        Kind.Maybe(of) => "Option[{self.typed(of)}]"
+        Kind.Record(index) => "R{index}"
+        Kind.Choice(index) => "C{index}"
+    }
+}
+
+// Places
+
+/// Adds a place and its parts, as deep as `left`.
+fn Writer.reach(mut self, place: Place, left: Int, into: var Array[Place]) {
+    into.push(place)
+    if left == 0 {
+        return
+    }
+    let mode = if place.mode == Mode.Fixed { Mode.Fixed } else { Mode.Whole }
+    match self.types.kinds[place.kind] {
+        Kind.Record(index) => {
+            for (at, kind) in self.types.records[index].enumerate() {
+                let part = place with { path: "{place.path}.p{at}", kind, mode }
+                self.reach(part, left - 1, var into)
+            }
+        }
+        Kind.List(of) if not self.types.again.contains(place.kind) => {
+            let at = if self.risky and self.chance(15) { 5 } else { self.roll(2) }
+            let part = place with { path: "{place.path}[{at}]", kind: of, mode }
+            self.reach(part, left - 1, var into)
+        }
+        _ => {}
+    }
+}
+
+/// One of the places in scope that `wanted` takes: the newest more often.
+fn Writer.place(mut self, wanted: fn(Place): Bool): Place? {
+    var all: Array[Place] = []
+    for place in self.scope {
+        self.reach(place, 3, var all)
+    }
+    let found = all.filter(wanted)
+    if found.isEmpty() {
+        return none
+    }
+    let first = if self.chance(40) { found.length() / 2 } else { 0 }
+    found[first + self.roll(found.length() - first)]
+}
+
+/// The binding that a path starts at.
+fn root(path: String): String {
+    path.split(".")[0].split("[")[0]
+}
+
+// Expressions
+
+fn Writer.expression(mut self, kind: Int, left: Int): String {
+    if self.chance(60) {
+        match self.place(place => place.kind == kind) {
+            some(place) => return place.path
+            none => {}
+        }
+    }
+    if left > 0 and self.chance(50) {
+        match self.derived(kind, left - 1) {
+            some(text) => return text
+            none => {}
+        }
+    }
+    self.made(kind, left)
+}
+
+/// A part of a new value: one of those in scope more often than not.
+fn Writer.part(mut self, kind: Int, left: Int): String {
+    if left > 0 or self.chance(50) { self.expression(kind, left) } else { self.plain(kind) }
+}
+
+fn Writer.condition(mut self): String {
+    let types = self.types
+    let way = if self.chance(50) { "<" } else { ">" }
+    match self.place(place => types.element(place.kind) != none) {
+        some(list) => "{list.path}.length() {way} {self.roll(4)}"
+        none => "{self.roll(9)} {way} {self.roll(9)}"
+    }
+}
+
+/// A value of the type that comes of others: of a choice, a function, a
+/// channel, or a collection that has it, which gives it or lets it go.
+fn Writer.derived(mut self, kind: Int, left: Int): String? {
+    match self.roll(11) {
+        0 | 1 => {
+            let when = self.condition()
+            "if {when} {{ {self.expression(kind, left)} }} else {{ {self.expression(kind, left)} }}"
+        }
+        2 => "kept({self.expression(kind, left)})"
+        3 => "sent({self.expression(kind, left)}, {self.plain(kind)})"
+        4 | 5 | 6 => {
+            let turns = self.turns
+            let found =
+                self.functions.filter(f => f.result == some(kind) and f.cost * turns < 200)
+            if found.isEmpty() {
+                return none
+            }
+            let function = found[self.roll(found.length())]
+            self.call(function, left)
+        }
+        7 | 8 => self.read(kind)
+        _ => self.taken(kind)
+    }
+}
+
+/// What an option or a collection has, or another value.
+fn Writer.read(mut self, kind: Int): String? {
+    let types = self.types
+    let from = self.place(
+        place => types.element(place.kind) == kind or
+            types.kinds[place.kind] == Kind.Maybe(kind),
+    )?
+    let read = match types.kinds[from.kind] {
+        Kind.Maybe(_) => from.path
+        Kind.Table(_) => "{from.path}[\"{if self.chance(80) { "a" } else { "z" }}\"]"
+        _ => "{from.path}.get({self.roll(3)})"
+    }
+    "({read} ?? {self.plain(kind)})"
+}
+
+/// What a collection gives as it lets go of it: as an option, when that is
+/// the type, or its value.
+fn Writer.taken(mut self, kind: Int): String? {
+    let (types, busy, ending) = (self.types, self.busy, self.ending)
+    let option = types.optional(kind)
+    let from = self.place(
+        place => match types.element(place.kind) {
+            some(of) =>
+                (of == kind or option and types.kinds[kind] == Kind.Maybe(of)) and
+                    place.mode == Mode.Whole and
+                    not busy.contains(root(place.path)) and
+                    not (ending and place.lent)
+            none => false
+        },
+    )?
+    self.busy.push(root(from.path))
+    let of = types.element(from.kind) ?? kind
+    let first = self.chance(50)
+    let how = match types.kinds[from.kind] {
+        Kind.Table(_) if first => "remove(\"a\")"
+        Kind.Table(_) => "insert(\"a\", {self.plain(of)})"
+        Kind.Queue(_) if first => "popFront()"
+        Kind.List(_) if first => "removeAt(0)"
+        _ => "pop()"
+    }
+    if types.listed(from.kind) and not ending {
+        let again = self.plain(of)
+        self.refill.push("{from.path}.push({again})")
+    }
+    if of == kind {
+        "({from.path}.{how} ?? {self.plain(kind)})"
+    } else {
+        "{from.path}.{how}"
+    }
+}
+
+fn Writer.call(mut self, function: Function, left: Int): String? {
+    var given: Array[String] = []
+    for param in function.params {
+        if param.mode == Mode.Fixed {
+            given.push(self.expression(param.kind, left))
+            continue
+        }
+        // Each lent to one parameter alone.
+        let busy = self.busy
+        let place =
+            self.place(
+                place =>
+                    place.kind == param.kind and
+                        (place.mode == Mode.Whole or place.mode == param.mode) and
+                        not busy.contains(root(place.path)),
+            )?
+        self.busy.push(root(place.path))
+        given.push("{if param.mode == Mode.Whole { "var" } else { "mut" }} {place.path}")
+    }
+    self.cost += function.cost * self.turns
+    "{function.name}({given.join(", ")})"
+}
+
+/// A new value of the type.
+fn Writer.made(mut self, kind: Int, left: Int): String {
+    let types = self.types
+    let less = if left > 0 { left - 1 } else { 0 }
+    if left == 0 and types.again.contains(kind) {
+        return self.plain(kind)
+    }
+    match types.kinds[kind] {
+        Kind.Number => match self.place(place => types.element(place.kind) != none) {
+            some(list) if self.chance(40) => "{list.path}.length()"
+            _ => "{self.roll(90)}"
+        }
+        Kind.Text => self.text()
+        Kind.List(of) => "[{self.part(of, less)}, {self.part(of, less)}]"
+        Kind.Table(of) => "[\"a\": {self.part(of, less)}, \"b\": {self.part(of, less)}]"
+        Kind.Queue(of) => "queued({self.part(of, less)}, {self.part(of, less)})"
+        Kind.Maybe(of) if self.chance(80) => "some({self.part(of, less)})"
+        Kind.Maybe(_) => self.plain(kind)
+        Kind.Record(index) => {
+            let fields = for (at, field) in types.records[index].enumerate() {
+                "p{at}: {self.part(field, less)}"
+            }
+            "R{index} {{ {fields.join(", ")} }}"
+        }
+        Kind.Choice(index) => {
+            let at = self.roll(2)
+            "C{index}.V{at}({self.part(types.choices[index][at], less)})"
+        }
+    }
+}
+
+/// The smallest new value of the type.
+fn Writer.plain(mut self, kind: Int): String {
+    match self.types.kinds[kind] {
+        Kind.List(of) if self.types.again.contains(kind) => "Array[{self.types.typed(of)}]()"
+        Kind.Maybe(of) => "nothing[{self.types.typed(of)}]()"
+        Kind.Choice(index) => "C{index}.None"
+        _ => self.made(kind, 0)
+    }
+}
+
+/// A text of the program's own, one that a region may make, or one that none
+/// does.
+fn Writer.text(mut self): String {
+    let n = self.roll(1000)
+    match self.roll(7) {
+        0 => "\"{n}\""
+        1 | 2 => "long({n})"
+        3 | 4 => "told({n})"
+        _ => match self.place(place => place.kind < 2) {
+            some(place) => "\"text {n} of those that a program makes as it runs: {{{place.path}}}\""
+            none => "long({n})"
+        }
+    }
+}
+
+// Statements
+
+fn Writer.function(mut self, name: String) {
+    self.cost = 1
+    self.names = 0
+    let params = for _ in 0..1 + self.roll(3) {
+        let mode = match self.roll(6) {
+            0 | 1 => Mode.Whole
+            2 => Mode.Parts
+            _ => Mode.Fixed
+        }
+        Place { path: self.name("a"), kind: self.anyKind(), mode, lent: mode != Mode.Fixed }
+    }
+    let types = self.types
+    let given = for param in params {
+        let word = match param.mode {
+            Mode.Fixed => ""
+            Mode.Parts => "mut "
+            Mode.Whole => "var "
+        }
+        "{param.path}: {word}{types.typed(param.kind)}"
+    }
+    let result = if self.chance(80) { some(self.anyKind()) } else { none }
+    let gives = match result {
+        some(kind) => ": {types.typed(kind)}"
+        none => ""
+    }
+    self.result = result
+    self.scope = params
+    self.nested(
+        "fn {name}({given.join(", ")}){gives}",
+        (writer) {
+            if writer.chance(60) {
+                writer.line("defer quiet()")
+            }
+            for _ in 0..1 + writer.roll(6) {
+                writer.statement(2)
+            }
+            match result {
+                some(kind) => writer.gives("", kind, 2)
+                none => {}
+            }
+        },
+    )
+    self.functions.push(Function { name, params, result, cost: self.cost })
+}
+
+/// The line that ends a function with a value.
+fn Writer.gives(mut self, word: String, kind: Int, left: Int) {
+    self.ending = true
+    let text = "{word}{self.expression(kind, left)}"
+    self.ending = false
+    self.line(text)
+}
+
+fn Writer.main(mut self) {
+    self.scope = []
+    self.names = 0
+    self.result = none
+    self.nested(
+        "fn main()",
+        (writer) {
+            for function in writer.functions {
+                for param in function.params {
+                    writer.binding(param.kind, param.mode != Mode.Fixed)
+                }
+                writer.run(function)
+                writer.statement(2)
+                writer.statement(2)
+            }
+            writer.prints()
+            writer.prints()
+        },
+    )
+}
+
+/// A new binding of the type, which later statements read.
+fn Writer.binding(mut self, kind: Int, changes: Bool) {
+    let value = self.expression(kind, 2)
+    self.bound(kind, changes, value)
+}
+
+fn Writer.bound(mut self, kind: Int, changes: Bool, value: String) {
+    let name = self.name("v")
+    self.line("{if changes { "var" } else { "let" }} {name}: {self.types.typed(kind)} = {value}")
+    self.scope.push(
+        Place { path: name, kind, mode: if changes { Mode.Whole } else { Mode.Fixed } },
+    )
+}
+
+/// Calls a function, and keeps what it gives.
+fn Writer.run(mut self, function: Function) {
+    let changes = self.chance(50)
+    match (self.call(function, 1), function.result) {
+        (some(text), some(kind)) => self.bound(kind, changes, text)
+        (some(text), none) => self.line(text)
+        // What it lends or takes from is of no line.
+        (none, _) => {
+            self.busy = []
+            self.refill = []
+        }
+    }
+}
+
+fn Writer.prints(mut self) {
+    match self.place(_ => true) {
+        some(place) => self.line("console.println(\"{{{place.path}}}\")")
+        none => {}
+    }
+}
+
+fn Writer.statement(mut self, left: Int) {
+    let types = self.types
+    let changes = self.chance(50)
+    match self.roll(26) {
+        0 | 1 | 2 => {
+            let kind = self.anyKind()
+            self.binding(kind, changes)
+        }
+        // A part of what there is, under a name of its own.
+        3 | 4 | 5 => match self.place(place => place.path.contains(".") or place.path.contains("[")) {
+            some(place) => self.bound(place.kind, changes, place.path)
+            none => {}
+        }
+        6 | 7 | 8 | 9 => self.changes()
+        10 | 11 | 12 => match self.place(place => types.element(place.kind) != none) {
+            some(from) => {
+                let kind = types.element(from.kind) ?? 0
+                match self.taken(kind) {
+                    some(text) => self.bound(kind, changes, text)
+                    none => {}
+                }
+            }
+            none => {}
+        }
+        13 | 14 | 15 => {
+            let turns = self.turns
+            let found = self.functions.filter(f => f.cost * turns < 200)
+            if not found.isEmpty() {
+                let function = found[self.roll(found.length())]
+                self.run(function)
+            }
+        }
+        16 | 17 if left > 0 => {
+            let when = self.condition()
+            self.nested("if {when}", writer => writer.some(left))
+            if self.chance(40) {
+                _ = self.lines.pop()
+                self.nested("}} else", writer => writer.some(left))
+            }
+        }
+        18 | 19 if left > 0 => self.loop(left)
+        20 | 21 if left > 0 => self.matched(left)
+        22 if left > 0 => {
+            let (loops, result, risky) = (self.loops, self.result, self.risky)
+            self.loops = 0
+            self.result = none
+            self.risky = true
+            self.nested("_ = recover", writer => writer.some(left))
+            self.loops = loops
+            self.result = result
+            self.risky = risky
+        }
+        23 => self.closure()
+        _ => self.prints()
+    }
+}
+
+/// Some statements of a block, which may leave it at its end.
+fn Writer.some(mut self, left: Int) {
+    for _ in 0..1 + self.roll(3) {
+        self.statement(left - 1)
+    }
+    // The guards below change `self`, which the `match` cannot look at then.
+    let result = self.result
+    match result {
+        some(kind) if self.chance(12) => self.gives("return ", kind, 1)
+        _ if self.loops > 0 and self.chance(10) => {
+            let way = if self.chance(50) { "break" } else { "continue" }
+            self.line(way)
+        }
+        _ => {}
+    }
+}
+
+/// Changes something in scope: whole, a part of it, or what a collection has.
+fn Writer.changes(mut self) {
+    let place = match self.place(place => place.mode == Mode.Whole) {
+        some(found) => found
+        none => return
+    }
+    let path = place.path
+    self.busy.push(root(path))
+    let inside = self.chance(70)
+    let text = match self.types.kinds[place.kind] {
+        Kind.List(of) if inside => match self.roll(4) {
+            0 => "{path}.push({self.expression(of, 1)})"
+            1 => "{path}.insert(0, {self.expression(of, 1)})"
+            _ => {
+                let at = self.roll(2)
+                let set = "{path}[{at}] = {self.expression(of, 1)}"
+                if self.types.again.contains(place.kind) {
+                    "if {path}.length() > {at} {{ {set} }}"
+                } else {
+                    set
+                }
+            }
+        }
+        Kind.Table(of) if inside =>
+            "{path}[\"{if self.chance(70) { "a" } else { "c" }}\"] = {self.expression(of, 1)}"
+        Kind.Queue(of) if inside =>
+            "{path}.{if self.chance(50) { "push" } else { "pushFront" }}({self.expression(of, 1)})"
+        _ => "{path} = {self.expression(place.kind, 2)}"
+    }
+    self.line(text)
+}
+
+fn Writer.loop(mut self, left: Int) {
+    let types = self.types
+    let (scope, turns) = (self.scope, self.turns)
+    self.turns = turns * 3
+    self.loops += 1
+    match self.place(place => types.listed(place.kind)) {
+        some(list) if self.chance(65) => {
+            let changes = list.mode != Mode.Fixed and self.chance(50)
+            if changes {
+                // The list is the loop's until it ends.
+                let lent = root(list.path)
+                self.scope = scope.filter(place => place.path != lent)
+            }
+            let item = Place {
+                path: self.name("x")
+                kind: types.element(list.kind) ?? 0
+                mode: if changes { Mode.Parts } else { Mode.Fixed }
+                lent: changes
+            }
+            self.nested(
+                "for {if changes { "mut " } else { "" }}{item.path} in {list.path}",
+                (writer) {
+                    writer.scope.push(item)
+                    writer.some(left)
+                },
+            )
+        }
+        _ => {
+            let (item, last) = (self.name("i"), 1 + self.roll(3))
+            self.nested(
+                "for {item} in 0..{last}",
+                (writer) {
+                    writer.scope.push(Place { path: item, kind: 0, mode: Mode.Fixed })
+                    writer.some(left)
+                },
+            )
+        }
+    }
+    self.scope = scope
+    self.loops -= 1
+    self.turns = turns
+}
+
+fn Writer.matched(mut self, left: Int) {
+    let types = self.types
+    let parted = (place: Place): Array[(String, Int)] {
+        match types.kinds[place.kind] {
+            Kind.Maybe(of) => [("some", of)]
+            Kind.Choice(index) => {
+                let variants = types.choices[index]
+                [("C{index}.V0", variants[0]), ("C{index}.V1", variants[1])]
+            }
+            _ => []
+        }
+    }
+    let place = match self.place(place => not parted(place).isEmpty()) {
+        some(found) => found
+        none => return
+    }
+    self.nested(
+        "match {place.path}",
+        (writer) {
+            for (name, kind) in parted(place) {
+                let item = writer.name("p")
+                writer.nested(
+                    "{name}({item}) =>",
+                    (inner) {
+                        inner.scope.push(Place { path: item, kind, mode: Mode.Fixed })
+                        inner.some(left)
+                    },
+                )
+            }
+            writer.nested("_ =>", inner => inner.some(left))
+        },
+    )
+}
+
+/// A closure that reads what is there when it is called.
+fn Writer.closure(mut self) {
+    let (kind, scope, turns) = (self.anyKind(), self.scope, self.turns)
+    self.turns = turns * 3
+    self.scope = for place in scope {
+        if place.lent {
+            continue
+        }
+        place with { mode: Mode.Fixed }
+    }
+    let value = self.expression(kind, 1)
+    self.scope = scope
+    self.turns = turns
+    let name = self.name("g")
+    self.line("let {name}: fn(): {self.types.typed(kind)} = () => {value}")
+    self.scope.push(Place { path: "{name}()", kind, mode: Mode.Fixed, lent: true })
+}
