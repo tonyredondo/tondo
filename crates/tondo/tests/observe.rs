@@ -7919,6 +7919,35 @@ fn configuration_done_leaves_a_program_it_attached_to_as_it_was() {
     }
 }
 
+/// `stopOnEntry` stops the program before `main`, and it stays there once the
+/// editor said it set its breakpoints, until it is asked to go on: to its
+/// first line, or to its end.
+#[test]
+fn stop_on_entry_holds_the_program_before_main() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("entry");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("entry.to");
+    std::fs::write(&source, "import std.console\n\nfn main() {\n    console.println(\"ran\")\n}\n").unwrap();
+    let mut adapter = Adapter::start();
+    adapter.ask("initialize", json!({ "adapterID": "tondo" }));
+    adapter.ask("launch", json!({ "program": source, "cwd": dir, "stopOnEntry": true }));
+    let stop = adapter.until("stopped");
+    assert_eq!(stop["reason"], "entry", "{stop}");
+    adapter.ask("configurationDone", json!({}));
+    // Only a program that still stands takes a step.
+    adapter.ask("next", json!({ "threadId": stop["threadId"] }));
+    let step = adapter.until("stopped");
+    assert_eq!(step["reason"], "step", "{step}");
+    let stack = adapter.ask("stackTrace", json!({ "threadId": step["threadId"] }));
+    assert_eq!(stack["stackFrames"][0]["line"], 4, "{stack}");
+    adapter.ask("continue", json!({ "threadId": step["threadId"] }));
+    adapter.until("terminated");
+}
+
 /// A step asked for before the task that stopped waits to be told, held
 /// there (`stalls::Point::Told`), finds it standing: the program does not
 /// stop for the step while the task is held, which the editor is told with

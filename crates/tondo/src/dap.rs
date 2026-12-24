@@ -1252,9 +1252,12 @@ fn start(command: &str, arguments: &Value, builds: &Builds, editor: &Editor) -> 
     }
     // A program that waits before `main` said so before this answer; what
     // answers for a build without probes has no lines.
-    if command == "attach" && !debuggee.pumped.waits.load(std::sync::atomic::Ordering::SeqCst) {
-        debuggee.until = if attached["lines"] == 0 { Until::Untold } else { Until::Told };
-    }
+    debuggee.until = match debuggee.pumped.waits.load(std::sync::atomic::Ordering::SeqCst) {
+        true if entry => Until::Told,
+        false if command == "attach" && attached["lines"] == 0 => Until::Untold,
+        false if command == "attach" => Until::Told,
+        _ => Until::Waits,
+    };
     if let Ok(answer) = debuggee.ask("sources") {
         debuggee.roots = Roots::parse(answer["sources"].as_str().unwrap_or_default());
     }
