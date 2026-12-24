@@ -934,13 +934,16 @@ fn lower_function(
         if points.iter().flat_map(|point| &point.state).chain(&params).any(|local| moves[local.0 as usize]) {
             let named = b.origins.iter().map(|origin| !matches!(origin, Origin::Made(..))).collect();
             let read = crate::mir::needed_in(&blocks, b.locals.len(), Some(named));
-            let gone = crate::mir::gone_in(&blocks, b.locals.len());
+            let gone = crate::mir::gone_in(&blocks, b.locals.len(), false);
+            let holed = crate::mir::gone_in(&blocks, b.locals.len(), true);
             let has = |bits: &[u64], local: Local| bits[local.0 as usize / 64] & (1 << (local.0 % 64)) != 0;
             for point in &mut points {
                 let at = point.continues.0 as usize;
                 for &local in point.state.iter().filter(|local| moves[local.0 as usize]) {
                     if has(&gone[at], local) {
                         point.gone.push(local);
+                    } else if has(&holed[at], local) {
+                        point.holed.push(local);
                     }
                     if !has(&read[at], local) {
                         point.unread.push(local);
@@ -1055,7 +1058,7 @@ fn arguments_at(
     let mut named: Vec<bool> = origins.iter().map(|origin| !matches!(origin, Origin::Made(..))).collect();
     named.resize(count, true);
     let read = crate::mir::needed_in(&blocks, count, Some(named));
-    let gone = crate::mir::gone_in(&blocks, count);
+    let gone = crate::mir::gone_in(&blocks, count, false);
     for point in points {
         let at = point.continues.0 as usize;
         let among = |bits: &[u64]| -> Vec<Argument> {
@@ -2332,6 +2335,7 @@ impl Builder<'_> {
             state: Vec::new(),
             gone: Vec::new(),
             unread: Vec::new(),
+            holed: Vec::new(),
             given: Vec::new(),
             needs: Vec::new(),
             kind,

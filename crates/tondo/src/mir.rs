@@ -293,6 +293,8 @@ pub struct Point {
     /// there on only lets go of.
     pub gone: Vec<Local>,
     pub unread: Vec<Local>,
+    /// Of the same, the ones that some elements may have left by then.
+    pub holed: Vec<Local>,
     /// What the function owns of what it was called with, which the state
     /// leaves out, that a frame may have given away by then, as no call can
     /// pass it again; and what the code from there on reads of it.
@@ -991,8 +993,9 @@ pub fn needed_in(blocks: &[BlockData], locals: usize, named: Option<Vec<bool>>) 
 /// takes a binding it captures into itself, which clears it, and its body
 /// moves a capture it gives away out of the closure. An element moved out
 /// of an array leaves the array: a loop took it, and its cursor, which goes
-/// along, is past it.
-pub fn gone_in(blocks: &[BlockData], locals: usize) -> Vec<Vec<u64>> {
+/// along, is past it. With `elements`, one that left makes the array count
+/// too: its place there is zeros, which a conversion of the whole would read.
+pub fn gone_in(blocks: &[BlockData], locals: usize, elements: bool) -> Vec<Vec<u64>> {
     let mut gone = vec![vec![0u64; locals.div_ceil(64).max(1)]; blocks.len()];
     let mut next: Vec<usize> = (0..blocks.len()).collect();
     while let Some(index) = next.pop() {
@@ -1005,7 +1008,7 @@ pub fn gone_in(blocks: &[BlockData], locals: usize) -> Vec<Vec<u64>> {
             match statement {
                 Statement::Clear(local) => set(*local, true),
                 Statement::Moved(place)
-                    if place.path.iter().any(|p| matches!(p, Proj::Index(..) | Proj::InBounds(_))) => {}
+                    if !elements && place.path.iter().any(|p| matches!(p, Proj::Index(..) | Proj::InBounds(_))) => {}
                 Statement::Moved(place) => set(place.local, true),
                 _ => {
                     let (mut used, mut defined) = (Vec::new(), Vec::new());

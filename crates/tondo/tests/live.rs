@@ -2779,6 +2779,72 @@ fn main() {
     assert_eq!(answers[1], "v2 c -1");
 }
 
+/// An array whose elements leave it one at a time, as those of a `for` or of
+/// a pattern that takes a remainder, is not converted: the places they left
+/// hold nothing. The frame stays, and goes on with the elements it has.
+#[test]
+fn a_frame_stays_where_elements_left_an_array_of_a_changed_type() {
+    let head = r#"import std.console
+
+enum Tree {
+    Node(Tree, Int)
+    Leaf
+}
+
+type Own = {
+    tree: Tree
+    out: Sender[Int]
+}
+
+fn make(n: Int, out: Sender[Int]): Own {
+    Own { tree: Tree.Node(Tree.Leaf, n), out }
+}
+
+fn main() {
+    let (out, inbox) = channel[Int](capacity: 8)
+"#;
+    let each = r#"    for own in [make(1, out.copy()), make(2, out.copy()), make(3, out.copy()), make(4, out)] {
+        match console.readLine() {
+            some(line) => console.println("v1 {line} {own.tree}")
+            none => break
+        }
+    }
+    console.println("end {inbox.isClosed()}")
+}
+"#;
+    let rest = r#"    match [make(1, out.copy()), make(2, out.copy()), make(3, out)] {
+        [first, ..rest] => {
+            for {
+                match console.readLine() {
+                    some(line) => console.println("v1 {line} {first.tree} {rest.length()}")
+                    none => break
+                }
+            }
+        }
+        _ => {}
+    }
+    console.println("end {inbox.isClosed()}")
+}
+"#;
+    let wants = [["Node(Leaf, 1)", "Node(Leaf, 2)", "Node(Leaf, 3)"], ["Node(Leaf, 1) 2"; 3]];
+    for (name, body, wants) in [("live_holed_for", each, wants[0]), ("live_holed_rest", rest, wants[1])] {
+        let dir = dir(name);
+        let file = dir.join("holed.to");
+        std::fs::write(&file, format!("{head}{body}")).unwrap();
+        let variables = [("TONDO_HEAP_CHECK", "1"), ("TONDO_RT_CHECK_LEAKS", "1")];
+        let mut server = Running::with(&dir, &["run", "holed.to", "--live"], &variables);
+        assert_eq!(server.answer("a"), format!("v1 a {}", wants[0]));
+        edit(&file, "    Leaf\n}", "    Leaf\n    More(Int, Int, Int)\n}");
+        edit(&file, "v1 {line}", "v2 {line}");
+        let (done, said) = reload(&dir, &server.pid());
+        let why = "an element of what a `for` or a pattern there takes apart may have been given away by then, and the rest, whose type changed, cannot be converted without it";
+        assert!(done && said.contains(why), "{said}");
+        assert_eq!(server.answer("b"), format!("v1 b {}", wants[1]));
+        assert_eq!(server.answer("c"), format!("v1 c {}", wants[2]));
+        assert_eq!(server.ended(), ["end true"]);
+    }
+}
+
 const PARAMETER: &str = r#"import std.console
 
 fn consume(out: Sender[Int]) {

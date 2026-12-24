@@ -17423,6 +17423,9 @@ loan, and what is `Copy`, are passed as they were.
   value, and the new code of the new one. Whether a function takes a
   parameter or is lent it is a part of its identity in a live build: a frame
   that stays calls the code that it was made for.
+- An array that a `for` or a pattern with a remainder takes elements out of
+  holds nothing where they were. A frame takes it along as it is, and stays on
+  the old code when its type changed, as converting it would read those places.
 
 ## A parameter written `_` lets go as the call is entered
 

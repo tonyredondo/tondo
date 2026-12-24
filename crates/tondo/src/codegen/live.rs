@@ -246,7 +246,9 @@ impl Codegen<'_> {
                             "size": bytes,
                         });
                         // Said only where it is so, as it rarely is.
-                        for (said, locals) in [("gone", &point.gone), ("unread", &point.unread)] {
+                        for (said, locals) in
+                            [("gone", &point.gone), ("unread", &point.unread), ("holed", &point.holed)]
+                        {
                             if locals.contains(local) {
                                 item[said] = true.into();
                             }

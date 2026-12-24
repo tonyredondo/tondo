@@ -25,7 +25,7 @@ pub(super) struct Moves {
 
 /// A binding, a parameter or a capture, by its function's identity and its
 /// key, that a frame may hold given away where the code itself says that it
-/// has its value.
+/// has its value; or after a `~`, a value that some elements may have left.
 type Gone = (String, String);
 
 /// Says so in the function's points, for the next reload: the frame may be
@@ -42,8 +42,11 @@ pub(super) fn mark_gone(points: &mut Value, gone: &[Gone]) {
                 }
                 continue;
             }
-            for item in point["state"].as_array_mut().into_iter().flatten() {
-                if item["key"] == key.as_str() && item["unread"] == true {
+            let (key, holed) = key.strip_prefix('~').map_or((key.as_str(), false), |key| (key, true));
+            for item in point["state"].as_array_mut().into_iter().flatten().filter(|item| item["key"] == key) {
+                if holed {
+                    item["holed"] = true.into();
+                } else if item["unread"] == true {
                     item["gone"] = true.into();
                 }
             }
@@ -85,10 +88,10 @@ fn write_gone(bytes: &mut Vec<u8>, sites: &[(i64, String)]) {
 /// keys there, but for the bindings that run again.
 fn taken_gone(old: &Value, new: &Value, paths: &HashMap<&str, &str>, runs: &[&str]) -> Vec<String> {
     let mut gone = given_state(old, paths);
-    gone.retain(|(key, item)| item["gone"] == true && !runs.contains(&bound_name(key)));
-    let keys = gone.into_iter().map(|(key, _)| key);
-    let bindings = keys.filter(|key| list(new, "state").iter().any(|item| item["key"] == key.as_str()));
-    bindings.chain(list(old, "given").iter().filter_map(Value::as_str).map(String::from)).collect()
+    gone.retain(|(key, item)| (item["gone"] == true || item["holed"] == true) && !runs.contains(&bound_name(key)));
+    gone.retain(|(key, _)| list(new, "state").iter().any(|item| item["key"] == key.as_str()));
+    let held = gone.into_iter().map(|(key, item)| if item["gone"] == true { key } else { format!("~{key}") });
+    held.chain(list(old, "given").iter().filter_map(Value::as_str).map(String::from)).collect()
 }
 
 /// An identity without what changes when only the shapes of the types its
@@ -847,6 +850,14 @@ fn copies(
         if from["gone"] == true && (reads || from["type"] != item["type"]) {
             let what = if made { "a value of the statement around it".into() } else { format!("`{}`", named(key)) };
             return Err(running.without(&what, if reads { "the new code reads it" } else { "its type changed" }));
+        }
+        // An array that some elements left, as a loop over it takes them,
+        // goes on as it is: converting it would read the places they left.
+        if from["holed"] == true && from["type"] != item["type"] {
+            let what =
+                if made { "what a `for` or a pattern there takes apart".into() } else { format!("`{}`", named(key)) };
+            let why = "the rest, whose type changed, cannot be converted without it";
+            return Err(running.without(&format!("an element of {what}"), why));
         }
         let word = |v: &Value, key: &str| v[key].as_u64().unwrap_or(0) as u32;
         let (old_type, new_type) =
