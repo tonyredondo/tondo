@@ -15679,7 +15679,10 @@ code read one for the other. A live build keeps the numbers of its first
 build in its manifest, and what a reload adds comes after them. A field
 renamed keeps its number where its value is kept: the conversion of the
 context's values says which field is which, as it has the order and the
-types that the last reload left.
+types that the last reload left. The number of a context or a field that is
+gone is nobody's: one that comes back later is new, and another that takes
+its name is itself. The tasks keep the values of a context that is gone, for
+the frames of the code that has it, but no log, label or tool shows them.
 
 A reload registers the contexts again, with the functions of the new code.
 An initial value that nobody has read yet is made by the new code, with its

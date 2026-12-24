@@ -1890,6 +1890,76 @@ fn main() {{
     each_reloaded("live_context_number", &number, "a true", &[(edits, "b true")]);
 }
 
+/// A context that an edit takes away is gone: another given its name is
+/// itself, with what a `with` set and in its own shape, and one that comes
+/// back is new.
+#[test]
+fn a_context_that_is_gone_leaves_its_name() {
+    let source = r#"import std.console
+
+context Alpha = {
+    n: Int = 3
+}
+
+context Beta = {
+    word: String = "beta"
+}
+
+fn main() {
+    with Beta { word: "set" }
+    for {
+        let line = console.readLine() ?? break
+        console.println("{line} {Alpha.n} {Beta.word}")
+    }
+}
+"#;
+    let gone: Edits = &[("context Alpha = {\n    n: Int = 3\n}\n\n", ""), ("{Alpha.n} ", "")];
+    let back = "context Beta = {\n    word: String = \"new\"\n}\n\nfn main";
+    let rounds: [(Edits, &str); 3] = [
+        (gone, "b set"),
+        (&[("Beta", "Alpha")], "b set"),
+        (&[("fn main", back), ("{Alpha.word}", "{Alpha.word} {Beta.word}")], "b set new"),
+    ];
+    each_reloaded("live_context_gone", source, "a 3 set", &rounds);
+}
+
+/// The fields marked `@log` of a context that is gone are in no report, though
+/// the task still has the value that a `with` gave it, and though the program
+/// has no context left.
+#[test]
+fn a_context_that_is_gone_is_in_no_report() {
+    let source = r#"import std.console
+
+context Work = {
+    @log
+    user: String = "none"
+}
+
+fn main() {
+    let all = [1]
+    with Work { user: "ada" }
+    for {
+        let line = console.readLine() ?? break
+        console.println("{line} {all[line.length() - 1]}")
+    }
+}
+"#;
+    let dir = dir("live_context_report");
+    let file = dir.join("server.to");
+    std::fs::write(&file, source).unwrap();
+    let mut server = Running::start(&dir, &["run", "server.to", "--live"]);
+    assert_eq!(server.answer("a"), "a 1");
+    edit(&file, "context Work = {\n    @log\n    user: String = \"none\"\n}\n\n", "");
+    edit(&file, "    with Work { user: \"ada\" }\n", "");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done, "{said}");
+    assert_eq!(server.answer("b"), "b 1", "{said}");
+    writeln!(server.input, "past the end").unwrap();
+    let report: Vec<String> = std::iter::from_fn(|| server.errors.recv_timeout(BUILDING).ok()).collect();
+    assert!(report.iter().any(|line| line.contains("P0001")), "{report:#?}");
+    assert!(!report.iter().any(|line| line.contains("user=ada")), "{report:#?}");
+}
+
 /// A closure that an edit numbers otherwise, and its undo numbers as before.
 const NUMBERED: &str = r#"import std.console
 

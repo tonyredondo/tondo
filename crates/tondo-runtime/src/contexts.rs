@@ -227,6 +227,11 @@ pub(crate) struct Before(&'static Registry);
 /// one would stop at its first statement as any other.
 pub(crate) fn renew(register: super::compiled::Register) -> Before {
     let before = Before(registry());
+    // One that the new code has not shows nothing: its values stay for the
+    // code that has it.
+    for entry in REGISTERED.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().flatten() {
+        (entry.log, entry.label, entry.show) = (None, None, None);
+    }
     unsafe { register.call() };
     REGISTRY.store(gathered(), Ordering::Release);
     before

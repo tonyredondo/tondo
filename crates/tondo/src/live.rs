@@ -115,8 +115,12 @@ fn computed_still(program: &mut crate::hir::Program, known: &[Context]) {
 
 /// The numbers of the contexts `now` and of their fields, among those `known`,
 /// which gets the ones it has not: a program's tables and the fields a `with`
-/// set in them go by them, so that a patch keeps each one's.
+/// set in them go by them, so that a patch keeps each one's. One that is gone
+/// loses its name, and its number is nobody's from then on.
 pub(crate) fn numbered(known: &mut Vec<Context>, now: Vec<Context>) -> Vec<(u32, Vec<u32>)> {
+    for (name, _) in known.iter_mut().filter(|(name, _)| !now.iter().any(|(now, _)| now == name)) {
+        name.clear();
+    }
     let mut numbers = Vec::new();
     for (context, has) in now {
         let at = known.iter().position(|(other, _)| *other == context).unwrap_or_else(|| {

@@ -663,8 +663,9 @@ pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options:
     // it does not run.
     let main = program.main.filter(|_| program.c_api.name.is_none());
     match main {
-        // A patch starts nothing: the running program calls into it.
-        _ if patch && cg.contexts.is_empty() => {}
+        // A patch starts nothing: the running program calls into it. With no
+        // context left, it registers none in the place of those of before.
+        _ if patch && live.as_ref().is_some_and(|build| build.contexts.is_empty()) => {}
         _ if patch => {
             let register = cg.patch_contexts(&mut context, &mut builder_context)?;
             job(register, &mut context, None, (Vec::new(), Latent::default()), None, 0, 0);
