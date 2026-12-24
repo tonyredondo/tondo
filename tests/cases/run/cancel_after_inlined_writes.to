@@ -1,0 +1,91 @@
+// After a call of a function value a cancelled task stops at every call, as
+// nothing says what the value does. A release build that opens the value knows:
+// one that only writes stops its caller where the cancel cut its wait, as a
+// write in the caller's own code does, and one that brings something still stops
+// it at every call. What a debug build may lose, a release one keeps (11.15), so
+// the case prints only what both do.
+import std.console
+import std.io
+import std.sync
+import std.tasks
+import std.time
+
+/// The function value goes away where this is inlined, and its calls stay.
+fn each(count: Int, act: fn(Int)) {
+    for i in 0..count {
+        act(i)
+    }
+}
+
+fn writes(out: io.Writer) {
+    each(
+        2,
+        (i) {
+            _ = out.write("{i}")
+        },
+    )
+}
+
+fn receives(queue: Receiver[Int]) {
+    each(
+        2,
+        (_) {
+            _ = queue.receive()
+        },
+    )
+}
+
+fn both(out: io.Writer, queue: Receiver[Int]) {
+    each(
+        2,
+        (i) {
+            _ = queue.receive()
+            _ = out.write("{i}")
+        },
+    )
+}
+
+fn cancelled(what: String, act: fn()) {
+    let (started, after) = (sync.Atomic(false), sync.Atomic(false))
+    let job =
+        spawn (() {
+            started.store(true)
+            for not tasks.cancelled() {}
+            act()
+            after.store(true)
+        })()
+    for not started.load() {
+        time.sleep(time.milliseconds(1))
+    }
+    job.cancel()
+    console.println("{what}: {if after.load() { "goes on" } else { "stops" }}")
+}
+
+fn main() {
+    let (full, _unread) = io.pipe(capacity: 4)
+    _ = full.write("full")
+    let (send, queue) = channel[Int](8)
+    for i in 0..8 {
+        send.send(i)
+    }
+    let memory = io.Buffer()
+    writes(memory.writer())
+    receives(queue)
+    both(memory.writer(), queue)
+    console.println(memory.text() ?? "")
+    cancelled("a full pipe", () => writes(full))
+    cancelled("a receive", () => receives(queue))
+    cancelled("a receive and a write", () => both(memory.writer(), queue))
+    console.println("{queue.receive() ?? -1}")
+}
+
+// expect-stdout: 0101
+// expect-stdout: a full pipe: stops
+// expect-stdout: a receive: stops
+// expect-stdout: a receive and a write: stops
+// expect-stdout: 4
+// expect-optimization: 21:5 unchecked checks after it only for a cancel that cut its wait
+// expect-no-optimization: 30:5 unchecked
+// expect-no-optimization: 39:5 unchecked
+// expect-no-replay: a recorded run has one worker, which the computation keeps from the task that cancels it
+// expect-no-schedule: an order has one worker, which the computation keeps from the task that cancels it

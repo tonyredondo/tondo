@@ -1957,7 +1957,7 @@ mod tests {
             ("tondo_rt_sync_await", TaskOp::SyncAwait.waits()),
             ("tondo_rt_semaphore_acquire", TaskOp::Acquire.waits()),
             ("tondo_rt_barrier_wait", TaskOp::BarrierWait.waits()),
-            // `lower::statement_waits` names these.
+            // `lower::statement_stops` names these.
             ("tondo_rt_select", true),
             ("tondo_rt_spawn", true),
         ]

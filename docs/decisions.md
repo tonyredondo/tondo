@@ -19087,6 +19087,12 @@ which it is. A record of CSV is written without one, so that a cancelled
 computation saves its rows; a template is one, whose data may show itself by
 code of the program, and `Template.write` may stop the task.
 
+A release build that opens the function value knows what it does, and its check
+then asks no more than what is left there (`lower::drop_dead_cancellations`,
+which took out only those with nothing left that waits): so it keeps what a
+debug build may lose, as the pages of a template. That pass alone weighs it, as
+it runs once all is inlined and follows a check inlined to the caller's own.
+
 The lists are held to the runtime's machine code both ways
 (`the_functions_a_cancel_ends_are_those_named`): a native that reaches
 `Wait::block`, code of the program or a call through a pointer that may wait

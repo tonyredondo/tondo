@@ -139,7 +139,8 @@ pub fn drop_dead_checks(bodies: &mut [Body], types: &Types) {
 /// Drops checks for task cancellation that inlining left with no waiting
 /// operation reaching them: when an adapter's closure is opened in a later
 /// round of inlining, the outer cancellation check stays behind with no
-/// wait left before it.
+/// wait left before it. One that only what gives something out reaches asks
+/// from here on whether a wait was cut, and no more.
 pub fn drop_dead_cancellations(bodies: &mut [Body]) {
     // A release build's pass: a live build is a debug one.
     let waits = waiting(bodies, false);
@@ -147,109 +148,117 @@ pub fn drop_dead_cancellations(bodies: &mut [Body]) {
         if body.osr.is_some() || body.blocks.is_empty() {
             continue;
         }
-        let has_cancelled = body.blocks.iter().any(|b| cancellation_check(b).is_some());
-        if !has_cancelled {
+        let checks: Vec<Option<Check>> = body.blocks.iter().map(cancellation_check).collect();
+        if checks.iter().all(Option::is_none) {
             continue;
         }
-        let checks: Vec<Option<(BlockId, BlockId)>> = body.blocks.iter().map(cancellation_check).collect();
         let count = body.blocks.len();
-        let mut reachable = vec![false; count];
-        let mut entry_dirty = vec![false; count];
-        reachable[0] = true;
+        // What reaches each block since the last check, if a way does.
+        let mut entry: Vec<Option<Stops>> = vec![None; count];
+        entry[0] = Some(Stops::Never);
+        // What a block's statements leave for the check that ends it.
+        let left = |body: &Body, b: usize, before: Stops| {
+            let end = body.blocks[b].stmts.len() - if checks[b].is_some() { 2 } else { 0 };
+            body.blocks[b].stmts[..end].iter().fold(before, |so_far, s| so_far.max(statement_stops(s, &waits, so_far)))
+        };
         let mut changed = true;
         while changed {
             changed = false;
             for b in 0..count {
-                if !reachable[b] {
-                    continue;
-                }
-                let check = checks[b];
-                let end = if check.is_some() { body.blocks[b].stmts.len() - 2 } else { body.blocks[b].stmts.len() };
-                let mut dirty = entry_dirty[b];
-                if !dirty {
-                    for statement in &body.blocks[b].stmts[..end] {
-                        if statement_waits(statement, &waits) {
-                            dirty = true;
-                            break;
-                        }
-                    }
-                }
-                let mut mark = |to: usize, d: bool| {
-                    if !reachable[to] || (d && !entry_dirty[to]) {
-                        reachable[to] = true;
-                        entry_dirty[to] |= d;
+                let Some(before) = entry[b] else { continue };
+                let reached = left(body, b, before);
+                let mut mark = |to: BlockId, stops: Stops| {
+                    let to = &mut entry[to.0 as usize];
+                    if to.is_none_or(|known| known < stops) {
+                        *to = Some(stops);
                         changed = true;
                     }
                 };
-                if let Some((unwind, next)) = check {
-                    if dirty {
-                        mark(unwind.0 as usize, true);
+                match &checks[b] {
+                    Some(check) => {
+                        let asks = check.stops.min(reached);
+                        if asks != Stops::Never {
+                            mark(check.unwind, asks);
+                        }
+                        // What it does not ask is left to the next.
+                        mark(check.next, if asks < reached { reached } else { Stops::Never });
                     }
-                    mark(next.0 as usize, false);
-                } else {
-                    for to in crate::mir::successors(&body.blocks[b].terminator) {
-                        mark(to, dirty);
+                    None => {
+                        for to in crate::mir::successors(&body.blocks[b].terminator) {
+                            mark(BlockId(to as u32), reached);
+                        }
                     }
                 }
             }
         }
         for b in 0..count {
-            if !reachable[b] {
+            let (Some(before), Some(check)) = (entry[b], &checks[b]) else { continue };
+            let asks = check.stops.min(left(body, b, before));
+            if asks == check.stops {
                 continue;
             }
-            let Some((_, next)) = checks[b] else { continue };
             let end = body.blocks[b].stmts.len() - 2;
-            let dirty = entry_dirty[b] || body.blocks[b].stmts[..end].iter().any(|s| statement_waits(s, &waits));
-            if !dirty {
-                // Said at the call it followed, which waits no more once
-                // what it calls is inlined.
-                let span = match &body.blocks[b].stmts[end] {
-                    Statement::Assign(_, _, span) => *span,
-                    _ => Span::default(),
-                };
-                body.blocks[b].stmts.truncate(end);
-                body.blocks[b].terminator = Terminator::Goto(next);
+            let Statement::Assign(_, asked, span) = &mut body.blocks[b].stmts[end] else { unreachable!() };
+            // Said at the call it followed, which does less than it might
+            // have once what it calls is inlined.
+            let span = *span;
+            if asks != Stops::Never {
+                **asked = Rvalue::Cancelled(asks);
                 crate::mir_text::remark(body, span, "unchecked", || {
-                    "checks for no cancellation after it: nothing it does waits once inlined".to_string()
+                    "checks after it only for a cancel that cut its wait: once inlined it only gives something out"
+                        .to_string()
                 });
+                continue;
             }
+            body.blocks[b].stmts.truncate(end);
+            body.blocks[b].terminator = Terminator::Goto(check.next);
+            crate::mir_text::remark(body, span, "unchecked", || {
+                "checks for no cancellation after it: nothing it does waits once inlined".to_string()
+            });
         }
     }
 }
 
-/// If `block` ends with a compiler-inserted `cancellation_point`, returns
-/// `(unwind, next)`.
-fn cancellation_check(block: &BlockData) -> Option<(BlockId, BlockId)> {
+/// The check for a cancellation that ends a block.
+struct Check {
+    stops: Stops,
+    unwind: BlockId,
+    next: BlockId,
+}
+
+/// The compiler-inserted `cancellation_point` that `block` ends with.
+fn cancellation_check(block: &BlockData) -> Option<Check> {
     let [.., Statement::Assign(asked, rvalue, _), Statement::Assign(is, compare, _)] = &block.stmts[..] else {
         return None;
     };
     let Terminator::Branch(Operand::Copy(condition), unwind, next) = &block.terminator else {
         return None;
     };
-    let checks = matches!(**rvalue, Rvalue::Cancelled(_))
-        && matches!(
-            &**compare,
-            Rvalue::Binary(crate::ast::BinOp::Eq, Operand::Copy(read), Operand::Const(Const::Int(1, _)))
-                if *read == *asked
-        )
-        && *condition == *is;
-    checks.then_some((*unwind, *next))
+    let Rvalue::Cancelled(stops) = **rvalue else { return None };
+    let checks = matches!(
+        &**compare,
+        Rvalue::Binary(crate::ast::BinOp::Eq, Operand::Copy(read), Operand::Const(Const::Int(1, _)))
+            if *read == *asked
+    ) && *condition == *is;
+    checks.then_some(Check { stops, unwind: *unwind, next: *next })
 }
 
-/// Whether `statement` may wait (or leave an inlined callee on cancellation),
-/// requiring a subsequent `cancellation_point` to check for cancellation.
-fn statement_waits(statement: &Statement, waits: &Waits) -> bool {
+/// How a cancelled task stops after `statement`, which the next check for a
+/// cancellation has to ask. A callee inlined that left by its own check
+/// (`CancelReturn`) leaves to its caller what that check asked, `reached`.
+fn statement_stops(statement: &Statement, waits: &Waits, reached: Stops) -> Stops {
+    let at_each = |waits: bool| if waits { Stops::AtEachCall } else { Stops::Never };
     match statement {
         Statement::Assign(_, rvalue, _) => match &**rvalue {
-            Rvalue::Spawn(_, _, detached) => waits.limits && !detached,
-            Rvalue::Call(hir::Callee::Std(hir::StdFn::CancelReturn), _) => true,
-            Rvalue::Call(callee, _) => waits.stops(*callee) != Stops::Never,
-            Rvalue::CallIndirect(..) | Rvalue::CallOsr(..) | Rvalue::Select(..) => true,
-            Rvalue::TaskOp(op, ..) => op.waits(),
-            _ => false,
+            Rvalue::Spawn(_, _, detached) => at_each(waits.limits && !detached),
+            Rvalue::Call(hir::Callee::Std(hir::StdFn::CancelReturn), _) => at_each(reached == Stops::Never),
+            Rvalue::Call(callee, _) => waits.stops(*callee),
+            Rvalue::CallIndirect(..) | Rvalue::CallOsr(..) | Rvalue::Select(..) => Stops::AtEachCall,
+            Rvalue::TaskOp(op, ..) => at_each(op.waits()),
+            _ => Stops::Never,
         },
-        Statement::OsrLoad(_) => true,
-        _ => false,
+        Statement::OsrLoad(_) => Stops::AtEachCall,
+        _ => Stops::Never,
     }
 }
 
@@ -4693,5 +4702,68 @@ fn is_cpu_test(e: &hir::Expr) -> bool {
         }
         hir::ExprKind::Binary(BinOp::And, left, right) => is_cpu_test(left) && is_cpu_test(right),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hir::{Callee, StdFn};
+
+    /// What is left of two checks for a cancellation, one after the other and
+    /// each with what it asks, once the pass has seen that only `call` comes
+    /// before them: what each asks then, or nothing when it is gone.
+    fn left_of(call: StdFn, first: Stops, second: Stops) -> [Option<Stops>; 2] {
+        static LOWERED: std::sync::OnceLock<(Body, Types)> = std::sync::OnceLock::new();
+        let (body, types) = LOWERED.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("tondo-lower-checks-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("main.to");
+            std::fs::write(&path, "fn main() {}\n").unwrap();
+            let program = crate::driver::analyze(&path).unwrap().program.unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            (lower(&program, false, false, None).swap_remove(0), program.types)
+        });
+        let mut body = body.clone();
+        let mut local = |ty| {
+            body.locals.push(ty);
+            Local(body.locals.len() as u32 - 1)
+        };
+        let byte = Ty::int(crate::types::IntTy::U8);
+        let (unit, asked, is) = (local(Ty::UNIT), local(byte), local(Ty::BOOL));
+        let set = |local, value| Statement::Assign(Place::local(local), Box::new(value), Span::default());
+        let gives = |function| set(unit, Rvalue::Call(Callee::Std(function), Vec::new()));
+        let check = |stops, next| BlockData {
+            stmts: vec![
+                set(asked, Rvalue::Cancelled(stops)),
+                set(is, Rvalue::Binary(BinOp::Eq, Operand::local(asked), Operand::Const(Const::Int(1, byte)))),
+            ],
+            terminator: Terminator::Branch(Operand::local(is), BlockId(3), BlockId(next)),
+        };
+        let back = |stmts| BlockData { stmts, terminator: Terminator::Return(Operand::Const(Const::Unit)) };
+        body.blocks = vec![check(first, 1), check(second, 2), back(Vec::new()), back(vec![gives(StdFn::CancelReturn)])];
+        body.blocks[0].stmts.insert(0, gives(call));
+        body.names.resize(body.locals.len(), None);
+        let mut bodies = [body];
+        drop_dead_cancellations(&mut bodies, types);
+        [0, 1].map(|block| cancellation_check(&bodies[0].blocks[block]).map(|check| check.stops))
+    }
+
+    /// A check answers for what it asks and no more: after a call that stops a
+    /// cancelled task whether or not it waited, one that asks only for a wait
+    /// that was cut, as of a closure let go of, leaves the rest to the next.
+    #[test]
+    fn a_check_leaves_to_the_next_what_it_does_not_ask() {
+        use Stops::{AtEachCall, WhenCut};
+        let each = StdFn::Checkpoint;
+        assert_eq!(left_of(each, WhenCut, AtEachCall), [Some(WhenCut), Some(AtEachCall)]);
+        assert_eq!(left_of(each, WhenCut, WhenCut), [Some(WhenCut), Some(WhenCut)]);
+        assert_eq!(left_of(each, AtEachCall, WhenCut), [Some(AtEachCall), None]);
+        assert_eq!(left_of(each, AtEachCall, AtEachCall), [Some(AtEachCall), None]);
+        // What only gives something out needs one check, which asks no more.
+        let gives = StdFn::CutCheckpoint;
+        assert_eq!(left_of(gives, WhenCut, AtEachCall), [Some(WhenCut), None]);
+        assert_eq!(left_of(gives, AtEachCall, WhenCut), [Some(WhenCut), None]);
+        assert_eq!(left_of(StdFn::DefersRan, AtEachCall, WhenCut), [None, None]);
     }
 }
