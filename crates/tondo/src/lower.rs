@@ -659,6 +659,10 @@ struct Again {
     moved: bool,
 }
 
+/// A binding that an expression may change or give away, or in the body of a
+/// closure one of its captures, which are fields of the closure.
+type Changed = (LocalId, Option<u32>);
+
 struct Builder<'a> {
     /// The entries a patch asks for, and what the bindings they run give.
     entries: Option<&'a crate::live::Entries>,
@@ -2411,7 +2415,7 @@ impl Builder<'_> {
     /// `f(xs, xs.removeAt(0))`, so that it gives the value it had then.
     fn in_order<'h>(&mut self, exprs: impl IntoIterator<Item = &'h hir::Expr>) -> Vec<Operand> {
         let exprs: Vec<&hir::Expr> = exprs.into_iter().collect();
-        let later = later_written(&exprs);
+        let later = self.later_changed(&exprs);
         (0..exprs.len())
             .zip(later)
             .map(|(at, later)| {
@@ -2469,12 +2473,58 @@ impl Builder<'_> {
     }
 
     /// An operand, copied if it reads a binding that `later` may change.
-    fn kept(&mut self, operand: Operand, later: &[hir::LocalId], e: &hir::Expr) -> Operand {
-        let changed = |this: &Self, place: &Place| later.iter().any(|&l| this.root_local(l) == Some(place.local));
+    fn kept(&mut self, operand: Operand, later: &[Changed], e: &hir::Expr) -> Operand {
+        let changed = |this: &Self, place: &Place| {
+            later.iter().any(|&(root, capture)| {
+                let another = |capture| matches!(place.path.first(), Some(Proj::Field(field)) if *field != capture);
+                this.root_local(root) == Some(place.local) && !capture.is_some_and(another)
+            })
+        };
         match &operand {
             Operand::Copy(place) if changed(self, place) => self.copy_operand(operand, e.ty, e.span),
             _ => operand,
         }
+    }
+
+    /// The bindings an expression may change, and those it gives away, which
+    /// leaves nothing in them.
+    fn changed_in(&self, e: &hir::Expr) -> Vec<Changed> {
+        let mut changed = self.given_in(e);
+        hir::written(e, &mut |local, _| changed.push((local, None)));
+        changed
+    }
+
+    /// The bindings that an expression gives away, as a call does with an
+    /// argument whose type is not `Copy`: what an operand before it read out
+    /// of one, as `f(own.name, own)` does, is read first.
+    fn given_in(&self, e: &hir::Expr) -> Vec<Changed> {
+        let mut given = Vec::new();
+        if !self.function.moves.is_empty() {
+            crate::check::each_in(e, &mut |e| {
+                let root = match &e.kind {
+                    hir::ExprKind::Local(local) => (*local, None),
+                    hir::ExprKind::Field(base, index) if let hir::ExprKind::Local(env) = base.kind => {
+                        (env, Some(*index))
+                    }
+                    _ => return,
+                };
+                if !self.types.is_copy(e.ty) && self.function.moves.contains(&(root.0, e.span)) {
+                    given.push(root);
+                }
+            });
+        }
+        given
+    }
+
+    /// For each expression, what the ones after it may change.
+    fn later_changed(&self, exprs: &[&hir::Expr]) -> Vec<Vec<Changed>> {
+        let mut later = vec![Vec::new(); exprs.len()];
+        for at in (0..exprs.len().saturating_sub(1)).rev() {
+            let mut changed = later[at + 1].clone();
+            changed.extend(self.changed_in(exprs[at + 1]));
+            later[at] = changed;
+        }
+        later
     }
 
     fn copy_operand(&mut self, value: Operand, ty: Ty, span: Span) -> Operand {
@@ -3153,8 +3203,7 @@ impl Builder<'_> {
     /// `default` only then.
     fn entry(&mut self, map: Place, key: &hir::Expr, default: &hir::Expr) -> Place {
         let (span, key_ty) = (key.span, key.ty);
-        let mut changed = Vec::new();
-        hir::written(default, &mut |local, _| changed.push(local));
+        let changed = self.changed_in(default);
         let operand = self.expr(key);
         let key = match self.kept(operand, &changed, key) {
             Operand::Copy(Place { local, path }) if path.is_empty() => Operand::local(local),
@@ -3232,7 +3281,7 @@ impl Builder<'_> {
         let transfers = self.takes_some(args, modes);
         let mut loans: Vec<Lent> = Vec::new();
         let mut regions = Vec::new();
-        let later = later_written(&args.iter().collect::<Vec<_>>());
+        let later = self.later_changed(&args.iter().collect::<Vec<_>>());
         // The regions whose bases are not checked yet; the call checks those
         // left at the end.
         let mut unchecked: Vec<(&hir::Place, Place)> = Vec::new();
@@ -3416,7 +3465,9 @@ impl Builder<'_> {
                 self.aggregate(e.ty, components, e.span)
             }
             hir::ExprKind::With(base, updates) => {
-                let Operand::Copy(base) = self.expr(base) else { unreachable!("records are places") };
+                let record = self.expr(base);
+                let given: Vec<Changed> = updates.iter().flat_map(|(_, value)| self.given_in(value)).collect();
+                let Operand::Copy(base) = self.kept(record, &given, base) else { unreachable!("records are places") };
                 let count = self.types.components(e.ty).expect("record").len() as u32;
                 let mut components: Vec<Operand> = (0..count).map(|i| Operand::Copy(base.field(i))).collect();
                 for (index, value) in updates {
@@ -3512,14 +3563,16 @@ impl Builder<'_> {
                 self.temp(e.ty, Rvalue::Array(values, retain), e.span)
             }
             hir::ExprKind::Index(base, index) => {
-                let array_ty = base.ty;
-                let base = self.expr(base);
-                let base = self.place_of(base, array_ty);
+                let array = self.expr(base);
+                let array = self.kept(array, &self.given_in(index), base);
+                let base = self.place_of(array, base.ty);
                 let index = self.index_local(index);
                 Operand::Copy(base.index(index, e.span))
             }
             hir::ExprKind::Slice(base, parts) => {
-                let base = self.expr(base);
+                let array = self.expr(base);
+                let given: Vec<Changed> = parts.iter().flatten().flat_map(|part| self.given_in(part)).collect();
+                let base = self.kept(array, &given, base);
                 // Each bound is read at its turn: a later one may change it.
                 let mut bounds = self.in_order(parts.iter().flatten().map(|part| &**part)).into_iter();
                 let parts = parts.each_ref().map(|part| part.as_ref().and_then(|_| bounds.next()));
@@ -3656,10 +3709,7 @@ impl Builder<'_> {
                     _ => &[],
                 };
                 let value = self.expr(callee);
-                let mut changed = Vec::new();
-                for arg in args {
-                    hir::written(arg, &mut |id, _| changed.push(id));
-                }
+                let changed: Vec<Changed> = args.iter().flat_map(|arg| self.changed_in(arg)).collect();
                 // An indexed callee can panic before the arguments run (5.12),
                 // and always does before the call takes any of them.
                 let early = !args.iter().all(waits_for_call) || self.takes_some(args, modes);
@@ -3913,14 +3963,16 @@ impl Builder<'_> {
         // Of each arm, the binding of the value it sends, when it is not
         // `Copy`: it moves only when its send wins, which empties it.
         let mut given = Vec::new();
-        for arm in arms {
-            let (op, operands) = match &arm.operation.kind {
-                hir::ExprKind::TaskOp(op, operands) => (Some(*op), operands),
-                hir::ExprKind::Call(_, _, operands) => (None, operands),
-                _ => unreachable!("the checker allows only these operations"),
-            };
+        let operations = arms.iter().map(|arm| match &arm.operation.kind {
+            hir::ExprKind::TaskOp(op, operands) => (Some(*op), operands),
+            hir::ExprKind::Call(_, _, operands) => (None, operands),
+            _ => unreachable!("the checker allows only these operations"),
+        });
+        // The operands of every arm run before any operation.
+        let mut values = self.in_order(operations.clone().flat_map(|(_, operands)| operands)).into_iter();
+        for (arm, (op, operands)) in arms.iter().zip(operations) {
             let types: Vec<Ty> = operands.iter().map(|o| o.ty).collect();
-            let values: Vec<Operand> = self.in_order(operands);
+            let values: Vec<Operand> = values.by_ref().take(operands.len()).collect();
             let values = self.read_before_taking(values, &types, arm.operation.span);
             let out = self.new_local(arm.operation.ty);
             cases.push(SelectCase { op, operands: values, out, retain: false, stays: false });
@@ -4182,17 +4234,6 @@ fn waits_for_call(e: &hir::Expr) -> bool {
 pub(crate) fn checked_before(region: &hir::Place, next: &hir::Expr) -> bool {
     !waits_for_call(next)
         && !matches!(&next.kind, hir::ExprKind::Region(p, _) | hir::ExprKind::SharedRegion(p, _) if !p.apart(region))
-}
-
-/// For each expression, the bindings the ones after it may change.
-fn later_written(exprs: &[&hir::Expr]) -> Vec<Vec<hir::LocalId>> {
-    let mut later = vec![Vec::new(); exprs.len()];
-    for at in (0..exprs.len().saturating_sub(1)).rev() {
-        let mut changed = later[at + 1].clone();
-        hir::written(exprs[at + 1], &mut |local, _| changed.push(local));
-        later[at] = changed;
-    }
-    later
 }
 
 /// What a test of the processor gives when the build's level says

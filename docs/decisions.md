@@ -17432,3 +17432,22 @@ the end.
   a function with it cannot restart, as one that gave a parameter away.
 - One lent with `ref`, `mut` or `var` stays its caller's, and one that is
   `Copy` goes where nobody can tell.
+
+## What an operand reads of a value that a later one takes is read before
+
+`see(own.recs, own)`, where `own` is not `Copy`, read the array where it is,
+once every operand had run, and by then `own` had gone to the call and left
+zeros: the function read address 8, and `own.size + last(own)` gave 1 for 8.
+An operand that reads a binding a later one changes was already copied at its
+turn. One that a later one gives away is too, a capture that a closure gives
+away among them. It is asked in the one place where the operands of an
+expression are lowered in order, so calls, tuples, arrays, records, operators
+and texts have it, with the base of an index, of a slice and of a `with`, and
+the operands of every arm of a `select`, which all run before any operation.
+
+A copy is not possible when what is read is not `Copy`, as the array of
+`whole.parts[last(whole)].name`: its element is read once the index ran, when
+`whole` is gone. That is `E1401`, as in `results[take(pair)] = pair.n`.
+
+`verify` refuses a read of a local that some way to it cleared, which tells
+of both.

@@ -23,7 +23,7 @@ mod patterns;
 mod plugins;
 mod program;
 mod reach;
-pub(crate) use reach::{each_expr, expr_until};
+pub(crate) use reach::{each_expr, each_in, expr_until};
 mod routes;
 mod simd;
 mod statements;

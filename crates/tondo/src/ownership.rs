@@ -476,6 +476,16 @@ impl Checker<'_> {
         }
     }
 
+    /// An element is read once its index ran, and where it is when the
+    /// collection is not `Copy`: the index cannot give that away.
+    fn still_there(&mut self, base: &Expr, flow: &Flow) {
+        if !self.types.is_copy(base.ty)
+            && let Some(root) = self.root(base)
+        {
+            self.use_origin(root, base.span, flow);
+        }
+    }
+
     /// Reads `expr` without taking its value: a place stays available.
     fn observe(&mut self, expr: &Expr, flow: Flow) -> Option<Flow> {
         match &expr.kind {
@@ -493,7 +503,9 @@ impl Checker<'_> {
             ExprKind::Retype(base) | ExprKind::RefValue(base) => self.observe(base, flow),
             ExprKind::Index(base, index) => {
                 let flow = self.observe(base, flow)?;
-                self.consume(index, flow)
+                let flow = self.consume(index, flow)?;
+                self.still_there(base, &flow);
+                Some(flow)
             }
             // A `ref` region (16.4) is observed where it is.
             ExprKind::Slice(base, bounds) => {
@@ -501,6 +513,7 @@ impl Checker<'_> {
                 for bound in bounds.iter().flatten() {
                     flow = self.consume(bound, flow)?;
                 }
+                self.still_there(base, &flow);
                 Some(flow)
             }
             _ => self.consume(expr, flow),

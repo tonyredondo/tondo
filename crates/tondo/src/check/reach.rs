@@ -255,6 +255,14 @@ fn steps(path: &[hir::PlaceStep], f: &mut impl FnMut(&hir::Expr) -> bool) {
     }
 }
 
+/// Calls `f` on `e` and every expression inside it.
+pub(crate) fn each_in(e: &hir::Expr, f: &mut impl FnMut(&hir::Expr)) {
+    expr(e, &mut |e| {
+        f(e);
+        true
+    });
+}
+
 fn expr(e: &hir::Expr, f: &mut impl FnMut(&hir::Expr) -> bool) {
     use hir::ExprKind as E;
     if !f(e) {

@@ -1,0 +1,33 @@
+type Part = {
+    name: String
+    out: Sender[Int]
+}
+
+type Whole = {
+    parts: Array[Part]
+    names: Array[String]
+}
+
+fn last(whole: Whole): Int {
+    whole.names.length() - 1
+}
+
+// The element is read once its index ran, and the array went with the value.
+fn element(whole: Whole): String {
+    whole.parts[last(whole)].name
+}
+
+fn inClosure(whole: Whole): Int {
+    let name = () => whole.parts[last(whole)].name
+    name().length()
+}
+
+// An array that is `Copy` was read before.
+fn copied(whole: Whole): String {
+    whole.names[last(whole)]
+}
+
+fn main() {}
+
+// expect-error: E1401 `whole` was moved before this use, since its type `Whole` is not `Copy`; use it before passing it on
+// expect-error: E1401 the closure gave its capture `whole` away before this use; use it before passing it on

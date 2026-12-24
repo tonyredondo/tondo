@@ -38,7 +38,8 @@ pub fn verify(stage: &str, bodies: &[Body], types: &Types, sources: &SourceMap, 
     if !cfg!(debug_assertions) {
         return;
     }
-    if let Some((body, problem)) = problem(bodies, types, sources, live) {
+    let given = || bodies.iter().find_map(|body| Some((body, given_read(body)?))).filter(|_| stage == "lower" && !live);
+    if let Some((body, problem)) = problem(bodies, types, sources, live).or_else(given) {
         let text = crate::mir_text::text(body, types, sources);
         panic!("the MIR of `{}` after {stage} {problem}\n{text}", body.name);
     }
@@ -409,11 +410,30 @@ pub fn unassigned(body: &Body, types: &Types) -> Option<String> {
 /// into another that then is, as `old = x; x = new; release old` does,
 /// before anything reads the part.
 pub fn moved_read(body: &Body) -> Option<String> {
+    read_after(body, "moved", |statement| match statement {
+        Statement::Moved(moved) => Some(moved.clone()),
+        _ => None,
+    })
+}
+
+/// Where a body, as the lowering leaves it, reads a binding or a part of it
+/// after it gave its value away, which zeroed it, as `see(own.name, own)`
+/// would if it read the name where it is. A pass copies those zeros about,
+/// as those of a result that nobody reads, and in a live build a statement
+/// that starts again leaves them in what it lets go of.
+fn given_read(body: &Body) -> Option<String> {
+    read_after(body, "clear", |statement| match statement {
+        Statement::Clear(local) if Some(*local) != body.ret => Some(Place::local(*local)),
+        _ => None,
+    })
+}
+
+fn read_after(body: &Body, what: &str, zeroed: impl Fn(&Statement) -> Option<Place>) -> Option<String> {
     for (block, data) in body.blocks.iter().enumerate() {
         for (at, statement) in data.stmts.iter().enumerate() {
-            let Statement::Moved(moved) = statement else { continue };
-            if let Some(problem) = read_after_move(body, block, at + 1, moved) {
-                return Some(format!("{problem} after `moved` in b{block} zeroed it"));
+            let Some(moved) = zeroed(statement) else { continue };
+            if let Some(problem) = read_after_move(body, block, at + 1, &moved) {
+                return Some(format!("{problem} after `{what}` in b{block} zeroed it"));
             }
         }
     }

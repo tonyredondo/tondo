@@ -1,0 +1,131 @@
+// What an operand reads out of a value that a later one takes is read before
+// it goes: `see(own.recs, own)` gives the call the array and the whole value
+// (5.12, 8.10). It is so for the operands of a call, a tuple, an array, an
+// operator, a text, an index, a slice and a `with`, and in a closure. What a
+// later arm of a `select` changes is read before too.
+import std.console
+
+type Count = {
+    value: Int
+    note: String
+}
+
+type Own = {
+    name: String
+    size: Int
+    recs: Array[String]
+    count: Count
+    out: Sender[Int]?
+}
+
+fn make(name: String): Own {
+    Own {
+        name
+        size: 7
+        recs: ["{name} one", "{name} two"]
+        count: Count { value: 1, note: "n {name}" }
+        out: none
+    }
+}
+
+fn see(recs: Array[String], size: Int, own: Own): String {
+    "{recs} {size} {own.name}"
+}
+
+fn last(own: Own): Int {
+    own.recs.length() - 1
+}
+
+fn label(own: Own): String {
+    own.name
+}
+
+fn calls() {
+    let a = make("call")
+    console.println(see(a.recs, a.size, a))
+    let b = make("value")
+    let functions = [see]
+    console.println(functions[0](b.recs, b.size, b))
+    let c = make("nested")
+    console.println(see(c.recs, last(c), make("other")))
+    let d = make("spawned")
+    let job = spawn see(d.recs, d.size, d)
+    console.println(job.wait())
+    let e = make("deferred")
+    defer console.println(see(e.recs, e.size, e))
+}
+
+fn values() {
+    let a = make("tuple")
+    let (recs, size, whole) = (a.recs, a.size, a)
+    console.println("{recs} {size} {whole.name}")
+    let b = make("array")
+    console.println("{[b.name, label(b)]}")
+    let c = make("sum")
+    console.println("{c.size + last(c)}")
+    let d = make("text")
+    console.println("{d.name} {d.size} {label(d)}")
+    let e = make("branch")
+    console.println("{(e.recs, if recs.isEmpty() { "none" } else { label(e) })}")
+}
+
+fn parts() {
+    let a = make("index")
+    console.println(a.recs[last(a)])
+    let b = make("slice")
+    console.println("{b.recs[last(b):]}")
+    let c = make("update")
+    let count = c.count with { value: last(c) + 1 }
+    console.println("{count.value} {count.note}")
+}
+
+fn captured() {
+    let a = make("closure")
+    let f = () => console.println(see(a.recs, a.size, a))
+    f()
+    let b = make("two")
+    let c = make("captures")
+    let g = () => console.println(see(b.recs, c.size, c))
+    g()
+}
+
+fn next(n: var Int): Int {
+    n += 1
+    n
+}
+
+fn arms() {
+    let (first, one) = channel[Int](capacity: 1)
+    let (second, _two) = channel[Int](capacity: 1)
+    second.send(0)
+    var n = 1
+    select {
+        first.send(n) => console.println("sent {one.receive()} of {n}")
+        second.send(next(var n)) => console.println("second")
+    }
+}
+
+fn main() {
+    calls()
+    values()
+    parts()
+    captured()
+    arms()
+}
+
+// expect-stdout: [call one, call two] 7 call
+// expect-stdout: [value one, value two] 7 value
+// expect-stdout: [nested one, nested two] 1 other
+// expect-stdout: [spawned one, spawned two] 7 spawned
+// expect-stdout: [deferred one, deferred two] 7 deferred
+// expect-stdout: [tuple one, tuple two] 7 tuple
+// expect-stdout: [array, array]
+// expect-stdout: 8
+// expect-stdout: text 7 text
+// expect-stdout: ([branch one, branch two], branch)
+// expect-stdout: index two
+// expect-stdout: [slice two]
+// expect-stdout: 2 n update
+// expect-stdout: [closure one, closure two] 7 closure
+// expect-stdout: [two one, two two] 7 captures
+// expect-stdout: sent some(1) of 2
