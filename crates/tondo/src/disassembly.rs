@@ -3,6 +3,7 @@
 //! `disassemble` in `tondo debug` and the editor's disassembly view; and
 //! the instructions of a function a build made, for `tondo asm`.
 
+use object::Architecture;
 use serde_json::{Value, json};
 use yaxpeax_arch::{Decoder, LengthedInstruction, U8Reader};
 
@@ -19,10 +20,24 @@ pub(crate) struct Instruction {
     pub(crate) line: Option<(String, u64)>,
 }
 
-/// One instruction of `code`, and how many bytes it takes: an instruction
+/// One instruction of a code, and how many bytes it takes: an instruction
 /// this does not know, as its bytes.
-#[cfg(target_arch = "x86_64")]
-fn decoded(code: &[u8]) -> (String, usize) {
+pub(crate) type Decoded = fn(&[u8]) -> (String, usize);
+
+/// What reads the code of an architecture: this `tondo`'s own, and in the
+/// tests, which read the runtimes of other targets too, either.
+pub(crate) fn decoder(architecture: Architecture) -> Option<Decoded> {
+    match architecture {
+        #[cfg(any(target_arch = "x86_64", test))]
+        Architecture::X86_64 => Some(decoded_x86),
+        #[cfg(any(target_arch = "aarch64", test))]
+        Architecture::Aarch64 => Some(decoded_arm),
+        _ => None,
+    }
+}
+
+#[cfg(any(target_arch = "x86_64", test))]
+fn decoded_x86(code: &[u8]) -> (String, usize) {
     let decoder = yaxpeax_x86::amd64::InstDecoder::default();
     match decoder.decode(&mut U8Reader::new(code)) {
         Ok(instruction) => (instruction.to_string(), instruction.len().to_const() as usize),
@@ -30,8 +45,8 @@ fn decoded(code: &[u8]) -> (String, usize) {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-fn decoded(code: &[u8]) -> (String, usize) {
+#[cfg(any(target_arch = "aarch64", test))]
+fn decoded_arm(code: &[u8]) -> (String, usize) {
     let decoder = yaxpeax_arm::armv8::a64::InstDecoder::default();
     match decoder.decode(&mut U8Reader::new(code)) {
         Ok(instruction) => (instruction.to_string(), instruction.len().to_const() as usize),
@@ -39,8 +54,18 @@ fn decoded(code: &[u8]) -> (String, usize) {
     }
 }
 
-/// The instructions of `code`, as their offset in it, length and text.
+/// The instructions of `code`, this `tondo`'s own architecture's, as their
+/// offset in it, length and text.
 pub(crate) fn decode(code: &[u8]) -> Vec<(usize, usize, String)> {
+    #[cfg(target_arch = "x86_64")]
+    let decoded = decoded_x86;
+    #[cfg(target_arch = "aarch64")]
+    let decoded = decoded_arm;
+    decode_with(decoded, code)
+}
+
+/// `decode`, by what reads the architecture of `code`.
+pub(crate) fn decode_with(decoded: Decoded, code: &[u8]) -> Vec<(usize, usize, String)> {
     let mut out = Vec::new();
     let mut at = 0;
     while at < code.len() {
@@ -142,4 +167,19 @@ pub(crate) fn data(instruction: &Instruction) -> Value {
         "address": instruction.address, "bytes": instruction.bytes, "instruction": instruction.text,
         "symbol": instruction.symbol, "at": at,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each architecture's code is read as its own, on either.
+    #[test]
+    fn code_is_read_by_its_architecture() {
+        let read = |architecture, code: &[u8]| decode_with(decoder(architecture).unwrap(), code);
+        let one = |length: usize| vec![(0, length, "ret".to_string())];
+        assert_eq!(read(Architecture::X86_64, &[0xc3]), one(1));
+        assert_eq!(read(Architecture::Aarch64, &[0xc0, 0x03, 0x5f, 0xd6]), one(4));
+        assert!(decoder(Architecture::Riscv64).is_none());
+    }
 }

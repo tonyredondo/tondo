@@ -122,6 +122,18 @@ aarch64-apple-darwin -- -D warnings` and the same for `x86_64-apple-darwin`
 before it is pushed, with a C compiler for the target in
 `CC_<arch>_apple_darwin`.
 
+That clippy builds the runtime of each Mac, whose machine code the tests of
+`thread_locals` read here, as a Mac's own run would: which natives may wait,
+and which addresses of thread-locals outlive a switch. After it, without
+`TONDO_RUNTIME_FAST`:
+
+```sh
+TONDO_RUNTIMES_OF="aarch64-apple-darwin x86_64-apple-darwin" cargo test -p tondo --lib thread_locals
+```
+
+A change to the runtime runs both before its push: what LLVM inlines differs
+from one target to another, and with it what these tests find.
+
 `TONDO_CASES_ONLY=<text>` runs only the cases whose path holds it, or one of
 several with a comma between them, in the mode the other variables of
 `crates/tondo/tests/cases.rs` choose: one case in every mode is a loop over

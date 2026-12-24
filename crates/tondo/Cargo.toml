@@ -55,3 +55,6 @@ rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pe
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = { version = "1.15.1", features = ["std"] }
 tungstenite = "0.30.0"
+# The tests read the runtime of either architecture on each.
+yaxpeax-arm = "0.5"
+yaxpeax-x86 = "2"

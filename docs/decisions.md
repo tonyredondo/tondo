@@ -17695,3 +17695,19 @@ index reads. What may outlive the region is made on the heap, as it was for the
 rest: an element read, a slice, a pattern, a loop, an iterator. Each of those
 ways was tried by returning what it gives, and none other had the gap; the
 operations that carry nothing to what they give make it anew.
+
+## The runtime of a Mac is read on any machine
+
+What a native may reach, and which thread-local's address outlives a switch,
+is read in the runtime's machine code, and LLVM inlines otherwise for each
+target. A test of the natives that only compute was green on Linux and red on
+both Macs, where `panics::raise`, at which it cut the graph, was inlined into
+its callers; only a Mac could say so.
+
+The clippy of each Apple target, which is run on Linux before a push, builds
+that Mac's runtime and leaves it in `target`. With `TONDO_RUNTIMES_OF` naming
+the targets, the same tests read those runtimes too, each decoded as its own
+architecture. The decoders of both are dependencies of the tests alone: a
+`tondo` reads its own runtime and carries one. The variable is not the default,
+as a runtime that an old clippy left would answer for code that has changed; a
+target that has none is an error that says what builds it.

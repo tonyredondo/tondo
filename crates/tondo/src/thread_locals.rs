@@ -617,10 +617,12 @@ fn read(bytes: &[u8]) -> Result<(Isa, bool, Vec<Function>, BTreeMap<String, Stri
         }
         let data = member.data(bytes).map_err(|e| format!("the runtime: {e}"))?;
         let file = object::File::parse(data).map_err(|e| format!("the runtime: {e}"))?;
-        let isa = Isa::of(file.architecture())
-            .ok_or_else(|| format!("the runtime is for {:?}, which the check does not read", file.architecture()))?;
+        let architecture = file.architecture();
+        let (Some(isa), Some(decoded)) = (Isa::of(architecture), crate::disassembly::decoder(architecture)) else {
+            return Err(format!("the runtime is for {architecture:?}, which this `tondo` does not read"));
+        };
         found = Some((isa, file.format() == object::BinaryFormat::MachO));
-        read_object(&file, &mut functions, &mut taken);
+        read_object(&file, decoded, &mut functions, &mut taken);
     }
     let (isa, macho) = found.ok_or("the runtime's archive has none of its own objects")?;
     Ok((isa, macho, functions, taken))
@@ -733,7 +735,12 @@ fn analyze(isa: Isa, macho: bool, functions: &[Function], taken: &BTreeMap<Strin
     })
 }
 
-fn read_object(file: &object::File, out: &mut Vec<Function>, taken: &mut BTreeMap<String, String>) {
+fn read_object(
+    file: &object::File,
+    decoded: crate::disassembly::Decoded,
+    out: &mut Vec<Function>,
+    taken: &mut BTreeMap<String, String>,
+) {
     let macho = file.format() == object::BinaryFormat::MachO;
     let plain = |raw: &str| -> String { if macho { raw.strip_prefix('_').unwrap_or(raw) } else { raw }.to_string() };
     // The name of what a relocation reaches: a function, by its symbol or
@@ -820,7 +827,7 @@ fn read_object(file: &object::File, out: &mut Vec<Function>, taken: &mut BTreeMa
         let start = (symbol.address() - section.address()) as usize;
         let Some(code) = code.get(start..start + size as usize) else { continue };
         let reloc = relocations.get(&index.0).map(Vec::as_slice).unwrap_or(&[]);
-        let body = crate::disassembly::decode(code)
+        let body = crate::disassembly::decode_with(decoded, code)
             .into_iter()
             .map(|(at, length, text)| {
                 let range = (start + at) as u64..(start + at + length) as u64;
@@ -1779,21 +1786,63 @@ mod tests {
         Function { name: name.into(), body }
     }
 
+    /// The runtimes of the targets that `TONDO_RUNTIMES_OF` names, with a space
+    /// between them, as the last clippy or build for each left them beside
+    /// this one: a Mac's is read so with no Mac (AGENTS.md). Those that ship,
+    /// not those of `TONDO_RUNTIME_FAST`, which are other code.
+    fn others() -> Vec<(String, Vec<u8>)> {
+        let targets = std::env::var("TONDO_RUNTIMES_OF").unwrap_or_default();
+        let runtime = |target: &str| {
+            let own = std::env::current_exe().unwrap();
+            let outputs = own.ancestors().map(|d| d.join("tondo-runtime/outputs")).find(|d| d.is_dir()).unwrap();
+            let kept = std::fs::read_dir(&outputs).unwrap().flatten().map(|entry| entry.path()).find(|path| {
+                path.file_name().is_some_and(|f| f.to_string_lossy().starts_with(&format!("{target}.runtime.")))
+            });
+            let kept = kept.unwrap_or_else(|| {
+                panic!(
+                    "{} has no runtime of {target}, which `cargo clippy --workspace --all-targets --target {target}` \
+                     builds, without TONDO_RUNTIME_FAST",
+                    outputs.display()
+                )
+            });
+            (target.to_string(), std::fs::read(kept.join("libtondo_runtime.a")).unwrap())
+        };
+        targets.split_whitespace().map(runtime).collect()
+    }
+
+    /// What tests/switches.rs holds of the runtime this `tondo` links, of the
+    /// others' too: none of its code uses a thread-local's address past a
+    /// call that may switch the task, but where `ALLOWED` says why.
+    #[test]
+    fn no_address_outlives_a_switch_in_the_runtimes_of_other_targets() {
+        for (target, runtime) in others() {
+            let report = check(&runtime).unwrap_or_else(|e| panic!("{target}: {e}"));
+            assert!(report.ok(), "{target}:\n{}", report.text());
+        }
+    }
+
     /// `hir::COMPUTING` says that the natives of those modules never wait, so
     /// the code after a call of them lets go of nothing a cut wait gave. The
-    /// machine code of this `tondo`'s runtime says whether it is true. A call
-    /// through a table of functions is not followed, as in `check`.
+    /// machine code of this `tondo`'s runtime, and of the others', says
+    /// whether it is true. A call through a table of functions is not
+    /// followed, as in `check`.
     #[test]
     fn no_native_of_a_module_that_computes_may_switch() {
-        let runtime = crate::driver::runtime_archive().unwrap();
-        let (isa, _, functions, _) = read(&runtime).unwrap();
+        computing_natives_never_switch("this `tondo`", &crate::driver::runtime_archive().unwrap());
+        for (target, runtime) in others() {
+            computing_natives_never_switch(&target, &runtime);
+        }
+    }
+
+    fn computing_natives_never_switch(target: &str, runtime: &[u8]) {
+        let (isa, _, functions, _) = read(runtime).unwrap();
         let mut callees = callees(isa, &functions);
         // A panic may show the program's contexts, stop in the debugger or end
         // the program's tasks, and all wait; but a native that panics gives
         // nothing. `record` and not `raise`, which calls it and is inlined in
         // some of its callers on macOS.
         for panics in ["tondo_runtime::panics::record", "tondo_runtime::tasks::ending::end_all"] {
-            assert!(callees.keys().any(|f| shown(f) == panics), "the runtime has no `{panics}`");
+            assert!(callees.keys().any(|f| shown(f) == panics), "the runtime of {target} has no `{panics}`");
             callees.retain(|f, _| shown(f) != panics);
         }
         let returning = returning(isa, &functions);
@@ -1803,7 +1852,7 @@ mod tests {
             crate::hir::NATIVES.iter().find(|n| n.symbol == name || n.symbol == name.trim_start_matches('_'))
         };
         // The analysis sees the wait of one that is known to.
-        assert!(switching.iter().filter_map(|f| native(f)).any(|n| n.module == "json"));
+        assert!(switching.iter().filter_map(|f| native(f)).any(|n| n.module == "json"), "{target}");
         let mut found: Vec<String> = switching
             .iter()
             .filter(|f| native(f).is_some_and(|n| !n.may_wait()))
@@ -1812,8 +1861,8 @@ mod tests {
         found.sort();
         assert!(
             found.is_empty(),
-            "natives of a module in `hir::COMPUTING` that may wait: what they give is lost when a deadline cuts the \
-             wait. Take the module out of the list, or wait elsewhere:\n{}",
+            "natives of a module in `hir::COMPUTING` that may wait in the runtime of {target}: what they give is \
+             lost when a deadline cuts the wait. Take the module out of the list, or wait elsewhere:\n{}",
             found.join("\n")
         );
     }
