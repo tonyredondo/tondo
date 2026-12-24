@@ -17195,6 +17195,8 @@ others, which the recording has at the worker's turn.
   slow has it all. A write under way of the program's own, as a worker makes of
   what is printed before it sleeps, tells no step, as the system does not say
   how much of it was taken: if it takes over a second, the rest of it is lost.
+- A thread that the end of a recorded run stops as it was to print keeps the
+  output for good, and says so: that end does not wait for it.
 
 ## A replay gives the metrics of its run
 

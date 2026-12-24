@@ -439,9 +439,22 @@ pub(crate) fn flush_stdout_idle() {
 }
 
 /// `flush_stdout` in parts, with `taken` called after each: whoever waits for
-/// this knows a slow reader from one that takes nothing.
+/// this knows a slow reader from one that takes nothing. A recorded run whose
+/// end keeps the output for good (`replay::keeps_the_output`) has nothing here
+/// that its recording has.
 pub(crate) fn flush_by_parts(taken: impl Fn()) {
-    let mut out = stdout();
+    let mut out = loop {
+        if !super::replay::on() {
+            break stdout();
+        }
+        if let Some(out) = try_stdout() {
+            break out;
+        }
+        if super::replay::keeps_the_output() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
     let bytes = if out.has_region() { out.redrawn() } else { std::mem::take(&mut out.buffer) };
     for part in bytes.chunks(4096) {
         out.write(part.to_vec());

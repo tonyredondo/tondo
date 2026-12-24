@@ -227,7 +227,7 @@ fn inside<T>(real: impl FnOnce() -> T) -> T {
 /// A write to the standard output or error (`Printing`), if a call of `name`
 /// whose first argument is `fd` is one.
 fn printing(name: &str, fd: i64) -> Option<Printing> {
-    (matches!(name, "write" | "writev") && (fd == 1 || fd == 2)).then(Printing::begin)
+    (matches!(name, "write" | "writev") && (fd == 1 || fd == 2)).then(|| Printing::begin(fd))
 }
 
 /// The first argument of a call, as `printing` takes it.

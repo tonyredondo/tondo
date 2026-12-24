@@ -707,12 +707,21 @@ fn log_soon() -> Option<std::sync::MutexGuard<'static, Log>> {
 /// replay prints what the recording has, and none begins after that end.
 struct Printing;
 
+/// The run ended as a thread was to write to the standard output, which it
+/// keeps for good.
+static KEEPS_OUTPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn keeps_the_output() -> bool {
+    KEEPS_OUTPUT.load(Ordering::SeqCst)
+}
+
 impl Printing {
-    fn begin() -> Printing {
+    fn begin(fd: i64) -> Printing {
         let _outside = Outside::enter();
         let mut log = log();
         if log.cut {
             drop(log);
+            KEEPS_OUTPUT.fetch_or(fd == 1, Ordering::SeqCst);
             loop {
                 std::thread::park();
             }
@@ -948,3 +957,28 @@ pub(crate) fn ending() {
 mod calls;
 mod recording;
 pub(crate) use recording::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The end of a recorded run does not wait for an output that a thread
+    /// keeps for good, stopped by that end as it was to write to it.
+    #[test]
+    fn the_end_of_a_run_leaves_an_output_kept_for_good() {
+        let path = "replay::tests::the_end_of_a_run_leaves_an_output_kept_for_good";
+        if !crate::alone_in_process(path, |status, out, err| assert!(status.success(), "{status}: {out}{err}")) {
+            return;
+        }
+        MODE.store(RECORD, Ordering::Relaxed);
+        log().cut = true;
+        std::thread::spawn(|| {
+            let _kept = crate::console::stdout();
+            Printing::begin(1);
+        });
+        while !keeps_the_output() {
+            std::thread::yield_now();
+        }
+        crate::console::flush_by_parts(|| {});
+    }
+}
