@@ -701,9 +701,10 @@ fn a_task_taken_and_not_run_is_shown_where_it_is() {
         .output()
         .unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    // The first task taken never ran; the twentieth slept meanwhile, as no
+    // The first take is of the main task. The second is of the task it starts,
+    // which never ran; the twentieth is of one that slept meanwhile, as no
     // other is ever taken.
-    for (pass, stands) in [("take 1", ";main 1"), ("take 20", ";first;tondo_rt_sleep")] {
+    for (pass, stands) in [("take 2", ";main 1"), ("take 20", ";first;tondo_rt_sleep")] {
         let notes = dir.join(pass);
         std::fs::create_dir_all(&notes).unwrap();
         let run = common::command(dir.join("taken"))
