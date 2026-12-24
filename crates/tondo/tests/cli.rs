@@ -1972,8 +1972,8 @@ fn says_which_compiler_refuses_the_code() {
     // round: it is given the other of the two programs.
     let other = dir.join("other-tondo");
     let swapped = format!(
-        "#!/bin/bash\nfor given in \"$@\"; do\n    case $given in\n    good*) given=bad${{given#good}} ;;\n    \
-         bad*) given=good${{given#bad}} ;;\n    esac\n    args+=(\"$given\")\ndone\nexec '{}' \"${{args[@]}}\"\n",
+        "#!/bin/sh\nfor given in \"$@\"; do\n    shift\n    case $given in\n    good*) given=bad${{given#good}} ;;\n    \
+         bad*) given=good${{given#bad}} ;;\n    esac\n    set -- \"$@\" \"$given\"\ndone\nexec '{}' \"$@\"\n",
         env!("CARGO_BIN_EXE_tondo")
     );
     common::script(&other, &swapped);
