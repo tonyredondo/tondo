@@ -535,6 +535,13 @@ pub(crate) fn describe(address: usize) -> Option<Described> {
     Some(Described { function, at: None, ty: None, inlined: Inlined { of: None, record: u32::MAX } })
 }
 
+/// Which code a return address is in: the program's, 0, or that of its patch
+/// of this number, counted from 1 as they came.
+pub(crate) fn image(address: usize) -> Option<usize> {
+    let (of, ..) = find(address)?;
+    tables().find(|(_, table)| std::ptr::eq(*table, of)).map(|(image, _)| image)
+}
+
 /// The frame pointer of the function this inlines into.
 #[inline(always)]
 pub(crate) fn frame_pointer() -> usize {

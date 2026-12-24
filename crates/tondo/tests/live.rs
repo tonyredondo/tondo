@@ -1269,6 +1269,23 @@ fn reloaded(name: &str, source: &str, first: &str, edits: &[(&str, &str)]) -> (b
     (done, said, answer)
 }
 
+/// Edits of a program that runs, each applied by a reload, and what it
+/// answers to a line after each.
+fn each_reloaded(name: &str, source: &str, first: &str, rounds: &[(Edits, &str)]) {
+    let dir = dir(name);
+    let file = dir.join("old.to");
+    std::fs::write(&file, source).unwrap();
+    let mut server = Running::start(&dir, &["run", "old.to", "--live"]);
+    assert_eq!(server.answer("a"), first, "{name}");
+    for (edits, then) in rounds {
+        edits.iter().for_each(|(old, new)| edit(&file, old, new));
+        let (done, said) = reload(&dir, &server.pid());
+        assert!(done, "{name}: {said}");
+        assert_eq!(server.answer("b"), *then, "{name}: {said}");
+    }
+    server.stop();
+}
+
 /// A loop in a function, whose `State` the edits below give a field before
 /// the one it reads.
 const READER: &str = r#"import std.console
@@ -1537,6 +1554,41 @@ fn a_reload_is_applied_when_no_old_code_would_read_what_it_converts() {
             });
         }
     });
+}
+
+/// A loop that locks before it reads what the reload converts.
+const LOCKS_FIRST: &str = r#"import std.console
+import std.sync
+
+type State = { n: Int }
+
+fn next(): String? {
+    console.readLine()
+}
+
+fn serve(state: Ref[State], gate: sync.Mutex[Int]) {
+    for {
+        let line = next() ?? break
+        gate.update((g) { g += 1 })
+        let n = state.value.n
+        console.println("{line} {n}")
+    }
+}
+
+fn main() {
+    let state = Ref(State { n: 7 })
+    let gate = sync.Mutex(0)
+    serve(state, gate)
+}
+"#;
+
+/// A frame runs one version of its function: another, which an earlier reload
+/// replaced and no frame runs, says nothing of it.
+#[test]
+fn a_version_that_no_frame_runs_refuses_no_reload() {
+    let rounds: [(Edits, &str); 2] =
+        [(&[("    for {\n        let", "    // A line.\n    for {\n        let")], "b 7"), (&[WIDER], "b 7")];
+    each_reloaded("live_old_version", LOCKS_FIRST, "a 7", &rounds);
 }
 
 /// Code taken as a value: closures and a function by its name.

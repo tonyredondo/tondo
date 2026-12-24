@@ -1461,13 +1461,23 @@ impl OldCode<'_> {
                 let site = site.filter(|&site| {
                     index == 0 && versions(self.manifest).any(|(_, e)| Self::sites(e).any(|(_, s)| s == site))
                 });
-                let old = versions(self.manifest)
+                let known: Vec<_> = versions(self.manifest)
                     .filter(|(identity, entry)| {
                         // One without statements has no file either.
-                        osr::shown_name(identity) == at.0
-                            && entry["file"].as_str().is_none_or(|file| file == at.1)
-                            && !self.same(identity, entry)
+                        osr::shown_name(identity) == at.0 && entry["file"].as_str().is_none_or(|file| file == at.1)
                     })
+                    .collect();
+                // The code it runs, the program's or a patch's, holds one
+                // version of each function. An earlier runtime does not say.
+                let sites = frame["sites"][0].as_i64().zip(frame["sites"][1].as_i64());
+                let runs = |entry: &serde_json::Value| {
+                    let (_, first) = Self::sites(entry).next()?;
+                    sites.map(|(from, to)| (from..to).contains(&first))
+                };
+                let told = known.iter().any(|(_, entry)| runs(entry) == Some(true));
+                let old = known
+                    .into_iter()
+                    .filter(|(identity, entry)| !self.same(identity, entry) && !(told && runs(entry) == Some(false)))
                     .find_map(|(identity, entry)| self.frame(identity, entry, &at, site));
                 if let Some(why) = old {
                     return Err(goes_on(&format!("a frame of `{}` ({}:{})", at.0, at.1, at.2), &why));

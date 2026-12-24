@@ -15656,6 +15656,10 @@ A task whose frames are not all known, as one under more calls of C than a
 thread keeps, refuses it too, as it does a patch that looks for functions in
 use: the frame that stays may be the one not seen.
 
+Which version of a function a frame runs is told by the code it is in, the
+program's or that of one of its patches. By its line alone, a version that no
+frame ran any more refused a reload that nothing else did.
+
 ## A constant is evaluated where it is declared, whatever it is inside
 
 A tuple, record, variant or collection is a constant when its parts are

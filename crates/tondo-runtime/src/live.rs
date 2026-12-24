@@ -376,6 +376,7 @@ fn apply(path: &str) -> Result<String, String> {
     if !super::trace::add(trace as *const _) {
         return Err("the program has no room for more patches: start it again".into());
     }
+    FIRST_SITES.lock().unwrap_or_else(|e| e.into_inner()).push(sites as usize);
     if debug != 0 {
         super::debugger::add_table(debug as *const _);
     }
@@ -729,9 +730,21 @@ fn not_known(unseen: Unseen) -> &'static str {
     }
 }
 
+/// The first site of each patch's probes, in the order of the patches: what
+/// says which version of a function a frame runs.
+static FIRST_SITES: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
 /// Where each task is: at a statement, waiting, in C, or still running; the
-/// places of its frames, innermost first; and why they are not all there.
+/// places of its frames, innermost first, each with the first and the last
+/// site of the code it runs, the program's or a patch's; and why they are not
+/// all there.
 fn report() -> String {
+    let first = FIRST_SITES.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let sites = |address: usize| {
+        let image = super::trace::image(address)?;
+        let from = image.checked_sub(1).map_or(Some(0), |patch| first.get(patch).copied())?;
+        Some((from, first.get(image).copied().unwrap_or_else(super::debugger::sites)))
+    };
     let stopped: Vec<(u64, i64)> =
         WAITING.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(id, site, _)| (*id, *site)).collect();
     let tasks: Vec<String> = super::tasks::snapshot(None)
@@ -744,10 +757,11 @@ fn report() -> String {
             let frames: Vec<String> = shot
                 .stack
                 .iter()
-                .filter_map(|&address| super::trace::position(address))
-                .map(|(function, file, line, column)| {
+                .filter_map(|&address| Some((address, super::trace::position(address)?)))
+                .map(|(address, (function, file, line, column))| {
+                    let sites = sites(address).map_or(String::new(), |(from, to)| format!("\"sites\":[{from},{to}],"));
                     format!(
-                        "{{\"function\":{},\"file\":{},\"line\":{line},\"column\":{column}}}",
+                        "{{{sites}\"function\":{},\"file\":{},\"line\":{line},\"column\":{column}}}",
                         super::diagnostics::quoted(function),
                         super::diagnostics::quoted(file)
                     )
