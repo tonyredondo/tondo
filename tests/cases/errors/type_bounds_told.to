@@ -38,6 +38,23 @@ type Walk[I: Iterator[Int]] = {
     items: I
 }
 
+// So is a wrong key, though its type is declared later.
+type Bag[T] = {
+    items: Set[T]
+}
+
+type Levels = {
+    items: Map[Float, Int]
+}
+
+type Places = {
+    items: Set[Place]
+}
+
+type Place = {
+    x: Float
+}
+
 fn chained[M, C](head: C): Chain[M, C] {
     Chain { head, more: [] }
 }
@@ -78,6 +95,9 @@ fn main() {
     console.println("{reflect.valueOf(1)}")
 }
 
+// expect-error: E1105 `T` cannot be a map key or set element: it is not `Key`
+// expect-error: E1105 `Float` cannot be a map key or set element: it is not `Key`
+// expect-error: E1105 `Place` cannot be a map key or set element: it is not `Key`
 // expect-error: E1105 `T` does not implement `Named`, which `Team` requires of its `T`: write `T: Named`
 // expect-error: E1105 `Int` does not implement `Named`, which `Team` requires of its `T`
 // expect-error: E1105 `C` does not implement `Linked[M]`, which `Chain` requires of its `T`: write `C: Linked[M]`

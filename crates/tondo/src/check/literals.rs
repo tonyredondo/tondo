@@ -179,6 +179,9 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn require_key(&mut self, ty: Ty, span: Span) {
+        if self.left_out {
+            return;
+        }
         if let Some(deferred) = &mut self.deferred_keys {
             deferred.push((ty, span));
             return;
@@ -186,6 +189,9 @@ impl<'a> Checker<'a> {
         if !self.types.is_key(ty) {
             let message = format!("{} cannot be a map key or set element: it is not `Key`", self.display(ty));
             self.diags.error("E1105", span, message);
+            if !self.sources.file_of(span.start).derived() {
+                self.wrong_keys.insert(ty);
+            }
         }
     }
 

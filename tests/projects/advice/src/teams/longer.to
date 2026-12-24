@@ -1,0 +1,5 @@
+import advice.walks
+
+pub type Longer[C] = {
+    way: walks.Way[C]
+}

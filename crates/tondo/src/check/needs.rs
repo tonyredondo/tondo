@@ -123,6 +123,12 @@ fn bound_of(missing: &str) -> &str {
     missing.trim_start_matches('`').split('`').next().unwrap_or_default()
 }
 
+/// What advice adds for the modules a file does not import yet.
+fn after_imports(paths: &[String]) -> String {
+    let imports: Vec<String> = paths.iter().map(|path| format!("`import {path}`")).collect();
+    if imports.is_empty() { String::new() } else { format!(", after {}", imports.join(" and ")) }
+}
+
 /// Calls `f` on every expression of a body that asks something of the types
 /// it is made with: not on what a derived reflection leaves out where they
 /// lack it (`ReflectOp::Callable`).
@@ -338,7 +344,11 @@ impl Checker<'_> {
             bound @ ("Send" | "Share") => self.unpublished(ty, bound == "Share"),
             "Copy" => String::new(),
             bound if matches!(self.types.kind(ty), TyKind::Opaque(..)) => {
-                format!("; if what it hides does, declare the result `{} + {bound}`", self.types.display(ty))
+                let declared = self.types.opaque(ty).and_then(|(def, _)| self.opaque_decls.get(&def.carrier));
+                let (bound, lacking) =
+                    declared.map_or((bound.to_string(), Vec::new()), |&at| self.written_at(bound, at));
+                let result = format!("{} + {bound}", self.types.display(ty));
+                format!("; if what it hides does, declare the result `{result}`{}", after_imports(&lacking))
             }
             _ => String::new(),
         }
@@ -387,15 +397,17 @@ impl Checker<'_> {
     }
 
     /// Takes out what was told of the code derived for a type that holds one
-    /// of `lacking`: the error is where the program wrote it.
+    /// of `lacking`, or a map or set of a wrong key: the error is where the
+    /// program wrote it.
     fn drop_derived(&mut self, lacking: &HashSet<Ty>) {
-        if lacking.is_empty() {
+        if lacking.is_empty() && self.wrong_keys.is_empty() {
             return;
         }
         let holds = |ty: Ty| {
             let mut found = false;
             self.types.each_part(ty, &mut |part| {
-                found |= lacking.contains(&part);
+                found |= lacking.contains(&part)
+                    || matches!(self.types.kind(part), TyKind::Set(key) | TyKind::Map(key, _) if self.wrong_keys.contains(key));
                 !found
             });
             found
@@ -475,12 +487,13 @@ impl Checker<'_> {
             self.types.display(param)
         );
         // Generic code writes the bound, unless it gave up `Copy`.
-        let bound = bound_of(missing).to_string();
+        let declared = self.param_decls.get(&actual).copied().filter(|_| self.types.param(actual).is_some());
+        let bound = bound_of(missing);
+        let (bound, lacking) = declared.map_or((bound.to_string(), Vec::new()), |at| self.written_at(bound, at));
         let affine = |&span: &Span| bound == "Copy" && self.sources.slice(span).contains("~Copy");
-        let writes = self.types.param(actual).is_some() && self.param_decls.get(&actual).is_some_and(|s| !affine(s));
-        let fix = writes.then(|| self.with_bound(actual, &bound));
+        let fix = declared.filter(|at| !affine(at)).map(|_| self.with_bound(actual, &bound));
         match &fix {
-            Some((bounded, _)) => message.push_str(&format!(": write `{bounded}`")),
+            Some((bounded, _)) => message.push_str(&format!(": write `{bounded}`{}", after_imports(&lacking))),
             None => message.push_str(&self.unpublished_bound(actual, missing)),
         }
         self.diags.error("E1105", span, message);
@@ -488,8 +501,55 @@ impl Checker<'_> {
             self.diags.related(declared, format!("`{name}` asks it here"));
         }
         if let Some((_, Some(edit))) = fix {
-            self.diags.fix(format!("require `{bound}` of {shown}"), false, vec![edit]);
+            let import = |path: &String| (self.import_place(edit.0, path), format!("import {path}\n"));
+            let edits = lacking.iter().map(import).chain([edit.clone()]).collect();
+            self.diags.fix(format!("require `{bound}` of {shown}"), false, edits);
         }
+    }
+
+    /// A bound that names traits and types as the whole program does,
+    /// `shapes.Named`, as the file of `at` writes it: by the name of its
+    /// import there, and alone in its own module. With it, the modules the
+    /// file does not import.
+    fn written_at(&self, bound: &str, at: Span) -> (String, Vec<String>) {
+        let own = &self.sources.file_of(at.start).module;
+        let outside = |c: char| !(c.is_alphanumeric() || c == '_' || c == '.');
+        let mut lacking = Vec::new();
+        let mut written = String::new();
+        for piece in bound.split_inclusive(outside) {
+            let name = piece.trim_end_matches(outside);
+            let shown = match name.rsplit_once('.') {
+                Some((prefix, bare)) if format!("{prefix}.") == crate::modules::OWN_PREFIX => bare.to_string(),
+                Some((prefix, bare)) => match self.module_path(prefix) {
+                    Some(path) if path == *own => bare.to_string(),
+                    Some(path) => {
+                        let alias = self.imported_as(at, &path);
+                        // A dependency is imported by the name its user gives it.
+                        let named =
+                            [own.as_str(), "std"].map(|p| p.split('.').next()).contains(&path.split('.').next());
+                        if named && !self.imported(at, &path) && !lacking.contains(&path) {
+                            lacking.push(path);
+                        }
+                        format!("{alias}.{bare}")
+                    }
+                    None => name.to_string(),
+                },
+                None => name.to_string(),
+            };
+            written.push_str(&shown);
+            written.push_str(&piece[name.len()..]);
+        }
+        (written, lacking)
+    }
+
+    /// The path of the module whose declarations the program names with
+    /// `prefix`: whole, or without `std` or the program's own package.
+    fn module_path(&self, prefix: &str) -> Option<String> {
+        let package = self.module_paths.first()?.first()?;
+        let standard = format!("std.{prefix}");
+        let paths = [prefix.to_string(), standard.clone(), format!("{package}.{prefix}")];
+        let known = |path: &String| self.module_paths.iter().any(|p| p.join(".") == *path);
+        paths.into_iter().find(known).or_else(|| crate::api::standard_modules().contains(&standard).then_some(standard))
     }
 
     /// The declaration of a type parameter with one bound more, and the edit

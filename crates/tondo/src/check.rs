@@ -116,6 +116,8 @@ fn check_with<'a>(
         askers: HashMap::new(),
         left_out: false,
         param_decls: HashMap::new(),
+        opaque_decls: HashMap::new(),
+        wrong_keys: HashSet::new(),
         written_types: Vec::new(),
         template_default: false,
         errors_counted: std::cell::Cell::new((0, 0)),
@@ -966,6 +968,10 @@ struct Checker<'a> {
     left_out: bool,
     /// Where each type parameter is declared, its name and its bounds.
     param_decls: HashMap<Ty, Span>,
+    /// Where the `impl` result of each carrier is written.
+    opaque_decls: HashMap<Ty, Span>,
+    /// What the program wrote as a key and is none, told there.
+    wrong_keys: HashSet<Ty>,
     /// The generic types written with their arguments, and where: what they
     /// ask of them is checked once every implementation is known.
     written_types: Vec<(Ty, Span)>,

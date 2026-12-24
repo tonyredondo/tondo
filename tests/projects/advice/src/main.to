@@ -1,0 +1,26 @@
+// What a type's argument lacks is told with the bound as the file that has
+// to write it names the trait: alone in its own module, by the name of its
+// import in another, and with the import where there is none (language
+// 12.5). A type's own bound may name a type of another module (12.1).
+import advice.shapes
+import advice.teams
+import advice.walks as w
+
+type Mine[T] = {
+    team: shapes.Team[T]
+}
+
+type Bounded[T: shapes.Linked[shapes.Thing]] = {
+    chain: shapes.Chain[T]
+}
+
+fn main() {
+    _ = shapes.Team { members: [teams.hidden()] }
+    _ = w.Walk { chain: shapes.Chain { head: true } }
+}
+
+// expect-error: E1105 `T` does not implement `shapes.Named`, which `shapes.Team` requires of its `T`: write `T: shapes.Named`
+// expect-error: E1105 `T` does not implement `shapes.Named`, which `shapes.Team` requires of its `T`: write `T: Named`
+// expect-error: E1105 `T` does not implement `shapes.Linked[shapes.Thing]`, which `shapes.Chain` requires of its `T`: write `T: s.Linked[s.Thing]`
+// expect-error: E1105 `C` does not implement `shapes.Linked[shapes.Thing]`, which `walks.Way` requires of its `C`: write `C: shapes.Linked[shapes.Thing]`, after `import advice.shapes`
+// expect-error: E1105 `impl Display` does not implement `shapes.Named`, which `shapes.Team` requires of its `T`; if what it hides does, declare the result `impl Display + shapes.Named`, after `import advice.shapes`

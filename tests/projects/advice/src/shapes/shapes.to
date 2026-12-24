@@ -1,0 +1,29 @@
+pub trait Named {
+    fn name(self): String
+}
+
+pub trait Linked[T] {
+    fn next(self): T?
+}
+
+pub type Chain[T: Linked[Thing]] = {
+    head: T
+}
+
+pub type Thing = {
+    n: Int
+}
+
+impl Linked[Thing] for Bool {
+    fn next(self): Thing? {
+        none
+    }
+}
+
+pub type Team[T: Named] = {
+    members: Array[T]
+}
+
+pub type Club[T] = {
+    team: Team[T]
+}

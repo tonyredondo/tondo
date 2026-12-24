@@ -1363,6 +1363,7 @@ impl<'a> Checker<'a> {
         // `~Copy`.
         let carrier = self.types.declare_param(name.clone());
         self.types.param_mut(carrier).copy = true;
+        self.opaque_decls.insert(carrier, result.span);
         for bound in bounds {
             self.apply_bound(carrier, bound);
         }

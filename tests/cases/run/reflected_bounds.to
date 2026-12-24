@@ -57,6 +57,14 @@ pub fn Box[T].takes(self, other: Sent[T]): T {
     other.value
 }
 
+pub fn Box[T: Key].set(self): Set[T] {
+    Set[self.value]
+}
+
+pub fn Box[T: Key].counted(self, counts: Map[T, Int]): Int {
+    counts.get(self.value) ?? 0
+}
+
 pub fn Box[T].size(self): Int {
     1
 }
@@ -84,14 +92,19 @@ fn main(): !reflect.ReflectError {
         err(error) => console.println("{error}")
     }
 
+    console.println("{number.call("set")?} {number.call("counted", [7: 2])?}")
+
+    console.println(methods(reflect.valueOf(Box { value: 1.5 })))
     let place = reflect.valueOf(Box { value: Place { at: ffi.allocate[Int](1) } })
     console.println("{methods(place)} {place.call("size")?}")
 }
 
-// expect-stdout: [team, joins, joinsAll, slot, sent, takes, size]
+// expect-stdout: [team, joins, joinsAll, slot, sent, takes, set, counted, size]
 // expect-stdout: Team { members: [true] } 2 2
 // expect-stdout: false
-// expect-stdout: [slot, sent, takes, size]
+// expect-stdout: [slot, sent, takes, set, counted, size]
 // expect-stdout: Full(7) Sent { value: 7 }
-// expect-stdout: `Box` has no `pub` method `team`; its methods are `slot`, `sent`, `takes` and `size`
+// expect-stdout: `Box` has no `pub` method `team`; its methods are `slot`, `sent`, `takes`, `set`, `counted` and `size`
+// expect-stdout: Set[7] 2
+// expect-stdout: [slot, sent, takes, size]
 // expect-stdout: [size] 1

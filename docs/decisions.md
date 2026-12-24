@@ -16176,6 +16176,17 @@ function needs of `Send` and `Share` is found, as for a call, and a type or an
 The code derived for a type names what its fields name, so a field that lacks
 a bound gave errors in the derived file too, with advice that nobody could
 follow. They are left out: the one where the program wrote the type says it.
+A field that is a set or a map of what is no `Key` is the same.
+
+The bound is told as the file that has to write it names the trait, alone in
+its own module and by the name of its import elsewhere, and with the import
+where the file has none.
+
+A bound may name a type declared later, or in another module, as in `type
+Mine[T: Linked[Thing]]`: the bounds are read once every type has its name.
+And whether a key is a `Key` is asked once every type is defined: `type Outer
+= { items: Set[Inner] }` was accepted when `Inner`, which is none, came
+after it.
 
 ## An `impl` result does not hold itself
 

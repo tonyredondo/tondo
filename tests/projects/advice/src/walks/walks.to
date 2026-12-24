@@ -1,0 +1,9 @@
+import advice.shapes as s
+
+pub type Walk[T] = {
+    chain: s.Chain[T]
+}
+
+pub type Way[C: s.Linked[s.Thing]] = {
+    chain: s.Chain[C]
+}
