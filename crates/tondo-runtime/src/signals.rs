@@ -1,8 +1,8 @@
 //! Signals (language 20.10, standard library 19.2): `SIGINT` and `SIGTERM`
 //! cancel a program as `job.cancel()` does, and a second one ends it at
 //! once; `process.signals` delivers those it names to a channel instead. A
-//! handler only writes the signal's number to a pipe, which a thread of its
-//! own reads. Those of the terminal, a change of its size and Ctrl-Z, go to
+//! handler only writes the signal's number and its time to a pipe, which a
+//! thread of its own reads. Those of the terminal, a change of its size and Ctrl-Z, go to
 //! `terminal`. A library's end gives back each handler it replaced and ends
 //! that thread (toolchain 7.7); its next start catches them again.
 
@@ -35,18 +35,17 @@ unsafe impl Send for Subscriber {}
 
 /// A signal came that cancels the program: a second one ends it at once.
 static ENDING: AtomicBool = AtomicBool::new(false);
-/// When the last signal came, as its handler ran: what reads it may be late.
-static CAME: AtomicU64 = AtomicU64::new(0);
 /// When a server heard the signal it drains at (`tondo_rt_signal_first`), or
-/// 0. Both are nanoseconds of the monotonic clock.
+/// 0, in nanoseconds of the monotonic clock.
 static HEARD: AtomicU64 = AtomicU64::new(0);
 /// How long after it another is still of the same request to end (decision
 /// 515): `timeout` signals the program and then its group, which the program
 /// is in, and a busy machine may stop it between the two. A person who asks
 /// again takes longer, or asks once more.
 const TOGETHER: u64 = 200_000_000;
-/// In a recorded run, the signals that came and the worker has not taken.
-static PENDING: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+/// In a recorded run, the signals that came, and when, that the worker has
+/// not taken.
+static PENDING: Mutex<Vec<(i32, u64)>> = Mutex::new(Vec::new());
 /// Whether `PENDING` holds any, changed under its lock: read without it
 /// where a worker's wake may have been sent for them (`pending`).
 static PENDS: AtomicBool = AtomicBool::new(false);
@@ -62,15 +61,15 @@ pub(crate) fn pending() -> bool {
 
 /// Keeps a signal of a recorded run for the worker's next turn, and says
 /// that signals wait (`pending`) under the same lock.
-pub(crate) fn keep(signal: i32) {
+pub(crate) fn keep(signal: i32, came: u64) {
     let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-    pending.push(signal);
+    pending.push((signal, came));
     PENDS.store(true, Ordering::SeqCst);
 }
 
 /// The first signal kept for the worker's turn, which `taken` takes out once
 /// what it does is done: until then one that comes finds it, or that it was.
-pub(crate) fn first_kept() -> Option<i32> {
+pub(crate) fn first_kept() -> Option<(i32, u64)> {
     PENDING.lock().unwrap_or_else(|e| e.into_inner()).first().copied()
 }
 
@@ -83,7 +82,7 @@ pub(crate) fn taken() {
 /// Whether a signal kept for the worker's turn cancels the program.
 fn one_cancels() -> bool {
     let kept = PENDING.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    kept.into_iter().any(|signal| meant_for(signal, |signal| !cancels(signal)) == For::TheProgram)
+    kept.into_iter().any(|(signal, came)| meant_for(signal, came, |signal| !cancels(signal)) == For::TheProgram)
 }
 
 /// Whether a signal cancels the program, or ends it, as it comes: it is not
@@ -106,19 +105,20 @@ enum For {
     TheProgram,
 }
 
-/// Who `signal` is for, `others` saying whether a channel or the terminal
+/// Who `signal` is for, which came at `came`, as its handler ran: what asks
+/// may be late, and others may have come since. `others` says whether a channel or the terminal
 /// takes it, which is asked first: a server says that it heard
 /// (`tondo_rt_signal_first`) before its channel goes, so where there is no
 /// channel any more, that shows. Asked the other way around, the second of
 /// two that came together found neither when the server heard the first
 /// between the two questions, and ended the program at once. A replay has
 /// only the signals that did something, at times of its own.
-fn meant_for(signal: i32, others: impl FnOnce(i32) -> bool) -> For {
+fn meant_for(signal: i32, came: u64, others: impl FnOnce(i32) -> bool) -> For {
     let others = others(signal);
     #[cfg(test)]
     tests::between_the_questions();
     let heard = HEARD.load(Ordering::SeqCst);
-    let together = heard != 0 && CAME.load(Ordering::SeqCst) < heard + TOGETHER;
+    let together = heard != 0 && came < heard + TOGETHER;
     match (others, together && !super::replay::replaying()) {
         (true, _) => For::Others,
         (false, true) => For::Nobody,
@@ -131,8 +131,8 @@ fn meant_for(signal: i32, others: impl FnOnce(i32) -> bool) -> For {
 /// time, or in a task that computes, and never come to its turn: a second
 /// signal that cancels the program ends it here, at once (language 20.10), and
 /// a first one that is not taken does in the time of any end.
-fn came_recorded(signal: i32) {
-    let who = meant_for(signal, |signal| !cancels(signal));
+fn came_recorded(signal: i32, came: u64) {
+    let who = meant_for(signal, came, |signal| !cancels(signal));
     if who == For::Nobody {
         return;
     }
@@ -145,7 +145,7 @@ fn came_recorded(signal: i32) {
         super::terminal::give_back();
         unsafe { libc::_exit(128 + signal) };
     }
-    keep(signal);
+    keep(signal, came);
     super::tasks::wake_worker();
     super::tasks::stalls::note_now("kept");
     if cancels {
@@ -159,13 +159,13 @@ fn came_recorded(signal: i32) {
 const OTHERS_END: i32 = 0;
 
 pub(crate) fn ask_for_the_end() {
-    keep(OTHERS_END);
+    keep(OTHERS_END, 0);
     super::tasks::wake_worker();
 }
 
 /// What a signal does: goes to the channels that take it, or cancels the
 /// program, or ends it.
-fn handle(signal: i32) {
+fn handle(signal: i32, came: u64) {
     if signal == OTHERS_END {
         super::tasks::end_others(super::PANIC_EXIT_CODE);
         return;
@@ -175,7 +175,7 @@ fn handle(signal: i32) {
         super::terminal::redraw();
         return;
     }
-    match meant_for(signal, routed) {
+    match meant_for(signal, came, routed) {
         For::Others => deliver(signal),
         For::Nobody => {}
         For::TheProgram if ENDING.swap(true, Ordering::SeqCst) => {
@@ -199,18 +199,18 @@ pub(crate) fn next_turn() -> u64 {
 pub(crate) fn come(turn: u64) {
     if super::replay::replaying() {
         while let Some(signal) = super::replay::signal_at(turn) {
-            handle(signal);
+            handle(signal, 0);
         }
         return;
     }
-    while let Some(signal) = first_kept() {
+    while let Some((signal, came)) = first_kept() {
         // Kept while the server's channel took it, which has gone since: it
         // does nothing here, and the recording has only those that do. The
         // server hears in a task, which this turn is not, so `handle` finds
         // the same.
-        if meant_for(signal, |signal| !cancels(signal)) != For::Nobody {
+        if meant_for(signal, came, |signal| !cancels(signal)) != For::Nobody {
             super::replay::signal_came(turn, signal);
-            handle(signal);
+            handle(signal, came);
         }
         taken();
     }
@@ -284,9 +284,17 @@ extern "C" fn caught(signal: i32) {
         unsafe { libc::raise(signal) };
         return;
     }
-    CAME.store(super::tasks::nanos(), Ordering::SeqCst);
-    let byte = signal as u8;
-    unsafe { libc::write(PIPE.load(Ordering::Relaxed), (&raw const byte).cast(), 1) };
+    send(PIPE.load(Ordering::Relaxed), signal, super::tasks::nanos());
+}
+
+/// What goes through the pipe for each signal: its number and when it came.
+const MESSAGE: usize = 9;
+
+/// Writes a signal to the pipe, whole, as a pipe takes so little at once.
+fn send(pipe: i32, signal: i32, came: u64) {
+    let mut message = [signal as u8; MESSAGE];
+    message[1..].copy_from_slice(&came.to_ne_bytes());
+    unsafe { libc::write(pipe, message.as_ptr().cast(), MESSAGE) };
 }
 
 /// Puts the runtime's handler on `signal`, and keeps the handler it
@@ -360,16 +368,17 @@ pub(crate) fn watch() -> bool {
     // A thread of the runtime, which a library's end joins.
     let watching = super::tasks::try_spawn_thread(Some(64 * 1024), move || {
         loop {
-            let mut byte = 0u8;
-            match unsafe { libc::read(reader, (&raw mut byte).cast(), 1) } {
+            let mut message = [0u8; MESSAGE];
+            match unsafe { libc::read(reader, message.as_mut_ptr().cast(), MESSAGE) } {
                 // No signal is 0: a library's end sends it.
-                1 if byte != 0 => {}
+                9 if message[0] != 0 => {}
                 -1 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => continue,
                 _ => break,
             }
             // No copy of a recorded run is taken meanwhile.
             let _working = super::debugger::Working::enter();
-            let signal = byte as i32;
+            let [signal, came @ ..] = message;
+            let (signal, came) = (signal as i32, u64::from_ne_bytes(came));
             // Ctrl-Z, and `fg`: the terminal goes back as it was and is
             // taken again, here, whether the run is recorded or not.
             if signal == libc::SIGTSTP {
@@ -403,11 +412,11 @@ pub(crate) fn watch() -> bool {
             // replay, where its recording does.
             if super::replay::on() {
                 if !super::replay::replaying() {
-                    came_recorded(signal);
+                    came_recorded(signal, came);
                 }
                 continue;
             }
-            handle(signal);
+            handle(signal, came);
         }
         unsafe { libc::close(reader) };
     });
@@ -449,11 +458,8 @@ pub(crate) fn stop() {
     started.catches = false;
     if std::mem::take(&mut started.watches) {
         let writer = PIPE.swap(-1, Ordering::SeqCst);
-        let end = 0u8;
-        unsafe {
-            libc::write(writer, (&raw const end).cast(), 1);
-            libc::close(writer);
-        }
+        send(writer, 0, 0);
+        unsafe { libc::close(writer) };
     }
     end();
     ROUTED.store(0, Ordering::SeqCst);
@@ -611,23 +617,67 @@ mod tests {
         ) {
             return;
         }
-        for takes in [handle as fn(i32), came_recorded] {
+        for takes in [handle as fn(i32, u64), came_recorded] {
             for heard_between in [true, false] {
                 listens();
-                CAME.store(crate::tasks::nanos(), Ordering::SeqCst);
+                let came = crate::tasks::nanos();
                 match heard_between {
                     true => *BETWEEN.lock().unwrap() = Some(hears),
                     false => hears(),
                 }
-                takes(libc::SIGTERM);
+                takes(libc::SIGTERM, came);
                 assert!(BETWEEN.lock().unwrap().is_none(), "nothing asked who the signal is for");
                 come(0);
-                assert!(!pending() && meant_for(libc::SIGTERM, |signal| !cancels(signal)) == For::Nobody);
+                assert!(!pending() && meant_for(libc::SIGTERM, came, |signal| !cancels(signal)) == For::Nobody);
             }
         }
         // Later, it ends the program.
-        CAME.store(HEARD.load(Ordering::SeqCst) + TOGETHER, Ordering::SeqCst);
-        assert!(meant_for(libc::SIGTERM, |signal| !cancels(signal)) == For::TheProgram);
+        let later = HEARD.load(Ordering::SeqCst) + TOGETHER;
+        assert!(meant_for(libc::SIGTERM, later, |signal| !cancels(signal)) == For::TheProgram);
+        eprintln!("it goes on");
+    }
+
+    /// Let go once the last signal is asked about.
+    static LAST_TAKEN: Mutex<Option<std::sync::mpsc::Sender<()>>> = Mutex::new(None);
+
+    /// While the thread that takes the signals is held at one, the second of the
+    /// server's comes, the server hears the first, and later another comes.
+    fn held_while_others_come() {
+        unsafe { libc::raise(libc::SIGTERM) };
+        hears();
+        // Time is what is under test: past `TOGETHER`, what comes, or is read, is
+        // not of the server's request.
+        std::thread::sleep(std::time::Duration::from_nanos(TOGETHER));
+        unsafe { libc::raise(libc::SIGUSR1) };
+        // The second of the server's is asked about next, and then the other.
+        *BETWEEN.lock().unwrap() = Some(|| *BETWEEN.lock().unwrap() = Some(|| drop(LAST_TAKEN.lock().unwrap().take())));
+    }
+
+    /// A signal is judged by when it came, not by when it is read, nor by when
+    /// another came since: the second of two that came together, read late and
+    /// with another behind it in the pipe, does nothing.
+    #[test]
+    fn a_signal_is_judged_by_its_own_time() {
+        if !crate::passes_alone("signals::tests::a_signal_is_judged_by_its_own_time", Some("it goes on")) {
+            return;
+        }
+        assert!(watch());
+        catch(libc::SIGTERM);
+        catch(libc::SIGUSR1);
+        // Something else takes the other signal.
+        let channel = unsafe { tondo_rt_channel_new(16, 1, 1, 1, None, None, std::ptr::null(), 0) };
+        lock().push(Subscriber {
+            sender: unsafe { tondo_rt_sender_new(channel) },
+            size: 1,
+            wanted: 1 << libc::SIGUSR1,
+        });
+        listens();
+        let (taken, last) = std::sync::mpsc::channel();
+        *LAST_TAKEN.lock().unwrap() = Some(taken);
+        *BETWEEN.lock().unwrap() = Some(held_while_others_come);
+        unsafe { libc::raise(libc::SIGUSR1) };
+        // One that ended the program would end the process this runs in.
+        assert!(last.recv().is_err());
         eprintln!("it goes on");
     }
 }

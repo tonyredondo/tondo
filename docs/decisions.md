@@ -18223,7 +18223,9 @@ which the same machine may hold. Who presses Ctrl-C twice within them has to
 press it once more. Whether a channel takes a signal is asked before whether
 it came with the first (`meant_for`, for every caller): a server says that it
 heard before its channel goes, and with the questions the other way around the
-second signal found neither when the server heard between them.
+second signal found neither when the server heard between them. Each signal
+goes to the thread with its own time, so one looked at late is not judged by
+another that came since.
 
 The sender does not tell the two apart: a shell that asks twice signals from
 one process too. The rule is a server's alone, which has requests and files

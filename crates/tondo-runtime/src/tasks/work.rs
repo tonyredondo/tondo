@@ -1412,13 +1412,13 @@ mod tests {
     #[test]
     fn a_recorded_runs_signals_are_worth_a_look() {
         let queue = Queue::new();
-        crate::signals::keep(libc::SIGUSR1);
+        crate::signals::keep(libc::SIGUSR1, 1);
         let (pending, worth) = (crate::signals::pending(), worth_a_look(&queue, 0));
         let taken = crate::signals::first_kept();
         crate::signals::taken();
         let (still, worth_after) = (crate::signals::pending(), worth_a_look(&queue, 0));
         assert!(pending && worth, "signals that wait for a worker's turn are not worth a look");
-        assert_eq!(taken, Some(libc::SIGUSR1), "the turn took other signals than those kept");
+        assert_eq!(taken, Some((libc::SIGUSR1, 1)), "the turn took other signals than those kept");
         assert!(!still && !worth_after, "signals the turn took still count as waiting");
     }
 
