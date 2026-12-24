@@ -621,7 +621,7 @@ fn send(incoming: httpNative.Native, reply: Reply) {
         Payload.Socket(handoff) => {
             let socket = WebSocket { native: httpNative.acceptWebSocket(incoming), closed: false }
             if httpNative.failure(socket.native).isEmpty() {
-                handoff.update((pending) { pending.talks.send(socket) })
+                handoff.update(pending => pending.talks.send(socket))
             }
         }
     }
