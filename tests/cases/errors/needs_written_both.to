@@ -1,0 +1,47 @@
+// A place that needs both `Send` and `Share` of a parameter whose bounds must
+// be written says both at once, with one bound to write (language 16.13).
+import std.sync
+
+type Keep[T] = {
+    lock: sync.RwLock[T]
+}
+
+trait Later {
+    fn later(self): Join[Unit]
+}
+
+trait Shares[T] {
+    fn share(self, lock: sync.RwLock[T]): Join[Unit] {
+        spawn work(lock)
+    }
+}
+
+impl[T] Later for Keep[T] {
+    fn later(self): Join[Unit] {
+        spawn work(self)
+    }
+}
+
+// Through a function whose own needs are of two places.
+trait Passes[T: Copy] {
+    fn pass(self, value: T) {
+        both(value)
+    }
+}
+
+fn both[T](value: T) {
+    let sent = spawn work(value)
+    sent.wait()
+    let lent = spawn work(sync.RwLock(value))
+    lent.wait()
+}
+
+fn work[T](value: T) {
+    _ = value
+}
+
+fn main() {}
+
+// expect-error: E1105 this needs `T` to be `Send` and `Share`, and what uses `Shares` does not see this body: write `trait Shares[T: Send + Share]`
+// expect-error: E1105 this needs `T` to be `Send` and `Share`, and what uses a trait does not see the body of its `impl`: write `impl[T: Send + Share]`
+// expect-error: E1105 this needs `T` to be `Send` and `Share`, and what uses `Passes` does not see this body: write `trait Passes[T: Copy + Send + Share]`

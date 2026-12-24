@@ -1,0 +1,62 @@
+// What `std.sync` shares passes from one task to another, so it goes to a
+// second task only when the values it holds can (library 14.4.4).
+import std.ffi
+import std.sync
+
+type Slot = {
+    at: Pointer[Int]
+}
+
+fn use[T](value: T) {
+    _ = value
+}
+
+fn share[T](value: T) {
+    let job = spawn use(value)
+    job.wait()
+}
+
+fn slow(): Int {
+    7
+}
+
+fn main() {
+    let at = ffi.allocate[Int](1)
+    let mutex = sync.Mutex(at)
+    share(mutex)
+    let slot = sync.RwLock(Slot { at })
+    let second =
+        spawn slot.read(
+            (s) {
+                _ = s
+            },
+        )
+    let once: sync.Once[Slot] = sync.Once()
+    share(once)
+    let array = sync.Array([at])
+    share(array)
+    let map: sync.Map[String, Slot] = sync.Map()
+    share(map)
+    let stack: sync.Stack[Pointer[Int]] = sync.Stack()
+    share(stack)
+    let queue: sync.Queue[Pointer[Int]] = sync.Queue()
+    share(queue)
+
+    // `read` lends the lock's value to several tasks at once.
+    let job = spawn slow()
+    let lent = sync.RwLock(job)
+    share(lent)
+    let other = spawn slow()
+    let read = Ref(other)
+    let last = spawn use(read)
+}
+
+// expect-error: E1105 `sync.Mutex[Pointer[Int]]` does not implement `Send`, which `share` requires of `T`
+// expect-error: E1605 `spawn` moves this value into another task, but it holds `Pointer[Int]`, which is not `Send`
+// expect-error: E1105 `sync.Once[Slot]` does not implement `Send`, which `share` requires of `T`
+// expect-error: E1105 `sync.Array[Pointer[Int]]` does not implement `Send`, which `share` requires of `T`
+// expect-error: E1105 `sync.Map[String, Slot]` does not implement `Send`, which `share` requires of `T`
+// expect-error: E1105 `sync.Stack[Pointer[Int]]` does not implement `Send`, which `share` requires of `T`
+// expect-error: E1105 `sync.Queue[Pointer[Int]]` does not implement `Send`, which `share` requires of `T`
+// expect-error: E1105 `sync.RwLock[Join[Int]]` does not implement `Send`, which `share` requires of `T`; several tasks read what it holds at once, and `Join[Int]` is not `Share`: a `sync.Mutex`, which gives it to one at a time, can go to another task
+// expect-error: E1605 it holds `Ref[Join[Int]]`, which is not `Send`: it stays in the task that has it; several tasks read what it holds at once, and `Join[Int]` is not `Share`

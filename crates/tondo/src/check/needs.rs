@@ -183,7 +183,7 @@ impl Checker<'_> {
                 self.made_of(e, &mut bounded, &mut needs);
             });
         }
-        let (mut next, mut relied) = (0, false);
+        let (mut next, mut relied, mut unwritten) = (0, false, Vec::new());
         let (mut lacking, mut refused, mut told) = (HashSet::new(), HashSet::new(), HashSet::new());
         while let Some(&asked) = needs.order.get(next) {
             next += 1;
@@ -195,8 +195,8 @@ impl Checker<'_> {
                     each_asked(&function.body, &mut |e| self.relied_on(e, &mut needs));
                 }
             }
-            if let Some(place) = written.get(&param) {
-                self.unwritten(asked, place, &needs);
+            if written.contains_key(&param) {
+                unwritten.push(asked);
                 continue;
             }
             let mut all = needs.given.remove(&param).unwrap_or_default();
@@ -246,6 +246,14 @@ impl Checker<'_> {
             needs.given.insert(param, all);
             let def = self.types.param_mut(param);
             if share { def.share = true } else { def.send = true }
+        }
+        // One place that asks both of a parameter is told of once.
+        for &asked in &unwritten {
+            let (param, share) = asked;
+            let other = needs.found.get(&(param, !share)).is_some_and(|other| other.span == needs.found[&asked].span);
+            if !(share && other) {
+                self.unwritten(asked, other, &written[&param], &needs);
+            }
         }
         refused.extend(lacking);
         self.tell_made(&bounded.made, &refused);
@@ -326,9 +334,21 @@ impl Checker<'_> {
     }
 
     /// What to write when the part of `ty` that is not `Share`, or `Send`, is
-    /// an `impl` result that does not publish it.
+    /// an `impl` result that does not publish it, or shares with several
+    /// tasks at once what only one may read.
     pub(super) fn unpublished(&self, ty: Ty, share: bool) -> String {
-        match self.types.capability(ty, share, &mut Vec::new()) {
+        let part = self.types.capability(ty, share, &mut Vec::new());
+        if let Some(part) = part
+            && let TyKind::Handle(Handle::RwLock | Handle::Ref | Handle::Weak, held) =
+                *self.types.kind(self.types.repr(part))
+            && let Some(alone) = self.types.capability(held, true, &mut Vec::new())
+        {
+            return format!(
+                "; several tasks read what it holds at once, and {} is not `Share`: a `sync.Mutex`, which gives it to one at a time, can go to another task",
+                self.display(alone)
+            );
+        }
+        match part {
             Some(part) if matches!(self.types.kind(part), TyKind::Opaque(..)) => {
                 let (part, capability) = (self.types.display(part), capability(share));
                 format!("; if what it hides is, declare the result `{part} + {capability}`")
@@ -699,26 +719,31 @@ impl Checker<'_> {
         span != Span::default() && self.sources.file_of(span.start).editable()
     }
 
-    /// Refuses a need of a parameter whose bounds must be written.
-    fn unwritten(&mut self, asked: Asked, place: &Written, needs: &Needs) {
+    /// Refuses a need of a parameter whose bounds must be written, or its
+    /// two where one place asks `both`.
+    fn unwritten(&mut self, asked: Asked, both: bool, place: &Written, needs: &Needs) {
         let (param, share) = asked;
-        let (name, capability) = (self.types.display(param), capability(share));
+        let name = self.types.display(param);
+        let (needed, capability) = match both {
+            true => ("`Send` and `Share`".to_string(), "Send + Share"),
+            false => (format!("`{}`", capability(share)), capability(share)),
+        };
         let (bounded, edit) = self.with_bound(param, capability);
         let message = match place {
             Written::Impl => format!(
-                "this needs `{name}` to be `{capability}`, and what uses a trait does not see the body of its `impl`: write `impl[{bounded}]`"
+                "this needs `{name}` to be {needed}, and what uses a trait does not see the body of its `impl`: write `impl[{bounded}]`"
             ),
             Written::Method(method, false) => format!(
-                "this needs `{name}` to be `{capability}`, which `{method}` does not ask of it, and its trait is not the program's to change: keep `{name}` out of tasks, channels and `fn(...)` values here"
+                "this needs `{name}` to be {needed}, which `{method}` does not ask of it, and its trait is not the program's to change: keep `{name}` out of tasks, channels and `fn(...)` values here"
             ),
             Written::Method(method, true) => format!(
-                "this needs `{name}` to be `{capability}`, and what calls `{method}` does not see which body runs: write `{bounded}` where the trait declares it, and in its implementations"
+                "this needs `{name}` to be {needed}, and what calls `{method}` does not see which body runs: write `{bounded}` where the trait declares it, and in its implementations"
             ),
             Written::Trait(owner) => format!(
-                "this needs `{name}` to be `{capability}`, and what uses `{owner}` does not see this body: write `trait {owner}[{bounded}]`"
+                "this needs `{name}` to be {needed}, and what uses `{owner}` does not see this body: write `trait {owner}[{bounded}]`"
             ),
             Written::Type(owner) => format!(
-                "this needs `{name}` to be `{capability}`, which a type's declaration says: write `{owner}[{bounded}]` there"
+                "this needs `{name}` to be {needed}, which a type's declaration says: write `{owner}[{bounded}]` there"
             ),
             Written::Implementer(owner, params) => {
                 let names: Vec<String> = params.iter().map(|&p| self.types.display(p)).collect();
@@ -728,7 +753,7 @@ impl Checker<'_> {
                 let own = own.unwrap_or("Own");
                 let args = if names.is_empty() { String::new() } else { format!("[{}]", names.join(", ")) };
                 format!(
-                    "this needs every type that implements `{owner}` to be `{capability}`, and nothing says so: move it to a function, as `fn work[{binders}{own}: {owner}{args} + {capability}](value: {own})`"
+                    "this needs every type that implements `{owner}` to be {needed}, and nothing says so: move it to a function, as `fn work[{binders}{own}: {owner}{args} + {capability}](value: {own})`"
                 )
             }
         };
@@ -737,7 +762,7 @@ impl Checker<'_> {
         if let Some(edit) = edit
             && !matches!(place, Written::Method(_, false))
         {
-            self.diags.fix(format!("require `{capability}` of `{name}`"), false, vec![edit]);
+            self.diags.fix(format!("require {needed} of `{name}`"), false, vec![edit]);
         }
         self.tell_needs(asked, needs);
     }

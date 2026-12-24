@@ -16153,9 +16153,9 @@ who asks: it was always both.
 The compiler checks once more, as it makes each instance of a function, that
 the types have what was found: one that was found and not carried to a caller
 stops there. A need that nothing records passes both, so this does not prove
-that no race is left. Two kinds are known: the types of `std.sync` are `Send`
-and `Share` whatever they hold, and so are a `reflect.Value` and the cause
-of a `Failure`, which hide the type of what they hold.
+that no race is left. Two are known: a `reflect.Value` and the cause of a
+`Failure` are `Send` and `Share` whatever they hold, as they hide the type of
+that.
 
 With the checks of the bounds of types, below, `tondo check` does 0.9 to 1.3%
 more work, by instructions: 0.9% in `bench/tondo`, 1.2% in `examples/chat` and
@@ -17210,3 +17210,24 @@ as whoever asks looks at that process.
 
 - Leaving the runtime's own memory out of the counters was not taken: they
   say what the process holds, which is what a service watches.
+
+## What tasks share asks `Send` of what it holds
+
+A `sync.Mutex[Pointer[Int]]` was `Send` and `Share` like any value of
+`std.sync`, so a raw pointer reached a second task inside it, which 16.13
+refuses by every other way: two tasks that added one through it 400,000 times
+ended at 283,639.
+
+The types of `std.sync` that hold values of the program are `Send` and `Share`
+now when what they hold is `Send`, as the ends of a channel are: a value goes
+in from one task and out to another. `sync.RwLock` asks `Share` of it too, as
+`read` lends it to several at once, so one that holds a `Join` stays in its
+task.
+
+Nothing changes for a value kept in one task: the pointer may be in a `Mutex`
+there. No program of the repository, its manual or its guide shares one that
+cannot cross.
+
+- To refuse the `Pointer` where the `Mutex` is made was not taken: it would
+  refuse what is right, and a channel is the only one that asks it there,
+  because a channel with one task has no use.

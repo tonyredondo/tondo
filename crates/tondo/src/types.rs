@@ -2065,6 +2065,22 @@ impl Types {
             TyKind::Handle(Handle::Sender | Handle::Receiver | Handle::Join | Handle::Group, value) => {
                 self.missing_capability(value, false, seen, open)
             }
+            // What `std.sync` shares passes from one task to another, and
+            // `RwLock.read` lends it to several at once.
+            TyKind::Handle(
+                Handle::Mutex
+                | Handle::Atomic
+                | Handle::Once
+                | Handle::SyncArray
+                | Handle::SyncMap
+                | Handle::SyncSet
+                | Handle::SyncStack
+                | Handle::SyncQueue,
+                value,
+            ) => self.missing_capability(value, false, seen, open),
+            TyKind::Handle(Handle::RwLock, value) => self
+                .missing_capability(value, false, seen, open)
+                .or_else(|| self.missing_capability(value, true, seen, open).map(|_| ty)),
             TyKind::Handle(..) | TyKind::Fn(..) | TyKind::CFn(..) => None,
             TyKind::Param(index) => {
                 let def = &self.params[index as usize];

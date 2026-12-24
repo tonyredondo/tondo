@@ -2424,7 +2424,10 @@ sección describe los módulos que los complementan para el estado compartido.
 `std.sync` reúne el estado compartido entre tareas: primitivas de
 sincronización y colecciones compartidas. Cada valor de sus tipos es un handle
 hacia un estado compartido: copiarlo copia el handle, no el contenido, y todos
-cumplen `Copy`, `Send` y `Share` salvo `Permit`. Ninguno cumple
+cumplen `Copy` salvo `Permit`. Los que guardan valores del programa cumplen
+`Send` y `Share` cuando esos valores son `Send`, ya que pasan de una tarea a
+otra; `sync.RwLock[T]` pide además `T: Share`, porque `read` lo presta a varias
+a la vez. Los demás cumplen siempre ambas. Ninguno cumple
 `Equatable` ni `Key`. Las operaciones son linealizables, salvo el recuento de
 `sync.Map` y `sync.Set` descrito en 14.4.4.2. Un lock, permiso o barrera
 disputado detiene la tarea, no el thread, y la espera termina al cancelar la

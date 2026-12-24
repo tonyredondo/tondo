@@ -1,0 +1,50 @@
+// A value that cannot go to another task may be kept by `std.sync` in its own,
+// and what only one task has at a time, as a `Join`, by those that give it to
+// one at a time (library 14.4.4).
+import std.console
+import std.ffi
+import std.sync
+
+type Tree = {
+    n: Int
+    kids: sync.Mutex[Array[Tree]]
+}
+
+fn slow(): Int {
+    7
+}
+
+fn take(jobs: sync.Queue[Join[Int]]): Int {
+    match jobs.popFront() {
+        some(job) => job.wait()
+        none => 0
+    }
+}
+
+fn grow(tree: Tree) {
+    tree.kids.update(
+        (kids: var Array[Tree]) { kids.push(Tree { n: tree.n + 1, kids: sync.Mutex([]) }) },
+    )
+}
+
+fn main() {
+    let at = ffi.allocate[Int](1)
+    unsafe { at.write(5) }
+    let kept = sync.Mutex(at)
+    console.println("{unsafe { kept.get().read() }}")
+
+    let jobs: sync.Queue[Join[Int]] = sync.Queue()
+    jobs.push(spawn slow())
+    let taken = spawn take(jobs)
+    console.println("{taken.wait()}")
+
+    // A type that holds itself through one.
+    let tree = Tree { n: 1, kids: sync.Mutex([]) }
+    let grown = spawn grow(tree)
+    grown.wait()
+    console.println("{tree.kids.get().map(k => k.n).sum()}")
+}
+
+// expect-stdout: 5
+// expect-stdout: 7
+// expect-stdout: 2

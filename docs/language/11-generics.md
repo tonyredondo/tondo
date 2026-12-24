@@ -580,7 +580,7 @@ the compiler works it out.
 | `Copy` | assigning it leaves the original usable | nearly everything: numbers, text, records, enums and collections of them |
 | `Equatable` | `==` and `!=` | values whose parts can be compared; not functions |
 | `Key` | it can be a map's key or a set's element | what can be compared and hashed; not floats |
-| `Send` | it can go to another task | everything but a `Pointer` and what holds one |
+| `Send` | it can go to another task | everything but a `Pointer`, a `Ref` or a `sync.RwLock` of a task's `Join`, and what holds one |
 | `Share` | several tasks can read it at once | what is `Send`, but for the `Join` and the `Group` of tasks |
 
 They are bounds like any other: `fn unique[T: Key](values: Array[T])` takes

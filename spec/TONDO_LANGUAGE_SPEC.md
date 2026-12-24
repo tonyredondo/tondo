@@ -7274,6 +7274,9 @@ Reglas relevantes:
   capacidades estáticas.
 - `Join[T]` y `Group[T]` cumplen `Send` cuando `T: Send`, y nunca `Share`.
   `Sender[T]` y `Receiver[T]` cumplen ambas cuando `T: Send`.
+- Los tipos de `std.sync` que guardan valores del programa cumplen ambas cuando
+  esos valores son `Send`, y `sync.RwLock[T]` pide además `T: Share`, como dice
+  14.4.4 de la especificación de la librería estándar.
 - Ningún préstamo cruza a otra tarea: `spawn` recibe sus argumentos por valor
   (11.11).
 
