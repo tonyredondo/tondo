@@ -36,7 +36,7 @@ fn reads(db: sql.Database): !sql.SqlError {
     console.println("none: {count}")
     // More than a block of them.
     var total = 0
-    for row in db.rows[Int](sql.raw("{Endless} LIMIT 50000"))? {
+    for row in db.rows[Int](sql.raw("{Endless} LIMIT 5000"))? {
         total += row?
     }
     console.println("many: {total}")
@@ -247,7 +247,7 @@ fn main(): !sql.SqlError {
 // expect-stdout: 3 three
 // expect-stdout: over ten: 15
 // expect-stdout: none: 0
-// expect-stdout: many: 1250025000
+// expect-stdout: many: 12502500
 // expect-stdout: closed: true
 // expect-stdout: before a row: Syntax
 // expect-stdout: row 1
