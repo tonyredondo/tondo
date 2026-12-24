@@ -1010,7 +1010,8 @@ impl Turning {
         lock(&self.held).take();
     }
 
-    /// Waits until it has ended, its future dropped with what that held.
+    /// Waits until it has ended: its future dropped with what that held, or,
+    /// where it is abandoned, about to be.
     pub(crate) async fn ended(&self) {
         let mut over = std::pin::pin!(self.over.notified());
         // Among those told before it looks, so that no end falls between.

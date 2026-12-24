@@ -615,9 +615,19 @@ async fn exchange(channel: Arc<Channel>, mut prepared: Prepared, events: Events)
             _ = sender.ended.changed() => {
                 // A request that came to the connection's channel as it ended
                 // stays there until its last sender goes (`client::answered`).
+                // The answer of one the server had taken may come meanwhile,
+                // and a call that connects holds the pool for up to
+                // `CONNECT_TIMEOUT` for each address.
                 drop(sender);
-                channel.pool.lock().await.let_go();
-                sending.await
+                tokio::select! {
+                    biased;
+                    answer = sending.as_mut() => answer,
+                    mut pool = channel.pool.lock() => {
+                        pool.let_go();
+                        drop(pool);
+                        sending.await
+                    }
+                }
             }
         };
         match answer {
@@ -1438,6 +1448,80 @@ mod tests {
             (called(address, None, Some(BodyExt::boxed_unsync(body))).await, streams)
         });
         assert_eq!((code, streams.load(Ordering::SeqCst)), (UNAVAILABLE, 1));
+    }
+
+    /// A call whose server goes away and then answers it takes its answer
+    /// though another call, as one that connects, holds the channel's pool.
+    #[test]
+    fn a_call_answered_after_a_goaway_waits_for_no_other() {
+        let code = crate::http::runtime().block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
+            let address = listener.local_addr().expect("an address");
+            let (took, taken) = tokio::sync::oneshot::channel();
+            let (leave, leaves) = tokio::sync::oneshot::channel::<()>();
+            let (answer, answers) = tokio::sync::oneshot::channel::<()>();
+            tokio::spawn(async move {
+                let (socket, _) = listener.accept().await.expect("a client");
+                let mut connection = h2::server::handshake(socket).await.expect("HTTP/2");
+                let (_, mut respond) = connection.accept().await.expect("a call").expect("a call");
+                took.send(()).expect("the test waits");
+                leaves.await.expect("the test tells");
+                connection.graceful_shutdown();
+                // What it writes goes as it is asked for the next stream. Those
+                // that still come are reset, as it lets go of them.
+                let mut answers = std::pin::pin!(answers);
+                loop {
+                    tokio::select! {
+                        more = connection.accept() => drop(more.expect("a stream is open")),
+                        told = answers.as_mut() => break told.expect("the test tells"),
+                    }
+                }
+                let head = hyper::Response::builder()
+                    .header("content-type", "application/grpc")
+                    .header("grpc-status", "0")
+                    .body(());
+                respond.send_response(head.expect("a head"), true).expect("a reply");
+                while connection.accept().await.is_some() {}
+            });
+            let channel = channel(address, Balancing::PickFirst);
+            let prepared = Prepared {
+                path: "/demo.Greeter/Hello".into(),
+                headers: hyper::HeaderMap::new(),
+                one: Some(framed(b"hello", false)),
+                stream: None,
+            };
+            let (sender, mut incoming) = mpsc::unbounded_channel();
+            let events = Events { sender, ended: Arc::new(Ended::default()) };
+            let call = tokio::spawn(exchange(channel.clone(), prepared, events));
+            taken.await.expect("the server takes the call");
+            let pool = channel.pool.lock().await;
+            let Sender { mut half, ended } = pool.backends[0].sender.clone().expect("the call's connection");
+            leave.send(()).expect("the server waits");
+            // hyper sees that the server goes away at its next request, and
+            // the look fails once the connection's task has ended.
+            let ends = async {
+                while ended.has_changed().is_ok() {
+                    let body = http_body_util::Empty::new().map_err(|never| match never {});
+                    let request = hyper::Request::post(format!("http://{address}/more"));
+                    let request = request.body(BodyExt::boxed_unsync(body)).expect("a request");
+                    let _ = half.try_send_request(request).await;
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(60), ends).await.expect("the connection ends");
+            answer.send(()).expect("the server waits");
+            let over = tokio::time::timeout(Duration::from_secs(60), call).await;
+            drop(pool);
+            over.expect("the answer waited for the pool").expect("no panic");
+            loop {
+                match incoming.recv().await {
+                    Some(Event::End(code, ..)) => return code,
+                    Some(_) => {}
+                    None => return -1,
+                }
+            }
+        });
+        assert_eq!(code, 0);
     }
 
     #[test]
