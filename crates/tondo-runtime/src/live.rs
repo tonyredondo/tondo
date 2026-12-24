@@ -850,6 +850,8 @@ struct Param {
     index: u32,
     converted: Option<Converted>,
     memory: bool,
+    /// Whether the call owns it, and lets go of it.
+    own: bool,
     size: u32,
     /// For a value lent to the call: the conversion that puts it back, and
     /// its size in the caller's shape.
@@ -891,10 +893,10 @@ static PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// one's site, slot, point, size, count of copies and the copies, count of
 /// conversions and each one's place, conversion and type's name, and count
 /// of parameters and each one's place, whether it converts, whether it is
-/// in memory, its conversion, size and type's name, and whether it goes
-/// back, by which conversion, and its old size; whether the result converts
-/// back, by which conversion, its new size and type's name; then the count
-/// of the slots that lead to another's code and each
+/// in memory, whether the call owns it, its conversion, size and type's name,
+/// and whether it goes back, by which conversion, and its old size; whether
+/// the result converts back, by which conversion, its new size and type's
+/// name; then the count of the slots that lead to another's code and each
 /// pair; and the count of the sites where a frame may be that gave a parameter
 /// away before it moved, and each one's site and the parameter, in words.
 fn moves(bytes: &[u8]) -> Result<Moves, String> {
@@ -930,7 +932,8 @@ fn moves(bytes: &[u8]) -> Result<Moves, String> {
         }
         let mut params = Vec::new();
         for _ in 0..u32_of(take(4)?) {
-            let (index, converts, memory) = (u32_of(take(4)?), u32_of(take(4)?), u32_of(take(4)?));
+            let (index, converts) = (u32_of(take(4)?), u32_of(take(4)?));
+            let (memory, own) = (u32_of(take(4)?), u32_of(take(4)?));
             let (conversion, size, length) = (u32_of(take(4)?), u32_of(take(4)?), u32_of(take(4)?));
             let name = String::from_utf8_lossy(take(length as usize)?).into_owned();
             let converted = (converts != 0).then(|| Converted {
@@ -942,7 +945,7 @@ fn moves(bytes: &[u8]) -> Result<Moves, String> {
             });
             let (backs, back, old_size) = (u32_of(take(4)?), u32_of(take(4)?), u32_of(take(4)?));
             let back = (backs != 0).then_some(Converted { from: 0, to: 0, index: back, name, conversion: None });
-            params.push(Param { index, converted, memory: memory != 0, size, back, old_size });
+            params.push(Param { index, converted, memory: memory != 0, own: own != 0, size, back, old_size });
         }
         let (returns, back, result_size, length) =
             (u32_of(take(4)?), u32_of(take(4)?), u32_of(take(4)?), u32_of(take(4)?));
@@ -1119,12 +1122,13 @@ unsafe fn transferred(site: i64, found: &Move, old: *const u8, params: *const u6
 static ARGUMENTS: std::sync::Mutex<Vec<(usize, Vec<Made>)>> = std::sync::Mutex::new(Vec::new());
 
 /// What a call of the new code takes that the runtime made: a parameter
-/// converted, which goes once the call returns; a value lent, converted,
-/// which then goes back to the caller's place in the caller's shape; or a
+/// converted, which goes once the call returns, unless the call owns it; or
+/// one it owns as it is, which the frame no longer has; a value lent,
+/// converted, which then goes back to the caller's place in the caller's shape; or a
 /// place for a result of another shape, which goes to the caller's place
 /// converted back.
 enum Made {
-    Value { at: usize, release: Option<Release>, memory: bool },
+    Value { at: usize, release: Option<Release>, memory: bool, own: bool },
     Lent { at: usize, to: usize, size: u32, there: Conversion, back: Conversion },
     Result { at: usize, to: usize, back: Conversion },
 }
@@ -1136,6 +1140,8 @@ unsafe fn arguments(found: &Move, params: *const u64) -> Result<*mut u64, String
     let count = found.params.iter().map(|p| p.index as usize + 2).max().unwrap_or(1);
     let block = unsafe { libc::calloc(count, 8) } as *mut u64;
     let mut made: Vec<Made> = Vec::new();
+    // Values the frame owns, whose conversion the call owns: the old go.
+    let mut owned: Vec<(Release, *mut u8)> = Vec::new();
     // The result, in the new shape, then converted to the caller's place.
     unsafe { block.write(params.read()) };
     if let Some((converted, size)) = &found.result {
@@ -1149,6 +1155,15 @@ unsafe fn arguments(found: &Move, params: *const u64) -> Result<*mut u64, String
         let at = unsafe { block.add(param.index as usize + 1) };
         let Some(converted) = &param.converted else {
             unsafe { at.write(word.read()) };
+            // What the frame owns in memory it clears as it gives it on.
+            if param.own && param.memory {
+                let kept = unsafe { libc::calloc(1, param.size.max(1) as usize) } as *mut u8;
+                unsafe {
+                    std::ptr::copy_nonoverlapping(word.read() as *const u8, kept, param.size as usize);
+                    at.write(kept as u64);
+                }
+                made.push(Made::Value { at: kept as usize, release: None, memory: true, own: true });
+            }
             continue;
         };
         let conversion = converted.conversion.expect("a conversion of the patch");
@@ -1175,9 +1190,13 @@ unsafe fn arguments(found: &Move, params: *const u64) -> Result<*mut u64, String
             Some(back) => {
                 Made::Lent { at: to as usize, to: from as usize, size: param.old_size, there: conversion, back }
             }
-            None => Made::Value { at: to as usize, release: conversion.to, memory: param.memory },
+            None => Made::Value { at: to as usize, release: conversion.to, memory: param.memory, own: param.own },
         });
+        if param.own {
+            owned.extend(conversion.from.map(|release| (release, from as *mut u8)));
+        }
     }
+    owned.into_iter().for_each(|(release, old)| unsafe { release.call(old) });
     ARGUMENTS.lock().unwrap_or_else(|e| e.into_inner()).push((block as usize, made));
     Ok(block)
 }
@@ -1193,8 +1212,8 @@ unsafe fn finish(made: Vec<Made>, returned: bool) {
     let free = |at: usize| unsafe { libc::free(at as *mut libc::c_void) };
     for made in made {
         match made {
-            Made::Value { at, release, memory } => {
-                if let Some(release) = release {
+            Made::Value { at, release, memory, own } => {
+                if let Some(release) = release.filter(|_| !(own && returned)) {
                     unsafe { release.call(at as *mut u8) };
                 }
                 if memory {

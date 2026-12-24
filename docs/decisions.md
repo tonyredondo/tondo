@@ -17419,6 +17419,8 @@ loan, and what is `Copy`, are passed as they were.
   code from there on reads, so that a frame goes where nothing reads what it
   has not. What it went without is told to the next reload and to the
   debugger, as the code there says that it has it.
+- A frame that moves with a parameter it owns converted lets go of the old
+  value, and the new code of the new one.
 
 ## A parameter written `_` lets go as the call is entered
 

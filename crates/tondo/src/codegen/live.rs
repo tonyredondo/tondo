@@ -275,7 +275,8 @@ impl Codegen<'_> {
                 .params
                 .iter()
                 .zip(&body.loans)
-                .map(|(param, &loan)| {
+                .enumerate()
+                .map(|(place, (param, &loan))| {
                     let ty = body.locals[param.0 as usize];
                     let class = match self.class(ty) {
                         Class::Zero => "zero",
@@ -284,7 +285,8 @@ impl Codegen<'_> {
                     };
                     let key = crate::live::describe(self.types, ty, &mut build.structures);
                     let size = self.layout(ty).size;
-                    serde_json::json!({ "type": key, "loan": loan, "class": class, "size": size })
+                    let own = body.takes.get(place).copied().unwrap_or(false);
+                    serde_json::json!({ "type": key, "loan": loan, "own": own, "class": class, "size": size })
                 })
                 .collect();
             let result = crate::live::describe(self.types, body.result, &mut build.structures);

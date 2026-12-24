@@ -2765,6 +2765,60 @@ fn main() {
     assert!(text.contains("has true") && !text.contains("SIGSEGV"), "{text}");
 }
 
+/// A frame whose parameters it owns moves with those of a type of another
+/// shape converted, and the others as they are: each is let go of once, by
+/// the new code.
+#[test]
+fn a_frame_moves_with_what_it_owns_converted() {
+    let source = r#"import std.console
+
+type Item = { n: Int }
+
+type Box = { out: Sender[Int], items: Array[Item] }
+
+type Pair = { out: Sender[Int], name: String }
+
+fn work(box: Box, pair: Pair, a: Receiver[Int], b: Receiver[Int]) {
+    for {
+        match console.readLine() {
+            some(line) => {
+                box.out.send(1)
+                pair.out.send(1)
+                console.println("v1 {line} {box.items.length() - 1} {pair.name}")
+            }
+            none => break
+        }
+    }
+    _ = box
+    console.println("box {a.isClosed()} {b.isClosed()}")
+}
+
+fn main() {
+    let (first, a) = channel[Int](8)
+    let (second, b) = channel[Int](8)
+    let items = [Item { n: 1 }, Item { n: 1 + 1 }]
+    work(Box { out: first, items }, Pair { out: second, name: "p{a.isClosed()}" }, a, b)
+    console.println("done {a.isClosed()} {b.isClosed()}")
+}
+"#;
+    let dir = dir("live_owned_converted");
+    let file = dir.join("owned.to");
+    std::fs::write(&file, source).unwrap();
+    let variables = [("TONDO_HEAP_CHECK", "1"), ("TONDO_RT_CHECK_LEAKS", "1")];
+    let mut server = Running::with(&dir, &["run", "owned.to", "--live"], &variables);
+    assert_eq!(server.answer("a"), "v1 a 1 pfalse");
+    edit(&file, "type Item = { n: Int }", "type Item = { n: Int, more: String }");
+    edit(&file, "Item { n: 1 }", "Item { n: 1, more: \"\" }");
+    edit(&file, "Item { n: 1 + 1 }", "Item { n: 1 + 1, more: \"\" }");
+    edit(&file, "v1 {line}", "v2 {line}");
+    let (done, said) = reload(&dir, &server.pid());
+    // Only past where it gave one away does a frame stay.
+    assert!(done && said.contains("stays on the old code at line 21 of owned.to: its parameter `box`"), "{said}");
+    server.answer("b");
+    assert_eq!(server.answer("c"), "v2 c 1 pfalse");
+    assert_eq!(server.ended(), ["box true false", "done true true"]);
+}
+
 /// A record that a frame owns goes with it to the new code, whole: it is
 /// passed in memory, where the frame clears it as it gives it on.
 #[test]

@@ -368,7 +368,8 @@ pub(super) fn moves(
                     Some((index, name)) => (1, *index as u32, name.as_str()),
                     None => (0, 0, ""),
                 };
-                let words = [param.index, converts, u32::from(param.memory), index, param.size, name.len() as u32];
+                let kept = [param.memory, param.own].map(u32::from);
+                let words = [param.index, converts, kept[0], kept[1], index, param.size, name.len() as u32];
                 bytes.extend(words.into_iter().flat_map(u32::to_le_bytes));
                 bytes.extend(name.as_bytes());
                 let (back, index, size) = param.back.map_or((0, 0, 0), |(index, size)| (1, index as u32, size));
@@ -566,6 +567,8 @@ struct Passed {
     index: u32,
     conversion: Option<(usize, String)>,
     memory: bool,
+    /// Whether the function owns it, which then lets go of it.
+    own: bool,
     size: u32,
     /// For a value lent to the function: the conversion that puts it back,
     /// and the old size, the caller's.
@@ -675,8 +678,9 @@ fn parameters(before: &Value, after: &Value, migrations: &Migrations) -> Result<
         let (old_type, new_type) = (old["type"].as_str().unwrap_or_default(), new["type"].as_str().unwrap_or_default());
         let memory = class == "memory";
         let size = new["size"].as_u64().unwrap_or(0) as u32;
+        let own = new["own"] == true;
         if old_type == new_type {
-            passed.push(Passed { index: index as u32, conversion: None, memory, size, back: None });
+            passed.push(Passed { index: index as u32, conversion: None, memory, own, size, back: None });
             continue;
         }
         // A value lent goes back converted, and a closure's captures, which
@@ -698,7 +702,7 @@ fn parameters(before: &Value, after: &Value, migrations: &Migrations) -> Result<
         match migrations.conversions.get(&(old_type.to_string(), new_type.to_string())) {
             Some(&conversion) => {
                 let conversion = Some((conversion, shown(new_type)));
-                passed.push(Passed { index: index as u32, conversion, memory: memory || lent, size, back });
+                passed.push(Passed { index: index as u32, conversion, memory: memory || lent, own, size, back });
             }
             _ => {
                 return Err(migrations
