@@ -537,7 +537,8 @@ pub unsafe extern "C" fn tondo_rt_channel_send(sender: *mut SenderObject, value:
 /// `std.internal.channel`'s `offer` (`wait` 1) and `tryOffer`: sends the
 /// value, waiting for room only when `wait` is set, and gives 0 when sent,
 /// 1 when the channel is full and it did not wait, 2 once the channel is
-/// closed or the task cancelled. A value not sent is released.
+/// closed, or the task that would wait cancelled: `tryOffer` answers in a
+/// cancelled task too. A value not sent is released.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_channel_offer(sender: *mut SenderObject, value: *mut u8, wait: u8) -> i64 {
     const SENT: i64 = 0;
@@ -545,7 +546,7 @@ pub unsafe extern "C" fn tondo_rt_channel_offer(sender: *mut SenderObject, value
     const SHUT: i64 = 2;
     unsafe {
         let c = &mut *(*sender).channel;
-        if stops() {
+        if wait != 0 && stops() {
             drop_unsent(c, value);
             crate::panics::start_noted();
             return SHUT;

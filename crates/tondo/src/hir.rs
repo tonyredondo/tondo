@@ -1123,6 +1123,9 @@ pub enum StdFn {
     /// `tasks.checkpoint()`: a point where the task stops if it was
     /// cancelled or a deadline of its passed, as at a wait (11.15).
     Checkpoint,
+    /// A point of the library where the task stops only if a cancel ended a
+    /// wait of its before: it does nothing, and the check is the one after it.
+    CutCheckpoint,
     /// `time.now()`, `unixTime()`, `utcNow()` and `utc(sinceEpoch)` (14.3).
     TimeNow,
     TimeUnix,
@@ -1421,8 +1424,17 @@ impl StdFn {
                 | ProcessFn::Exec,
             ) => Stops::AtEachCall,
             StdFn::Io(IoFn::Write | IoFn::WriteLine | IoFn::WriteBytes | IoFn::Flush | IoFn::Close) => Stops::WhenCut,
+            StdFn::CutCheckpoint => Stops::WhenCut,
             _ if self.prints() => Stops::WhenCut,
             _ => Stops::Never,
+        }
+    }
+
+    /// Whether a cancel or a deadline may end a wait of it.
+    pub fn may_wait(self) -> bool {
+        match self {
+            StdFn::Native(index) => NATIVES[index as usize].may_wait(),
+            _ => self.stops() != Stops::Never,
         }
     }
 
@@ -1575,6 +1587,12 @@ impl Native {
         }
     }
 
+    /// Whether a cancel or a deadline may end a wait of it, after which what
+    /// it gives is let go of.
+    pub fn may_wait(&self) -> bool {
+        self.stops() != Stops::Never || STOP_IN_STD.contains(&self.symbol)
+    }
+
     /// Whether what it gives is kept for good, as the texts of the HTTP
     /// versions are, which no region needs to take (`GIVING_KEPT`).
     pub fn gives_kept(&self) -> bool {
@@ -1586,7 +1604,7 @@ impl Native {
 /// cancelled task stops as it comes back from each call, ready or not
 /// (`Stops::AtEachCall`). The machine code of the runtime says which natives
 /// reach a wait that a cancel ends, or code of the program, which may hold
-/// one, and holds this list and `STOP_WHEN_CUT` both ways
+/// one, and holds this list, `STOP_WHEN_CUT` and `STOP_IN_STD` both ways
 /// (`thread_locals::tests::the_functions_a_cancel_ends_are_those_named`). A
 /// native that only waits for a thread of the host is in neither: no cancel
 /// ends that wait.
@@ -1634,11 +1652,9 @@ pub const STOP_AT_EACH_CALL: &[&str] = &[
     "tondo_rt_terminal_redraws",
 ];
 
-/// The natives that only give something out, and those of JSON and
-/// MessagePack, which are the same over a text, which waits for nothing: a
-/// cancelled task goes on after them, but for one that had to wait and whose
-/// wait the cancel ended (`Stops::WhenCut`). Those that make a reader or a
-/// writer may let go of a stream, whose close waits.
+/// The natives that only give something out: a cancelled task goes on after
+/// them, but for one that had to wait and whose wait the cancel ended
+/// (`Stops::WhenCut`).
 pub const STOP_WHEN_CUT: &[&str] = &[
     "tondo_rt_context_logged",
     "tondo_rt_grpc_send",
@@ -1646,6 +1662,25 @@ pub const STOP_WHEN_CUT: &[&str] = &[
     "tondo_rt_http_respond_file",
     "tondo_rt_http_ws_close",
     "tondo_rt_http_ws_send",
+    "tondo_rt_net_close",
+    "tondo_rt_net_send_to",
+    "tondo_rt_net_send_to_path",
+    "tondo_rt_net_write",
+    "tondo_rt_net_write_bytes",
+    "tondo_rt_panic_report",
+    "tondo_rt_terminal_release",
+    "tondo_rt_terminal_take",
+];
+
+/// The natives of JSON and MessagePack, which are the same over a text or an
+/// array, which wait for nothing, and over a stream: compiled code looks for no
+/// cancel after each, which made what writes a value to memory twice as long.
+/// One whose wait was cut fails its reader or its writer, which reads and
+/// writes nothing more, and the library asks once, where it is done with the
+/// stream (`json.encodeTo`, `finish`, `flush`, by `StdFn::CutCheckpoint`).
+/// Those that make a reader or a writer may let go of a stream, whose close
+/// waits.
+pub const STOP_IN_STD: &[&str] = &[
     "tondo_rt_json_fail",
     "tondo_rt_json_field",
     "tondo_rt_json_finish",
@@ -1680,14 +1715,6 @@ pub const STOP_WHEN_CUT: &[&str] = &[
     "tondo_rt_msgpack_write_null",
     "tondo_rt_msgpack_write_number",
     "tondo_rt_msgpack_write_text",
-    "tondo_rt_net_close",
-    "tondo_rt_net_send_to",
-    "tondo_rt_net_send_to_path",
-    "tondo_rt_net_write",
-    "tondo_rt_net_write_bytes",
-    "tondo_rt_panic_report",
-    "tondo_rt_terminal_release",
-    "tondo_rt_terminal_take",
 ];
 
 /// The natives that give a text the runtime keeps for good, the same each

@@ -3831,6 +3831,7 @@ fn runtime_keeps(std: &crate::hir::StdFn) -> bool {
         | StdFn::Simd(_)
         | StdFn::TimeSleep
         | StdFn::Checkpoint
+        | StdFn::CutCheckpoint
         | StdFn::TimeNow
         | StdFn::TimeUnix
         | StdFn::TimeUtcNow

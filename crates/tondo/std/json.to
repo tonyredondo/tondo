@@ -685,6 +685,13 @@ pub fn writerTo(
 /// JSON, gives `ErrorKind.Syntax`. A stream's writer passes on what is
 /// pending and gives an empty string.
 pub fn Writer.finish(self): String ! JsonError {
+    let text = self.ended()
+    tasksNative.cutCheckpoint()
+    text
+}
+
+/// What `finish` gives, of a writer to memory, which waits for nothing.
+fn Writer.ended(self): String ! JsonError {
     let text = self.native.finish(true)
     self.checkWritten()?
     text
@@ -699,6 +706,7 @@ pub fn Writer.finish(self): String ! JsonError {
 /// for `finish`.
 pub fn Writer.flush(self): !JsonError {
     _ = self.native.finish(false)
+    tasksNative.cutCheckpoint()
     self.checkWritten()?
 }
 
@@ -880,7 +888,7 @@ pub fn encode[T: serialization.Encode](
 ): String ! JsonError {
     let out = writer(pretty, canonical, htmlSafe)
     value.encode(out)
-    out.finish()?
+    out.ended()?
 }
 
 // Snapshots and Display use ordinary JSON text, whatever `finish` would say
@@ -1047,8 +1055,8 @@ pub fn encodeTo[T: serialization.Encode](
 }
 
 /// Where a cancelled task stops once it read a stream, as after any read,
-/// though it had nothing to wait for. The runtime's functions stop it only when
-/// they had to wait, as they are the same over a text.
+/// though it had nothing to wait for. The runtime's functions do not stop it, as
+/// they are the same over a text.
 fn stopsHere() {
     tasksNative.checkpoint()
 }

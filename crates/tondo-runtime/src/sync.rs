@@ -346,8 +346,9 @@ fn reentrant(o: &SyncObject, task: *mut Task, exclusive: bool, location: *const 
 }
 
 /// Takes the lock to read (`mode` 0), to change (1), or to change if it is
-/// free (2). Returns the guard, or 0 when `try` finds it taken or the task
-/// is cancelled (in a `defer`, only when it would wait) or unwinds. Taking it again from the task that holds it,
+/// free (2). Returns the guard, or 0 when `try` finds it taken, or when
+/// another mode finds the task cancelled (in a `defer`, only when it would
+/// wait) or unwinding: one that only tries never waits, so no cancel ends it. Taking it again from the task that holds it,
 /// in a way that would wait forever, panics with `P0014`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_sync_lock(object: *mut SyncObject, mode: u8, location: *const Str) -> usize {
@@ -392,7 +393,7 @@ unsafe fn lock_apart(object: *mut SyncObject, mode: u8, location: *const Str) ->
 
 unsafe fn taken(object: *mut SyncObject, mode: u8, location: *const Str) -> usize {
     let task = current();
-    if stops_task(task) {
+    if mode != TRY && stops_task(task) {
         crate::panics::start_noted();
         return 0;
     }
@@ -808,14 +809,15 @@ fn new_permit(semaphore: *mut SemaphoreObject) -> *mut PermitObject {
     Box::into_raw(Box::new(PermitObject { rc: AtomicUsize::new(1), semaphore }))
 }
 
-/// `acquire()`, or `tryAcquire()` with `try` 1: a permit, or null when
-/// none is free for `try` or the task is cancelled.
+/// `acquire()`, or `tryAcquire()` with `try` 1: a permit, or null when none is
+/// free for `try`, or the task that would wait is cancelled. One that only
+/// tries never waits, so it answers in a cancelled task too.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_semaphore_acquire(
     semaphore: *mut SemaphoreObject,
     try_only: u8,
 ) -> *mut PermitObject {
-    if stops() {
+    if try_only == 0 && stops() {
         crate::panics::start_noted();
         return std::ptr::null_mut();
     }

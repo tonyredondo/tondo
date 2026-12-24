@@ -7,7 +7,10 @@
 // Each task computes until it is cancelled, which stops no computation, so the
 // cancel is there before the call, and no time holds the case.
 import std.console
+import std.csv
+import std.executor
 import std.fs
+import std.http
 import std.io
 import std.json
 import std.log
@@ -44,6 +47,44 @@ type Things = {
     full: io.Writer
     queue: Receiver[Int]
     lock: sync.Mutex[Int]
+    permits: sync.Semaphore
+    actor: executor.ActorRef[Int]
+    socket: http.WebSocket
+}
+
+fn counts(total: var Int, message: Int): !String {
+    if message < 0 {
+        fail "negative"
+    }
+    total += message
+}
+
+/// Panics, so that the `recover` around it ends its other waits.
+fn ends() {
+    time.sleep(time.milliseconds(5))
+    panic("of the recover")
+}
+
+/// A `defer` that a deadline cut, and one that a `recover`'s panic did, in a
+/// task that is not cancelled then.
+fn cutBefore(what: String, full: io.Writer) {
+    match what {
+        "after a defer cut by a deadline" => _ =
+            within time.milliseconds(5) {
+                defer {
+                    _ = full.write("x")
+                }
+                time.sleep(time.seconds(60))
+            }
+        "after a defer cut by a recover" => _ =
+            recover {
+                spawn ends()
+                defer {
+                    _ = full.write("x")
+                }
+            }
+        _ => {}
+    }
 }
 
 fn does(what: String, things: Things, after: sync.Atomic[Bool]) {
@@ -74,6 +115,40 @@ fn does(what: String, things: Things, after: sync.Atomic[Bool]) {
             let read = messagepack.decode[Array[Int]](messagepack.encode([1, 2])) ?? []
             _ = things.memory.writer().write("{read}")
         }
+        "JSON by its values" => {
+            let out = json.writerTo(things.memory.writer())
+            out.beginArray()
+            out.int(1)
+            _ = out.flush()
+            out.endArray()
+            _ = out.finish()
+        }
+        "CSV" => {
+            let table = csv.Writer(things.memory.writer())
+            _ = table.write(["one", "1,5"])
+            _ = table.write(["two", "a \"quote\""])
+        }
+        "tries" => {
+            let permit = match things.permits.tryAcquire() {
+                some(_) => "a permit"
+                none => "none"
+            }
+            let sent = if things.actor.trySend(1).isOk() { "sent" } else { "not sent" }
+            let changed = if things.lock.tryUpdate(value => value + 1).isSome() {
+                "changed"
+            } else {
+                "not changed"
+            }
+            keeps(things.memory.writer())
+            _ = things.memory.writer().writeLine("{permit}, {sent}, {changed}")
+        }
+        "after a defer cut by a deadline" | "after a defer cut by a recover" => keeps(
+            things.memory.writer(),
+        )
+        "a WebSocket with room" => {
+            _ = things.socket.sendText("one")
+            _ = things.socket.sendText("two")
+        }
         "a pipe with room" => {
             _ = things.roomy.write("one")
         }
@@ -94,6 +169,11 @@ fn does(what: String, things: Things, after: sync.Atomic[Bool]) {
         "a full pipe in a helper's defer" => keepsLast(things.full)
         "JSON to a full pipe" => {
             _ = json.encodeTo([1, 2], things.full)
+        }
+        "JSON by its values to a full pipe" => {
+            let out = json.writerTo(things.full)
+            out.int(1)
+            _ = out.finish()
         }
         // Until what the system keeps for the connection is full.
         "a full connection" => for things.stream.write("x".repeat(100000)).isOk() {}
@@ -125,6 +205,7 @@ fn does(what: String, things: Things, after: sync.Atomic[Bool]) {
 
 /// Its word that it started is one that no cancel stops it at.
 fn computes(what: String, things: Things, started: sync.Atomic[Bool], after: sync.Atomic[Bool]) {
+    cutBefore(what, things.full)
     started.store(true)
     for not tasks.cancelled() {}
     does(what, things, after)
@@ -148,6 +229,22 @@ fn main() {
         _ = fs.remove(folder, recursive: true)
     }
     let path = "{folder}/kept"
+    let actor = executor.actor(0, 4, counts) ?? panic("no actor")
+    let heard = sync.Mutex(Array[String]())
+    var app = http.App()
+    app.websocket(
+        "/take",
+        (_, socket) {
+            for message in socket {
+                match message {
+                    ok(http.Message.Text(text)) => heard.update(all => all.push(text))
+                    _ => {}
+                }
+            }
+        },
+    )
+    let server = app.start(0) ?? panic("no server")
+    let socket = http.WebSocket.connect("ws://{server.address()}/take") ?? panic("no socket")
     for what in [
         "a print",
         "a log",
@@ -156,6 +253,12 @@ fn main() {
         "JSON to a stream",
         "JSON of a text",
         "MessagePack",
+        "JSON by its values",
+        "CSV",
+        "tries",
+        "after a defer cut by a deadline",
+        "after a defer cut by a recover",
+        "a WebSocket with room",
         "a pipe with room",
         "a connection with room",
         "a loop that writes and asks",
@@ -163,6 +266,7 @@ fn main() {
         "a full pipe in a helper",
         "a full pipe in a helper's defer",
         "JSON to a full pipe",
+        "JSON by its values to a full pipe",
         "a full connection",
         "a read",
         "a pipe's read",
@@ -189,13 +293,31 @@ fn main() {
         let lock = sync.Mutex(0)
         cancelled(
             what,
-            Things { path, memory, listener, stream, answered, piped, roomy, full, queue, lock },
+            Things {
+                path
+                memory
+                listener
+                stream
+                answered
+                piped
+                roomy
+                full
+                queue
+                lock
+                permits: sync.Semaphore(1)
+                actor: actor.reference()
+                socket
+            },
         )
         let kept = if what == "a file" { fs.readText(path) ?? "" } else { memory.text() ?? "" }
         for line in kept.lines() {
             console.println("  {line}")
         }
     }
+    // The handler heard all there was once the server has stopped.
+    _ = socket.close()
+    server.stop()
+    console.println("by the WebSocket: {heard.get()}")
     // A print waits only in a stream of the program's own.
     let (full, _unread) = io.pipe(capacity: 4)
     _ = full.write("full")
@@ -236,6 +358,22 @@ fn prints(started: sync.Atomic[Bool], after: sync.Atomic[Bool]) {
 // expect-stdout:   [1,2]
 // expect-stdout: MessagePack: goes on
 // expect-stdout:   [1, 2]
+// expect-stdout: JSON by its values: goes on
+// expect-stdout:   [1]
+// expect-stdout: CSV: goes on
+// expect-stdout:   one,"1,5"
+// expect-stdout:   two,"a ""quote"""
+// expect-stdout: tries: goes on
+// expect-stdout:   one
+// expect-stdout:   two
+// expect-stdout:   a permit, sent, changed
+// expect-stdout: after a defer cut by a deadline: goes on
+// expect-stdout:   one
+// expect-stdout:   two
+// expect-stdout: after a defer cut by a recover: goes on
+// expect-stdout:   one
+// expect-stdout:   two
+// expect-stdout: a WebSocket with room: goes on
 // expect-stdout: a pipe with room: goes on
 // expect-stdout: a connection with room: goes on
 // expect-stdout: a loop that writes and asks: stops
@@ -243,6 +381,7 @@ fn prints(started: sync.Atomic[Bool], after: sync.Atomic[Bool]) {
 // expect-stdout: a full pipe in a helper: stops
 // expect-stdout: a full pipe in a helper's defer: stops
 // expect-stdout: JSON to a full pipe: stops
+// expect-stdout: JSON by its values to a full pipe: stops
 // expect-stdout: a full connection: stops
 // expect-stdout: a read: stops
 // expect-stdout: a pipe's read: stops
@@ -251,6 +390,7 @@ fn prints(started: sync.Atomic[Bool], after: sync.Atomic[Bool]) {
 // expect-stdout: a connect: stops
 // expect-stdout: a receive: stops
 // expect-stdout: a lock: stops
+// expect-stdout: by the WebSocket: [one, two]
 // expect-stdout: a print to a full pipe: stops
 // expect-no-replay: a recorded run has one worker, which the computation keeps from the task that cancels it
 // expect-no-schedule: an order has one worker, which the computation keeps from the task that cancels it

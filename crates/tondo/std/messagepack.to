@@ -16,6 +16,7 @@
 
 import std.internal.codec as packcodec
 import std.internal.msgpack as packnative
+import std.internal.tasks as tasksNative
 import std.io as packio
 import std.json as packjson
 import std.serialization
@@ -454,6 +455,7 @@ pub fn Writer.flush(self): !MessagePackError {
         panic("MessagePack cannot be written: {failure}")
     }
     let problem = packnative.flush(self.native)
+    tasksNative.cutCheckpoint()
     if problem.length() > 0 {
         fail MessagePackError {
             kind: serialization.ErrorKind.Io

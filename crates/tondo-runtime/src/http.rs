@@ -1193,7 +1193,8 @@ pub unsafe extern "C" fn tondo_rt_http_ws_connect(
 }
 
 /// Sends a text or, with `binary`, a binary message; the error, or an
-/// empty string.
+/// empty string. Tried where the task is, so that a cancelled one sends what
+/// there is room for, as the write of a connection does (11.15).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_http_ws_send(
     socket: *mut NativeObject,
@@ -1211,7 +1212,7 @@ pub unsafe extern "C" fn tondo_rt_http_ws_send(
     } else {
         Frame::Text(text(message).into())
     };
-    match wait(async move { sink.lock().await.send(frame).await }) {
+    match super::io::wait_for(async move { sink.lock().await.send(frame).await }) {
         Some(Ok(())) => crate::strings::str_in(region, b""),
         Some(Err(error)) => crate::strings::str_in(region, error.to_string().as_bytes()),
         None if super::panics::unwinds() => std::ptr::null_mut(),
@@ -1293,7 +1294,7 @@ pub extern "C" fn tondo_rt_http_ws_close(socket: *mut NativeObject, region: *mut
         return crate::strings::str_in(region, b"");
     };
     let stopping = super::server::stopping(socket);
-    let closed = wait(async move {
+    let closed = super::io::wait_for(async move {
         let mut sink = sink.lock().await;
         if stopping {
             use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};

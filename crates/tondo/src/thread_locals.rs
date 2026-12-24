@@ -1878,7 +1878,7 @@ mod tests {
         }
     }
 
-    /// `hir::STOP_AT_EACH_CALL`, `hir::STOP_WHEN_CUT` and `StdFn::stops` name
+    /// `hir::STOP_AT_EACH_CALL`, `STOP_WHEN_CUT`, `STOP_IN_STD` and `StdFn::stops` name
     /// the functions of the runtime after which a cancelled task stops, and
     /// lets go of what a cut wait gave (language 11.15). The machine code of this `tondo`'s runtime, and of the
     /// others', says which: those that reach a wait that a cancel ends, or code
@@ -2005,17 +2005,16 @@ mod tests {
         let found: BTreeMap<&str, &str> =
             waiting.iter().filter_map(|f| Some((native(f)?.symbol, f.as_str()))).collect();
         let way = |symbol: &str| path_to(found[symbol], &callees, &waiting, &returning, wait_or_program).join(" → ");
-        let both: Vec<_> =
-            crate::hir::STOP_AT_EACH_CALL.iter().filter(|s| crate::hir::STOP_WHEN_CUT.contains(s)).collect();
-        assert!(both.is_empty(), "in both lists: {both:?}");
-        let named = BTreeSet::from_iter(crate::hir::STOP_AT_EACH_CALL.iter().chain(crate::hir::STOP_WHEN_CUT).copied());
+        let lists = [crate::hir::STOP_AT_EACH_CALL, crate::hir::STOP_WHEN_CUT, crate::hir::STOP_IN_STD].concat();
+        let named = BTreeSet::from_iter(lists.iter().copied());
+        assert_eq!(named.len(), lists.len(), "a native is in two of the lists");
         let missing: Vec<String> = found.keys().filter(|s| !named.contains(*s)).map(|s| way(s)).collect();
         let idle: Vec<&&str> = named.iter().filter(|s| !found.contains_key(**s)).collect();
         assert!(
             missing.is_empty() && idle.is_empty(),
             "in the runtime of {target}, natives whose wait a cancel ends and neither `hir::STOP_AT_EACH_CALL`, for \
              one that brings something or takes a turn, nor `hir::STOP_WHEN_CUT`, for one that only gives something \
-             out, names:\n{}\nnatives they name that never wait, whose check costs for nothing: {idle:?}",
+             out, nor `hir::STOP_IN_STD`, for one after which the library asks, names:\n{}\nnatives they name that never wait, whose check costs for nothing: {idle:?}",
             missing.join("\n")
         );
         // The functions that are no native's, which a list names one by one.

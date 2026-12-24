@@ -293,7 +293,7 @@ pub(crate) fn may_give_unwinding(rvalue: &Rvalue) -> bool {
     use hir::{Callee, StdFn};
     match rvalue {
         Rvalue::Call(Callee::Std(StdFn::ContextField(..)), _) => false,
-        Rvalue::Call(Callee::Std(function), _) => function.stops() != hir::Stops::Never,
+        Rvalue::Call(Callee::Std(function), _) => function.may_wait(),
         _ => false,
     }
 }
@@ -1188,7 +1188,7 @@ pub(crate) fn rethrower(
             Rethrower::Select => matches!(rvalue, Some(Rvalue::Select(..))),
             Rethrower::Waiting => match rvalue {
                 Some(Rvalue::TaskOp(op, ..)) => op.waits(),
-                Some(Rvalue::Call(hir::Callee::Std(function), _)) => function.stops() != hir::Stops::Never,
+                Some(Rvalue::Call(hir::Callee::Std(function), _)) => function.may_wait(),
                 _ => false,
             },
         };

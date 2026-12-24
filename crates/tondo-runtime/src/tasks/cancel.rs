@@ -149,10 +149,12 @@ pub(super) fn in_cleanup(task: Option<&Task>) -> bool {
 /// The `defer` ended, however it did: the code that ran it goes on. The wait
 /// that the cancel ended in it, as that of a `close`, was the function's too:
 /// outside of any other `defer`, the task stops as that one returns, also when
-/// it only gives something out (`tondo_rt_cancelled_in_wait`).
+/// it only gives something out (`tondo_rt_cancelled_in_wait`). What a passed
+/// deadline or the panic of a `recover`'s task cut is over with the `within` or
+/// the `recover`: that mark does not reach a cancel that comes later.
 pub(crate) fn defer_ends() {
     if let Some(task) = unsafe { current().as_mut() } {
-        let cut = task.is_cut();
+        let cut = task.is_cut() && task.cancelled.load(Ordering::Acquire);
         task.deferring = task.deferring.saturating_sub(1);
         task.cut >>= 1;
         task.cut |= u64::from(cut && task.deferring == 0);

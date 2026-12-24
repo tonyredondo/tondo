@@ -18885,15 +18885,37 @@ print asks only in a program that puts a stream of its own in the console's
 place, as no other print waits for something that a cancel ends: a program
 that only prints has no check.
 
+A call that only tries, `tryAcquire`, `tryUpdate` and `trySend`, never waits:
+it neither stops the task nor marks it, and answers by what is there in a
+cancelled task too, where it said before that there was no permit.
+
+What a passed deadline or the panic of a `recover`'s task cut leaves no mark
+past the `within` or the `recover`. A WebSocket's messages and its `close` are
+tried where the task is before it waits, as the writes of a connection are: on
+a thread of the runtime's they always waited, and a cancel cut them though
+there was room. A response with a file does wait, for the thread that opens
+the file.
+
 The natives are in two lists by that meaning, `hir::STOP_AT_EACH_CALL` and
-`hir::STOP_WHEN_CUT`. The functions of JSON and MessagePack are all in the
-second, as they are the same over a text and over a stream; `decodeFrom` and
-`values`, which read a stream, stop the task at each call themselves. A
-statement of SQLite is in the first, as those of the other databases read
-their answer. The lists are held to the runtime's machine code both ways
+`hir::STOP_WHEN_CUT`. A statement of SQLite is in the first, as those of the
+other databases read their answer. Those of JSON and MessagePack are in a third,
+`hir::STOP_IN_STD`: they are the same over a text and over a stream, and a check
+after each, for the stream's sake, made the code that writes a value to memory
+over twice as long, at 4% to 7% more instructions. A writer whose wait was cut
+writes nothing more, so `encodeTo`, `finish` and `flush` ask once at their end,
+and a task that writes value by value to a stream goes on, writing nothing, to
+one of them or to its next call that stops it. `decodeFrom` and `values`, which
+read a stream, stop the task at each call.
+
+After a function value a task may stop though it does not wait, as nothing says
+which it is. A record of CSV is written without one, so that a cancelled
+computation saves its rows; a template is one, whose data may show itself by
+code of the program, and `Template.write` may stop the task.
+
+The lists are held to the runtime's machine code both ways
 (`the_functions_a_cancel_ends_are_those_named`): a native that reaches
 `Wait::block`, code of the program or a call through a pointer that may wait
-must be in one of the two, and one that does not in neither, as its check
+must be in one of them, and one that does not in none, as its check
 would cost for nothing. The wait and not the switch of tasks, by which the
 list of modules was held before: a native that waits for a thread of the host,
 as every operation on a file does, is not ended by a cancel. The functions

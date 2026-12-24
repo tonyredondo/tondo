@@ -2773,13 +2773,20 @@ impl<'a> Checker<'a> {
                     | StdModule::InternalTasks),
                 )),
             ) => {
-                // `checkpoint()`, which compiled code checks in place (11.15).
-                if module == StdModule::InternalTasks && *member == "checkpoint" {
+                // `checkpoint()`, which compiled code checks in place (11.15),
+                // and `cutCheckpoint()`, only a check.
+                if module == StdModule::InternalTasks
+                    && let Some(point) = match *member {
+                        "checkpoint" => Some(StdFn::Checkpoint),
+                        "cutCheckpoint" => Some(StdFn::CutCheckpoint),
+                        _ => None,
+                    }
+                {
                     if !args.is_empty() {
                         return self.arity_error(span, 0, args.len());
                     }
                     return Self::mk(
-                        hir::ExprKind::Call(hir::Callee::Std(StdFn::Checkpoint), Vec::new(), Vec::new()),
+                        hir::ExprKind::Call(hir::Callee::Std(point), Vec::new(), Vec::new()),
                         Ty::UNIT,
                         span,
                     );

@@ -248,16 +248,20 @@ pub fn formatRecords(entries: Array[Map[String, String]], separator: Char = ',')
     format(table, separator)
 }
 
+/// The line of a record, with no function value: after one a cancelled task
+/// may stop, and it writes whole rows.
 fn csvLine(fields: Array[String], separator: Char): String {
-    let quoted = (field: String) {
+    let between = "{separator}"
+    var quoted: Array[String] = []
+    for field in fields {
         let special =
-            field.contains("{separator}") or
+            field.contains(between) or
                 field.contains("\"") or
                 field.contains("\n") or
                 field.contains("\r")
-        if special { "\"{field.replace("\"", "\"\"")}\"" } else { field }
+        quoted.push(if special { "\"{field.replace("\"", "\"\"")}\"" } else { field })
     }
-    fields.map(quoted).join("{separator}")
+    quoted.join(between)
 }
 
 /// An error, which reflection shows as its message, so a method that fails
