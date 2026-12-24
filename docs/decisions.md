@@ -17848,3 +17848,34 @@ ends among them is not seen, and is left out as before.
 The counts of the rows that start threads are higher than those of a `tondo`
 before this, and than the table's, for the work that was left out and not for
 new work.
+
+## CI does not test the same commit twice
+
+A series of commits is tested whole on its branch, by `gh workflow run CI
+--ref <branch>`, and then the same commit goes to main, where every job ran
+again: some 1,050 minutes of jobs, 266 of them on macOS, of which an account
+runs five at once, for 102 minutes on the clock.
+
+The job `tested` now looks, on a push, for the last run that somebody started
+on that commit. When it passed at its first attempt with every one of its
+jobs, `test`, `musl` and `one-core` do not run on main: some 870 of those
+minutes, and all of macOS but 39 of the packs'. In any doubt they run: an
+answer the API does not give, a job skipped, a second attempt, a later run
+that was red. The run of a pull request does not count, as it tests a merge,
+which is another tree.
+
+- What a branch's run cannot give always runs: the packs, which only a push
+  signs, and `floor` over them; the extension; the builds' times, against
+  main before the push where a branch has its last commit's parent; and
+  `targets`, which alone keeps the runtimes it builds across.
+- A cache written on a branch is not seen from others, only main's is. A job
+  whose cargo cache the branch had to write, and main still lacks, runs on
+  main to write it: after a change to `Cargo.lock`, or once GitHub let go of
+  it, as main's caches hold about the 10 GB there are.
+- Lost with it: a second chance to see a rare failure. Of the last six pushes
+  to main whose commit had passed on its branch, four were red there, each by
+  a test that fails now and then. Accepted, as chance on every push is a poor
+  way to look for them, which holds up the next series each time: the Nightly
+  does it on purpose, with its seeds, orders and stalls. It runs the tests of
+  the workspace on neither musl nor a Mac, so there only the branch's run is
+  left.

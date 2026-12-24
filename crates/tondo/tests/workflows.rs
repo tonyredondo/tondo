@@ -4,7 +4,9 @@
 //! The version stands beside the commit in a comment, for whoever updates
 //! it. The keys that sign `tondo` go to the signing alone, not to a build,
 //! which runs the code of every dependency, and the token of every job reads
-//! the tree and no more.
+//! the tree and no more. And which jobs a push to main leaves out.
+
+mod common;
 
 use std::path::{Path, PathBuf};
 
@@ -280,4 +282,143 @@ fn a_function_calls_what_its_lines_name() {
     let source = "fn all(paths: u8) {\n}\n\n#[test]\nfn one() {\n    all(1);\n    all(2);\n}\n\n\
                   fn two() {\n    // all(1)\n}\n\nfn three() {\n    if x { all(3) }\n}\n";
     assert_eq!(callers(source, "all"), ["one", "three"]);
+}
+
+/// The jobs of a workflow, each with its lines.
+fn jobs(text: &str) -> Vec<(&str, Vec<&str>)> {
+    let mut found: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in text.lines().skip_while(|line| *line != "jobs:").skip(1) {
+        match (depth(line), line.trim().strip_suffix(':')) {
+            (Some(2), Some(job)) => found.push((job, Vec::new())),
+            (Some(_), _) => found.last_mut().unwrap().1.push(line),
+            (None, _) => {}
+        }
+    }
+    found
+}
+
+/// A push to main leaves out the jobs that `tested.sh` says passed on its
+/// branch, and those alone: each asks for its own answer, runs when there is
+/// none, and no other job has a condition, or what main needs would not come.
+#[test]
+fn only_the_jobs_that_tested_names_are_left_out() {
+    let github = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github");
+    let script = std::fs::read_to_string(github.join("scripts/tested.sh")).unwrap();
+    let named = script.lines().find_map(|line| line.strip_prefix("for job in ")?.strip_suffix("; do")).unwrap();
+    let mut named: Vec<&str> = named.split(' ').collect();
+    let workflow = std::fs::read_to_string(github.join("workflows/ci.yml")).unwrap();
+    let mut left_out = Vec::new();
+    for (job, lines) in jobs(&workflow) {
+        let has = |text: &str| lines.contains(&text);
+        let condition = lines.iter().find(|line| line.starts_with("    if:"));
+        let given = format!("    if: ${{{{ !cancelled() && needs.tested.outputs.{job} != 'passed' }}}}");
+        if condition.is_some_and(|condition| *condition == given) && has("    needs: tested") {
+            left_out.push(job);
+            continue;
+        }
+        assert!(condition.is_none() && !has("    needs: tested"), "{job}: write `needs: tested` and `{given}`");
+        if job == "tested" {
+            assert!(has("    continue-on-error: true"), "a failure of `tested` is not one of the run");
+            for job in &named {
+                let output = format!("      {job}: ${{{{ steps.tested.outputs.{job} }}}}");
+                assert!(has(&output), "the outputs of `tested`: write `{output}`");
+            }
+        }
+    }
+    named.sort();
+    left_out.sort();
+    assert_eq!(left_out, named, "the jobs of ci.yml that ask `tested`, and those that tested.sh names");
+}
+
+/// `tested.sh` against a `gh` that gives what the API would: a job is left
+/// out only when the last run of the commit on its branch passed whole at its
+/// first attempt, and main holds the caches the job wrote there.
+#[test]
+fn a_push_leaves_out_only_what_passed_on_its_branch() {
+    // Where the tests run in a container it may be missing; CI's have it.
+    if !common::command("jq").arg("--version").output().is_ok_and(|output| output.status.success()) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tested");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // An answer that is not there is one the API refused.
+    common::script(
+        &dir.join("gh"),
+        "#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 1\ncase \"$*\" in\n\
+         *workflows/ci.yml/runs*event=workflow_dispatch*head_sha=abc*) cat runs ;;\n\
+         *runs/7/attempts/1/jobs*) cat jobs ;;\n\
+         *caches*ref=refs/heads/main*key=v0-rust-musl-*) cat main ;;\n\
+         *caches*ref=refs/heads/stab/x*key=v0-rust-musl-*) cat branch ;;\n\
+         *caches*) echo '{\"total_count\":0,\"actions_caches\":[]}' ;;\n\
+         *) exit 1 ;;\nesac\n",
+    );
+    let run = |id: u32, conclusion: &str, attempt: u32| {
+        format!(
+            "{{\"id\":{id},\"head_sha\":\"abc\",\"head_branch\":\"stab/x\",\"event\":\"workflow_dispatch\",\
+             \"head_repository\":{{\"full_name\":\"o/r\"}},\"status\":\"completed\",\
+             \"conclusion\":\"{conclusion}\",\"run_attempt\":{attempt}}}"
+        )
+    };
+    let runs = |runs: &[String]| format!("{{\"workflow_runs\":[{}]}}", runs.join(","));
+    let jobs = |total: usize, conclusions: &[&str]| {
+        let each: Vec<String> = conclusions.iter().map(|c| format!("{{\"conclusion\":\"{c}\"}}")).collect();
+        format!("{{\"total_count\":{total},\"jobs\":[{}]}}", each.join(","))
+    };
+    let caches = |keys: &[&str]| {
+        let each: Vec<String> = keys.iter().map(|key| format!("{{\"key\":\"{key}\"}}")).collect();
+        format!("{{\"total_count\":{},\"actions_caches\":[{}]}}", keys.len(), each.join(","))
+    };
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/scripts/tested.sh");
+    let left_out = |event: &str, answers: [&str; 4]| {
+        for (name, answer) in ["runs", "jobs", "branch", "main"].iter().zip(answers) {
+            let _ = std::fs::remove_file(dir.join(name));
+            if !answer.is_empty() {
+                std::fs::write(dir.join(name), answer).unwrap();
+            }
+        }
+        std::fs::write(dir.join("output"), "").unwrap();
+        let output = common::command("sh")
+            .arg(&script)
+            .env("PATH", &path)
+            .env("GITHUB_EVENT_NAME", event)
+            .env("GITHUB_SHA", "abc")
+            .env("GITHUB_REPOSITORY", "o/r")
+            .env("GITHUB_SERVER_URL", "https://github.com")
+            .env("GITHUB_OUTPUT", dir.join("output"))
+            .env_remove("GITHUB_STEP_SUMMARY")
+            .output()
+            .unwrap();
+        // It ends well, or the push would be red for it.
+        assert!(output.status.success(), "{output:?}");
+        std::fs::read_to_string(dir.join("output")).unwrap()
+    };
+    let all = "test=passed\nmusl=passed\none-core=passed\n";
+    let (green, whole) = (runs(&[run(7, "success", 1)]), jobs(2, &["success", "success"]));
+    let (none, one) = (caches(&[]), caches(&["v0-rust-musl-a"]));
+    assert_eq!(left_out("push", [&green, &whole, &none, &none]), all);
+    // The cache the branch wrote is main's too by now, or main has another.
+    assert_eq!(left_out("push", [&green, &whole, &one, &one]), all);
+    let but_musl = "test=passed\none-core=passed\n";
+    assert_eq!(left_out("push", [&green, &whole, &one, &caches(&["v0-rust-musl-b"])]), but_musl);
+    assert_eq!(left_out("push", [&green, &whole, &none, ""]), but_musl);
+    for (why, event, given, listed) in [
+        ("a pull request", "pull_request", green.clone(), whole.clone()),
+        ("no run", "push", runs(&[]), whole.clone()),
+        ("a red run", "push", runs(&[run(7, "failure", 1)]), whole.clone()),
+        ("green at its second attempt", "push", runs(&[run(7, "success", 2)]), whole.clone()),
+        ("a later run that was red", "push", runs(&[run(7, "success", 1), run(8, "failure", 1)]), whole.clone()),
+        ("another commit", "push", green.replace("abc", "abd"), whole.clone()),
+        ("another repository", "push", green.replace("o/r", "p/r"), whole.clone()),
+        ("a run that goes on", "push", green.replace("completed", "in_progress"), whole.clone()),
+        ("a job skipped", "push", green.clone(), jobs(2, &["success", "skipped"])),
+        ("a list that is not whole", "push", green.clone(), jobs(3, &["success", "success"])),
+        ("no job", "push", green.clone(), jobs(0, &[])),
+        ("no answer on the runs", "push", String::new(), whole.clone()),
+        ("no answer on the jobs", "push", green.clone(), String::new()),
+        ("an answer that is not JSON", "push", "<html>".into(), whole.clone()),
+    ] {
+        assert_eq!(left_out(event, [&given, &listed, &none, &none]), "", "{why}: every job runs");
+    }
 }

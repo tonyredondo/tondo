@@ -19,9 +19,37 @@ permissions:
 
 # The tests of each platform, and beside them the `tondo` built for each,
 # packed as an artifact: dist/tondo-<target>.tar.gz. dist/install.sh takes
-# a pack only from a run of main where every job passed.
+# a pack only from a run of main where every job passed, those that `tested`
+# leaves out in the run of the same commit on its branch.
 jobs:
+  # Which jobs passed already on the commit of a push to main, in its branch's
+  # run. Those that always run give what that run cannot: the packs, signed on
+  # a push alone, and the extension, which dist/install.sh and `tondo setup`
+  # take from a run of main; the builds' times beside those of main before the
+  # push, with the `tondo` kept for the next; and the caches of the runtime,
+  # as a branch's are its own. When this fails, every job runs.
+  tested:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      # To read the branch's run, its jobs and the caches.
+      actions: read
+    outputs:
+      test: ${{ steps.tested.outputs.test }}
+      musl: ${{ steps.tested.outputs.musl }}
+      one-core: ${{ steps.tested.outputs.one-core }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - id: tested
+        run: .github/scripts/tested.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   test:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.test != 'passed' }}
     name: test (${{ matrix.target }}, ${{ matrix.run }})
     strategy:
       fail-fast: false
@@ -316,6 +344,8 @@ jobs:
   # cargo builds in the checkout's target and downloads to the host's
   # ~/.cargo.
   musl:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.musl != 'passed' }}
     name: musl (${{ matrix.target }}, ${{ matrix.run }})
     strategy:
       fail-fast: false
@@ -452,6 +482,8 @@ jobs:
   # On one core a task that keeps its worker stops the others, which a runner
   # with more does not show.
   one-core:
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.one-core != 'passed' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
