@@ -283,7 +283,7 @@ pub unsafe extern "C" fn tondo_rt_test_members(members: *const Member, count: us
         // the rest of the plan.
         if dirty {
             crate::flush_stdout();
-            std::process::exit(0);
+            crate::tasks::exit(0);
         }
     }
     if suite != 0 {

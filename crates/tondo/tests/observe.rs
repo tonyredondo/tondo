@@ -3074,6 +3074,41 @@ fn piped(name: &str, source: &str, given: &[(&str, &Path)]) -> std::process::Chi
         .unwrap()
 }
 
+/// A task that ends the process holds up no stop of the world while C's
+/// `exit` runs what is to run then: a dump of the program finds it stopped,
+/// where the tools and the end waited for each other for good. The handler
+/// here waits until the test lets it go.
+#[test]
+fn a_program_that_ends_holds_up_no_stop() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let source = "import std.ffi\nimport std.process\nimport std.time\n\n\
+                  extern fn system(command: ffi.CString): ffi.CInt\n\n\
+                  extern fn __cxa_atexit(\n    function: extern fn(ffi.CString): ffi.CInt,\n    \
+                  argument: ffi.CString,\n    image: Pointer[ffi.Void]?,\n): ffi.CInt\n\n\
+                  fn leaves() {\n    process.exit(3)\n}\n\nfn main() {\n    unsafe {\n        \
+                  _ = __cxa_atexit(system, ffi.toCString(\"echo > leaving; read _ < go\"), none)\n    }\n    \
+                  spawn detached leaves()\n    time.sleep(time.hours(1))\n}\n";
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ends-late");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let go = dir.join("go");
+    let path = std::ffi::CString::new(go.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    let child = piped("ends-late", source, &[("TONDO_DIAGNOSTICS", Path::new("1"))]);
+    let child = Started::new(child);
+    until("the end of the program", || dir.join("leaving").exists().then_some(()));
+    let dump = dir.join("dump.json");
+    let args = ["dump", &child.id().to_string(), "--output", dump.to_str().unwrap()];
+    let dumped = common::command(env!("CARGO_BIN_EXE_tondo")).args(args).output().unwrap();
+    std::fs::write(&go, "\n").unwrap();
+    assert!(dumped.status.success(), "{dumped:?}");
+    let dump: Value = serde_json::from_slice(&std::fs::read(&dump).unwrap()).unwrap();
+    assert_eq!(dump["stopped"], true);
+    assert_eq!(common::ended(child.take(), "a program that ends").status.code(), Some(3));
+}
+
 /// A cleanup that writes where nobody reads waits with the output held, and
 /// does not keep a program whose panic ends it past its time.
 #[test]

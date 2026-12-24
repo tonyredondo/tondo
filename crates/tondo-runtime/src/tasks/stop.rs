@@ -232,6 +232,14 @@ pub(crate) fn go_on_here() {
     }
 }
 
+/// Ends the process with `status`, out of Tondo code for good: what runs at
+/// its end waits for others, as for a dump being written or for the tools'
+/// lock, whose holder may wait in its turn for the world to stop.
+pub(crate) fn exit(status: i32) -> ! {
+    pause_here(crate::trace::frame_pointer());
+    std::process::exit(status)
+}
+
 /// Where a line of a debug build lets a stop of the world, as a dump's or
 /// the collector's, take its thread: a loop that calls nothing stops at
 /// its next line.

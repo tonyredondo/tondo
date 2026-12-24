@@ -71,7 +71,7 @@ pub(crate) fn end_all(status: i32) -> ! {
         flush_stdout();
         crate::terminal::give_back();
         crate::process::cancel_live();
-        std::process::exit(status)
+        exit(status)
     }
     unsafe {
         let join = (*me).join;
@@ -182,7 +182,7 @@ fn watch(status: i32, own: Option<&'static graces::Word>, from: Instant) {
     crate::terminal::give_back();
     crate::process::cancel_live();
     let ending = ENDING.load(Ordering::SeqCst);
-    std::process::exit(if ending == usize::MAX { status } else { ending as i32 })
+    exit(if ending == usize::MAX { status } else { ending as i32 })
 }
 
 /// Delivers the output that is left, for no longer than `LEAST`: a cleanup may

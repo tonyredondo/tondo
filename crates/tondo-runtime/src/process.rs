@@ -1511,7 +1511,7 @@ pub unsafe extern "C" fn tondo_rt_process_exec(plan: *mut PlanObject, _out: *mut
 pub extern "C" fn tondo_rt_process_exit(code: i64) -> ! {
     super::terminal::give_back();
     let _ = super::finish_stdout();
-    std::process::exit(code as i32)
+    super::tasks::exit(code as i32)
 }
 
 /// A `ProcessError` in words, with the code of `Failed`.
