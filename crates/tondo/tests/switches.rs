@@ -29,6 +29,7 @@ fn no_address_of_a_thread_local_outlives_a_switch() {
     assert!(found["reading"].as_u64().unwrap() > 0 && found["switching"].as_u64().unwrap() > 0, "{found}");
     if !output.status.success() || data["ok"] != true {
         let text = run(false);
-        panic!("{}{}", String::from_utf8_lossy(&text.stdout), String::from_utf8_lossy(&text.stderr));
+        let ships = common::with_the_runtime_that_ships("switches", "no_address_of_a_thread_local_outlives_a_switch");
+        panic!("{}{}{ships}", String::from_utf8_lossy(&text.stdout), String::from_utf8_lossy(&text.stderr));
     }
 }

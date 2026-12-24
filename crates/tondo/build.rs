@@ -167,6 +167,8 @@ fn build_runtime(runtime: &Path, root: &Path, target: &str, inputs: u64) -> (Pat
     // runs as the real one but is not measured or shipped.
     println!("cargo:rerun-if-env-changed=TONDO_RUNTIME_FAST");
     let fast = env::var_os("TONDO_RUNTIME_FAST").is_some_and(|value| value == "1");
+    // For the tests that hold only the runtime that ships.
+    println!("cargo:rustc-env=TONDO_RUNTIME_IS_FAST={fast}");
     // `TONDO_RUNTIME_COVERAGE=1`, to measure what of the runtime the tests
     // of the toolchain run: each program it links writes where its
     // `LLVM_PROFILE_FILE` says (docs/refactor.md, phase 0.1).

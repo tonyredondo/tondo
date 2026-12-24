@@ -41,6 +41,19 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     command
 }
 
+/// What `test`, of the file `file`, which reads the runtime's machine code,
+/// adds as it fails: that this `tondo` links the runtime that is compiled fast,
+/// which inlines otherwise, and how to run it with the one that ships.
+pub fn with_the_runtime_that_ships(file: &str, test: &str) -> String {
+    match env!("TONDO_RUNTIME_IS_FAST") {
+        "true" => format!(
+            "\nthis `tondo` links the runtime of `TONDO_RUNTIME_FAST=1`, and the test holds the one that ships: \
+             `env -u TONDO_RUNTIME_FAST cargo test -p tondo --test {file} {test}`"
+        ),
+        _ => String::new(),
+    }
+}
+
 /// Writes at `path` a script that a test then runs. A child writes it, so that
 /// this process never has it open: one that another thread starts meanwhile
 /// would hold that descriptor until it runs its own program, and the script

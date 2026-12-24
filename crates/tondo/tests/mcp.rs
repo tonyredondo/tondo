@@ -988,7 +988,8 @@ fn says_what_a_release_build_makes_of_the_code() {
     assert!(text.contains("main.to:6  total += values[i]") && text.contains("IR after:"), "{text}");
     // The runtime's thread-locals, as switches.rs holds them.
     let (checked, text) = agent.call("asm", json!({ "runtime": true, "thread_locals": true }));
-    assert!(checked["ok"] == true && checked["thread_locals"]["functions"].as_u64() > Some(1000), "{checked}");
+    let ships = common::with_the_runtime_that_ships("mcp", "says_what_a_release_build_makes_of_the_code");
+    assert!(checked["ok"] == true && checked["thread_locals"]["functions"].as_u64() > Some(1000), "{checked}{ships}");
     assert!(text.contains("no address of a thread-local outlives"), "{text}");
     for arguments in
         [json!({ "thread_locals": true }), json!({ "runtime": true, "thread_locals": true, "function": "sum" })]

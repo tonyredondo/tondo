@@ -98,7 +98,11 @@ specifications in `spec/` define what Tondo is.
 
 While working on a feature, `TONDO_RUNTIME_FAST=1` in the environment of
 `cargo` compiles a change to the runtime in about half the time. Leave it
-out for the final check below, which is the build that ships.
+out for the final check below, which is the build that ships. Two tests read
+the runtime's machine code and hold only the one that ships, as the fast one
+inlines otherwise: `no_address_of_a_thread_local_outlives_a_switch` of
+`switches` and `says_what_a_release_build_makes_of_the_code` of `mcp`. With
+the fast one they fail, and say how to run them with the other.
 
 The runtime is built in `target/tondo-runtime`, under a key of what makes
 it (`crates/tondo/build.rs`): every way of compiling `tondo` takes it from
