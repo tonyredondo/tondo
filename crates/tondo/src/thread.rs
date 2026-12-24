@@ -459,6 +459,13 @@ fn fold(body: &mut Body, types: &Types, changing: &[bool], followed: &[bool]) ->
 /// and is read through it: read as the local it came from, nothing would say
 /// that `local` still holds it, and `moves` would hand its count to a copy
 /// of it that lets go of the value before the read.
+///
+/// A `retain` says that `local` has a count of its own, and not that what it
+/// was made of has one: the parameter of a call opened here may be a bare copy
+/// of a part of the caller's value (`bind` in inline.rs), which nothing says
+/// when that value goes. No such component is read after it, as `elide` does
+/// not move a variant that a `retain` follows into a binding: it is known only
+/// in the statement that makes it.
 fn kept_apart(
     statements: &[Statement],
     local: Local,
