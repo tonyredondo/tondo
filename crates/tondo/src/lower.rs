@@ -1628,8 +1628,26 @@ impl Builder<'_> {
         }
     }
 
-    /// Counts the copy just made at `place`.
+    /// Counts the copy just made at `place`, a second owner of its value.
     fn retain(&mut self, place: Place) {
+        self.shareable(self.place_ty(&place));
+        self.count(place);
+    }
+
+    /// A value whose type is not `Copy` has one owner, who closes a channel
+    /// or waits for a task as it lets go of it: what it goes to takes it from
+    /// where it was, and never beside it. But for the functions that make a
+    /// value of a type's new shape (`live::migrate`): the reload lets go of
+    /// the old one as it has the new.
+    fn shareable(&self, ty: Ty) {
+        debug_assert!(
+            self.types.is_copy(ty) || self.function.name.starts_with("migrate "),
+            "the lowering gives a `{}` a second owner",
+            self.types.display(ty)
+        );
+    }
+
+    fn count(&mut self, place: Place) {
         if place.path.is_empty() {
             self.copies.insert(place.local);
         }
@@ -1679,7 +1697,7 @@ impl Builder<'_> {
                 Some(variant) => place.variant_field(variant, index),
                 None => place.field(index),
             };
-            self.push(Statement::Retain(component));
+            self.retain(component);
         }
         self.own(local);
         Operand::local(local)
@@ -1769,6 +1787,21 @@ impl Builder<'_> {
         let next = self.new_block();
         self.terminate(Terminator::Branch(matched, next, fail));
         self.switch_to(next);
+    }
+
+    /// Evaluates a value into its binding, which owns it. One that names what
+    /// a call is `lent` counts a place it stays in, `Copy` or not.
+    fn bind_value(&mut self, id: LocalId, value: &hir::Expr, lent: bool) -> Local {
+        let value = self.expr(value);
+        let local = self.bind(id);
+        let stays = matches!(&value, Operand::Copy(place) if !place.path.is_empty() || !self.owned(place.local));
+        if lent && stays && self.needs_drop(self.locals[local.0 as usize]) {
+            self.assign(Place::local(local), Rvalue::Use(value), Span::default());
+            self.count(Place::local(local));
+        } else {
+            self.store(Place::local(local), value, Span::default());
+        }
+        local
     }
 
     /// Binds a pattern that every value matches, whose bindings take the
@@ -2256,11 +2289,9 @@ impl Builder<'_> {
             self.scopes.push(Vec::new());
             for at in lets {
                 match self.lets.get(at).cloned() {
-                    Some(hir::Stmt::Let(id, value) | hir::Stmt::Observe(id, value)) => self.in_frame(|b| {
-                        let value = b.expr(&value);
-                        let local = b.bind(id);
-                        b.store(Place::local(local), value, Span::default());
-                    }),
+                    Some(ref made @ (hir::Stmt::Let(id, ref value) | hir::Stmt::Observe(id, ref value))) => {
+                        self.in_frame(|b| b.bind_value(id, value, matches!(made, hir::Stmt::Observe(..))));
+                    }
                     Some(hir::Stmt::Destructure(pattern, value)) => self.in_frame(|b| {
                         let value = b.expr(&value);
                         let place = b.place_of(value, pattern.ty);
@@ -2542,7 +2573,9 @@ impl Builder<'_> {
         let local = self.new_local(ty);
         self.assign(Place::local(local), Rvalue::Use(value), span);
         if self.needs_drop(ty) {
-            self.retain(Place::local(local));
+            // What a call is lent, which may not be `Copy`, keeps a count
+            // while a later argument, or the call, changes where it was.
+            self.count(Place::local(local));
             self.own(local);
         }
         Operand::local(local)
@@ -2710,8 +2743,9 @@ impl Builder<'_> {
         self.path = around;
         // Leaving the scope releases its bindings and runs its cleanups, so
         // a value read from a place is copied first into a temporary of the
-        // enclosing frame.
-        if let Operand::Copy(_) = &value
+        // enclosing frame, unless it is one, which is its only owner.
+        if let Operand::Copy(place) = &value
+            && !(place.path.is_empty() && self.owned(place.local))
             && !self.scopes.last().unwrap().is_empty()
         {
             let copy = self.new_local(block.ty);
@@ -2760,9 +2794,7 @@ impl Builder<'_> {
         }
         match stmt {
             hir::Stmt::Let(id, value) | hir::Stmt::Observe(id, value) => {
-                let value = self.expr(value);
-                let local = self.bind(*id);
-                self.store(Place::local(local), value, Span::default());
+                let local = self.bind_value(*id, value, matches!(stmt, hir::Stmt::Observe(..)));
                 if self.needs_drop(self.locals[local.0 as usize]) {
                     self.scopes.last_mut().unwrap().push(Exit::Release(local));
                 }
@@ -3122,7 +3154,14 @@ impl Builder<'_> {
             .zip(moves)
             .zip(types)
             .map(|((operand, &moves), &ty)| {
-                moves && self.needs_drop(ty) && matches!(operand, Operand::Copy(_)) && !self.take_temporary(operand)
+                let counted = moves
+                    && self.needs_drop(ty)
+                    && matches!(operand, Operand::Copy(_))
+                    && !self.take_temporary(operand);
+                if counted {
+                    self.shareable(ty);
+                }
+                counted
             })
             .collect()
     }

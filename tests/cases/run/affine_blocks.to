@@ -1,0 +1,56 @@
+// The value of a block goes whole to what takes it, whatever the block lets go
+// of: a function given one is its one owner, as one given the arguments by name
+// in another order, which are evaluated as a block (8.10).
+import std.console
+
+fn same(out: Sender[Int], note: String): Sender[Int] {
+    console.println(note)
+    out
+}
+
+fn text(n: Int): String {
+    "text {n}"
+}
+
+// Lets go of the sender, then reads until the channel closes.
+fn count(out: Sender[Int], inbox: Receiver[Int]): Int {
+    out.send(1)
+    _ = out
+    var n = 0
+    for _ in inbox {
+        n += 1
+    }
+    n
+}
+
+fn main() {
+    let (a, b) = channel[Int](capacity: 1)
+    let block = count(
+        {
+            let note = text(1)
+            console.println(note)
+            a
+        },
+        b,
+    )
+    console.println("block {block}")
+    let (c, d) = channel[Int](capacity: 1)
+    console.println("named {count(same(note: text(2), out: c), d)}")
+    let (e, f) = channel[Int](capacity: 1)
+    let deferred = count(
+        {
+            defer console.println("leaving {f.isClosed()}")
+            same(e, text(3))
+        },
+        f,
+    )
+    console.println("deferred {deferred}")
+}
+
+// expect-stdout: text 1
+// expect-stdout: block 1
+// expect-stdout: text 2
+// expect-stdout: named 1
+// expect-stdout: text 3
+// expect-stdout: leaving false
+// expect-stdout: deferred 1
