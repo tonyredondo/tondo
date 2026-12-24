@@ -18268,3 +18268,27 @@ turn, up to 12.6% more in 13.5% more cycles.
 full pipe, and `a_region_let_go_as_garbage_holds_up_no_quit` the garbage;
 `a_crash_has_the_next_turn` and `what_is_written_at_rest_tells_its_parts` are in
 the runtime.
+
+## A move of the turn says at which turn it came
+
+In a recorded run the threads of C that call the program and its own thread
+take turns, and the recording says where the turn went to another: after which
+probe and which call of C. A thread that waits turns the worker's loop, and at
+each turn it gives way to one that waits for it. Several of those turns may
+come at one probe, with a task run between them that passes none, and the
+replay gave the turn at the first: the task then ran on the other thread, or
+that thread's call ended first and nobody ran what the recording had next. One
+recording in 230 of a program that C calls once was so, and a third of those of
+one that it calls 3,000 times.
+
+The entry of such a move has the number of the worker's turns since the entry
+before it now, and the replay gives the turn at that one. It counts from the
+entry before, not from the start: a replay may turn more often than its run
+while it waits for a thread of C, which gets there at another time, and the
+entries are what the two have in common. For the same reason a turn past that
+number gives it too.
+
+A recording made before has its own program, whose runtime reads it, so it
+replays as it did. The entry has another shape, and the calls another mark at
+their start: a program given those of the other kind says that they are no
+recording of its `tondo`.

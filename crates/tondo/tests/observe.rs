@@ -5572,6 +5572,77 @@ fn main() {
     run("TONDO_RT_REPLAY", "fewer");
 }
 
+/// A thread of C that waits in its call turns the worker's loop beside the
+/// program's own thread, and the two give each other the turn. One may run a
+/// task that passes no probe and gives the turn after it, not before: the
+/// replay gives it at that same turn. About a third of these recordings of
+/// 3,000 calls had such a place.
+#[test]
+fn threads_of_c_have_their_turns_where_the_run_had_them() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    const CODE: &str = "#include <pthread.h>
+#include <unistd.h>
+
+static void (*late)(void *);
+static void *context;
+
+static void *calls(void *given) {
+    for (int i = 0; i < 3000; i++) {
+        late(context);
+        usleep(i % 3 * 20);
+    }
+    return given;
+}
+
+void start(void (*call)(void *), void *given) {
+    pthread_t thread;
+    late = call;
+    context = given;
+    pthread_create(&thread, 0, calls, 0);
+    pthread_detach(thread);
+}
+";
+    const PROGRAM: &str = "import std.console
+import std.ffi
+import std.sync
+
+extern fn start(call: extern fn(Pointer[ffi.Void]?), context: Pointer[ffi.Void]?)
+
+unsafe fn called(context: Pointer[ffi.Void]?) {
+    match context {
+        some(data) => _ = ffi.fromContext[sync.Barrier](data).wait()
+        none => {}
+    }
+}
+
+fn main() {
+    let met = sync.Barrier(2)
+    unsafe { start(called, ffi.context(met)) }
+    for round in 0..3000 {
+        _ = met.wait()
+        if round % 100 == 0 { console.println(\"met {round}\") }
+    }
+}
+";
+    let Some(dir) = built_with_c("turns-of-c", CODE, PROGRAM, &["--debug"]) else { return };
+    for seed in 1..=12 {
+        let run = |mode: &str| {
+            let mut program = common::command(dir.join("app"));
+            program.env(mode, dir.join("calls")).env("TONDO_RT_SCHEDULE", format!("{seed:x}")).env("TONDO_DUMP", "off");
+            let ran = program.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            let ran = common::ended(ran, &format!("{mode} {seed}"));
+            assert_eq!(ran.status.code(), Some(0), "{mode} {seed}: {}", String::from_utf8_lossy(&ran.stderr));
+            ran.stdout
+        };
+        let _ = std::fs::remove_file(dir.join("calls"));
+        let ran = run("TONDO_RT_RECORD");
+        assert!(ran.ends_with(b"met 2900\n"));
+        assert_eq!(run("TONDO_RT_REPLAY"), ran, "seed {seed}");
+    }
+}
+
 /// A replay whose program reads into less room than the recording says the
 /// call filled ends there, saying so, before it copies the recorded bytes
 /// past the program's buffer: a recording may come from another program,

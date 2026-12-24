@@ -72,7 +72,7 @@ fn set_program(program: bool) -> bool {
     PROGRAM.replace(program)
 }
 
-const MAGIC: &[u8; 8] = b"TONDORR2";
+const MAGIC: &[u8; 8] = b"TONDORR3";
 
 /// What a recording holds, as it is written: the calls, each with its
 /// function, the probe it came after, its result, `errno` and the bytes it
@@ -92,6 +92,9 @@ struct Log {
     /// While replaying, the recording and where the next call is.
     recorded: Vec<u8>,
     at: usize,
+    /// The worker's turns since the last entry, made or read: they are no
+    /// entries, and a move of the baton comes at one of them.
+    turns: u32,
 }
 
 static LOG: Mutex<Log> = Mutex::new(Log {
@@ -102,6 +105,7 @@ static LOG: Mutex<Log> = Mutex::new(Log {
     printing: 0,
     recorded: Vec::new(),
     at: 0,
+    turns: 0,
 });
 /// A write counted in `Log::printing` is in the recording.
 static PRINTED: std::sync::Condvar = std::sync::Condvar::new();
@@ -150,7 +154,8 @@ static THREADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 const STUCK: std::time::Duration = std::time::Duration::from_secs(30);
 /// A move of the baton in a recording, among the calls: the program's calls
 /// of C in the place of a result, how it was let go in that of `errno`, and
-/// the thread it went to and the function that thread called.
+/// the thread it went to, the function that thread called and the worker's
+/// turns since the entry before (`Log::turns`).
 const HAND: u32 = 0x4841_4e44;
 
 /// The end of a run that another thread than the program's ended, the last of
@@ -200,19 +205,27 @@ fn baton() -> std::sync::MutexGuard<'static, Baton> {
 }
 
 /// A move of the baton: to which thread, for which function, how it was
-/// let go, and how long its entry is.
+/// let go, at which turn since the entry before, and how long its entry is.
 struct Hand {
     to: u32,
     called: u64,
     how: u8,
+    turns: u32,
     size: usize,
 }
 
 /// The move of the baton that comes next in the recording, if the program
 /// got to it: until then the thread that has the baton may let go, in C,
-/// and takes it again.
+/// and takes it again. One made at a turn comes at that turn and not at one
+/// before it: between the two the program may have run a task that passed no
+/// probe.
 fn next_hand(log: &Log) -> Option<Hand> {
-    let head = log.recorded.get(log.at..log.at + 25 + 4 + 12)?;
+    coming_hand(log).filter(|hand| hand.how != AT_TURN || log.turns >= hand.turns)
+}
+
+/// `next_hand`, whether its turn came or not.
+fn coming_hand(log: &Log) -> Option<Hand> {
+    let head = log.recorded.get(log.at..log.at + 25 + 4 + 16)?;
     let tick = u64::from_le_bytes(head[4..12].try_into().expect("8 bytes"));
     let calls = u64::from_le_bytes(head[12..20].try_into().expect("8 bytes"));
     let here = tick == TICKS.load(Ordering::Relaxed) && calls == C_CALLS.load(Ordering::Relaxed);
@@ -223,6 +236,7 @@ fn next_hand(log: &Log) -> Option<Hand> {
         to: u32::from_le_bytes(head[29..33].try_into().expect("4 bytes")),
         called: u64::from_le_bytes(head[33..41].try_into().expect("8 bytes")),
         how: head[20],
+        turns: u32::from_le_bytes(head[41..45].try_into().expect("4 bytes")),
         size: head.len(),
     })
 }
@@ -251,15 +265,17 @@ fn take() {
         let mut log = log();
         if baton.owner != NUMBER.get() && !log.cut {
             baton.owner = NUMBER.get();
+            let turns = std::mem::take(&mut log.turns);
             let buffer = &mut log.buffer;
             buffer.extend_from_slice(&HAND.to_le_bytes());
             buffer.extend_from_slice(&TICKS.load(Ordering::Relaxed).to_le_bytes());
             buffer.extend_from_slice(&C_CALLS.load(Ordering::Relaxed).to_le_bytes());
             buffer.extend_from_slice(&i32::from(baton.how).to_le_bytes());
             buffer.push(1);
-            buffer.extend_from_slice(&12u32.to_le_bytes());
+            buffer.extend_from_slice(&16u32.to_le_bytes());
             buffer.extend_from_slice(&baton.owner.to_le_bytes());
             buffer.extend_from_slice(&CALLED.get().to_le_bytes());
+            buffer.extend_from_slice(&turns.to_le_bytes());
         }
     } else {
         let (mut seen, mut since) = (None, std::time::Instant::now());
@@ -275,13 +291,13 @@ fn take() {
                 let how = baton.how;
                 match next.filter(|hand| hand.how == how || how == ANY) {
                     Some(hand) if hand.to == number => {
-                        log.at += hand.size;
+                        (log.at, log.turns) = (log.at + hand.size, 0);
                         ends = end_comes(&log);
                         baton.owner = number;
                         break;
                     }
                     Some(hand) if number == 0 && hand.to > baton.known && hand.called == CALLED.get() => {
-                        log.at += hand.size;
+                        (log.at, log.turns) = (log.at + hand.size, 0);
                         ends = end_comes(&log);
                         NUMBER.set(hand.to);
                         baton.known = hand.to;
@@ -407,7 +423,7 @@ pub(crate) fn waited() {
 /// replay asks before it looks for what the recording may not have yet, with
 /// a lock that thread waits for.
 pub(crate) fn hands_over() -> bool {
-    replaying() && next_hand(&log()).is_some()
+    replaying() && coming_hand(&log()).is_some()
 }
 
 /// A turn of the worker: another thread that waits for the baton has it
@@ -416,8 +432,13 @@ pub(crate) fn turn() {
     if !on() {
         return;
     }
+    let given = {
+        let mut log = log();
+        log.turns += 1;
+        next_hand(&log).is_some_and(|hand| hand.how == AT_TURN)
+    };
     let moves = match replaying() {
-        true => next_hand(&log()).is_some_and(|hand| hand.how == AT_TURN),
+        true => given,
         false => {
             let baton = baton();
             baton.tickets > baton.serving + 1

@@ -284,6 +284,7 @@ fn record(id: u32, result: i64, outs: &[(*mut u8, usize)]) {
     if log.cut {
         return;
     }
+    log.turns = 0;
     let buffer = &mut log.buffer;
     buffer.extend_from_slice(&id.to_le_bytes());
     buffer.extend_from_slice(&TICKS.load(Ordering::Relaxed).to_le_bytes());
@@ -349,6 +350,7 @@ fn replay(id: u32, name: &str, outs: impl FnOnce(i64) -> Vec<(*mut u8, usize)>) 
         next += length;
     }
     *at = next;
+    log.turns = 0;
     let ends = end_comes(&log);
     drop(log);
     if ends {
