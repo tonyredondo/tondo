@@ -189,7 +189,10 @@ impl Wait {
         tools::note(|| "b\n".to_string());
         // The deadline of a `within` ends the wait when it passes, as a
         // cancellation would, and the task unwinds to it (11.17).
-        let mut timed = false;
+        // One that passed already does too, unless whoever ends the wait came
+        // first: what it handed over is the task's, as when the timer comes
+        // second.
+        let (mut timed, mut late) = (false, false);
         if let Some(&Within { at, .. }) = task.withins.last() {
             let now = clock_now();
             match at.checked_duration_since(now).filter(|left| !left.is_zero()) {
@@ -201,11 +204,15 @@ impl Wait {
                     };
                     timed = add_timer(left, wait, DEADLINE);
                 }
-                None => expire(task),
+                None => late = true,
             }
         }
+        #[cfg(test)]
+        if late {
+            tests::past_the_deadline(self);
+        }
         lock_unseen(&task.waiting_lock);
-        let stopped = halted(task);
+        let stopped = halted(task) || late;
         let fired = if stopped && self.claim_own(CANCELLED) {
             unlock(&task.waiting_lock);
             CANCELLED
@@ -223,7 +230,7 @@ impl Wait {
             unlock(&task.waiting_lock);
             fired
         };
-        let fired = if fired == DEADLINE {
+        let fired = if fired == DEADLINE || (late && fired == CANCELLED) {
             expire(task);
             CANCELLED
         } else {
@@ -541,5 +548,126 @@ mod tests {
             unregister(task);
             drop(unsafe { Box::from_raw(task) });
         }
+    }
+
+    /// How many waits that began past their deadline have been held, where a
+    /// test asks for it, until another ends them.
+    static HELD: AtomicUsize = AtomicUsize::new(0);
+    static HOLDS: AtomicBool = AtomicBool::new(false);
+
+    /// Between a wait's seeing that its deadline passed and its ending itself.
+    pub(super) fn past_the_deadline(wait: &Wait) {
+        if HOLDS.load(Ordering::SeqCst) {
+            HELD.fetch_add(1, Ordering::SeqCst);
+            until("the wait to be ended by another", || wait.index() != NONE);
+        }
+    }
+
+    fn until(what: &str, came: impl Fn() -> bool) {
+        let since = Instant::now();
+        while !came() {
+            assert!(since.elapsed() < Duration::from_secs(60), "{what}");
+            std::thread::yield_now();
+        }
+    }
+
+    /// What the tasks of the test share: the channel, its sender and the lock.
+    static SHARED: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+    static LOCKED: AtomicBool = AtomicBool::new(false);
+    /// Whether each wait gave what it was handed, and left its task to go on.
+    static KEPT: [AtomicBool; 4] = [const { AtomicBool::new(false) }; 4];
+
+    fn shared<T>(index: usize) -> *mut T {
+        SHARED[index].load(Ordering::SeqCst) as *mut T
+    }
+
+    /// A task that gives each wait its due once it is held: a value to a
+    /// `receive` and to a `select`, and a lock.
+    unsafe extern "C" fn gives(_: *mut u8) {
+        let held = |count| until("a wait held", || HELD.load(Ordering::SeqCst) == count);
+        for mut value in 1..=2usize {
+            held(value);
+            unsafe { tondo_rt_channel_send(shared(1), (&raw mut value).cast(), std::ptr::null()) };
+        }
+        let guard = unsafe { crate::sync::tondo_rt_sync_lock(shared(2), 1, std::ptr::null()) };
+        LOCKED.store(true, Ordering::SeqCst);
+        held(3);
+        unsafe { crate::sync::tondo_rt_sync_unlock(guard) };
+    }
+
+    /// A task that ends once the wait for it is held.
+    unsafe extern "C" fn ends(_: *mut u8) {
+        until("the wait for the task", || HELD.load(Ordering::SeqCst) == 4);
+    }
+
+    fn starts(body: unsafe extern "C" fn(*mut u8)) -> *mut JoinObject {
+        let body = crate::tondo_rt_fn_new(body as *const u8, 0, None, None);
+        unsafe { tondo_rt_spawn(body.cast(), 0, 0, 8, None, None, -1, None) }
+    }
+
+    unsafe extern "C" fn waits_late() -> i32 {
+        use std::ptr::null;
+        unsafe {
+            let channel = tondo_rt_channel_new(0, 0, 8, 8, None, None, null(), 0);
+            SHARED[0].store(channel as usize, Ordering::SeqCst);
+            SHARED[1].store(tondo_rt_sender_new(channel) as usize, Ordering::SeqCst);
+            SHARED[2].store(crate::sync::tondo_rt_sync_new(8, 8, None, None) as usize, Ordering::SeqCst);
+            let mut value = 0usize;
+            let out = (&raw mut value).cast::<u8>();
+            // A wait in a `within` whose time is over as it starts.
+            let late = |index: usize, waits: &mut dyn FnMut() -> bool| {
+                crate::contexts::tondo_rt_within_enter(0);
+                let gave = waits();
+                KEPT[index].store(gave && !(*current()).expired, Ordering::SeqCst);
+                crate::contexts::tondo_rt_within_leave();
+            };
+            HOLDS.store(true, Ordering::SeqCst);
+            let giving = starts(gives);
+            late(0, &mut || tondo_rt_channel_receive(channel, out) == 1 && out.cast::<usize>().read() == 1);
+            late(1, &mut || {
+                let mut cases = [Case { kind: RECEIVE, found: 0, handle: channel.cast(), value: out, nanos: 0 }];
+                tondo_rt_select(cases.as_mut_ptr(), 1, 1, null()) == 0 && out.cast::<usize>().read() == 2
+            });
+            until("the lock taken by the other task", || LOCKED.load(Ordering::SeqCst));
+            late(2, &mut || {
+                let guard = crate::sync::tondo_rt_sync_lock(shared(2), 1, null());
+                if guard != 0 {
+                    crate::sync::tondo_rt_sync_unlock(guard);
+                }
+                guard != 0
+            });
+            let ending = starts(ends);
+            late(3, &mut || {
+                tondo_rt_join_wait(ending, out);
+                (*ending).done
+            });
+            HOLDS.store(false, Ordering::SeqCst);
+            tondo_rt_join_wait(giving, out);
+            tondo_rt_join_release(giving);
+            tondo_rt_join_release(ending);
+            tondo_rt_channel_close(shared(1));
+        }
+        0
+    }
+
+    /// A wait that begins past its deadline and is ended by another before it
+    /// ends itself keeps what it was handed, and its task goes on: a value of
+    /// a channel, by `receive` and by `select`, a lock, and a task's end. The
+    /// task was expired before it knew who ended the wait, and what it had
+    /// been handed was lost as it unwound.
+    #[test]
+    fn what_a_late_wait_was_handed_is_kept() {
+        let path = "tasks::waits::tests::what_a_late_wait_was_handed_is_kept";
+        if !crate::passes_alone(path, Some("each was looked at")) {
+            return;
+        }
+        // One is `main`'s, held in each wait. Read once, by the first that
+        // asks for it, which is below. A thread more for the other task that
+        // computes meanwhile.
+        unsafe { std::env::set_var("TONDO_WORKERS", "3") };
+        assert_eq!(run_main(waits_late), 0);
+        let kept = KEPT.each_ref().map(|kept| kept.load(Ordering::SeqCst));
+        eprintln!("each was looked at");
+        assert_eq!(kept, [true; 4], "the value of a receive, that of a select, the lock, the end of a task");
     }
 }

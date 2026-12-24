@@ -18826,3 +18826,27 @@ costs each job of the tests 3 to 8 minutes in every run, the most on the
 Macs, of which an account runs five at once. And leaving the tests out
 without writing the caches, which leaves every later branch to build from
 nothing.
+
+## A value handed over past the deadline is the task's
+
+A wait in a `within` ends by whoever claims it first: the operation it waits
+for, or the deadline. With the timer that was so. A wait that began with its
+deadline already passed marked the task as expired before it claimed the wait,
+and a sender that came in between had handed it a value: the `receive` had it,
+the block unwound with `TimedOut` all the same, and the value was lost, with the
+sender told that it was taken. A server that asks for its answer again waited
+for good.
+
+Such a wait now ends as the timer's does: the task expires only if it was the
+one to claim it. The block then goes on with the value, and gives it if it waits
+for nothing else, as 11.17 says of one that ends late. Every wait of a task goes
+by the same place, so a lock, a permit, a barrier, a task's end and a job of the
+host do the same.
+
+- A place of `tasks.limit` is still given back: its wait asks the clock again
+  before it starts the task, and nothing is lost by it.
+- An operation on a file or a socket whose event comes before the wait ends
+  itself polls again past the deadline, as it did under the timer, and ends at
+  the first of its waits that nobody came to first.
+- To look for a value first and expire only then was not needed: `receive`
+  already takes what is there without waiting.
