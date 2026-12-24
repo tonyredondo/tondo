@@ -2504,8 +2504,10 @@ impl Landing {
 /// the file with the start of one and the end of the other.
 struct Copying;
 
-pub(crate) struct Copies {
+struct Copies {
     running: usize,
+    /// How many `NoCopies` keep new ones from beginning.
+    kept_out: usize,
     /// Whether `copies_end` is to run when the process ends.
     listed: bool,
     /// The program ends: none starts.
@@ -2513,11 +2515,15 @@ pub(crate) struct Copies {
 }
 
 static COPIES: (Mutex<Copies>, std::sync::Condvar) =
-    (Mutex::new(Copies { running: 0, listed: false, ended: false }), std::sync::Condvar::new());
+    (Mutex::new(Copies { running: 0, kept_out: 0, listed: false, ended: false }), std::sync::Condvar::new());
+/// Told as each copy ends, for a task that waits for them.
+static COPIED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 impl Copying {
+    /// On a thread of the pool, which waits here while a `NoCopies` is held.
     fn begin() -> std::io::Result<Copying> {
-        let mut copies = lock(&COPIES.0);
+        let kept_out = |copies: &mut Copies| copies.kept_out > 0 && !copies.ended;
+        let mut copies = COPIES.1.wait_while(lock(&COPIES.0), kept_out).unwrap_or_else(|e| e.into_inner());
         if copies.ended {
             return Err(std::io::Error::other("the program is ending"));
         }
@@ -2533,24 +2539,58 @@ impl Drop for Copying {
     fn drop(&mut self) {
         lock(&COPIES.0).running -= 1;
         COPIES.1.notify_all();
+        COPIED.notify_waiters();
     }
 }
 
-/// Waits for the copies under way, for as long as the cleanups of a program
-/// that ends have (`PANIC_GRACE`), and none starts while what it gives is
-/// held: the end of the process, and the program that takes its place, come
-/// after them. A second signal ends the process with no such wait, as it does
-/// those cleanups.
-pub(crate) fn copies_done() -> std::sync::MutexGuard<'static, Copies> {
-    let under_way = |copies: &mut Copies| copies.running > 0;
-    let waited = COPIES.1.wait_timeout_while(lock(&COPIES.0), crate::tasks::PANIC_GRACE, under_way);
-    waited.unwrap_or_else(|e| e.into_inner()).0
+/// No copy begins while it is held: the program that takes the process's
+/// place comes after those under way, and one that began meanwhile would be
+/// cut, or would take the time of those before it.
+pub(crate) struct NoCopies;
+
+impl NoCopies {
+    pub(crate) fn begin() -> NoCopies {
+        lock(&COPIES.0).kept_out += 1;
+        NoCopies
+    }
+
+    /// The task waits for the copies under way, for as long as the program's
+    /// end does. False when it was cancelled meanwhile, as by a signal.
+    pub(crate) fn wait(&self) -> bool {
+        let none = || lock(&COPIES.0).running == 0;
+        if none() {
+            return true;
+        }
+        let ended = async move {
+            loop {
+                // Made before the look, it hears of a copy that ends after.
+                let copied = COPIED.notified();
+                if none() {
+                    return;
+                }
+                copied.await;
+            }
+        };
+        wait(async move { tokio::time::timeout(crate::tasks::PANIC_GRACE, ended).await.is_ok() }).is_some()
+    }
 }
 
+impl Drop for NoCopies {
+    fn drop(&mut self) {
+        lock(&COPIES.0).kept_out -= 1;
+        COPIES.1.notify_all();
+    }
+}
+
+/// The process ends: waits for the copies under way, for as long as the
+/// cleanups of a program that ends have (`PANIC_GRACE`), and none starts. A
+/// second signal ends the process with no such wait, as it does those
+/// cleanups.
 extern "C" fn copies_end(_: *mut u8) {
-    lock(&COPIES.0).ended = true;
+    let mut copies = lock(&COPIES.0);
+    copies.ended = true;
     COPIES.1.notify_all();
-    drop(copies_done());
+    let _ = COPIES.1.wait_timeout_while(copies, crate::tasks::PANIC_GRACE, |copies| copies.running > 0);
 }
 
 /// A library that ended is called again: it copies as before, and its next
@@ -3222,32 +3262,30 @@ mod tests {
         std::process::exit(0);
     }
 
-    /// What waits for the copies goes on once they ended, and one that would
-    /// begin meanwhile waits for it.
+    /// While copies are kept out one that would begin waits, those under way
+    /// end, and it begins once they may again.
     #[test]
-    fn what_waits_for_copies_goes_on_after_them() {
+    fn a_copy_kept_out_begins_once_it_may() {
         let ended = |status: std::process::ExitStatus, out: &str, err: &str| {
-            assert!(status.success() && err.contains("one after the other"), "{status}\n{out}\n{err}");
+            assert!(status.success() && err.contains("it began once it might"), "{status}\n{out}\n{err}");
         };
-        if !crate::alone_in_process("server::tests::what_waits_for_copies_goes_on_after_them", ended) {
+        if !crate::alone_in_process("server::tests::a_copy_kept_out_begins_once_it_may", ended) {
             return;
         }
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-        static WROTE: AtomicBool = AtomicBool::new(false);
-        let copying = super::Copying::begin().unwrap();
-        let first = std::thread::spawn(move || {
-            std::thread::yield_now();
-            WROTE.store(true, SeqCst);
-            drop(copying);
+        static MAY: AtomicBool = AtomicBool::new(false);
+        let under_way = super::Copying::begin().unwrap();
+        let none = super::NoCopies::begin();
+        let next = std::thread::spawn(|| {
+            let _copying = super::Copying::begin().unwrap();
+            assert!(MAY.load(SeqCst), "a copy began while they were kept out");
         });
-        let none = super::copies_done();
-        assert!(WROTE.load(SeqCst) && none.running == 0);
-        let second = std::thread::spawn(|| drop(super::Copying::begin().unwrap()));
-        assert_eq!(none.running, 0);
+        drop(under_way);
+        assert!(none.wait(), "nothing is under way, and nobody cancelled it");
+        MAY.store(true, SeqCst);
         drop(none);
-        first.join().unwrap();
-        second.join().unwrap();
-        eprintln!("one after the other");
+        next.join().unwrap();
+        eprintln!("it began once it might");
     }
 
     /// Bodies copied over one file go one at a time; one over another file

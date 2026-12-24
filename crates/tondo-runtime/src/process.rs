@@ -1449,7 +1449,9 @@ pub unsafe extern "C" fn tondo_rt_process_text(
 /// `process.exit(code)`: delivers the console's output and ends the program.
 /// `exec()`: the program becomes the command's, with its environment,
 /// directory and redirections to files; it returns only when it cannot,
-/// with a `ProcessError` status.
+/// with a `ProcessError` status. A body being copied over a file is whole
+/// before (`server::NoCopies`): a cancel ends that wait, as a signal's, and
+/// the program goes on to its cleanups rather than to the command.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_process_exec(plan: *mut PlanObject, _out: *mut i64) -> i64 {
     let Some(stage) = plan_ref(plan).stages.first() else { return HOST };
@@ -1501,9 +1503,13 @@ pub unsafe extern "C" fn tondo_rt_process_exec(plan: *mut PlanObject, _out: *mut
     if let Err(error) = opened {
         return error_status(&error);
     }
+    let none = super::server::NoCopies::begin();
+    if !none.wait() {
+        super::panics::start_noted();
+        return HOST;
+    }
+    // After the wait, in which other tasks may print.
     let _ = super::finish_stdout();
-    // A body being copied over a file is whole before, and none begins.
-    let _none = super::server::copies_done();
     // The program that takes the process's place finds the terminal as this
     // one did; when it cannot start, this one goes on with it taken again.
     error_status(&super::terminal::around(|| command.exec()))

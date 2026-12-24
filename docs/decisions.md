@@ -17909,15 +17909,25 @@ at once the last one whole stays.
   where none can be made, one with no name in the system's temporary
   directory, and then is copied over it. What is lost there is only that a
   reader may see it half copied, and that what cuts the copy leaves it so: a
-  crash, a failure of the disk, a second signal, or an end of the program
-  that the copy outlasts. That end waits for a copy under way, which nothing
-  but the disk holds, up to five seconds more once the grace of the server
-  and the cleanups are over, the time that a program that ends gives them.
-  So does `process.exec`, just before the other program takes the process,
-  and a library's end, which waits for all the work it gave its threads. A
-  full disk does not leave it so: what goes past the old end is written
-  first, and cut back if it does not fit. A file system that writes each
-  change elsewhere may still find itself full after that. The
+  crash, a failure of the disk, a second signal, a first `SIGHUP`, as when
+  the terminal closes, or `SIGQUIT`, which end the program with no cleanup
+  unless it listens for them, or an end of the program that the copy
+  outlasts. That end waits for a copy under way, which nothing but the disk
+  holds, up to five seconds more once the grace of the server and the
+  cleanups are over, the time that a program that ends gives them. After
+  `process.exit` the other tasks go on for as long as that wait: a server
+  still answers, with a `500` to a body it would copy, as no other copy
+  begins, and what they print then may not come out.
+  So does a library's end, which waits for all the work it gave its threads,
+  and `process.exec`: from its call no other copy begins, and once those
+  under way ended it delivers the console's output, with what other tasks
+  printed meanwhile, and the other program takes the process. A cancel ends
+  that wait, as a signal's does, and the program goes on to its cleanups. One
+  that comes once the wait ended, before the other program is there, is the
+  program's own race, as it is with no copy at all. A full disk does not
+  leave the file half copied: what goes past the old end is written first,
+  and cut back if it does not fit. A file system that writes each change
+  elsewhere may still find itself full after that. The
   copies over one file go one at a time in a process, by its device and
   number; those of two processes may mix. When the temporary directory fails
   too, the error names it, and the file stays. That directory may be memory,

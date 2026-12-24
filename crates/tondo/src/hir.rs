@@ -1382,6 +1382,7 @@ impl StdFn {
                         | ProcessFn::Wait
                         | ProcessFn::Cancel
                         | ProcessFn::Collect(_)
+                        | ProcessFn::Exec
                 )
         )
     }
