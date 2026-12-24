@@ -198,7 +198,7 @@ pub(crate) fn scheduler() -> Scheduler {
     let queue = queue();
     let waiting = waiting_next().len() + waiting_local().len();
     let (ready, workers, idle, polling) = (queue.runnable.len() + waiting, queue.workers, queue.idle, queue.polling);
-    let timers = queue.timers.len().saturating_sub(queue.stale);
+    let timers = queue.timers.len().saturating_sub(stale_timers());
     drop(queue);
     let callers = CALLERS.lock().unwrap_or_else(|e| e.into_inner());
     let depths = callers.iter().map(|c| (c.depth.load(Ordering::Relaxed), c.calls.load(Ordering::Relaxed)));

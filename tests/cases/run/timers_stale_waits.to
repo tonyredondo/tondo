@@ -1,0 +1,74 @@
+// Thousands of sleeps that are cancelled, and of waits that end before the
+// deadline of the `within` they are in, leave behind no more memory than a few,
+// as the timeouts of `select` do (timers_stale_held.to), and are not counted as
+// timers that wait. Before, each kept its timer and its wait until its time: a
+// server with a `within` for each request held them all for as long as those
+// could have lasted.
+import std.console
+import std.diagnostics
+import std.time
+
+/// What the runtime says of itself now, under `name`.
+fn counted(name: String): Int {
+    var value = 0
+    for metric in diagnostics.metrics() {
+        if metric.name == name {
+            value = metric.value
+        }
+    }
+    value
+}
+
+fn nap() {
+    time.sleep(time.seconds(60))
+}
+
+fn answers(asked: Receiver[Int], out: Sender[Int]) {
+    for i in asked {
+        out.send(i)
+    }
+}
+
+fn main() {
+    // Timers that do not end meanwhile, which the stale ones must outnumber.
+    var sleepers = Group[Unit]()
+    for _ in 0..100 {
+        sleepers.add(spawn nap())
+    }
+    let rounds = 5000
+
+    let first = counted("memory.held")
+    for _ in 0..rounds {
+        let job = spawn nap()
+        _ = job.wait(timeout: time.microseconds(20))
+    }
+    console.println("sleeps {counted("memory.held") - first < 200_000}")
+
+    let (questions, asked) = channel[Int]()
+    let (out, answered) = channel[Int]()
+    let answering = spawn answers(asked, out)
+    let second = counted("memory.held")
+    var given = 0
+    for i in 0..rounds {
+        let got =
+            within time.seconds(60) {
+                questions.send(i)
+                answered.receive() ?? -1
+            }
+        if (got ?? -1) == i {
+            given += 1
+        }
+    }
+    questions.close()
+    answering.wait()
+    console.println("{given} answers {counted("memory.held") - second < 200_000}")
+
+    // The naps' alone.
+    console.println("pending {counted("timers.pending") <= 100}")
+    sleepers.cancel()
+}
+
+// expect-stdout: sleeps true
+// expect-stdout: 5000 answers true
+// expect-stdout: pending true
+// expect-no-replay: a recorded run holds what it records, which the memory it holds counts

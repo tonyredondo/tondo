@@ -3,6 +3,18 @@
 //! (docs/refactor.md, phase 2).
 
 use super::*;
+use std::sync::atomic::AtomicIsize;
+
+/// How many of the queue's timers are of waits that ended another way. Each
+/// is counted once its wait ended, by the task that waited, and taken out as
+/// the timer goes, which may come first: below zero in between. It only says
+/// when to look and what to show, so nothing is ordered by it.
+static STALE: AtomicIsize = AtomicIsize::new(0);
+
+/// How many stale timers are left alone, and how many more come between two
+/// looks at whether they are most.
+const FEW: usize = 64;
+const LOOKS: usize = 32;
 
 /// Fires the timers that are due; their tasks join `runnable`.
 pub(super) fn fire_timers(queue: &mut Queue) {
@@ -21,25 +33,54 @@ pub(super) fn fire_timers(queue: &mut Queue) {
                     Owed::Nothing
                 });
             }
-            None => queue.stale = queue.stale.saturating_sub(1),
+            None => {
+                STALE.fetch_sub(1, Ordering::Relaxed);
+            }
         }
     }
 }
 
-/// Notes timers whose wait ended another way, and drops them once they
-/// are most of the timers.
+/// Notes `count` timers of the queue whose wait ended another way, and drops
+/// those there are once they are most of the timers. The queue's lock is
+/// taken only to look, once in `LOOKS`: a wait in a `within` comes here each
+/// time.
 pub(super) fn timers_ended(count: usize) {
-    let mut queue = queue();
-    queue.stale += count;
-    if queue.stale > 64 && queue.stale * 2 > queue.timers.len() {
-        queue.timers.retain(|t| t.wait.index() == NONE);
-        queue.stale = 0;
+    let before = STALE.fetch_add(count as isize, Ordering::Relaxed).max(0) as usize;
+    let stale = before + count;
+    if stale > FEW && before / LOOKS != stale / LOOKS {
+        drop_stale();
     }
 }
 
-pub(super) fn add_timer(delay: Duration, wait: Arc<Wait>, index: usize) {
+#[cold]
+#[inline(never)]
+fn drop_stale() {
+    let mut queue = queue();
+    let timers = queue.timers.len();
+    if stale_timers() * 2 > timers {
+        queue.timers.retain(|t| t.wait.index() == NONE);
+        STALE.fetch_sub((timers - queue.timers.len()) as isize, Ordering::Relaxed);
+    }
+}
+
+/// How many timers are of waits that ended another way.
+pub(super) fn stale_timers() -> usize {
+    STALE.load(Ordering::Relaxed).max(0) as usize
+}
+
+/// No timer is left, at the end of a library's runtime.
+pub(super) fn no_timers(queue: &mut Queue) {
+    queue.timers.clear();
+    STALE.store(0, Ordering::Relaxed);
+}
+
+/// Sets a timer that ends `wait` with operation `index` after `delay`. Says
+/// whether it is the queue's, which hears of it if the wait ends another way
+/// (`timers_ended`), and not a virtual clock's.
+#[must_use = "a timer of the queue's is noted when its wait ends another way"]
+pub(super) fn add_timer(delay: Duration, wait: Arc<Wait>, index: usize) -> bool {
     if crate::clock::add_timer(delay.as_nanos() as u64, &wait, index) {
-        return;
+        return false;
     }
     let mut queue = queue();
     queue.sequence += 1;
@@ -47,4 +88,5 @@ pub(super) fn add_timer(delay: Duration, wait: Arc<Wait>, index: usize) {
     queue.timers.push(Timer { at: clock_now() + delay, sequence, wait, index });
     // An idle worker recomputes how long to sleep.
     wake_one(queue);
+    true
 }

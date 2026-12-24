@@ -138,8 +138,7 @@ pub(crate) fn stop_runtime() {
         queue.unheard = false;
         queue.ends.clear();
         queue.monitor_until = None;
-        queue.timers.clear();
-        queue.stale = 0;
+        no_timers(&mut queue);
     }
     IDLE.store(0, Ordering::SeqCst);
     SEEKING.iter().for_each(|seeking| seeking.store(false, Ordering::SeqCst));

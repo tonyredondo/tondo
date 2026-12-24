@@ -993,6 +993,7 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
             filler,
             cases.iter().enumerate().map(|(index, case)| Waiter::new(Arc::as_ptr(&wait), index, case.value)),
         );
+        let mut timed = false;
         for (index, case) in cases.iter().enumerate() {
             let waiter: *mut Waiter = &mut waiters[index];
             match case.kind {
@@ -1000,7 +1001,7 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
                 SEND => (*(*(case.handle as *mut SenderObject)).channel).sending.push(waiter),
                 WAIT => (*(case.handle as *mut JoinObject)).waiters.push((Arc::as_ptr(&wait), index)),
                 NEXT => (*(case.handle as *mut GroupObject)).waiter = Some((Arc::as_ptr(&wait), index)),
-                _ => add_timer(Duration::from_nanos(case.nanos as u64), wait.clone(), index),
+                _ => timed = add_timer(Duration::from_nanos(case.nanos as u64), wait.clone(), index),
             }
         }
         unlock_all(locks);
@@ -1022,7 +1023,7 @@ pub(super) unsafe fn select(cases: &mut [Case], blocking: bool, location: *const
                 _ => {}
             }
         }
-        let sleeps = cases.iter().enumerate().filter(|&(i, c)| c.kind == SLEEP && i != won).count();
+        let sleeps = cases.iter().enumerate().filter(|&(i, c)| timed && c.kind == SLEEP && i != won).count();
         if won == CANCELLED {
             unlock_all(locks);
             timers_ended(sleeps);

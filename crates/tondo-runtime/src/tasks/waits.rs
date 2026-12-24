@@ -189,6 +189,7 @@ impl Wait {
         tools::note(|| "b\n".to_string());
         // The deadline of a `within` ends the wait when it passes, as a
         // cancellation would, and the task unwinds to it (11.17).
+        let mut timed = false;
         if let Some(&Within { at, .. }) = task.withins.last() {
             let now = clock_now();
             match at.checked_duration_since(now).filter(|left| !left.is_zero()) {
@@ -198,7 +199,7 @@ impl Wait {
                         Arc::increment_strong_count(self as *const Wait);
                         Arc::from_raw(self as *const Wait)
                     };
-                    add_timer(left, wait, DEADLINE);
+                    timed = add_timer(left, wait, DEADLINE);
                 }
                 None => expire(task),
             }
@@ -220,12 +221,16 @@ impl Wait {
             lock_unseen(&task.waiting_lock);
             task.waiting = std::ptr::null();
             unlock(&task.waiting_lock);
-            if fired == DEADLINE {
-                expire(task);
-                CANCELLED
-            } else {
-                fired
+            fired
+        };
+        let fired = if fired == DEADLINE {
+            expire(task);
+            CANCELLED
+        } else {
+            if timed {
+                timers_ended(1);
             }
+            fired
         };
         // In a `defer`, the code that waited unwinds to it; but under the
         // grace of a `within` the wait ended at its deadline, and the code
@@ -463,8 +468,11 @@ pub extern "C" fn tondo_rt_sleep(nanos: i64) {
         return;
     }
     let wait = Wait::new();
-    add_timer(Duration::from_nanos(nanos as u64), wait.clone(), 0);
+    let timed = add_timer(Duration::from_nanos(nanos as u64), wait.clone(), 0);
     if wait.block() == CANCELLED {
+        if timed {
+            timers_ended(1);
+        }
         crate::panics::start_noted();
     }
 }
