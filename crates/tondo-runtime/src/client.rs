@@ -262,6 +262,32 @@ async fn driven<F: std::future::Future>(connection: &Arc<crate::server::Turning>
     .await
 }
 
+/// The answer to a request, which lets go of the senders of its connection
+/// (`let_go`) once that has `ended`. hyper's channel counts a request and then
+/// puts it in: a connection that ends on another thread between the two finds
+/// the channel empty, and the request that comes after stays in it, with nobody
+/// to answer it, until the last sender goes. One the connection had taken has
+/// its answer all the same, which over HTTP/2 may come after that end.
+async fn answered<F: std::future::Future>(
+    answer: F,
+    ended: impl std::future::Future<Output = ()>,
+    let_go: impl FnOnce(),
+) -> F::Output {
+    use std::task::Poll;
+    let (mut answer, mut ended) = (std::pin::pin!(answer), std::pin::pin!(ended));
+    // Not tokio's `select!`, which reads its budget from a thread-local beside
+    // a poll that may switch the task (`tests/switches.rs`).
+    let first = std::future::poll_fn(|context| match answer.as_mut().poll(context) {
+        Poll::Ready(answer) => Poll::Ready(Some(answer)),
+        Poll::Pending => ended.as_mut().poll(context).map(|()| None),
+    });
+    if let Some(answer) = first.await {
+        return answer;
+    }
+    let_go();
+    answer.await
+}
+
 /// What a client keeps: its TLS, how it connects and how far it follows,
 /// its cookies, and the connections its requests let go, by route.
 pub(crate) struct Client {
@@ -363,6 +389,13 @@ impl Client {
         Some(kept[at].shared().unwrap_or_else(|| kept.swap_remove(at)))
     }
 
+    /// Lets go of the connections of `route` that have closed.
+    fn let_go(&self, route: &Route) {
+        if let Some(kept) = self.idle.lock().unwrap_or_else(|e| e.into_inner()).get_mut(route) {
+            kept.retain(|sender| !sender.closed());
+        }
+    }
+
     /// Keeps a connection of HTTP/1 its request let go, for the next.
     fn keep(&self, route: &Route, sender: Sender) {
         let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
@@ -446,7 +479,7 @@ async fn tunnel(through: Box<dyn Duplex>, proxy: &Proxy, host: &str, port: u16) 
     let (mut sender, connection) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(through))
         .await
         .map_err(|error| failed("connect", with_causes(&error)))?;
-    let _ = crate::server::detach(async move {
+    let connection = crate::server::detach(async move {
         let _ = connection.with_upgrades().await;
     });
     let authority = format!("{host}:{port}");
@@ -456,7 +489,10 @@ async fn tunnel(through: Box<dyn Duplex>, proxy: &Proxy, host: &str, port: u16) 
         request = request.header("proxy-authorization", authorization);
     }
     let request = request.body(Outgoing::Empty).map_err(|error| failed("url", error))?;
-    let response = sender.send_request(request).await.map_err(|error| failed("connect", with_causes(&error)))?;
+    let sending = sender.send_request(request);
+    let response = answered(sending, connection.ended(), || drop(sender))
+        .await
+        .map_err(|error| failed("connect", with_causes(&error)))?;
     if !response.status().is_success() {
         return Err(failed("connect", format!("the proxy answered CONNECT with {}", response.status())));
     }
@@ -684,12 +720,18 @@ impl Client {
         }
         let request = builder.body(outgoing).map_err(|error| failed("url", with_causes(&error)))?;
         let connection = sender.connection.clone();
-        let sent = match &mut sender.half {
-            Half::One(one) => driven(&connection, one.send_request(request)).await,
-            Half::Two(two) => driven(&connection, two.send_request(request)).await,
+        let sending = match &mut sender.half {
+            Half::One(one) => futures_util::future::Either::Left(one.send_request(request)),
+            Half::Two(two) => futures_util::future::Either::Right(two.send_request(request)),
         };
+        let mut sender = Some(sender);
+        let let_go = || {
+            sender = None;
+            self.let_go(&route);
+        };
+        let sent = answered(driven(&connection, sending), connection.ended(), let_go).await;
         let response = sent.map_err(|error| failed("protocol", format!("{method} {url}: {}", with_causes(&error))))?;
-        if let Half::One(_) = sender.half {
+        if let Some(sender) = sender.filter(|sender| matches!(sender.half, Half::One(_))) {
             // Ready again once the program read the body.
             self.keep(&route, sender);
         }
@@ -1058,6 +1100,40 @@ fn boundary() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A request that stays in the channel of a connection that has ended,
+    /// which here only its sender keeps, is answered: the request lets go of
+    /// that sender, once the connection ends and not before. Alone, as its wakes
+    /// stay among those that the workers turn, which other tests read.
+    #[test]
+    fn a_request_left_in_the_channel_of_an_ended_connection_is_answered() {
+        const NAME: &str = "client::tests::a_request_left_in_the_channel_of_an_ended_connection_is_answered";
+        if !crate::passes_alone(NAME, None) {
+            return;
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let (ends, end) = tokio::sync::oneshot::channel::<()>();
+        let connection = crate::server::Turning::of(async { _ = end.await });
+        let (sender, answer) = tokio::sync::oneshot::channel::<()>();
+        let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (told, seen) = (ended.clone(), ended.clone());
+        let sending = answered(driven(&connection, answer), connection.ended(), || {
+            assert!(seen.load(std::sync::atomic::Ordering::SeqCst), "a sender went before its connection ended");
+            drop(sender);
+        });
+        let other = connection.clone();
+        runtime.block_on(async {
+            let ending = async {
+                // The request waits by now: `join` polls it first.
+                told.store(true, std::sync::atomic::Ordering::SeqCst);
+                ends.send(()).unwrap();
+                std::thread::spawn(move || other.run()).join().unwrap();
+            };
+            let both = async { tokio::join!(biased; sending, ending).0 };
+            let answer = tokio::time::timeout(Duration::from_secs(60), both).await;
+            assert!(answer.expect("a request without an answer").is_err(), "nobody answers it");
+        });
+    }
 
     /// Every common value is found as itself, by its bytes, whatever its
     /// length; another is not, and is copied when valid.

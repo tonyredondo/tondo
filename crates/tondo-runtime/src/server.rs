@@ -907,6 +907,8 @@ pub(crate) struct Turning {
     waker: std::task::Waker,
     /// Itself, for one that nothing else keeps until it ends (`detach`).
     held: Mutex<Option<Arc<Turning>>>,
+    /// Tells who waits for its end (`ended`).
+    over: tokio::sync::Notify,
     /// Whether a turn of it entered the runtime of HTTP, for the tests.
     #[cfg(test)]
     entered: std::sync::atomic::AtomicBool,
@@ -921,12 +923,21 @@ impl Turning {
             done: std::sync::atomic::AtomicBool::new(false),
             waker: std::task::Waker::from(Arc::new(Woken(turning.clone()))),
             held: Mutex::new(None),
+            over: tokio::sync::Notify::new(),
             #[cfg(test)]
             entered: std::sync::atomic::AtomicBool::new(false),
         });
         if crate::library() {
             keep(&IN_LIBRARY, &turning);
         }
+        turning
+    }
+
+    /// One with its future, which only its callers poll.
+    #[cfg(test)]
+    pub(crate) fn of(future: impl std::future::Future<Output = ()> + Send + 'static) -> Arc<Turning> {
+        let turning = Turning::new();
+        turning.start(future);
         turning
     }
 
@@ -974,6 +985,7 @@ impl Turning {
                 {
                     *future = None;
                     self.done.store(true, SeqCst);
+                    self.over.notify_waiters();
                     lock(&self.held).take();
                 }
                 drop(future);
@@ -994,7 +1006,18 @@ impl Turning {
             slot.take()
         };
         drop(future);
+        self.over.notify_waiters();
         lock(&self.held).take();
+    }
+
+    /// Waits until it has ended, its future dropped with what that held.
+    pub(crate) async fn ended(&self) {
+        let mut over = std::pin::pin!(self.over.notified());
+        // Among those told before it looks, so that no end falls between.
+        over.as_mut().enable();
+        if !self.done.load(std::sync::atomic::Ordering::SeqCst) {
+            over.await;
+        }
     }
 
     /// Polls it at a worker's next turn, unless it ended: a wake as a

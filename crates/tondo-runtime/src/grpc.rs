@@ -87,13 +87,32 @@ struct Pool {
     refreshing: bool,
 }
 
+/// A connection's sending half, and the word that the connection has ended.
+#[derive(Clone)]
+struct Sender {
+    half: SendRequest<Body>,
+    ended: tokio::sync::watch::Receiver<()>,
+}
+
+impl Pool {
+    /// Lets go of the connections that have closed.
+    fn let_go(&mut self) {
+        for backend in &mut self.backends {
+            if backend.sender.as_ref().is_some_and(|sender| sender.half.is_closed()) {
+                backend.sender = None;
+                self.stale = true;
+            }
+        }
+    }
+}
+
 /// An address of a host of the target: its connection, and when it may be
 /// tried again after an attempt failed.
 struct Backend {
     host: String,
     port: u16,
     address: SocketAddr,
-    sender: Option<SendRequest<Body>>,
+    sender: Option<Sender>,
     connecting: bool,
     retry: Option<Instant>,
     backoff: Duration,
@@ -115,7 +134,7 @@ impl Backend {
 
     /// Keeps what an attempt to connect gave: its connection, or when to
     /// try again, and why it failed.
-    fn settle(&mut self, outcome: Result<SendRequest<Body>, String>) -> Option<String> {
+    fn settle(&mut self, outcome: Result<Sender, String>) -> Option<String> {
         self.connecting = false;
         match outcome {
             Ok(sender) => {
@@ -141,7 +160,7 @@ async fn connect(
     host: String,
     address: SocketAddr,
     authority: String,
-) -> Result<SendRequest<Body>, String> {
+) -> Result<Sender, String> {
     let attempt = async {
         let tcp = tokio::net::TcpStream::connect(address)
             .await
@@ -162,15 +181,20 @@ async fn connect(
     }
 }
 
-async fn handshake<S>(stream: S, authority: &str) -> Result<SendRequest<Body>, String>
+async fn handshake<S>(stream: S, authority: &str) -> Result<Sender, String>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let (sender, connection) = hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
         .await
         .map_err(|error| format!("HTTP/2 with {authority} failed: {error}"))?;
-    tokio::spawn(connection);
-    Ok(sender)
+    let (ends, ended) = tokio::sync::watch::channel(());
+    tokio::spawn(async move {
+        // Goes after the connection, with what that held.
+        let _ends = ends;
+        let _ = connection.await;
+    });
+    Ok(Sender { half: sender, ended })
 }
 
 impl Channel {
@@ -178,15 +202,10 @@ impl Channel {
     /// balancing picks it: with none, it connects to the addresses that
     /// may be tried, all at once for round robin and in order for pick
     /// first; an address whose attempt failed waits for its backoff.
-    async fn pick(self: &Arc<Self>) -> Result<(SendRequest<Body>, String), String> {
+    async fn pick(self: &Arc<Self>) -> Result<(Sender, String), String> {
         let mut guard = self.pool.lock().await;
         let pool = &mut *guard;
-        for backend in &mut pool.backends {
-            if backend.sender.as_ref().is_some_and(SendRequest::is_closed) {
-                backend.sender = None;
-                pool.stale = true;
-            }
-        }
+        pool.let_go();
         if pool.stale {
             self.resolve(pool).await?;
         }
@@ -577,7 +596,7 @@ async fn exchange(channel: Arc<Channel>, mut prepared: Prepared, events: Events)
             Ok(picked) => picked,
             Err(problem) => return end(UNAVAILABLE, problem),
         };
-        if let Err(error) = sender.ready().await {
+        if let Err(error) = sender.half.ready().await {
             match tries {
                 3 => return end(UNAVAILABLE, format!("the connection to {authority} closed: {error}")),
                 _ => continue,
@@ -588,7 +607,20 @@ async fn exchange(channel: Arc<Channel>, mut prepared: Prepared, events: Events)
             Ok(None) => return end(UNAVAILABLE, format!("the connection to {authority} closed")),
             Err(problem) => return end(INTERNAL, problem),
         };
-        match sender.try_send_request(request).await {
+        let sending = sender.half.try_send_request(request);
+        let mut sending = std::pin::pin!(sending);
+        let answer = tokio::select! {
+            biased;
+            answer = sending.as_mut() => answer,
+            _ = sender.ended.changed() => {
+                // A request that came to the connection's channel as it ended
+                // stays there until its last sender goes (`client::answered`).
+                drop(sender);
+                channel.pool.lock().await.let_go();
+                sending.await
+            }
+        };
+        match answer {
             Ok(response) => break response,
             Err(mut failure) => {
                 let unsent = failure.take_message();
@@ -1414,7 +1446,7 @@ mod tests {
             let (address, _) = refusing().await;
             let channel = channel(address, Balancing::RoundRobin);
             let sender = connect(None, "127.0.0.1".into(), address, address.to_string()).await.expect("a connection");
-            let backend = |address: SocketAddr, sender: Option<SendRequest<Body>>| Backend {
+            let backend = |address: SocketAddr, sender: Option<Sender>| Backend {
                 host: "127.0.0.1".into(),
                 port: channel.hosts[0].1,
                 address,
