@@ -2627,6 +2627,7 @@ fn turn_over(file: &std::fs::File) -> std::io::Result<Turn> {
 fn copy_over(mut from: std::fs::File, mut over: std::fs::File) -> std::io::Result<()> {
     use std::io::{Read, Seek, SeekFrom};
     let _copying = Copying::begin()?;
+    crate::tasks::stalls::here(crate::tasks::stalls::Point::Copy);
     let (new, old) = (from.metadata()?.len(), over.metadata()?.len());
     if new > old {
         from.seek(SeekFrom::Start(old))?;

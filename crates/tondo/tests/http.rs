@@ -1853,3 +1853,134 @@ fn main(): !http.HttpError {
         assert!(held.contains("printed after"), "{way}, {name}, {temporary:?}: the file has {held:?}");
     }
 }
+
+/// The program of `what_ends_a_program_waits_for_a_copy`: it saves over the
+/// file of its first argument, and ends or becomes another as it is asked.
+const COPIES: &str = r#"import std.console
+import std.env
+import std.http
+import std.process
+import std.time
+
+fn main(): !http.HttpError {
+    defer {
+        console.println("cleaning")
+        _ = console.flush()
+    }
+    var app = http.App()
+    app.post("/save", request => http.Reply.text("{request.saveTo(env.args()[0])?}"))
+    app.get(
+        "/exit",
+        (_) {
+            console.println("leaving")
+            _ = console.flush()
+            process.exit(3)
+        },
+    )
+    app.get("/exec", _ => http.Reply.text(replace()))
+    app.get(
+        "/say",
+        (_) {
+            console.println("said meanwhile")
+            http.Reply.text("said")
+        },
+    )
+    let server = app.start()?
+    console.println(server.address())
+    _ = console.flush()
+    server.wait(grace: time.milliseconds(0))
+}
+
+fn replace(): String {
+    match process.command("echo", "the other program").exec() {
+        err(error) => "{error}"
+    }
+}
+"#;
+
+/// A body copied over a file that no other can take the place of, here the
+/// one the program's errors go to, is held before its first byte
+/// (`TONDO_RT_STALLS_HOLD`) while the program ends, by a signal with no
+/// grace or by `process.exit`, or becomes another: each waits for the copy,
+/// and the file has the new body, whole. What another task prints while
+/// `exec` waits comes out before the other program's, and a signal
+/// meanwhile ends that wait and the program, which becomes no other.
+#[test]
+fn what_ends_a_program_waits_for_a_copy() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("http_copies");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.to"), COPIES).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let build = common::command(tondo).args(["build", "main.to", "-o", "main"]).current_dir(&dir).output().unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let mut wrong = Vec::new();
+    for (way, expected) in [
+        ("signal", (Some(143), "cleaning\n")),
+        ("exit", (Some(3), "leaving\n")),
+        ("exec", (Some(0), "said meanwhile\nthe other program\n")),
+        ("exec and a signal", (Some(143), "cleaning\n")),
+    ] {
+        let (notes, file) = (dir.join(format!("notes {way}")), dir.join(format!("{way}.txt")));
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(&file, "the file there was").unwrap();
+        let mut child = common::command(dir.join("main"))
+            .arg(&file)
+            .env("TONDO_CHECK_SCHEDULER", "1")
+            .env("TONDO_RT_STALLS_HOLD", "copy 1")
+            .env("TONDO_RT_STALLS_NOTE", &notes)
+            .env("TONDO_DIAGNOSTICS", "1")
+            .stdout(Stdio::piped())
+            .stderr(std::fs::OpenOptions::new().write(true).open(&file).unwrap())
+            .spawn()
+            .unwrap();
+        let pid = child.id().to_string();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut address = String::new();
+        output.read_line(&mut address).unwrap();
+        let ask = |request: &str| {
+            let mut stream = TcpStream::connect(address.trim()).unwrap();
+            stream.write_all(request.as_bytes()).unwrap();
+            stream
+        };
+        let get = |path: &str| ask(&format!("GET {path} HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"));
+        let _saving = ask("POST /save HTTP/1.1\r\nHost: a\r\nContent-Length: 12\r\n\r\nthe new body");
+        common::until("the copy, held", || notes.join("copy").exists().then_some(()));
+        let terminate = || assert!(common::command("kill").args(["-TERM", &pid]).status().unwrap().success());
+        let _asked = match way {
+            "signal" => None,
+            "exit" => Some(get("/exit")),
+            _ => Some(get("/exec")),
+        };
+        if way.starts_with("exec") {
+            common::until("exec's wait, or the program's end", || {
+                let dump = notes.join("tasks.dump");
+                let asked = common::command(tondo).args(["dump", &pid, "--output"]).arg(&dump).output().unwrap();
+                let told = String::from_utf8_lossy(&asked.stdout).into_owned();
+                let waits = told.lines().any(|line| line.contains(" waits main.to:") && line.ends_with(" in replace"));
+                (waits || child.try_wait().unwrap().is_some()).then_some(())
+            });
+        }
+        let mut printed = String::new();
+        if way == "exec" {
+            let mut said = String::new();
+            get("/say").read_to_string(&mut said).unwrap();
+            assert!(said.ends_with("said"), "{said}");
+        } else {
+            if way != "exit" {
+                terminate();
+            }
+            // The program ends from here, and the copy is held still.
+            output.read_line(&mut printed).unwrap();
+        }
+        let _ = std::fs::remove_file(notes.join("copy"));
+        let ended = common::ended(child, way);
+        output.read_to_string(&mut printed).unwrap();
+        let found = (ended.status.code(), printed.as_str());
+        let held = std::fs::read_to_string(&file).unwrap();
+        if found != expected || held != "the new body" {
+            wrong.push(format!("{way}: {found:?}, not {expected:?}, and the file has {held:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

@@ -1,7 +1,7 @@
 //! `TONDO_RT_STALLS`, a seed, with `TONDO_CHECK_SCHEDULER` (toolchain 7.17):
 //! one thread at a time stops where the seed says, as a busy machine
 //! deschedules one thread while the others run, where the cases' runner
-//! stops every thread at once (`TONDO_CASES_STALLS`). Nineteen places, none on
+//! stops every thread at once (`TONDO_CASES_STALLS`). Twenty places, none on
 //! the path a task's wake takes: the monitor before it looks, the monitor
 //! between reading a held worker's count and marking it, a worker that
 //! took a task from the queue every worker takes from, or from another
@@ -21,8 +21,9 @@
 //! that asks a query of SQLite to stop, before it interrupts it, a worker
 //! that puts a task of its own in the queue every worker takes from, one turn
 //! in 61, before it does, a task that lets go of a lock others wait for,
-//! before it wakes them, the main task, before it registers a context, and a
-//! thread that waited for the end of a stop, before it goes into Tondo code.
+//! before it wakes them, the main task, before it registers a context, a
+//! thread that waited for the end of a stop, before it goes into Tondo code,
+//! and the job that copies a body of HTTP over a file, before its first byte.
 //! Each thread stops three times at most.
 //!
 //! With `TONDO_RT_STALLS_NOTE`, a directory, the monitor leaves there an
@@ -129,10 +130,14 @@ pub(crate) enum Point {
     /// meanwhile, and finds a worker with a task that it has not run
     /// (`stop::enter_tondo`).
     Gate,
+    /// The job that copies a body over a file that no other can take the
+    /// place of, before its first byte: the program may end meanwhile, or
+    /// become another's (`server::Copying`).
+    Copy,
 }
 
 /// Every point, in order.
-const POINTS: [Point; 19] = [
+const POINTS: [Point; 20] = [
     Point::Look,
     Point::Mark,
     Point::Take,
@@ -152,6 +157,7 @@ const POINTS: [Point; 19] = [
     Point::Unlock,
     Point::Contexts,
     Point::Gate,
+    Point::Copy,
 ];
 
 impl Point {
@@ -167,7 +173,8 @@ impl Point {
     /// no stop, a program ends once, a query of SQLite is asked to stop
     /// seldom, a worker puts a task of its own in the shared queue one turn in
     /// 61 at most, a lock others wait for is let go of often, the main task
-    /// registers a few contexts once, and a stop ends seldom.
+    /// registers a few contexts once, a stop ends seldom, and a body is copied
+    /// over a file seldom.
     fn passes(self) -> u64 {
         match self {
             Point::Look => 1000,
@@ -189,6 +196,7 @@ impl Point {
             Point::Unlock => 32,
             Point::Contexts => 4,
             Point::Gate => 8,
+            Point::Copy => 8,
         }
     }
 
@@ -214,6 +222,7 @@ impl Point {
             Point::Unlock => "unlock",
             Point::Contexts => "contexts",
             Point::Gate => "gate",
+            Point::Copy => "copy",
         }
     }
 }
