@@ -143,8 +143,13 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
     /// its word for checkpoints says that the program entered a deadline or
     /// that a worker is held while tasks wait, the runtime sees to it; the
     /// checks that follow, as after a wait, stop the task. Two loads and a
-    /// branch when nothing asks.
+    /// branch when nothing asks; in a live build, whose patches link only the
+    /// runtime's functions, the call.
     pub(super) fn checkpoint(&mut self) {
+        if self.e.cg.live() {
+            self.e.call_rt(Rt::Checkpoint, &[]);
+            return;
+        }
         let reasons = self.attention();
         let id = self.e.cg.checkpoint_asks();
         let asks = self.e.global(id);

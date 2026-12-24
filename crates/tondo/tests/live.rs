@@ -303,6 +303,47 @@ fn watching_reloads_what_is_saved() {
     server.stop();
 }
 
+const SERVES: &str = r#"import std.console
+import std.http
+import std.sync
+import std.tasks
+
+fn word(count: Int): String {
+    tasks.checkpoint()
+    "v1 {count}"
+}
+
+fn main() {
+    var app = http.App()
+    let count = sync.Atomic(0)
+    app.get("/", _ => http.Reply.text(word(count.add(1))))
+    let server = app.start()?
+    for {
+        match console.readLine() {
+            some(_) => console.println(http.get(server.url())?.text()?)
+            none => break
+        }
+    }
+}
+"#;
+
+/// A program that started a server reloads, and goes on with its server and
+/// its state, and so does a function that asks whether it was cancelled: the
+/// library asks it too, after each task that it starts detached.
+#[test]
+fn a_program_that_serves_reloads() {
+    let dir = dir("live_serves");
+    let file = dir.join("server.to");
+    std::fs::write(&file, SERVES).unwrap();
+    let mut server = Running::start(&dir, &["run", "server.to", "--watch"]);
+    assert_eq!(server.answer("a"), "v1 1");
+    edit(&file, "\"v1 {count}", "\"v2 {count}");
+    let reloaded = server.errors.recv_timeout(BUILDING).expect("a reload");
+    assert!(reloaded.contains("reloaded: 1 changed (word)"), "{reloaded}");
+    assert_eq!(server.answer("b"), "v2 2");
+    server.stop();
+}
+
 /// A watcher ended by SIGTERM, as a script, an editor's task or an agent
 /// ends it by its pid, ends the program it runs too, which would otherwise
 /// run on alone and keep what it holds, as a port.
