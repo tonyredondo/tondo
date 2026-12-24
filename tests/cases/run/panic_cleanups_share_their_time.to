@@ -1,7 +1,9 @@
 // The cleanups of a program that a panic ends share five seconds (language
 // 11.11): what those of the task that panicked take is gone for those of the
-// others. Here each takes four, and both do not fit. Before, the others had
-// five seconds of their own once the first had ended.
+// others. Here one takes 4 and the other 4.8, and both do not fit. Before, the
+// others had five seconds of their own once the first had ended. Each says on
+// standard error when it starts and ends, in milliseconds of the program: a red
+// shows there whether the first ended early or the program was ended late.
 import std.console
 import std.time
 
@@ -24,9 +26,15 @@ fn computes(lasting: time.Duration) {
     }
 }
 
-fn other(started: Sender[Bool]) {
+fn tells(what: String, start: time.Instant) {
+    console.eprintln("{what} at {start.elapsed().milliseconds()} ms")
+}
+
+fn other(started: Sender[Bool], start: time.Instant) {
     defer {
-        computes(time.seconds(4))
+        tells("the second cleanup starts", start)
+        computes(time.milliseconds(4_800))
+        tells("the second cleanup ends", start)
         console.println("both had their time")
     }
     started.send(true)
@@ -35,10 +43,13 @@ fn other(started: Sender[Bool]) {
 
 fn main() {
     let (started, starts) = channel[Bool](1)
-    let _job = spawn other(started)
+    let start = time.now()
+    let _job = spawn other(started, start)
     _ = starts.receive()
     defer {
+        tells("the first cleanup starts", start)
         time.sleep(time.seconds(4))
+        tells("the first cleanup ends", start)
     }
     panic("the first")
 }
