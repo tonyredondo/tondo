@@ -11,10 +11,14 @@ enum Flaky {
 }
 
 fn main() {
-    let limiter = sync.RateLimiter(5, per: time.seconds(1), burst: 2)
-    console.println("{(0..5).filter((_) { limiter.allow() }).count()}")
+    // One that gives nothing back while this looks, however slow the machine.
+    let burst = sync.RateLimiter(5, per: time.hours(1), burst: 2)
+    console.println("{(0..5).filter((_) { burst.allow() }).count()}")
+    // The time runs from before the limiter does.
     let started = time.now()
-    limiter.wait()
+    let steady = sync.RateLimiter(5, per: time.seconds(1), burst: 1)
+    steady.wait()
+    steady.wait()
     console.println("{started.elapsed().milliseconds() >= 150}")
 
     let calls = sync.Atomic(0)
