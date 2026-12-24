@@ -355,6 +355,10 @@ impl<'a> Checker<'a> {
                             self.diags.error("E1104", t.span, message);
                             return Ty::ERROR;
                         }
+                        if args.iter().any(|&arg| self.types.passes_bound(arg, 1)) {
+                            self.diags.error("E1112", t.span, crate::mono::nested(&name.name));
+                            return Ty::ERROR;
+                        }
                         let ty = self.types.instantiate(template, args);
                         if !self.left_out {
                             self.written_types.push((ty, t.span));

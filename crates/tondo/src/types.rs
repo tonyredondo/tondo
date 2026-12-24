@@ -592,6 +592,8 @@ fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
 
 pub struct Types {
     kinds: Vec<TyKind>,
+    /// How deep each type is and how many parts it has, written out.
+    measures: Vec<Measure>,
     map: HashMap<TyKind, Ty>,
     adts: Vec<AdtDef>,
     params: Vec<ParamDef>,
@@ -602,9 +604,17 @@ pub struct Types {
     closures: HashMap<TemplateId, ClosureInfo>,
     cursors: HashMap<TemplateId, CursorKind>,
     opaques: Vec<OpaqueDef>,
-    /// Set when an instantiation nests without bound, such as a type whose
+    /// The generic types whose arguments passed the bound, as one whose
     /// field is the same type applied to a larger argument.
-    pub runaway: Option<String>,
+    pub runaway: Vec<TemplateId>,
+    /// How many definitions of instances are being made, one inside another,
+    /// and whether one of them passed the bound, which ends them all: a type
+    /// that contains itself twice has twice as many at each level.
+    making: usize,
+    stopped: bool,
+    /// How many times the bound the arguments of a type may be: 1 but where
+    /// generic code is copied, whose own arguments are held to it.
+    pub slack: u32,
     /// What these ask of a type, kept; the code generator asks them on
     /// every core.
     reaches: RwLock<HashMap<(Ty, Ty), bool>>,
@@ -645,9 +655,19 @@ pub enum Shown {
     ProcessError,
 }
 
-/// Instantiation depth beyond which a generic type is considered to grow
-/// without bound.
-const MAX_TYPE_DEPTH: usize = 40;
+/// The depth and the parts beyond which a type argument is one that grows
+/// without end. Both, as `(T, T)` doubles the parts at each level, and
+/// `Array[T]` adds one.
+pub const MAX_DEPTH: u32 = 40;
+pub const MAX_PARTS: u32 = 10_000;
+
+/// How deep a type is and how many parts it has, as it is written: a part
+/// that it holds twice counts twice.
+#[derive(Copy, Clone, Debug)]
+pub struct Measure {
+    pub depth: u32,
+    pub parts: u32,
+}
 
 impl Ty {
     pub const ERROR: Ty = Ty(0);
@@ -676,6 +696,7 @@ impl Default for Types {
     fn default() -> Types {
         let mut types = Types {
             kinds: Vec::new(),
+            measures: Vec::new(),
             map: HashMap::new(),
             adts: Vec::new(),
             params: Vec::new(),
@@ -685,7 +706,10 @@ impl Default for Types {
             closures: HashMap::new(),
             cursors: HashMap::new(),
             opaques: Vec::new(),
-            runaway: None,
+            runaway: Vec::new(),
+            making: 0,
+            stopped: false,
+            slack: 1,
             reaches: RwLock::default(),
             needs_drop: RwLock::default(),
             can_cycle: RwLock::default(),
@@ -717,9 +741,44 @@ impl Types {
         }
         let ty = Ty(self.kinds.len() as u32);
         self.widest |= matches!(kind, TyKind::Vector(Width::Widest, _) | TyKind::Mask(Width::Widest, _));
+        let measure = match &kind {
+            TyKind::Tuple(items) | TyKind::Union(items) | TyKind::Opaque(_, items) => self.around(items),
+            TyKind::Option(t)
+            | TyKind::Array(t)
+            | TyKind::Deque(t)
+            | TyKind::Set(t)
+            | TyKind::Handle(_, t)
+            | TyKind::CArray(t, _)
+            | TyKind::Pointer(t) => self.around(&[*t]),
+            TyKind::Result(a, b) | TyKind::Map(a, b) => self.around(&[*a, *b]),
+            TyKind::Fn(params, result, ..) | TyKind::CFn(params, result, _) => {
+                self.around(&[params.as_slice(), &[*result]].concat())
+            }
+            // An instance takes its own once its arguments are known.
+            _ => self.around(&[]),
+        };
+        self.measures.push(measure);
         self.kinds.push(kind.clone());
         self.map.insert(kind, ty);
         ty
+    }
+
+    /// The measure of a type made of `parts`.
+    fn around(&self, parts: &[Ty]) -> Measure {
+        parts.iter().map(|&part| self.measure(part)).fold(Measure { depth: 1, parts: 1 }, |all, part| Measure {
+            depth: all.depth.max(part.depth.saturating_add(1)),
+            parts: all.parts.saturating_add(part.parts),
+        })
+    }
+
+    pub fn measure(&self, ty: Ty) -> Measure {
+        self.measures[ty.0 as usize]
+    }
+
+    /// Whether `ty`, as a type argument, passes the bound.
+    pub fn passes_bound(&self, ty: Ty, slack: u32) -> bool {
+        let Measure { depth, parts } = self.measure(ty);
+        depth > MAX_DEPTH * slack || parts > MAX_PARTS * slack
     }
 
     /// The union of `members` (9.5): nested unions are flattened, `Never`
@@ -1228,13 +1287,20 @@ impl Types {
         if let Some(&ty) = self.instances.get(&(template, args.clone())) {
             return ty;
         }
-        if args.iter().any(|&a| self.depth(a) > MAX_TYPE_DEPTH) {
-            self.runaway.get_or_insert_with(|| self.templates[template.0 as usize].name.clone());
+        if self.stopped {
+            return Ty::ERROR;
+        }
+        if args.iter().any(|&a| self.passes_bound(a, self.slack)) {
+            if !self.runaway.contains(&template) {
+                self.runaway.push(template);
+            }
+            self.stopped = self.making > 0;
             return Ty::ERROR;
         }
         let shown: Vec<String> = args.iter().map(|&a| self.display(a)).collect();
         let name = format!("{}[{}]", self.templates[template.0 as usize].name, shown.join(", "));
         let (id, ty) = self.declare_adt(name);
+        self.measures[ty.0 as usize] = self.around(&args);
         self.adts[id.0 as usize].instance = Some((template, args.clone()));
         self.adts[id.0 as usize].secret = self.templates[template.0 as usize].secret;
         self.adts[id.0 as usize].module = self.templates[template.0 as usize].module;
@@ -1252,6 +1318,7 @@ impl Types {
         let template = &self.templates[template.0 as usize];
         let map: HashMap<Ty, Ty> = template.params.iter().copied().zip(args).collect();
         let kind = template.kind.clone().unwrap();
+        self.making += 1;
         let kind = match kind {
             AdtKind::Newtype(inner) => AdtKind::Newtype(self.subst(inner, &map)),
             AdtKind::Record(fields) => AdtKind::Record(self.subst_fields(fields, &map)),
@@ -1271,6 +1338,8 @@ impl Types {
                     .collect(),
             ),
         };
+        self.making -= 1;
+        self.stopped &= self.making > 0;
         self.define_adt(id, kind);
     }
 
@@ -1508,24 +1577,6 @@ impl Types {
                 .is_some_and(|(_, args)| args.iter().any(|&t| self.has_params(t))),
             _ => false,
         }
-    }
-
-    /// How deeply types nest inside `ty`, to bound instantiation.
-    pub fn depth(&self, ty: Ty) -> usize {
-        let children: Vec<Ty> = match self.kind(ty) {
-            TyKind::Tuple(items) | TyKind::Union(items) => items.clone(),
-            TyKind::Option(t)
-            | TyKind::Array(t)
-            | TyKind::Deque(t)
-            | TyKind::Set(t)
-            | TyKind::Handle(_, t)
-            | TyKind::CArray(t, _)
-            | TyKind::Pointer(t) => vec![*t],
-            TyKind::Result(a, b) | TyKind::Map(a, b) => vec![*a, *b],
-            TyKind::Adt(id) => self.adts[id.0 as usize].instance.as_ref().map_or(Vec::new(), |(_, a)| a.clone()),
-            _ => Vec::new(),
-        };
-        1 + children.iter().map(|&t| self.depth(t)).max().unwrap_or(0)
     }
 
     pub fn adt_count(&self) -> usize {

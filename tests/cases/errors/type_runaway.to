@@ -1,0 +1,48 @@
+// A generic type that contains itself with ever larger type arguments would
+// take infinitely many types (language 9.10), whether something uses it or
+// not, and also when only a function gives the next.
+
+type Nest[T] = {
+    value: T
+    next: Array[Nest[(T, T)]]
+}
+
+type Later[T] = {
+    value: T
+    next: fn(): Later[(T, T)]
+}
+
+enum Rope[T] {
+    Leaf(T)
+    Split(Halves[T])
+}
+
+type Halves[T] = {
+    left: Rope[Array[T]]
+    right: Rope[T?]
+}
+
+// These end: the arguments come back, or do not grow.
+type Swap[A, B] = {
+    first: A
+    next: Swap[B, A]?
+}
+
+type Fixed[T] = {
+    value: T
+    next: Fixed[Array[Int]]?
+}
+
+fn depth(nest: Nest[Int]): Int {
+    nest.next.length()
+}
+
+fn main() {
+    let swap: Swap[Int, String] = Swap { first: 1, next: none }
+    let fixed: Fixed[Int] = Fixed { value: 1, next: none }
+    _ = (swap, fixed)
+}
+
+// expect-error: E1107 the generic type `Nest` contains itself with ever larger type arguments
+// expect-error: E1107 the generic type `Later` contains itself with ever larger type arguments
+// expect-error: E1107 the generic type `Rope` contains itself with ever larger type arguments

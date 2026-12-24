@@ -3013,3 +3013,56 @@ fn main() {
     let (stdout, stderr, status) = tondo(&dir, &["run", "dropped.to"]);
     assert_eq!((status, stdout.as_str()), (0, "saved or not\n"), "{stderr}");
 }
+
+/// A type that contains itself, or a function that calls itself, with ever
+/// larger type arguments is told where it grows (language 9.10 and 12.1),
+/// whatever the growth: `(T, T)` doubles the parts at each level, and two
+/// ways to grow double the types.
+#[test]
+fn what_grows_without_end_is_told_where_it_does() {
+    let dir = scratch("growth");
+    let types = [
+        ("N", "type N[T] = { value: T, next: Array[N[(T, T)]] }"),
+        ("N", "type N[T] = { next: fn(): N[(T, T)] }"),
+        ("N", "type N[T] = { a: Array[N[(T, T)]], b: N[Array[T]]?, c: N[T?]? }"),
+        ("N", "enum N[T] { Leaf(T), Next(N[Map[Int, (T, T)]]) }"),
+        ("A", "type A[T] = { b: Array[B[T]] }\n\nenum B[T] { Leaf(T), Up(A[(T, T)]) }"),
+    ];
+    // Of a type that nothing uses too.
+    for (name, declared) in types {
+        let source = format!("{declared}\n\nfn main() {{}}\n");
+        std::fs::write(dir.join("grows.to"), &source).unwrap();
+        let (report, status) = json(&dir, &["check", "--json", "grows.to"]);
+        assert_eq!(status, 1, "{declared}: {report}");
+        let errors = report["diagnostics"].as_array().unwrap();
+        let places: Vec<_> = errors.iter().map(|e| (&e["code"], &e["range"]["start"]["byte"])).collect();
+        let at = source.find(&format!("{name}[T] ")).unwrap();
+        assert!(places.contains(&(&json!("E1107"), &json!(at))), "{declared}: {report}");
+        assert!(errors.iter().all(|e| e["code"] == "E1107"), "{declared}: {report}");
+    }
+    let functions = [
+        ("f((x, x), n - 1)", "fn f[T](x: T, n: Int) {\n    if n > 0 { f((x, x), n - 1) }\n}"),
+        (
+            "f([x], n - 1)",
+            "fn f[T](x: T, n: Int) {\n    if n > 0 {\n        f([x], n - 1)\n        f((x, 1), n - 1)\n    }\n}",
+        ),
+        (
+            "g((x, x), n - 1)",
+            "fn f[T](x: T, n: Int) {\n    if n > 0 { g((x, x), n - 1) }\n}\n\nfn g[T](x: T, n: Int) {\n    f(x, n)\n}",
+        ),
+        (
+            "f([x], n - 1)",
+            "fn apply[F: Call[fn()]](g: F) {\n    g()\n}\n\nfn f[T](x: T, n: Int) {\n    \
+             if n > 0 { apply(() => f([x], n - 1)) }\n}",
+        ),
+    ];
+    for (call, declared) in functions {
+        let source = format!("{declared}\n\nfn main() {{\n    f(1, 3)\n}}\n");
+        std::fs::write(dir.join("grows.to"), &source).unwrap();
+        let (report, status) = json(&dir, &["check", "--json", "grows.to"]);
+        assert_eq!(status, 1, "{declared}: {report}");
+        let errors = report["diagnostics"].as_array().unwrap();
+        assert_eq!((errors.len(), &errors[0]["code"]), (1, &json!("E1112")), "{declared}: {report}");
+        assert_eq!(errors[0]["range"]["start"]["byte"], source.find(call).unwrap(), "{declared}: {report}");
+    }
+}

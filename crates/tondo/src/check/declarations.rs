@@ -832,9 +832,19 @@ impl<'a> Checker<'a> {
         for (ty, span) in self.deferred_keys.take().unwrap_or_default() {
             self.require_key(ty, span);
         }
-        if let Some(name) = self.types.runaway.take() {
-            let message = format!("the generic type `{name}` contains itself with ever larger type arguments");
-            self.diags.error_without_span("E1107", message);
+        for grown in std::mem::take(&mut self.types.runaway) {
+            let (_, name, ..) =
+                templates.iter().find(|&&(_, _, template, ..)| template == grown).expect("declared here");
+            let generic = self.types.template(grown);
+            let params: Vec<String> = generic.params.iter().map(|&param| self.types.display(param)).collect();
+            let message = format!(
+                "the generic type `{0}` contains itself with ever larger type arguments, which would take infinitely \
+                 many types: contain `{0}[{1}]`, or an enum for what grows, as `enum Tree[T] {{ Leaf(T), \
+                 Pair(Array[Tree[T]]) }}`",
+                generic.name,
+                params.join(", ")
+            );
+            self.diags.error("E1107", name.span, message);
         }
         self.check_productivity(&declared);
     }

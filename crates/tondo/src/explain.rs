@@ -44,12 +44,22 @@ pub const CODES: &[(&str, &str, &str)] = &[
     ("E1104", "invalid-generic-arguments", "Generic arguments in the wrong number, order or binder."),
     ("E1105", "unsatisfied-bound", "A type does not implement a trait, capability or protocol it must."),
     ("E1106", "recursive-alias", "Transparent aliases refer to each other in a cycle."),
-    ("E1107", "nonproductive-type", "A recursive nominal type has no finite base case."),
+    (
+        "E1107",
+        "nonproductive-type",
+        "A recursive nominal type has no finite base case, or a generic one contains itself with ever larger type \
+         arguments.",
+    ),
     ("E1108", "invalid-function-coercion", "A closure cannot become the `fn(...)` type expected."),
     ("E1109", "uninitialized-binding", "A binding is declared without a value."),
     ("E1110", "trait-is-not-a-value", "A trait is used as the type of a value outside a constraint."),
     ("E1111", "overlapping-impl", "Two `impl` headers apply to the same types."),
-    ("E1112", "nonterminating-trait-resolution", "Trait bounds that refer to each other without ever shrinking."),
+    (
+        "E1112",
+        "nonterminating-trait-resolution",
+        "Trait bounds that refer to each other without ever shrinking, or a generic function that calls itself with \
+         ever larger type arguments.",
+    ),
     ("E1113", "invalid-iterator-implementation", "A type would be an `Iterator` of more than one element type."),
     ("E1114", "invalid-impl-contract", "An `impl` does not match its trait exactly, or breaks the orphan rules."),
     ("E1115", "invalid-declaration", "A declaration is malformed in a way no more specific code names."),

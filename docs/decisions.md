@@ -18332,3 +18332,34 @@ waits for the watcher.
   that call C have no event to hear meanwhile, and would pay a thread for it.
 - A program with no socket has no watcher and pays nothing. One whose workers
   rest has one that waits for the events, and the watcher sleeps.
+
+## What grows without end is told where it grows
+
+`tondo check` did not end on `type Nest[T] = { value: T, next: Array[Nest[(T, T)]] }`,
+in the editor too, as the file was written, and neither did a function that
+calls itself with `(x, x)`. A bound on how deep a type argument nests stopped
+those that grow by one level at a time, as `Array[T]`; `(T, T)` doubles the
+parts at each level, and what measured the depth and wrote the name walked
+every one of them. What it stopped had no place in the program: "never
+terminates", and no line.
+
+A generic type does not contain itself with type arguments that grow, `E1107`
+at its declaration, and a generic function in use does not call itself so,
+`E1112` at the call that makes them grow, which says with which arguments
+before and after. Both say what to write instead: the same arguments, or an
+enum for what grows, `enum Tree[T] { Leaf(T), Pair(Array[Tree[T]]) }`.
+
+A type knows its depth and its parts from when it is made, so to ask costs
+nothing. The bound of a type argument is 40 levels and 10,000 parts, the same
+for types and functions. The largest type argument that a build of the
+repository has, of its cases, its examples and their tests, the benchmarks and
+the models, is 5 levels deep, of `Array.flatMap` in the models, and another
+has 11 parts, of `ffi.Library.function` in a case: a record or an enum of the
+program counts as one, whatever it holds.
+
+- A function that nothing calls may grow, as no instance of it is made. To
+  refuse it by its text, as a cycle of bounds is, was not taken: a trait's
+  method in the cycle chooses its implementation by the type, and one may end
+  it.
+- A type written out more than 40 levels deep is refused too, and is told to
+  name its inner part: no program seen writes one.

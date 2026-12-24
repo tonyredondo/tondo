@@ -534,6 +534,31 @@ fn diagnostics_follow_the_edits() {
     editor.stop();
 }
 
+/// The editor sees each state of a file as it is written, and in one a type
+/// may contain itself with ever larger type arguments (language 9.10): the
+/// server says so and goes on.
+#[test]
+fn answers_on_a_type_that_grows_without_end() {
+    let text = "type N[T] = {\n    value: T\n    next: Array[N[(T, T)]]\n    also: fn(): N[T?]\n}\n\n\
+                fn size[T](n: N[T]): Int {\n    n.next.length()\n}\n\nfn main() {}\n";
+    let dir = project("lsp-growth", &[("main.to", "fn main() {}\n")]);
+    let mut editor = Editor::start();
+    let uri = editor.open(&dir.join("main.to"));
+    editor.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": uri, "version": 2 }, "contentChanges": [{ "text": text }] }),
+    );
+    let hover = editor.request(
+        "textDocument/hover",
+        json!({ "textDocument": { "uri": uri }, "position": { "line": 6, "character": 3 } }),
+    );
+    assert!(hover.to_string().contains("fn size[T]"), "{hover}");
+    let (_, told) = editor.diagnostics.iter().find(|(u, _)| *u == uri).expect("diagnostics");
+    assert_eq!(told[0]["code"], "E1107", "{told}");
+    assert_eq!(told[0]["range"]["start"], json!({ "line": 0, "character": 5 }), "{told}");
+    editor.stop();
+}
+
 #[test]
 fn completion_and_highlighting() {
     let dir = project(

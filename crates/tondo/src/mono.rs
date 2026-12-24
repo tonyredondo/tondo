@@ -13,9 +13,12 @@ use crate::source::Span;
 use crate::types::{AdtKind, CursorKind, Payload, SOME, Ty, TyKind, Types};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// Instantiation depth beyond which a generic function is considered to
-/// call itself with ever larger type arguments.
-const MAX_DEPTH: usize = 32;
+/// The instances waiting to be made past which the last one goes first. A
+/// function that calls itself with ever larger type arguments in two ways has
+/// twice as many at each level: one after another to the bound ends, and all
+/// of a level before the next does not. No program of the repository has a
+/// thousand waiting.
+const MANY_WAITING: usize = 10_000;
 
 pub fn monomorphize(program: Program, diags: &mut Diagnostics) -> Option<Program> {
     monomorphize_with(program, &[], diags)
@@ -45,6 +48,10 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], diags: &mut Diagnosti
     // A program without `Vector[T]` has nothing to give a width.
     let vectors = types.widest;
     let (widths, clones) = if vectors { widths(&mut types) } else { Default::default() };
+    let written = std::mem::take(&mut types.runaway);
+    // An argument within the bound is made larger once by the code it is
+    // given to, and is held to the bound again where that code calls.
+    types.slack = 8;
     let mut mono = Mono {
         types: &mut types,
         functions: &functions,
@@ -56,6 +63,8 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], diags: &mut Diagnosti
         call_bounds: &call_bounds,
         instances: HashMap::new(),
         queue: VecDeque::new(),
+        site: None,
+        origins: HashMap::new(),
         out: Vec::new(),
         display: HashMap::new(),
         shown_parts: HashSet::new(),
@@ -122,9 +131,17 @@ pub fn monomorphize_with(program: Program, roots: &[FnId], diags: &mut Diagnosti
         }
         mono.drain();
     }
-    if let Some(name) = mono.runaway.take().or_else(|| mono.types.runaway.take()) {
-        let message = format!("`{name}` is instantiated with ever larger type arguments and never terminates");
-        diags.error_without_span("E1112", message);
+    if let Some(runaway) = mono.runaway.take() {
+        let (span, message) = mono.growth(&runaway);
+        // What the compiler wrote for a union has no place.
+        match span.filter(|&span| span != Span::default()) {
+            Some(span) => diags.error("E1112", span, message),
+            None => diags.error_without_span("E1112", message),
+        }
+        return None;
+    }
+    if let Some(&template) = written.first().or(mono.types.runaway.first()) {
+        diags.error_without_span("E1112", nested(&mono.types.template(template).name));
         return None;
     }
     // `reflect.convert` between the types it is instantiated with (27.10).
@@ -296,6 +313,22 @@ impl ImplIndex {
     }
 }
 
+struct Runaway {
+    id: FnId,
+    args: Vec<Ty>,
+    site: Option<(FnId, Span)>,
+}
+
+/// What `E1112` says of a type argument past the bound that nothing makes
+/// grow: the program writes it so.
+pub(crate) fn nested(name: &str) -> String {
+    format!(
+        "`{name}` is given a type argument nested more than {} deep: name its inner part with a `type` of its own, \
+         as `type Row = {{ cells: Array[Int] }}`",
+        crate::types::MAX_DEPTH
+    )
+}
+
 struct Mono<'a> {
     types: &'a mut Types,
     functions: &'a [Function],
@@ -314,7 +347,13 @@ struct Mono<'a> {
     shown_parts: HashSet<Ty>,
     queue: VecDeque<(FnId, Vec<Ty>, FnId, usize)>,
     out: Vec<Option<Function>>,
-    runaway: Option<String>,
+    /// The function being made and the place in it that needs an instance,
+    /// and the first place that needed each one.
+    site: Option<(FnId, Span)>,
+    origins: HashMap<FnId, (FnId, Span)>,
+    /// The first function whose type arguments passed the bound, with them
+    /// and the place that gives them. Nothing more is made after it.
+    runaway: Option<Runaway>,
     /// The calls of `reflect.convert`, from and to which type, checked once
     /// every instance is known.
     conversions: Vec<(crate::source::Span, Ty, Ty)>,
@@ -401,10 +440,11 @@ impl<'a> Mono<'a> {
             );
         }
         let instance = FnId(self.out.len() as u32);
-        if args.iter().any(|&a| self.types.depth(a) > MAX_DEPTH) {
-            self.runaway.get_or_insert_with(|| self.functions[id.0 as usize].name.clone());
+        if self.runaway.is_none() && args.iter().any(|&a| self.types.passes_bound(a, 1)) {
+            self.runaway = Some(Runaway { id, args, site: self.site });
             return instance;
         }
+        self.origins.extend(self.site.map(|site| (instance, site)));
         let mut function = Function {
             name: name.clone(),
             generics: Vec::new(),
@@ -431,6 +471,7 @@ impl<'a> Mono<'a> {
             let clone = FnId(self.out.len() as u32);
             self.out.push(None);
             self.clone_of.insert(instance, clone);
+            self.origins.extend(self.site.map(|site| (clone, site)));
             self.queue.push_back((id, args.clone(), clone, 1));
         }
         self.queue.push_back((id, args, instance, 0));
@@ -646,6 +687,7 @@ impl<'a> Mono<'a> {
                 *ty = self.ty(*ty, map);
                 self.exprs(values, map);
                 if *op == ReflectOp::Describe {
+                    self.at(e.span);
                     self.collect_described(*ty);
                 }
             }
@@ -653,6 +695,7 @@ impl<'a> Mono<'a> {
             // the array would.
             ExprKind::ArrayOp(crate::hir::ArrayOp::Join, operands) => {
                 self.exprs(operands, map);
+                self.at(e.span);
                 self.collect_display(operands[0].ty);
             }
             ExprKind::Array(items) => {
@@ -742,6 +785,7 @@ impl<'a> Mono<'a> {
             }
             ExprKind::Call(callee, type_args, args) => {
                 self.exprs(args, map);
+                self.at(e.span);
                 // A `Vector[T]` among them takes its width in the instance.
                 let types: Vec<Ty> = type_args.iter().map(|&t| self.unfixed(t, map)).collect();
                 type_args.clear();
@@ -778,11 +822,13 @@ impl<'a> Mono<'a> {
             ExprKind::FnValue(id, type_args) => {
                 let types: Vec<Ty> = type_args.iter().map(|&t| self.unfixed(t, map)).collect();
                 type_args.clear();
+                self.at(e.span);
                 *id = self.instance(*id, types);
             }
             ExprKind::CallValue(callee, args) => {
                 self.expr(callee, map);
                 self.exprs(args, map);
+                self.at(e.span);
                 // A closure is called directly; its body borrows the closure.
                 if let Some((body, types, _)) = self.types.closure(callee.ty) {
                     let body = self.direct(FnId(body), types);
@@ -797,6 +843,7 @@ impl<'a> Mono<'a> {
             }
             ExprKind::Callback(inner, target) => {
                 self.expr(inner, map);
+                self.at(e.span);
                 *target = match &inner.kind {
                     ExprKind::FnValue(id, _) => *id,
                     _ => {
@@ -807,6 +854,7 @@ impl<'a> Mono<'a> {
             }
             ExprKind::Erase(closure, body) => {
                 self.expr(closure, map);
+                self.at(e.span);
                 let (id, types, _) = self.types.closure(closure.ty).expect("only a closure is erased");
                 *body = self.instance(FnId(id), types);
             }
@@ -835,6 +883,7 @@ impl<'a> Mono<'a> {
                 for segment in segments {
                     if let Segment::Value(value) = segment {
                         self.expr(value, map);
+                        self.at(value.span);
                         self.collect_display(value.ty);
                     }
                 }
@@ -1087,6 +1136,7 @@ impl<'a> Mono<'a> {
                 span,
             }
         };
+        self.origins.extend(self.site.map(|site| (instance, site)));
         self.made.push((function, instance));
         instance
     }
@@ -1129,22 +1179,89 @@ impl<'a> Mono<'a> {
 
     /// Makes the instances the queue asks for, until none is left.
     fn drain(&mut self) {
-        loop {
-            if let Some((id, args, instance, level)) = self.queue.pop_front() {
+        while self.runaway.is_none() {
+            let next = match self.queue.len() > MANY_WAITING {
+                true => self.queue.pop_back(),
+                false => self.queue.pop_front(),
+            };
+            if let Some((id, args, instance, level)) = next {
                 let generic = &self.functions[id.0 as usize];
                 let map: HashMap<Ty, Ty> = generic.generics.iter().copied().zip(args).collect();
                 let mut function = generic.clone();
                 self.level = level;
+                self.site = Some((instance, function.span));
                 self.function(&mut function, &map);
                 self.level = 0;
                 self.out[instance.0 as usize] = Some(function);
             } else if let Some((mut function, instance)) = self.made.pop() {
+                self.site = Some((instance, function.span));
                 self.function(&mut function, &HashMap::new());
                 self.out[instance.0 as usize] = Some(function);
             } else {
                 break;
             }
         }
+        self.site = None;
+    }
+
+    /// Notes the place of the function being made that needs what follows.
+    fn at(&mut self, span: Span) {
+        if let Some((_, at)) = &mut self.site {
+            *at = span;
+        }
+    }
+
+    /// Where the type arguments that passed the bound grow, and what
+    /// `E1112` says of them.
+    fn growth(&self, runaway: &Runaway) -> (Option<Span>, String) {
+        let mut made: HashMap<FnId, (FnId, &[Ty])> =
+            self.instances.iter().map(|((id, args), &instance)| (instance, (*id, args.as_slice()))).collect();
+        for (instance, &clone) in &self.clone_of {
+            made.insert(clone, made[instance]);
+        }
+        // From the function that passed it back to the first: each with its
+        // type arguments and the place that calls it.
+        let mut chain = vec![(runaway.id, runaway.args.as_slice(), runaway.site.map(|(_, span)| span))];
+        let mut from = runaway.site.map(|(caller, _)| caller);
+        while let Some(caller) = from {
+            let site = self.origins.get(&caller);
+            // One the compiler wrote for a union is not among them.
+            if let Some(&(id, args)) = made.get(&caller) {
+                chain.push((id, args, site.map(|&(_, span)| span)));
+            }
+            from = site.map(|&(caller, _)| caller);
+        }
+        chain.reverse();
+        let parts = |args: &[Ty]| args.iter().map(|&arg| self.types.measure(arg).parts as u64).sum::<u64>();
+        let name = |id: FnId| self.functions[id.0 as usize].name.as_str();
+        // The first turn of the function that passed the bound that gives it
+        // more than it had.
+        let turns: Vec<usize> = (0..chain.len()).filter(|&at| chain[at].0 == runaway.id).collect();
+        let Some(turn) = turns.windows(2).find(|turn| parts(chain[turn[0]].1) < parts(chain[turn[1]].1)) else {
+            return (chain[chain.len() - 1].2, nested(name(runaway.id)));
+        };
+        // In it, a call that takes a closure and the closure's own call add
+        // to the arguments and take off again. The one that makes them grow
+        // comes after the last with the fewest.
+        let least = (turn[0]..turn[1]).rev().min_by_key(|&at| parts(chain[at].1)).expect("a turn has a call");
+        let (id, larger, span) = chain[least + 1];
+        let before = (0..=least).rev().find(|&at| chain[at].0 == id).map_or(chain[least].1, |at| chain[at].1);
+        let shown = |args: &[Ty]| {
+            let text = args.iter().map(|&arg| self.types.display(arg)).collect::<Vec<_>>().join(", ");
+            match text.char_indices().nth(80) {
+                Some((end, _)) => format!("{}…", &text[..end]),
+                None => text,
+            }
+        };
+        let message = format!(
+            "`{}` is instantiated with ever larger type arguments, `{}` after `{}`: each is another function, and \
+             they would never end. Call it with the type arguments it was given, or give it an enum for what grows, \
+             as `enum Tree[T] {{ Leaf(T), Pair(Array[Tree[T]]) }}`",
+            name(id),
+            shown(larger),
+            shown(before)
+        );
+        (span, message)
     }
 
     /// Records the `debug.View.view` of `ty` and of the types inside it, for

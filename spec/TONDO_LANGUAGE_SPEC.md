@@ -2477,6 +2477,11 @@ type Chain = (Int, Chain?)
 El análisis de productividad es un punto fijo mínimo y forma parte del type
 checking; la estrategia concreta de indirección sigue sin ser observable.
 
+Un tipo genérico no se contiene a sí mismo, ni a través de otros, con argumentos
+que crecen en cada vuelta, como
+`type Nest[T] = { value: T, next: Array[Nest[(T, T)]] }`: harían falta infinitos
+tipos, y es `E1107` en su declaración.
+
 ### 9.11 Tipos opacos nativos
 
 Una implementación o módulo privilegiado puede declarar tipos cuya representación no es visible al lenguaje normal, por ejemplo handles del sistema. Desde código Tondo se comportan como valores nominales y solo exponen las operaciones públicas declaradas.
@@ -4750,6 +4755,10 @@ Si no puede inferirlos, exige anotación; no elige un valor por defecto, con una
 excepción: un parámetro que solo aparece como error de un resultado, `T ! X`, y que
 nada fija es `Never`. Una función que no falla pasa así donde se espera una que
 puede fallar, como `fn(S, E): S` para `apply: fn(S, E): S ! X`.
+
+Una función genérica en uso no se llama a sí misma, ni a través de otras, con
+argumentos de tipo que crecen en cada vuelta: cada juego de argumentos es otra
+función, y no acabarían. Es `E1112`.
 
 ### 12.2 Invariancia
 
@@ -9710,12 +9719,12 @@ oculten un diagnóstico independiente.
 | `E1104` | `invalid-generic-arguments` | Aridad, orden o binder genérico inválido. |
 | `E1105` | `unsatisfied-bound` | Un tipo no satisface un trait, capacidad o protocolo requerido. |
 | `E1106` | `recursive-alias` | Ciclo en aliases transparentes. |
-| `E1107` | `nonproductive-type` | Tipo nominal recursivo sin base finita. |
+| `E1107` | `nonproductive-type` | Tipo nominal recursivo sin base finita, o genérico que se contiene con argumentos que crecen. |
 | `E1108` | `invalid-function-coercion` | Un cierre concreto no puede convertirse al `fn(...)` esperado. |
 | `E1109` | `uninitialized-binding` | Binding declarado sin inicializador. |
 | `E1110` | `trait-is-not-a-value` | Trait usado como tipo de valor fuera de un constraint. |
 | `E1111` | `overlapping-impl` | Dos cabeceras de `impl` se unifican según 12.6. |
-| `E1112` | `nonterminating-trait-resolution` | El análisis de cambio de tamaño rechaza un ciclo de bounds. |
+| `E1112` | `nonterminating-trait-resolution` | El análisis de cambio de tamaño rechaza un ciclo de bounds, o una función genérica se llama con argumentos de tipo que crecen. |
 | `E1113` | `invalid-iterator-implementation` | Un target tendría más de un tipo de elemento `Iterator`. |
 | `E1114` | `invalid-impl-contract` | Un `impl` no coincide exactamente con su trait o viola orphan rules. |
 | `E1115` | `invalid-declaration` | Declaración semánticamente mal formada sin código más específico. |
