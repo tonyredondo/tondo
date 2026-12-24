@@ -487,10 +487,18 @@ pub enum Whose {
     Named,
 }
 
-static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How many times Ctrl-C came.
+static INTERRUPTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 extern "C" fn interrupted(_: i32) {
-    INTERRUPTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    INTERRUPTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// As `interrupted`, while what was recorded is written, which ends soon: it
+/// goes on, and only a second one ends it.
+extern "C" fn interrupted_as_it_writes(signal: i32) {
+    interrupted(signal);
+    unsafe { libc::signal(signal, libc::SIG_DFL) };
 }
 
 /// As `interrupted`, once the trace is over and its program is waited for:
@@ -544,11 +552,13 @@ pub(crate) struct Recorded {
 }
 
 /// Records what a program does until it ends, `duration` passes or
-/// Ctrl-C, which ends a program it started too. Before it stops a program
-/// that runs, it asks it `ask`, as `memory` or `dump`, on a connection of
-/// its own. A program it starts counts its memory only when `counting`;
-/// with `instructions`, its threads are sampled by the instructions they
-/// run rather than by time.
+/// Ctrl-C, which ends a program it started too; one more ends the wait for a
+/// program that does not answer, with what it recorded until then. Before it
+/// stops a program that runs, it asks it `ask`, as `memory` or `dump`, on a
+/// connection of its own. A program it starts counts its memory only when
+/// `counting`; with `instructions`, its threads are sampled by the
+/// instructions they run rather than by time. From its end on, a Ctrl-C lets
+/// what was recorded be written, and the next ends this process.
 pub(crate) fn record(
     traced: Traced,
     duration: Option<Duration>,
@@ -605,9 +615,15 @@ pub(crate) fn record(
     let mut sampled = None;
     let mut exited = false;
     let mut line = String::new();
+    // How many reads in a row had no answer once it was asked to stop, and how
+    // many times Ctrl-C had come when that was told.
+    let (mut silent, mut told) = (0, None);
     loop {
-        let stop = INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst)
-            || duration.is_some_and(|duration| started_at.elapsed() >= duration);
+        let interruptions = INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst);
+        if told.is_some_and(|told| interruptions > told) {
+            break;
+        }
+        let stop = interruptions > 0 || duration.is_some_and(|duration| started_at.elapsed() >= duration);
         if stop && !stopping {
             stopping = true;
             if let Some(request) = ask {
@@ -618,6 +634,7 @@ pub(crate) fn record(
         match program.reader.read_line(&mut line) {
             Ok(0) => break,
             Ok(_) => {
+                silent = 0;
                 let Ok(chunk) = serde_json::from_str::<Value>(&line) else { break };
                 line.clear();
                 if chunk.get("end").is_some() {
@@ -634,7 +651,16 @@ pub(crate) fn record(
                 }
                 recording.add(chunk);
             }
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                silent += u32::from(stopping);
+                // Two seconds: one that is stopped, or stuck, never answers.
+                if silent == 10 {
+                    told = Some(INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst));
+                    eprintln!(
+                        "tondo: the program does not answer: Ctrl-C ends the wait for it, with what came until now"
+                    );
+                }
+            }
             Err(_) => break,
         }
     }
@@ -644,7 +670,7 @@ pub(crate) fn record(
         // C runs at the exit: a Ctrl-C ends it then too, and one that came
         // before its handler is seen here.
         unsafe { libc::signal(libc::SIGINT, interrupted_at_the_end as *const () as libc::sighandler_t) };
-        stopping |= INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst);
+        stopping |= INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst) > 0;
         // A trace stopped early ends the program it started at once, even
         // one that computes without waiting, which `SIGINT` would cancel
         // only at its next wait; otherwise how the program ended is told,
@@ -654,7 +680,7 @@ pub(crate) fn record(
         }
         let status = child.wait();
         crate::debug::disown(-(child.id() as i32));
-        stopping |= INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst);
+        stopping |= INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst) > 0;
         if let Ok(status) = status
             && !status.success()
             && !stopping
@@ -662,7 +688,7 @@ pub(crate) fn record(
             end = Some(ended(status, "the program"));
         }
     }
-    unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
+    unsafe { libc::signal(libc::SIGINT, interrupted_as_it_writes as *const () as libc::sighandler_t) };
     let pid = program.pid;
     Ok(Recorded { info, pid, recording, end, asked, started: started_at, sampled, exited })
 }

@@ -7074,6 +7074,70 @@ fn a_program_that_a_trace_started_ends_with_it() {
     assert!(dir.join("whole.json").exists() && dir.join("whole.folded").exists(), "{said}");
 }
 
+/// A Ctrl-C that comes as the trace is written does not lose it; and where the
+/// program stands and does not answer the first, the tool says so, and one more
+/// ends the program and the wait, with what came until then.
+#[test]
+fn a_trace_takes_a_ctrl_c_as_it_writes_and_for_a_program_that_stands() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("late-interrupts");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("short.to"), "import std.console\n\nfn main() {\n    console.println(\"done\")\n}\n")
+        .unwrap();
+    std::fs::write(dir.join("endless.to"), ENDLESS).unwrap();
+    let trace = |output: &str, program: &str| {
+        let mut command = common::command(env!("CARGO_BIN_EXE_tondo"));
+        command.args(["trace", "--output", output, "--", program]).current_dir(&dir).stdin(Stdio::null());
+        Started::new(command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap())
+    };
+    let interrupt = |tool: &Started| unsafe { libc::kill(tool.id() as i32, libc::SIGINT) };
+
+    // The profile, which comes after the timeline, goes to a pipe that nobody
+    // reads yet: the tool writes until then.
+    let pipe = std::ffi::CString::new(dir.join("late.folded").to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+    let tool = trace("late", "short.to");
+    until("the trace's timeline", || dir.join("late.json").exists().then_some(()));
+    interrupt(&tool);
+    let ending = std::thread::spawn(move || common::ended(tool.take(), "a trace interrupted as it is written"));
+    // Its writer may be gone, without the mend: this end alone does not wait.
+    let profile =
+        std::os::unix::fs::OpenOptionsExt::custom_flags(std::fs::OpenOptions::new().read(true), libc::O_NONBLOCK)
+            .open(dir.join("late.folded"))
+            .unwrap();
+    let ran = ending.join().unwrap();
+    drop(profile);
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success() && said.contains("late.folded"), "{}: {said}", ran.status);
+
+    let mut tool = trace("stands", "endless.to").take();
+    let mut output = BufReader::new(tool.stdout.take().unwrap()).lines();
+    assert_eq!(output.next().unwrap().unwrap(), "round 1");
+    let program = children(tool.id())[0];
+    unsafe {
+        libc::kill(program, libc::SIGSTOP);
+        libc::kill(tool.id() as i32, libc::SIGINT);
+    }
+    let errors = BufReader::new(tool.stderr.take().unwrap()).lines();
+    let (tells, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || errors.map_while(Result::ok).try_for_each(|line| tells.send(line)));
+    if !told.recv_timeout(common::CAP).is_ok_and(|line| line.contains("the program does not answer")) {
+        unsafe {
+            libc::kill(program, libc::SIGKILL);
+            libc::kill(tool.id() as i32, libc::SIGKILL);
+        }
+        panic!("the tool did not say that the program does not answer");
+    }
+    unsafe { libc::kill(tool.id() as i32, libc::SIGINT) };
+    let ran = common::ended(tool, "a trace of a program that stands");
+    let said: Vec<String> = told.iter().collect();
+    assert!(ran.status.success() && said.iter().any(|line| line.contains("stands.json")), "{}: {said:?}", ran.status);
+    soon("the end of the program that stood", || ended(program));
+}
+
 /// An editor that leaves as the adapter waits for a program to start has its
 /// answer then, and the program ends.
 #[test]

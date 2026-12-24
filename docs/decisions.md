@@ -17362,6 +17362,10 @@ the program that it started too.
   its exit, and its C may take longer. A Ctrl-C then ended the tool alone, and
   the trace was lost. It ends the program now, and the trace is written, as
   with one that comes before.
+- Nor does one that comes as the trace is written lose it; the next one ends
+  the tool. A program that stands, as one stopped by a signal, never answers
+  that it ends its trace, and no Ctrl-C ended the wait: after two seconds the
+  tool says so, and the next writes what came until then.
 
 ## A value lets go of its parts in the order they are declared
 
