@@ -98,7 +98,12 @@ pub fn constant_parts(value: &mut Expr) -> Option<Vec<&mut Expr>> {
         K::Int(_) | K::Float(_) | K::Char(_) | K::Bool(_) | K::Str(_) | K::Bytes(_) | K::Unit | K::FnValue(..) => {
             Vec::new()
         }
-        K::Unary(_, inner) | K::Retype(inner) | K::Convert(inner) | K::Fixed(inner) | K::Erase(inner, _) => {
+        K::Unary(_, inner)
+        | K::Retype(inner)
+        | K::Widen(inner)
+        | K::Convert(inner)
+        | K::Fixed(inner)
+        | K::Erase(inner, _) => {
             vec![inner]
         }
         K::Binary(_, left, right) => vec![left, right],
@@ -484,6 +489,10 @@ pub enum ExprKind {
     /// An enum value: the variant and its payload as `(component, value)`
     /// in source order.
     Variant(u32, Vec<(u32, Expr)>),
+    /// A value as one of a union that has its type as a member (9.5). Which
+    /// one is found by its type where the types are known: in a generic
+    /// function the arguments change the union's order and its length.
+    Widen(Box<Expr>),
     Match(Box<Expr>, Vec<Arm>),
     /// `[a, b, c]`
     Array(Vec<Expr>),
@@ -1035,7 +1044,7 @@ impl Pattern {
             PatKind::Array { items, rest } => {
                 items.iter().any(|item| item.binds(asked)) || matches!(rest, Some(Some(local)) if asked(*local))
             }
-            PatKind::Newtype(inner) => inner.binds(asked),
+            PatKind::Newtype(inner) | PatKind::Member(inner) => inner.binds(asked),
             PatKind::Wildcard | PatKind::Literal(_) | PatKind::Or(_) => false,
         }
     }
@@ -1054,6 +1063,9 @@ pub enum PatKind {
     Variant(u32, Vec<Pattern>),
     /// `Newtype(pattern)`: the same value seen as the newtype's value.
     Newtype(Box<Pattern>),
+    /// `Member(pattern)`: the member of a union that has the inner pattern's
+    /// type (9.6), or the members, when a type argument is a union.
+    Member(Box<Pattern>),
     /// `[a, b]` matches arrays of exactly that length; with `rest` it
     /// matches longer ones too, binding the remainder when named.
     Array {
@@ -2841,6 +2853,7 @@ pub fn written(e: &Expr, out: &mut dyn FnMut(LocalId, &[PlaceStep])) {
         }
         ExprKind::Field(inner, _)
         | ExprKind::Retype(inner)
+        | ExprKind::Widen(inner)
         | ExprKind::RefValue(inner)
         | ExprKind::Length(inner)
         | ExprKind::Try(inner)

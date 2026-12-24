@@ -284,6 +284,17 @@ impl<'a> Checker<'a> {
         if self.types.has_error(error) {
             return;
         }
+        let members = self.types.members(error).unwrap_or_default().to_vec();
+        if members.iter().any(|&m| self.types.param(m).is_some()) {
+            let message = format!(
+                "`{}` cannot fail, but this propagates {}. {}",
+                f.name.name,
+                self.display(error),
+                self.enum_instead(&members, error)
+            );
+            self.diags.error(code, at, message);
+            return;
+        }
         let result = self.types.intern(TyKind::Result(success, error));
         let declared = self.types.display(result);
         let message = format!(

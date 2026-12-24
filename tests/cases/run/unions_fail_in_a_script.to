@@ -1,0 +1,43 @@
+// A script fails with the union of its errors (20.3): a `fail` written
+// before the `?` that adds another gives its own all the same.
+
+import std.console
+
+type Early = {
+    text: String
+}
+
+type Late = {
+    code: Int
+}
+
+type Zone = {
+    name: String
+}
+
+fn late(n: Int): Int ! Late {
+    if n > 2 {
+        fail Late { code: n }
+    }
+    n
+}
+
+fn zone(n: Int): Int ! Zone {
+    if n > 3 {
+        fail Zone { name: "zone" }
+    }
+    n
+}
+
+let seen = [1, 2]
+console.println("{late(seen.length())?}")
+if seen.length() == 2 {
+    fail Zone { name: "west" }
+}
+console.println("{zone(1)?}")
+fail Early { text: "never" }
+
+// expect-stdout: 2
+// expect-stderr: error: Zone { name: west }
+// expect-exit: 1
+// expect-no-twice: a script, with no `main`

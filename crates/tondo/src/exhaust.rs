@@ -49,17 +49,23 @@ impl Pat {
     }
 }
 
-fn simplify(pattern: &Pattern) -> Pat {
+fn simplify(types: &Types, pattern: &Pattern) -> Pat {
+    let all = |patterns: &[Pattern]| patterns.iter().map(|p| simplify(types, p)).collect();
     match &pattern.kind {
         PatKind::Wildcard | PatKind::Binding(_) => Pat::Wild,
         PatKind::Literal(Literal::Bool(b)) => Pat::Ctor(Ctor::Bool(*b), Vec::new()),
         PatKind::Literal(Literal::Unit) => Pat::Ctor(Ctor::Single, Vec::new()),
         PatKind::Literal(literal) => Pat::Ctor(Ctor::Value(literal.clone()), Vec::new()),
-        PatKind::Fields(fields) => Pat::Ctor(Ctor::Single, fields.iter().map(simplify).collect()),
-        PatKind::Variant(variant, fields) => Pat::Ctor(Ctor::Variant(*variant), fields.iter().map(simplify).collect()),
-        PatKind::Newtype(inner) => Pat::Ctor(Ctor::Single, vec![simplify(inner)]),
-        PatKind::Array { items, rest: None } => Pat::Ctor(Ctor::Len(items.len()), items.iter().map(simplify).collect()),
-        PatKind::Array { items, rest: Some(_) } => Pat::Slice(items.iter().map(simplify).collect()),
+        PatKind::Fields(fields) => Pat::Ctor(Ctor::Single, all(fields)),
+        PatKind::Variant(variant, fields) => Pat::Ctor(Ctor::Variant(*variant), all(fields)),
+        PatKind::Newtype(inner) => Pat::Ctor(Ctor::Single, vec![simplify(types, inner)]),
+        PatKind::Member(inner) => {
+            let place = types.members(pattern.ty).and_then(|m| m.iter().position(|&member| member == inner.ty));
+            let variant = place.expect("a pattern of a union's member") as u32;
+            Pat::Ctor(Ctor::Variant(variant), vec![simplify(types, inner)])
+        }
+        PatKind::Array { items, rest: None } => Pat::Ctor(Ctor::Len(items.len()), all(items)),
+        PatKind::Array { items, rest: Some(_) } => Pat::Slice(all(items)),
         PatKind::Or(_) => unreachable!("each alternative of an arm is a row of its own"),
     }
 }
@@ -221,7 +227,7 @@ pub fn check_match(types: &Types, scrutinee: Ty, arms: &[(&Pattern, bool)]) -> M
     let mut rows: Vec<Vec<Pat>> = Vec::new();
     let mut unreachable = Vec::new();
     for (index, (pattern, guarded)) in arms.iter().enumerate() {
-        let row = vec![simplify(pattern)];
+        let row = vec![simplify(types, pattern)];
         if useful(types, &rows, &row, &[scrutinee]).is_none() {
             unreachable.push(index);
         }
@@ -253,7 +259,7 @@ fn as_written(pat: Pat) -> Pat {
 
 /// A value of `ty` the irrefutable `pattern` does not match, if any.
 pub fn refutation(types: &Types, ty: Ty, pattern: &Pattern) -> Option<String> {
-    useful(types, &[vec![simplify(pattern)]], &[Pat::Wild], &[ty]).map(|w| render(types, ty, &w[0]))
+    useful(types, &[vec![simplify(types, pattern)]], &[Pat::Wild], &[ty]).map(|w| render(types, ty, &w[0]))
 }
 
 fn render(types: &Types, ty: Ty, pat: &Pat) -> String {

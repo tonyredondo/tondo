@@ -1,0 +1,109 @@
+// A guard that is false after the pattern of a newtype gives the value back
+// to the next arm, whatever the newtype is over and wherever it is: with one
+// owner, which lets go of it once (14.1).
+import std.console
+import std.time
+
+type Parcel = {
+    label: String
+    alive: Sender[Unit]
+}
+
+type Tag = Parcel
+
+type Bag = Array[Parcel]
+
+type Either = Parcel | Bag
+
+type Lost = Parcel
+
+fn parcel(label: String): (Parcel, Receiver[Unit]) {
+    let (alive, ends) = channel[Unit](1)
+    (Parcel { label, alive }, ends)
+}
+
+fn tagged(wanted: Bool): String {
+    let (given, ends) = parcel("tag")
+    let seen = match Tag(given) {
+        Tag(p) if wanted => "first {p.label}, closed {ends.isClosed()}"
+        Tag(p) => "second {p.label}, closed {ends.isClosed()}"
+    }
+    "{seen}, then {ends.isClosed()}"
+}
+
+fn bagged(wanted: Bool): String {
+    let (given, ends) = parcel("bag")
+    let seen = match Bag([given]) {
+        Bag(all) if wanted => "first {all.length()}, closed {ends.isClosed()}"
+        Bag([p, ..rest]) if wanted => "never {p.label} {rest.length()}"
+        Bag([p, ..rest]) => "second {p.label} {rest.length()}, closed {ends.isClosed()}"
+        _ => "none"
+    }
+    "{seen}, then {ends.isClosed()}"
+}
+
+fn optional(wanted: Bool): String {
+    let (given, ends) = parcel("option")
+    let seen = match some(Tag(given)) {
+        some(Tag(p)) if wanted => "first {p.label}, closed {ends.isClosed()}"
+        some(tag) if wanted => "never {tag.value.label}"
+        some(Tag(p)) => "second {p.label}, closed {ends.isClosed()}"
+        none => "none"
+    }
+    "{seen}, then {ends.isClosed()}"
+}
+
+fn either(given: Parcel): Either {
+    Either(given)
+}
+
+fn united(wanted: Bool): String {
+    let (given, ends) = parcel("union")
+    let seen = match either(given) {
+        Either(all) if wanted => match all {
+            Parcel { label, .. } => "first {label}, closed {ends.isClosed()}"
+            Bag(_) => "a bag"
+        }
+        Either(Parcel(p)) if wanted => "never {p.label}"
+        Either(Parcel(p)) => "second {p.label}, closed {ends.isClosed()}"
+        Either(Bag(_)) => "a bag"
+    }
+    "{seen}, then {ends.isClosed()}"
+}
+
+fn lost(given: Parcel): Int ! Lost {
+    fail Lost(given)
+}
+
+// The union that a `within` makes, with a newtype as a member of it.
+fn late(wanted: Bool): String {
+    let (given, ends) = parcel("error")
+    let seen = match within time.seconds(60) { lost(given) } {
+        ok(_) => "a value"
+        err(Lost(Lost(p))) if wanted => "first {p.label}, closed {ends.isClosed()}"
+        err(Lost(Lost(p))) => "second {p.label}, closed {ends.isClosed()}"
+        err(time.TimedOut(_)) => "late"
+    }
+    "{seen}, then {ends.isClosed()}"
+}
+
+fn main() {
+    for wanted in [true, false] {
+        console.println(tagged(wanted))
+        console.println(bagged(wanted))
+        console.println(optional(wanted))
+        console.println(united(wanted))
+        console.println(late(wanted))
+    }
+}
+
+// expect-stdout: first tag, closed false, then true
+// expect-stdout: first 1, closed false, then true
+// expect-stdout: first option, closed false, then true
+// expect-stdout: first union, closed false, then true
+// expect-stdout: first error, closed false, then true
+// expect-stdout: second tag, closed false, then true
+// expect-stdout: second bag 0, closed false, then true
+// expect-stdout: second option, closed false, then true
+// expect-stdout: second union, closed false, then true
+// expect-stdout: second error, closed false, then true

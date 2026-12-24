@@ -401,7 +401,7 @@ impl Checker<'_> {
                     self.declare(*local, flow);
                 }
             }
-            PatKind::Newtype(inner) => self.bind(inner, flow),
+            PatKind::Newtype(inner) | PatKind::Member(inner) => self.bind(inner, flow),
             PatKind::Wildcard | PatKind::Literal(_) | PatKind::Or(_) => {}
         }
     }
@@ -712,6 +712,7 @@ impl Checker<'_> {
             | ExprKind::Callback(..)
             | ExprKind::Error => Some(flow),
             ExprKind::Aggregate(items) | ExprKind::Array(items) | ExprKind::Set(items) => self.all(items, flow, true),
+            ExprKind::Widen(value) => self.consume(value, flow),
             ExprKind::Record(fields) | ExprKind::Variant(_, fields) => {
                 let mut flow = flow;
                 for (_, value) in fields {

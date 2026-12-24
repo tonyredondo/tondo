@@ -411,7 +411,8 @@ impl Checker<'_> {
             bounded.met.extend(parts);
         }
         bounded.made.extend(lacking.into_iter().map(|unmet| Made {
-            here: unmet.ty == e.ty && matches!(e.kind, hir::ExprKind::Record(_) | hir::ExprKind::Variant(..)),
+            here: unmet.ty == e.ty
+                && matches!(e.kind, hir::ExprKind::Record(_) | hir::ExprKind::Variant(..) | hir::ExprKind::Widen(_)),
             span: e.span,
             unmet,
         }));

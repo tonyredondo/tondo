@@ -1,0 +1,33 @@
+// An arm whose `ref` binding observes a type argument's part of a union holds
+// what the match looks at, as any other.
+
+import std.time
+
+fn changed[E: ~Copy](f: fn(): Int ! E, show: fn(ref E): String): String {
+    var got = within time.seconds(1) { f() }
+    match got {
+        ok(_) => "value"
+        err(E(ref error)) => {
+            got = ok(1)
+            show(ref error)
+        }
+        err(time.TimedOut(_)) => "late"
+    }
+}
+
+fn given[E: ~Copy](f: fn(): Int ! E, show: fn(ref E): String): String {
+    let got = within time.seconds(1) { f() }
+    match got {
+        ok(_) => "value"
+        err(E(ref error)) => {
+            let kept = [got]
+            "{show(ref error)} {kept.length()}"
+        }
+        err(time.TimedOut(_)) => "late"
+    }
+}
+
+fn main() {}
+
+// expect-error: E1403 `got` is lent to the `ref` bindings of the arm until it ends, so it cannot change inside it: change it after the `match`
+// expect-error: E1401 `got` is lent to the `ref` bindings of the arm until it ends, so it cannot be given away inside it: give it away after the `match`

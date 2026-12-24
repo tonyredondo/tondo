@@ -652,6 +652,26 @@ struct LoopCx {
     frame_depth: usize,
 }
 
+/// Where a union has a type.
+enum Member {
+    /// The union is that type: its other members are type parameters that
+    /// add none.
+    Whole,
+    One(u32),
+    /// The type is a union, or `Never`, which has none.
+    Many(Vec<u32>),
+}
+
+/// How what a union holds goes into another (`Builder::retag`).
+#[derive(Clone, Copy, PartialEq)]
+enum Payload {
+    Moved,
+    Copied,
+    /// Counted while a `ref` binding observes it, `Copy` or not: where it is
+    /// neither changes nor is given away meanwhile (14.1).
+    Lent,
+}
+
 /// One action of leaving a scope.
 /// What a `recover` or a `within` stops (15.9, 11.17), and how it reads
 /// what stopped it.
@@ -774,8 +794,9 @@ struct Builder<'a> {
     /// nothing of it after them.
     moving: Option<Local>,
     /// The bindings of the arm being lowered that took their values so, and
-    /// where from: a guard that is false gives them back.
-    taken: Vec<(Local, Place)>,
+    /// where from: a guard that is false gives them back, tagged again as the
+    /// union given when the binding has a part of it (`retag`).
+    taken: Vec<(Local, Place, Option<Ty>)>,
     /// The arrays whose remainder a pattern took so, and where it starts:
     /// their own hold on its elements goes once the arm is chosen.
     rests: Vec<(Place, usize)>,
@@ -1549,12 +1570,13 @@ impl Builder<'_> {
             let value = b.block(block);
             if block.ty != Ty::NEVER {
                 // A `within`'s block that fails as `R ! E` gives `R ! (E |
-                // time.TimedOut)`.
-                let value = match *b.types.kind(block.ty) {
-                    TyKind::Result(..) if matches!(catch_kind, Catch::Within(..)) && block.ty != e.ty => {
+                // time.TimedOut)`; the result that a type parameter stands
+                // for is a value as another.
+                let value = match (b.types.kind(block.ty), b.types.kind(e.ty)) {
+                    _ if block.ty == e.ty => value,
+                    (TyKind::Result(given, _), TyKind::Result(ok, _)) if given == ok => {
                         b.widen_result(value, block.ty, e.ty, e.span)
                     }
-                    TyKind::Result(..) if matches!(catch_kind, Catch::Within(..)) => value,
                     _ => b.variant(e.ty, OK, vec![value], e.span),
                 };
                 b.store_in_hand(result, value, e.span);
@@ -1921,6 +1943,26 @@ impl Builder<'_> {
                 }
             }
             hir::PatKind::Newtype(inner) => self.test_pattern(inner, place, fail),
+            hir::PatKind::Member(inner) => match self.member(pattern.ty, inner.ty) {
+                Member::Whole => self.test_pattern(inner, place, fail),
+                Member::One(variant) => {
+                    let is = self.tag_is(place, pattern.ty, variant, pattern.span);
+                    self.go_on_if(is, fail);
+                    self.test_pattern(inner, &place.variant_field(variant, 0), fail);
+                }
+                // The pattern of a type parameter's value looks no further.
+                Member::Many(variants) => {
+                    let matched = self.new_block();
+                    for variant in variants {
+                        let is = self.tag_is(place, pattern.ty, variant, pattern.span);
+                        let next = self.new_block();
+                        self.terminate(Terminator::Branch(is, matched, next));
+                        self.switch_to(next);
+                    }
+                    self.goto(fail);
+                    self.switch_to(matched);
+                }
+            },
             hir::PatKind::Array { items, rest } => {
                 let length = self.temp(Ty::INT, Rvalue::Length(Operand::Copy(place.clone())), pattern.span);
                 let compare = if rest.is_some() { BinOp::Ge } else { BinOp::Eq };
@@ -1943,6 +1985,10 @@ impl Builder<'_> {
 
     fn branch_on(&mut self, condition: Rvalue, span: Span, fail: BlockId) {
         let matched = self.temp(Ty::BOOL, condition, span);
+        self.go_on_if(matched, fail);
+    }
+
+    fn go_on_if(&mut self, matched: Operand, fail: BlockId) {
         let next = self.new_block();
         self.terminate(Terminator::Branch(matched, next, fail));
         self.switch_to(next);
@@ -1987,7 +2033,7 @@ impl Builder<'_> {
                         self.assign(Place::local(local), Rvalue::Use(Operand::Copy(place.clone())), pattern.span);
                         if self.needs_drop(self.locals[local.0 as usize]) {
                             self.push(Statement::Moved(place.clone()));
-                            self.taken.push((local, place.clone()));
+                            self.taken.push((local, place.clone(), None));
                         }
                     }
                     false if self.function.locals[id.0 as usize].lent => {
@@ -2010,6 +2056,31 @@ impl Builder<'_> {
                 }
             }
             hir::PatKind::Newtype(inner) => self.bind_pattern(inner, place),
+            hir::PatKind::Member(inner) => match self.member(pattern.ty, inner.ty) {
+                Member::Whole => self.bind_pattern(inner, place),
+                Member::One(variant) => self.bind_pattern(inner, &place.variant_field(variant, 0)),
+                // The union with fewer members that a type parameter is.
+                Member::Many(variants) => {
+                    let hir::PatKind::Binding(id) = inner.kind else { return };
+                    let local = self.bind(id);
+                    if variants.is_empty() {
+                        return;
+                    }
+                    // What is not `Copy` and stays is observed.
+                    let payload = match self.moving == Some(place.local) {
+                        true => Payload::Moved,
+                        false if self.types.is_copy(inner.ty) => Payload::Copied,
+                        false => Payload::Lent,
+                    };
+                    self.retag(place, pattern.ty, local, payload, pattern.span);
+                    if self.needs_drop(inner.ty) {
+                        if payload == Payload::Moved {
+                            self.taken.push((local, place.clone(), Some(pattern.ty)));
+                        }
+                        self.scopes.last_mut().unwrap().push(Exit::Release(local));
+                    }
+                }
+            },
             hir::PatKind::Array { items, rest } => {
                 // The remainder is a new array (14.3), made while the array
                 // still holds every element.
@@ -2103,8 +2174,13 @@ impl Builder<'_> {
                 self.terminate(Terminator::Branch(passed, body, failed));
                 // A false guard releases the arm's bindings before trying the next arm.
                 self.switch_to(failed);
-                for (local, from) in taken {
-                    self.assign(from, Rvalue::Use(Operand::local(local)), arm.pattern.span);
+                for (local, from, union) in taken {
+                    let value = union.map_or(local, |union| {
+                        let (part, value) = (self.locals[local.0 as usize], self.new_local(union));
+                        self.retag(&Place::local(local), part, value, Payload::Moved, arm.pattern.span);
+                        value
+                    });
+                    self.assign(from, Rvalue::Use(Operand::local(value)), arm.pattern.span);
                     self.push(Statement::Clear(local));
                 }
                 let frames = self.frames.len();
@@ -2574,45 +2650,86 @@ impl Builder<'_> {
         Operand::local(result)
     }
 
-    /// An error of type `from` as one of the error union `to`, which holds
-    /// it as a member or as a smaller union (15.3).
-    fn widen_into(&mut self, error: Operand, from: Ty, to: Ty, span: Span) -> Operand {
-        if from == to {
-            return error;
+    /// A value of type `from` as one of the union `to`, which has it as a
+    /// member or has each member of it (15.3). The types are known here:
+    /// with a type parameter's, `to` may be `from` itself.
+    fn widen_into(&mut self, value: Operand, from: Ty, to: Ty, span: Span) -> Operand {
+        if from == Ty::NEVER && to != Ty::NEVER {
+            // There is no such value.
+            self.terminate(Terminator::Unreachable);
+            let none = self.new_local(to);
+            self.own(none);
+            return Operand::local(none);
         }
-        let members = self.types.members(to).expect("the checker allows only widening").to_vec();
-        let index = |member: Ty| members.iter().position(|&m| m == member).expect("a member of the union") as u32;
-        if let Some(from_members) = self.types.members(from).map(<[Ty]>::to_vec) {
-            // Re-tag each member of the smaller union. One that is not `Copy`
-            // is let go of here: each way moves out what it holds.
-            let given = !self.types.is_copy(from) && self.take_temporary(&error);
-            let source = self.place_of(error, from);
-            let result = self.new_local(to);
-            let tag_ty = self.types.tag_ty(from);
-            let tag = self.temp(tag_ty, Rvalue::Discriminant(source.clone()), span);
-            let done = self.new_block();
-            for (variant, &member) in from_members.iter().enumerate() {
-                let (this, next) = (self.new_block(), self.new_block());
-                let test = Rvalue::Binary(BinOp::Eq, tag.clone(), Operand::Const(Const::Int(variant as i128, tag_ty)));
-                let test = self.temp(Ty::BOOL, test, span);
-                self.terminate(Terminator::Branch(test, this, next));
-                self.switch_to(this);
-                let payload = source.variant_field(variant as u32, 0);
-                let payload = match given && self.needs_drop(member) {
+        match self.member(to, from) {
+            Member::Whole => value,
+            Member::One(variant) => self.variant(to, variant, vec![value], span),
+            Member::Many(_) => {
+                // One that is not `Copy` is let go of here: each way moves
+                // out what it holds.
+                let payload = match !self.types.is_copy(from) && self.take_temporary(&value) {
+                    true => Payload::Moved,
+                    false => Payload::Copied,
+                };
+                let source = self.place_of(value, from);
+                let result = self.new_local(to);
+                self.retag(&source, from, result, payload, span);
+                self.own(result);
+                Operand::local(result)
+            }
+        }
+    }
+
+    /// The place of a type in `union`, whose member it is.
+    fn member(&self, union: Ty, ty: Ty) -> Member {
+        if union == ty {
+            return Member::Whole;
+        }
+        let members = self.types.members(union).unwrap_or_default();
+        let index = |ty: Ty| members.iter().position(|&m| m == ty).expect("a member of the union") as u32;
+        match self.types.members(ty) {
+            Some(parts) => Member::Many(parts.iter().map(|&part| index(part)).collect()),
+            None if ty == Ty::NEVER => Member::Many(Vec::new()),
+            None => Member::One(index(ty)),
+        }
+    }
+
+    /// Makes of the union at `source` the one of `to`, which has the member
+    /// it holds.
+    fn retag(&mut self, source: &Place, from: Ty, to: Local, how: Payload, span: Span) {
+        let to_ty = self.locals[to.0 as usize];
+        let members = |types: &Types, ty: Ty| types.members(ty).expect("a union").to_vec();
+        let (from_members, to_members) = (members(self.types, from), members(self.types, to_ty));
+        let tag_ty = self.types.tag_ty(from);
+        let tag = self.temp(tag_ty, Rvalue::Discriminant(source.clone()), span);
+        let done = self.new_block();
+        for (variant, &member) in from_members.iter().enumerate() {
+            let Some(index) = to_members.iter().position(|&m| m == member) else { continue };
+            let (this, next) = (self.new_block(), self.new_block());
+            let test = Rvalue::Binary(BinOp::Eq, tag.clone(), Operand::Const(Const::Int(variant as i128, tag_ty)));
+            let test = self.temp(Ty::BOOL, test, span);
+            self.terminate(Terminator::Branch(test, this, next));
+            self.switch_to(this);
+            let payload = source.variant_field(variant as u32, 0);
+            let (index, counted) = (index as u32, self.needs_drop(member));
+            if how == Payload::Lent {
+                self.assign(Place::local(to), Rvalue::Variant(index, vec![Operand::Copy(payload)]), span);
+                if counted {
+                    self.count(Place::local(to).variant_field(index, 0));
+                }
+            } else {
+                let payload = match how == Payload::Moved && counted {
                     true => self.move_out(payload, span),
                     false => Operand::Copy(payload),
                 };
-                let value = self.variant(to, index(member), vec![payload], span);
-                self.store(Place::local(result), value, span);
-                self.goto(done);
-                self.switch_to(next);
+                let value = self.variant(to_ty, index, vec![payload], span);
+                self.store(Place::local(to), value, span);
             }
-            self.terminate(Terminator::Unreachable);
-            self.switch_to(done);
-            self.own(result);
-            return Operand::local(result);
+            self.goto(done);
+            self.switch_to(next);
         }
-        self.variant(to, index(from), vec![error], span)
+        self.terminate(Terminator::Unreachable);
+        self.switch_to(done);
     }
 
     /// `next` of an intrinsic cursor (10.17): `some` of the entry, key or
@@ -3190,9 +3307,12 @@ impl Builder<'_> {
                 self.emit_return(value, span);
             }
             hir::Stmt::Fail(error) => {
-                let span = error.span;
+                let (span, ty) = (error.span, error.ty);
                 let error = self.expr(error);
                 self.note_failure(span, &error, None);
+                // A script fails with the errors of all of it (20.3), more
+                // than those before this one.
+                let error = self.widen(error, ty, span);
                 self.emit_fail(error, span);
             }
             hir::Stmt::Break | hir::Stmt::Continue => {
@@ -3823,6 +3943,10 @@ impl Builder<'_> {
                     components[*index as usize] = value;
                 }
                 self.variant(e.ty, *variant, components, e.span)
+            }
+            hir::ExprKind::Widen(inner) => {
+                let value = self.expr(inner);
+                self.widen_into(value, inner.ty, e.ty, e.span)
             }
             hir::ExprKind::Match(scrutinee, arms) => self.match_expr(e, scrutinee, arms),
             hir::ExprKind::Array(items) => {
@@ -4469,7 +4593,7 @@ fn pattern_locals(pattern: &hir::Pattern, found: &mut Vec<LocalId>) {
         hir::PatKind::Fields(items) | hir::PatKind::Variant(_, items) => {
             items.iter().for_each(|item| pattern_locals(item, found))
         }
-        hir::PatKind::Newtype(inner) => pattern_locals(inner, found),
+        hir::PatKind::Newtype(inner) | hir::PatKind::Member(inner) => pattern_locals(inner, found),
         _ => {}
     }
 }

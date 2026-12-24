@@ -3177,3 +3177,56 @@ fn what_grows_without_end_is_told_where_it_does() {
         assert_eq!(errors[0]["range"]["start"]["byte"], source.find(place).unwrap(), "{source}: {report}");
     }
 }
+
+/// The code that an error gives for a union with a type parameter (9.5)
+/// compiles where the error says to write it.
+#[test]
+fn the_enum_said_for_a_union_of_type_parameters_compiles() {
+    let dir = scratch("cli-union-enum");
+    let start = "import std.time\n\ntype Beta = { name: String }\ntype Third = { name: String }\n\nfn main() {}\n\n";
+    let said = |code: &str, count: usize| {
+        std::fs::write(dir.join("main.to"), format!("{start}{code}\n")).unwrap();
+        let (_, err, status) = tondo(&dir, &["check", "main.to"]);
+        assert_eq!(status, 1, "{code}\n{err}");
+        let line = err.lines().find(|line| line.contains("`enum Failed[")).unwrap_or_else(|| panic!("{code}\n{err}"));
+        let parts = line.split_once("`enum ").unwrap().1.split('`').step_by(2).map(String::from).collect::<Vec<_>>();
+        assert_eq!(parts.len(), count, "{line}");
+        parts
+    };
+    let compiles = |code: &str| {
+        std::fs::write(dir.join("main.to"), format!("{start}{code}\n")).unwrap();
+        let (_, err, status) = tondo(&dir, &["check", "main.to"]);
+        assert!(status == 0 && !err.contains("error["), "{code}\n{err}");
+    };
+    // Where the union is written.
+    for (code, union) in [
+        ("fn one[E](f: fn(): Int ! E): Int ! (E | Third) { 1 }", "(E | Third)"),
+        ("fn two[A, B](_: Array[A | B], _: String) {}", "A | B"),
+        (
+            "fn many[E](f: fn(): Int ! E): Int ! (Beta | E | String | time.TimedOut) { 1 }",
+            "(Beta | E | String | time.TimedOut)",
+        ),
+        ("trait Odd { fn odd(self): Int ! (Self | Third) }", "(Self | Third)"),
+    ] {
+        let parts = said(code, 2);
+        compiles(&format!("enum {}\n{}", parts[0], code.replace(union, &parts[1])));
+    }
+    // Where an error arrives: the parameters, the function's error, what
+    // fails, and whether the error is one of several.
+    let tasks = "(a, b).waitOrCancel()";
+    for (params, declared, value, arms) in [
+        ("[E](f: fn(): Int ! E)", " ! Third", "f()", false),
+        ("[A, B](f: fn(): Int ! A, _: B)", " ! B", "f()", false),
+        ("[E: ~Copy](f: fn(): Int ! Third, _: Array[E])", " ! E", "f()", false),
+        ("[E](f: fn(): Int ! E)", "", "within time.seconds(1) { f() }", true),
+        ("[A, B](a: Join[Int ! A], b: Join[Int ! B])", "", tasks, true),
+        ("[A, B, C](a: Join[Int ! A], b: Join[Int ! B], _: C)", " ! C", tasks, true),
+        ("[E](a: Join[Int ! E], b: Join[Int ! Beta])", " ! Third", tasks, true),
+        ("[E](_: fn(): Int ! E, g: fn(): Int ! (Array[Int] | Beta))", " ! E", "g()", true),
+    ] {
+        let parts = said(&format!("fn it{params}: Int{declared} {{\n    let _ = ({value})?\n    1\n}}"), 4);
+        let rest = if arms { "        _ => 0\n" } else { "" };
+        let body = format!("    match {value} {{\n        ok(_) => 1\n        {}\n{rest}    }}", parts[3]);
+        compiles(&format!("enum {}\nfn it{params}: Int ! {} {{\n{body}\n}}", parts[0], parts[1]));
+    }
+}

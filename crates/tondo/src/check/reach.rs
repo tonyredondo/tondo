@@ -298,6 +298,7 @@ fn expr(e: &hir::Expr, f: &mut impl FnMut(&hir::Expr) -> bool) {
         }
         E::Field(inner, _)
         | E::Retype(inner)
+        | E::Widen(inner)
         | E::RefValue(inner)
         | E::Length(inner)
         | E::Try(inner)

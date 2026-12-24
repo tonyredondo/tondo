@@ -1,0 +1,89 @@
+// The error of a `within` in a generic function, observed with `ref` where the
+// type argument is a union with a member that is not `Copy`: the arm looks at
+// it, a guard that is false too, and it is there whole after the `match`, with
+// one owner.
+
+import std.console
+import std.time
+
+type Alpha = {
+    text: String
+}
+
+type Held = {
+    name: String
+    inbox: Receiver[String]
+    ends: Sender[String]
+}
+
+fn holding(n: Int, ends: Sender[String]): Int ! (Alpha | Held) {
+    if n == 1 {
+        fail Alpha { text: "alpha" }
+    }
+    if n == 2 {
+        let (sender, inbox) = channel[String](2)
+        sender.send("sent")
+        fail Held { name: "held", inbox, ends }
+    }
+    n
+}
+
+fn named(error: ref Alpha | Held): String {
+    match error {
+        Alpha { ref text } => text
+        Held { ref name, .. } => name
+    }
+}
+
+fn opened(error: Alpha | Held): String {
+    match error {
+        Alpha { text } => "opened {text}"
+        Held { name, inbox, ends } => {
+            ends.send("open still")
+            "opened {name} {inbox.receive() ?? "nothing"}"
+        }
+    }
+}
+
+fn seen[E: ~Copy](
+    f: fn(Int, Sender[String]): Int ! E,
+    show: fn(ref E): String,
+    use: fn(E): String,
+    n: Int,
+    ends: Sender[String],
+): String {
+    let got = within time.seconds(60) { f(n, ends) }
+    let first = match got {
+        ok(value) => "value {value}"
+        err(time.TimedOut(_)) => "late"
+        err(E(ref error)) => show(ref error)
+    }
+    let second = match got {
+        ok(value) => "value {value}"
+        err(E(ref error)) if n == 9 and show(ref error).length() > 0 => "never"
+        err(E(ref error)) if show(ref error) == "alpha" => "guarded"
+        err(E(ref error)) => "after a guard {show(ref error)}"
+        err(time.TimedOut(_)) => "late"
+    }
+    let last = match got {
+        ok(_) => "nothing to open"
+        err(E(error)) => use(error)
+        err(time.TimedOut(_)) => "late"
+    }
+    "{first}, {second}, {last}"
+}
+
+fn main() {
+    for n in [0, 1, 2] {
+        let (sender, ends) = channel[String](1)
+        console.println(seen(holding, named, opened, n, sender))
+        console.println("{ends.receive() ?? "nothing"}, closed {ends.isClosed()}")
+    }
+}
+
+// expect-stdout: value 0, value 0, nothing to open
+// expect-stdout: nothing, closed true
+// expect-stdout: alpha, guarded, opened alpha
+// expect-stdout: nothing, closed true
+// expect-stdout: held, after a guard held, opened held sent
+// expect-stdout: open still, closed true

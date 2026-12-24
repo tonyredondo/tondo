@@ -2237,7 +2237,9 @@ impl<'a> Checker<'a> {
                     self.borrowed_bindings(cx, item, map, in_value || map && index == 1);
                 }
             }
-            hir::PatKind::Newtype(inner) => self.borrowed_bindings(cx, inner, map, in_value),
+            hir::PatKind::Newtype(inner) | hir::PatKind::Member(inner) => {
+                self.borrowed_bindings(cx, inner, map, in_value)
+            }
             hir::PatKind::Variant(_, items) | hir::PatKind::Array { items, .. } => {
                 items.iter().for_each(|item| self.borrowed_bindings(cx, item, map, in_value))
             }
@@ -2261,7 +2263,7 @@ impl<'a> Checker<'a> {
             }
             hir::PatKind::Newtype(inner) => self.lends(inner, place, out),
             hir::PatKind::Wildcard | hir::PatKind::Literal(_) | hir::PatKind::Or(_) => {}
-            hir::PatKind::Variant(..) | hir::PatKind::Array { .. } => {
+            hir::PatKind::Variant(..) | hir::PatKind::Member(_) | hir::PatKind::Array { .. } => {
                 self.diags.unsupported(pattern.span, "borrowing parts of an enum or array element in a `for` header");
             }
         }

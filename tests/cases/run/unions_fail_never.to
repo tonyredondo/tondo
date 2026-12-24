@@ -1,0 +1,56 @@
+// `fail` with the error of a type argument that is `Never`, which there is
+// none of, in a closure that fails with something that is not `Copy` too: the
+// arm never runs, and what does fail has one owner.
+import std.console
+
+type Held = {
+    name: String
+    ends: Sender[String]
+}
+
+fn sure(n: Int): Int ! Never {
+    n
+}
+
+fn unsure(n: Int): Int ! String {
+    if n == 2 {
+        fail "two"
+    }
+    n
+}
+
+fn worked[E: ~Copy](f: fn(Int): Int ! E, n: Int, ends: Sender[String]): String {
+    let work = (at: Int, sender: Sender[String]) {
+        if at == 7 {
+            fail Held { name: "seventh", ends: sender }
+        }
+        match f(at) {
+            ok(value) => value
+            err(error) => fail error
+        }
+    }
+    match work(n, ends) {
+        ok(value) => "ok {value}"
+        err(Held { name, ends: held }) => {
+            held.send("open")
+            name
+        }
+        err(E(_)) => "of the argument"
+    }
+}
+
+fn main() {
+    for n in [1, 2, 7] {
+        let (sender, inbox) = channel[String](1)
+        let (other, rest) = channel[String](1)
+        console.println("{worked(sure, n, sender)}, {worked(unsure, n, other)}")
+        console.println("{inbox.receive() ?? "nothing"} {inbox.isClosed()} {rest.isClosed()}")
+    }
+}
+
+// expect-stdout: ok 1, ok 1
+// expect-stdout: nothing true true
+// expect-stdout: ok 2, of the argument
+// expect-stdout: nothing true true
+// expect-stdout: seventh, seventh
+// expect-stdout: open true true

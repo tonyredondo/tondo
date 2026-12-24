@@ -134,6 +134,8 @@ for a text meant for people.
   success value. See `tondo guide errors`.
 - `A | B` is a union of types; `match` on the member's type with `Int(n)`.
   `"{value}"` shows the member it holds, when every member has `Display`.
+  A type parameter is no member of one: declare an enum, `enum Failed[E] {
+  Own(E), Other(Third) }`.
 
 ```tondo
 import std.console

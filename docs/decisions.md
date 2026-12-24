@@ -19066,3 +19066,43 @@ Real time does not pass there, however long a task computes.
   runner's timeout, which is real.
 - What the end of the program leaves to a cleanup inside a `within` is real
   time, as the program waits for it by the host's clock.
+
+## A union's member is found by its type once the types are known
+
+A value goes into a union, and a pattern takes it out, by the type of the
+member. The checker kept the member's place in the union as it was written, and
+the types of a generic function come later: with them the union has its members
+in another order, or fewer, or more when an argument is a union itself. A safe
+program then read an error as one of another type.
+
+- **The checker writes the type and the lowering finds the place**
+  (`ExprKind::Widen`, `PatKind::Member`), after the type arguments. To correct
+  the place while the arguments are put in was not taken: it would be a second
+  account of what the types say.
+- **A type argument that is a union** has several members of the larger one: a
+  value of it is tagged again, as `?` does, and `E(error)` matches any of them
+  and binds a union of only those. `E(ref error)` has a union of its own too,
+  which counts what it holds until the arm ends, `Copy` or not: what the
+  `match` looks at neither changes nor is given away meanwhile (14.1).
+- **Two members that are one type** after the arguments, as `E` and
+  `time.TimedOut`, are one: the first arm of the `match` takes it. An argument
+  that is `Never` adds none, and its arm never runs.
+- **A union that is written has no type parameter as a member**, which 9.5 of
+  the language says and the checker did not hold: it is `E1102`, with the enum
+  to write. Those that remain are the compiler's own: the error of a `within`
+  and of the tasks of a tuple. Where such an error leaves the function, the
+  error of `?` gives the enum too, and no longer the union. The enum has a
+  variant for each member, by the name of its type, and the error becomes one
+  of it in a `match` with `fail`, where its type is known: a closure given to
+  `mapErr` does not say it when the enum has two parameters. Where the names
+  do not serve, as of `E | Array[E]`, the error says it in words. A test of
+  the command line compiles what the errors give.
+- **A `within` whose block has the type of a parameter** gives that value,
+  also when the argument is a result: `R ! time.TimedOut` has `R` whole.
+- **A script's `fail`** takes its place among the errors of the whole script,
+  which those after it complete.
+
+`unions_of_type_arguments.to`, `unions_of_type_arguments_lent.to`,
+`unions_fail_in_a_script.to`, `unions_fail_never.to`, `unions_constants.to`,
+`affine_guards_newtypes.to`, `union_type_parameters.to` and
+`union_type_argument_lent.to` hold it.

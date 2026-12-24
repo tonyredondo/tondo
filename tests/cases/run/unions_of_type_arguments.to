@@ -1,0 +1,323 @@
+// A union that holds a type parameter, which only the compiler makes, has
+// other members in another order once the parameter has its type: the error of
+// a `within` (11.17) and of the tasks that a tuple waits for (11.12). A value
+// goes in and a pattern takes it out by its type (9.5). So have the errors that
+// a closure infers, and a union of generic types.
+
+import std.console
+import std.time
+
+// Before and after `time.TimedOut`, by its name.
+type Alpha = {
+    text: String
+    code: Int
+}
+
+type Zeta = {
+    text: String
+    code: Int
+}
+
+type Third = {
+    name: String
+}
+
+enum Late[E] {
+    Failed(E)
+    TimedOut
+}
+
+/// The three ends of a call: it is in time, it fails, or it is late.
+fn answer(n: Int): Int {
+    if n == 3 {
+        time.sleep(time.seconds(60))
+    }
+    n
+}
+
+fn never(n: Int): Int ! Never {
+    answer(n)
+}
+
+fn alpha(n: Int): Int ! Alpha {
+    if n == 2 {
+        fail Alpha { text: "alpha {n}", code: n }
+    }
+    answer(n)
+}
+
+fn zeta(n: Int): Int ! Zeta {
+    if n == 2 {
+        fail Zeta { text: "zeta {n}", code: n }
+    }
+    answer(n)
+}
+
+fn either(n: Int): Int ! (Alpha | Zeta) {
+    if n == 2 {
+        alpha(n)?
+    }
+    if n == 4 {
+        zeta(2)?
+    }
+    answer(n)
+}
+
+fn late(n: Int): Int ! time.TimedOut {
+    if n == 2 {
+        fail time.TimedOut { limit: time.seconds(2) }
+    }
+    answer(n)
+}
+
+fn limit(n: Int): time.Duration {
+    if n == 3 {
+        return time.milliseconds(5)
+    }
+    time.seconds(60)
+}
+
+/// The error taken apart, the type argument's first or last.
+fn told[E: Display](f: fn(Int): Int ! E, n: Int, first: Bool): String {
+    let got = within limit(n) { f(n) }
+    if first {
+        return match got {
+            ok(value) => "value {value}"
+            err(E(error)) => "own {error}"
+            err(time.TimedOut(_)) => "late"
+        }
+    }
+    match got {
+        ok(value) => "value {value}"
+        err(time.TimedOut(_)) => "late"
+        err(E(error)) => "own {error}"
+    }
+}
+
+/// The whole error, kept in an array and shown.
+fn shown[E: Display](f: fn(Int): Int ! E, n: Int): String {
+    match within limit(n) { f(n) } {
+        ok(value) => "value {value}"
+        err(error) => {
+            let kept = [error, error]
+            if n == 3 { "late" } else { "{kept[1]}" }
+        }
+    }
+}
+
+/// As an enum of its own, which a function can declare.
+fn declared[E](f: fn(Int): Int ! E, n: Int): Int ! Late[E] {
+    match within limit(n) { f(n) } {
+        ok(value) => value
+        err(time.TimedOut(_)) => fail Late.TimedOut
+        err(E(error)) => fail Late.Failed(error)
+    }
+}
+
+/// One deadline inside another.
+fn twice[E: Display](f: fn(Int): Int ! E, n: Int): String {
+    let got = within time.seconds(60) { within limit(n) { f(n) } }
+    match got {
+        ok(value) => "value {value}"
+        err(E(error)) if n == 2 => "own {error}"
+        err(_) => "other"
+    }
+}
+
+/// Only one of the tasks can fail as the type argument does.
+fn together[E: Display](f: fn(Int): Int ! E, n: Int): String {
+    let mine = spawn f(n)
+    let other = spawn third(n)
+    match (mine, other).waitOrCancel() {
+        ok((a, b)) => "both {a} {b}"
+        err(E(error)) => "own {error}"
+        err(Third { name }) => "third {name}"
+    }
+}
+
+fn third(n: Int): Int ! Third {
+    if n == 5 {
+        fail Third { name: "fifth" }
+    }
+    n
+}
+
+/// Two type parameters, whose types may have members in common.
+fn pair[E: Display, F: Display](f: fn(Int): Int ! E, g: fn(Int): Int ! F, n: Int): String {
+    let first = spawn f(n)
+    let second = spawn g(1)
+    match (first, second).waitOrCancel() {
+        ok((a, b)) => "both {a} {b}"
+        err(F(error)) => "second's {error}"
+        err(E(error)) => "first's {error}"
+    }
+}
+
+/// A closure infers that it fails as the type argument or as `Third`.
+fn inferred[E: Display](f: fn(Int): Int ! E, n: Int): String {
+    let work = (at: Int) {
+        if at == 7 {
+            fail Third { name: "seventh" }
+        }
+        f(at)? + third(at)?
+    }
+    match work(n) {
+        ok(value) => "value {value}"
+        err(Third { name }) => "third {name}"
+        err(E(error)) => "own {error}"
+    }
+}
+
+type Both[A, B] = {
+    a: A
+    b: B
+}
+
+fn made[A](a: A, own: Bool): Both[A, Int] | Both[String, Bool] {
+    if own {
+        return Both { a, b: 1 }
+    }
+    Both { a: "text", b: true }
+}
+
+fn taken[A: Display](value: Both[A, Int] | Both[String, Bool]): String {
+    match value {
+        Both[A, Int](both) => "own {both.a} {both.b}"
+        Both[String, Bool](both) => "text {both.a} {both.b}"
+    }
+}
+
+/// The value of the block is a type parameter's, which may be a result.
+fn whatever[R](f: fn(): R): R ! time.TimedOut {
+    within time.seconds(60) { f() }
+}
+
+/// An error that is not `Copy` moves in and out, past a guard that is false.
+type Held = {
+    name: String
+    ends: Sender[String]
+}
+
+fn held(n: Int, ends: Sender[String]): Int ! Held {
+    if n == 2 {
+        fail Held { name: "held", ends }
+    }
+    n
+}
+
+fn holding(n: Int, ends: Sender[String]): Int ! (Alpha | Held) {
+    if n == 4 {
+        alpha(2)?
+    }
+    held(n, ends)?
+}
+
+fn useHeld(value: Held): String {
+    let Held { name, ends } = value
+    ends.send("sent")
+    "{name} sends"
+}
+
+fn useHolding(error: Alpha | Held): String {
+    match error {
+        Alpha { text, .. } => text
+        Held(kept) => useHeld(kept)
+    }
+}
+
+fn moved[E: ~Copy](f: fn(Int, Sender[String]): Int ! E, use: fn(E): String, n: Int): String {
+    let (sender, ends) = channel[String](1)
+    let answered = match within time.seconds(60) { f(n, sender) } {
+        ok(value) => "value {value}"
+        err(E(_)) if n == 0 => "never"
+        err(E(error)) if n == 4 => use(error)
+        err(E(error)) => use(error)
+        err(time.TimedOut(_)) => "late"
+    }
+    "{answered}: {ends.receive() ?? "nothing"}, {ends.isClosed()}"
+}
+
+fn main() {
+    for n in [1, 2, 3] {
+        console.println(
+            "{told(alpha, n, true)}, {told(alpha, n, false)}, {shown(alpha, n)}, {twice(alpha, n)}",
+        )
+        console.println(
+            "{told(zeta, n, true)}, {told(zeta, n, false)}, {shown(zeta, n)}, {twice(zeta, n)}",
+        )
+        console.println(
+            "{told(either, n, true)}, {told(either, n, false)}, {shown(either, n)}, {twice(either, n)}",
+        )
+        // One member for both: the first pattern takes it.
+        console.println("{told(late, n, true)}, {told(late, n, false)}, {twice(late, n)}")
+        console.println(
+            "{told(never, n, true)}, {told(never, n, false)}, {shown(never, n)}, {twice(never, n)}",
+        )
+    }
+    console.println("{told(either, 4, true)}, {told(either, 4, false)}, {shown(either, 4)}")
+    for n in [1, 2, 3] {
+        match declared(either, n) {
+            ok(value) => console.println("ok {value}")
+            err(Late.Failed(Alpha { text, .. })) => console.println("alpha {text}")
+            err(Late.Failed(Zeta { text, .. })) => console.println("zeta {text}")
+            err(Late.TimedOut) => console.println("late")
+        }
+    }
+    console.println(
+        "{together(alpha, 2)}, {together(zeta, 2)}, {together(either, 4)}, {together(third, 5)}",
+    )
+    console.println("{together(alpha, 5)}, {together(never, 5)}, {together(zeta, 1)}")
+    console.println(
+        "{pair(alpha, zeta, 2)}, {pair(zeta, alpha, 2)}, {pair(either, zeta, 2)}, {pair(zeta, either, 2)}",
+    )
+    console.println("{pair(never, never, 2)}, {pair(alpha, never, 2)}")
+    console.println(
+        "{whatever(() => alpha(1))}, {whatever(() => alpha(2))}, {whatever(() => "text")}",
+    )
+    console.println(
+        "{inferred(alpha, 1)}, {inferred(alpha, 2)}, {inferred(alpha, 5)}, {inferred(alpha, 7)}",
+    )
+    console.println("{inferred(either, 4)}, {inferred(third, 5)}, {inferred(never, 7)}")
+    let last = Zeta { text: "z", code: 1 }
+    console.println("{taken[Zeta](made(last, true))}, {taken[Zeta](made(last, false))}")
+    console.println("{taken[Int](made(1, true))}, {taken[Int](made(1, false))}")
+    // A block that cannot fail, of a type that says so.
+    console.println("{within time.seconds(60) { never(1) }}")
+    for n in [1, 2] {
+        console.println("{moved(held, useHeld, n)}, {moved(holding, useHolding, n)}")
+    }
+    console.println(moved(holding, useHolding, 4))
+}
+
+// expect-stdout: value 1, value 1, value 1, value 1
+// expect-stdout: value 1, value 1, value 1, value 1
+// expect-stdout: value 1, value 1, value 1, value 1
+// expect-stdout: value 1, value 1, value 1
+// expect-stdout: value 1, value 1, value 1, value 1
+// expect-stdout: own Alpha { text: alpha 2, code: 2 }, own Alpha { text: alpha 2, code: 2 }, Alpha { text: alpha 2, code: 2 }, own Alpha { text: alpha 2, code: 2 }
+// expect-stdout: own Zeta { text: zeta 2, code: 2 }, own Zeta { text: zeta 2, code: 2 }, Zeta { text: zeta 2, code: 2 }, own Zeta { text: zeta 2, code: 2 }
+// expect-stdout: own Alpha { text: alpha 2, code: 2 }, own Alpha { text: alpha 2, code: 2 }, Alpha { text: alpha 2, code: 2 }, own Alpha { text: alpha 2, code: 2 }
+// expect-stdout: own timed out after 2s, late, own timed out after 2s
+// expect-stdout: value 2, value 2, value 2, value 2
+// expect-stdout: late, late, late, other
+// expect-stdout: late, late, late, other
+// expect-stdout: late, late, late, other
+// expect-stdout: own timed out after 5ms, late, other
+// expect-stdout: late, late, late, other
+// expect-stdout: own Zeta { text: zeta 2, code: 2 }, own Zeta { text: zeta 2, code: 2 }, Zeta { text: zeta 2, code: 2 }
+// expect-stdout: ok 1
+// expect-stdout: alpha alpha 2
+// expect-stdout: late
+// expect-stdout: own Alpha { text: alpha 2, code: 2 }, own Zeta { text: zeta 2, code: 2 }, own Zeta { text: zeta 2, code: 2 }, own Third { name: fifth }
+// expect-stdout: third fifth, third fifth, both 1 1
+// expect-stdout: first's Alpha { text: alpha 2, code: 2 }, first's Zeta { text: zeta 2, code: 2 }, first's Alpha { text: alpha 2, code: 2 }, second's Zeta { text: zeta 2, code: 2 }
+// expect-stdout: both 2 1, first's Alpha { text: alpha 2, code: 2 }
+// expect-stdout: ok(ok(1)), ok(err(Alpha { text: alpha 2, code: 2 })), ok(text)
+// expect-stdout: value 2, own Alpha { text: alpha 2, code: 2 }, third fifth, third seventh
+// expect-stdout: own Zeta { text: zeta 2, code: 2 }, third fifth, third seventh
+// expect-stdout: own Zeta { text: z, code: 1 } 1, text text true
+// expect-stdout: own 1 1, text text true
+// expect-stdout: ok(1)
+// expect-stdout: value 1: nothing, true, value 1: nothing, true
+// expect-stdout: held sends: sent, true, held sends: sent, true
+// expect-stdout: alpha 2: nothing, true

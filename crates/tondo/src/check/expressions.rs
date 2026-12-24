@@ -107,9 +107,9 @@ impl<'a> Checker<'a> {
             return self.callback(value, (params, result, variadic), expected);
         }
         // A value of a member's exact type is injected into a union (9.5).
-        if let Some(member) = self.types.members(expected).and_then(|m| m.iter().position(|&t| t == value.ty)) {
+        if self.types.members(expected).is_some_and(|m| m.contains(&value.ty)) {
             let span = value.span;
-            return Self::mk(hir::ExprKind::Variant(member as u32, vec![(0, value)]), expected, span);
+            return Self::mk(hir::ExprKind::Widen(Box::new(value)), expected, span);
         }
         if let TyKind::Option(inner) = *self.types.kind(expected)
             && (value.ty == inner

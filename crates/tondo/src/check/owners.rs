@@ -485,11 +485,9 @@ impl<'a> Checker<'a> {
                 self.types.intern(TyKind::Option(inner))
             }
             ast::TypeKind::Union(members) => {
-                let mut types = Vec::new();
-                for member in members {
-                    let ty = self.resolve_type(member);
-                    self.check_union_member(ty, member.span);
-                    types.push(ty);
+                let types: Vec<Ty> = members.iter().map(|member| self.resolve_type(member)).collect();
+                for (member, &ty) in members.iter().zip(&types) {
+                    self.check_union_member(ty, &types, member.span);
                 }
                 self.types.union(&types)
             }
@@ -552,9 +550,25 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Union members are nominal or intrinsic types written as a path (9.5);
-    /// anonymous structural types first get a name with a newtype.
-    pub(super) fn check_union_member(&mut self, ty: Ty, span: Span) {
+    /// Union members are nominal or intrinsic types written as a path (9.5),
+    /// not a type parameter; anonymous structural types first get a name
+    /// with a newtype.
+    fn check_union_member(&mut self, ty: Ty, members: &[Ty], span: Span) {
+        // Derived code repeats a type that is told of where it is written.
+        if self.sources.file_of(span.start).derived() {
+            return;
+        }
+        if self.types.param(ty).is_some() {
+            let instead = match self.enum_of(members) {
+                Some((declared, used)) => format!(", `{declared}`, and write `{used}` here"),
+                None => String::new(),
+            };
+            let message = format!(
+                "{} is a type parameter, which cannot be a member of a union: what it stands for may be a union itself, or another of its members. Declare an enum with a variant for each{instead}",
+                self.display(ty),
+            );
+            self.diags.error("E1102", span, message);
+        }
         let anonymous = match self.types.kind(ty) {
             TyKind::Tuple(_) => Some("a tuple"),
             TyKind::Unit => Some("`Unit`"),
@@ -565,6 +579,72 @@ impl<'a> Checker<'a> {
                 format!("{what} cannot be a union member: wrap it in a newtype, such as `type Pair = (Int, Int)`");
             self.diags.error("E1102", span, message);
         }
+    }
+
+    /// What to write for an `error` that reaches a function whose errors would
+    /// be `members`, a union with a type parameter among them (9.5): an enum,
+    /// and how the error becomes one of it.
+    pub(super) fn enum_instead(&self, members: &[Ty], error: Ty) -> String {
+        let parts = self.types.members(error).unwrap_or(std::slice::from_ref(&error));
+        let part = parts.iter().copied().find(|&ty| self.types.param(ty).is_some()).unwrap_or(parts[0]);
+        let shown = self.types.display(part);
+        let (error, pattern) = match parts.len() {
+            1 => ("the error", "error".to_string()),
+            _ => ("each error", format!("{shown}(error)")),
+        };
+        // The function may fail with such an enum already.
+        let has = members.iter().find_map(|&ty| {
+            let TyKind::Adt(id) = self.types.kind(ty) else { return None };
+            let adt = self.types.adt(*id);
+            let AdtKind::Enum(variants) = &adt.kind else { return None };
+            let variant =
+                variants.iter().find(|v| matches!(&v.payload, Payload::Tuple(types) if types[..] == [part]))?;
+            Some(format!("{}.{}", self.types.display(ty).split('[').next().unwrap(), variant.name))
+        });
+        let (start, variant) = match (has, self.enum_of(members), self.variant_of(part)) {
+            (Some(variant), ..) => ("Turn".to_string(), variant),
+            (None, Some((declared, used)), Some(variant)) => (
+                format!(
+                    "Declare an enum with a variant for each, `{declared}`, make `{used}` the error of the function, and turn"
+                ),
+                format!("Failed.{variant}"),
+            ),
+            _ => return "Declare an enum with a variant for each, and turn the error into it with `match`".to_string(),
+        };
+        format!("{start} {error} into it with `match`: `err({pattern}) => fail {variant}(error)`")
+    }
+
+    /// An enum with a variant for each of `members`, and its type where they
+    /// are; none when one of them does not say how to write its own: one made
+    /// of a type parameter, whose bounds it may need, or without a name.
+    fn enum_of(&self, members: &[Ty]) -> Option<(String, String)> {
+        let (mut params, mut used, mut variants) = (Vec::new(), Vec::new(), Vec::<(String, String)>::new());
+        for &ty in members {
+            let (name, mut shown) = (self.variant_of(ty)?, self.types.display(ty));
+            if self.types.param(ty).is_some() {
+                used.push(shown);
+                params.push(name.clone());
+                shown = name.clone();
+            } else if self.types.has_params(ty) {
+                return None;
+            }
+            if name == "Failed" || variants.iter().any(|(other, _)| *other == name) {
+                return None;
+            }
+            variants.push((name, shown));
+        }
+        let variants: Vec<String> = variants.iter().map(|(name, ty)| format!("{name}({ty})")).collect();
+        let declared = format!("enum Failed[{}] {{ {} }}", params.join(", "), variants.join(", "));
+        Some((declared, format!("Failed[{}]", used.join(", "))))
+    }
+
+    /// The variant of `enum_of` for `ty`, by the name of its type. `Self` is
+    /// no name for an enum's own parameter.
+    fn variant_of(&self, ty: Ty) -> Option<String> {
+        let shown = self.types.display(ty);
+        let name = shown.split('[').next()?.rsplit('.').next()?;
+        let named = name.starts_with(char::is_uppercase) && name.chars().all(char::is_alphanumeric);
+        named.then(|| if name == "Self" { "T" } else { name }.to_string())
     }
 
     pub(super) fn unsupported_type(&mut self, span: Span, what: &str) -> Ty {

@@ -1,0 +1,71 @@
+// A type parameter is no member of a union that is written (9.5): the error
+// says what to write instead, an enum of its own.
+
+import std.time
+
+type Third = {
+    name: String
+}
+
+type Kept[E] = {
+    errors: Array[E | Third]
+}
+
+trait Odd {
+    fn odd(self): Int ! (Self | Third)
+}
+
+fn wide[E](f: fn(): Int ! E): Int ! (E | Third) {
+    f()?
+}
+
+fn limited[E](f: fn(): Int ! E): Int ! (E | time.TimedOut) {
+    within time.seconds(1) { f() }
+}
+
+fn taken[A, B](_: A | B) {}
+
+fn passed[E](f: fn(): Int ! E): Int ! Third {
+    f()?
+}
+
+fn silent[E](f: fn(): Int ! E): Int {
+    let value = (within time.seconds(1) { f() })?
+    value
+}
+
+type Beta = {
+    name: String
+}
+
+enum Failed[E] {
+    E(E)
+    Third(Third)
+}
+
+fn declared[E](f: fn(): Int ! E): Int ! Failed[E] {
+    f()?
+}
+
+fn three[A, B](a: Join[Int ! A], b: Join[Int ! B], c: Join[Int ! Beta]): Int {
+    let (x, y, z) = (within time.seconds(1) { (a, b, c).waitOrCancel() })?
+    x + y + z
+}
+
+fn nested[E](f: fn(): Int ! E): Int ! (E | Array[E]) {
+    f()?
+}
+
+fn main() {}
+
+// expect-error: E1102 `E` is a type parameter, which cannot be a member of a union: what it stands for may be a union itself, or another of its members. Declare an enum with a variant for each, `enum Failed[E] { E(E), Third(Third) }`, and write `Failed[E]` here
+// expect-error: E1102 `Self` is a type parameter, which cannot be a member of a union: what it stands for may be a union itself, or another of its members. Declare an enum with a variant for each, `enum Failed[T] { T(T), Third(Third) }`, and write `Failed[Self]` here
+// expect-error: E1102 `E` is a type parameter
+// expect-error: E1102 Declare an enum with a variant for each, `enum Failed[E] { E(E), TimedOut(time.TimedOut) }`, and write `Failed[E]` here
+// expect-error: E1102 , `enum Failed[A, B] { A(A), B(B) }`, and write `Failed[A, B]` here
+// expect-error: E1102 `B` is a type parameter
+// expect-error: E1301 `?` would propagate `E` but the function fails with `Third`. Declare an enum with a variant for each, `enum Failed[E] { E(E), Third(Third) }`, make `Failed[E]` the error of the function, and turn the error into it with `match`: `err(error) => fail Failed.E(error)`
+// expect-error: E1301 `silent` cannot fail, but this propagates `E | time.TimedOut`. Declare an enum with a variant for each, `enum Failed[E] { E(E), TimedOut(time.TimedOut) }`, make `Failed[E]` the error of the function, and turn each error into it with `match`: `err(E(error)) => fail Failed.E(error)`
+// expect-error: E1301 `?` would propagate `E` but the function fails with `Failed[E]`. Turn the error into it with `match`: `err(error) => fail Failed.E(error)`
+// expect-error: E1301 `enum Failed[A, B] { A(A), B(B), Beta(Beta), TimedOut(time.TimedOut) }`, make `Failed[A, B]` the error of the function
+// expect-error: E1102 or another of its members. Declare an enum with a variant for each

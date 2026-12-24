@@ -2022,7 +2022,10 @@ impl<'a> Checker<'a> {
             let caught = self.hidden_local(cx, error);
             let err = pattern(hir::PatKind::Variant(ERR, vec![pattern(hir::PatKind::Binding(caught), error)]), result);
             let some = pattern(hir::PatKind::Variant(SOME, vec![err]), option);
-            let widened = self.widen_to_union(cx, read(caught, error), union, span);
+            let widened = match error == union {
+                true => read(caught, error),
+                false => Self::mk(hir::ExprKind::Widen(Box::new(read(caught, error))), union, span),
+            };
             let failure = Self::mk(hir::ExprKind::Variant(ERR, vec![(0, widened)]), ty, span);
             let other = pattern(hir::PatKind::Wildcard, option);
             let arms_of = vec![
@@ -2059,30 +2062,6 @@ impl<'a> Checker<'a> {
         let block = |expr: hir::Expr| hir::Block { stmts: Vec::new(), ty: expr.ty, tail: Some(Box::new(expr)) };
         let chosen = hir::ExprKind::If(Box::new(lost), block(succeeded), Some(Box::new(which)));
         (Self::mk(chosen, ty, span), ty)
-    }
-
-    /// An error as a value of `union`, which holds it, or each of its
-    /// members when it is a union itself.
-    fn widen_to_union(&mut self, cx: &mut FnCx, error: hir::Expr, union: Ty, span: Span) -> hir::Expr {
-        if error.ty == union {
-            return error;
-        }
-        let Some(inner) = self.types.members(error.ty).map(<[Ty]>::to_vec) else {
-            return self.coerce(error, union);
-        };
-        let from = error.ty;
-        let arms = inner
-            .iter()
-            .enumerate()
-            .map(|(index, &member)| {
-                let bound = self.hidden_local(cx, member);
-                let part = hir::Pattern { kind: hir::PatKind::Binding(bound), ty: member, span };
-                let pattern = hir::Pattern { kind: hir::PatKind::Variant(index as u32, vec![part]), ty: from, span };
-                let body = self.coerce(Self::mk(hir::ExprKind::Local(bound), member, span), union);
-                hir::Arm { pattern, guard: None, body }
-            })
-            .collect();
-        Self::mk(hir::ExprKind::Match(Box::new(error), arms), union, span)
     }
 
     /// Whether `value` is a `wait()` of tasks that can fail, a group's or

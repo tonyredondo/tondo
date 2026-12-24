@@ -732,6 +732,7 @@ impl<'a> Mono<'a> {
             }
             ExprKind::Field(inner, _)
             | ExprKind::Retype(inner)
+            | ExprKind::Widen(inner)
             | ExprKind::RefValue(inner)
             | ExprKind::Fixed(inner)
             | ExprKind::Length(inner)
@@ -1508,7 +1509,7 @@ impl<'a> Mono<'a> {
                     self.pattern(item, map);
                 }
             }
-            PatKind::Newtype(inner) => self.pattern(inner, map),
+            PatKind::Newtype(inner) | PatKind::Member(inner) => self.pattern(inner, map),
         }
     }
 }

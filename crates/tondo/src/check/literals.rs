@@ -70,6 +70,17 @@ impl<'a> Checker<'a> {
                         let missing_text: Vec<String> = missing.iter().map(|&t| self.display(t)).collect();
                         let widened = self.types.union(&[channel, error]);
                         let result = self.types.intern(TyKind::Result(cx.result, widened));
+                        let members = self.types.members(widened).unwrap_or_default().to_vec();
+                        if members.iter().any(|&m| self.types.param(m).is_some()) {
+                            let message = format!(
+                                "`?` would propagate {} but the function fails with {}. {}",
+                                self.display(error),
+                                self.display(channel),
+                                self.enum_instead(&members, error)
+                            );
+                            self.diags.error("E1301", span, message);
+                            return Self::mk(hir::ExprKind::Try(Box::new(value)), ok, span);
+                        }
                         let message = format!(
                             "`?` would propagate {} but the function fails with {}; {} is missing: declare the result as {}",
                             self.display(error),

@@ -1,0 +1,36 @@
+// A constant of a union: made, kept in others, compared and matched in
+// compilation, each value with its member.
+
+import std.console
+
+type Point = {
+    x: Int
+    y: Int
+}
+
+const Number: Int | String = 3
+
+const Text: Int | String = "text"
+
+const Many: Array[Int | String | Point] = [1, "one", Point { x: 1, y: 2 }]
+
+const Maybe: (Int | String)? = "maybe"
+
+const Same: Bool = Number == Text
+
+const Again: Bool = Text == Text
+
+fn told(value: Int | String): String {
+    match value {
+        Int(number) => "number {number}"
+        String(text) => "text {text}"
+    }
+}
+
+fn main() {
+    console.println("{told(Number)}, {told(Text)}, {Many}, {Maybe}")
+    console.println("{Same} {Again} {Many[2] == Point { x: 1, y: 2 }}")
+}
+
+// expect-stdout: number 3, text text, [1, one, Point { x: 1, y: 2 }], some(maybe)
+// expect-stdout: false true true

@@ -375,7 +375,9 @@ fn main() {
 
 - A block of type `T` gives `T ! time.TimedOut`; one of `T ! E`, `T ! (E |
   time.TimedOut)`, which `?` passes on. A computation that does not wait is
-  not stopped.
+  not stopped. In a function generic in `E`, whose result cannot be written
+  so, `match` turns it into an enum: `err(time.TimedOut(_)) => fail
+  Late.TimedOut` and `err(E(error)) => fail Late.Failed(error)`.
 - Tasks the block starts see the deadline (`time.deadline()`,
   `time.remaining()`), and a detached task does not. A `recover` lets a
   deadline go through, and a `within` lets a panic go through.

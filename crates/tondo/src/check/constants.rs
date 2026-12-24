@@ -60,6 +60,7 @@ fn value_of(types: &Types, value: hir::Expr) -> Result<hir::Expr, NotConstant> {
         K::Set(items) => K::Set(each(items)?),
         K::Record(items) => K::Record(fields(items)?),
         K::Variant(tag, items) => K::Variant(tag, fields(items)?),
+        K::Widen(inner) => K::Widen(Box::new(value_of(types, *inner)?)),
         K::Map(entries) => K::Map(
             entries
                 .into_iter()
@@ -383,6 +384,9 @@ fn equal(left: &hir::Expr, right: &hir::Expr) -> Option<bool> {
         }
         (K::Array(a), K::Array(b)) if a.len() == b.len() => all(a.iter().zip(b).collect()),
         (K::Array(_), K::Array(_)) => Some(false),
+        // Two values of a union are of one member, or differ.
+        (K::Widen(a), K::Widen(b)) if a.ty != b.ty => Some(false),
+        (K::Widen(a), K::Widen(b)) => equal(a, b),
         // Neither the order of the entries counts nor how often one is written.
         (K::Set(a), K::Set(b)) => {
             let keys = |items: &[hir::Expr]| items.iter().map(key).collect::<Option<HashSet<Key>>>();
@@ -417,6 +421,7 @@ pub(super) enum Key {
     Str(String),
     Unit,
     Parts(u32, Vec<Key>),
+    Member(Ty, Box<Key>),
 }
 
 /// The key a literal's entry is known to have in compilation, if it is.
@@ -432,6 +437,7 @@ fn key(value: &hir::Expr) -> Option<Key> {
         K::Bool(b) => Key::Bool(*b),
         K::Str(text) => Key::Str(text.clone()),
         K::Unit => Key::Unit,
+        K::Widen(inner) => Key::Member(inner.ty, Box::new(key(inner)?)),
         _ => {
             let (tag, parts) = parts(value)?;
             Key::Parts(tag, parts.into_iter().map(key).collect::<Option<_>>()?)

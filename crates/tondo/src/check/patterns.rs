@@ -511,7 +511,7 @@ impl<'a> Checker<'a> {
                 items.iter().find_map(Self::first_binding)
             }
             hir::PatKind::Array { items, .. } => items.iter().find_map(Self::first_binding),
-            hir::PatKind::Newtype(inner) => Self::first_binding(inner),
+            hir::PatKind::Newtype(inner) | hir::PatKind::Member(inner) => Self::first_binding(inner),
             hir::PatKind::Wildcard | hir::PatKind::Literal(_) => None,
         }
     }
@@ -903,12 +903,12 @@ impl<'a> Checker<'a> {
         if member == Ty::ERROR {
             return Some(Self::wild(ty, span));
         }
-        let Some(index) = members.iter().position(|&m| m == member) else {
+        if !members.contains(&member) {
             let message = format!("{} is not a member of {}", self.display(member), self.display(ty));
             return Some(self.pattern_error(span, message));
-        };
+        }
         let inner = self.pattern(cx, inner.unwrap_or(p), member, context);
-        Some(hir::Pattern { kind: hir::PatKind::Variant(index as u32, vec![inner]), ty, span })
+        Some(hir::Pattern { kind: hir::PatKind::Member(Box::new(inner)), ty, span })
     }
 
     /// The member type a nominal, option or literal pattern belongs to.
@@ -1179,9 +1179,12 @@ impl<'a> Checker<'a> {
         match &value.kind {
             K::Int(_) | K::Float(_) | K::Char(_) | K::Bool(_) | K::Unit | K::Local(_) => true,
             K::Str(_) | K::Interpolate(_) => value.ty == Ty::STRING,
-            K::Field(base, _) | K::Try(base) | K::Length(base) | K::Unary(_, base) | K::Retype(base) => {
-                self.typed_alone(base)
-            }
+            K::Field(base, _)
+            | K::Try(base)
+            | K::Length(base)
+            | K::Unary(_, base)
+            | K::Retype(base)
+            | K::Widen(base) => self.typed_alone(base),
             K::Convert(base) => self.typed_alone(base),
             K::Binary(_, left, right) => self.typed_alone(left) && self.typed_alone(right),
             K::Call(_, types, _) => types.is_empty(),

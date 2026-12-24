@@ -3098,6 +3098,10 @@ impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
             self.call_rt(Rt::SbStr, &[builder, text]);
             return;
         }
+        // What a type argument leaves without a value is never shown.
+        if ty == Ty::NEVER {
+            return;
+        }
         let Val::Scalar(value) = value else { unreachable!("no Display for aggregates") };
         match *types.kind(types.repr(ty)) {
             TyKind::String => {
