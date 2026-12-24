@@ -293,10 +293,10 @@ pub struct Point {
     /// there on only lets go of.
     pub gone: Vec<Local>,
     pub unread: Vec<Local>,
-    /// The function's own parameters, which the state leaves out, that a
-    /// frame may have given away by then, the closure among them where its
-    /// body gave a capture away: no call can pass them again.
-    pub given: Vec<Local>,
+    /// What the function owns of what it was called with, which the state
+    /// leaves out, that a frame may have given away by then, as no call can
+    /// pass it again.
+    pub given: Vec<Argument>,
     /// What the statement is, for matching it with one of the new code,
     /// and how many `defer`s are registered there.
     pub kind: &'static str,
@@ -318,6 +318,34 @@ pub struct Point {
     /// passed, and goes on there.
     pub entry_of: Option<u32>,
     pub runs: Vec<u32>,
+}
+
+/// What a function owns of what it was called with: a parameter, by its
+/// place, or one of what the closure that is its first one captured, by the
+/// capture's place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Argument {
+    pub param: u32,
+    pub capture: Option<u32>,
+}
+
+impl Argument {
+    /// What a function owns of what it is called with: the parameters it
+    /// takes, and what a closure captured, which its first parameter, that
+    /// has no name, holds.
+    pub fn owned(
+        types: &Types,
+        params: &[Local],
+        takes: &[bool],
+        locals: &[Ty],
+        names: &[Option<String>],
+    ) -> Vec<Argument> {
+        let taken = (0u32..).zip(takes).filter(|(_, own)| **own).map(|(param, _)| Argument { param, capture: None });
+        let closure = params.first().filter(|env| names[env.0 as usize].is_none()).map(|env| locals[env.0 as usize]);
+        let captures = (0u32..).zip(closure.map_or(&[][..], |ty| types.captures(ty)));
+        let given = captures.filter(|(_, field)| types.needs_drop(field.ty) && !types.is_copy(field.ty));
+        taken.chain(given.map(|(capture, _)| Argument { param: 0, capture: Some(capture) })).collect()
+    }
 }
 
 /// Where a local comes from: a binding's name, a parameter, or the

@@ -2559,7 +2559,7 @@ fn a_closure_that_gave_its_capture_away_does_not_hold_it() {
             "            none => break\n        }\n    }\n    }\n    give()\n",
         );
     let (said, answers) = given_away("live_given_within", &within, &[("    consume(mine)\n", ""), READS]);
-    assert!(said.contains("what its closure captured may have been given away by then"), "{said}");
+    assert!(said.contains("`mine`, which its closure captured, may have been given away by then"), "{said}");
     assert_eq!(answers, ["v1 b -1", "v1 c -1"]);
 }
 
@@ -2582,4 +2582,50 @@ fn a_frame_does_not_go_back_to_what_it_gave_away() {
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("the frame does not go to line 10: `mine` may have been given away"), "{text}");
     assert!(!text.contains("SIGSEGV"), "{text}");
+}
+
+const TWO_CAPTURES: &str = r#"import std.console
+
+fn main() {
+    let (a, seenA) = channel[Int](8)
+    let (b, seenB) = channel[Int](8)
+    let once = () {
+        a.send(1)
+        b.send(1)
+        _ = a
+        for {
+            match console.readLine() {
+                some(line) => {
+                    b.send(2)
+                    console.println("v1 {line} {if seenA.isClosed() { 1 } else { 0 }}")
+                }
+                none => break
+            }
+        }
+        _ = b
+        console.println("last {seenA.isClosed()} {seenB.isClosed()}")
+    }
+    once()
+}
+"#;
+
+/// Of what a closure captured, the frame knows which it gave away: new code
+/// that gives another away instead, and reads the first, does not take it;
+/// one that only reads what the frame has does.
+#[test]
+fn a_closure_s_frame_knows_which_capture_it_gave_away() {
+    let swapped = [
+        ("        _ = a\n", "        _ = other\n"),
+        ("        _ = b\n", "        _ = a\n"),
+        ("        _ = other\n", "        _ = b\n"),
+        ("b.send(2)", "a.send(2)"),
+        ("v1 {line}", "v2 {line}"),
+    ];
+    let (said, answers) = given_away("live_given_capture", TWO_CAPTURES, &swapped);
+    assert!(said.contains("`a`, which its closure captured, may have been given away by then"), "{said}");
+    assert_eq!(answers, ["v1 b 1", "v1 c 1"]);
+    let sends = [("b.send(2)", "b.send(3)"), ("v1 {line}", "v2 {line}")];
+    let (said, answers) = given_away("live_kept_capture", TWO_CAPTURES, &sends);
+    assert!(!said.contains("stays on the old code"), "{said}");
+    assert_eq!(answers[1], "v2 c 1");
 }

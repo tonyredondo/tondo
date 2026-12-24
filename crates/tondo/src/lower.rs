@@ -933,7 +933,6 @@ fn lower_function(
             let has = |bits: &[u64], local: Local| bits[local.0 as usize / 64] & (1 << (local.0 % 64)) != 0;
             for point in &mut points {
                 let at = point.continues.0 as usize;
-                point.given = params.iter().copied().filter(|&param| has(&gone[at], param)).collect();
                 for &local in point.state.iter().filter(|local| moves[local.0 as usize]) {
                     if has(&gone[at], local) {
                         point.gone.push(local);
@@ -944,6 +943,9 @@ fn lower_function(
                 }
             }
         }
+    }
+    if osr.is_some() {
+        arguments_at(types, &mut points, &blocks, &params, &takes, &b.locals, &b.names);
     }
     let mut body = Body {
         name: function.name.clone(),
@@ -991,6 +993,56 @@ fn lower_function(
         crate::mir_text::remark(&mut body, span, "heap", || text);
     }
     body
+}
+
+/// What a frame may have given away of what the function owns, at each of its
+/// points: its parameters, and what a closure captured.
+fn arguments_at(
+    types: &Types,
+    points: &mut [Point],
+    blocks: &[BlockData],
+    params: &[Local],
+    takes: &[bool],
+    locals: &[Ty],
+    names: &[Option<String>],
+) {
+    let owned = Argument::owned(types, params, takes, locals, names);
+    if owned.is_empty() {
+        return;
+    }
+    // Each capture stands as a local of its own, after the function's.
+    let part = |capture: u32| Local(locals.len() as u32 + capture);
+    let captured = owned.iter().filter_map(|argument| argument.capture).max().map_or(0, |last| last as usize + 1);
+    let stands = |argument: &Argument| argument.capture.map_or(params[argument.param as usize], part);
+    let mut blocks = blocks.to_vec();
+    if captured > 0 {
+        let mut apart = |place: &mut Place| {
+            if place.local == params[0]
+                && let Some(&Proj::Field(capture)) = place.path.first()
+                && (capture as usize) < captured
+            {
+                place.local = part(capture);
+                place.path.remove(0);
+            }
+        };
+        for block in &mut blocks {
+            for statement in &mut block.stmts {
+                crate::inline::visit_statement(statement, &mut apart);
+                if let Statement::Moved(place) = statement
+                    && place.path.is_empty()
+                {
+                    *statement = Statement::Clear(place.local);
+                }
+            }
+            crate::inline::visit_terminator(&mut block.terminator, &mut apart);
+        }
+    }
+    let gone = crate::mir::gone_in(&blocks, locals.len() + captured);
+    for point in points {
+        let bits = &gone[point.continues.0 as usize];
+        let has = |local: Local| bits[local.0 as usize / 64] & (1 << (local.0 % 64)) != 0;
+        point.given = owned.iter().filter(|argument| has(stands(argument))).copied().collect();
+    }
 }
 
 /// Whether a function owns what it is given for a parameter: a value that

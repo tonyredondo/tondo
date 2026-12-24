@@ -17413,7 +17413,9 @@ loan, and what is `Copy`, are passed as they were.
 - A native function lets its caller release after it returns, which nothing
   can tell from inside.
 - A frame of a live build that gave a parameter away cannot restart, and does
-  not move to new code that reads it there: the debugger says so.
+  not move to new code that reads it there: the debugger says so. Each point
+  of a function says which parameters, and which captures of a closure, a
+  frame may have given away by then, by their places.
 
 ## A parameter written `_` lets go as the call is entered
 

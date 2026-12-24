@@ -32,9 +32,9 @@ pub(super) struct LiveCodegen {
     /// What each point's state is in its function, as `point_layout` lays
     /// it out, by function and point.
     pub(super) layouts: HashMap<(usize, u32), StateLayout>,
-    /// The parameters that a frame may have given away at each point, which
+    /// The parameter that a frame may have given away at each point, which
     /// a restart could not pass again, by function and point.
-    given: HashMap<(usize, u32), Vec<String>>,
+    given: HashMap<(usize, u32), String>,
 }
 
 impl LiveCodegen {
@@ -117,10 +117,9 @@ impl LiveCodegen {
             layouts: HashMap::new(),
             given: (bodies.iter().enumerate())
                 .flat_map(|(index, body)| {
-                    (0u32..).zip(&body.points).map(move |(at, point)| (index, at, given(body, point)))
+                    let first = |point: &crate::mir::Point| Some(called(types, body, *point.given.first()?));
+                    (0u32..).zip(&body.points).filter_map(move |(at, point)| Some(((index, at), first(point)?)))
                 })
-                .filter(|(.., names)| !names.is_empty())
-                .map(|(index, at, names)| ((index, at), names))
                 .collect(),
         })
     }
@@ -128,23 +127,32 @@ impl LiveCodegen {
     /// The first parameter that a frame may have given away at each site
     /// where it may have given one.
     pub(super) fn given_at(&self) -> HashMap<u32, &str> {
-        self.given
-            .iter()
-            .filter_map(|(point, names)| Some((*self.point_sites.get(point)?, names[0].as_str())))
-            .collect()
+        self.given.iter().filter_map(|(point, name)| Some((*self.point_sites.get(point)?, name.as_str()))).collect()
     }
 }
 
-/// What a frame of `body` at `point` may have given away of what it was
-/// called with, in words: its parameters, and what its closure captured.
-fn given(body: &Body, point: &crate::mir::Point) -> Vec<String> {
-    let params = body.params.iter().filter(|param| point.given.contains(param));
-    params
-        .map(|param| match &body.names[param.0 as usize] {
+/// Something `body` owns of what it was called with, in words.
+fn called(types: &Types, body: &Body, argument: crate::mir::Argument) -> String {
+    let param = body.params[argument.param as usize].0 as usize;
+    match argument.capture {
+        Some(capture) => {
+            let captures = types.captures(body.locals[param]);
+            format!("`{}`, which its closure captured,", captures[capture as usize].name)
+        }
+        None => match &body.names[param] {
             Some(name) => format!("its parameter `{name}`"),
-            None => "what its closure captured".to_string(),
-        })
-        .collect()
+            None => format!("its parameter {}", argument.param + 1),
+        },
+    }
+}
+
+/// Its key across versions, by its place: a frame passes on what it was
+/// called with in order, whatever the names are now.
+fn argument_key(argument: crate::mir::Argument) -> String {
+    match argument.capture {
+        Some(capture) => format!("@{}.{capture}", argument.param),
+        None => format!("@{}", argument.param),
+    }
 }
 
 /// What a live build's code hashes see of the names it refers to.
@@ -234,7 +242,7 @@ impl Codegen<'_> {
                         Some(item)
                     })
                     .collect();
-                points.push(serde_json::json!({
+                let mut made = serde_json::json!({
                     "point": number,
                     "line": line - top,
                     "kind": point.kind,
@@ -250,8 +258,12 @@ impl Codegen<'_> {
                     "site": live.point_sites.get(&(index, number)),
                     "size": size,
                     "state": state,
-                    "given": given(body, point),
-                }));
+                });
+                // As few functions own what they are called with.
+                if !point.given.is_empty() {
+                    made["given"] = point.given.iter().map(|&argument| argument_key(argument)).collect();
+                }
+                points.push(made);
             }
             let file = self.sources.position(first.span.start).0;
             // How its frames get their parameters, which a frame that moves
@@ -282,6 +294,11 @@ impl Codegen<'_> {
                 .first()
                 .and_then(|env| self.types.closure_calls(body.locals[env.0 as usize]))
                 .unwrap_or_default();
+            // What it may give away of what it is called with, in words.
+            let owns = crate::mir::Argument::owned(self.types, &body.params, &body.takes, &body.locals, &body.names)
+                .into_iter();
+            let owns: serde_json::Map<String, serde_json::Value> =
+                owns.map(|argument| (argument_key(argument), called(self.types, body, argument).into())).collect();
             let returns = match self.class(body.result) {
                 Class::Zero => "zero",
                 Class::Scalar(_) => "scalar",
@@ -307,6 +324,7 @@ impl Codegen<'_> {
                 "lines": hashes,
                 "points": points,
                 "params": params,
+                "owns": owns,
                 "result": result,
                 "mutates": mutates,
                 "consumes": consumes,

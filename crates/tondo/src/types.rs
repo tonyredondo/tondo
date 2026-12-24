@@ -1162,6 +1162,17 @@ impl Types {
         self.closures.get(&template).map(|info| (info.mutates, info.once))
     }
 
+    /// What a closure captures, by its type.
+    pub fn captures(&self, ty: Ty) -> &[Field] {
+        match self.kind(ty) {
+            TyKind::Adt(id) if self.is_closure(ty) => match &self.adt(*id).kind {
+                AdtKind::Record(fields) => fields,
+                _ => &[],
+            },
+            _ => &[],
+        }
+    }
+
     /// Whether a type is that of the closure a function's name stands for.
     pub fn names_function(&self, ty: Ty) -> bool {
         self.instance_of(ty).and_then(|(template, _)| self.closures.get(&template)).is_some_and(|info| info.named)

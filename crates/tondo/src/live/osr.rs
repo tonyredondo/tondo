@@ -241,10 +241,10 @@ pub(super) fn moves(
             }
             // A frame in a loop of another kind starts the new one.
             let around = around_loop(&to[pair], to, &kept);
-            let copied = copies(point, target, &paths, migrations, &running);
+            let copied = copies(point, target, &paths, migrations, &running, &before["owns"]);
             let (target, copied) = match (copied, around) {
                 (Err(why), Some(around)) if why == NEW_AROUND => {
-                    (around, copies(point, around, &paths, migrations, &running))
+                    (around, copies(point, around, &paths, migrations, &running, &before["owns"]))
                 }
                 (copied, _) => (target, copied),
             };
@@ -736,13 +736,15 @@ fn copies(
     paths: &HashMap<&str, &str>,
     migrations: &Migrations,
     running: &Entering,
+    owns: &Value,
 ) -> Result<(Vec<(u32, u32, u32)>, Vec<(u32, u32, u32, String)>), String> {
     if old["defers"].as_u64().unwrap_or(0) + running.defers != new["defers"].as_u64().unwrap_or(0) {
         return Err("the `defer`s registered there changed".into());
     }
     // The frame passes its parameters on, those it gave away as zeros.
     if let Some(what) = list(old, "given").iter().find(|what| !list(new, "given").contains(what)) {
-        return Err(running.without(what.as_str().unwrap_or_default(), "the new code may read it"));
+        let what = owns[what.as_str().unwrap_or_default()].as_str().unwrap_or("what it was called with");
+        return Err(running.without(what, "the new code may read it"));
     }
     let mut given = given_state(old, paths);
     let named = |key: &str| bound_name(key).to_string();
@@ -839,7 +841,7 @@ pub(super) fn goto(entry: &Value, slot: u32, from: u64, to: u64) -> Result<(Vec<
     let paths: HashMap<&str, &str> =
         points.iter().filter_map(|p| p["path"].as_str()).map(|p| (p, p)).chain([("", "")]).collect();
     let staying = Entering { bindings: Vec::new(), defers: 0, leaves: false, function: "" };
-    let (copies, _) = copies(here, there, &paths, &Migrations::default(), &staying).map_err(|why| {
+    let (copies, _) = copies(here, there, &paths, &Migrations::default(), &staying, &entry["owns"]).map_err(|why| {
         let why = why.replace("is new there", &format!("holds no value at line {from} yet"));
         format!("the frame does not go to line {to}: {why}")
     })?;
