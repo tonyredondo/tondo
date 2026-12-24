@@ -866,13 +866,16 @@ impl Checker<'_> {
     }
 
     /// A call of a closure that gives a capture away consumes the closure
-    /// (`CallOnce`); the binding keeps its reference until its scope ends.
+    /// (`CallOnce`), as one that takes it would.
     fn call_once(&mut self, callee: &Expr, mut flow: Flow) -> Flow {
         // A capture called this way is given away, so this closure runs once too.
         if let ExprKind::Field(base, index) = &callee.kind
             && let Some(capture) = self.capture(base, *index)
         {
             self.give_away(&mut flow, capture);
+            if !self.quiet {
+                self.moves.insert((capture.local, callee.span));
+            }
             self.gives = true;
             return flow;
         }

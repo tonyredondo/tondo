@@ -3322,7 +3322,8 @@ impl Builder<'_> {
             })
             .collect();
         let mut operands = Vec::new();
-        let transfers = self.takes_some(args, modes);
+        let consumes = self.consumes_callee(args);
+        let transfers = consumes || self.takes_some(args, modes);
         let mut loans: Vec<Lent> = Vec::new();
         let mut regions = Vec::new();
         let later = self.later_changed(&args.iter().collect::<Vec<_>>());
@@ -3415,7 +3416,11 @@ impl Builder<'_> {
         // Only now does the callee take the arguments: until the call is
         // entered, what leaves the evaluation of one finds the others here.
         // The call of a `defer` or a `spawn` takes them from what the
-        // closure captured.
+        // closure captured. The closure that a call consumes goes to a
+        // temporary, which the call borrows.
+        if consumes && let Operand::Copy(place) = &operands[0] {
+            operands[0] = self.give(place.clone(), args[0].span);
+        }
         if transfers {
             for (index, operand) in operands.iter_mut().enumerate() {
                 let takes = modes.get(index).is_some_and(|&mode| owns_argument(self.types, mode, args[index].ty));
@@ -3436,20 +3441,15 @@ impl Builder<'_> {
         args.iter().zip(modes).any(|(arg, &mode)| owns_argument(self.types, mode, arg.ty))
     }
 
-    /// The closure that a call consumes (`CallOnce`, 11.8), moved out of its
-    /// binding into a temporary of the statement, which the call borrows.
-    fn called_once(&mut self, args: &[hir::Expr]) -> Option<Local> {
-        let callee = args.first()?;
-        let hir::ExprKind::Loan(place) = &callee.kind else { return None };
-        let consumed = place.path.is_empty() && self.function.moves.contains(&(place.local, callee.span));
-        if !consumed || self.types.is_copy(callee.ty) || !self.needs_drop(callee.ty) {
-            return None;
-        }
-        let place = self.place(place.local, &place.path);
-        match self.give(place, callee.span) {
-            Operand::Copy(place) => Some(place.local),
-            Operand::Const(_) => None,
-        }
+    /// Whether a call consumes the closure it calls (`CallOnce`, 11.8), which
+    /// a binding, a capture or a value that holds it lends.
+    fn consumes_callee(&self, args: &[hir::Expr]) -> bool {
+        args.first().is_some_and(|callee| {
+            matches!(&callee.kind, hir::ExprKind::Loan(place)
+                if self.function.moves.contains(&(place.local, callee.span)))
+                && !self.types.is_copy(callee.ty)
+                && self.needs_drop(callee.ty)
+        })
     }
 
     /// After a call: nothing follows a call that never returns; otherwise
@@ -3817,18 +3817,15 @@ impl Builder<'_> {
                     hir::Callee::Fn(id) => self.functions[id.0 as usize].modes.as_slice(),
                     _ => &[],
                 };
-                let once = self.called_once(args);
-                let (mut operands, regions) = self.call_operands(args, modes, e.span);
-                if let Some(closure) = once {
-                    operands[0] = Operand::local(closure);
-                }
+                let (operands, regions) = self.call_operands(args, modes, e.span);
+                let once = self.consumes_callee(args).then(|| operands[0].clone());
                 let result = self.temp(e.ty, Rvalue::Call(*callee, operands), e.span);
                 // The call consumed the closure: what it did not give away
                 // goes as the call ends.
-                if let Some(closure) = once
-                    && self.take_temporary(&Operand::local(closure))
+                if let Some(Operand::Copy(closure)) = once
+                    && self.take_temporary(&Operand::Copy(closure.clone()))
                 {
-                    self.push(Statement::Release(Place::local(closure)));
+                    self.push(Statement::Release(closure));
                 }
                 self.finish_call(e.ty, regions);
                 if e.ty != Ty::NEVER && self.call_waits(*callee) {

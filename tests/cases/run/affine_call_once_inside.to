@@ -1,0 +1,86 @@
+// A closure called once goes as its call ends, with what it did not give away,
+// also where another closure captured it, or a tuple or an array holds it: the
+// call takes the callable (11.8).
+import std.console
+
+fn called(both: Bool) {
+    let (a, b) = channel[Int]()
+    let (c, d) = channel[Int]()
+    let inner = (): Int {
+        _ = a
+        if both {
+            _ = c
+        }
+        1
+    }
+    let outer = () {
+        console.println("before {b.isClosed()} {d.isClosed()}")
+        _ = inner()
+        console.println("called {b.isClosed()} {d.isClosed()}")
+    }
+    outer()
+}
+
+fn deeper() {
+    let (a, b) = channel[Int]()
+    let (c, d) = channel[Int]()
+    let inner = (): Int {
+        if d.isClosed() {
+            _ = a
+        }
+        1
+    }
+    let middle = (): Int {
+        let n = inner()
+        console.println("middle {b.isClosed()} {d.isClosed()}")
+        _ = c
+        n
+    }
+    let outer = () {
+        _ = middle()
+        console.println("outer {b.isClosed()} {d.isClosed()}")
+    }
+    outer()
+}
+
+fn held() {
+    let (a, b) = channel[Int]()
+    let (c, d) = channel[Int]()
+    let (e, f) = channel[Int]()
+    let once = (both: Bool): Int {
+        _ = a
+        if both {
+            _ = c
+        }
+        1
+    }
+    let pair = (once, e)
+    _ = pair.0(false)
+    console.println("of a tuple {b.isClosed()} {d.isClosed()} {f.isClosed()}")
+    let (g, h) = channel[Int]()
+    let kept = (both: Bool): Int {
+        if both {
+            _ = g
+        }
+        1
+    }
+    let list = [kept]
+    _ = list[0](false)
+    console.println("of an array {h.isClosed()}")
+}
+
+fn main() {
+    called(false)
+    called(true)
+    deeper()
+    held()
+}
+
+// expect-stdout: before false false
+// expect-stdout: called true true
+// expect-stdout: before false false
+// expect-stdout: called true true
+// expect-stdout: middle true false
+// expect-stdout: outer true true
+// expect-stdout: of a tuple true true false
+// expect-stdout: of an array true
