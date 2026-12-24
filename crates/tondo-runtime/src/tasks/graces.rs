@@ -125,6 +125,11 @@ pub(super) fn say(task: &Task) {
     let last = task.withins.iter().filter(|within| within.gives()).map(|within| within.at).max();
     if let Some(word) = word(task, true) {
         let now = now();
+        // The end of the program counts real time: what a virtual clock leaves.
+        let last = match crate::clock::instant() {
+            Some(here) => last.map(|last| now + last.saturating_duration_since(here)),
+            None => last,
+        };
         let said = match last {
             None if !unwinds(task) => 0,
             last => after(last.map_or(now, |last| last.max(now))),

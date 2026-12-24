@@ -18939,3 +18939,22 @@ handler closes the connection as it is.
 
 A statement whose write or native was cut does not start again at a live
 build's reload, as before: part of it may be done.
+
+## The deadlines of a virtual clock are kept by it alone
+
+Decision 519. `within` kept its deadline as an instant of the host's clock,
+also on the virtual clock of `testing.withVirtualTime`, and each wait gave the
+virtual one what the real one had left. Section 7.9 of the testing
+specification says that deadlines ask the virtual clock, so a task on one now
+sets its deadline by it and compares it with it, in a wait and at a checkpoint.
+Real time does not pass there, however long a task computes.
+
+- A `within` begun outside, whose body enters `withVirtualTime`, meets two
+  clocks. By 7.9, which now says it, it keeps inside, as a limit on the virtual
+  clock, the time that it had left as that one started: only virtual time
+  counts against it there, and the host's clock counts again once the block
+  ends. A body that only computes in the block does not meet that limit at a
+  checkpoint, as it did before: what bounds a test that does not end is the
+  runner's timeout, which is real.
+- What the end of the program leaves to a cleanup inside a `within` is real
+  time, as the program waits for it by the host's clock.

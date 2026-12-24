@@ -276,19 +276,26 @@ pub(super) fn monotonic(coarse: bool) -> u64 {
     time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
 }
 
+/// Now, by the clock that the running task's deadlines are of: a test's
+/// virtual one, whatever real time passes (testing 7.9), or the host's.
+pub(crate) fn deadline_now() -> Instant {
+    crate::clock::instant().unwrap_or_else(clock_now)
+}
+
 /// Whether a deadline of the block the task runs has passed. The first
 /// time a `within` is asked, its deadline is read in the system's clock,
 /// whose coarse reading answers after that: a deadline is seen at most a
 /// tick of that clock late, never early, a tick being 1 to 10 ms on Linux
 /// by how its kernel was built, and a few at most on macOS. A run given its
-/// choices moves its clock itself, which only the exact reading follows.
+/// choices moves its clock itself, which only the exact reading follows, and
+/// so does a test's virtual clock.
 fn past_deadline(task: &mut Task) -> bool {
     if task.expired {
         return true;
     }
     let Some(entry) = task.withins.last_mut() else { return false };
-    if ahead() != 0 {
-        return clock_now() >= entry.at;
+    if task.in_domain || ahead() != 0 {
+        return deadline_now() >= entry.at;
     }
     if entry.system == 0 {
         let now = Instant::now();

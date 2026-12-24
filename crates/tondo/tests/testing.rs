@@ -2363,6 +2363,195 @@ test nests {
     assert!(stdout.contains(clock), "{stdout}");
 }
 
+/// The deadlines of the tasks on a virtual clock are its own: the real time
+/// that a task computes for brings none nearer, and the virtual time that
+/// passes does, in a wait, across several and for a task started inside. A
+/// limit begun outside keeps there the time it had left, and the host's clock
+/// has it again after.
+#[test]
+fn a_deadline_is_of_the_virtual_clock() {
+    let tests = "\
+import std.sync
+import std.tasks
+import std.testing
+import std.time
+
+// Real time passes, looking at the deadline: the calendar is not virtual.
+fn computes() {
+    let started = time.unixTime()
+    for (time.unixTime() - started).isLessThan(time.milliseconds(20)) {
+        tasks.checkpoint()
+    }
+}
+
+fn waits(gate: sync.Semaphore, ended: sync.Atomic[Bool]): Bool {
+    let waited = within time.seconds(5) {
+        computes()
+        _ = gate.acquire()
+    }
+    ended.store(true)
+    waited.isErr()
+}
+
+test realTimeBringsNoDeadline {
+    testing.withVirtualTime((clock) {
+        let gate = sync.Semaphore(1)
+        let _held = gate.acquire()
+        let ended = sync.Atomic(false)
+        let job = spawn waits(gate, ended)
+        clock.settle()
+        clock.advance(time.milliseconds(4999))
+        assert(not ended.load(), \"the deadline came early\")
+        clock.advance(time.milliseconds(1))
+        assert(ended.load())
+        assert(job.wait())
+    })
+}
+
+test computingIsNoVirtualTime {
+    testing.withVirtualTime((_) {
+        let done = within time.milliseconds(1) { computes() }
+        assert(done.isOk())
+    })
+}
+
+test severalWaitsShareADeadline {
+    testing.withVirtualTime((_) {
+        let started = time.now()
+        let done = within time.seconds(5) {
+            time.sleep(time.seconds(3))
+            time.sleep(time.seconds(3))
+        }
+        assert(done.isErr())
+        assert(started.elapsed() == time.seconds(5))
+    })
+}
+
+test aTaskStartedInsideHasTheDeadline {
+    testing.withVirtualTime((_) {
+        let started = time.now()
+        let done = within time.seconds(5) {
+            time.sleep(time.seconds(3))
+            let slept = spawn time.sleep(time.seconds(3))
+            slept.wait()
+        }
+        assert(done.isErr())
+        assert(started.elapsed() == time.seconds(5))
+    })
+}
+
+// A limit begun outside keeps inside the time it had left, on the virtual clock.
+test aLimitFromOutsideCountsVirtualTime {
+    let slept = sync.Atomic(0)
+    let done = within time.minutes(60) {
+        _ = testing.withVirtualTime((_) {
+            time.sleep(time.minutes(50))
+            slept.store(50)
+            time.sleep(time.minutes(20))
+            slept.store(70)
+        })
+    }
+    assert(done.isErr())
+    assert(slept.load() == 50)
+}
+
+// And after the block the host's clock has it again: the virtual time of one that ended is not counted.
+test aLimitFromOutsideForgetsVirtualTime {
+    let done = within time.minutes(60) {
+        _ = testing.withVirtualTime((_) { time.sleep(time.minutes(50)) })
+        _ = testing.withVirtualTime((_) { time.sleep(time.minutes(50)) })
+        tasks.checkpoint()
+    }
+    assert(done.isOk())
+}
+
+// Real time that passes in the block ends nothing in it, and is counted after it.
+test aLimitFromOutsideMeetsTheHostAfter {
+    let (late, computed, went) = (sync.Atomic(false), sync.Atomic(false), sync.Atomic(false))
+    let done = within time.seconds(3) {
+        let started = time.unixTime()
+        _ = testing.withVirtualTime((_) {
+            // On a machine that stood still for the 3 s, it had none left.
+            late.store(time.remaining() == time.seconds(0))
+            // Time is what is under test: past the limit, which began before.
+            for (time.unixTime() - started).isLessThan(time.milliseconds(3_100)) {
+                tasks.checkpoint()
+            }
+            computed.store(true)
+        })
+        tasks.checkpoint()
+        went.store(true)
+    }
+    assert(computed.load() or late.load(), \"real time ended the virtual block\")
+    assert(done.isErr() and not went.load(), \"the limit was forgotten after the block\")
+}
+";
+    let dir = project("testing-virtual-deadline", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--timeout", "60"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+}
+
+/// A child has the time that its parent's `within` has left on the virtual
+/// clock, though the clock began long before, by the host's, the first spawn
+/// under a deadline of the program; and a gRPC call sends that as its timeout,
+/// to a server that only notes it: gRPC's own would end the call by the host's.
+/// One test, as the program's first such spawn is what is under test.
+#[test]
+fn a_child_has_the_time_left_on_the_virtual_clock() {
+    let tests = "\
+import std.grpc
+import std.http
+import std.protobuf
+import std.tasks
+import std.testing
+import std.time
+
+type Text = {
+    @protobuf.Field(1)
+    value: String = \"\"
+}
+
+fn left(): Int {
+    (time.remaining() ?? time.hours(9)).milliseconds()
+}
+
+fn asks(client: grpc.Channel) {
+    _ = client.unary[Text, Text](\"/demo.Left/Left\", Text {})
+}
+
+test aChildHasTheTimeLeft {
+    let (told, tells) = channel[String](1)
+    var app = http.App()
+    app.post(\"/demo.Left/Left\", (request) {
+        told.send(request.header(\"grpc-timeout\") ?? \"none\")
+        http.Reply.text(\"\")
+    })
+    let server = app.start().expect(\"a server\")
+    let client = grpc.connect(server.url()).expect(\"a channel\")
+    testing.withVirtualTime((_) {
+        // Time is what is under test: more of the host's than the limit.
+        let started = time.unixTime()
+        for (time.unixTime() - started).isLessThan(time.milliseconds(400)) {
+            tasks.checkpoint()
+        }
+        let done = within time.milliseconds(100) {
+            assert(left() == 100)
+            let child = spawn left()
+            assert(child.wait() == 100)
+            let call = spawn asks(client)
+            call.wait()
+        }
+        assert(done.isOk())
+    })
+    assert(tells.receive() == \"100000u\")
+    server.stop()
+}
+";
+    let dir = project("testing-virtual-child", tests);
+    let (stdout, stderr, status) = tondo(&dir, &["test", "--timeout", "60"]);
+    assert_eq!(status, 0, "{stdout}{stderr}");
+}
+
 #[test]
 fn explores_orders_of_tasks() {
     let tests = "\

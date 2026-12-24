@@ -13,6 +13,7 @@
 use super::tasks::{CANCELLED, Claim, Task, Wait, current, deliver_all};
 use std::collections::BinaryHeap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 struct Timer {
     at: u64,
@@ -44,6 +45,9 @@ impl Ord for Timer {
 
 struct Domain {
     now: u64,
+    /// Where its zero lies among the instants of the host's clock, which
+    /// deadlines are kept as.
+    zero: Instant,
     timers: BinaryHeap<Timer>,
     sequence: u64,
     /// Its tasks that run or can run.
@@ -78,6 +82,16 @@ pub(crate) fn now() -> Option<i64> {
         return None;
     }
     domain().as_ref().map(|d| d.now as i64)
+}
+
+/// The domain's instant as one of the host's clock, for the deadlines of the
+/// `within`s of its tasks, which its clock alone moves; none when the task's
+/// clock is the host's.
+pub(crate) fn instant() -> Option<Instant> {
+    if !virtual_task() {
+        return None;
+    }
+    domain().as_ref().map(|d| d.zero + Duration::from_nanos(d.now))
 }
 
 /// Sets a timer on the domain's clock; false when the task's clock is the
@@ -212,6 +226,10 @@ pub struct ClockObject {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_clock_begin(location: *const super::Str) -> *mut ClockObject {
     let task = current();
+    // A task it starts keeps its deadline as the time since `base`, and one of
+    // this clock may lie next to its zero, however late it is set.
+    super::contexts::base();
+    let zero = super::tasks::clock_now();
     {
         let mut guard = domain();
         if guard.is_some() {
@@ -220,6 +238,7 @@ pub extern "C" fn tondo_rt_clock_begin(location: *const super::Str) -> *mut Cloc
         }
         *guard = Some(Domain {
             now: 0,
+            zero,
             timers: BinaryHeap::new(),
             sequence: 0,
             active: 1,

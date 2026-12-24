@@ -1260,6 +1260,10 @@ Dentro del dominio:
 - Un `Duration` puede cruzar dominios; un `Instant`, timer o deadline no debe
   mezclarse con otro dominio. La implementación actual no rechaza esa mezcla:
   restar un instante de otro reloj da una duración sin sentido.
+  Un `within` abierto fuera del dominio cuya closure entra en él conserva, como
+  límite en el reloj virtual, el tiempo que le quedaba al empezar el dominio:
+  dentro solo cuenta el tiempo virtual, y al cerrarse el dominio vuelve a contar
+  el del host.
 - Suspensión, timers y deadlines monotónicos admitidos por el target consultan
   el proveedor virtual. No se reescribe el código ni se inyecta un `Clock`.
 - El calendario civil y las APIs que consulten explícitamente reloj de pared no

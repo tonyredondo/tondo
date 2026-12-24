@@ -246,7 +246,7 @@ fn refused(waited: bool) -> bool {
         return false;
     }
     let Some(task) = (unsafe { current().as_mut() }) else { return false };
-    if task.withins.last().is_some_and(|within| clock_now() >= within.at) {
+    if task.withins.last().is_some_and(|within| deadline_now() >= within.at) {
         expire(task);
     }
     // In a `defer`, the code that waited unwinds to it, as after a wait the

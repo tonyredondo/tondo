@@ -532,7 +532,7 @@ pub unsafe extern "C" fn tondo_rt_contexts_activate(object: *mut super::native::
 
 /// The instant deadlines count from, which a task's inherited one is kept
 /// as nanoseconds since, `u64::MAX` for none.
-fn base() -> Instant {
+pub(crate) fn base() -> Instant {
     static BASE: OnceLock<Instant> = OnceLock::new();
     *BASE.get_or_init(Instant::now)
 }
@@ -561,7 +561,7 @@ pub(crate) fn deadline_nanos() -> u64 {
 pub extern "C" fn tondo_rt_within_enter(limit: i64) {
     let Some(task) = (unsafe { crate::tasks::current().as_mut() }) else { return };
     crate::tasks::deadline_entered();
-    let at = crate::tasks::clock_now() + Duration::from_nanos(limit.max(0) as u64);
+    let at = crate::tasks::deadline_now() + Duration::from_nanos(limit.max(0) as u64);
     let level = task.withins.len();
     let held = match task.withins.last() {
         Some(outer) if outer.at <= at => Within::new(outer.at, outer.setter, outer.system),
@@ -580,7 +580,7 @@ pub extern "C" fn tondo_rt_sql_cleanup_deadline(limit: i64) {
     let Some(task) = (unsafe { crate::tasks::current().as_mut() }) else { return };
     let Some(level) = task.withins.len().checked_sub(1) else { return };
     crate::tasks::within_ends(task, level);
-    let at = crate::tasks::clock_now() + Duration::from_nanos(limit.max(0) as u64);
+    let at = crate::tasks::deadline_now() + Duration::from_nanos(limit.max(0) as u64);
     task.withins[level] = Within::new(at, level, 0);
     crate::tasks::within_starts(task, level);
 }
@@ -606,7 +606,7 @@ pub extern "C" fn tondo_rt_within_leave() {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_deadline_remaining() -> i64 {
     match deadline() {
-        Some(at) => at.saturating_duration_since(crate::tasks::clock_now()).as_nanos().min(i64::MAX as u128) as i64,
+        Some(at) => at.saturating_duration_since(crate::tasks::deadline_now()).as_nanos().min(i64::MAX as u128) as i64,
         None => -1,
     }
 }
