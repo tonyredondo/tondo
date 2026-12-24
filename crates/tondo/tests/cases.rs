@@ -839,7 +839,9 @@ fn why_it_hangs(pid: u32) -> String {
 /// asked once it says it waits, by its own word: asked at a time, as when
 /// the cases' runner gave it two seconds, a program not yet started that
 /// far, under the load of every test at once in alpine's container, served
-/// no dump, and the case said only that it timed out.
+/// no dump, and the case said only that it timed out. And again until it is at
+/// its sleep, as the word comes before the program is past the line that says
+/// it; the program's own end bounds that.
 #[test]
 fn a_case_that_hangs_says_why() {
     use std::io::BufRead;
@@ -861,10 +863,17 @@ fn a_case_that_hangs_says_why() {
     let mut said = String::new();
     std::io::BufReader::new(program.stderr.take().unwrap()).read_line(&mut said).unwrap();
     assert_eq!(said.trim(), "waits");
-    let why = why_it_hangs(program.id());
+    let (sleeps, mut why) = ("hangs.to:6 in main", String::new());
+    common::until("the program at its sleep, or its end,", || {
+        let over = program.try_wait().unwrap().is_some();
+        if !over {
+            why = why_it_hangs(program.id());
+        }
+        (over || why.contains(sleeps)).then_some(())
+    });
     let _ = program.kill();
     let _ = program.wait();
-    assert!(why.contains("hangs.to:6 in main"), "{why}");
+    assert!(why.contains(sleeps), "{why}");
     let counted = std::fs::read_to_string("/proc/pressure/io").is_ok();
     assert_eq!(why.contains("--- pressure of io\nsome avg10="), counted, "{why}");
 }
