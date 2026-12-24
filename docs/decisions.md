@@ -9781,10 +9781,11 @@ those of before do. It is written after the calls of the modules that may
 wait, which is any but those that only compute (`hir::COMPUTING`): after
 every call of the runtime it made the examples 2% to 8% larger, and after
 these 0.03% at most. `json` and `msgpack` were in that list by mistake, as
-they wait where they read or write a stream, and lost the text of an error.
-So a test reads the machine code of the runtime, with what `tondo asm
---runtime --thread-locals` knows of the calls that may switch a task, and
-refuses a native of a module of the list that may.
+they wait where they read or write a stream, and lost the text of an error;
+without them in it the examples are 0.05% larger at most. So a test reads the
+machine code of the runtime, with what `tondo asm --runtime --thread-locals`
+knows of the calls that may switch a task, and refuses a native of a module of
+the list that may.
 
 ## A call that a deadline ends waits for its stages, not their pipes
 
