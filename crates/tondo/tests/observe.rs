@@ -5975,9 +5975,10 @@ fn a_recorded_run_answers_a_quit() {
     assert_eq!((again, &shown), (Some(0), &printed), "{said}");
     let (tondo, mut errors, program) = recording_ready(&dir, "asked", source, "off");
     assert_eq!(unsafe { libc::kill(program, libc::SIGQUIT) }, 0);
-    let ran = common::ended(tondo.take(), "tondo run --record");
+    // Before `ended`, which closes its input: at that end it would finish.
     let mut told = String::new();
     errors.read_to_string(&mut told).unwrap();
+    let ran = common::ended(tondo.take(), "tondo run --record");
     let printed = String::from_utf8_lossy(&ran.stdout).into_owned();
     assert_eq!(ran.status.code(), Some(131), "{printed}{told}");
     assert!(told.contains("SIGQUIT: where the tasks are") && printed.starts_with("printed\n"), "{printed}{told}");
