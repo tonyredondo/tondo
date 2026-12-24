@@ -1,0 +1,52 @@
+// fs.watch goes past the FIFOs of a directory, those there before it and
+// those that come later: it waits for no writer, and tells what changes
+// beside them. It tells that a FIFO came or went, as of any entry.
+import std.console
+import std.fs
+import std.path
+import std.process
+import std.time
+
+/// Shows the changes under `dir`, batch by batch, until that of `last`.
+fn show(changes: Receiver[Array[fs.Change]], dir: String, last: String) {
+    for {
+        match changes.receive(timeout: time.minutes(1)) {
+            some(batch) => {
+                for change in batch {
+                    console.println("{change.path.removePrefix(dir)} {change.kind}")
+                }
+                if batch.any(change => change.path == path.join(dir, last)) {
+                    return
+                }
+            }
+            none => {
+                console.println("nothing came of {last}")
+                return
+            }
+        }
+    }
+}
+
+fn makeFifo(name: String): !process.ProcessError {
+    _ = process.command("mkfifo", name).status()?
+}
+
+fn main() {
+    let dir = fs.realPath(fs.createTemporaryDirectory()?)?
+    makeFifo(path.join(dir, "before"))?
+    let changes = fs.watch([dir])?
+    fs.writeText(path.join(dir, "one"), "one")?
+    show(changes, dir, "one")
+    makeFifo(path.join(dir, "later"))?
+    show(changes, dir, "later")
+    fs.writeText(path.join(dir, "two"), "two")?
+    show(changes, dir, "two")
+    fs.remove(path.join(dir, "before"))?
+    show(changes, dir, "before")
+    fs.remove(dir, recursive: true)?
+}
+
+// expect-stdout: /one Created
+// expect-stdout: /later Created
+// expect-stdout: /two Created
+// expect-stdout: /before Removed

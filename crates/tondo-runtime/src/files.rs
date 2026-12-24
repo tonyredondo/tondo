@@ -798,6 +798,7 @@ mod kqueue {
     use std::collections::{BTreeMap, HashMap};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
     use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::FileTypeExt;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex, MutexGuard};
     use tokio::sync::mpsc::UnboundedSender;
@@ -853,15 +854,31 @@ mod kqueue {
             self.open.lock().unwrap_or_else(|e| e.into_inner())
         }
 
-        /// Watches `path` and what it holds, unless it does already.
+        /// Watches `path` and what it holds, unless it does already. A FIFO is
+        /// left out, and its directory tells when it comes and goes: its open
+        /// waits for a writer, and one that does not wait is a reader all the
+        /// same, which lets go a writer that waits for its own. So it is
+        /// looked at before it is opened, and again once open, without
+        /// waiting, as a FIFO may have taken the path in between.
         fn add(&self, path: &Path) -> std::io::Result<()> {
             if !self.open().files.contains_key(path) {
+                if std::fs::symlink_metadata(path)?.file_type().is_fifo() {
+                    return Ok(());
+                }
                 let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
-                let fd = unsafe { libc::open(name.as_ptr(), libc::O_EVTONLY | libc::O_SYMLINK | libc::O_CLOEXEC) };
+                let flags = libc::O_EVTONLY | libc::O_SYMLINK | libc::O_CLOEXEC | libc::O_NONBLOCK;
+                let fd = unsafe { libc::open(name.as_ptr(), flags) };
                 if fd < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
                 let file = unsafe { OwnedFd::from_raw_fd(fd) };
+                let mut found: libc::stat = unsafe { std::mem::zeroed() };
+                if unsafe { libc::fstat(fd, &mut found) } != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if found.st_mode & libc::S_IFMT == libc::S_IFIFO {
+                    return Ok(());
+                }
                 let mut change: libc::kevent = unsafe { std::mem::zeroed() };
                 change.ident = fd as usize;
                 change.filter = libc::EVFILT_VNODE;
