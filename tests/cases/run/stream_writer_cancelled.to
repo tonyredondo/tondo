@@ -1,77 +1,84 @@
-// A task cancelled as its piece goes out, with another that waits to write
-// its own: what the stream did not take whole is a failure that the writer
+// A task cancelled as its piece waits to go out, with another that writes to
+// the same stream: what the stream did not take is a failure that the writer
 // knows of before another piece goes out, so that no stream reads as whole
-// with a hole in it. The moment is short, and the pauses only bring most of
-// the rounds near it: what a round gives does not depend on them.
+// with a hole in it. The cancelled task let go of its turn before it noted its
+// failure, and noting it waits while the other writes a text into the writer,
+// which then went out. The text is long so that the cancel lands meanwhile in
+// most rounds; what a round gives does not depend on it.
 
 import std.console
 import std.io
 import std.json
 import std.messagepack
-import std.time
 
-const Size: Int = 100_000
-
-/// Whether what came after a piece that did not come whole was kept out:
-/// `first` and `second` write texts of `a` and of `b`.
-fn round(input: io.Reader, first: fn(), second: fn(), end: fn(): Bool): Bool {
-    let one = spawn first()
-    time.sleep(time.microseconds(200))
-    let other = spawn second()
-    time.sleep(time.microseconds(200))
+/// Whether what came after the piece that did not go out was kept out: `put`
+/// writes a text into a writer over `output`, and `pass` sends what it holds
+/// on and says whether all of it went out.
+fn round(long: String, output: io.Writer, input: io.Reader, put: fn(String), pass: fn(): Bool): Bool {
+    let (began, begins) = channel[Unit](2)
+    let one = spawn waits(put, pass, began.copy())
+    begins.receive()
+    let other = spawn follows(long, put, pass, began)
+    begins.receive()
     one.cancel()
     let read = spawn input.readBytes()
     other.wait()
-    let whole = end()
+    let whole = pass()
+    output.close().expect("the pipe")
     let bytes = read.wait().expect("the bytes")
-    let seconds = bytes.count(byte => Int(byte) == 98)
-    let firsts = bytes.count(byte => Int(byte) == 97)
-    // A piece cut short is the last, and the writer says so. One that was
-    // cancelled before its text began wrote none of it.
-    if firsts % Size == 0 { whole or seconds == 0 } else { not whole and seconds == 0 }
+    if bytes.contains(97) { whole } else { not whole and not bytes.contains(98) }
+}
+
+fn waits(put: fn(String), pass: fn(): Bool, began: Sender[Unit]) {
+    put("a")
+    began.send(())
+    _ = pass()
+}
+
+fn follows(long: String, put: fn(String), pass: fn(): Bool, began: Sender[Unit]) {
+    began.send(())
+    put(long)
+    _ = pass()
+}
+
+/// A pipe with no room left.
+fn full(): (io.Writer, io.Reader) {
+    let (output, input) = io.pipe(1)
+    output.write("s").expect("the pipe")
+    (output, input)
 }
 
 fn main() {
-    let first = "a".repeat(Size)
-    let second = "b".repeat(Size)
-    var holes = 0
+    let long = "b".repeat(200_000)
+    // MessagePack writes no escapes: it copies the text, which is quicker.
+    let longer = "b".repeat(1_000_000)
+    var holes = [0, 0]
     for _ in 0..200 {
-        let (output, input) = io.pipe(16)
+        let (output, input) = full()
         let writer = json.writerTo(output)
         writer.beginArray()
-        writer.string("s".repeat(70_000))
         let kept = round(
+            long,
+            output,
             input,
-            () => writer.string(first),
-            () => writer.string(second),
-            () {
-                let whole = writer.flush().isOk()
-                output.close().expect("the pipe")
-                whole
-            },
+            text => writer.string(text),
+            () => writer.flush().isOk(),
         )
-        holes += if kept { 0 } else { 1 }
-    }
-    console.println("json: {holes} with a hole")
-    holes = 0
-    for _ in 0..200 {
-        let (output, input) = io.pipe(16)
-        let packer = messagepack.writerTo(output)
-        packer.beginArray(3)
-        packer.string("s".repeat(70_000))
-        let kept = round(
-            input,
-            () => packer.string(first),
-            () => packer.string(second),
-            () {
-                let whole = packer.flush().isOk()
-                output.close().expect("the pipe")
-                whole
-            },
+        holes[0] += if kept { 0 } else { 1 }
+        let (packed, unpacked) = full()
+        let packer = messagepack.writerTo(packed)
+        packer.beginArray(2)
+        let whole = round(
+            longer,
+            packed,
+            unpacked,
+            text => packer.string(text),
+            () => packer.flush().isOk(),
         )
-        holes += if kept { 0 } else { 1 }
+        holes[1] += if whole { 0 } else { 1 }
     }
-    console.println("messagepack: {holes} with a hole")
+    console.println("json: {holes[0]} with a hole")
+    console.println("messagepack: {holes[1]} with a hole")
 }
 
 // expect-stdout: json: 0 with a hole
