@@ -1129,6 +1129,34 @@ fn main(): !sql.SqlError {
     console.println("slow {read.receive() ?? 0}")
     job.cancel()
     console.println("{db.queryOne[Int]("SELECT count(*) FROM words")?} words")
+    // A write whose commit waits: its last row comes before that, and leaving
+    // the loop gives the commit five seconds.
+    _ = db.execute("DROP TABLE IF EXISTS slowly")?
+    _ = db.execute("CREATE TABLE slowly (v INT)")?
+    _ =
+        db.execute(
+            "CREATE OR REPLACE FUNCTION dawdle() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(600); RETURN NULL; END $$",
+        )?
+    _ =
+        db.execute(
+            "CREATE CONSTRAINT TRIGGER dawdles AFTER INSERT ON slowly DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION dawdle()",
+        )?
+    let started = time.now()
+    for row in db.rows[Int]("INSERT INTO slowly VALUES (1), (2) RETURNING v")? {
+        let v = row?
+        console.println("before the commit {v}")
+        if v == 2 {
+            break
+        }
+    }
+    // Time is what is under test: the commit takes ten minutes.
+    console.println("left in time: {started.elapsed() < time.minutes(5)}")
+    // The server goes on with it, and keeps the table.
+    _ =
+        db.query[Bool](
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query LIKE 'INSERT INTO slowly%'",
+        )?
+    _ = db.execute("DROP TABLE slowly")?
     // Left as the server makes a row that takes an hour, asked for with those
     // before it: it has five seconds.
     for text in db.rows[String](
@@ -1171,6 +1199,9 @@ after it: transaction expired
 the same connection: true
 slow 1
 3 words
+before the commit 1
+before the commit 2
+left in time: true
 left at 40001
 3 words
 ";
@@ -1181,6 +1212,7 @@ const ROWS_MYSQL: &str = r#"import std.console
 import std.diagnostics
 import std.env
 import std.sql
+import std.time
 
 type Word = {
     id: Int
@@ -1253,6 +1285,7 @@ fn main(): !sql.SqlError {
     _ = db.execute("DROP TABLE IF EXISTS words")?
     _ = db.execute("DROP PROCEDURE IF EXISTS halves")?
     _ = db.execute("DROP PROCEDURE IF EXISTS opens")?
+    _ = db.execute("DROP PROCEDURE IF EXISTS waits")?
     _ = db.execute("CREATE TABLE words (id INT PRIMARY KEY, word TEXT)")?
     _ = db.execute("INSERT INTO words VALUES (1, 'one'), (2, 'two'), (3, NULL)")?
     for row in db.rows[Word]("SELECT id, word FROM words WHERE id > {1} ORDER BY id")? {
@@ -1349,6 +1382,26 @@ fn main(): !sql.SqlError {
     console.println(
         "the same connection: {db.queryOne[Int]("SELECT CONNECTION_ID()")? == connection}",
     )
+    // A procedure that waits after its rows: they come before that, and
+    // leaving the loop gives the rest five seconds.
+    _ =
+        db.execute(
+            "CREATE PROCEDURE waits() BEGIN SELECT 8 AS n UNION ALL SELECT 9; DO SLEEP(600); END",
+        )?
+    let started = time.now()
+    for row in db.rows[Int]("CALL waits()")? {
+        console.println("before the wait {row?}")
+        break
+    }
+    // Time is what is under test: the wait takes ten minutes.
+    console.println("left in time: {started.elapsed() < time.minutes(5)}")
+    // The server goes on with it, and keeps the procedure.
+    for id in db.query[Int](
+        "SELECT ID FROM information_schema.PROCESSLIST WHERE INFO LIKE 'DO SLEEP%'",
+    )? {
+        _ = db.execute(sql.raw("KILL {id}"))?
+    }
+    _ = db.execute("DROP PROCEDURE waits")?
     _ = db.execute("DROP TABLE words")?
     _ = db.execute("DROP PROCEDURE halves")?
 }
@@ -1384,6 +1437,8 @@ the transaction still reads the rows of a query: read them to the end, or close 
 after it: transaction expired
 [3, 4]
 the same connection: true
+before the wait 8
+left in time: true
 ";
 
 /// A process that ends between a migration and its row leaves both or

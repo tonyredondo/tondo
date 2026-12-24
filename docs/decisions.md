@@ -17370,6 +17370,9 @@ the statement has closed.
   element also there. A loop left early loses it, as the `for` took the rows:
   `Rows.close` gives it for those that no loop took. SQLite runs such a
   statement to its end before the first row, and `rows` fails.
+- **No row waits for what follows the last.** A commit or the rest of a
+  procedure may take long, so the rows that came go to the loop before it, and
+  a loop that leaves then has its five seconds for that.
 - **The first row comes alone**, and the blocks after it grow while they come
   soon: a slow query is seen row by row, and a quick one pays the hand to the
   other task once for hundreds.

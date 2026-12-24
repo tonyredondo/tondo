@@ -585,6 +585,10 @@ const Suspended: Int = 1
 
 const Closed: Int = 2
 
+// The rows ended, and what the server does after them is still to be waited
+// for: a commit, or the rest of a procedure.
+const Trailing: Int = 4
+
 // The bytes and the rows that a round aims at: what an early end may have to
 // read and drop.
 const RoundBytes: Int = 262144
@@ -661,6 +665,10 @@ fn Portal.next(self): Array[Array[Value]] ! SqlError {
     if self.phase.load() == Closed {
         return []
     }
+    if self.phase.load() == Trailing {
+        self.finish()?
+        return []
+    }
     if self.phase.load() == Suspended {
         self.ask()?
     }
@@ -681,12 +689,9 @@ fn Portal.next(self): Array[Array[Value]] ! SqlError {
                 self.ask()?
             }
             // The end, also of a text that holds no statement. `Sync` commits
-            // it, and the server may refuse that.
+            // it, which may take long and be refused, so the rows go first.
             _ if kind == 'C' or kind == 'I' => {
-                match self.finish() {
-                    ok(_) => {}
-                    err(error) => self.ended(error, rows.isEmpty())?
-                }
+                if rows.isEmpty() { self.finish()? } else { self.phase.store(Trailing) }
                 break
             }
             // A COPY that waits for its rows.
@@ -701,7 +706,10 @@ fn Portal.next(self): Array[Array[Value]] ! SqlError {
             'E' => {
                 let error = postgresError(body, connecting: false)
                 self.finish()?
-                self.ended(error, rows.isEmpty())?
+                if rows.isEmpty() {
+                    fail error
+                }
+                self.late.set(error)
                 break
             }
             _ => {}
@@ -754,14 +762,6 @@ fn Portal.settled(self): !SqlError {
         self.phase.store(Closed)
     }
     result?
-}
-
-// The error that ended the query: now, or after the rows that came before.
-fn Portal.ended(self, error: SqlError, alone: Bool): !SqlError {
-    if alone or error.kind == ErrorKind.Connection {
-        fail error
-    }
-    self.late.set(error)
 }
 
 fn Portal.close(self): !SqlError {

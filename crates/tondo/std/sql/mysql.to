@@ -643,6 +643,8 @@ fn Fetching.next(self): Array[Array[Value]] ! SqlError {
     for rows.isEmpty() or (bytes < BlockBytes and self.session.wire.hasPacket()) {
         match self.phase.load() {
             phase if phase == Closed => break
+            // The rest of a procedure may take long: the rows go first.
+            phase if phase == Trailing and not rows.isEmpty() => break
             phase if phase == Suspended => if not rows.isEmpty() or not self.ask()? {
                 break
             }
@@ -665,6 +667,14 @@ fn Fetching.next(self): Array[Array[Value]] ! SqlError {
 
 // The next row on its way, or none at the end of what was asked for.
 fn Fetching.advance(self): Array[Byte]? ! SqlError {
+    if self.phase.load() == Trailing {
+        self.halfway.store(true)
+        self.phase.store(Closed)
+        let rest = self.session.rest(true)
+        self.halfway.store(rest.err().map(error => error.kind == ErrorKind.Connection) ?? false)
+        rest?
+        return none
+    }
     let packet = self.packet()?
     let cursor = self.phase.load() == Fetched
     if packet.get(0) == Byte(255u8) {
@@ -682,11 +692,7 @@ fn Fetching.advance(self): Array[Byte]? ! SqlError {
     }
     let status = self.session.ended(packet)
     if not cursor {
-        self.halfway.store(true)
-        self.phase.store(Closed)
-        let rest = self.session.rest(status & MysqlMoreResults != 0)
-        self.halfway.store(rest.err().map(error => error.kind == ErrorKind.Connection) ?? false)
-        rest?
+        self.phase.store(if status & MysqlMoreResults != 0 { Trailing } else { Closed })
     } else {
         // The server closes a cursor whose last row it gave.
         self.phase.store(if status & MysqlLastRow != 0 { Closed } else { Suspended })
@@ -718,7 +724,7 @@ fn Fetching.close(self): !SqlError {
     // What is left may still fail, as a statement of a procedure after the
     // rows that were read.
     var failure = self.late.update(cleared)
-    for self.phase.load() == Flowing or self.phase.load() == Fetched {
+    for self.phase.load() != Closed and self.phase.load() != Suspended {
         match self.advance() {
             err(error) if error.kind == ErrorKind.Connection => fail error
             err(error) if failure.isNone() => failure = error
