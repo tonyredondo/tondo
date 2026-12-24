@@ -319,7 +319,11 @@ pub unsafe extern "C" fn tondo_rt_spawn(
         // Before it runs: the end finds it wherever it finds what it detached,
         // which is cancelled after it (`end_detached`).
         if (*task).free.load(Ordering::Relaxed) {
-            list(&mut *join, &mut DETACHED.lock().unwrap_or_else(|e| e.into_inner()));
+            let mut detached = DETACHED.lock().unwrap_or_else(|e| e.into_inner());
+            lock_unseen(&(*join).lock);
+            detached.list(&mut *join);
+            (*join).rc.fetch_add(1, Ordering::Relaxed);
+            unlock(&(*join).lock);
         }
     }
     enqueue(task);
@@ -463,7 +467,32 @@ pub(super) unsafe fn left_out(join: &mut JoinObject) {
 }
 
 /// The joins of detached tasks that are still running.
-pub(super) static DETACHED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+pub(super) static DETACHED: Mutex<Detached> = Mutex::new(Detached { joins: Vec::new(), listed: 0, owed: 0 });
+
+pub(super) struct Detached {
+    joins: Vec<usize>,
+    /// How many were ever put here, and how many of them as a task that the
+    /// round of the end there was then cancels: what tells that one came and
+    /// went (`end_detached`).
+    listed: u64,
+    owed: u64,
+}
+
+impl Detached {
+    /// The task of `join`, which runs, is detached, and has a count of its join
+    /// until it ends. Under the join's lock.
+    fn list(&mut self, join: &mut JoinObject) {
+        join.detached = true;
+        self.joins.push(std::ptr::from_mut(join) as usize);
+        self.listed += 1;
+        self.owed += u64::from(unsafe { join.task.as_ref() }.is_none_or(ending::owes));
+    }
+
+    /// The task of `join` is done.
+    pub(super) fn ended(&mut self, join: *mut JoinObject) {
+        self.joins.retain(|&listed| listed != join as usize);
+    }
+}
 
 /// `spawn detached`: the task the next spawn starts is detached from its
 /// start (11.11).
@@ -472,13 +501,6 @@ pub extern "C" fn tondo_rt_spawn_detached() {
     if let Some(task) = unsafe { current().as_mut() } {
         task.detaching = true;
     }
-}
-
-/// The task of `join` is detached, and holds its join until it ends.
-fn list(join: &mut JoinObject, detached: &mut Vec<usize>) {
-    join.detached = true;
-    join.rc.fetch_add(1, Ordering::Relaxed);
-    detached.push(std::ptr::from_mut(join) as usize);
 }
 
 /// `job.detach()`: the task runs on without anyone waiting for it, and
@@ -493,7 +515,8 @@ pub unsafe extern "C" fn tondo_rt_join_detach(join: *mut JoinObject) {
         let mut detached = DETACHED.lock().unwrap_or_else(|e| e.into_inner());
         lock(&j.lock);
         if !j.done {
-            list(j, &mut detached);
+            detached.list(j);
+            j.rc.fetch_add(1, Ordering::Relaxed);
             // A detached task belongs to no `recover` but its own, and to
             // no deadline.
             if !j.task.is_null() {
@@ -508,31 +531,38 @@ pub unsafe extern "C" fn tondo_rt_join_detach(join: *mut JoinObject) {
 
 /// When `main` returns, or ends by its panic: cancels the detached tasks still
 /// running and waits for their cleanup (11.11), round after round (`ending`).
-/// One after another, so that a cleanup still has the tasks that its own one
-/// detached, unless the end hurries. `main`'s own task does it, in its turns, so
-/// that a replay has the same rounds.
+/// One after another, in the order they started, so that a cleanup still has
+/// the tasks that its own one detached, unless the end hurries. `main`'s own
+/// task does it, in its turns, so that a replay has the same rounds.
+///
+/// A round is over, and with no task listed the end, by what holds at one
+/// instant, that of the last collection here, or of `any_held` with none:
+/// 1. No dead cycle held a task: the collection would have listed it (16.7).
+/// 2. No task was listed: none was before it nor is after it, and the count of
+///    those ever listed says that none came and went between.
+/// 3. So one not done then is a call from C, or has its own `Join`, or is a job
+///    of these: nothing is left, nor to come, that this end owes a cleanup.
 pub(super) fn end_detached() {
     let mut round = ending::begins();
     loop {
-        let joins: Vec<usize> = {
-            let detached = DETACHED.lock().unwrap_or_else(|e| e.into_inner());
-            if detached.is_empty() {
-                return;
-            }
-            // One listed here has its task: it is taken out before that goes.
-            let of = |&join: &usize| unsafe { ending::cancels(round, &*(*(join as *mut JoinObject)).task) };
-            let mut joins: Vec<usize> = detached.iter().copied().filter(of).collect();
-            // As they started: a job may be detached long after what it did.
-            joins.sort_unstable_by_key(|&join| unsafe { (*(*(join as *mut JoinObject)).task).id });
-            if joins.is_empty() {
-                round = ending::goes_on(round);
+        let before = look(round, false);
+        if any_held() {
+            cycles::collect_all_here();
+            #[cfg(test)]
+            tests::between_the_looks();
+        }
+        let now = look(round, true);
+        if now.of_round.is_empty() {
+            if !before.of_round.is_empty() || now.owed != before.owed {
                 continue;
             }
-            for &join in &joins {
-                unsafe { (*(join as *mut JoinObject)).rc.fetch_add(1, Ordering::Relaxed) };
+            if before.none && now.none && now.listed == before.listed {
+                return;
             }
-            joins
-        };
+            round = ending::goes_on(round);
+            continue;
+        }
+        let joins = now.of_round;
         if ending::hurries() {
             for &join in &joins {
                 let j = unsafe { &mut *(join as *mut JoinObject) };
@@ -550,6 +580,50 @@ pub(super) fn end_detached() {
             }
         }
     }
+}
+
+/// What the list of the detached holds now.
+struct Look {
+    /// The joins of those that this round cancels, in the order they started: a
+    /// job may be detached long after what it did.
+    of_round: Vec<usize>,
+    /// Whether it holds none, of any round.
+    none: bool,
+    listed: u64,
+    owed: u64,
+}
+
+/// With `counts`, each of `of_round` has one more, for whoever cancels it.
+fn look(round: u8, counts: bool) -> Look {
+    let detached = DETACHED.lock().unwrap_or_else(|e| e.into_inner());
+    // One listed here has its task: it is taken out before that goes.
+    let of = |&join: &usize| unsafe { ending::cancels(round, &*(*(join as *mut JoinObject)).task) };
+    let mut of_round: Vec<usize> = detached.joins.iter().copied().filter(of).collect();
+    of_round.sort_unstable_by_key(|&join| unsafe { (*(*(join as *mut JoinObject)).task).id });
+    if counts {
+        for &join in &of_round {
+            unsafe { (*(join as *mut JoinObject)).rc.fetch_add(1, Ordering::Relaxed) };
+        }
+    }
+    Look { of_round, none: detached.joins.is_empty(), listed: detached.listed, owed: detached.owed }
+}
+
+/// Whether a task runs whose `Join` something holds, which may be a dead
+/// cycle: with none, which is nearly always, the end of `main` collects
+/// nothing.
+fn any_held() -> bool {
+    // While the set is locked no task in it is freed, nor its join.
+    tasks().iter().any(|&task| unsafe {
+        let join = (*(task as *mut Task)).join;
+        // `main`, or a call from C.
+        if join.is_null() {
+            return false;
+        }
+        lock_unseen(&(*join).lock);
+        let held = !(*join).done && !(*join).detached;
+        unlock(&(*join).lock);
+        held
+    })
 }
 
 /// Waits until the task is done; false if the waiting task is cancelled
@@ -774,9 +848,8 @@ unsafe fn leave_to_task(join: *mut JoinObject) -> bool {
         lock(&j.lock);
         let running = !j.done;
         if running {
-            j.detached = true;
+            detached.list(j);
             j.rc.store(1, Ordering::Relaxed);
-            detached.push(join as usize);
         }
         unlock(&j.lock);
         running
@@ -817,5 +890,105 @@ pub(super) unsafe fn free_join(join: *mut JoinObject) {
         }
         LIVE_OBJECTS.gone_at(join as usize, std::mem::size_of::<JoinObject>());
         let_go(join);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What happens once between a collection of the end and the look after it.
+    static BETWEEN: Mutex<Option<fn()>> = Mutex::new(None);
+
+    pub(super) fn between_the_looks() {
+        let happens = BETWEEN.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(happens) = happens {
+            happens();
+        }
+    }
+
+    /// What a cell of `ring` holds: itself, and the join of a task.
+    type Held = [*mut u8; 2];
+
+    unsafe extern "C" fn visits(held: *mut u8, visitor: *mut Visitor) {
+        let [cell, join] = unsafe { *(held as *const Held) };
+        unsafe {
+            (*visitor).edge(cell, Kind::Sync, 0, 0);
+            (*visitor).edge(join, Kind::Join, 0, 0);
+        }
+    }
+
+    unsafe extern "C" fn releases(held: *mut u8) {
+        let [cell, join] = unsafe { *(held as *const Held) };
+        unsafe {
+            crate::sync::tondo_rt_sync_release(cell.cast());
+            tondo_rt_join_release(join.cast());
+        }
+    }
+
+    /// Starts a task that runs `body`, whose join only a dead cycle holds: a
+    /// lock of its own value.
+    fn ring(body: unsafe extern "C" fn(*mut u8)) {
+        let releases = unsafe { std::mem::transmute::<unsafe extern "C" fn(*mut u8), Release>(releases) };
+        let body = crate::tondo_rt_fn_new(body as *const u8, 0, None, None);
+        unsafe {
+            let join = tondo_rt_spawn(body.cast(), 0, 0, 8, None, None, -1, None);
+            let cell: *mut u8 =
+                crate::sync::tondo_rt_sync_new(size_of::<Held>(), 8, Some(releases), Some(visits)).cast();
+            // Where a cell keeps its value's address.
+            (*cell.add(16).cast::<*mut Held>()).write([cell, join.cast()]);
+        }
+    }
+
+    static LOOKS: AtomicBool = AtomicBool::new(false);
+    static LEFT: AtomicBool = AtomicBool::new(false);
+    static CLEANED: AtomicBool = AtomicBool::new(false);
+
+    /// Ends once `main` has collected, and starts the last before.
+    unsafe extern "C" fn first(_: *mut u8) {
+        while !LOOKS.load(Ordering::SeqCst) && !cancelled() {
+            waits::tondo_rt_sleep(1_000_000);
+        }
+        ring(last);
+        LEFT.store(true, Ordering::SeqCst);
+    }
+
+    unsafe extern "C" fn last(_: *mut u8) {
+        waits::tondo_rt_sleep(3_600_000_000_000);
+        CLEANED.store(cancelled(), Ordering::SeqCst);
+    }
+
+    /// The first starts the last and ends: `main` and the last are left.
+    fn first_ends() {
+        LOOKS.store(true, Ordering::SeqCst);
+        let since = std::time::Instant::now();
+        while !LEFT.load(Ordering::SeqCst) || tasks().len() > 2 {
+            assert!(since.elapsed() < std::time::Duration::from_secs(60), "the first task did not end");
+            std::thread::yield_now();
+        }
+    }
+
+    unsafe extern "C" fn main() -> i32 {
+        *BETWEEN.lock().unwrap() = Some(first_ends);
+        ring(first);
+        0
+    }
+
+    /// A task that a collection of the end lists, and that ends before the look
+    /// after it, may leave another in a dead cycle: the list is empty at both
+    /// looks, and that one is still ended with its cleanup.
+    #[test]
+    fn the_end_finds_what_a_task_that_came_and_went_left() {
+        let path = "tasks::join::tests::the_end_finds_what_a_task_that_came_and_went_left";
+        if !crate::passes_alone(path, Some("each was ended")) {
+            return;
+        }
+        // One is `main`'s, which holds it between the looks. Read once, by the
+        // first that asks for it, which is below.
+        unsafe { std::env::set_var("TONDO_WORKERS", "2") };
+        assert_eq!(run_main(main), 0);
+        assert!(BETWEEN.lock().unwrap().is_none(), "the end collected nothing");
+        assert!(CLEANED.load(Ordering::SeqCst), "`main` ended with a task left");
+        eprintln!("each was ended");
     }
 }

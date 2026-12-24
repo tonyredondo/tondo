@@ -18474,3 +18474,50 @@ becomes of the task, here and in the next two entries.
 Refused: the collection cancelling the task whose `Join` it finds. When a
 collection comes depends on how much garbage there is, and the same program
 would give one result or another (16.7).
+
+## The end of `main` ends what only a dead cycle holds as what is detached
+
+`main` ends the detached tasks, and the tasks that something of its own
+holds end with what holds them. One whose only `Join` a dead cycle holds was
+neither: the program ended under it and its `defer`s never ran, unless a
+collection had come before and given the task its join, as those are ended
+as detached ones are. What a program did then went by how much garbage it
+had made.
+
+So before each look at the detached tasks, `main`'s task collects, and each
+that only a dead cycle holds takes its join and is one of them: one list, with
+the rounds of the end, above, and one order. A look comes after each group of
+tasks ended, so one held by a cycle that another of them had is found too.
+
+A round is over, and the end with no task left, by what holds at one instant,
+that of the collection: no dead cycle held a task, and no task was listed. The
+list is read before the collection and after it, and it counts what was ever
+put there, so that a task that the collection listed, which started another in
+a dead cycle and ended before the second read, is not missed. A list empty both
+times does not say so.
+
+- **The order is that in which the tasks started**, as it is for the others,
+  and so not when a collection came. A task starts before what it detaches, so
+  its cleanup still has it.
+- **It collects only while a task runs whose `Join` something holds.** A
+  program that waits for its tasks, or detaches them, ends as it did, and one
+  with no cell that may be on a cycle stops nothing. A collection gives up, as
+  the others at the end do, when a thread comes to no safe point for about a
+  second.
+- **What the detached ones own is theirs**: a job that the cleanup of one waits
+  for goes on, as a wait there needs it (11.15), and so does the job of a call
+  that a thread of C has not ended.
+- **A task that itself has the cycle that holds its `Join`** is not ended:
+  while it runs it reaches that cycle, which is not dead. No collection finds
+  it, sooner or later, and the program ends under it, as it did.
+
+What was refused:
+
+- To cancel every task left in the runtime's set, once the detached ones have
+  ended, asks the collector nothing, and was built first. The set does not say
+  which of them a dead cycle holds. It ended the job that a cleanup waited for
+  together with the task whose cleanup it was, only when no collection had come,
+  and the jobs of calls from C; and one that had its own cycle waited for itself
+  as it let go of its `Join`.
+- To cancel the first of them to have started, and look again, still ends a job
+  before a newer task that it was given to.

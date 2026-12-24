@@ -4196,7 +4196,8 @@ suelte no empieza.
 
 Una tarea cuyo `Join` o `Group` solo retiene un ciclo inalcanzable (16.7) sigue
 hasta su final sin que nadie la espere: conserva su plazo y su `recover`, y su
-resultado se abandona al terminar.
+resultado se abandona al terminar. Cuando `main` termina, se cancela y se espera
+su cleanup, como el de una tarea suelta.
 
 Un pánico que ningún `recover` detiene (15.9) termina el programa: el runtime
 informa el pánico, ejecuta los `defer` pendientes de esa tarea y cancela todas

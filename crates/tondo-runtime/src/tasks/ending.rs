@@ -119,6 +119,11 @@ pub(super) fn cancels(round: u8, task: &Task) -> bool {
     round == NONE || task.late.load(Ordering::SeqCst) & ROUND < round
 }
 
+/// Whether the round there is now cancels `task`.
+pub(super) fn owes(task: &Task) -> bool {
+    cancels(END.load(Ordering::SeqCst) & ROUND, task)
+}
+
 /// Whether a panic or a signal ends the program, which has then so long: the
 /// tasks of a round are cancelled at once, and not one after another.
 pub(super) fn hurries() -> bool {
@@ -200,7 +205,7 @@ pub(crate) fn end_all(status: i32) -> ! {
             (*join).empty = (*join).size > 0;
             give_places(&mut *me);
             if complete(join) {
-                DETACHED.lock().unwrap_or_else(|e| e.into_inner()).retain(|&j| j != join as usize);
+                DETACHED.lock().unwrap_or_else(|e| e.into_inner()).ended(join);
                 tondo_rt_join_release(join);
             }
         }

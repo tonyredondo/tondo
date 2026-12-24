@@ -1,0 +1,41 @@
+// Tasks that run as `main` ends, whose only `Join` a dead cycle holds, are
+// cancelled and their cleanup waited for, as detached ones are, though no
+// collection found their cycle (language 11.11, 16.7).
+import std.console
+import std.sync
+import std.time
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Array[Join[Int]]
+}
+
+/// A cycle that alone holds `held`.
+fn ring(held: Array[Join[Int]]): WeakRef[Node] {
+    let node = Ref(Node { next: sync.Mutex(none), held: held })
+    node.value.next.set(node)
+    WeakRef(node)
+}
+
+fn sleeps(started: Sender[Int]): Int {
+    defer {
+        console.println("a job ends")
+    }
+    started.send(1)
+    time.sleep(time.hours(1))
+    1
+}
+
+fn main() {
+    let (say, started) = channel[Int]()
+    for _ in 0..3 {
+        _ = ring([spawn sleeps(say.copy())])
+        _ = started.receive()
+    }
+    console.println("main ends")
+}
+
+// expect-stdout: main ends
+// expect-stdout: a job ends
+// expect-stdout: a job ends
+// expect-stdout: a job ends

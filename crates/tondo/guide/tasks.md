@@ -38,6 +38,9 @@ fn main() {
   warns (`W1013`): `spawn detached` launches a task nobody waits for, as a
   server does for each connection, and a loop that gives its tasks,
   `let jobs = for x in xs { spawn f(x) }`, has them all to wait for at once.
+- A task whose `Join` only a cycle of values that nothing uses any more still
+  holds goes on with nobody waiting, and is cancelled as `main` ends, as a
+  detached one.
 - An array of tasks is waited for whole: `ids.map(id => spawn fetch(id))`
   starts one for each element, and `wait()` on it gives every result in the
   array's order and cancels nothing, each keeping its own error; `cancel()`

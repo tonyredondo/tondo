@@ -553,6 +553,21 @@ fn count_and_free(resumed: fn()) -> Option<(usize, Vec<usize>)> {
 /// Collects until no garbage cycle remains, for the leak check at exit;
 /// gives up after a while if the workers never stop.
 pub(crate) fn collect_all() {
+    until_none(collect);
+}
+
+/// `collect_all` in the running task, as `main` ends: each time out of Tondo
+/// code until the world goes on, as `assist`.
+pub(crate) fn collect_all_here() {
+    let frame = super::trace::frame_pointer();
+    until_none(|| {
+        super::tasks::pause_here(frame);
+        collect_then(super::tasks::go_on_here)
+    });
+    super::tasks::go_on_here();
+}
+
+fn until_none(collect: impl Fn() -> Option<usize>) {
     for _ in 0..200 {
         match collect() {
             Some(0) => return,

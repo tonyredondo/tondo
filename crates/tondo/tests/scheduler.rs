@@ -853,8 +853,9 @@ fn a_task_in_c_is_shown_where_it_called_with_no_tool() {
 /// `main` panics on its own thread as a task waits, whose cleanup the program
 /// waits for: once cancelled, that task is next to `main`'s worker, which
 /// runs it, or one turn in 61 puts it in the queue. A `Ref` that holds itself
-/// keeps the `Join` of both tasks: neither is detached, so `main` ends with
-/// no wait for them, and its thread leaves the loop. The other worker
+/// keeps the `Join` of both tasks, and both have it: while they run it is not
+/// garbage, so `main` finds no task to end and wait for, and its thread leaves
+/// the loop. The other worker
 /// computes until `main` ends, so that the turns of `main`'s thread are those
 /// of the tasks it starts and waits for, two for each of `turns`; and for a
 /// while more, or it takes the one that waits next to `main`'s worker, as an
@@ -865,21 +866,25 @@ import std.sync
 import std.time
 
 type Shelf = {
-    kept: Array[Join[Unit]]
-    itself: sync.Mutex[Array[Ref[Shelf]]]
+    kept: sync.Mutex[Array[Join[Unit]]]
+    itself: sync.Mutex[Ref[Shelf]?]
 }
 
 fn nothing() {}
 
-fn holds(began: sync.Atomic[Bool], over: sync.Atomic[Bool]) {
+fn holds(shelf: Ref[Shelf], began: sync.Atomic[Bool], over: sync.Atomic[Bool]) {
     began.store(true)
     for not over.load() {}
     let from = time.now()
-    for from.elapsed() < time.milliseconds(200) {}
+    for from.elapsed() < time.milliseconds(200) and shelf.value.itself.get().isSome() {}
 }
 
-fn waits(from: Receiver[Int], ready: sync.Atomic[Bool]) {
-    defer console.println("its cleanup ran")
+fn waits(shelf: Ref[Shelf], from: Receiver[Int], ready: sync.Atomic[Bool]) {
+    defer {
+        if shelf.value.itself.get().isSome() {
+            console.println("its cleanup ran")
+        }
+    }
     ready.store(true)
     _ = from.receive()
 }
@@ -888,11 +893,12 @@ fn main() {
     let turns = Int.parse(env.args().get(0) ?? "") ?? 0
     let (began, over, ready) = (sync.Atomic(false), sync.Atomic(false), sync.Atomic(false))
     let (to, from) = channel[Int]()
-    let waiting = spawn waits(from, ready)
-    let other = spawn holds(began, over)
+    let shelf = Ref(Shelf { kept: sync.Mutex([]), itself: sync.Mutex(none) })
+    shelf.value.itself.set(shelf)
+    let waiting = spawn waits(shelf, from, ready)
+    let other = spawn holds(shelf, began, over)
     for not began.load() {}
-    let shelf = Ref(Shelf { kept: [waiting, other], itself: sync.Mutex([]) })
-    shelf.value.itself.update(itself => itself.push(shelf))
+    shelf.value.kept.set([waiting, other])
     for _ in 0..turns {
         (spawn nothing()).wait()
     }
@@ -1447,4 +1453,68 @@ fn a_task_ends_or_its_within_does_as_a_collection_gives_it_its_join() {
         }
         assert_eq!(said, expected, "{mode}");
     }
+}
+
+/// A thread of C is in a call of the program's that waits for a job of its own
+/// as `main` ends.
+const CALL_WITH_A_JOB: &str = r#"import std.console
+import std.ffi
+import std.sync
+import std.time
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+fn works(began: sync.Mutex[Bool]): Int {
+    defer console.println("the job of a call was ended")
+    began.set(true)
+    time.sleep(time.hours(1))
+    1
+}
+
+unsafe fn called(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    let began = ffi.fromContext[sync.Mutex[Bool]](argument?)
+    let job = spawn works(began)
+    _ = job.wait()
+    none
+}
+
+fn main() {
+    let began = sync.Mutex(false)
+    unsafe {
+        let thread = ffi.allocate[UInt64](1)
+        _ = pthread_create(thread, none, called, ffi.context(began))
+        ffi.free(thread)
+    }
+    began.updateWhen((value) { value }, (_) {})
+    console.println("main ends")
+}
+"#;
+
+/// `main` ends the detached tasks, and those only a dead cycle holds, and not
+/// the job of a call that a thread of C has not ended: C has the call, and may
+/// keep it, or make another, for as long as it likes.
+#[test]
+fn main_leaves_the_job_of_a_call_from_c() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-call-with-a-job");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("called.to"), CALL_WITH_A_JOB).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "called.to", "--output", "called"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let child = common::command(dir.join("called"))
+        .env("TONDO_DUMP", "off")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let run = common::ended(child, "called");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "main ends\n", "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(run.status.success(), "{:?}", run.status);
 }

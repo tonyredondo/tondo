@@ -1,0 +1,97 @@
+// A task that only a dead cycle holds is cancelled as `main` ends as a
+// detached one is (language 11.11): alone, so its cleanup still has the job it
+// waits for and the helper it detached. It has them whether a collection found
+// its cycle before the end or not, and the tasks end in the order they started
+// (language 16.7).
+import std.console
+import std.diagnostics
+import std.sync
+import std.time
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Array[Join[Int]]
+}
+
+/// A cycle that alone holds `held`.
+fn ring(held: Array[Join[Int]]): WeakRef[Node] {
+    let node = Ref(Node { next: sync.Mutex(none), held: held })
+    node.value.next.set(node)
+    WeakRef(node)
+}
+
+fn collections(): Int {
+    diagnostics.metrics().find(each => each.name == "collector.collections").map(each => each.value) ??
+        0
+}
+
+fn garbage() {
+    for _ in 0..500 {
+        _ = ring([])
+    }
+    time.sleep(time.nanoseconds(1))
+}
+
+/// Makes garbage until a collection has let go of what `kept` held: a
+/// `WeakRef` gives none from when one finds the cycle, before it does, so
+/// another has to end.
+fn collected(kept: WeakRef[Node]) {
+    for kept.get().isSome() {
+        garbage()
+    }
+    let ended = collections()
+    for collections() == ended {
+        garbage()
+    }
+}
+
+/// Gives its text once the cleanup of the task that owns it asks.
+fn works(asked: Receiver[Int]): String {
+    match asked.receive() {
+        some(number) => "its job gave {number}"
+        none => "its job was not asked"
+    }
+}
+
+/// Answers for as long as it is asked.
+fn helps(asked: Receiver[Int], answers: Sender[Int]) {
+    for number in asked {
+        answers.send(number + 1)
+    }
+}
+
+fn holds(name: String, started: Sender[Int]): Int {
+    let (ask, asked) = channel[Int](1)
+    let (tell, told) = channel[Int](1)
+    let (answers, answered) = channel[Int](1)
+    let job = spawn works(asked)
+    spawn detached helps(told, answers)
+    defer {
+        let said = within time.seconds(60) {
+            tell.send(1)
+            ask.send(answered.receive() ?? 0)
+            job.wait()
+        }
+        match said {
+            ok(text) => console.println("{name}: {text}")
+            err(_) => console.println("{name}: its cleanup was cut")
+        }
+    }
+    started.send(1)
+    time.sleep(time.hours(1))
+    1
+}
+
+fn main() {
+    let (say, started) = channel[Int]()
+    let kept = ring([spawn holds("found before the end", say.copy())])
+    _ = started.receive()
+    collected(kept)
+    _ = ring([spawn holds("found as main ends", say.copy())])
+    _ = started.receive()
+    console.println("main ends")
+}
+
+// expect-stdout: main ends
+// expect-stdout: found before the end: its job gave 2
+// expect-stdout: found as main ends: its job gave 2

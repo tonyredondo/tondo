@@ -845,9 +845,7 @@ pub(crate) extern "C" fn trampoline() -> ! {
             // Its places, before whoever waits for it hears that it ended.
             give_places(&mut *task);
             if complete(join) {
-                let mut detached = DETACHED.lock().unwrap_or_else(|e| e.into_inner());
-                detached.retain(|&j| j != join as usize);
-                drop(detached);
+                DETACHED.lock().unwrap_or_else(|e| e.into_inner()).ended(join);
                 tondo_rt_join_release(join);
             }
         }

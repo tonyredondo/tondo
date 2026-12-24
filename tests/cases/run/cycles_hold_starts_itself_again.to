@@ -1,0 +1,42 @@
+// A task whose only `Join` a dead cycle holds, and that starts itself again in
+// such a cycle as it ends, does not keep the program: each round of its end
+// cancels the one there is, and past the third nothing starts (language 11.11).
+import std.console
+import std.sync
+import std.time
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Array[Join[Int]]
+}
+
+/// A cycle that alone holds `held`.
+fn ring(held: Array[Join[Int]]): WeakRef[Node] {
+    let node = Ref(Node { next: sync.Mutex(none), held: held })
+    node.value.next.set(node)
+    WeakRef(node)
+}
+
+fn again(turn: Int, started: Sender[Int]): Int {
+    let next = started.copy()
+    defer {
+        _ = ring([spawn again(turn + 1, next)])
+    }
+    console.println("turn {turn}")
+    started.send(1)
+    time.sleep(time.hours(1))
+    1
+}
+
+fn main() {
+    let (say, started) = channel[Int](16)
+    _ = ring([spawn again(1, say)])
+    _ = started.receive()
+    console.println("main ends")
+}
+
+// expect-stdout: turn 1
+// expect-stdout: main ends
+// expect-stdout: turn 2
+// expect-stdout: turn 3
+// expect-stdout: turn 4
