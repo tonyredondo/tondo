@@ -2641,7 +2641,9 @@ first `Interrupt` (Ctrl-C) or `Terminate` meanwhile drains it, as
 `stop(grace)` does, and then ends the program as that signal would have;
 a second one ends it at once, unless it comes within 200 milliseconds of
 the first, as the two that `timeout` sends, which ask once. A task
-cancelled while it waits stops the server. Before `wait`, a signal does
+cancelled while it waits stops the server. However the wait ends, a signal
+that came meanwhile ends the program, once every server that drains at it
+has ended. Before `wait`, a signal does
 what it does without it: `listen` is `start` and then `wait`, with
 nothing between.
 

@@ -1,0 +1,102 @@
+// Two servers drain at a signal and the program stops one, with no grace. The
+// request of the other is answered whole, and then the program ends (standard
+// library 20.1).
+
+import std.console
+import std.diagnostics
+import std.env
+import std.http
+import std.process
+import std.time
+
+fn main(): !http.HttpError {
+    let (replied, reply) = channel[String](1)
+    defer {
+        _ = within time.minutes(10) { console.println(reply.receive() ?? "no reply") }
+    }
+    let (answering, began) = channel[Unit](1)
+    let (finish, finishes) = channel[Unit](1)
+    let alsoAnswering = answering.copy()
+    var app = http.App()
+    app.get(
+        "/",
+        (_) {
+            answering.send(())
+            _ = finishes.receive()
+            http.Reply.text("whole")
+        },
+    )
+    let slow = app.start()?
+    spawn detached ask(slow.url(), replied)
+    _ = began.receive()
+    spawn detached waits(slow)
+    var stuck = http.App()
+    stuck.get(
+        "/",
+        (_) {
+            alsoAnswering.send(())
+            time.sleep(time.minutes(10))
+            http.Reply.text("never")
+        },
+    )
+    let quick = stuck.start()?
+    spawn detached get(quick.url())
+    _ = began.receive()
+    spawn detached waits(quick)
+    settle()
+    // It comes to every channel, and is said here.
+    let terminates = process.signals(process.Signal.Terminate)
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    _ = terminates.receive()
+    settle()
+    quick.stop(grace: time.milliseconds(0))
+    settle()
+    finish.send(())
+    time.sleep(time.minutes(10))
+}
+
+fn waits(server: http.Server) {
+    server.wait(grace: time.minutes(10))
+    console.println("a wait came back")
+}
+
+// In a cleanup, which the end of the program does not cut.
+fn ask(url: String, replied: Sender[String]) {
+    defer {
+        _ = within time.minutes(10) { replied.send(read(url) ?? "cut") }
+    }
+}
+
+fn read(url: String): String ! http.HttpError {
+    http.get(url)?.text()
+}
+
+fn get(url: String) {
+    _ = http.get(url)
+}
+
+fn settle() {
+    for not othersWait() {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+// Whether every other task waits: on one worker, none is ready to run. One
+// that runs where the machine stopped it is not ready, but has a worker put
+// beside its own.
+fn othersWait(): Bool {
+    var ready = 0
+    var workers = 0
+    for metric in diagnostics.metrics() {
+        match metric.name {
+            "tasks.ready" => ready = metric.value
+            "workers.total" => workers = metric.value
+            _ => {}
+        }
+    }
+    ready == 0 and workers == 1
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-stdout: whole
+// expect-exit: 143

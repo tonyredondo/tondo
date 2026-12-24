@@ -1,0 +1,50 @@
+// `main` returns as a signal comes to a server's wait, which has not heard it.
+// The program was asked to end before it did, and says so in how it ends: a
+// signal that came meanwhile ends it however the wait does (standard library
+// 20.1).
+
+import std.console
+import std.diagnostics
+import std.env
+import std.http
+import std.process
+import std.time
+
+fn main(): !http.HttpError {
+    defer {
+        console.println("cleaned")
+    }
+    // Asked for before the server's wait, so said here first.
+    let terminates = process.signals(process.Signal.Terminate)
+    let server = http.App().start()?
+    spawn detached server.wait()
+    settle()
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    _ = terminates.receive()
+}
+
+fn settle() {
+    for not othersWait() {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+// Whether every other task waits: on one worker, none is ready to run. One
+// that runs where the machine stopped it is not ready, but has a worker put
+// beside its own.
+fn othersWait(): Bool {
+    var ready = 0
+    var workers = 0
+    for metric in diagnostics.metrics() {
+        match metric.name {
+            "tasks.ready" => ready = metric.value
+            "workers.total" => workers = metric.value
+            _ => {}
+        }
+    }
+    ready == 0 and workers == 1
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-stdout: cleaned
+// expect-exit: 143

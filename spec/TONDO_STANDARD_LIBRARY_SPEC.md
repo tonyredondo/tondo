@@ -5572,8 +5572,9 @@ pub alias TlsVersion = net.TlsVersion
   servidor pare, como cuando otra tarea llama a `stop`, y entonces vuelve y
   deja las señales como estaban; con la primera `Interrupt` o `Terminate`
   drena y termina el programa como `listen`, y si se cancela la tarea que
-  espera, para el servidor. Una señal que llega entre `start` y `wait` hace lo
-  que hace sin ellos: cancela el programa sin drenar.
+  espera, para el servidor. Termine como termine la espera, una señal que llegó
+  mientras tanto termina el programa. Una señal que llega entre `start` y
+  `wait` hace lo que hace sin ellos: cancela el programa sin drenar.
 - `limits` acota lo que envía cada cliente, para que uno grande o lento no
   agote el servidor; por defecto, `ServerLimits.Default`. Un cuerpo de más de
   `maxBodyBytes` bytes es `413`, con un `Problem` que dice cómo subir el límite;

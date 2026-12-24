@@ -2169,3 +2169,112 @@ fn a_cancelled_server_takes_no_client_at_its_door() {
     assert!(cancelled && run.status.success(), "{stderr}");
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "answered 0 of 20", "{stderr}");
 }
+
+/// A server whose wait ends, as the program stops it or cancels the task in
+/// it. Then it leaves the file of its second argument, and only a signal ends
+/// it.
+const OVER: &str = r#"import std.console
+import std.diagnostics
+import std.env
+import std.fs
+import std.http
+import std.time
+
+fn main(): !(http.HttpError | fs.FsError) {
+    defer {
+        console.println("cleaned")
+    }
+    let server = http.App().start()?
+    let waiting = spawn server.wait()
+    settle()
+    match env.args()[0] {
+        "stopped" => server.stop()
+        _ => waiting.cancel()
+    }
+    settle()
+    fs.writeText(env.args()[1], "")?
+    time.sleep(time.minutes(10))
+}
+
+fn settle() {
+    for not othersWait() {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+// Whether every other task waits: on one worker, none is ready to run. One
+// that runs where the machine stopped it is not ready, but has a worker put
+// beside its own.
+fn othersWait(): Bool {
+    var ready = 0
+    var workers = 0
+    for metric in diagnostics.metrics() {
+        match metric.name {
+            "tasks.ready" => ready = metric.value
+            "workers.total" => workers = metric.value
+            _ => {}
+        }
+    }
+    ready == 0 and workers == 1
+}
+"#;
+
+/// A signal ends the program wherever it comes as a server's wait ends: the
+/// one that its channel took and that the wait had not heard too, once the
+/// program stopped the server or cancelled the task in the wait. Each turn of
+/// a recorded run is held in a run of its own (`stalls::Point::Turn`) while
+/// the signal comes, up to the last before the program has only it to wait for.
+/// The replay ends the same.
+#[test]
+fn a_signal_as_a_wait_ends_ends_the_program() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("http_wait_over");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.to"), OVER).unwrap();
+    let built = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["build", "--debug", "main.to", "--output", "server"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for way in ["stopped", "cancelled"] {
+        for pass in 1.. {
+            let notes = dir.join(format!("{way}{pass}"));
+            std::fs::create_dir_all(&notes).unwrap();
+            let (held, over) = (notes.join("turn"), notes.join("over"));
+            let start = |mode: &str| {
+                let mut command = common::command(dir.join("server"));
+                command.arg(way).arg(&over).env(mode, notes.join("calls")).env("TONDO_DUMP", "off");
+                command.stdout(Stdio::piped()).stderr(Stdio::piped());
+                command
+            };
+            let mut child = start("TONDO_RT_RECORD")
+                .env("TONDO_RT_STALLS_HOLD", format!("turn {pass}"))
+                .env("TONDO_RT_STALLS_NOTE", &notes)
+                .spawn()
+                .unwrap();
+            let holds = common::until("the hold, or the end of the wait", || match held.exists() {
+                true => Some(true),
+                false => over.exists().then_some(false),
+            });
+            if !holds {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                assert!(pass > 2, "{way}: no turn was held before the wait ended");
+                break;
+            }
+            unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+            common::until("the signal kept", || notes.join("kept").exists().then_some(()));
+            std::fs::remove_file(&held).unwrap();
+            let end = |run: std::process::Output| {
+                let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+                (run.status.code(), text(&run.stdout), text(&run.stderr))
+            };
+            let recorded = end(common::ended(child, "the server"));
+            assert_eq!((recorded.0, &*recorded.1), (Some(143), "cleaned\n"), "{way}, turn {pass}: {}", recorded.2);
+            let _ = std::fs::remove_file(&over);
+            let replayed = end(common::ended(start("TONDO_RT_REPLAY").spawn().unwrap(), "the replay"));
+            assert_eq!(replayed, recorded, "{way}, turn {pass}");
+        }
+    }
+}

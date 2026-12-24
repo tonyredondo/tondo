@@ -598,9 +598,11 @@ pub unsafe extern "C" fn tondo_rt_channel_offer(sender: *mut SenderObject, value
     }
 }
 
-/// Sends a value without waiting, from outside any task, as a signal is
-/// (`signals`): not when the channel is closed or full, or when the last
-/// value it holds is the same, which this one joins.
+/// The channel a sender sends to.
+pub(crate) unsafe fn channel_of(sender: *mut SenderObject) -> *mut ChannelObject {
+    unsafe { (*sender).channel }
+}
+
 /// Whether no `Receiver` of a sender's channel is left to take its values.
 pub(crate) unsafe fn unheard(sender: *mut SenderObject) -> bool {
     unsafe {
@@ -609,6 +611,9 @@ pub(crate) unsafe fn unheard(sender: *mut SenderObject) -> bool {
     }
 }
 
+/// Sends a value without waiting, from outside any task, as a signal is
+/// (`signals`): not when the channel is closed or full, or when the last
+/// value it holds is the same, which this one joins.
 pub(crate) unsafe fn offer_new(sender: *mut SenderObject, value: *mut u8) {
     unsafe {
         let c = &mut *(*sender).channel;
@@ -637,6 +642,20 @@ pub(crate) unsafe fn offer_latest(sender: *mut SenderObject, value: *mut u8) {
         let woken = if c.closed { None } else { try_send(c, value) };
         unlock(&c.lock);
         deliver_all(woken.flatten());
+    }
+}
+
+/// Takes out the values of plain data that a channel holds.
+pub(crate) unsafe fn empty(sender: *mut SenderObject) {
+    unsafe {
+        let c = &mut *(*sender).channel;
+        lock(&c.lock);
+        let mut value = vec![0u8; c.size];
+        while c.count > 0 {
+            c.buffer.pop(value.as_mut_ptr(), c.size);
+            c.count -= 1;
+        }
+        unlock(&c.lock);
     }
 }
 

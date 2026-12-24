@@ -18222,8 +18222,8 @@ reached its handler, not to when the thread that takes the signals read it,
 which the same machine may hold. Who presses Ctrl-C twice within them has to
 press it once more. Whether a channel takes a signal is asked before whether
 it came with the first (`meant_for`, for every caller): a server says that it
-heard before its channel goes, and with the questions the other way around the
-second signal found neither when the server heard between them. Each signal
+heard as its channel stops taking them, and with the questions the other way
+around the second signal found neither when the server heard between them. Each signal
 goes to the thread with its own time, so one looked at late is not judged by
 another that came since.
 
@@ -18232,6 +18232,33 @@ one process too. The rule is a server's alone, which has requests and files
 under way. A plain program still ends at once at its second signal, whenever
 it comes (language 20.10), and so under `timeout` it can lose its cleanups;
 whether that changes is open in [what is pending](pending.md).
+
+## A signal ends the program however a server's wait ends
+
+Decision 520. `Server.wait` takes the first `Interrupt` or `Terminate` to drain
+at it and then end the program. One that came as another task stopped the
+server, or as the task in `wait` was cancelled, before it or while it drained,
+was lost: the wait let its channel go with the signal in it, and a program that
+a deploy had told to end went on until it was killed. Now a signal that came
+meanwhile ends the program, with 130 or 143, however the wait ends.
+
+The signal is for the program, so it ends once the last wait that took it has
+ended: one server that has nothing left to drain, as it was idle, stopped or
+cancelled, does not cut the requests of another, whose own `grace` is their
+limit. Before, the first to end ended the program over the rest. Until then the
+`wait` of the one that ended does not come back, nor does the task that was
+cancelled in it end, for which its `cancel` waits, or the program would go on
+as if nobody had asked. A server whose waiting task is cancelled stops as it
+did, with no grace, also when it was draining at the signal. A second signal
+still ends everything at once: the wait of a server that begins once one came
+does not take it. The end of the program cancels a detached `wait` as any task:
+where `main` returned with a signal in its channel, the program ends with 130
+or 143 and not with 0, as it was asked to end before it did.
+
+The channel of a wait stops taking signals under the lock with which they are
+sent (`gone`), and one that finds it so between the question and the sending
+is asked about again, so each is a server's or the program's. The same holds
+of a channel of `process.signals` that the program lets go meanwhile.
 
 ## A JSON writer refuses an order that is not JSON
 

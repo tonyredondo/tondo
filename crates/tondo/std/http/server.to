@@ -9,7 +9,6 @@ import std.internal.tasks as tasksNative
 import std.io as __io
 import std.net as __net
 import std.panics as __panics
-import std.process as __process
 import std.time as __time
 
 /// Writes to standard error, or to `output`, a line for each request the app
@@ -163,7 +162,9 @@ pub fn Server.url(self): String {
 /// `stop(grace)` does, and then ends the program as that signal would have;
 /// a second one ends it at once, unless it comes within 200 milliseconds of
 /// the first, as the two that `timeout` sends, which ask once. A task
-/// cancelled while it waits stops the server. Before `wait`, a signal does
+/// cancelled while it waits stops the server. However the wait ends, a signal
+/// that came meanwhile ends the program, once every server that drains at it
+/// has ended. Before `wait`, a signal does
 /// what it does without it: `listen` is `start` and then `wait`, with
 /// nothing between.
 ///
@@ -180,36 +181,35 @@ pub fn Server.url(self): String {
 /// ```
 pub fn Server.wait(self, grace: __time.Duration = __time.seconds(30)) {
     var stopped = false
+    let asked = httpNative.signalsAsked()
     defer {
         if not stopped {
             httpNative.serverStop(self.native, 0)
         }
+        // Cancelled as it drains, or as a signal comes, it ends the program too.
+        endAsked(asked)
     }
-    match askedOrEnded(self.ended) {
-        some(signal) => {
+    select {
+        asked.receive() => {
+            // The next one ends the program at once.
+            httpNative.signalsGone(asked)
             httpNative.serverStop(self.native, grace.milliseconds())
             _ = self.ended.receive()
-            stopped = true
-            httpNative.signalEnd(if signal == __process.Signal.Interrupt { 0 } else { 1 })
-            // Cancelled now, it unwinds here.
-            __time.sleep(__time.seconds(1))
         }
-        none => stopped = true
+        self.ended.receive() => {}
     }
+    stopped = true
+    endAsked(asked)
 }
 
-/// The first `Interrupt` or `Terminate` while a server runs, or none when
-/// it ends first: the signals are the program's until then, and the
-/// system's again when this returns, so that the next one ends it at once.
-fn askedOrEnded(ended: Receiver[Unit]): __process.Signal? {
-    let signals = __process.signals(__process.Signal.Interrupt, __process.Signal.Terminate)
-    select {
-        let heard = signals.receive() => {
-            // Before the channel goes, so that no other is taken for the first.
-            httpNative.signalFirst()
-            heard
-        }
-        ended.receive() => none
+/// The end of a server's wait. Where a signal came to it, the program ends,
+/// once the other servers that drain at one have ended: until then this does
+/// not come back, as the program is not to go on, and then it unwinds,
+/// cancelled. The cleanup of a cancelled task waits only in a `within`, whose
+/// end is never seen.
+fn endAsked(asked: Receiver[Unit]) {
+    if httpNative.signalsEnd(asked) {
+        _ = within __time.hours(24 * 365) { asked.receive() }
     }
 }
 

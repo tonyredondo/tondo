@@ -1,0 +1,88 @@
+// Two servers end one after the other at a signal, and a cleanup that runs
+// meanwhile starts a task and waits for it: what it does is not lost as the
+// second ends (language 11.11, standard library 20.1).
+
+import std.console
+import std.diagnostics
+import std.env
+import std.http
+import std.process
+import std.time
+
+fn main(): !http.HttpError {
+    let (answering, began) = channel[Unit](1)
+    let (finish, finished) = channel[Unit](1)
+    var app = http.App()
+    app.get(
+        "/",
+        (_) {
+            answering.send(())
+            _ = finished.receive()
+            http.Reply.text("whole")
+        },
+    )
+    let slow = app.start()?
+    // Before the waits, so that it is cancelled before them.
+    spawn detached works()
+    let quick = http.App().start()?
+    spawn detached quick.wait()
+    spawn detached get(slow.url())
+    _ = began.receive()
+    spawn detached slow.wait(grace: time.minutes(10))
+    settle()
+    // It comes to every channel, and is said here.
+    let terminates = process.signals(process.Signal.Terminate)
+    _ = process.signal(env.processId(), process.Signal.Terminate)
+    _ = terminates.receive()
+    // The idle one ends, and waits for the other.
+    settle()
+    finish.send(())
+    time.sleep(time.minutes(10))
+}
+
+fn works() {
+    defer {
+        _ =
+            within time.minutes(10) {
+                let job = spawn saves()
+                job.wait()
+            }
+    }
+    time.sleep(time.minutes(10))
+}
+
+fn saves() {
+    // A wait, where a cancel lands.
+    time.sleep(time.milliseconds(1))
+    console.println("saved")
+}
+
+fn get(url: String) {
+    _ = http.get(url)
+}
+
+fn settle() {
+    for not othersWait() {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+// Whether every other task waits: on one worker, none is ready to run. One
+// that runs where the machine stopped it is not ready, but has a worker put
+// beside its own.
+fn othersWait(): Bool {
+    var ready = 0
+    var workers = 0
+    for metric in diagnostics.metrics() {
+        match metric.name {
+            "tasks.ready" => ready = metric.value
+            "workers.total" => workers = metric.value
+            _ => {}
+        }
+    }
+    ready == 0 and workers == 1
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-stdout: saved
+// expect-exit: 143
