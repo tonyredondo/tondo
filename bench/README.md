@@ -99,6 +99,11 @@ show are seen when they add up.
 It is saved again only with a new table, in that table's commit, never
 with another change, which would make it follow the drift it is there to
 catch; measured on another machine, it compares nothing.
+Until the next one, the three rows of `ffi/` whose threads come from C read
+as regressed against it, by 31,829%, 35,460% and 128% of instructions: it
+holds their old count, without those threads. So they do against a
+`--compiler` or in a `--series` from before that count. Judge them against
+a `tondo` that counts the threads too.
 
 A change to the compiler is measured against the `tondo` of its base,
 `--compiler <revision>`, which `tondo compiler` builds once and keeps with
@@ -247,6 +252,21 @@ would give its heap where the value leaves its function:
 
 24 of 101 benchmarks are slower than Go; 25 allocate more; 27 run more instructions than Go.
 
+Three rows of this table and of the one below, and those 27, count too few
+instructions and cycles for Tondo: `tondo test --bench` left out the threads
+that start in a run until "Count the threads that start in a benchmark's
+counted runs", of 2026-12-24. Counted with them, that day, against Go's
+counts above:
+
+| Benchmark | Ins/op in the table | Ins/op with those threads | Ins/op Go |
+|---|---:|---:|---:|
+| ffi/from a C thread 1000 | 1.8k | 584.2k | 516.2k |
+| ffi/from C threads 8x1000 | 13.1k | 4.67M | 4.12M |
+| ffi/waits from a C thread 100 | 236.5k | 539.0k | 2.42M |
+
+So 29 rows run more instructions than Go. Times and allocations were never
+short. The next table counts them all.
+
 Go's time is the median of its 5 runs of each row; 8 rows whose runs spread past a tenth give their range beside it.
 
 | Server | p50 Tondo | p50 Go | p99 Tondo | p99 Go |
@@ -327,7 +347,8 @@ The rows still behind Go, and why, those past a tenth first:
 
 Within a tenth: `ffi/from a C thread` 1.07× and `ffi/from C threads`
 1.04×, a thread of C new to the runtime costing it the records it keeps
-for a thread; `programs/sum lines` 1.05×, a text for each line; and
+for a thread, with 1.13× Go's instructions in both once all are counted;
+`programs/sum lines` 1.05×, a text for each line; and
 `json/decode 1MiB` 1.03×, `net/tls echo` 1.03×, `queries/uniqueBy` 1.03×
 and `floats/sqrt` 1.02×. `floats/mandelbrot`, `queries/iter filter
 sumBy`, `arrays/map 1000000` and `programs/count words` are on Go's time,
