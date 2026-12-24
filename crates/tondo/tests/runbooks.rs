@@ -94,7 +94,8 @@ fn first_dump(dir: &Path) -> String {
 }
 
 /// A call and what its result must say, against a program that may still
-/// be on its way there: a session's output is asked again.
+/// be on its way there: a session's output is asked again, and a picture of
+/// its tasks, which is of one instant and may find one between two waits.
 fn step(agent: &mut Agent, dir: &Path, topic: &str, call: &str, expected: &[&str], known: &mut Known) {
     let call =
         call.replace("<session>", &known.session).replace("<pid>", &known.pid).replace("<dump>", &first_dump(dir));
@@ -126,7 +127,8 @@ fn step(agent: &mut Agent, dir: &Path, topic: &str, call: &str, expected: &[&str
         if expected.iter().all(|text| seen.contains(text) || streams.iter().any(|stream| stream.contains(text))) {
             return;
         }
-        assert!(tool == "run_output" && Instant::now() < until, "{topic}: {call} gave no {expected:?}: {seen}");
+        let again = tool == "run_output" || (tool == "profile" && arguments["kind"] == "tasks");
+        assert!(again && Instant::now() < until, "{topic}: {call} gave no {expected:?}: {seen}");
     }
 }
 
