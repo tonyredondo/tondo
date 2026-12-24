@@ -35,6 +35,10 @@ pub(super) struct LiveCodegen {
     /// The parameter that a frame may have given away at each point, which
     /// a restart could not pass again, by function and point.
     given: HashMap<(usize, u32), String>,
+    /// The number of each context in the program's tables, and of each of
+    /// its fields; and a patch's function that registers its contexts.
+    pub(super) contexts: Vec<(u32, Vec<u32>)>,
+    pub(super) register: Option<FuncId>,
 }
 
 impl LiveCodegen {
@@ -43,6 +47,7 @@ impl LiveCodegen {
         build: &mut crate::live::Build,
         bodies: &[Body],
         types: &Types,
+        contexts: &[(crate::hir::ContextFns, Ty)],
     ) -> Result<LiveCodegen, String> {
         if build.capacity == 0 {
             build.capacity = crate::live::capacity(bodies.len());
@@ -105,6 +110,8 @@ impl LiveCodegen {
             slot_of.push(slot);
             identities.push(identity);
         }
+        let contexts = contexts.iter().map(|&(_, record)| crate::live::context(types, record)).collect();
+        let contexts = crate::live::numbered(&mut build.contexts, contexts);
         // A patch uses the running program's slots, and says how to set them.
         let (linkage, info) = match build.patch.is_some() {
             true => (Linkage::Import, "tondo_patch"),
@@ -133,6 +140,8 @@ impl LiveCodegen {
                     (0u32..).zip(&body.points).filter_map(move |(at, point)| Some(((index, at), first(point)?)))
                 })
                 .collect(),
+            contexts,
+            register: None,
         })
     }
 
@@ -464,6 +473,31 @@ impl Codegen<'_> {
         Ok(())
     }
 
+    /// The function of a patch that registers the contexts of its code, which
+    /// the runtime calls as it applies the patch.
+    pub(super) fn patch_contexts(
+        &mut self,
+        context: &mut cranelift_codegen::Context,
+        fbc: &mut FunctionBuilderContext,
+    ) -> Result<FuncId, String> {
+        let signature = self.module.make_signature();
+        let id =
+            self.module.declare_function("tondo_contexts", Linkage::Local, &signature).map_err(|e| e.to_string())?;
+        context.func.signature = signature;
+        context.func.name = UserFuncName::user(1, 2);
+        let fb = FunctionBuilder::new(&mut context.func, fbc);
+        let mut e = Emit::new(self, fb);
+        let block = e.fb.create_block();
+        e.fb.switch_to_block(block);
+        e.register_contexts();
+        e.fb.ins().return_(&[]);
+        e.fb.seal_all_blocks();
+        let config = e.cg.module.isa().frontend_config();
+        e.fb.finalize(config);
+        self.live.as_mut().expect("a live build").register = Some(id);
+        Ok(id)
+    }
+
     /// A patch's table, which the runtime reads once it maps the patch:
     /// its tables of stack traces and of the debugger's probes, the site
     /// its probes number from, then the slots it sets and the identities
@@ -497,7 +531,9 @@ impl Codegen<'_> {
         // each one's conversion, old identity, new size and alignment, and
         // release and visit glue.
         let objects = conversions + 8 + live.conversions.len() * 24;
-        let mut bytes = vec![0u8; objects + 8 + live.objects.len() * 56];
+        // Then the function that registers its contexts, or zero.
+        let contexts = objects + 8 + live.objects.len() * 56;
+        let mut bytes = vec![0u8; contexts + 8];
         bytes[conversions..conversions + 8].copy_from_slice(&(live.conversions.len() as u64).to_le_bytes());
         bytes[objects..objects + 8].copy_from_slice(&(live.objects.len() as u64).to_le_bytes());
         for (index, &(conversion, _, _, size, align, _, _)) in live.objects.iter().enumerate() {
@@ -533,6 +569,10 @@ impl Codegen<'_> {
             let identity = self.module.declare_data_in_data(*id, &mut table);
             table.write_data_addr((start + index * 16 + 8) as u32, identity, 0);
             build.data.push(name.clone());
+        }
+        if let Some(register) = live.register {
+            let register = self.module.declare_func_in_data(register, &mut table);
+            table.write_function_addr(contexts as u32, register);
         }
         for (index, &(convert, from, to)) in live.conversions.iter().enumerate() {
             let at = conversions + 8 + index * 24;

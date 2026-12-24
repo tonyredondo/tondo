@@ -576,7 +576,7 @@ pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options:
         cg.versions.push(version);
     }
     if let Some(build) = live.as_deref_mut() {
-        cg.live = Some(LiveCodegen::new(&mut cg.module, build, bodies, &program.types)?);
+        cg.live = Some(LiveCodegen::new(&mut cg.module, build, bodies, &program.types, &cg.contexts)?);
     }
     for (index, export) in program.exports.iter().enumerate() {
         cg.export(index, export)?;
@@ -662,7 +662,11 @@ pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options:
     let main = program.main.filter(|_| program.c_api.name.is_none());
     match main {
         // A patch starts nothing: the running program calls into it.
-        _ if patch => {}
+        _ if patch && cg.contexts.is_empty() => {}
+        _ if patch => {
+            let register = cg.patch_contexts(&mut context, &mut builder_context)?;
+            job(register, &mut context, None, (Vec::new(), Latent::default()), None, 0, 0);
+        }
         Some(main) => {
             let main = main.0 as usize;
             let entry =
@@ -1756,6 +1760,9 @@ trait Gen<'t> {
     fn slot_of(&self, id: FnId) -> Option<(DataId, u32)>;
     /// The number a patch's debugger sites start from.
     fn site_base(&self) -> u32;
+    /// In a live build, the number of each context in the program's tables,
+    /// and of each of its fields, which a patch keeps.
+    fn contexts(&self) -> Option<&[(u32, Vec<u32>)]>;
     fn debug(&self) -> bool;
     /// In a test build with coverage, its counters.
     fn coverage(&self) -> Option<DataId>;
@@ -1902,6 +1909,9 @@ impl<'t> Gen<'t> for Codegen<'t> {
     }
     fn live(&self) -> bool {
         self.live.is_some()
+    }
+    fn contexts(&self) -> Option<&[(u32, Vec<u32>)]> {
+        self.live.as_ref().map(|live| &live.contexts[..])
     }
     fn slot_of(&self, id: FnId) -> Option<(DataId, u32)> {
         self.live.as_ref().map(|live| (live.slots, live.slot_of[id.0 as usize]))
@@ -2392,12 +2402,13 @@ impl Emit<'_, Codegen<'_>> {
 
     /// Hands the runtime each context's functions, the maker of its
     /// initial value and those that show its fields, and the release of its
-    /// record (11.16).
+    /// record (11.16). In a live build they are called through their slots.
     fn register_contexts(&mut self) {
-        for (index, (fns, record)) in self.cg.contexts.clone().into_iter().enumerate() {
+        for (at, (fns, record)) in (0u32..).zip(self.cg.contexts.clone()) {
+            let (index, _) = self.context_numbers(at, 0);
             let address = |e: &mut Self, id: Option<FnId>| match id {
                 Some(id) => {
-                    let function = e.cg.function(id);
+                    let function = e.cg.closure_code(id);
                     let callee = e.cg.declare_func_in_func(function, e.fb.func);
                     e.fb.ins().func_addr(POINTER, callee)
                 }
@@ -2409,11 +2420,12 @@ impl Emit<'_, Codegen<'_>> {
             let show = self.glue_address(Glue::Show, record);
             let name = self.cg.types().display(record);
             let name = self.string_ptr(&name);
-            let index = self.fb.ins().iconst(types::I64, index as i64);
+            let index = self.fb.ins().iconst(types::I64, i64::from(index));
             self.call_rt(Rt::ContextRegister, &[index, maker, release, log, label, name, show]);
             for (field, computes, named) in &fns.computed {
                 let computes = address(self, Some(*computes));
-                let field = self.fb.ins().iconst(types::I64, i64::from(*field));
+                let field = i64::from(self.context_field(at, *field));
+                let field = self.fb.ins().iconst(types::I64, field);
                 let named = self.string_ptr(named);
                 self.call_rt(Rt::ContextComputed, &[index, field, computes, named]);
             }
@@ -2427,10 +2439,14 @@ impl Emit<'_, Codegen<'_>> {
                 _ => Vec::new(),
             };
             let slots: Vec<Slot> = (0..fields.len()).map(|i| self.cg.slot(record, Proj::Field(i as u32))).collect();
-            if fns.computed.is_empty() || slots.iter().any(|slot| slot.boxed) {
+            // So does a live build, where the numbers of the fields may not
+            // go in their order.
+            if fns.computed.is_empty() && !self.cg.live() || slots.iter().any(|slot| slot.boxed) {
                 continue;
             }
-            for ((name, secret), slot) in fields.iter().zip(&slots) {
+            for (field, ((name, secret), slot)) in (0u32..).zip(fields.iter().zip(&slots)) {
+                let field = i64::from(self.context_field(at, field));
+                let field = self.fb.ins().iconst(types::I64, field);
                 let offset = self.fb.ins().iconst(types::I64, i64::from(slot.offset));
                 let show = match self.cg.class(slot.ty) {
                     _ if *secret => self.glue_address(Glue::Secret, Ty::UNIT),
@@ -2438,7 +2454,7 @@ impl Emit<'_, Codegen<'_>> {
                     _ => self.glue_address(Glue::Show, slot.ty),
                 };
                 let name = self.string_ptr(name);
-                self.call_rt(Rt::ContextShows, &[index, offset, show, name]);
+                self.call_rt(Rt::ContextShows, &[index, field, offset, show, name]);
             }
         }
         if !self.cg.contexts.is_empty() {
@@ -2478,6 +2494,21 @@ impl<'a, G: ?Sized> Emit<'a, G> {
 }
 
 impl<'t, G: Gen<'t> + ?Sized> Emit<'_, G> {
+    /// The number of a context in the program's tables, and the `fields` of
+    /// it, a bit each, by their numbers there.
+    fn context_numbers(&self, index: u32, fields: u64) -> (u32, u64) {
+        let Some((number, places)) = self.cg.contexts().map(|contexts| &contexts[index as usize]) else {
+            return (index, fields);
+        };
+        let set = places.iter().enumerate().filter(|(at, _)| fields & 1 << at.min(&63) != 0);
+        (*number, set.fold(0, |set, (_, place)| set | 1 << place.min(&63)))
+    }
+
+    /// The number of a field of a context in the program's tables.
+    fn context_field(&self, index: u32, field: u32) -> u32 {
+        self.cg.contexts().map_or(field, |contexts| contexts[index as usize].1[field as usize])
+    }
+
     /// The data `id` declared in the function, once.
     fn global(&mut self, id: DataId) -> ir::GlobalValue {
         if let Some(&global) = self.data.get(&id) {

@@ -59,6 +59,7 @@ pub(super) struct Shared<'s, 't> {
     /// In a live build, the table of slots, each function's slot, and the
     /// number a patch's sites start from.
     live: Option<(DataId, &'s [u32], u32)>,
+    contexts: Option<&'s [(u32, Vec<u32>)]>,
     debug: bool,
     coverage: Option<DataId>,
     fuzz: bool,
@@ -96,6 +97,7 @@ impl<'s, 't> Shared<'s, 't> {
             declared,
             data,
             live: cg.live.as_ref().map(|live| (live.slots, &live.slot_of[..], Gen::site_base(cg))),
+            contexts: Gen::contexts(cg),
             debug: cg.debug.is_some(),
             dumps: cg.dump.is_some(),
             logpoints: cg.dump.is_some() && cg.logpoints,
@@ -263,6 +265,9 @@ impl<'t> Gen<'t> for Worker<'_, '_, 't> {
     }
     fn slot_of(&self, id: FnId) -> Option<(DataId, u32)> {
         self.shared.live.map(|(slots, slot_of, _)| (slots, slot_of[id.0 as usize]))
+    }
+    fn contexts(&self) -> Option<&[(u32, Vec<u32>)]> {
+        self.shared.contexts
     }
     fn site_base(&self) -> u32 {
         self.shared.live.map_or(0, |(_, _, base)| base)

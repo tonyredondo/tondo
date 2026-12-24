@@ -648,7 +648,7 @@ impl Rt {
             Rt::ContextGet => ("tondo_rt_context_get", &[I64], &[I64]),
             Rt::ContextField => ("tondo_rt_context_field", &[I64, I64, I64], &[I64]),
             Rt::ContextComputed => ("tondo_rt_context_computed", &[I64, I64, I64, I64], &[]),
-            Rt::ContextShows => ("tondo_rt_context_shows", &[I64, I64, I64, I64], &[]),
+            Rt::ContextShows => ("tondo_rt_context_shows", &[I64, I64, I64, I64, I64], &[]),
             Rt::ContextsRegistered => ("tondo_rt_contexts_registered", &[], &[]),
             Rt::ContextSet => ("tondo_rt_context_set", &[I64, I64, I64, I64], &[I64]),
             Rt::ContextRestore => ("tondo_rt_context_restore", &[I64], &[]),

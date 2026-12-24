@@ -1591,6 +1591,131 @@ fn a_version_that_no_frame_runs_refuses_no_reload() {
     each_reloaded("live_old_version", LOCKS_FIRST, "a 7", &rounds);
 }
 
+/// A context read only once a line says so, and one held by a `with`.
+const CONTEXTS: &str = r#"import std.console
+
+type Conf = { port: Int }
+
+fn load(): Conf {
+    Conf { port: 80 }
+}
+
+context Work = {
+    name: String = "work"
+    n: Int = 3
+}
+
+context Setup = {
+    conf: Conf = load()
+}
+
+fn shown(): String {
+    "{Work.name} {Work.n} {Setup.conf.port}"
+}
+
+fn main() {
+    var seen = 0
+    for {
+        let line = console.readLine() ?? break
+        seen += 1
+        let text = if seen == 1 { "not read" } else { shown() }
+        console.println("{line} {text}")
+    }
+}
+"#;
+
+/// A context's initial values are made when they are first read: after a
+/// reload, by the new code.
+#[test]
+fn a_context_first_read_after_a_reload_has_its_new_shape() {
+    let edits: Edits = &[
+        (
+            "    name: String = \"work\"\n    n: Int = 3\n",
+            "    k: Int = 5\n    n: Int = 4\n    name: String = \"new\"\n",
+        ),
+        ("type Conf = { port: Int }", "type Conf = { host: String = \"h\", port: Int }"),
+        ("Conf { port: 80 }", "Conf { host: \"here\", port: 81 }"),
+        ("{Setup.conf.port}", "{Setup.conf.host} {Setup.conf.port} {Work.k}"),
+    ];
+    each_reloaded("live_context_unread", CONTEXTS, "a not read", &[(edits, "b new 4 here 81 5")]);
+}
+
+/// A reload that adds a context to a program with none, and one before
+/// another that a frame holds with the value a `with` gave it.
+#[test]
+fn a_reload_adds_contexts() {
+    let none = r#"import std.console
+
+fn main() {
+    for {
+        let line = console.readLine() ?? break
+        console.println("{line}")
+    }
+}
+"#;
+    let work = "context Work = {\n    name: String = \"work\"\n}\n\n";
+    let held = none
+        .replace("fn main", &format!("{work}fn main"))
+        .replace("    for {\n", "    with Work { name: \"held\" }\n    for {\n")
+        .replace("{line}\"", "{line} {Work.name}\"");
+    let added = "context Added = {\n    n: Int = 9\n    text: String = \"added\"\n}\n\n";
+    let more = format!("{added}context Work");
+    let first = format!("{added}fn main");
+    each_reloaded(
+        "live_context_first",
+        none,
+        "a",
+        &[(&[("fn main", &first), ("{line}\"", "{line} {Added.n} {Added.text}\"")], "b 9 added")],
+    );
+    let rounds: [(Edits, &str); 3] = [
+        (&[("context Work", &more), ("{Work.name}", "{Work.name} {Added.n} {Added.text}")], "b held 9 added"),
+        (&[("    n: Int = 9\n    text: String = \"added\"\n", "    n: Int = 9\n"), (" {Added.text}", "")], "b held 9"),
+        (&[("{line} {Work.name}", "{line} {Work.name}!")], "b held! 9"),
+    ];
+    each_reloaded("live_context_before", &held, "a held", &rounds);
+}
+
+/// The fields a `with` set, and those computed, are the same ones when an
+/// edit puts them in another order or gives one another name.
+#[test]
+fn the_fields_of_a_context_are_themselves_in_another_order() {
+    let source = r#"import std.console
+
+fn compute(): String {
+    "computed"
+}
+
+context Work = {
+    one: String = compute()
+    two: String = compute()
+    three: Int = 3
+}
+
+fn main() {
+    with Work { one: "set" }
+    for {
+        let line = console.readLine() ?? break
+        console.println("{line} {Work.one} {Work.two} {Work.three}")
+    }
+}
+"#;
+    let (one, two) = ("    one: String = compute()\n", "    two: String = compute()\n");
+    let three = "    three: Int = 3\n";
+    let (before, after) = (format!("{one}{two}{three}"), format!("{two}{one}{three}"));
+    let rounds: [(Edits, &str); 2] = [
+        (&[(&before, &after)], "b set computed 3"),
+        (
+            &[
+                ("    one: String", "    uno: String"),
+                ("with Work { one:", "with Work { uno:"),
+                ("{Work.one}", "{Work.uno}"),
+            ],
+            "b set computed 3",
+        ),
+    ];
+    each_reloaded("live_context_order", source, "a set computed 3", &rounds);
+}
+
 /// Code taken as a value: closures and a function by its name.
 const TAKEN: &str = r#"import std.console
 

@@ -15660,6 +15660,25 @@ Which version of a function a frame runs is told by the code it is in, the
 program's or that of one of its patches. By its line alone, a version that no
 frame ran any more refused a reload that nothing else did.
 
+## The contexts of a live build keep their numbers
+
+A program finds the value of a context by its number, and a `with` keeps
+which fields it set by theirs. The compiler counts both in the order of the
+code, so an edit that put a context or a field before another made the new
+code read one for the other. A live build keeps the numbers of its first
+build in its manifest, and what a reload adds comes after them. A field
+renamed keeps its number where its value is kept.
+
+A reload registers the contexts again, with the functions of the new code.
+An initial value that nobody has read yet is made by the new code, with its
+new shape, and one that was made stays, converted as any other. Refusing the
+reload was the other way out, but a context that nobody has read is no reason
+to start a program again.
+
+The value of a context that a reload adds is made as a task first reads it,
+and not as the reload is applied: its code would stop at its first statement,
+as the reload stops all code there.
+
 ## A constant is evaluated where it is declared, whatever it is inside
 
 A tuple, record, variant or collection is a constant when its parts are

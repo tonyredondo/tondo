@@ -363,6 +363,13 @@ fn apply(path: &str) -> Result<String, String> {
         });
     }
 
+    // Then what registers the contexts of the new code, if it has any.
+    let contexts_at = objects_at + 1 + objects * 7;
+    let contexts = match table as usize + (contexts_at + 1) * 8 <= base as usize + size {
+        true => read(contexts_at),
+        false => 0,
+    };
+
     for index in 0..identities {
         let (slot, address) = (read(5 + slots * 2 + index * 2), read(6 + slots * 2 + index * 2));
         if slot >= info.data_capacity {
@@ -391,6 +398,8 @@ fn apply(path: &str) -> Result<String, String> {
         before.push((slot, slot_at(slot).swap(address, Ordering::AcqRel)));
         USED.fetch_max(slot + 1, Ordering::AcqRel);
     }
+    let contexts = (contexts != 0)
+        .then(|| super::contexts::renew(unsafe { std::mem::transmute::<u64, super::compiled::Register>(contexts) }));
     // The conversions call the patch's code, through its slots: with every
     // task waiting at the barrier, nothing else does yet, and should one
     // value not convert, the slots lead back to the old code.
@@ -399,6 +408,9 @@ fn apply(path: &str) -> Result<String, String> {
         Err((why, object)) => {
             for (slot, address) in before {
                 slot_at(slot).store(address, Ordering::Release);
+            }
+            if let Some(before) = contexts {
+                super::contexts::go_back(before);
             }
             // Which of the patch's objects, as `tondo` may know why.
             let object = object.map_or("null".to_string(), |object| object.to_string());

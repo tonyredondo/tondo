@@ -203,16 +203,20 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 self.e.call_rt(Rt::PanicUnwind, &values)
             }
             Callee::Std(StdFn::ContextGet(index)) => {
+                let (index, _) = self.e.context_numbers(index, 0);
                 let index = self.e.fb.ins().iconst(types::I64, i64::from(index));
                 self.e.call_rt(Rt::ContextGet, &[index])
             }
             Callee::Std(StdFn::ContextField(index, field)) => {
+                let field = self.e.context_field(index, field);
+                let (index, _) = self.e.context_numbers(index, 0);
                 let index = self.e.fb.ins().iconst(types::I64, i64::from(index));
                 let field = self.e.fb.ins().iconst(types::I64, i64::from(field));
                 let location = self.location(self.span);
                 self.e.call_rt(Rt::ContextField, &[index, field, location])
             }
             Callee::Std(StdFn::ContextSet(index, fields)) => {
+                let (index, fields) = self.e.context_numbers(index, fields);
                 let index = self.e.fb.ins().iconst(types::I64, i64::from(index));
                 let fields = self.e.fb.ins().iconst(types::I64, fields as i64);
                 // Where it is, for the tools that show which `with` set a

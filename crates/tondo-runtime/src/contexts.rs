@@ -30,9 +30,9 @@ struct Entry {
     name: String,
     show: Option<Show>,
     computed: Vec<Arc<Computed>>,
-    /// For a context with computed fields, each field's name, offset and
-    /// show, for the tools.
-    fields: Vec<(String, usize, Option<Show>)>,
+    /// For a context with computed fields, or in a live build, each field's
+    /// number, name, offset and show, for the tools.
+    fields: Vec<(usize, String, usize, Option<Show>)>,
 }
 
 /// A field whose initial value is computed (language 11.16): the function
@@ -42,7 +42,8 @@ struct Computed {
     field: usize,
     maker: Maker,
     name: String,
-    state: Mutex<State>,
+    /// Shared with that of the same field as a patch registers it again.
+    state: Arc<Mutex<State>>,
 }
 
 enum State {
@@ -70,46 +71,47 @@ impl Computed {
 
     /// The `Ref` that holds the value, which the first read computes while
     /// the others wait; none if computing it failed, panicked or was
-    /// cancelled, which the next read tries again.
-    fn value(&self, location: *const Str) -> Option<*mut RefHeader> {
+    /// cancelled, which the next read tries again. `Err` once the wait for
+    /// another task ends: a patch may have registered the field again
+    /// meanwhile, with another maker.
+    fn value(&self, location: *const Str) -> Result<Option<*mut RefHeader>, Waited> {
         use crate::tasks::{CANCELLED, INITIAL, Wait, blocked_in, current_id, deliver_all};
         let me = current_id();
-        loop {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            match &mut *state {
-                State::Done(made) => return Some(*made),
-                State::Computing { task, .. } if *task == me => {
-                    drop(state);
-                    let message = format!("the initial value of `{}` reads itself while it is computed", self.name);
-                    super::raise(8, &message, location);
-                    return None;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        match &mut *state {
+            State::Done(made) => Ok(Some(*made)),
+            State::Computing { task, .. } if *task == me => {
+                drop(state);
+                let message = format!("the initial value of `{}` reads itself while it is computed", self.name);
+                super::raise(8, &message, location);
+                Ok(None)
+            }
+            State::Computing { waiting, .. } => {
+                let wait = Wait::new();
+                waiting.push(wait.clone());
+                drop(state);
+                let field = self as *const Computed as usize;
+                if blocked_in(INITIAL, field, || wait.block_on_task()) != CANCELLED {
+                    return Err(Waited);
                 }
-                State::Computing { waiting, .. } => {
-                    let wait = Wait::new();
-                    waiting.push(wait.clone());
-                    drop(state);
-                    let field = self as *const Computed as usize;
-                    if blocked_in(INITIAL, field, || wait.block_on_task()) == CANCELLED {
-                        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                        if let State::Computing { waiting, .. } = &mut *state {
-                            waiting.retain(|other| !Arc::ptr_eq(other, &wait));
-                        }
-                        drop(state);
-                        super::panics::start_noted();
-                        return None;
-                    }
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let State::Computing { waiting, .. } = &mut *state {
+                    waiting.retain(|other| !Arc::ptr_eq(other, &wait));
                 }
-                State::Pending => {
-                    *state = State::Computing { task: me, waiting: Vec::new() };
-                    drop(state);
-                    let made = unsafe { self.maker.call(std::ptr::null()) };
-                    let after = if made.is_null() { State::Pending } else { State::Done(made) };
-                    let before = std::mem::replace(&mut *self.state.lock().unwrap_or_else(|e| e.into_inner()), after);
-                    if let State::Computing { waiting, .. } = before {
-                        deliver_all(waiting.iter().filter_map(|wait| wait.claim(0)));
-                    }
-                    return (!made.is_null()).then_some(made);
+                drop(state);
+                super::panics::start_noted();
+                Ok(None)
+            }
+            State::Pending => {
+                *state = State::Computing { task: me, waiting: Vec::new() };
+                drop(state);
+                let made = unsafe { self.maker.call(std::ptr::null()) };
+                let after = if made.is_null() { State::Pending } else { State::Done(made) };
+                let before = std::mem::replace(&mut *self.state.lock().unwrap_or_else(|e| e.into_inner()), after);
+                if let State::Computing { waiting, .. } = before {
+                    deliver_all(waiting.iter().filter_map(|wait| wait.claim(0)));
                 }
+                Ok((!made.is_null()).then_some(made))
             }
         }
     }
@@ -119,7 +121,8 @@ impl Computed {
 /// it is blocked on (`INITIAL`), and the task that computes it, where its
 /// state is free to read: a dump of a crash waits for no lock.
 pub(crate) fn computing(object: usize) -> (&'static str, Option<u64>) {
-    // The fields of a program's contexts live as long as it does.
+    // The fields of a program's contexts live as long as it does, those that
+    // a patch registered again too.
     let computed = unsafe { &*(object as *const Computed) };
     let task = computed.state.try_lock().ok().and_then(|state| match &*state {
         State::Computing { task, .. } => Some(*task),
@@ -127,6 +130,9 @@ pub(crate) fn computing(object: usize) -> (&'static str, Option<u64>) {
     });
     (&computed.name, task)
 }
+
+/// A read of a computed field waited for the task that computed it.
+struct Waited;
 
 /// A `with` that changed fields of a context, for the tools (toolchain
 /// 7.5, 7.6): where it is, which fields, by a bit each, the task that ran
@@ -138,12 +144,22 @@ pub(crate) struct Origin {
     previous: Option<Arc<Origin>>,
 }
 
-/// The contexts the program registers as it starts, by index, and once it
-/// registered them all, the list that is read.
+/// The contexts the program registers as it starts, and each patch of a live
+/// build again, by index.
 static REGISTERED: Mutex<Vec<Option<Entry>>> = Mutex::new(Vec::new());
-static ENTRIES: OnceLock<Vec<Entry>> = OnceLock::new();
+/// What tasks read of them, made once they are all registered. A patch puts
+/// another in its place, and leaves the one before to those that read it.
+static REGISTRY: AtomicPtr<Registry> = AtomicPtr::new(std::ptr::null_mut());
+
+struct Registry {
+    entries: Vec<Entry>,
+    /// Whether a context has fields marked `@label`.
+    labelled: bool,
+}
+
 /// The table of the initial values, made when a task first reads one;
-/// it lives as long as the program.
+/// it lives as long as the program. Once a patch adds contexts, the first
+/// that reads one of them puts another in its place, with theirs too.
 static ROOT: AtomicPtr<Table> = AtomicPtr::new(std::ptr::null_mut());
 
 pub(crate) struct Table {
@@ -172,20 +188,54 @@ impl Drop for Held {
     }
 }
 
-/// The contexts of the program: none until it registered them all, as a tool
-/// may look before.
-fn entries() -> &'static [Entry] {
-    ENTRIES.get().map_or(&[], Vec::as_slice)
+/// None until the program registered them all, as a tool may look before.
+fn registry() -> &'static Registry {
+    static NONE: Registry = Registry { entries: Vec::new(), labelled: false };
+    unsafe { REGISTRY.load(Ordering::Acquire).as_ref() }.unwrap_or(&NONE)
 }
 
 /// The program registered every context it has, before any of its code reads
 /// one.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_contexts_registered() {
+    // A library registers them again as it starts again: the first stay. A
+    // patch's are put in their place by `renew`.
+    if REGISTRY.load(Ordering::Acquire).is_null() {
+        REGISTRY.store(gathered(), Ordering::Release);
+    }
+}
+
+fn gathered() -> *mut Registry {
     let registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
-    let all = registered.iter().map(|entry| entry.clone().expect("every context is registered")).collect();
-    // A library registers them again as it starts again: the first stay.
-    let _ = ENTRIES.set(all);
+    let entries: Vec<Entry> =
+        registered.iter().map(|entry| entry.clone().expect("every context is registered")).collect();
+    let labelled = entries.iter().any(|entry| entry.label.is_some());
+    Box::into_raw(Box::new(Registry { entries, labelled }))
+}
+
+fn entries() -> &'static [Entry] {
+    &registry().entries
+}
+
+/// The contexts before a patch registered its own, for one that is not
+/// applied.
+pub(crate) struct Before(&'static Registry);
+
+/// A patch registers the contexts of the new code (toolchain 7.10), with the
+/// program stopped: the initial values not made yet are the new code's to
+/// make, and those made stay. None is made here, where the code that makes
+/// one would stop at its first statement as any other.
+pub(crate) fn renew(register: super::compiled::Register) -> Before {
+    let before = Before(registry());
+    unsafe { register.call() };
+    REGISTRY.store(gathered(), Ordering::Release);
+    before
+}
+
+/// The patch is not applied: its contexts are not the program's.
+pub(crate) fn go_back(Before(registry): Before) {
+    *REGISTERED.lock().unwrap_or_else(|e| e.into_inner()) = registry.entries.iter().cloned().map(Some).collect();
+    REGISTRY.store(std::ptr::from_ref(registry).cast_mut(), Ordering::Release);
 }
 
 /// Each context's maker and the release of its record, as the program
@@ -210,24 +260,35 @@ pub unsafe extern "C" fn tondo_rt_context_register(
         Some(Entry { maker, release, log, label, name, show, computed: Vec::new(), fields: Vec::new() });
 }
 
-/// A field of a context with computed fields, as the tools show it: its
-/// offset in the record, how it shows, and its name.
+/// A field of a context with computed fields, or in a live build, as the
+/// tools show it: its number, its offset in the record, how it shows, and its
+/// name.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tondo_rt_context_shows(index: usize, offset: usize, show: Option<Show>, name: *const Str) {
+pub unsafe extern "C" fn tondo_rt_context_shows(
+    index: usize,
+    field: usize,
+    offset: usize,
+    show: Option<Show>,
+    name: *const Str,
+) {
     let name = String::from_utf8_lossy(unsafe { super::str_bytes(&name) }).into_owned();
     let mut registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
     let entry = registered[index].as_mut().expect("the context is registered first");
-    entry.fields.push((name, offset, show));
+    entry.fields.push((field, name, offset, show));
 }
 
 /// A field of the context at `index` whose initial value is computed, and
-/// the function that computes it, as the program starts.
+/// the function that computes it, as the program starts. One a patch
+/// registers again has the value it had, if a task computed it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_context_computed(index: usize, field: usize, maker: Maker, name: *const Str) {
     let name = String::from_utf8_lossy(unsafe { super::str_bytes(&name) }).into_owned();
     let mut registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
     let entry = registered[index].as_mut().expect("the context is registered first");
-    entry.computed.push(Arc::new(Computed { field, maker, name, state: Mutex::new(State::Pending) }));
+    let before = unsafe { REGISTRY.load(Ordering::Acquire).as_ref() };
+    let before = before.and_then(|registry| registry.entries.get(index)?.computed.iter().find(|c| c.field == field));
+    let state = before.map_or_else(|| Arc::new(Mutex::new(State::Pending)), |computed| computed.state.clone());
+    entry.computed.push(Arc::new(Computed { field, maker, name, state }));
 }
 
 /// A context of a task, as the tools show it.
@@ -262,10 +323,10 @@ pub(crate) unsafe fn described(task: *mut crate::tasks::Task) -> Vec<Described> 
     let mut out = Vec::new();
     for (index, entry) in entries().iter().enumerate() {
         let Some(show) = entry.show else { continue };
-        let slot = unsafe { (&(*table).slots)[index] };
+        let slot = unsafe { slot(table, index) };
         if !entry.fields.is_empty() {
-            let set = unsafe { (&(*table).set)[index] };
-            let origin = unsafe { (&(*table).origins)[index].clone() };
+            let set = unsafe { set(table, index) };
+            let origin = unsafe { &*table }.origins.get(index).cloned().flatten();
             out.push(Described {
                 name: entry.name.clone(),
                 fields: unsafe { fields(entry, slot, set, origin, task.id) },
@@ -278,7 +339,7 @@ pub(crate) unsafe fn described(task: *mut crate::tasks::Task) -> Vec<Described> 
         let whole = String::from_utf8_lossy(unsafe { super::str_bytes(&text) }).into_owned();
         unsafe { super::tondo_rt_str_release(text) };
         let parsed = super::shown::parse(&whole);
-        let origin = unsafe { (&(*table).origins)[index].clone() };
+        let origin = unsafe { &*table }.origins.get(index).cloned().flatten();
         let fields = parsed
             .parts
             .iter()
@@ -304,9 +365,9 @@ pub(crate) unsafe fn described(task: *mut crate::tasks::Task) -> Vec<Described> 
 /// computed, if it was.
 unsafe fn fields(entry: &Entry, slot: *mut RefHeader, set: u64, origin: Option<Arc<Origin>>, task: u64) -> Vec<Field> {
     let mut out = Vec::new();
-    for (at, (name, offset, show)) in entry.fields.iter().enumerate() {
-        let bit = 1u64 << at.min(63);
-        let holder = match entry.computed.iter().find(|c| c.field == at) {
+    for (at, name, offset, show) in &entry.fields {
+        let bit = 1u64 << at.min(&63);
+        let holder = match entry.computed.iter().find(|c| c.field == *at) {
             Some(computed) if set & bit == 0 => computed.done(),
             _ => Some(slot),
         };
@@ -377,12 +438,6 @@ pub extern "C" fn tondo_rt_context_logged(region: *mut crate::regions::Region) -
     crate::strings::str_in(region, &text)
 }
 
-/// Whether a context has fields marked `@label`.
-fn labelled() -> bool {
-    static LABELLED: OnceLock<bool> = OnceLock::new();
-    *LABELLED.get_or_init(|| entries().iter().any(|entry| entry.label.is_some()))
-}
-
 /// The labels the running task's contexts give (`std.profile`).
 pub(crate) fn labels() -> Vec<(String, String)> {
     let Some(held) = current() else { return Vec::new() };
@@ -397,17 +452,67 @@ fn root() -> *mut Table {
     if !root.is_null() {
         return root;
     }
-    let slots = entries().iter().map(|entry| unsafe { entry.maker.call(std::ptr::null()) }).collect();
-    let origins = vec![None; entries().len()];
-    let set = vec![0; entries().len()];
-    let made = Box::into_raw(Box::new(Table { count: AtomicUsize::new(1), slots, set, labels: Vec::new(), origins }));
-    match ROOT.compare_exchange(std::ptr::null_mut(), made, Ordering::AcqRel, Ordering::Acquire) {
-        Ok(_) => made,
-        Err(other) => {
-            unsafe { free(made) };
-            other
-        }
+    with_all(std::ptr::null_mut())
+}
+
+/// The table of the initial values, with that of the context at `index`,
+/// which a patch may have added once the table was made.
+fn root_with(index: usize) -> *mut Table {
+    let mut table = root();
+    while index >= unsafe { (*table).slots.len() } {
+        table = with_all(table);
     }
+    table
+}
+
+/// Puts in the place of the initial values' table `from`, or of none, one
+/// with the same values and those of the contexts it has not.
+#[cold]
+fn with_all(from: *mut Table) -> *mut Table {
+    let had = unsafe { from.as_ref() }.map_or(&[][..], |table| &table.slots);
+    loop {
+        let registry = registry();
+        let added = registry.entries[had.len()..].iter().map(|entry| unsafe { entry.maker.call(std::ptr::null()) });
+        let slots: Vec<*mut RefHeader> = had.iter().copied().chain(added).collect();
+        // A reload meanwhile, as the code that makes a value stops for one:
+        // the new code makes them all, and what the old one made stays, as
+        // which of its layouts each has is not known.
+        if !std::ptr::eq(registry, self::registry()) {
+            continue;
+        }
+        let made = initial(slots);
+        return match ROOT.compare_exchange(from, made, Ordering::AcqRel, Ordering::Acquire) {
+            // The table before stays too: other tasks may be reading it.
+            Ok(_) => made,
+            Err(other) => {
+                let lost = unsafe { Box::from_raw(made) };
+                for (slot, entry) in lost.slots.iter().zip(&registry.entries).skip(had.len()) {
+                    unsafe { super::tondo_rt_ref_release(*slot, entry.release) };
+                }
+                other
+            }
+        };
+    }
+}
+
+/// A table of initial values, which no `with` changed.
+fn initial(slots: Vec<*mut RefHeader>) -> *mut Table {
+    let (set, origins) = (vec![0; slots.len()], vec![None; slots.len()]);
+    Box::into_raw(Box::new(Table { count: AtomicUsize::new(1), slots, set, labels: Vec::new(), origins }))
+}
+
+/// The `Ref` of a context's value in a table: the initial one for a context
+/// that a patch added once the table was made.
+unsafe fn slot(table: *mut Table, index: usize) -> *mut RefHeader {
+    match unsafe { &*table }.slots.get(index) {
+        Some(&slot) => slot,
+        None => unsafe { (&(*root_with(index)).slots)[index] },
+    }
+}
+
+/// The fields of a context that a `with` set in a table.
+unsafe fn set(table: *mut Table, index: usize) -> u64 {
+    unsafe { &*table }.set.get(index).copied().unwrap_or(0)
 }
 
 fn current<'a>() -> Option<&'a mut Held> {
@@ -435,8 +540,7 @@ pub(crate) fn inherited() -> Held {
 /// holds while it runs.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_context_get(index: usize) -> *mut RefHeader {
-    let table = table(current().map(|held| &*held));
-    unsafe { (&(*table).slots)[index] }
+    unsafe { slot(table(current().map(|held| &*held)), index) }
 }
 
 /// The `Ref` that holds `field` of a context where the task runs, a field
@@ -446,12 +550,16 @@ pub extern "C" fn tondo_rt_context_get(index: usize) -> *mut RefHeader {
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_context_field(index: usize, field: usize, location: *const Str) -> *mut RefHeader {
     let table = table(current().map(|held| &*held));
-    let slot = unsafe { (&(*table).slots)[index] };
-    if unsafe { (&(*table).set)[index] } & 1 << field.min(63) != 0 {
+    let slot = unsafe { slot(table, index) };
+    if unsafe { set(table, index) } & 1 << field.min(63) != 0 {
         return slot;
     }
-    let computed = entries()[index].computed.iter().find(|c| c.field == field);
-    computed.and_then(|c| c.value(location)).unwrap_or(slot)
+    loop {
+        let Some(computed) = entries()[index].computed.iter().find(|c| c.field == field) else { return slot };
+        if let Ok(made) = computed.value(location) {
+            return made.unwrap_or(slot);
+        }
+    }
 }
 
 /// A `with` at `at`, which changes `fields`, a bit each: the task's table
@@ -467,20 +575,25 @@ pub unsafe extern "C" fn tondo_rt_context_set(
     let Some(held) = current() else { return std::ptr::null_mut() };
     let base = table(Some(held));
     let mut slots = unsafe { (*base).slots.clone() };
+    let (mut set, mut origins) = unsafe { ((*base).set.clone(), (*base).origins.clone()) };
+    // The contexts a patch added once the table was made.
+    if index >= slots.len() {
+        slots.extend_from_slice(unsafe { &(&(*root_with(index)).slots)[slots.len()..] });
+        set.resize(slots.len(), 0);
+        origins.resize(slots.len(), None);
+    }
     slots[index] = value;
     for &slot in &slots {
         unsafe { (*slot).rc.fetch_add(1, Ordering::Relaxed) };
     }
-    let mut set = unsafe { (*base).set.clone() };
     set[index] |= fields;
-    let mut origins = unsafe { (*base).origins.clone() };
     let at = String::from_utf8_lossy(unsafe { super::str_bytes(&at) }).into_owned();
     let previous = origins[index].take();
     origins[index] = Some(Arc::new(Origin { at, fields, task: super::tasks::current_id(), previous }));
     let made = Box::into_raw(Box::new(Table { count: AtomicUsize::new(1), slots, set, labels: Vec::new(), origins }));
     let saved = std::mem::replace(&mut held.0, made);
     // Its labels, which the new values give.
-    if labelled() {
+    if registry().labelled {
         let labels = shown(true);
         unsafe { (*made).labels = labels };
         super::labels::refresh();
@@ -494,7 +607,7 @@ pub unsafe extern "C" fn tondo_rt_context_restore(saved: *mut Table) {
     let Some(held) = current() else { return };
     let ended = std::mem::replace(&mut held.0, saved);
     unsafe { release(ended) };
-    if labelled() {
+    if registry().labelled {
         super::labels::refresh();
     }
 }
@@ -524,7 +637,7 @@ pub unsafe extern "C" fn tondo_rt_contexts_activate(object: *mut super::native::
         unsafe { (*table).count.fetch_add(1, Ordering::Relaxed) };
     }
     let saved = std::mem::replace(&mut held.0, table);
-    if labelled() {
+    if registry().labelled {
         super::labels::refresh();
     }
     saved
@@ -620,8 +733,8 @@ pub(crate) fn end() {
     if !root.is_null() {
         unsafe { free(root) };
     }
-    let Some(entries) = ENTRIES.get() else { return };
-    for entry in entries {
+    let Some(registry) = (unsafe { REGISTRY.load(Ordering::Acquire).as_ref() }) else { return };
+    for entry in &registry.entries {
         for computed in &entry.computed {
             let mut state = computed.state.lock().unwrap_or_else(|e| e.into_inner());
             if let State::Done(made) = std::mem::replace(&mut *state, State::Pending) {

@@ -147,6 +147,19 @@ impl Make {
     }
 }
 
+/// Registers the contexts of a patch's code.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub struct Register(unsafe extern "C" fn());
+
+impl Register {
+    #[inline(never)]
+    pub unsafe fn call(self) {
+        entered();
+        unsafe { (self.0)() }
+    }
+}
+
 /// Runs a program's `main` from its code's address, and gives its status.
 #[inline(never)]
 pub unsafe fn main(code: usize) -> i32 {

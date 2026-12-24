@@ -53,6 +53,57 @@ pub struct Build {
     /// For a patch: the entries its functions need, which a compilation
     /// finds out and the next one writes.
     pub catch_ups: CatchUps,
+    /// The contexts, each by its number in the program's tables.
+    pub contexts: Vec<Context>,
+}
+
+/// A context of a live build: its name, and the name and the type of each of
+/// its fields, by the field's number in the program's tables; one that is
+/// gone has no name.
+pub type Context = (String, Vec<(String, String)>);
+
+/// A context by its record.
+pub(crate) fn context(types: &crate::types::Types, record: crate::types::Ty) -> Context {
+    let crate::types::TyKind::Adt(id) = *types.kind(record) else { unreachable!("a context is a record") };
+    let crate::types::AdtKind::Record(fields) = &types.adt(id).kind else { unreachable!("a context is a record") };
+    let fields = fields.iter().map(|field| (field.name.clone(), types.display(field.ty))).collect();
+    (adt_name(types, id), fields)
+}
+
+/// The numbers of the contexts `now` and of their fields, among those `known`,
+/// which gets the ones it has not: a program's tables and the fields a `with`
+/// set in them go by them, so that a patch keeps each one's. As many fields
+/// gone as new, of the same types, are those fields renamed, as the values
+/// alive are converted.
+pub(crate) fn numbered(known: &mut Vec<Context>, now: Vec<Context>) -> Vec<(u32, Vec<u32>)> {
+    let mut numbers = Vec::new();
+    for (context, has) in now {
+        let at = known.iter().position(|(other, _)| *other == context).unwrap_or_else(|| {
+            known.push((context, Vec::new()));
+            known.len() - 1
+        });
+        let fields = &mut known[at].1;
+        let gone: Vec<usize> = (0..fields.len())
+            .filter(|&i| !fields[i].0.is_empty() && !has.iter().any(|(name, _)| *name == fields[i].0))
+            .collect();
+        let new: Vec<&(String, String)> =
+            has.iter().filter(|(name, _)| !fields.iter().any(|(known, _)| known == name)).collect();
+        let renamed = gone.len() == new.len() && gone.iter().zip(&new).all(|(&i, new)| fields[i].1 == new.1);
+        for (at, &index) in gone.iter().enumerate() {
+            fields[index].0 = if renamed { new[at].0.clone() } else { String::new() };
+        }
+        let mut places = Vec::new();
+        for (name, ty) in has {
+            let place = fields.iter().position(|(known, _)| *known == name).unwrap_or(fields.len());
+            match fields.get_mut(place) {
+                Some(field) => field.1 = ty,
+                None => fields.push((name, ty)),
+            }
+            places.push(place as u32);
+        }
+        numbers.push((at as u32, places));
+    }
+    numbers
 }
 
 /// The entries of each point: the statements each runs, by their points. A
@@ -167,6 +218,7 @@ impl Build {
             migrations: Vec::new(),
             objects: Vec::new(),
             catch_ups: CatchUps::new(),
+            contexts: Vec::new(),
         }
     }
 }
@@ -628,6 +680,7 @@ fn save(
         "holds": build.holds,
         "points": build.points,
         "older": build.older,
+        "contexts": build.contexts,
         "structures": build.structures,
     });
     let file = match process {
@@ -991,6 +1044,12 @@ fn patch(
         .collect();
     let known: HashMap<String, u64> = serde_json::from_value(manifest["code"].clone()).unwrap_or_default();
     let (runtime, c, data) = (strings("runtime"), strings("c"), strings("data"));
+    let mut contexts: Vec<Context> = serde_json::from_value(manifest["contexts"].clone()).unwrap_or_default();
+    for (name, _) in &mut contexts {
+        if let Some(now) = renamed.get(name) {
+            *name = now.clone();
+        }
+    }
     let mut build = Build {
         id: id.clone(),
         slots: serde_json::from_value(manifest["slots"].clone()).unwrap_or_default(),
@@ -1012,6 +1071,7 @@ fn patch(
         migrations: Vec::new(),
         objects: Vec::new(),
         catch_ups: CatchUps::new(),
+        contexts,
     };
     // The values of the old types frames hold convert as the frames move,
     // with the parameters of those that move to a function of another
