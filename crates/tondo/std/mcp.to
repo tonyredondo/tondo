@@ -99,6 +99,8 @@ pub fn serve[T: __reflect.Reflect + Send](
     let state = served(server, name, version)
     let protocol = __console.stdout()
     __console.setOutput(__console.stderr())
+    // Also when its task is cancelled, as the program may go on.
+    defer __console.setOutput(protocol)
     let out = __sync.Mutex(Output { writer: protocol, failure: none })
     var group = Group[Unit]()
     for {
@@ -111,7 +113,6 @@ pub fn serve[T: __reflect.Reflect + Send](
         }
     }
     _ = group.wait()
-    __console.setOutput(protocol)
     match out.get().failure {
         some(message) => fail McpError { message }
         none => {}

@@ -435,10 +435,13 @@ fn asked(peer: Peer, method: Int, input: Array[Byte]): (Int, Array[Byte]) ! Erro
         _ = peer.waiting.insert(id, send)
         receive
     }
+    // However it ends, also when it is cancelled: nobody waits for it then.
+    defer {
+        _ = peer.waiting.remove(id)
+    }
     let request = triple(id, method, input)
     let written = peer.input.update(writer => framed(writer, request))
     if written.isErr() {
-        _ = peer.waiting.remove(id)
         fail Error.Closed
     }
     let given = select {
@@ -448,10 +451,7 @@ fn asked(peer: Peer, method: Int, input: Array[Byte]): (Int, Array[Byte]) ! Erro
     }
     match given {
         some(answer) => answer
-        none => {
-            _ = peer.waiting.remove(id)
-            fail Error.Closed
-        }
+        none => fail Error.Closed
     }
 }
 

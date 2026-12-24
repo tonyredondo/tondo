@@ -1,0 +1,28 @@
+// The console that `mcp.serve` took for its protocol is the program's again
+// also when a cancel ends the read it waits in.
+import std.console
+import std.io
+import std.mcp
+
+pub type Tools = {}
+
+pub fn Tools.nothing(self): String {
+    "nothing"
+}
+
+fn serves() {
+    _ = mcp.serve(Tools {})
+}
+
+fn main() {
+    let (input, read) = io.pipe(capacity: 1)
+    console.setInput(read)
+    let serving = spawn serves()
+    // The second waits until the server has read the first.
+    _ = input.write("\n")
+    _ = input.write("\n")
+    serving.cancel()
+    console.println("the console is the program's")
+}
+
+// expect-stdout: the console is the program's
