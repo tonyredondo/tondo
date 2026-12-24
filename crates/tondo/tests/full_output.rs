@@ -35,12 +35,13 @@ fn full() -> (std::io::PipeReader, std::io::PipeWriter, usize) {
     (reader, writer, held)
 }
 
-fn built(name: &str, source: &str) -> PathBuf {
+fn built(name: &str, source: &str, options: &[&str]) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("full.to"), source).unwrap();
     let built = common::command(env!("CARGO_BIN_EXE_tondo"))
         .args(["build", "full.to", "--output", "full"])
+        .args(options)
         .current_dir(&dir)
         .output()
         .unwrap();
@@ -105,20 +106,21 @@ fn collections(pid: &str) -> i64 {
     all.iter().find(|c| c["name"] == "collector.collections").unwrap()["value"].as_i64().unwrap()
 }
 
-/// The tasks of the program `pid` in `waits`, when it has `count` of them and
-/// the world stood still for the dump.
-fn standing(pid: &str, count: usize, dump: &str) -> Option<()> {
+/// Whether the world stood still for a dump of the program `pid`, which has
+/// `count` tasks in `waits`, if a number is given.
+fn standing(pid: &str, count: impl Into<Option<usize>>, dump: &str) -> Option<()> {
     let output = common::command(env!("CARGO_BIN_EXE_tondo")).args(["dump", pid, "--output", dump]).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let whole: Value = serde_json::from_slice(&std::fs::read(dump).unwrap()).unwrap();
     let tasks = asked(&["dump", "read", dump, "tasks", "--json"]).unwrap();
     let there = tasks["tasks"].as_array().unwrap().iter().filter(|task| task["stack"].to_string().contains("waits"));
-    (whole["stopped"] == true && there.count() == count).then_some(())
+    let there = there.count();
+    (whole["stopped"] == true && count.into().is_none_or(|count| there == count)).then_some(())
 }
 
 #[test]
 fn a_task_that_waits_for_the_outputs_reader_holds_nothing_up() {
-    let dir = &built("full-output-waits", WAITS);
+    let dir = &built("full-output-waits", WAITS, &[]);
     std::thread::scope(|scope| {
         for how in ["flush", "two", "error", "read", "exit"] {
             scope.spawn(move || {
@@ -218,7 +220,7 @@ fn errors(child: &mut Child) -> std::sync::mpsc::Receiver<String> {
 
 #[test]
 fn a_crash_is_told_while_nobody_reads_the_output() {
-    let dir = &built("full-output-crashes", CRASHES);
+    let dir = &built("full-output-crashes", CRASHES, &[]);
     std::thread::scope(|scope| {
         for (how, says, status) in [
             ("panic", "panic[P0001]", Some(101)),
@@ -271,7 +273,7 @@ fn a_crash_is_told_while_nobody_reads_the_output() {
 fn errors_keep_their_place_in_an_output_they_share() {
     let source = "import std.console\n\nfn main() {\n    for n in 0..60 {\n        \
                   console.println(\"output {n} {\"o\".repeat(6000)}\")\n        console.eprintln(\"error {n}\")\n    }\n}\n";
-    let dir = built("full-output-shared", source);
+    let dir = built("full-output-shared", source, &[]);
     let (mut reader, writer) = std::io::pipe().unwrap();
     let [output, errors] = [writer.try_clone().unwrap(), writer.try_clone().unwrap()];
     let child = common::command(dir.join("full")).stdout(output).stderr(errors).spawn().unwrap();
@@ -291,4 +293,67 @@ fn errors_keep_their_place_in_an_output_they_share() {
     let whole = (0..60).map(|n| format!("output {n} whole\nerror {n}\n")).collect::<String>();
     assert!(read == whole, "{} lines, {read:.2000}", read.lines().count());
     assert!(common::ended(child, "a program that writes to one pipe").status.success());
+}
+
+/// Two tasks that print over a full pipe, and make cycles between lines.
+const PRINTS: &str = r#"import std.console
+import std.sync
+
+type Node = { next: sync.Mutex[Ref[Node]?] }
+
+fn prints(name: String) {
+    let rest = "-".repeat(2000)
+    for turn in 0..60 {
+        for _ in 0..1000 {
+            let node = Ref(Node { next: sync.Mutex(none) })
+            node.value.next.set(node)
+        }
+        console.println("{name} {turn} {rest}")
+    }
+}
+
+fn main() {
+    let other = spawn prints("other")
+    prints("main")
+    other.wait()
+}
+"#;
+
+/// A recorded run has one turn, which a thread that prints keeps as it waits
+/// for the reader, and as it waits there for the end of a stop: the run is
+/// dumped and collects all the same, and its replay prints what it did.
+#[test]
+fn a_recorded_run_that_prints_is_dumped_and_collects() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = &built("full-output-recorded", PRINTS, &["--debug"]);
+    let _ = std::fs::remove_file(dir.join("calls"));
+    let run = |how: &str| {
+        let mut run = common::command(dir.join("full"));
+        run.env(how, dir.join("calls")).env("TONDO_RT_SCHEDULE", "1eef").current_dir(dir).stderr(Stdio::null());
+        run
+    };
+    let (mut reader, writer, held) = full();
+    let program = Started::new(run("TONDO_RT_RECORD").env("TONDO_DIAGNOSTICS", "1").stdout(writer).spawn().unwrap());
+    let pid = &program.id().to_string();
+    until("the program's answer", || asked(&["counters", pid, "--count", "1", "--json"]).ok().map(drop));
+    let dump = dir.join("recorded.dump.json");
+    let stops = || standing(pid, None, dump.to_str().unwrap());
+    until("a dump as it waits for the reader", stops);
+    // Half of what it prints: it goes on, and waits again.
+    let mut read = vec![0; held + 60 * 2000];
+    reader.read_exact(&mut read).unwrap();
+    until("a dump once somebody read", stops);
+    until("a collection", || (collections(pid) > 0).then_some(()));
+    reader.read_to_end(&mut read).unwrap();
+    assert_eq!(common::ended(program.take(), "a recorded run").status.code(), Some(0));
+    let again = common::ended(run("TONDO_RT_REPLAY").stdout(Stdio::piped()).spawn().unwrap(), "its replay");
+    assert_eq!(again.status.code(), Some(0));
+    assert!(
+        again.stdout == read[held..],
+        "it printed {} bytes, and its replay {}",
+        read.len() - held,
+        again.stdout.len()
+    );
 }
