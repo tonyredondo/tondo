@@ -815,8 +815,10 @@ pub extern "C" fn tondo_rt_unwinding() -> u8 {
 /// that then gives back nothing: the unwinding to the `within` or the
 /// `recover` starts here, as the check after the call would start it, so
 /// that check delivers it at once and the code after the call does not run
-/// (language 11.15). A task's own cancellation needs nothing, as the check
-/// after a call that waits ends it. A cleanup may give its waits a
+/// (language 11.15). A task's own cancellation marks the task: the check
+/// after a call that only gives something out asks for it
+/// (`tondo_rt_cancelled_in_wait`), and the one after the others ends the task
+/// without it. A `defer` was marked as its wait ended (`cuts`). A cleanup may give its waits a
 /// deadline even while a cancellation or a panic waits for it to end.
 pub(crate) fn start_noted() {
     let Some(task) = task() else { return };
@@ -830,6 +832,9 @@ pub(crate) fn start_noted() {
     }
     // Under grace, a cancellation ends no wait: a panic did.
     if task.grace.is_none() && crate::tasks::cancelled_itself() {
+        if task.deferring == 0 {
+            task.cut |= 1;
+        }
         return;
     }
     tondo_rt_unwinding();

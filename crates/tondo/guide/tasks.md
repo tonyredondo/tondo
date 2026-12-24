@@ -67,7 +67,12 @@ fn main() {
 - `job.cancel()` stops a task at its next wait and runs its `defer`s, which
   still do what needs no wait, as taking a free lock or sending to a channel
   with room, so shared state stays right. A wait a `defer` needs ends at
-  once, and ends that `defer`.
+  once, and ends that `defer`. A call that brings something or takes a turn,
+  as a read, a receive, a send to a channel, an accept or a lock, stops the
+  task as it returns, also when it had nothing to wait for. One that only
+  writes outward, as a print, a log line, a write, a `flush` or a `close`,
+  stops it only when it had to wait and the cancel cut that wait, so a loop
+  that only writes needs a `tasks.checkpoint()`.
 - A loop that computes without waiting is not interrupted, by a cancel or by
   the deadline of a `within`: call `tasks.checkpoint()` in it
   (`import std.tasks`), which stops the task there as a wait would and

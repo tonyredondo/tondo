@@ -1233,15 +1233,24 @@ fn callees(isa: Isa, functions: &[Function]) -> HashMap<&str, Vec<&str>> {
     out
 }
 
-/// The functions whose calls may switch the task out of its thread. One
-/// that never returns makes none of its callers so, as they never go on
-/// after it, the runtime being built with `panic=abort`: the crash path,
-/// which shows the program's values, is called from wherever a thread or
-/// memory may run out.
+/// The functions whose calls may switch the task out of its thread.
 fn may_switch(
     functions: &[Function],
     callees: &HashMap<&str, Vec<&str>>,
     returning: &HashSet<String>,
+) -> HashSet<String> {
+    reaching(functions, callees, returning, switches)
+}
+
+/// The functions whose calls may reach one that `ends` says. One that never
+/// returns makes none of its callers so, as they never go on after it, the
+/// runtime being built with `panic=abort`: the crash path, which shows the
+/// program's values, is called from wherever a thread or memory may run out.
+fn reaching(
+    functions: &[Function],
+    callees: &HashMap<&str, Vec<&str>>,
+    returning: &HashSet<String>,
+    ends: fn(&str) -> bool,
 ) -> HashSet<String> {
     let mut callers: HashMap<&str, Vec<&str>> = HashMap::new();
     for (&caller, list) in callees {
@@ -1250,7 +1259,7 @@ fn may_switch(
         }
     }
     let mut seen: HashSet<String> = HashSet::new();
-    let mut work: Vec<&str> = functions.iter().filter(|f| switches(&f.name)).map(|f| f.name.as_str()).collect();
+    let mut work: Vec<&str> = functions.iter().filter(|f| ends(&f.name)).map(|f| f.name.as_str()).collect();
     while let Some(function) = work.pop() {
         if shown(function) == INTO || !seen.insert(function.to_string()) || !returning.contains(function) {
             continue;
@@ -1271,11 +1280,23 @@ fn path_to_switch(
     switching: &HashSet<String>,
     returning: &HashSet<String>,
 ) -> Vec<String> {
+    path_to(call, callees, switching, returning, switches)
+}
+
+/// The shortest way from `call` to a function that `ends` says, through those
+/// that reach one (`reaching`).
+fn path_to(
+    call: &str,
+    callees: &HashMap<&str, Vec<&str>>,
+    reaching: &HashSet<String>,
+    returning: &HashSet<String>,
+    ends: fn(&str) -> bool,
+) -> Vec<String> {
     let mut before: HashMap<&str, &str> = HashMap::new();
     let mut work: VecDeque<&str> = VecDeque::from([call]);
     let mut seen: HashSet<&str> = HashSet::from([call]);
     while let Some(function) = work.pop_front() {
-        if switches(function) {
+        if ends(function) {
             let mut path = vec![shown(function)];
             let mut at = function;
             while let Some(&from) = before.get(at) {
@@ -1286,7 +1307,7 @@ fn path_to_switch(
             return path;
         }
         for &next in callees.get(function).into_iter().flatten() {
-            if switching.contains(next) && returning.contains(next) && shown(next) != INTO && seen.insert(next) {
+            if reaching.contains(next) && returning.contains(next) && shown(next) != INTO && seen.insert(next) {
                 before.insert(next, function);
                 work.push_back(next);
             }
@@ -1857,20 +1878,113 @@ mod tests {
         }
     }
 
-    /// `hir::COMPUTING` says that the natives of those modules never wait, so
-    /// the code after a call of them lets go of nothing a cut wait gave. The
-    /// machine code of this `tondo`'s runtime, and of the others', says
-    /// whether it is true. A call through a table of functions is not
-    /// followed, as in `check`.
+    /// `hir::STOP_AT_EACH_CALL`, `hir::STOP_WHEN_CUT` and `StdFn::stops` name
+    /// the functions of the runtime after which a cancelled task stops, and
+    /// lets go of what a cut wait gave (language 11.15). The machine code of this `tondo`'s runtime, and of the
+    /// others', says which: those that reach a wait that a cancel ends, or code
+    /// of the program, which may hold one, or call through a pointer that may
+    /// wait, which is not followed (`indirect`). Which of the two lists a native
+    /// is in is its meaning, that no code says.
     #[test]
-    fn no_native_of_a_module_that_computes_may_switch() {
-        computing_natives_never_switch("this `tondo`", &crate::driver::runtime_archive().unwrap());
+    fn the_functions_a_cancel_ends_are_those_named() {
+        cancels_end_those_named("this `tondo`", &crate::driver::runtime_archive().unwrap());
         for (target, runtime) in others() {
-            computing_natives_never_switch(&target, &runtime);
+            cancels_end_those_named(&target, &runtime);
         }
     }
 
-    fn computing_natives_never_switch(target: &str, runtime: &[u8]) {
+    /// The one wait that a cancel ends (`tasks/waits.rs`), by the functions
+    /// that LLVM may leave of it.
+    const WAIT_ENDS: [&str; 2] =
+        ["tondo_runtime::tasks::waits::Wait::block", "tondo_runtime::tasks::waits::Wait::parked"];
+
+    fn wait_ends(raw: &str) -> bool {
+        WAIT_ENDS.contains(&shown(raw).replace(['<', '>'], "").as_str())
+    }
+
+    fn wait_or_program(raw: &str) -> bool {
+        let name = shown(raw);
+        let name = name.trim_start_matches('<');
+        wait_ends(raw) || name.starts_with(COMPILED) || name.starts_with(INDIRECT)
+    }
+
+    /// The functions of the runtime that are no native's and reach a wait that
+    /// a cancel ends, and whether compiled code looks for a cancel after them.
+    fn others_that_wait() -> Vec<(&'static str, bool)> {
+        use crate::hir::{IoFn, LockMode, ProcessFn, StdFn, Stops, TaskOp};
+        let stops = |function: StdFn| function.stops() != Stops::Never;
+        let io = |function| stops(StdFn::Io(function));
+        let process = |function| stops(StdFn::Process(function));
+        vec![
+            ("tondo_rt_sleep", stops(StdFn::TimeSleep)),
+            ("tondo_rt_clock_settle", stops(StdFn::ClockSettle)),
+            ("tondo_rt_clock_advance", stops(StdFn::ClockAdvance)),
+            ("tondo_rt_context_field", stops(StdFn::ContextField(0, 0))),
+            ("tondo_rt_console_read_line", stops(StdFn::ConsoleReadLine)),
+            ("tondo_rt_console_flush", stops(StdFn::ConsoleFlush)),
+            ("tondo_rt_console_print", stops(StdFn::ConsolePrint)),
+            ("tondo_rt_console_println", stops(StdFn::ConsolePrintln)),
+            ("tondo_rt_console_eprint", stops(StdFn::ConsoleEprint)),
+            ("tondo_rt_console_eprintln", stops(StdFn::ConsoleEprintln)),
+            ("tondo_rt_io_read_line", io(IoFn::ReadLine)),
+            ("tondo_rt_io_read", io(IoFn::Read)),
+            ("tondo_rt_io_read_text", io(IoFn::ReadText)),
+            ("tondo_rt_io_read_bytes", io(IoFn::ReadBytes)),
+            ("tondo_rt_io_write", io(IoFn::Write)),
+            ("tondo_rt_io_write_line", io(IoFn::WriteLine)),
+            ("tondo_rt_io_write_bytes", io(IoFn::WriteBytes)),
+            ("tondo_rt_io_flush", io(IoFn::Flush)),
+            ("tondo_rt_io_close", io(IoFn::Close)),
+            ("tondo_rt_process_run", process(ProcessFn::Status)),
+            ("tondo_rt_process_output", process(ProcessFn::Output)),
+            ("tondo_rt_process_wait", process(ProcessFn::Wait)),
+            ("tondo_rt_process_collect", process(ProcessFn::Collect(true))),
+            ("tondo_rt_process_exec", process(ProcessFn::Exec)),
+            ("tondo_rt_join_wait", TaskOp::Wait.waits()),
+            ("tondo_rt_join_wait_timeout", TaskOp::WaitTimeout.waits()),
+            ("tondo_rt_group_next", TaskOp::GroupNext.waits()),
+            ("tondo_rt_group_settle", TaskOp::GroupSettle.waits()),
+            ("tondo_rt_channel_send", TaskOp::Send.waits()),
+            ("tondo_rt_channel_offer", TaskOp::Offer.waits()),
+            ("tondo_rt_channel_receive", TaskOp::Receive.waits()),
+            ("tondo_rt_channel_receive_timeout", TaskOp::ReceiveTimeout.waits()),
+            ("tondo_rt_sync_lock", TaskOp::Lock(LockMode::Exclusive).waits()),
+            ("tondo_rt_sync_await", TaskOp::SyncAwait.waits()),
+            ("tondo_rt_semaphore_acquire", TaskOp::Acquire.waits()),
+            ("tondo_rt_barrier_wait", TaskOp::BarrierWait.waits()),
+            // `lower::statement_waits` names these.
+            ("tondo_rt_select", true),
+            ("tondo_rt_spawn", true),
+        ]
+    }
+
+    /// Those after which it does not look, each with why.
+    const NOT_CHECKED: &[(&str, &str)] = &[
+        ("tondo_rt_console_set", "what the stream it lets go of had pending"),
+        ("tondo_rt_fs_read", FILES),
+        ("tondo_rt_fs_read_line", FILES),
+        ("tondo_rt_fs_read_rest", FILES),
+        ("tondo_rt_fs_write", FILES),
+        ("tondo_rt_fs_write_bytes_to", FILES),
+        ("tondo_rt_fs_flush", FILES),
+        ("tondo_rt_fs_close", FILES),
+        ("tondo_rt_fs_lock", FILES),
+        ("tondo_rt_fs_try_lock", FILES),
+        ("tondo_rt_join_release", RELEASES),
+        ("tondo_rt_group_release", RELEASES),
+        ("tondo_rt_process_release", RELEASES),
+        ("tondo_rt_group_take", "the group settled first, so the task whose result it takes has ended"),
+        ("tondo_rt_process_start", "only the stages of a pipeline that did not start are waited for"),
+        ("tondo_rt_process_exit", "it does not come back"),
+        ("tondo_rt_main", "the program's `main` is a task of its own"),
+        ("tondo_rt_debug_line", "the debugger's stop"),
+        ("tondo_rt_panic_held", "the wait of a live build for new code"),
+        ("tondo_rt_test_members", "the tests' runner, which nothing cancels"),
+    ];
+    const FILES: &str = "a file waits on a thread of the host, which no cancel ends; its stream's code reaches both";
+    const RELEASES: &str = "a release ends what the task owned, and gives nothing";
+
+    fn cancels_end_those_named(target: &str, runtime: &[u8]) {
         let (isa, _, functions, _) = read(runtime).unwrap();
         let mut callees = callees(isa, &functions);
         // A panic may show the program's contexts, stop in the debugger or end
@@ -1881,25 +1995,51 @@ mod tests {
             assert!(callees.keys().any(|f| shown(f) == panics), "the runtime of {target} has no `{panics}`");
             callees.retain(|f, _| shown(f) != panics);
         }
+        assert!(callees.keys().any(|f| wait_ends(f)), "the runtime of {target} has no `Wait::block`");
         let returning = returning(isa, &functions);
-        let switching = may_switch(&functions, &callees, &returning);
+        let waiting = reaching(&functions, &callees, &returning, wait_or_program);
         let native = |name: &str| {
             let name = shown(name);
             crate::hir::NATIVES.iter().find(|n| n.symbol == name || n.symbol == name.trim_start_matches('_'))
         };
-        // The analysis sees the wait of one that is known to.
-        assert!(switching.iter().filter_map(|f| native(f)).any(|n| n.module == "json"), "{target}");
-        let mut found: Vec<String> = switching
-            .iter()
-            .filter(|f| native(f).is_some_and(|n| !n.may_wait()))
-            .map(|f| path_to_switch(f, &callees, &switching, &returning).join(" → "))
-            .collect();
-        found.sort();
+        let found: BTreeMap<&str, &str> =
+            waiting.iter().filter_map(|f| Some((native(f)?.symbol, f.as_str()))).collect();
+        let way = |symbol: &str| path_to(found[symbol], &callees, &waiting, &returning, wait_or_program).join(" → ");
+        let both: Vec<_> =
+            crate::hir::STOP_AT_EACH_CALL.iter().filter(|s| crate::hir::STOP_WHEN_CUT.contains(s)).collect();
+        assert!(both.is_empty(), "in both lists: {both:?}");
+        let named = BTreeSet::from_iter(crate::hir::STOP_AT_EACH_CALL.iter().chain(crate::hir::STOP_WHEN_CUT).copied());
+        let missing: Vec<String> = found.keys().filter(|s| !named.contains(*s)).map(|s| way(s)).collect();
+        let idle: Vec<&&str> = named.iter().filter(|s| !found.contains_key(**s)).collect();
         assert!(
-            found.is_empty(),
-            "natives of a module in `hir::COMPUTING` that may wait in the runtime of {target}: what they give is \
-             lost when a deadline cuts the wait. Take the module out of the list, or wait elsewhere:\n{}",
-            found.join("\n")
+            missing.is_empty() && idle.is_empty(),
+            "in the runtime of {target}, natives whose wait a cancel ends and neither `hir::STOP_AT_EACH_CALL`, for \
+             one that brings something or takes a turn, nor `hir::STOP_WHEN_CUT`, for one that only gives something \
+             out, names:\n{}\nnatives they name that never wait, whose check costs for nothing: {idle:?}",
+            missing.join("\n")
+        );
+        // The functions that are no native's, which a list names one by one.
+        let waiting = reaching(&functions, &callees, &returning, wait_ends);
+        let others: BTreeSet<String> = waiting
+            .iter()
+            .map(|f| shown(f).trim_start_matches('_').to_string())
+            .filter(|f| f.starts_with("tondo_rt_") && native(f).is_none())
+            .collect();
+        let checked = others_that_wait();
+        let unchecked: Vec<&str> = checked.iter().filter(|(_, looks)| !looks).map(|(name, _)| *name).collect();
+        assert!(unchecked.is_empty(), "`StdFn::stops` or `TaskOp::waits` leaves out: {unchecked:?}");
+        let named: BTreeSet<String> = checked
+            .iter()
+            .map(|(name, _)| *name)
+            .chain(NOT_CHECKED.iter().map(|(name, _)| *name))
+            .map(String::from)
+            .collect();
+        let (missing, idle): (Vec<_>, Vec<_>) =
+            (others.difference(&named).collect(), named.difference(&others).collect());
+        assert!(
+            missing.is_empty() && idle.is_empty(),
+            "in the runtime of {target}, functions whose wait a cancel ends and neither `others_that_wait` nor \
+             `NOT_CHECKED` names: {missing:?}; and names of theirs that reach no such wait: {idle:?}"
         );
     }
 

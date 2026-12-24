@@ -1,0 +1,155 @@
+// A cancelled task stops at a call of the library that may wait, as 11.15
+// says, whichever native of the runtime it reaches: the statement after it
+// does not run, and what the call gave is let go of, which the leak check
+// counts.
+// Each call of the network that waits, reads and writes alike, and those of a
+// reader, a writer and a pipe over it. In a `defer` a call that need not wait
+// is done and the `defer` goes on; one that waits ends it, and the next
+// `defer` runs. No time holds the case: a cancel that comes before the wait
+// ends it as one that comes while it waits, and a call that goes on is seen
+// by the word after it.
+import std.console
+import std.io
+import std.net
+import std.sync
+import std.time
+
+type Peers = {
+    listener: net.Listener
+    quiet: net.Listener
+    stream: net.Stream
+    socket: net.Socket
+    piped: io.Reader
+    full: io.Writer
+}
+
+/// A call that waits until its task is cancelled, as nobody answers it, and
+/// the word after it, which a call of a function would not reach either.
+fn waits(what: String, peers: Peers, after: sync.Atomic[Bool]) {
+    let piece = "x".repeat(100000)
+    match what {
+        "accept" => {
+            _ = peers.quiet.accept()
+        }
+        "read" => {
+            _ = peers.stream.read()
+        }
+        "readLine" => {
+            _ = peers.stream.readLine()
+        }
+        "readText" => {
+            _ = peers.stream.readText()
+        }
+        // Until what the system keeps for the connection is full.
+        "write" => for peers.stream.write(piece).isOk() {}
+        "receive" => {
+            _ = peers.socket.receive()
+        }
+        "startTls" => {
+            _ = peers.stream.startTls("localhost")
+        }
+        "a reader's readLine" => {
+            _ = peers.stream.reader().readLine()
+        }
+        "a writer's write" => {
+            let out = peers.stream.writer()
+            for out.write(piece).isOk() {}
+        }
+        "a pipe's read" => {
+            _ = peers.piped.read(8)
+        }
+        "a pipe's write" => for peers.full.write(piece).isOk() {}
+        _ => panic(what)
+    }
+    after.store(true)
+}
+
+/// Its word that it started is one that no cancel stops it at, so that the
+/// call always comes next.
+fn runs(work: fn(sync.Atomic[Bool]), started: sync.Atomic[Bool], after: sync.Atomic[Bool]) {
+    started.store(true)
+    work(after)
+}
+
+/// Runs `work` in a task, cancels it once it started, and says whether the
+/// statement after its call ran.
+fn cancelled(name: String, work: fn(sync.Atomic[Bool])) {
+    let (started, after) = (sync.Atomic(false), sync.Atomic(false))
+    let job = spawn runs(work, started, after)
+    for not started.load() {
+        time.sleep(time.milliseconds(1))
+    }
+    job.cancel()
+    console.println("{name}: the next statement {if after.load() { "ran" } else { "did not run" }}")
+}
+
+/// Its `defer`s run from the last one: a write that need not wait, after
+/// which it goes on; a read that would, which ends it; and one more.
+fn cleaned(stream: net.Stream, started: Sender[Unit], said: Sender[String]) {
+    let (first, second, last) = (said.copy(), said.copy(), said.copy())
+    defer first.send("the first defer ran")
+    defer {
+        second.send("the second reads")
+        _ = stream.read()
+        second.send("the second goes on")
+    }
+    defer {
+        last.send("the last writes {stream.write("bye\n").isOk()}")
+        last.send("the last goes on")
+    }
+    started.send(())
+    _ = stream.read()
+    said.send("the task goes on")
+}
+
+fn main() {
+    let listener = net.listen("127.0.0.1", 0) ?? panic("no listener")
+    let quiet = net.listen("127.0.0.1", 0) ?? panic("no listener")
+    let port = listener.address().port
+    for what in [
+        "accept",
+        "read",
+        "readLine",
+        "readText",
+        "write",
+        "receive",
+        "startTls",
+        "a reader's readLine",
+        "a writer's write",
+        "a pipe's read",
+        "a pipe's write",
+    ] {
+        let stream = net.connect("127.0.0.1", port) ?? panic("no connection")
+        let _silent = listener.accept() ?? panic("no peer")
+        let socket = net.bind("127.0.0.1", 0) ?? panic("no socket")
+        let (_writer, piped) = io.pipe()
+        let (full, _reader) = io.pipe()
+        let peers = Peers { listener, quiet, stream, socket, piped, full }
+        cancelled(what, after => waits(what, peers, after))
+    }
+    let last = net.connect("127.0.0.1", port) ?? panic("no connection")
+    let (started, begun) = channel[Unit](1)
+    let (said, lines) = channel[String](16)
+    let job = spawn cleaned(last, started, said)
+    _ = begun.receive()
+    job.cancel()
+    for line in lines {
+        console.println(line)
+    }
+}
+
+// expect-stdout: accept: the next statement did not run
+// expect-stdout: read: the next statement did not run
+// expect-stdout: readLine: the next statement did not run
+// expect-stdout: readText: the next statement did not run
+// expect-stdout: write: the next statement did not run
+// expect-stdout: receive: the next statement did not run
+// expect-stdout: startTls: the next statement did not run
+// expect-stdout: a reader's readLine: the next statement did not run
+// expect-stdout: a writer's write: the next statement did not run
+// expect-stdout: a pipe's read: the next statement did not run
+// expect-stdout: a pipe's write: the next statement did not run
+// expect-stdout: the last writes true
+// expect-stdout: the last goes on
+// expect-stdout: the second reads
+// expect-stdout: the first defer ran

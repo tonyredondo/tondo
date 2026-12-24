@@ -250,7 +250,7 @@ fn order(body: &Body) -> Vec<usize> {
 /// the join of a callee's ways and the caller's test of what it gave.
 fn copyable(statement: &Statement) -> bool {
     pure(statement)
-        || matches!(statement, Statement::Assign(place, value, _) if place.path.is_empty() && matches!(**value, Rvalue::Cancelled))
+        || matches!(statement, Statement::Assign(place, value, _) if place.path.is_empty() && matches!(**value, Rvalue::Cancelled(_)))
 }
 
 /// The edge of a way into `target`: a jump, or one of a branch's two.

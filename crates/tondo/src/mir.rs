@@ -519,8 +519,9 @@ pub enum Rvalue {
     /// index, -1 for `else` when the flag (blocking) is false, or -2 when
     /// the task is cancelled.
     Select(Vec<SelectCase>, bool, Span),
-    /// Whether the current task is cancelled (11.15).
-    Cancelled,
+    /// Whether the current task is cancelled, and stops here (11.15): at each
+    /// call, or only when the cancel ended a wait of its.
+    Cancelled(hir::Stops),
     /// Whether the statement before panicked, and the code unwinds to the
     /// nearest `recover` (15.9).
     Unwinding,
@@ -1214,7 +1215,7 @@ pub(crate) fn rvalue_places(rvalue: &Rvalue, visit: &mut impl FnMut(&Place)) {
         | Rvalue::ExternFn(_)
         | Rvalue::Callback(..)
         | Rvalue::Layout(..)
-        | Rvalue::Cancelled
+        | Rvalue::Cancelled(_)
         | Rvalue::Unwinding
         | Rvalue::UnwindingOwn
         | Rvalue::Restart(_)

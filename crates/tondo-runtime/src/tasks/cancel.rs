@@ -122,7 +122,8 @@ pub(super) fn cuts(task: &mut Task) {
 }
 
 impl Task {
-    /// Whether the innermost `defer` that runs was cut short.
+    /// Whether the cancel ended a wait of the innermost `defer` that runs, or
+    /// of the task's code outside of any.
     pub(crate) fn is_cut(&self) -> bool {
         self.cut & 1 != 0
     }
@@ -145,11 +146,16 @@ pub(super) fn in_cleanup(task: Option<&Task>) -> bool {
     task.is_some_and(|task| task.deferring > 0 || task.cleaning)
 }
 
-/// The `defer` ended, however it did: the code that ran it goes on.
+/// The `defer` ended, however it did: the code that ran it goes on. The wait
+/// that the cancel ended in it, as that of a `close`, was the function's too:
+/// outside of any other `defer`, the task stops as that one returns, also when
+/// it only gives something out (`tondo_rt_cancelled_in_wait`).
 pub(crate) fn defer_ends() {
     if let Some(task) = unsafe { current().as_mut() } {
+        let cut = task.is_cut();
         task.deferring = task.deferring.saturating_sub(1);
         task.cut >>= 1;
+        task.cut |= u64::from(cut && task.deferring == 0);
     }
 }
 
@@ -223,6 +229,17 @@ pub extern "C" fn tondo_rt_cancelled() -> u8 {
         }
         false => 0,
     }
+}
+
+/// Checked by compiled code after a call that only gives something out, as a
+/// write: a cancelled task unwinds from there only when the call had to wait
+/// and the cancel ended that wait (11.15), which `start_noted` marked, or
+/// `cuts` in a `defer`. A reload's mark stays for the next check that may start
+/// its statement again.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_cancelled_in_wait() -> u8 {
+    let Some(task) = (unsafe { current().as_ref() }) else { return 0 };
+    u8::from(task.is_cut() && task.cancelled.load(Ordering::Acquire))
 }
 
 /// What a checkpoint must see to, which compiled code reads beside the

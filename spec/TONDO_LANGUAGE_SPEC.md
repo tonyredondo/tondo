@@ -4349,10 +4349,16 @@ mismo dueño afín en dos brazos produce `E1615`.
 `job.cancel()`, `group.cancel()`, un `wait(timeout:)` vencido y el primer error
 de `group.wait()` cancelan tareas. La cancelación es cooperativa: la tarea se
 detiene en su siguiente espera, o al instante si ya está esperando. También se
-detiene al volver de una llamada a una función que puede esperar, porque espera
-o inicia una tarea bajo un límite, aunque esa vez no haya esperado. La operación
-que esperaba no devuelve nada; la tarea termina ejecutando sus `defer` y
-liberando sus valores, y sus propios `Join` y grupos pendientes se cancelan
+detiene al volver de una llamada que trae algo, toma un turno o inicia una tarea
+bajo un límite, aunque esa vez no haya esperado: una lectura, un `receive`, un
+`send` a un canal, un `accept`, un lock. Una que solo escribe hacia fuera, como
+`print`, `log`, o `write`, `flush` y `close` de un `io.Writer` o de una
+conexión, la detiene solo si tuvo que esperar y la cancelación cortó esa espera:
+así un cálculo que pregunta si está cancelado guarda entero lo que tiene. Una
+función detiene a quien la llama como las llamadas que hace; tras llamar a un
+valor de función, la tarea puede detenerse aunque ese valor no espere. La
+operación que esperaba no devuelve nada; la tarea termina ejecutando sus `defer`
+y liberando sus valores, y sus propios `Join` y grupos pendientes se cancelan
 también. Un cálculo que no espera no se interrumpe, salvo que lo pregunte:
 `tasks.checkpoint()` es un punto donde la tarea se detiene si está cancelada,
 como en una espera, y si no, no hace nada; `tasks.cancelled()` dice si lo está.

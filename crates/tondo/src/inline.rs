@@ -1111,7 +1111,7 @@ fn quieted<'b>(block: &BlockData, callee_of: &impl Fn(&Statement) -> Option<&'b 
         return None;
     };
     let Terminator::Branch(Operand::Copy(condition), _, next) = &block.terminator else { return None };
-    let checks = matches!(**rvalue, Rvalue::Cancelled)
+    let checks = matches!(**rvalue, Rvalue::Cancelled(_))
         && matches!(&**compare, Rvalue::Binary(crate::ast::BinOp::Eq, Operand::Copy(read), _) if *read == *asked)
         && *condition == *is;
     if !checks || callee_of(call).is_none_or(waits) {
@@ -1139,7 +1139,7 @@ fn past_cancellation(blocks: &[BlockData], next: BlockId, callee: &Body) -> Bloc
         return next;
     };
     let Terminator::Branch(Operand::Copy(condition), _, after) = &block.terminator else { return next };
-    let checks = matches!(**rvalue, Rvalue::Cancelled)
+    let checks = matches!(**rvalue, Rvalue::Cancelled(_))
         && matches!(&**compare, Rvalue::Binary(crate::ast::BinOp::Eq, Operand::Copy(read), _) if *read == *asked)
         && *condition == *is;
     if !checks || waits(callee) {
@@ -1156,7 +1156,7 @@ fn waits(callee: &Body) -> bool {
         .blocks
         .iter()
         .flat_map(|b| &b.stmts)
-        .any(|s| matches!(s, Statement::Assign(_, r, _) if matches!(**r, Rvalue::Cancelled | Rvalue::Started(_))))
+        .any(|s| matches!(s, Statement::Assign(_, r, _) if matches!(**r, Rvalue::Cancelled(_) | Rvalue::Started(_))))
 }
 
 /// How the callee's locals are the caller's: a parameter is the argument,
@@ -1369,7 +1369,7 @@ pub(crate) fn visit_rvalue(rvalue: &mut Rvalue, f: &mut impl FnMut(&mut Place)) 
         | Rvalue::ExternFn(_)
         | Rvalue::Callback(..)
         | Rvalue::Layout(..)
-        | Rvalue::Cancelled
+        | Rvalue::Cancelled(_)
         | Rvalue::Unwinding
         | Rvalue::UnwindingOwn
         | Rvalue::Restart(_)

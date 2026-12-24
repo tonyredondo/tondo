@@ -809,6 +809,13 @@ cancelled, cleaned up: true
 - Cancelling is cooperative. A task that only computes is not interrupted:
   it is cancelled when it next waits, or where it asks to be
   ([below](#a-task-that-only-computes)).
+- A call that brings something or takes a turn, as a read, a `receive`, a
+  `send` to a channel, an `accept` or a lock, stops a cancelled task as it
+  returns, also when it had nothing to wait for. One that only writes
+  outward, as `print`, `log`, or `write`, `flush` and `close` of an
+  `io.Writer` or a connection, stops it only when it had to wait and the
+  cancel cut that wait. So a computation that asks whether it was cancelled
+  keeps all it has, and a loop that only writes says where it may be stopped.
 - Cancelling a task cancels the tasks it started and still owns.
 - In the `defer`s of a cancelled task, what needs no waiting still works,
   as taking a free lock or sending to a channel with room, so shared state

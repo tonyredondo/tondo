@@ -184,6 +184,9 @@ impl Wait {
         fired
     }
 
+    /// Never inlined: by its name the compiler's tests find the functions whose
+    /// wait a cancel ends.
+    #[inline(never)]
     fn parked(&self) -> usize {
         let task = unsafe { &mut *self.task };
         tools::note(|| "b\n".to_string());

@@ -798,7 +798,9 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             }
             Rvalue::Select(cases, blocking, span) => Val::Scalar(self.select(cases, *blocking, *span)),
             // A live build's patches link only the runtime's functions.
-            Rvalue::Cancelled if self.e.cg.live() => Val::Scalar(self.e.call_rt(Rt::Cancelled, &[]).unwrap()),
+            Rvalue::Cancelled(stops) if self.e.cg.live() => {
+                Val::Scalar(self.e.call_rt(cancelled_rt(*stops), &[]).unwrap())
+            }
             // After a statement whose panics jumped to the unwinding
             // themselves, nothing to ask.
             Rvalue::Unwinding | Rvalue::UnwindingOwn if self.e.cg.live() && !self.quiet_check => {
@@ -820,7 +822,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 self.e.fb.switch_to_block(done);
                 Val::Scalar(answer)
             }
-            Rvalue::Cancelled => {
+            Rvalue::Cancelled(stops) => {
                 // Without a reason to ask the runtime, nearly always, no call.
                 let reasons = self.attention();
                 let (ask, done) = (self.e.fb.create_block(), self.e.fb.create_block());
@@ -829,7 +831,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 self.e.fb.ins().brif(reasons, ask, &[], done, &[none.into()]);
                 self.e.fb.set_cold_block(ask);
                 self.e.fb.switch_to_block(ask);
-                let asked = self.e.call_rt(Rt::Cancelled, &[]).unwrap();
+                let asked = self.e.call_rt(cancelled_rt(*stops), &[]).unwrap();
                 self.e.fb.ins().jump(done, &[asked.into()]);
                 self.e.fb.switch_to_block(done);
                 Val::Scalar(answer)
@@ -1219,5 +1221,14 @@ pub(super) fn unwinding_rt(rvalue: &Rvalue) -> Rt {
     match rvalue {
         Rvalue::UnwindingOwn => Rt::UnwindingOwn,
         _ => Rt::Unwinding,
+    }
+}
+
+/// The runtime's answer for a check of a cancel: whether the task is
+/// cancelled, or also whether the cancel ended a wait of its.
+pub(super) fn cancelled_rt(stops: crate::hir::Stops) -> Rt {
+    match stops {
+        crate::hir::Stops::WhenCut => Rt::CancelledInWait,
+        _ => Rt::Cancelled,
     }
 }

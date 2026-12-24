@@ -9778,15 +9778,11 @@ the runtime, what the call gave is let go of first, as what is on its way
 out of a function already was. It is code of the cold way alone, and a
 native added later cannot forget it; one that panicked gives zeros, whose
 release does nothing. A native may still give null and make nothing, as
-those of before do. It is written after the calls of the modules that may
-wait, which is any but those that only compute (`hir::COMPUTING`): after
-every call of the runtime it made the examples 2% to 8% larger, and after
-these 0.03% at most. `json` and `msgpack` were in that list by mistake, as
-they wait where they read or write a stream, and lost the text of an error;
-without them in it the examples are 0.05% larger at most. So a test reads the
-machine code of the runtime, with what `tondo asm --runtime --thread-locals`
-knows of the calls that may switch a task, and refuses a native of a module of
-the list that may.
+those of before do. It is written after the calls that may wait, and only
+those: after every call of the runtime it made the examples 2% to 8% larger,
+and after these 0.05% at most. Which they are was a list of modules at first
+and is a list of natives since a cancel is looked for after them too ("A
+cancelled task stops by what a call does", below).
 
 ## A call that a deadline ends waits for its stages, not their pipes
 
@@ -18850,3 +18846,67 @@ host do the same.
   the first of its waits that nobody came to first.
 - To look for a value first and expire only then was not needed: `receive`
   already takes what is there without waiting.
+
+## A cancelled task stops by what a call does
+
+Decision 518. A task cancelled in `listener.accept()`, in a read or a write of
+a connection or in a write to a pipe had its failure back, `the connection is
+closed`, and went on to the next statement, where 11.15 of the language says
+that it stops: only the runtime's own reads, a process's calls and the
+operations of tasks had the check after them. A deadline did stop it, as the
+runtime starts that unwinding itself.
+
+Where it stops depends on what the call does. One that brings something or
+takes a turn, a read, a receive, a send to a channel, an accept, a lock, stops
+the task at every call, though it had nothing to wait for. One that only gives something out, a
+print, a line of the log, a write, a `flush`, a `close`, stops it only when it
+had to wait and the cancel ended that wait. Written first with one rule, every
+call that may wait, a computation that asks `tasks.cancelled()` and then
+writes its result kept its first line and lost the rest, with no error, in a
+file or in memory, and so did JSON, the log and the console: four exceptions
+to a rule say that it is the wrong one. A write whose wait was cut gives
+nothing that the code after it could go on with, so there the task does stop.
+
+The mark is the one there was: `task.cut`, which says that a cancel ended a
+wait of a `defer`, says it of the task's code outside of them too, set where a
+cut wait already starts the unwinding of a deadline (`panics::start_noted`).
+After a call that only gives out, compiled code asks for it
+(`tondo_rt_cancelled_in_wait`), at the cost of the other question, a read of
+one word. To start the unwinding there, as a deadline does, was the other way:
+its checks are only in programs with a `recover` or a `within`, and the panic
+of a `defer` is suppressed on that way, where on a cancel's it goes on. A
+`defer` whose wait was cut leaves the mark to the function that ran it, as its
+`close` was that function's.
+
+A function stops its caller as its own calls stop it: one that only writes
+does not stop a computation that calls it. So the compiler keeps for each
+function which of the two questions its callers ask, or none (`hir::Stops`). A
+print asks only in a program that puts a stream of its own in the console's
+place, as no other print waits for something that a cancel ends: a program
+that only prints has no check.
+
+The natives are in two lists by that meaning, `hir::STOP_AT_EACH_CALL` and
+`hir::STOP_WHEN_CUT`. The functions of JSON and MessagePack are all in the
+second, as they are the same over a text and over a stream; `decodeFrom` and
+`values`, which read a stream, stop the task at each call themselves. A
+statement of SQLite is in the first, as those of the other databases read
+their answer. The lists are held to the runtime's machine code both ways
+(`the_functions_a_cancel_ends_are_those_named`): a native that reaches
+`Wait::block`, code of the program or a call through a pointer that may wait
+must be in one of the two, and one that does not in neither, as its check
+would cost for nothing. The wait and not the switch of tasks, by which the
+list of modules was held before: a native that waits for a thread of the host,
+as every operation on a file does, is not ended by a cancel. The functions
+that are no native's are named in the same test, each with its check or with
+why it has none.
+
+What the library does after a call that brings something must be in a `defer`,
+as a cancelled call no longer comes back with a failure. Of `std`, two did not
+have it, and lost it before this too, as a receive and the read of a line
+always stopped the task: the wait of a call to a plugin's program, which stayed
+in its map, and the console `mcp.serve` takes for its protocol. The `close` of
+a WebSocket after its handler is not one of them: a server that cancels the
+handler closes the connection as it is.
+
+A statement whose write or native was cut does not start again at a live
+build's reload, as before: part of it may be done.

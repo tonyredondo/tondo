@@ -1,0 +1,256 @@
+// Where a cancelled task stops, by what each call does (11.15). One that only
+// gives something out, a print, a line of the log, a write, a `flush` or a
+// `close`, stops it only when it had to wait and the cancel ended that wait:
+// what a computation keeps as it ends is kept whole. One that brings something
+// or takes a turn, a read, a receive, an accept or a lock, stops it though it
+// had nothing to wait for. A function is as the calls in it.
+// Each task computes until it is cancelled, which stops no computation, so the
+// cancel is there before the call, and no time holds the case.
+import std.console
+import std.fs
+import std.io
+import std.json
+import std.log
+import std.messagepack
+import std.net
+import std.sync
+import std.tasks
+import std.time
+
+/// Two lines, the `flush` and the `close`.
+fn keeps(out: io.Writer) {
+    _ = out.writeLine("one")
+    _ = out.writeLine("two")
+    _ = out.flush()
+    _ = out.close()
+}
+
+/// It gives something out only as it ends.
+fn keepsLast(out: io.Writer) {
+    defer {
+        _ = out.write("last")
+    }
+}
+
+/// What the calls act on: each has room, or what it asks for, but `full`.
+type Things = {
+    path: String
+    memory: io.Buffer
+    listener: net.Listener
+    stream: net.Stream
+    answered: net.Stream
+    piped: io.Reader
+    roomy: io.Writer
+    full: io.Writer
+    queue: Receiver[Int]
+    lock: sync.Mutex[Int]
+}
+
+fn does(what: String, things: Things, after: sync.Atomic[Bool]) {
+    match what {
+        "a print" => {
+            console.println("one")
+            console.println("two")
+        }
+        "a log" => {
+            let logger = log.Logger(things.memory.writer(), timestamps: false)
+            logger.warn("one")
+            logger.warn("two")
+        }
+        "a file" => {
+            let file = fs.open(things.path, fs.OpenMode.Write) ?? panic("no file")
+            keeps(file.writer())
+        }
+        "memory" => keeps(things.memory.writer())
+        "JSON to a stream" => {
+            _ = json.encodeTo([1, 2], things.memory.writer())
+            _ = json.encodeTo([3], things.memory.writer())
+        }
+        "JSON of a text" => {
+            let read = json.decode[Array[Int]]("[1, 2]") ?? []
+            _ = things.memory.writer().write(json.encode(read) ?? "")
+        }
+        "MessagePack" => {
+            let read = messagepack.decode[Array[Int]](messagepack.encode([1, 2])) ?? []
+            _ = things.memory.writer().write("{read}")
+        }
+        "a pipe with room" => {
+            _ = things.roomy.write("one")
+        }
+        "a connection with room" => {
+            _ = things.stream.write("one")
+            _ = things.stream.writer().flush()
+        }
+        "a loop that writes and asks" => {
+            for {
+                _ = things.roomy.write("")
+                tasks.checkpoint()
+            }
+        }
+        "a full pipe" => {
+            _ = things.full.write("one")
+        }
+        "a full pipe in a helper" => keeps(things.full)
+        "a full pipe in a helper's defer" => keepsLast(things.full)
+        "JSON to a full pipe" => {
+            _ = json.encodeTo([1, 2], things.full)
+        }
+        // Until what the system keeps for the connection is full.
+        "a full connection" => for things.stream.write("x".repeat(100000)).isOk() {}
+        "a read" => {
+            _ = things.answered.read()
+        }
+        "a pipe's read" => {
+            _ = things.piped.read(1)
+        }
+        "JSON of a stream" => {
+            _ = json.decodeFrom[Array[Int]](io.reader("[1, 2]"))
+        }
+        "an accept" => {
+            _ = things.listener.accept()
+        }
+        "a connect" => {
+            _ = net.connect("127.0.0.1", things.listener.address().port)
+        }
+        "a receive" => {
+            _ = things.queue.receive()
+        }
+        "a lock" => {
+            _ = things.lock.get()
+        }
+        _ => panic(what)
+    }
+    after.store(true)
+}
+
+/// Its word that it started is one that no cancel stops it at.
+fn computes(what: String, things: Things, started: sync.Atomic[Bool], after: sync.Atomic[Bool]) {
+    started.store(true)
+    for not tasks.cancelled() {}
+    does(what, things, after)
+}
+
+/// Runs `what` in a task cancelled before it, and says whether the statement
+/// after it ran.
+fn cancelled(what: String, things: Things) {
+    let (started, after) = (sync.Atomic(false), sync.Atomic(false))
+    let job = spawn computes(what, things, started, after)
+    for not started.load() {
+        time.sleep(time.milliseconds(1))
+    }
+    job.cancel()
+    console.println("{what}: {if after.load() { "goes on" } else { "stops" }}")
+}
+
+fn main() {
+    let folder = fs.createTemporaryDirectory() ?? panic("no folder")
+    defer {
+        _ = fs.remove(folder, recursive: true)
+    }
+    let path = "{folder}/kept"
+    for what in [
+        "a print",
+        "a log",
+        "a file",
+        "memory",
+        "JSON to a stream",
+        "JSON of a text",
+        "MessagePack",
+        "a pipe with room",
+        "a connection with room",
+        "a loop that writes and asks",
+        "a full pipe",
+        "a full pipe in a helper",
+        "a full pipe in a helper's defer",
+        "JSON to a full pipe",
+        "a full connection",
+        "a read",
+        "a pipe's read",
+        "JSON of a stream",
+        "an accept",
+        "a connect",
+        "a receive",
+        "a lock",
+    ] {
+        let listener = net.listen("127.0.0.1", 0) ?? panic("no listener")
+        let port = listener.address().port
+        let stream = net.connect("127.0.0.1", port) ?? panic("no connection")
+        let answered = listener.accept() ?? panic("no peer")
+        // What `answered` reads, and the connection that `accept` finds.
+        _ = stream.write("here")
+        let _second = net.connect("127.0.0.1", port) ?? panic("no connection")
+        let (roomy, piped) = io.pipe()
+        _ = roomy.write("here")
+        let (full, _unread) = io.pipe(capacity: 4)
+        _ = full.write("full")
+        let (send, queue) = channel[Int](1)
+        send.send(1)
+        let memory = io.Buffer()
+        let lock = sync.Mutex(0)
+        cancelled(
+            what,
+            Things { path, memory, listener, stream, answered, piped, roomy, full, queue, lock },
+        )
+        let kept = if what == "a file" { fs.readText(path) ?? "" } else { memory.text() ?? "" }
+        for line in kept.lines() {
+            console.println("  {line}")
+        }
+    }
+    // A print waits only in a stream of the program's own.
+    let (full, _unread) = io.pipe(capacity: 4)
+    _ = full.write("full")
+    let (started, after) = (sync.Atomic(false), sync.Atomic(false))
+    let output = console.stdout()
+    console.setOutput(full)
+    let job = spawn prints(started, after)
+    for not started.load() {
+        time.sleep(time.milliseconds(1))
+    }
+    job.cancel()
+    console.setOutput(output)
+    console.println("a print to a full pipe: {if after.load() { "goes on" } else { "stops" }}")
+}
+
+fn prints(started: sync.Atomic[Bool], after: sync.Atomic[Bool]) {
+    started.store(true)
+    for not tasks.cancelled() {}
+    console.println("one")
+    after.store(true)
+}
+
+// expect-stdout: one
+// expect-stdout: two
+// expect-stdout: a print: goes on
+// expect-stdout: a log: goes on
+// expect-stdout:   WARN one
+// expect-stdout:   WARN two
+// expect-stdout: a file: goes on
+// expect-stdout:   one
+// expect-stdout:   two
+// expect-stdout: memory: goes on
+// expect-stdout:   one
+// expect-stdout:   two
+// expect-stdout: JSON to a stream: goes on
+// expect-stdout:   [1,2][3]
+// expect-stdout: JSON of a text: goes on
+// expect-stdout:   [1,2]
+// expect-stdout: MessagePack: goes on
+// expect-stdout:   [1, 2]
+// expect-stdout: a pipe with room: goes on
+// expect-stdout: a connection with room: goes on
+// expect-stdout: a loop that writes and asks: stops
+// expect-stdout: a full pipe: stops
+// expect-stdout: a full pipe in a helper: stops
+// expect-stdout: a full pipe in a helper's defer: stops
+// expect-stdout: JSON to a full pipe: stops
+// expect-stdout: a full connection: stops
+// expect-stdout: a read: stops
+// expect-stdout: a pipe's read: stops
+// expect-stdout: JSON of a stream: stops
+// expect-stdout: an accept: stops
+// expect-stdout: a connect: stops
+// expect-stdout: a receive: stops
+// expect-stdout: a lock: stops
+// expect-stdout: a print to a full pipe: stops
+// expect-no-replay: a recorded run has one worker, which the computation keeps from the task that cancels it
+// expect-no-schedule: an order has one worker, which the computation keeps from the task that cancels it

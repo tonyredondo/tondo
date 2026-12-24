@@ -16,7 +16,7 @@
 //! temporary that was not initialized on the current path.
 
 use crate::ast::BinOp;
-use crate::hir::{self, LocalId};
+use crate::hir::{self, LocalId, Stops};
 use crate::mir::*;
 
 /// A place a call lends, with the region of it when it lends one.
@@ -85,13 +85,13 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
             if matches!(**r, Rvalue::Call(hir::Callee::Std(hir::StdFn::RecoverEnter | hir::StdFn::WithinEnter), _)))
     });
     let recovering = recovering || live;
-    let mut bodies = match !waits.functions.contains(&true) && !recovering {
+    let mut bodies = match !waits.any() && !recovering {
         true => plain,
         false => {
             // What may hold a task beyond what its type shows, whose release
             // may then give a panic a task ended with (15.9).
             let held = crate::verify::holders(&plain, &program.types);
-            lower_all(waits.functions.contains(&true).then_some(&waits), recovering, held)
+            lower_all(waits.any().then_some(&waits), recovering, held)
         }
     };
     for (base, clone) in &program.clones {
@@ -226,7 +226,7 @@ fn cancellation_check(block: &BlockData) -> Option<(BlockId, BlockId)> {
     let Terminator::Branch(Operand::Copy(condition), unwind, next) = &block.terminator else {
         return None;
     };
-    let checks = matches!(**rvalue, Rvalue::Cancelled)
+    let checks = matches!(**rvalue, Rvalue::Cancelled(_))
         && matches!(
             &**compare,
             Rvalue::Binary(crate::ast::BinOp::Eq, Operand::Copy(read), Operand::Const(Const::Int(1, _)))
@@ -241,9 +241,9 @@ fn cancellation_check(block: &BlockData) -> Option<(BlockId, BlockId)> {
 fn statement_waits(statement: &Statement, waits: &Waits) -> bool {
     match statement {
         Statement::Assign(_, rvalue, _) => match &**rvalue {
-            Rvalue::Call(hir::Callee::Fn(id), _) => waits.functions[id.0 as usize],
             Rvalue::Spawn(_, _, detached) => waits.limits && !detached,
-            Rvalue::Call(hir::Callee::Std(f), _) => f.waits() || matches!(f, hir::StdFn::CancelReturn),
+            Rvalue::Call(hir::Callee::Std(hir::StdFn::CancelReturn), _) => true,
+            Rvalue::Call(callee, _) => waits.stops(*callee) != Stops::Never,
             Rvalue::CallIndirect(..) | Rvalue::CallOsr(..) | Rvalue::Select(..) => true,
             Rvalue::TaskOp(op, ..) => op.waits(),
             _ => false,
@@ -308,7 +308,7 @@ pub(crate) fn may_panic(types: &Types, place_ty: &dyn Fn(&Place) -> Ty, statemen
                     | Rvalue::Erase(..)
                     | Rvalue::Spawn(..)
                     | Rvalue::Started(_)
-                    | Rvalue::Cancelled
+                    | Rvalue::Cancelled(_)
                     | Rvalue::Unwinding
                     | Rvalue::UnwindingOwn
                     | Rvalue::Restart(_)
@@ -564,23 +564,50 @@ fn assigned_in(value: &hir::Expr, local: LocalId, path: &[hir::PlaceStep]) -> hi
 }
 
 struct Waits {
-    functions: Vec<bool>,
+    functions: Vec<Stops>,
     /// A caller may have entered a limit around any call, including
     /// through a function value. Admission can then wait (11.17).
     limits: bool,
+    /// The program may put a stream of its own in the console's place, in
+    /// which a print can wait.
+    console: bool,
+}
+
+impl Waits {
+    /// Whether any function may wait.
+    fn any(&self) -> bool {
+        self.functions.iter().any(|&stops| stops != Stops::Never)
+    }
+
+    /// Whether a cancelled task stops as it comes back from `callee`.
+    fn stops(&self, callee: hir::Callee) -> Stops {
+        match callee {
+            hir::Callee::Fn(id) => self.functions[id.0 as usize],
+            hir::Callee::Std(f) if f.prints() && !self.console => Stops::Never,
+            hir::Callee::Std(f) => f.stops(),
+            _ => Stops::Never,
+        }
+    }
 }
 
 /// Which functions may wait and end early when their task is cancelled
 /// (11.15): those that use such an operation, call a function value, or
-/// call a function that may. In a live build, a frame of older code may be
-/// within a limit that the new code no longer enters, and calls the new
-/// code: its spawns may wait for a place as if the new code entered one.
+/// call a function that may. One that only gives something out stops its
+/// caller no more than the write in it does. In a live build, a frame of
+/// older code may be within a limit that the new code no longer enters, and
+/// calls the new code: its spawns may wait for a place as if the new code
+/// entered one.
 fn waiting(bodies: &[Body], live: bool) -> Waits {
-    let limits = live
-        || bodies.iter().flat_map(|b| &b.blocks).flat_map(|b| &b.stmts).any(|s| {
-            matches!(s, Statement::Assign(_, r, _) if matches!(**r, Rvalue::Call(hir::Callee::Std(hir::StdFn::LimitEnter), _)))
-        });
-    let mut waits = vec![false; bodies.len()];
+    let calls_one = |is: fn(hir::StdFn) -> bool| {
+        live || bodies.iter().flat_map(|b| &b.blocks).flat_map(|b| &b.stmts).any(
+            |s| matches!(s, Statement::Assign(_, r, _) if matches!(**r, Rvalue::Call(hir::Callee::Std(f), _) if is(f))),
+        )
+    };
+    let mut waits = Waits {
+        functions: vec![Stops::Never; bodies.len()],
+        limits: calls_one(|f| matches!(f, hir::StdFn::LimitEnter)),
+        console: calls_one(|f| matches!(f, hir::StdFn::ConsoleSet(_))),
+    };
     let mut calls = vec![Vec::new(); bodies.len()];
     for (index, body) in bodies.iter().enumerate() {
         let rvalues = body.blocks.iter().flat_map(|b| &b.stmts).filter_map(|s| match s {
@@ -588,27 +615,32 @@ fn waiting(bodies: &[Body], live: bool) -> Waits {
             _ => None,
         });
         for rvalue in rvalues {
-            match rvalue {
-                Rvalue::Call(hir::Callee::Fn(id), _) => calls[index].push(id.0 as usize),
-                Rvalue::Call(hir::Callee::Std(f), _) if f.waits() => waits[index] = true,
+            let stops = match rvalue {
+                Rvalue::Call(hir::Callee::Fn(id), _) => {
+                    calls[index].push(id.0 as usize);
+                    Stops::Never
+                }
+                Rvalue::Call(callee, _) => waits.stops(*callee),
                 // A detached task takes no place: its spawn never waits.
-                Rvalue::Spawn(_, _, false) if limits => waits[index] = true,
-                Rvalue::CallIndirect(..) | Rvalue::Select(..) => waits[index] = true,
-                Rvalue::TaskOp(op, ..) if op.waits() => waits[index] = true,
-                _ => {}
-            }
+                Rvalue::Spawn(_, _, false) if waits.limits => Stops::AtEachCall,
+                Rvalue::CallIndirect(..) | Rvalue::Select(..) => Stops::AtEachCall,
+                Rvalue::TaskOp(op, ..) if op.waits() => Stops::AtEachCall,
+                _ => Stops::Never,
+            };
+            waits.functions[index] = waits.functions[index].max(stops);
         }
     }
     loop {
         let mut changed = false;
-        for index in 0..bodies.len() {
-            if !waits[index] && calls[index].iter().any(|&c| waits[c]) {
-                waits[index] = true;
+        for (index, calls) in calls.iter().enumerate() {
+            let of_calls = calls.iter().map(|&c| waits.functions[c]).max().unwrap_or(Stops::Never);
+            if of_calls > waits.functions[index] {
+                waits.functions[index] = of_calls;
                 changed = true;
             }
         }
         if !changed {
-            return Waits { functions: waits, limits };
+            return waits;
         }
     }
 }
@@ -2216,19 +2248,20 @@ impl Builder<'_> {
     /// A wait that may start its statement again changes nothing when it
     /// ends early: it had not taken, released or changed anything yet.
     fn cancellation_point(&mut self, span: Span, restartable: bool) {
-        self.cancellation_point_after(span, restartable, |_| {});
+        self.cancellation_point_after(span, Stops::AtEachCall, restartable, |_| {});
     }
 
     /// The same after an operation that took what nothing owns yet, which
-    /// `taken` lets go of on the way of the cancellation.
-    fn cancellation_point_after(&mut self, span: Span, restartable: bool, taken: impl FnOnce(&mut Self)) {
+    /// `taken` lets go of on the way of the cancellation, or after a call that
+    /// `stops` a cancelled task only when its wait was cut.
+    fn cancellation_point_after(&mut self, span: Span, stops: Stops, restartable: bool, taken: impl FnOnce(&mut Self)) {
         if self.waits.is_none() || self.cleaning > 0 {
             return;
         }
         self.waited += 1;
         // 1: cancelled; 2, in a live build: the statement starts again.
         let byte = Ty::int(crate::types::IntTy::U8);
-        let asked = self.temp(byte, Rvalue::Cancelled, span);
+        let asked = self.temp(byte, Rvalue::Cancelled(stops), span);
         let is = |b: &mut Self, code: i128| {
             let compare = Rvalue::Binary(BinOp::Eq, asked.clone(), Operand::Const(Const::Int(code, byte)));
             b.temp(Ty::BOOL, compare, span)
@@ -2480,13 +2513,9 @@ impl Builder<'_> {
         }
     }
 
-    /// Whether a call may wait (see `waiting`).
-    fn call_waits(&self, callee: hir::Callee) -> bool {
-        match callee {
-            hir::Callee::Fn(id) => self.waits.is_some_and(|w| w.functions[id.0 as usize]),
-            hir::Callee::Std(f) => f.waits(),
-            _ => false,
-        }
+    /// Whether a cancelled task stops after a call (see `waiting`).
+    fn call_stops(&self, callee: hir::Callee) -> Stops {
+        self.waits.map_or(Stops::Never, |waits| waits.stops(callee))
     }
 
     /// Whether the function is fallible (`T ! E`, 9.8).
@@ -4026,10 +4055,17 @@ impl Builder<'_> {
                     self.push(Statement::Release(closure));
                 }
                 self.finish_call(e.ty, regions);
-                if e.ty != Ty::NEVER && self.call_waits(*callee) {
-                    // A virtual clock moved.
-                    let moved = matches!(callee, hir::Callee::Std(hir::StdFn::ClockSettle | hir::StdFn::ClockAdvance));
-                    self.cancellation_point(e.span, !moved);
+                let stops = self.call_stops(*callee);
+                if e.ty != Ty::NEVER && stops != Stops::Never {
+                    // Not again: a virtual clock moved, a part was written, or
+                    // a native may have done part of its work.
+                    use hir::StdFn;
+                    let moved = stops == Stops::WhenCut
+                        || matches!(
+                            callee,
+                            hir::Callee::Std(StdFn::ClockSettle | StdFn::ClockAdvance | StdFn::Native(_))
+                        );
+                    self.cancellation_point_after(e.span, stops, !moved, |_| {});
                 }
                 result
             }
@@ -4243,7 +4279,7 @@ impl Builder<'_> {
         // A cancellation that comes once a case won finds what it took with no
         // owner but this way: the arm that would own it does not run.
         let taken = won.clone();
-        self.cancellation_point_after(span, true, |b| {
+        self.cancellation_point_after(span, Stops::AtEachCall, true, |b| {
             for (index, &out) in outs.iter().enumerate() {
                 if b.needs_drop(b.locals[out.0 as usize]) {
                     let next = b.enter_case(&taken, index, span);

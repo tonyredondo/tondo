@@ -16,6 +16,7 @@
 
 import std.internal.codec as jsoncodec
 import std.internal.json as jsonnative
+import std.internal.tasks as tasksNative
 import std.io as jsonio
 // Templates and reflection read a value by its keys.
 import std.reflect as __reflect
@@ -997,6 +998,7 @@ impl[T: serialization.Decode] Iterator[T ! JsonError] for Values[T] {
             }
             err(error) => err(error)
         }
+        stopsHere()
         if read.isErr() {
             self.done = true
         }
@@ -1024,7 +1026,9 @@ pub fn decodeFrom[T: serialization.Decode](
     allowDuplicateKeys: Bool = false,
     limits: JsonLimits = JsonLimits.Default,
 ): T ! JsonError {
-    whole[T](readerFrom(stream, unknownFields, allowDuplicateKeys, limits))
+    let read = whole[T](readerFrom(stream, unknownFields, allowDuplicateKeys, limits))
+    stopsHere()
+    read
 }
 
 /// Writes the JSON text of a value to a stream. Canonical output is
@@ -1040,6 +1044,13 @@ pub fn encodeTo[T: serialization.Encode](
     let out = writerTo(stream, pretty, canonical, htmlSafe)
     value.encode(out)
     _ = out.finish()?
+}
+
+/// Where a cancelled task stops once it read a stream, as after any read,
+/// though it had nothing to wait for. The runtime's functions stop it only when
+/// they had to wait, as they are the same over a text.
+fn stopsHere() {
+    tasksNative.checkpoint()
 }
 
 /// JSON text kept as it is, validated: a member whose content another part

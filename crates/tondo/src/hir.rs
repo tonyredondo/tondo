@@ -1381,31 +1381,60 @@ pub enum PathFn {
     IsAbsolute,
 }
 
+/// Whether a cancelled task stops as it comes back from a call (11.15).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stops {
+    /// The call waits for nothing that a cancel ends.
+    Never,
+    /// The call only gives something out, as a print or a write: the task
+    /// stops only where the call had to wait and the cancel ended that wait.
+    WhenCut,
+    /// The call brings something or takes a turn, as a read, a receive or a
+    /// lock: the task stops there, though the call had nothing to wait for.
+    AtEachCall,
+}
+
 impl StdFn {
-    /// Whether it may wait and ends at once when the task is cancelled,
-    /// after which compiled code unwinds (11.15).
-    pub fn waits(self) -> bool {
+    /// Whether a cancelled task stops as it comes back from it (11.15). A
+    /// print waits only in a stream of the program's own, which it put in the
+    /// console's place: `lower::Waits` asks of it in no other program.
+    pub fn stops(self) -> Stops {
+        match self {
+            StdFn::Native(index) => NATIVES[index as usize].stops(),
+            StdFn::TimeSleep
+            | StdFn::Checkpoint
+            | StdFn::ContextField(..)
+            | StdFn::ClockSettle
+            | StdFn::ClockAdvance
+            | StdFn::ConsoleReadLine
+            | StdFn::Io(IoFn::ReadLine | IoFn::Read | IoFn::ReadText | IoFn::ReadBytes)
+            | StdFn::Process(
+                ProcessFn::Status
+                | ProcessFn::Run
+                | ProcessFn::Output
+                | ProcessFn::Check
+                | ProcessFn::ReadText
+                | ProcessFn::ReadLines
+                | ProcessFn::Wait
+                | ProcessFn::Cancel
+                | ProcessFn::Collect(_)
+                | ProcessFn::Exec,
+            ) => Stops::AtEachCall,
+            StdFn::Io(IoFn::Write | IoFn::WriteLine | IoFn::WriteBytes | IoFn::Flush | IoFn::Close) => Stops::WhenCut,
+            _ if self.prints() => Stops::WhenCut,
+            _ => Stops::Never,
+        }
+    }
+
+    /// Whether it writes to the console's output or its error.
+    pub fn prints(self) -> bool {
         matches!(
             self,
-            StdFn::TimeSleep
-                | StdFn::Checkpoint
-                | StdFn::ContextField(..)
-                | StdFn::ClockSettle
-                | StdFn::ClockAdvance
-                | StdFn::ConsoleReadLine
-                | StdFn::Io(IoFn::ReadLine | IoFn::Read | IoFn::ReadText | IoFn::ReadBytes)
-                | StdFn::Process(
-                    ProcessFn::Status
-                        | ProcessFn::Run
-                        | ProcessFn::Output
-                        | ProcessFn::Check
-                        | ProcessFn::ReadText
-                        | ProcessFn::ReadLines
-                        | ProcessFn::Wait
-                        | ProcessFn::Cancel
-                        | ProcessFn::Collect(_)
-                        | ProcessFn::Exec
-                )
+            StdFn::ConsolePrint
+                | StdFn::ConsolePrintln
+                | StdFn::ConsoleEprint
+                | StdFn::ConsoleEprintln
+                | StdFn::ConsoleFlush
         )
     }
 
@@ -1533,10 +1562,17 @@ impl Native {
         MAKING_IN_REGION.contains(&self.symbol)
     }
 
-    /// Whether a call of it may wait, which a deadline can end: all but
-    /// those of a module that only computes (`COMPUTING`).
-    pub fn may_wait(&self) -> bool {
-        !COMPUTING.contains(&self.module)
+    /// Whether a cancelled task stops as it comes back from it (11.15). A
+    /// deadline ends the waits of both lists, and what the native gives then
+    /// is let go of on the way of the unwinding.
+    pub fn stops(&self) -> Stops {
+        if STOP_AT_EACH_CALL.contains(&self.symbol) {
+            Stops::AtEachCall
+        } else if STOP_WHEN_CUT.contains(&self.symbol) {
+            Stops::WhenCut
+        } else {
+            Stops::Never
+        }
     }
 
     /// Whether what it gives is kept for good, as the texts of the HTTP
@@ -1546,11 +1582,112 @@ impl Native {
     }
 }
 
-/// The internal modules whose natives compute from what they are given, and
-/// never wait. A module that is not here may wait: the code after a call of
-/// it lets go of what a wait cut short gives.
-pub const COMPUTING: [&str; 13] = [
-    "memory", "model", "regex", "reflect", "text", "math", "meta", "codec", "toml", "yaml", "protobuf", "cbor", "fuzz",
+/// The natives that bring something or take a turn, and may wait for it: a
+/// cancelled task stops as it comes back from each call, ready or not
+/// (`Stops::AtEachCall`). The machine code of the runtime says which natives
+/// reach a wait that a cancel ends, or code of the program, which may hold
+/// one, and holds this list and `STOP_WHEN_CUT` both ways
+/// (`thread_locals::tests::the_functions_a_cancel_ends_are_those_named`). A
+/// native that only waits for a thread of the host is in neither: no cancel
+/// ends that wait.
+pub const STOP_AT_EACH_CALL: &[&str] = &[
+    "tondo_rt_files_watch_next",
+    "tondo_rt_grpc_ended",
+    "tondo_rt_grpc_next",
+    "tondo_rt_grpc_read_frame",
+    "tondo_rt_grpc_signal_wait",
+    "tondo_rt_grpc_take",
+    "tondo_rt_http_accept",
+    "tondo_rt_http_accept_websocket",
+    "tondo_rt_http_body_passed",
+    "tondo_rt_http_connection_next",
+    "tondo_rt_http_form_file",
+    "tondo_rt_http_form_next",
+    "tondo_rt_http_listen",
+    "tondo_rt_http_read_all",
+    "tondo_rt_http_request_read",
+    "tondo_rt_http_save_body",
+    "tondo_rt_http_save_body_below",
+    "tondo_rt_http_save_given",
+    "tondo_rt_http_save_given_below",
+    "tondo_rt_http_send",
+    "tondo_rt_http_upload_read",
+    "tondo_rt_http_upload_save",
+    "tondo_rt_http_upload_save_below",
+    "tondo_rt_http_ws_connect",
+    "tondo_rt_http_ws_receive",
+    "tondo_rt_net_accept",
+    "tondo_rt_net_bind",
+    "tondo_rt_net_connect",
+    "tondo_rt_net_connect_unix",
+    "tondo_rt_net_listen",
+    "tondo_rt_net_read",
+    "tondo_rt_net_read_all",
+    "tondo_rt_net_read_line",
+    "tondo_rt_net_receive",
+    "tondo_rt_net_resolve",
+    "tondo_rt_net_start_tls",
+    "tondo_rt_sqlite_more",
+    "tondo_rt_sqlite_rows",
+    "tondo_rt_sqlite_run",
+    "tondo_rt_terminal_key",
+    "tondo_rt_terminal_redraws",
+];
+
+/// The natives that only give something out, and those of JSON and
+/// MessagePack, which are the same over a text, which waits for nothing: a
+/// cancelled task goes on after them, but for one that had to wait and whose
+/// wait the cancel ended (`Stops::WhenCut`). Those that make a reader or a
+/// writer may let go of a stream, whose close waits.
+pub const STOP_WHEN_CUT: &[&str] = &[
+    "tondo_rt_context_logged",
+    "tondo_rt_grpc_send",
+    "tondo_rt_http_respond_below",
+    "tondo_rt_http_respond_file",
+    "tondo_rt_http_ws_close",
+    "tondo_rt_http_ws_send",
+    "tondo_rt_json_fail",
+    "tondo_rt_json_field",
+    "tondo_rt_json_finish",
+    "tondo_rt_json_integer",
+    "tondo_rt_json_next",
+    "tondo_rt_json_next_event",
+    "tondo_rt_json_raw",
+    "tondo_rt_json_reader",
+    "tondo_rt_json_several",
+    "tondo_rt_json_skip",
+    "tondo_rt_json_stream_reader",
+    "tondo_rt_json_text",
+    "tondo_rt_json_where",
+    "tondo_rt_json_write_bracket",
+    "tondo_rt_json_write_float",
+    "tondo_rt_json_write_int",
+    "tondo_rt_json_write_key",
+    "tondo_rt_json_write_number",
+    "tondo_rt_json_write_raw",
+    "tondo_rt_json_write_string",
+    "tondo_rt_json_write_word",
+    "tondo_rt_json_writer_error",
+    "tondo_rt_json_writer_error_kind",
+    "tondo_rt_msgpack_flush",
+    "tondo_rt_msgpack_stream_writer",
+    "tondo_rt_msgpack_write_bool",
+    "tondo_rt_msgpack_write_bytes",
+    "tondo_rt_msgpack_write_datetime",
+    "tondo_rt_msgpack_write_float",
+    "tondo_rt_msgpack_write_header",
+    "tondo_rt_msgpack_write_int",
+    "tondo_rt_msgpack_write_null",
+    "tondo_rt_msgpack_write_number",
+    "tondo_rt_msgpack_write_text",
+    "tondo_rt_net_close",
+    "tondo_rt_net_send_to",
+    "tondo_rt_net_send_to_path",
+    "tondo_rt_net_write",
+    "tondo_rt_net_write_bytes",
+    "tondo_rt_panic_report",
+    "tondo_rt_terminal_release",
+    "tondo_rt_terminal_take",
 ];
 
 /// The natives that give a text the runtime keeps for good, the same each

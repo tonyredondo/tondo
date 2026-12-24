@@ -591,9 +591,8 @@ impl Prover<'_> {
                     | (Rvalue::Exact(oa, x1, x2), Rvalue::Exact(ob, y1, y2)) => oa == ob && x1 == y1 && x2 == y2,
                     (Rvalue::Variant(va, xa), Rvalue::Variant(vb, xb)) => va == vb && xa == xb,
                     (Rvalue::Aggregate(xa), Rvalue::Aggregate(xb)) => xa == xb,
-                    (Rvalue::Cancelled, Rvalue::Cancelled)
-                    | (Rvalue::Unwinding, Rvalue::Unwinding)
-                    | (Rvalue::UnwindingOwn, Rvalue::UnwindingOwn) => true,
+                    (Rvalue::Cancelled(x), Rvalue::Cancelled(y)) => x == y,
+                    (Rvalue::Unwinding, Rvalue::Unwinding) | (Rvalue::UnwindingOwn, Rvalue::UnwindingOwn) => true,
                     _ => false,
                 },
                 _ => false,
@@ -1661,7 +1660,7 @@ fn native_named(name: &str) -> u16 {
 
 /// `Exact` in place of the `Binary` it was.
 fn exact(rvalue: &mut Rvalue) {
-    let Rvalue::Binary(op, a, b) = std::mem::replace(rvalue, Rvalue::Cancelled) else { unreachable!() };
+    let Rvalue::Binary(op, a, b) = std::mem::replace(rvalue, Rvalue::Unwinding) else { unreachable!() };
     *rvalue = Rvalue::Exact(op, a, b);
 }
 
