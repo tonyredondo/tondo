@@ -97,9 +97,11 @@ type ReadingState = {
 /// its start to its close and gives the columns and no rows.
 ///
 /// SQLite and PostgreSQL give each row as they find it, but a statement
-/// that writes, as `INSERT ... RETURNING`, runs whole before its first.
-/// MySQL reads all the rows before it gives the first, as a
-/// driver of a package does unless its connections give `Connection.rows`.
+/// that writes, as `INSERT ... RETURNING`, runs whole before its first. MySQL
+/// makes the whole result first and keeps it: the program still holds little
+/// of it, but the first row comes no sooner than with `query`. A driver of a
+/// package reads all the rows first unless its connections give
+/// `Connection.rows`.
 ///
 /// ```tondo
 /// import std.console

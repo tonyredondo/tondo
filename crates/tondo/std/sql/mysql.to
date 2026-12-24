@@ -91,6 +91,12 @@ const MysqlInTransaction: Int = 0x1
 
 const MysqlAutocommit: Int = 0x2
 
+// A result left on the server, which gives its rows as they are asked for,
+// and the last of them.
+const MysqlCursorOpen: Int = 0x40
+
+const MysqlLastRow: Int = 0x80
+
 /// utf8mb4_general_ci, which MySQL and MariaDB both know.
 const MysqlCharset: Int = 45
 
@@ -168,6 +174,7 @@ fn connectMySql(url: String): Connection ! SqlError {
     }
     Connection {
         run: (statement): Outcome ! SqlError { session.run(statement)? }
+        rows: (statement): Cursor ! SqlError { session.rows(statement)? }
         close: () {
             defer session.wire.close()
             // COM_QUIT.
@@ -361,27 +368,34 @@ fn MySql.command(self, code: Int, body: Array[Byte]): !SqlError {
 }
 
 fn MySql.run(self, statement: Statement): Outcome ! SqlError {
-    // An error has no status, so what was open before is kept until a
-    // result says otherwise.
-    let alone = self.said.update(
+    let alone = self.starts()
+    self.settled(alone, self.perform(statement))?
+}
+
+// Whether no transaction is open as a statement starts. An error has no
+// status, so what was open before is kept until a result says otherwise.
+fn MySql.starts(self): Bool {
+    self.said.update(
         (said) {
             said = said & SaidOpen
             said == 0
         },
     )
-    match self.perform(statement) {
-        ok(outcome) => outcome
-        err(error) => {
-            // A text that began a transaction may have failed in it, and so
-            // may the one statement that calls a procedure. The server says
-            // neither: undoing nothing costs the same as asking. The same
-            // goes for one that ended the transaction it was in.
-            let said = self.said.get()
-            if said & SaidError != 0 and (alone or said & SaidEnded != 0) {
-                fail error.undone(self.rollback())
-            }
-            fail error
-        }
+}
+
+// Whether a text that failed may have left a transaction open: one that began
+// it, or that ended the one it was in, and so may the one statement that
+// calls a procedure. The server says neither: undoing nothing costs the same
+// as asking.
+fn MySql.unsettled(self, alone: Bool): Bool {
+    let said = self.said.get()
+    said & SaidError != 0 and (alone or said & SaidEnded != 0)
+}
+
+fn MySql.settled[T](self, alone: Bool, result: T ! SqlError): T ! SqlError {
+    match result {
+        err(error) if self.unsettled(alone) => fail error.undone(self.rollback())
+        _ => result?
     }
 }
 
@@ -407,6 +421,14 @@ fn MySql.perform(self, statement: Statement): Outcome ! SqlError {
             }
         }
     }
+    let kept = self.ready(statement)?
+    let executed = self.execute(kept, statement)
+    self.release(kept, statement.text)
+    executed?
+}
+
+// The statement as the server prepared it, now or before.
+fn MySql.ready(self, statement: Statement): Kept ! SqlError {
     let kept = match self.kept.get(statement.text) {
         some(found) => found
         none => self.prepare(statement.text)?
@@ -417,12 +439,14 @@ fn MySql.perform(self, statement: Statement): Outcome ! SqlError {
             "the statement has {kept.parameters} parameters and the query gives {statement.parameters.length()}: a `?` written in its text is not one of its values",
         )
     }
-    let executed = self.execute(kept, statement)
-    if self.kept.get(statement.text).isNone() {
-        // COM_STMT_CLOSE, for one that is not kept; it has no answer.
+    kept
+}
+
+// COM_STMT_CLOSE, for a statement that is not kept; it has no answer.
+fn MySql.release(self, kept: Kept, text: String) {
+    if self.kept.get(text).isNone() {
         _ = self.command(25, littleEndianBytes(kept.id, 4))
     }
-    executed?
 }
 
 /// Prepares a statement, which the server answers with its id, its
@@ -451,12 +475,12 @@ fn MySql.prepare(self, text: String): Kept ! SqlError {
     kept
 }
 
-/// Runs a prepared statement with its parameters in binary.
-fn MySql.execute(self, kept: Kept, statement: Statement): Outcome ! SqlError {
+/// Runs a prepared statement with its parameters in binary, and its rows
+/// come at once or, with a `cursor`, as they are asked for.
+fn MySql.start(self, kept: Kept, values: Array[Value], cursor: Bool): !SqlError {
     var body = littleEndianBytes(kept.id, 4)
-    body.push(Byte(0u8))
+    body.push(if cursor { Byte(1u8) } else { Byte(0u8) })
     body.extend(littleEndianBytes(1, 4))
-    let values = statement.parameters
     if not values.isEmpty() {
         var nulls = [Byte(0u8)].repeat((values.length() + 7) / 8)
         var types: Array[Byte] = []
@@ -478,14 +502,233 @@ fn MySql.execute(self, kept: Kept, statement: Statement): Outcome ! SqlError {
         body.extend(data)
     }
     self.command(23, body)?
-    let (first, outcome) = self.result(statement.operation)?
+}
+
+fn MySql.execute(self, kept: Kept, statement: Statement): Outcome ! SqlError {
+    self.start(kept, statement.parameters, cursor: false)?
+    let (more, outcome) = self.result(statement.operation)?
+    self.rest(more)?
+    outcome
+}
+
+// The results after the first, as a procedure gives, are read and left.
+fn MySql.rest(self, first: Bool): !SqlError {
     var more = first
-    // The results after the first, as a procedure gives, are read and left.
     for more {
         let (after, _) = self.result(none)?
         more = after
     }
-    outcome
+}
+
+// A query whose result stays on the server, in a cursor that gives a number
+// of rows at a time. For a statement that opens none, as `SHOW` or `CALL`,
+// the server sends the rows by itself, and they are read as they come.
+type Fetching = {
+    session: MySql
+    kept: Kept
+    text: String
+    fields: Array[Field]
+    // Whether no transaction was open before it.
+    alone: Bool
+    phase: __sync.Atomic[Int]
+    // Whether a packet was being sent or read, which a cancelled task leaves
+    // half.
+    halfway: __sync.Atomic[Bool]
+    fetch: __sync.Mutex[Fetch]
+    // A row that came where the end of the columns could be.
+    early: __sync.Mutex[Array[Byte]?]
+    // The error that came after rows not given yet.
+    late: __sync.Mutex[SqlError?]
+}
+
+// What was asked of the cursor last, and what came of it.
+type Fetch = {
+    asked: Int
+    rows: Int
+    bytes: Int
+}
+
+// The cursor's rows of a fetch are on their way. `Flowing` are all the rows
+// of a result without one, and `Suspended` a cursor that nothing was asked.
+const Fetched: Int = 3
+
+fn MySql.rows(self, statement: Statement): Cursor ! SqlError {
+    let alone = self.starts()
+    self.settled(alone, self.opened(statement, alone))?
+}
+
+fn MySql.opened(self, statement: Statement, alone: Bool): Cursor ! SqlError {
+    let kept = self.ready(statement)?
+    match self.fetching(kept, statement, alone) {
+        ok(fetching) => Cursor {
+            columns: fetching.fields.map(field => field.name)
+            next: (): Array[Array[Value]] ! SqlError { fetching.next()? }
+            close: (): !SqlError { fetching.close()? }
+        }
+        err(error) => {
+            self.release(kept, statement.text)
+            fail error
+        }
+    }
+}
+
+fn MySql.fetching(self, kept: Kept, statement: Statement, alone: Bool): Fetching ! SqlError {
+    self.start(kept, statement.parameters, cursor: true)?
+    let first = self.packet()?
+    if first.get(0) == Byte(255u8) {
+        fail self.refused(first)
+    }
+    var fields: Array[Field] = []
+    var phase = Closed
+    var early: Array[Byte]? = none
+    if first.get(0) == Byte(0u8) {
+        // A statement without rows.
+        self.rest(self.changed(first).0 & MysqlMoreResults != 0)?
+    } else {
+        fields = self.fields(first)?
+        // What ends the columns says whether there is a cursor. Where an OK
+        // ends the rows nothing else ends the columns, so without a cursor
+        // this is the first row, or the end of a result without rows.
+        let after = self.packet()?
+        if not endsRows(after) {
+            phase = Flowing
+            early = after
+        } else {
+            let status = self.ended(after)
+            if status & MysqlCursorOpen != 0 {
+                phase = Suspended
+            } else if self.okEnds {
+                self.rest(status & MysqlMoreResults != 0)?
+            } else {
+                phase = Flowing
+            }
+        }
+    }
+    Fetching {
+        session: self
+        kept
+        text: statement.text
+        fields
+        alone
+        phase: __sync.Atomic(phase)
+        halfway: __sync.Atomic(false)
+        fetch: __sync.Mutex(Fetch { asked: 0, rows: 0, bytes: 0 })
+        early: __sync.Mutex(early)
+        late: __sync.Mutex(none)
+    }
+}
+
+fn Fetching.packet(self): Array[Byte] ! SqlError {
+    match self.early.update(cleared) {
+        some(row) => return row
+        none => {}
+    }
+    self.halfway.store(true)
+    let packet = self.session.packet()?
+    self.halfway.store(false)
+    packet
+}
+
+// The rows that came: as soon as there is one and the next is not here yet.
+fn Fetching.next(self): Array[Array[Value]] ! SqlError {
+    match self.late.update(cleared) {
+        some(error) => fail error
+        none => {}
+    }
+    var rows: Array[Array[Value]] = []
+    var bytes = 0
+    for rows.isEmpty() or (bytes < BlockBytes and self.session.wire.hasPacket()) {
+        match self.phase.load() {
+            phase if phase == Closed => break
+            phase if phase == Suspended => if not rows.isEmpty() or not self.ask()? {
+                break
+            }
+            _ => match self.advance() {
+                ok(some(row)) => {
+                    bytes += row.length()
+                    rows.push(binaryRow(row, self.fields))
+                }
+                ok(none) => {}
+                err(error) if rows.isEmpty() or error.kind == ErrorKind.Connection => fail error
+                err(error) => {
+                    self.late.set(error)
+                    break
+                }
+            }
+        }
+    }
+    rows
+}
+
+// The next row on its way, or none at the end of what was asked for.
+fn Fetching.advance(self): Array[Byte]? ! SqlError {
+    let packet = self.packet()?
+    let cursor = self.phase.load() == Fetched
+    if packet.get(0) == Byte(255u8) {
+        self.phase.store(if cursor { Suspended } else { Closed })
+        fail self.session.refused(packet)
+    }
+    if not endsRows(packet) {
+        self.fetch.update(
+            (fetch) {
+                fetch.rows += 1
+                fetch.bytes += packet.length()
+            },
+        )
+        return packet
+    }
+    let status = self.session.ended(packet)
+    if not cursor {
+        self.halfway.store(true)
+        self.phase.store(Closed)
+        let rest = self.session.rest(status & MysqlMoreResults != 0)
+        self.halfway.store(rest.err().map(error => error.kind == ErrorKind.Connection) ?? false)
+        rest?
+    } else {
+        // The server closes a cursor whose last row it gave.
+        self.phase.store(if status & MysqlLastRow != 0 { Closed } else { Suspended })
+    }
+    none
+}
+
+// COM_STMT_FETCH, for more rows each time while they are small. False when
+// the last one gave none, which is the end too.
+fn Fetching.ask(self): Bool ! SqlError {
+    let fetch = self.fetch.get()
+    if fetch.asked > 0 and fetch.rows == 0 {
+        return false
+    }
+    let fits = if fetch.bytes == 0 { 1 } else { RoundBytes * fetch.rows / fetch.bytes }
+    let asked = (fetch.asked * 4).min(fits).min(RoundRows).max(1)
+    self.fetch.set(Fetch { asked, rows: 0, bytes: 0 })
+    self.halfway.store(true)
+    self.session.command(28, littleEndianBytes(self.kept.id, 4).concat(littleEndianBytes(asked, 4)))?
+    self.phase.store(Fetched)
+    self.halfway.store(false)
+    true
+}
+
+fn Fetching.close(self): !SqlError {
+    if self.halfway.load() {
+        fail lost("the rows were left in the middle of a packet")
+    }
+    for self.phase.load() == Flowing or self.phase.load() == Fetched {
+        match self.advance() {
+            err(error) if error.kind == ErrorKind.Connection => fail error
+            // An error of rows that nobody reads.
+            _ => {}
+        }
+    }
+    if self.phase.load() == Suspended {
+        // COM_STMT_RESET, which closes the cursor.
+        self.session.command(26, littleEndianBytes(self.kept.id, 4))?
+        _ = self.session.result(none)?
+        self.phase.store(Closed)
+    }
+    self.session.release(self.kept, self.text)
+    if self.session.unsettled(self.alone) {
+        _ = self.session.rollback()?
+    }
 }
 
 /// Reads a result: an OK, an error, or columns and rows, in binary when it
@@ -495,10 +738,7 @@ fn MySql.result(self, binary: Operation?): (Bool, Outcome) ! SqlError {
     let first = self.packet()?
     match Int(first.get(0) ?? Byte(255u8)) {
         0 => {
-            var at = 1
-            let affected = lengthEncodedAt(first, var at)
-            let lastId = lengthEncodedAt(first, var at)
-            let status = self.told(first, at)
+            let (status, affected, lastId) = self.changed(first)
             let reads = binary?.reads() ?? false
             return (
                 status & MysqlMoreResults != 0,
@@ -513,28 +753,15 @@ fn MySql.result(self, binary: Operation?): (Bool, Outcome) ! SqlError {
         255 => fail self.refused(first)
         _ => {}
     }
-    var at = 0
-    let count = lengthEncodedAt(first, var at)
-    var fields: Array[Field] = []
-    for _ in 0..count {
-        fields.push(fieldOf(self.packet()?))
-    }
+    let fields = self.fields(first)?
     if not self.okEnds {
         _ = self.packet()?
     }
     var rows: Array[Array[Value]] = []
     for {
         let packet = self.packet()?
-        if packet.get(0) == Byte(254u8) and packet.length() < 0xffffff {
-            // The end: an OK, or an EOF with the warnings before the status.
-            var end = 1
-            if self.okEnds {
-                _ = lengthEncodedAt(packet, var end)
-                _ = lengthEncodedAt(packet, var end)
-            } else {
-                end += 2
-            }
-            let status = self.told(packet, end)
+        if endsRows(packet) {
+            let status = self.ended(packet)
             return (
                 status & MysqlMoreResults != 0,
                 Outcome {
@@ -552,6 +779,42 @@ fn MySql.result(self, binary: Operation?): (Bool, Outcome) ! SqlError {
             rows.push(binaryRow(packet, fields))
         }
     }
+}
+
+// The status of an OK, how many rows changed and the last id it made.
+fn MySql.changed(self, packet: Array[Byte]): (Int, Int, Int) {
+    var at = 1
+    let affected = lengthEncodedAt(packet, var at)
+    let lastId = lengthEncodedAt(packet, var at)
+    (self.told(packet, at), affected, lastId)
+}
+
+// The columns of a result, whose number its first packet says.
+fn MySql.fields(self, first: Array[Byte]): Array[Field] ! SqlError {
+    var at = 0
+    let count = lengthEncodedAt(first, var at)
+    var fields: Array[Field] = []
+    for _ in 0..count {
+        fields.push(fieldOf(self.packet()?))
+    }
+    fields
+}
+
+fn endsRows(packet: Array[Byte]): Bool {
+    packet.get(0) == Byte(254u8) and packet.length() < 0xffffff
+}
+
+// The status at the end of the rows: an OK, or an EOF with the warnings
+// before it.
+fn MySql.ended(self, packet: Array[Byte]): Int {
+    var at = 1
+    if self.okEnds {
+        _ = lengthEncodedAt(packet, var at)
+        _ = lengthEncodedAt(packet, var at)
+    } else {
+        at += 2
+    }
+    self.told(packet, at)
 }
 
 /// A column definition: its name and, after the lengths of its fixed

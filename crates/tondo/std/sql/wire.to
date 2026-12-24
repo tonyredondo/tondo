@@ -73,6 +73,16 @@ fn Wire.hasMessage(self): Bool {
     )
 }
 
+/// Whether the next packet of MySQL is here whole.
+fn Wire.hasPacket(self): Bool {
+    self.inbox.update(
+        (inbox) {
+            let here = inbox.bytes.length() - inbox.at
+            here >= 4 and here - 4 >= unsigned(inbox.bytes, inbox.at, 3)
+        },
+    )
+}
+
 fn Wire.send(self, bytes: Array[Byte]): !SqlError {
     match self.stream.writeBytes(bytes) {
         ok(_) => {}

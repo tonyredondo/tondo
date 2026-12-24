@@ -17340,12 +17340,18 @@ the statement has closed.
   driver reads the socket in parts of 8 KiB: with one read for all that a
   message lacks, each worker's heap kept a page for a large buffer, and the
   peak of a million rows was some 320 MB where it is some 150.
+- **MySQL** gives a cursor, which the server fills before the first row: the
+  program holds as little, and waits as long as with `query`. Reading the
+  socket at the loop's pace would give the first row sooner, and leaving the
+  loop would then read all that is left or lose the connection with its
+  transaction. A statement for which it opens none, as `SHOW` or `CALL`, is
+  read as it comes.
 
 A million rows of a number and 100 bytes, read one at a time, hold about
 0.2 MiB of the heap at most, where `query` holds 139 MiB. The peak of the
 process, which counts what each worker's heap keeps, was with `rows` 105 MiB in
-SQLite and 155 in PostgreSQL, against 409 and 498 with `query`; with 4 workers,
-34 in both.
+SQLite, 155 in PostgreSQL and 172 in MySQL, against 409, 498 and 495 with
+`query`; with 4 workers, 34 or 35 in all three.
 
 With a pool of one connection a statement inside the loop waits for good, as
 the connection it wants is the loop's. An error would need the pool to know
@@ -17361,5 +17367,5 @@ sql_rows.to holds what a loop, an error, a middleware and a transaction see,
 that the driver is never more than three blocks ahead of the loop, and
 sql_rows_cancel.to a read cancelled as it waits. In sql_rows_memory.to 10 MB of
 rows pass, and `memory.held`, the bytes of the heap in use, stays under a tenth
-of them. `tests/sql.rs` holds the same against PostgreSQL, with queries that
-never end, on one connection that every part must leave ready.
+of them. `tests/sql.rs` holds the same against PostgreSQL and MySQL, with
+queries that never end, on one connection that every part must leave ready.

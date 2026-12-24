@@ -7127,6 +7127,10 @@ Drivers:
   1, `identifier` cita un nombre y `place` da el nombre y el host de la base
   de datos de una URL.
 - En PostgreSQL, `rows` abre un portal y le pide un número de filas cada vez.
+  En MySQL abre un cursor: el servidor hace el resultado entero antes de la
+  primera fila y lo guarda, y el programa pide sus filas por partes. Una
+  sentencia para la que MySQL no abre cursor, como `SHOW` o `CALL`, se lee
+  según llega.
   El driver de un paquete da `Connection.rows`, que abre un `Cursor`: `next`
   da las filas que hayan llegado, esperando al menos una, y ninguna al final;
   `close` termina la consulta donde esté y deja la conexión lista para la

@@ -49,7 +49,8 @@ fn main(): !sql.SqlError {
   runs the program ends with `P0013`; elsewhere a dump shows a task in
   `sql.Pool.waitForConnection`, and one in `sql.Database.reader` for each
   open `rows`. Inside a `transaction` such a statement is an error.
-  MySQL gives them only once it has read them all.
+  MySQL makes the whole result in the server before the first row; the
+  program still holds only a part of it.
   Middleware sees one `sql.Operation.Rows`, whose `next` lasts as long as
   the loop and gives no rows.
 - Drivers and middleware see `sql.Operation.QueryOne` for `queryOne`.

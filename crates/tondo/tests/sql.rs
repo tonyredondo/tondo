@@ -1135,6 +1135,199 @@ slow 1
 3 words
 ";
 
+/// The same against MySQL, whose cursor the server fills before it gives the
+/// first row, and which opens none for some statements.
+const ROWS_MYSQL: &str = r#"import std.console
+import std.diagnostics
+import std.env
+import std.sql
+
+type Word = {
+    id: Int
+    word: String?
+}
+
+// More than the server sends or the program holds at once.
+const Many: String = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 200000) SELECT x FROM n"
+
+fn first(db: sql.Database, count: Int): Array[Int] ! sql.SqlError {
+    var found: Array[Int] = []
+    for row in db.rows[Int](sql.raw(Many))? {
+        found.push(row?)
+        if found.length() == count {
+            break
+        }
+    }
+    found
+}
+
+// The bytes of the heap in use, those of the driver's blocks too.
+fn held(): Int {
+    var bytes = 0
+    for metric in diagnostics.metrics() {
+        if metric.name == "memory.held" {
+            bytes = metric.value
+        }
+    }
+    bytes
+}
+
+// The most a read of 20 MB holds.
+fn heldAtMost(db: sql.Database): Int ! sql.SqlError {
+    let before = held()
+    var most = 0
+    var passed = 0
+    for text in db.rows[String](
+        "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 20000) SELECT LPAD(x, 1000, '0') FROM n",
+    )? {
+        passed += text?.byteLength()
+        if passed % 100_000 == 0 {
+            most = most.max(held() - before)
+        }
+    }
+    console.println("passed {passed}")
+    most
+}
+
+fn said(opened: sql.Rows[Int] ! sql.SqlError) {
+    match opened {
+        ok(rows) => {
+            for row in rows {
+                match row {
+                    ok(value) => console.println("row {value}")
+                    err(error) => console.println("then {error.kind} {error.code ?? "-"}")
+                }
+            }
+            console.println("read")
+        }
+        err(error) => console.println("not opened: {error.kind} {error.code ?? ""}")
+    }
+}
+
+fn main(): !sql.SqlError {
+    // One connection, which every part has to leave ready.
+    let db = sql.open(env.get("DATABASE_URL") ?? "", connections: 1)?
+    defer db.close()
+    let connection = db.queryOne[Int]("SELECT CONNECTION_ID()")?
+    _ = db.execute("SET SESSION cte_max_recursion_depth = 1000000")?
+    _ = db.execute("DROP TABLE IF EXISTS words")?
+    _ = db.execute("DROP PROCEDURE IF EXISTS halves")?
+    _ = db.execute("DROP PROCEDURE IF EXISTS opens")?
+    _ = db.execute("CREATE TABLE words (id INT PRIMARY KEY, word TEXT)")?
+    _ = db.execute("INSERT INTO words VALUES (1, 'one'), (2, 'two'), (3, NULL)")?
+    for row in db.rows[Word]("SELECT id, word FROM words WHERE id > {1} ORDER BY id")? {
+        console.println("{row?.word}")
+    }
+    console.println("{first(db, 5)?}")
+    console.println("{first(db, 3000)?.last()}")
+    var total = 0
+    for row in db.rows[Int](sql.raw(Many))? {
+        total += row?
+    }
+    console.println("total {total}")
+    let most = heldAtMost(db)?
+    console.println("held {if most < 2_000_000 { "under a tenth" } else { "{most}" }}")
+    var wide = 0
+    for row in db.rows[String]("SELECT REPEAT('x', 300000) FROM words a, words b, words c")? {
+        wide += row?.byteLength()
+    }
+    console.println("wide {wide}")
+    said(db.rows[Int]("SELECT nothing FROM words"))
+    said(db.rows[Int]("SELECT id FROM words WHERE id > 100"))
+    said(db.rows[Int]("INSERT INTO words VALUES (4, 'four')"))
+    // The server opens no cursor for these, and sends their rows by itself.
+    _ =
+        db.execute(
+            "CREATE PROCEDURE halves() BEGIN START TRANSACTION; DELETE FROM words; SELECT id FROM words UNION SELECT 7; SELECT 8; SIGNAL SQLSTATE '45000'; END",
+        )?
+    said(db.rows[Int]("CALL halves()"))
+    for row in db.rows[Int]("CALL halves()")? {
+        console.println("first of its rows {row?}")
+        break
+    }
+    // A procedure that leaves its transaction open, whose rows are not read
+    // to the end: it is rolled back, and said to who reads them all.
+    _ =
+        db.execute(
+            "CREATE PROCEDURE opens() BEGIN START TRANSACTION; DELETE FROM words; SELECT 1 UNION ALL SELECT 2; END",
+        )?
+    for row in db.rows[Int]("CALL opens()")? {
+        console.println("opened {row?}")
+        break
+    }
+    console.println("{db.queryOne[Int]("SELECT count(*) FROM words")?} words")
+    said(db.rows[Int]("CALL opens()"))
+    _ = db.execute("DROP PROCEDURE opens")?
+    for _ in db.rows[Word]("SHOW TABLES LIKE 'none'")? {}
+    console.println("{db.queryOne[Int]("SELECT count(*) FROM words")?} words")
+    // Past those that a connection keeps prepared.
+    for index in 0..520 {
+        for row in db.rows[Int](sql.raw("SELECT {index} UNION ALL SELECT 0"))? {
+            assert(row? == index)
+            break
+        }
+    }
+    db.transaction(
+        (tx): !sql.SqlError {
+            _ = tx.execute("DELETE FROM words WHERE id = 1")?
+            console.println("{first(tx, 2)?} in a transaction")
+            for _ in tx.rows[Int](sql.raw(Many))? {
+                match tx.execute("DELETE FROM words") {
+                    ok(_) => console.println("deleted")
+                    err(error) => console.println(error.message)
+                }
+                break
+            }
+            _ = tx.execute("DELETE FROM words WHERE id = 2")?
+        },
+    )?
+    let kept = db.transaction(tx => tx.rows[Int](sql.raw(Many)))?
+    var last = ""
+    for row in kept {
+        last = match row {
+            ok(_) => "a row"
+            err(error) => error.message
+        }
+    }
+    console.println("after it: {last}")
+    console.println("{db.query[Int]("SELECT id FROM words ORDER BY id")?}")
+    console.println(
+        "the same connection: {db.queryOne[Int]("SELECT CONNECTION_ID()")? == connection}",
+    )
+    _ = db.execute("DROP TABLE words")?
+    _ = db.execute("DROP PROCEDURE halves")?
+}
+"#;
+
+const ROWS_MYSQL_GIVEN: &str = "some(two)
+none
+[1, 2, 3, 4, 5]
+some(3000)
+total 20000100000
+passed 20000000
+held under a tenth
+wide 8100000
+not opened: Syntax 1054
+read
+read
+row 7
+then Other 1644
+read
+first of its rows 7
+opened 1
+4 words
+row 1
+row 2
+then Other -
+read
+4 words
+[1, 2] in a transaction
+the transaction still reads the rows of a query: read them to the end, or close them, before its next statement
+after it: transaction expired
+[3, 4]
+the same connection: true
+";
+
 /// A process that ends between a migration and its row leaves both or
 /// neither: the next one goes on from there.
 #[test]
@@ -1195,4 +1388,5 @@ fn mysql() {
     check("mysql", "TONDO_TEST_MYSQL", PROGRAM, EXPECTED);
     check("mysql-ends", "TONDO_TEST_MYSQL", ENDS, "");
     check("mysql-fails", "TONDO_TEST_MYSQL", FAILS, "");
+    check("mysql-rows", "TONDO_TEST_MYSQL", ROWS_MYSQL, ROWS_MYSQL_GIVEN);
 }
