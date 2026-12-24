@@ -28,6 +28,9 @@ pub(super) struct Moves {
     /// identity, that the new code has nothing for.
     pub staying: HashMap<i64, String>,
     pub unmatched: HashMap<String, String>,
+    /// The closures numbered otherwise now, by identity, whose values run
+    /// the code of the ones they are now.
+    pub redirected: Vec<String>,
 }
 
 /// A binding, a parameter or a capture, by its function's identity and its
@@ -148,7 +151,7 @@ pub(super) fn moves(
         .map(|(before, identity)| (before, identity, Call::default()))
         .collect();
     let names: Vec<&str> = new.as_object().into_iter().flatten().map(|(identity, _)| shown(identity)).collect();
-    let mut redirects = Vec::new();
+    let (mut redirects, mut redirected) = (Vec::new(), Vec::new());
     for (identity, entry) in olds.iter().flat_map(|old| old.as_object().into_iter().flatten()) {
         let sited = entry["points"].as_array().is_some_and(|p| p.iter().any(|p| p["site"].is_i64()));
         if !sited || new.get(identity).is_some() || !names.contains(&shown(identity)) {
@@ -180,6 +183,7 @@ pub(super) fn moves(
                 let same = |key: &str| entry[key] == new[target.as_str()][key];
                 if closure && same("params") && same("result") {
                     redirects.extend(slots.get(identity).zip(slots.get(target)).map(|(&a, &b)| (a, b)));
+                    redirected.push(identity.clone());
                 }
                 pairs.push((entry, target.as_str(), plan))
             }
@@ -420,7 +424,7 @@ pub(super) fn moves(
         });
         write_gone(&mut bytes, &of.flatten().collect::<Vec<_>>());
     }
-    Moves { bytes, count, stays, stay_lines, wanted, again, gone, moving, staying, unmatched }
+    Moves { bytes, count, stays, stay_lines, wanted, again, gone, moving, staying, unmatched, redirected }
 }
 
 /// The bindings a frame at `old` passed that must run again to move to

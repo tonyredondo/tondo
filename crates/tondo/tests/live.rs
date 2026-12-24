@@ -1716,6 +1716,35 @@ fn main() {
     each_reloaded("live_context_order", source, "a set computed 3", &rounds);
 }
 
+/// A closure that an edit numbers otherwise, and its undo numbers as before.
+const NUMBERED: &str = r#"import std.console
+
+context Work = {
+    name: String = "work"
+}
+
+fn main() {
+    let say: fn(): String = () => "v1 {Work.name}"
+    for {
+        let line = console.readLine() ?? break
+        console.println("{line} {say()}")
+    }
+}
+"#;
+
+/// An edit and its undo give a closure the number it had: its values run the
+/// code of the program as it is now.
+#[test]
+fn a_closure_that_gets_its_number_back_runs_the_code_of_now() {
+    let another = "    let other: fn(): Int = () => 1\n    _ = other()\n    let say:";
+    let name = "    name: String = \"work\"\n";
+    let more = format!("    k: Int = 5\n{name}");
+    let there: Edits = &[("    let say:", another), ("v1", "v2"), (name, &more)];
+    let back: Edits = &[(another, "    let say:"), ("v2", "v1"), (&more, name)];
+    let rounds = [(there, "b v2 work"), (back, "b v1 work"), (there, "b v2 work"), (back, "b v1 work")];
+    each_reloaded("live_number_back", NUMBERED, "a v1 work", &rounds);
+}
+
 /// Code taken as a value: closures and a function by its name.
 const TAKEN: &str = r#"import std.console
 

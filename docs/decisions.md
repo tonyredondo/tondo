@@ -15660,6 +15660,10 @@ Which version of a function a frame runs is told by the code it is in, the
 program's or that of one of its patches. By its line alone, a version that no
 frame ran any more refused a reload that nothing else did.
 
+A closure numbered otherwise by a reload runs, through its slot, the code of
+the one it is now. Its number is then nobody's: when an undo gives it back,
+the slot is set again though the code is the one it had at first.
+
 ## The contexts of a live build keep their numbers
 
 A program finds the value of a context by its number, and a `with` keeps

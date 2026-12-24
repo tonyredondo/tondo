@@ -1262,6 +1262,9 @@ fn patch(
         }
     }
     let mut code = known;
+    // The slot of a closure numbered otherwise now leads to that one's code:
+    // should its number come back, the patch that brings it sets it again.
+    code.retain(|identity, _| !moves.redirected.contains(identity));
     code.extend(build.code.drain());
     build.code = code;
     // The points of the code each function runs now, and what the types
