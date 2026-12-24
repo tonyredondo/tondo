@@ -16221,6 +16221,11 @@ A writer that finds someone parked now keeps the lock until it holds the
 queue, takes out those who wait for a change, and only then lets go. One that
 finds nobody lets go with one compare and swap where it had one subtraction,
 which are both one locked instruction, and tells the two apart by its result.
+It is one cycle more of some 25 for an update of a cell nobody else holds, on
+a Ryzen 9 5950X and in each of eight orders of the code, with the same
+instructions. A look for someone parked before the subtraction would be right
+too, as only who holds the lock starts to wait for a change, but it is three
+instructions more in each update.
 
 - The readers' way out stays as it was, as a reader changes nothing.
 - The models of the lock keep their steps: a writer's release and its wake
