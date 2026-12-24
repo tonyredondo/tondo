@@ -18072,7 +18072,10 @@ The 200 ms are for a busy machine, which may stop `timeout` between its two
 signals. They run from when the server heard the first to when the second
 reached its handler, not to when the thread that takes the signals read it,
 which the same machine may hold. Who presses Ctrl-C twice within them has to
-press it once more.
+press it once more. Whether a channel takes a signal is asked before whether
+it came with the first (`meant_for`, for every caller): a server says that it
+heard before its channel goes, and with the questions the other way around the
+second signal found neither when the server heard between them.
 
 The sender does not tell the two apart: a shell that asks twice signals from
 one process too. The rule is a server's alone, which has requests and files

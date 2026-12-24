@@ -83,7 +83,7 @@ pub(crate) fn taken() {
 /// Whether a signal kept for the worker's turn cancels the program.
 fn one_cancels() -> bool {
     let kept = PENDING.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    kept.into_iter().any(cancels)
+    kept.into_iter().any(|signal| meant_for(signal, |signal| !cancels(signal)) == For::TheProgram)
 }
 
 /// Whether a signal cancels the program, or ends it, as it comes: it is not
@@ -94,11 +94,36 @@ fn cancels(signal: i32) -> bool {
     ![OTHERS_END, libc::SIGWINCH, libc::SIGCONT].contains(&signal) && !lock().iter().any(asked)
 }
 
-/// Whether a signal that would end the program came with the one a server
-/// drains at, and asks for nothing more.
-fn came_together(signal: i32) -> bool {
+/// Who a signal is for.
+#[derive(PartialEq)]
+enum For {
+    /// A channel, or the terminal.
+    Others,
+    /// Nobody: it came with the one a server drains at, and asks for nothing
+    /// more.
+    Nobody,
+    /// The program, which it cancels or ends.
+    TheProgram,
+}
+
+/// Who `signal` is for, `others` saying whether a channel or the terminal
+/// takes it, which is asked first: a server says that it heard
+/// (`tondo_rt_signal_first`) before its channel goes, so where there is no
+/// channel any more, that shows. Asked the other way around, the second of
+/// two that came together found neither when the server heard the first
+/// between the two questions, and ended the program at once. A replay has
+/// only the signals that did something, at times of its own.
+fn meant_for(signal: i32, others: impl FnOnce(i32) -> bool) -> For {
+    let others = others(signal);
+    #[cfg(test)]
+    tests::between_the_questions();
     let heard = HEARD.load(Ordering::SeqCst);
-    heard != 0 && CAME.load(Ordering::SeqCst) < heard + TOGETHER && cancels(signal)
+    let together = heard != 0 && CAME.load(Ordering::SeqCst) < heard + TOGETHER;
+    match (others, together && !super::replay::replaying()) {
+        (true, _) => For::Others,
+        (false, true) => For::Nobody,
+        (false, false) => For::TheProgram,
+    }
 }
 
 /// A signal of a recorded run waits for the worker's next turn, where the
@@ -107,7 +132,11 @@ fn came_together(signal: i32) -> bool {
 /// signal that cancels the program ends it here, at once (language 20.10), and
 /// a first one that is not taken does in the time of any end.
 fn came_recorded(signal: i32) {
-    let cancels = cancels(signal);
+    let who = meant_for(signal, |signal| !cancels(signal));
+    if who == For::Nobody {
+        return;
+    }
+    let cancels = who == For::TheProgram;
     // In this order: one is taken out once `ENDING` says it.
     if cancels && (one_cancels() || ENDING.load(Ordering::SeqCst)) {
         if !super::replay::cut(128 + signal, false) {
@@ -146,14 +175,15 @@ fn handle(signal: i32) {
         super::terminal::redraw();
         return;
     }
-    if routed(signal) {
-        deliver(signal);
-    } else if ENDING.swap(true, Ordering::SeqCst) {
-        super::replay::ending();
-        super::terminal::give_back();
-        unsafe { libc::_exit(128 + signal) };
-    } else {
-        super::tasks::abandon(128 + signal);
+    match meant_for(signal, routed) {
+        For::Others => deliver(signal),
+        For::Nobody => {}
+        For::TheProgram if ENDING.swap(true, Ordering::SeqCst) => {
+            super::replay::ending();
+            super::terminal::give_back();
+            unsafe { libc::_exit(128 + signal) };
+        }
+        For::TheProgram => super::tasks::abandon(128 + signal),
     }
 }
 
@@ -174,9 +204,11 @@ pub(crate) fn come(turn: u64) {
         return;
     }
     while let Some(signal) = first_kept() {
-        // Kept while the server's channel took it, and not recorded: a
-        // replay, whose times are others, has only those that do something.
-        if !came_together(signal) {
+        // Kept while the server's channel took it, which has gone since: it
+        // does nothing here, and the recording has only those that do. The
+        // server hears in a task, which this turn is not, so `handle` finds
+        // the same.
+        if meant_for(signal, |signal| !cancels(signal)) != For::Nobody {
             super::replay::signal_came(turn, signal);
             handle(signal);
         }
@@ -367,9 +399,6 @@ pub(crate) fn watch() -> bool {
                 }
                 continue;
             }
-            if came_together(signal) {
-                continue;
-            }
             // A recorded run takes it at the worker's next turn; a
             // replay, where its recording does.
             if super::replay::on() {
@@ -530,5 +559,75 @@ pub(crate) fn listening() -> bool {
 pub(crate) fn end() {
     for subscriber in lock().drain(..) {
         unsafe { tondo_rt_sender_release(subscriber.sender) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What happens once between the two questions of `meant_for`.
+    static BETWEEN: Mutex<Option<fn()>> = Mutex::new(None);
+
+    pub(super) fn between_the_questions() {
+        let happens = BETWEEN.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(happens) = happens {
+            happens();
+        }
+    }
+
+    static CHANNEL: AtomicUsize = AtomicUsize::new(0);
+
+    /// A server that waits for its first `SIGTERM`.
+    fn listens() {
+        HEARD.store(0, Ordering::SeqCst);
+        ENDING.store(false, Ordering::SeqCst);
+        let channel = unsafe { tondo_rt_channel_new(16, 1, 1, 1, None, None, std::ptr::null(), 0) };
+        lock().push(Subscriber {
+            sender: unsafe { tondo_rt_sender_new(channel) },
+            size: 1,
+            wanted: 1 << libc::SIGTERM,
+        });
+        CHANNEL.store(channel as usize, Ordering::SeqCst);
+    }
+
+    /// The server hears it, and its channel goes.
+    fn hears() {
+        tondo_rt_signal_first();
+        let channel = CHANNEL.swap(0, Ordering::SeqCst);
+        unsafe { super::super::tasks::tondo_rt_receiver_release(channel as *mut ChannelObject) };
+    }
+
+    /// The second of two signals that came together does nothing wherever the
+    /// server hears the first: before it is looked at, after it, or between
+    /// its two questions, in a run as in one recorded, and between its
+    /// keeping there and the worker's turn. One that ended the program would
+    /// end the process this runs in.
+    #[test]
+    fn a_signal_that_came_with_the_first_never_ends_the_program() {
+        if !crate::passes_alone(
+            "signals::tests::a_signal_that_came_with_the_first_never_ends_the_program",
+            Some("it goes on"),
+        ) {
+            return;
+        }
+        for takes in [handle as fn(i32), came_recorded] {
+            for heard_between in [true, false] {
+                listens();
+                CAME.store(crate::tasks::nanos(), Ordering::SeqCst);
+                match heard_between {
+                    true => *BETWEEN.lock().unwrap() = Some(hears),
+                    false => hears(),
+                }
+                takes(libc::SIGTERM);
+                assert!(BETWEEN.lock().unwrap().is_none(), "nothing asked who the signal is for");
+                come(0);
+                assert!(!pending() && meant_for(libc::SIGTERM, |signal| !cancels(signal)) == For::Nobody);
+            }
+        }
+        // Later, it ends the program.
+        CAME.store(HEARD.load(Ordering::SeqCst) + TOGETHER, Ordering::SeqCst);
+        assert!(meant_for(libc::SIGTERM, |signal| !cancels(signal)) == For::TheProgram);
+        eprintln!("it goes on");
     }
 }
