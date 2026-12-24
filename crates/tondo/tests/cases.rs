@@ -1140,7 +1140,7 @@ fn run_all(mut paths: Vec<PathBuf>, name: &str, extra: &[String]) {
     std::fs::create_dir_all(&scratch).unwrap();
 
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let chunks: Vec<&[PathBuf]> = paths.chunks(paths.len().div_ceil(workers)).collect();
+    let (order, next) = (spread(paths.len(), workers), std::sync::atomic::AtomicUsize::new(0));
     // Where a run that takes minutes is, as under an emulator, for whoever
     // reads its log: every 50 cases or five minutes, once five have passed.
     let (started, done) = (std::time::Instant::now(), std::sync::atomic::AtomicUsize::new(0));
@@ -1156,27 +1156,25 @@ fn run_all(mut paths: Vec<PathBuf>, name: &str, extra: &[String]) {
         }
     };
     let slower = Mutex::new(Vec::new());
-    let mut failures: Vec<String> = std::thread::scope(|scope| {
-        let handles: Vec<_> = chunks
-            .iter()
-            .map(|chunk| {
-                let (scratch, slower, progress) = (&scratch, &slower, &progress);
-                scope.spawn(move || {
-                    chunk
-                        .iter()
-                        .filter_map(|path| {
-                            let failed = run_case(path, scratch, extra, slower)
-                                .err()
-                                .map(|e| format!("{}: {e}", path.display()));
-                            progress();
-                            failed
-                        })
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
+    // Each thread takes the next case until none is left, so that the last ones
+    // to end are not a thread's own share while the others have nothing to do.
+    let take = || {
+        let mut failed = Vec::new();
+        while let Some(&index) = order.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            let path = &paths[index];
+            if let Err(e) = run_case(path, &scratch, extra, &slower) {
+                failed.push((index, format!("{}: {e}", path.display())));
+            }
+            progress();
+        }
+        failed
+    };
+    let mut failures: Vec<(usize, String)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers.min(paths.len())).map(|_| scope.spawn(take)).collect();
         handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
     });
+    failures.sort();
+    let mut failures: Vec<String> = failures.into_iter().map(|(_, failure)| failure).collect();
     // Built slower among the others: again alone, now that they are done.
     if let Some(against) = std::env::var_os("TONDO_CASES_BUILD_AGAINST").filter(|against| !against.is_empty()) {
         let slower = slower.into_inner().unwrap_or_else(|e| e.into_inner());
@@ -1209,6 +1207,25 @@ fn hold(scratch: &Path) -> std::fs::File {
 /// The k-th of n shares of `paths`: those whose index modulo n is k - 1.
 fn share(paths: Vec<PathBuf>, k: usize, n: usize) -> Vec<PathBuf> {
     paths.into_iter().enumerate().filter(|(index, _)| index % n == k - 1).map(|(_, path)| path).collect()
+}
+
+/// The order in which `threads` threads take `count` cases sorted by path: one
+/// from each of as many stretches, then the next of each. Neighbours are alike,
+/// as those of `std.sql`, whose builds take twice the memory of another, and
+/// those that keep every processor busy: they run far from each other.
+fn spread(count: usize, threads: usize) -> Vec<usize> {
+    let stretch = count.div_ceil(threads);
+    (0..stretch).flat_map(|first| (first..count).step_by(stretch)).collect()
+}
+
+#[test]
+fn a_spread_has_every_case_once() {
+    assert_eq!(spread(7, 3), [0, 3, 6, 1, 4, 2, 5]);
+    for (count, threads) in [(1, 32), (32, 32), (33, 32), (1284, 32), (1284, 4), (5, 1)] {
+        let mut taken = spread(count, threads);
+        taken.sort();
+        assert!(taken.into_iter().eq(0..count), "{count} cases on {threads} threads");
+    }
 }
 
 #[test]
