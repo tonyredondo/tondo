@@ -1,9 +1,11 @@
 // Two signals that come together, as those `timeout` sends to the program and
 // then to its group, ask it once to end: the server drains, the handler under
-// way answers and the cleanups run (standard library 20.1). With one worker,
-// the task started just before `wait` runs once `wait` listens for them.
+// way answers and the cleanups run (standard library 20.1). Before `wait`
+// listens, a signal ends the program as it does with no server. The signals go
+// once every other task waits, which `main` does for nothing before `wait`.
 
 import std.console
+import std.diagnostics
 import std.env
 import std.http
 import std.process
@@ -37,9 +39,28 @@ fn ask(url: String) {
 }
 
 fn stop(signalled: Sender[Unit]) {
+    for not othersWait() {
+        time.sleep(time.milliseconds(1))
+    }
     _ = process.signal(env.processId(), process.Signal.Terminate)
     _ = process.signal(env.processId(), process.Signal.Terminate)
     signalled.send(())
+}
+
+// Whether every other task waits: on one worker, none is ready to run. One
+// that runs where the machine stopped it is not ready, but has a worker put
+// beside its own.
+fn othersWait(): Bool {
+    var ready = 0
+    var workers = 0
+    for metric in diagnostics.metrics() {
+        match metric.name {
+            "tasks.ready" => ready = metric.value
+            "workers.total" => workers = metric.value
+            _ => {}
+        }
+    }
+    ready == 0 and workers == 1
 }
 
 // expect-env: TONDO_WORKERS=1

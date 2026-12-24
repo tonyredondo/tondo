@@ -1990,9 +1990,11 @@ fn what_ends_a_program_waits_for_a_copy() {
 /// first, and no cleanup is lost in a hundred ends.
 #[test]
 fn two_signals_together_lose_no_cleanup() {
-    // With one worker, `ready` runs once `wait` listens for the signals.
+    // `listens` says so once every other task waits, which `main` does for
+    // nothing before `wait`, and `wait` listens by then.
     let program = r#"
 import std.console
+import std.diagnostics
 import std.http
 import std.time
 
@@ -2005,12 +2007,31 @@ fn main(): !http.HttpError {
     var app = http.App()
     app.get("/", _ => http.Reply.text("ready"))
     let server = app.start()?
-    spawn detached ready()
+    spawn detached listens()
     server.wait()
 }
 
-fn ready() {
+fn listens() {
+    for not othersWait() {
+        time.sleep(time.milliseconds(1))
+    }
     console.eprintln("ready")
+}
+
+// Whether every other task waits: on one worker, none is ready to run. One
+// that runs where the machine stopped it is not ready, but has a worker put
+// beside its own.
+fn othersWait(): Bool {
+    var ready = 0
+    var workers = 0
+    for metric in diagnostics.metrics() {
+        match metric.name {
+            "tasks.ready" => ready = metric.value
+            "workers.total" => workers = metric.value
+            _ => {}
+        }
+    }
+    ready == 0 and workers == 1
 }
 "#;
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("http_signals_together");
