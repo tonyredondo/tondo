@@ -1,0 +1,121 @@
+// The arms after a guard look at the same value, so a guard does not give it
+// away, whole or in what holds it.
+type Own = {
+    size: Int
+    name: String
+    out: Sender[Int]
+}
+
+enum Message {
+    Text(String)
+    Out(Sender[Int])
+}
+
+type Holder = {
+    message: Message
+    size: Int
+}
+
+fn lose(_: Own): Bool {
+    false
+}
+
+fn drop(_: Holder): Bool {
+    false
+}
+
+fn close(_: Sender[Int]): Bool {
+    false
+}
+
+fn whole(own: Own): String {
+    match own {
+        Own { name, .. } if lose(own) => name
+        Own { name, .. } => "not {name}"
+    }
+}
+
+fn part(holder: Holder): String {
+    match holder.message {
+        Out(_) if drop(holder) => "guard"
+        Text(text) => text
+        Out(_) => "out"
+    }
+}
+
+// The last arm looks at nothing, and the guard that gives it away leaves.
+fn leaves(own: Own): String {
+    match own {
+        Own { size: 1, .. } if {
+            if own.size > 0 {
+                return "{lose(own)}"
+            }
+            false
+        } =>
+            "one"
+        _ => "other"
+    }
+}
+
+fn inClosure(own: Own): String {
+    let run = () => match own {
+        Own { size: 1, .. } if lose(own) => "one"
+        _ => "other"
+    }
+    run()
+}
+
+fn captured(own: Own): String {
+    match own {
+        Own { size: 1, .. } if {
+            let later = () => lose(own)
+            later()
+        } =>
+            "one"
+        _ => "other"
+    }
+}
+
+fn inner(own: Own, n: Int): String {
+    match own {
+        Own { size: 1, .. } if match n {
+            1 if lose(own) => true
+            _ => false
+        } =>
+            "one"
+        _ => "other"
+    }
+}
+
+fn sender(out: Sender[Int]): Int {
+    match out {
+        _ if close(out) => 1
+        _ => 2
+    }
+}
+
+fn copied(own: Own): String {
+    match own.size {
+        1 if lose(own) => "one"
+        _ => "other"
+    }
+}
+
+// The arm's body may.
+fn inArm(own: Own): Bool {
+    match own {
+        Own { size: 1, .. } if own.name == "own" => lose(own)
+        _ => false
+    }
+}
+
+fn main() {}
+
+// expect-error: E1401 the `match` looks at `own` until it chooses an arm, so a guard cannot give it away: give it away in the arm's body, or give the guard a copy of what it needs
+// expect-error: E1401 the `match` looks at `holder` until it chooses an arm, so a guard cannot give it away: give it away in the arm's body, or give the guard a copy of what it needs
+// expect-error: E1401 the `match` looks at `own` until it chooses an arm, so a guard cannot give it away: give it away in the arm's body, or give the guard a copy of what it needs
+// expect-error: E1401 the `match` looks at `own` until it chooses an arm, so a guard cannot give it away: give it away in the arm's body, or give the guard a copy of what it needs
+// expect-error: E1401 the `match` looks at `own` until it chooses an arm, so a guard cannot give it away: give it away in the arm's body, or give the guard a copy of what it needs
+// expect-error: E1401 the `match` looks at `own` until it chooses an arm, so a guard cannot give it away: give it away in the arm's body, or give the guard a copy of what it needs
+// expect-error: E1401 the `match` looks at `out` until it chooses an arm, so a guard cannot give it away: give it away in the arm's body, or pass `out.copy()` here
+// expect-error: E1401 the `match` looks at `own` until it chooses an arm, so a guard cannot give it away: give it away in the arm's body, or give the guard a copy of what it needs

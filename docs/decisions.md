@@ -17477,15 +17477,23 @@ the binding left the next arms with another value: with `shape` an array,
 `Many(xs)`, the last arm, which has no test left to do and read the text as an
 array. A safe program ended with SIGILL, in Debug and in Release. The value is
 copied, a count for one on the heap, when a guard of the match changes the
-binding or gives it away, and only then.
+binding, and only then.
 
 One that is not `Copy` is the match's own when an arm takes a part of it, and
 a guard that names it then is `E1401`. When no arm does, a guard may change
 it, and the match is lent the value it began with, with a count, as a call is
 an argument that a later one changes. So what a guard replaced is let go when
 the match ends: a `Sender` in it closes its channel then, and not at the
-guard's assignment. To refuse such a guard would be simpler to explain, and
-is a rule of the language, so it waits for the maintainer.
+guard's assignment.
+
+A guard that gives that value away is `E1401`, whatever its type, also when
+the match looks at a part of it, and on a way that leaves the match as well.
+With the count of the match, `match own { Own { name, .. } if closes(own,
+inbox) => .. }`, whose function drops `own` and waits for its channel to
+close, waited for ever. The message says to give it away in the arm's body, or
+to give the guard a copy. The maintainer decided that a guard may neither give
+away nor change what its match looks at; the change is refused next, and the
+value kept for it goes then.
 
 The checker forgot what a guard gives away as well: every arm began with what
 was there before any guard ran. `1 if big(own)` and then `own.name`, or

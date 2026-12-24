@@ -1,7 +1,7 @@
 // A `match` on a value that is not `Copy`, no arm of which takes a part of
-// it, looks at it where it is, and a guard may still change it or give it
-// away. The arms after that look at the value the match began with, which
-// lives until the match ends: the sender it held closes its channel then.
+// it, looks at it where it is, and a guard may still change it. The arms
+// after that look at the value the match began with, which lives until the
+// match ends: the sender it held closes its channel then.
 import std.console
 
 enum Message {
@@ -17,10 +17,6 @@ type Holder = {
 
 fn become(message: var Message, other: Message): Bool {
     message = other
-    false
-}
-
-fn drop(_: Holder): Bool {
     false
 }
 
@@ -42,15 +38,6 @@ fn kind(message: ref Message): String {
         Text(_) => "text"
         Out(_) => "out"
         Many(_) => "many"
-    }
-}
-
-fn given(holder: Holder): String {
-    match holder.message {
-        Many(_) if drop(holder) => "guard"
-        Text(text) => "text {text}"
-        Out(_) => "out"
-        Many(items) => "many {items}"
     }
 }
 
@@ -100,11 +87,9 @@ fn main() {
         Out(_) => "out, closed {inbox.isClosed()}"
     }
     console.println("{said}, then {inbox.isClosed()}, now {kind(ref sent)}")
-    console.println(given(Holder { message: Message.Many([7, 8]), size: 1 }))
 }
 
 // expect-stdout: many 3 [4, 5, 6], now text
 // expect-stdout: text a text of 42, now many 2
 // expect-stdout: text an element of 42, now 1
 // expect-stdout: out, closed false, then true, now many
-// expect-stdout: many [7, 8]

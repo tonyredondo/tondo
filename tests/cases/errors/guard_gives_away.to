@@ -35,8 +35,8 @@ fn nested(own: Own, found: Int?): String {
     }
 }
 
-fn inClosure(own: Own): String {
-    let run = () => match own.size {
+fn inClosure(own: Own, n: Int): String {
+    let run = () => match n {
         3 if big(own) => "big"
         _ => own.name
     }

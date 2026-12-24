@@ -1,18 +1,11 @@
 // A guard may change the binding its `match` looks at. The arms after it look
 // at the value the match began with, as those before it did: an arm took the
-// text of one variant for the array of another, or found no arm at all. So it
-// is with a guard that gives away the value that what is looked at is part of.
+// text of one variant for the array of another, or found no arm at all.
 import std.console
 
 enum Shape {
     Text(String)
     Many(Array[Int])
-}
-
-type Own = {
-    size: Int
-    shape: Shape
-    out: Sender[Int]
 }
 
 fn next(n: var Int): Int {
@@ -41,32 +34,7 @@ fn looked(start: Shape, other: Shape, answer: Bool): String {
     "{said}, now {match shape { Text(_) => "a text", Many(_) => "an array" }}"
 }
 
-fn big(own: Own): Bool {
-    own.size > 5
-}
-
-fn sized(own: Own): String {
-    match own.size {
-        n if big(own) => "big {n}"
-        3 => "three"
-        n => "other {n}"
-    }
-}
-
-fn shaped(own: Own): String {
-    match own.shape {
-        Text(text) if big(own) => "big {text}"
-        Many(items) => "many {items}"
-        Text(text) => "text {text}"
-    }
-}
-
-fn owned(size: Int): Own {
-    let (out, _inbox) = channel[Int](1)
-    Own { size, shape: Shape.Text("a text of size {size}"), out }
-}
-
-fn guards() {
+fn main() {
     let (text, many) = (Shape.Text("a text of {40 + 2} characters"), Shape.Many([1, 2, 3]))
     console.println(looked(many, text, false))
     console.println(looked(text, many, false))
@@ -89,16 +57,8 @@ fn guards() {
     )
 }
 
-fn main() {
-    guards()
-    console.println("{sized(owned(3))}, {sized(owned(4))}, {sized(owned(9))}")
-    console.println("{shaped(owned(3))}, {shaped(owned(9))}")
-}
-
 // expect-stdout: many 3 [1, 2, 3], now a text
 // expect-stdout: text a text of 42 characters, now an array
 // expect-stdout: guarded a text of 42 characters, now an array
 // expect-stdout: one, now 2
 // expect-stdout: found 2, now none
-// expect-stdout: three, other 4, big 9
-// expect-stdout: text a text of size 3, big a text of size 9

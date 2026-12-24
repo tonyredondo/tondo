@@ -118,6 +118,7 @@ pub fn check(
         argument_roots: HashMap::new(),
         saved_moves: Vec::new(),
         caught: Vec::new(),
+        matched: Vec::new(),
         moves: HashSet::new(),
         quiet: false,
         gives: false,
@@ -145,6 +146,8 @@ struct Checker<'a> {
     /// What each open block that a panic or a deadline may stop, and go on
     /// after, has given away so far.
     caught: Vec<HashSet<Origin>>,
+    /// What each `match` whose guard is read looks at where it is.
+    matched: Vec<Origin>,
     moves: HashSet<(LocalId, Span)>,
     /// Inside the operations of a `select`, which take their values only in
     /// the arm that wins: such moves are not recorded for lowering.
@@ -193,8 +196,21 @@ impl Checker<'_> {
         Some(after)
     }
 
-    /// Notes that the value of `origin` moves.
-    fn give_away(&mut self, flow: &mut Flow, origin: Origin) {
+    /// Notes that the value of `origin` moves at `span`.
+    fn give_away(&mut self, flow: &mut Flow, origin: Origin, span: Span) {
+        // No guard gives away what its `match` looks at (14.1).
+        if self.matched.contains(&origin) {
+            let name = self.name(origin);
+            let copy = match self.types.kind(self.origin_ty(origin)) {
+                TyKind::Handle(Handle::Sender, _) => format!("pass `{name}.copy()` here"),
+                _ => "give the guard a copy of what it needs".into(),
+            };
+            let message = format!(
+                "the `match` looks at `{name}` until it chooses an arm, so a guard cannot give it away: give it away in the arm's body, or {copy}"
+            );
+            self.error("E1401", span, message);
+            return;
+        }
         flow.moved.insert(origin, Moved::Surely);
         for given in &mut self.caught {
             given.insert(origin);
@@ -576,7 +592,7 @@ impl Checker<'_> {
                         );
                         self.error("E1406", expr.span, message);
                     } else {
-                        self.give_away(&mut flow, (*local).into());
+                        self.give_away(&mut flow, (*local).into(), expr.span);
                         if !self.quiet {
                             self.moves.insert((*local, expr.span));
                         }
@@ -589,7 +605,7 @@ impl Checker<'_> {
             ExprKind::Field(base, index) if !copy && let Some(capture) = self.capture(base, *index) => {
                 self.use_origin(capture, expr.span, &flow);
                 let mut flow = flow;
-                self.give_away(&mut flow, capture);
+                self.give_away(&mut flow, capture, expr.span);
                 if !self.quiet {
                     self.moves.insert((capture.local, expr.span));
                 }
@@ -710,11 +726,13 @@ impl Checker<'_> {
             ExprKind::Match(scrutinee, arms) => {
                 // A place keeps its value unless an arm binds a part that
                 // is not `Copy`; then, like a temporary, it is consumed.
-                let place = self.root(scrutinee).is_some();
-                let takes = !place || arms.iter().any(|a| self.takes(&a.pattern));
+                let place = self.root(scrutinee);
+                let takes = place.is_none() || arms.iter().any(|a| self.takes(&a.pattern));
+                let looked_at = place.filter(|_| !takes);
                 let flow = if takes { self.consume(scrutinee, flow)? } else { self.observe(scrutinee, flow)? };
                 let mut out = None;
                 let mut flow = flow;
+                let outer = self.matched.len();
                 for arm in arms {
                     let mut arm_flow = flow.clone();
                     self.bind(&arm.pattern, &mut arm_flow);
@@ -722,7 +740,9 @@ impl Checker<'_> {
                         Some(guard) => {
                             // Of the arms after it, some may be tried once
                             // the guard ran, with what it gave away gone.
+                            self.matched.extend(looked_at);
                             let ran = self.consume(guard, arm_flow);
+                            self.matched.truncate(outer);
                             flow = merge(Some(flow), ran.clone()).unwrap_or_default();
                             ran
                         }
@@ -892,7 +912,7 @@ impl Checker<'_> {
         if let ExprKind::Field(base, index) = &callee.kind
             && let Some(capture) = self.capture(base, *index)
         {
-            self.give_away(&mut flow, capture);
+            self.give_away(&mut flow, capture, callee.span);
             if !self.quiet {
                 self.moves.insert((capture.local, callee.span));
             }
@@ -905,7 +925,7 @@ impl Checker<'_> {
             self.error("E1407", callee.span, message);
         } else {
             self.gives |= root.capture.is_some();
-            self.give_away(&mut flow, root);
+            self.give_away(&mut flow, root, callee.span);
             if !self.quiet {
                 self.moves.insert((root.local, callee.span));
             }
