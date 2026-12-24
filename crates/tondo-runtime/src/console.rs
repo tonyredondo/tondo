@@ -714,20 +714,21 @@ fn turn_unless_full(fd: i32) -> Option<Turn> {
 /// Writes what `fd` takes of `bytes` without waiting for its reader, and says
 /// how much. Not by asking `poll` before each write: another writer of the
 /// same pipe may fill it in between, and the write then waits. Nor by the
-/// flag of `fd` itself, which every process with that output shares: a pipe
-/// or a terminal is opened again, for a flag of its own, or, where it may not
-/// be, as one another user made, the write alone is told not to wait. What
-/// allows neither, as a pipe or a socket on macOS, takes nothing here, or
-/// what `asking` first gives. A file has no reader to wait for.
+/// flag of `fd` itself, which every process with that output shares: to a
+/// pipe the write alone is told not to wait, and where the system has no such
+/// write for it, or for a terminal, what `fd` is of is opened again, for a
+/// flag of its own. What allows neither, as a pipe or a socket on macOS,
+/// takes nothing here, or what `asking` first gives. A file and `/dev/null`
+/// have no reader to wait for.
 fn write_ready(fd: i32, bytes: &[u8], asking: bool) -> usize {
     use std::os::fd::AsRawFd;
     let mut about: libc::stat = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstat(fd, &mut about) } != 0 {
         return 0;
     }
-    let kind = about.st_mode & libc::S_IFMT;
-    let own = (kind == libc::S_IFIFO || kind == libc::S_IFCHR).then(|| opened_again(fd));
-    if asking && cfg!(not(target_os = "linux")) && kind != libc::S_IFREG && !matches!(own, Some(Some(_))) {
+    let kind = if is_null(&about) { libc::S_IFREG } else { about.st_mode & libc::S_IFMT };
+    let mut own = (kind == libc::S_IFCHR).then(|| opened_again(fd)).flatten();
+    if asking && cfg!(not(target_os = "linux")) && kind != libc::S_IFREG && own.is_none() {
         return write_asking(fd, bytes);
     }
     let mut written = 0;
@@ -735,19 +736,38 @@ fn write_ready(fd: i32, bytes: &[u8], asking: bool) -> usize {
         let left = &bytes[written..];
         let (at, length) = (left.as_ptr().cast::<libc::c_void>(), left.len());
         let count = match &own {
-            Some(Some(own)) => unsafe { libc::write(own.as_raw_fd(), at, length) },
-            Some(None) => write_alone_ready(fd, left),
+            Some(own) => unsafe { libc::write(own.as_raw_fd(), at, length) },
             None if kind == libc::S_IFSOCK => send_ready(fd, left),
+            None if kind == libc::S_IFIFO || kind == libc::S_IFCHR => write_alone_ready(fd, left),
             None => unsafe { libc::write(fd, at, length) },
         };
         match count {
             1.. => written += count as usize,
             0 => break,
-            _ if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => {}
-            _ => break,
+            _ => match std::io::Error::last_os_error().kind() {
+                std::io::ErrorKind::Interrupted => {}
+                std::io::ErrorKind::WouldBlock => break,
+                // A pipe on a system older than that write for pipes.
+                _ if kind == libc::S_IFIFO && own.is_none() => {
+                    own = opened_again(fd);
+                    if own.is_none() {
+                        break;
+                    }
+                }
+                _ => break,
+            },
         }
     }
     written
+}
+
+/// Whether that is of `/dev/null`, which takes all that it is given.
+fn is_null(about: &libc::stat) -> bool {
+    static NULL: std::sync::LazyLock<Option<libc::dev_t>> = std::sync::LazyLock::new(|| {
+        let mut null: libc::stat = unsafe { std::mem::zeroed() };
+        (unsafe { libc::stat(c"/dev/null".as_ptr(), &mut null) } == 0).then_some(null.st_rdev)
+    });
+    about.st_mode & libc::S_IFMT == libc::S_IFCHR && *NULL == Some(about.st_rdev)
 }
 
 /// Writes what `fd` takes of `bytes`, asking it before each part, no larger
