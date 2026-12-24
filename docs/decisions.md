@@ -17800,3 +17800,21 @@ Not mended: an allocation sampled inside Rust's standard library, whose own
 frames may have no pointers, is looked for on the stack by a record whose
 chain holds to the stack's end (`trace::through`), and none does under C
 without them. Read in the code and not seen (pending).
+
+## What a `select` took goes with the task that is stopped
+
+A task that is cancelled as it waits leaves at the check after the wait. A
+value that a `receive` or a `wait` gave is the statement's by then, and goes
+with it. What a case of a `select` gives is its arm's, and the check came
+before any arm: a case that had won just before the cancel had taken its
+value, and nobody let go of it. A `Sender` in it left its channel open, and
+whoever read there waited for good. A program made for it lost 128 of 200.
+It is the same for a value received, a task's result and a group's next.
+
+The way of the cancellation asks now which case won, and lets go of what it
+took, before the rest of what the function holds. It is code of the cold way
+alone. The check for a panic, which a program with a `recover` or a `within`
+makes at the same place, had the same hole where another task's panic or a
+passed deadline came as a case won: it answers there for the task's own panic
+only, and leaves the other to the next check, when the arm owns the value, as
+it already did for a call that gives a value nothing owns yet.

@@ -1,0 +1,114 @@
+// A task that is stopped once a case of its `select` won lets go of what the
+// case gave it, as it does with what a `receive` gives: the arm that would own
+// it does not run. Each value here holds the sender of a channel, which closes
+// when the value goes, and a text, which the leak check counts. With one
+// worker the task that waits runs only once the one that sent it the value has
+// cancelled it too, or has ended with a panic that stops its `recover`. In
+// another order its arm runs, or the value stays in its channel, and the value
+// goes too.
+import std.console
+
+type Parcel = {
+    label: String
+    alive: Sender[Unit]
+}
+
+fn packed(n: Int): (Parcel, Receiver[Unit]) {
+    let (alive, ends) = channel[Unit](1)
+    (Parcel { label: "parcel {n}", alive }, ends)
+}
+
+fn take(way: String, parcels: Receiver[Parcel], idle: Receiver[Unit], ready: Sender[Unit]) {
+    ready.send(())
+    match way {
+        "bound" => select {
+            let _one = parcels.receive() => {}
+            idle.receive() => {}
+        }
+        "dropped" => select {
+            idle.receive() => {}
+            parcels.receive() => {}
+        }
+        "either" => select {
+            let _one = parcels.receive() => {}
+            let _two = parcels.receive() => {}
+        }
+        _ => panic(way)
+    }
+}
+
+fn sendAndFail(out: Sender[Parcel], parcel: Parcel, go: Receiver[Unit]) {
+    _ = go.receive()
+    out.send(parcel)
+    panic("stop")
+}
+
+// The task that gives it the parcel panics at once, which stops its `recover`.
+fn stopped(parcel: Parcel, go: Receiver[Unit], idle: Receiver[Unit], ready: Sender[Unit]) {
+    let outcome =
+        recover {
+            let (out, parcels) = channel[Parcel](1)
+            let _job = spawn sendAndFail(out, parcel, go)
+            ready.send(())
+            select {
+                let _one = parcels.receive() => {}
+                idle.receive() => {}
+            }
+        }
+    if outcome.isOk() {
+        panic("its task's panic was lost")
+    }
+}
+
+// The channel goes as this ends, with the parcel in it if nobody took it.
+fn sendAndCancel(way: String, parcel: Parcel) {
+    let (out, parcels) = channel[Parcel](1)
+    let (_keep, idle) = channel[Unit](1)
+    let (ready, waits) = channel[Unit](1)
+    let job = spawn take(way, parcels, idle, ready)
+    _ = waits.receive()
+    out.send(parcel)
+    job.cancel()
+}
+
+fn received(way: String, n: Int): Bool {
+    let (parcel, ends) = packed(n)
+    sendAndCancel(way, parcel)
+    ends.isClosed()
+}
+
+fn recovered(n: Int): Bool {
+    let (parcel, ends) = packed(n)
+    let (go, told) = channel[Unit](1)
+    let (_keep, idle) = channel[Unit](1)
+    let (ready, waits) = channel[Unit](1)
+    let job = spawn stopped(parcel, told, idle, ready)
+    _ = waits.receive()
+    go.send(())
+    job.wait()
+    ends.isClosed()
+}
+
+fn main() {
+    let ways = [
+        ("bound", received),
+        ("dropped", received),
+        ("either", received),
+        ("recover", (_, n) => recovered(n)),
+    ]
+    for (way, round) in ways {
+        var gone = 0
+        for n in 0..50 {
+            if round(way, n) {
+                gone += 1
+            }
+        }
+        console.println("{way}: {gone} of 50 parcels gone")
+    }
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-stdout: bound: 50 of 50 parcels gone
+// expect-stdout: dropped: 50 of 50 parcels gone
+// expect-stdout: either: 50 of 50 parcels gone
+// expect-stdout: recover: 50 of 50 parcels gone

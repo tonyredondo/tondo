@@ -1283,6 +1283,10 @@ impl Builder<'_> {
         let Some(Statement::Assign(place, rvalue, _)) = self.blocks[self.current.0 as usize].0.last() else {
             return false;
         };
+        // What a case of a `select` took is its arm's, which comes later.
+        if let Rvalue::Select(cases, ..) = &**rvalue {
+            return cases.iter().any(|case| self.needs_drop(self.locals[case.out.0 as usize]));
+        }
         if !place.path.is_empty() || matches!(**rvalue, Rvalue::Use(_)) {
             return false;
         }
@@ -2185,6 +2189,12 @@ impl Builder<'_> {
     /// A wait that may start its statement again changes nothing when it
     /// ends early: it had not taken, released or changed anything yet.
     fn cancellation_point(&mut self, span: Span, restartable: bool) {
+        self.cancellation_point_after(span, restartable, |_| {});
+    }
+
+    /// The same after an operation that took what nothing owns yet, which
+    /// `taken` lets go of on the way of the cancellation.
+    fn cancellation_point_after(&mut self, span: Span, restartable: bool, taken: impl FnOnce(&mut Self)) {
         if self.waits.is_none() || self.cleaning > 0 {
             return;
         }
@@ -2200,6 +2210,9 @@ impl Builder<'_> {
         let (unwind, next) = (self.new_block(), self.new_block());
         self.terminate(Terminator::Branch(cancelled, unwind, next));
         self.switch_to(unwind);
+        self.cleaning += 1;
+        taken(self);
+        self.cleaning -= 1;
         self.cancel_return(span);
         self.switch_to(next);
         // What the statement made since it started goes, and it starts
@@ -4188,7 +4201,19 @@ impl Builder<'_> {
         let won = self.temp(Ty::INT, Rvalue::Select(cases, otherwise.is_none(), span), span);
         // A reload ends only a wait that nothing won, which sent nothing: the
         // statement starts again. From here on it could not send it (`give`).
-        self.cancellation_point(span, true);
+        // A cancellation that comes once a case won finds what it took with no
+        // owner but this way: the arm that would own it does not run.
+        let taken = won.clone();
+        self.cancellation_point_after(span, true, |b| {
+            for (index, &out) in outs.iter().enumerate() {
+                if b.needs_drop(b.locals[out.0 as usize]) {
+                    let next = b.enter_case(&taken, index, span);
+                    b.push(Statement::Release(Place::local(out)));
+                    b.goto(next);
+                    b.switch_to(next);
+                }
+            }
+        });
         if let Some(again) = &mut self.again {
             again.moved |= given.iter().any(Option::is_some);
         }
@@ -4197,14 +4222,7 @@ impl Builder<'_> {
         let join = self.new_block();
         let bodies = arms.iter().map(|a| (a.pattern.as_ref(), &a.body)).chain(otherwise.map(|o| (None, o)));
         for (index, (pattern, body)) in bodies.enumerate() {
-            let next = self.new_block();
-            if index < outs.len() {
-                let expected = Operand::Const(Const::Int(index as i128, Ty::INT));
-                let this = self.temp(Ty::BOOL, Rvalue::Binary(BinOp::Eq, won.clone(), expected), span);
-                let block = self.new_block();
-                self.terminate(Terminator::Branch(this, block, next));
-                self.switch_to(block);
-            }
+            let next = if index < outs.len() { self.enter_case(&won, index, span) } else { self.new_block() };
             match given.get_mut(index).and_then(Option::take) {
                 Some(Place { local, path }) if path.is_empty() => self.push(Statement::Clear(local)),
                 Some(place) => self.push(Statement::Moved(place)),
@@ -4241,6 +4259,18 @@ impl Builder<'_> {
             }
             None => Operand::Const(Const::Unit),
         }
+    }
+
+    /// Goes on where the case `index` of a `select` won: gives the block where
+    /// another did.
+    fn enter_case(&mut self, won: &Operand, index: usize, span: Span) -> BlockId {
+        let next = self.new_block();
+        let expected = Operand::Const(Const::Int(index as i128, Ty::INT));
+        let this = self.temp(Ty::BOOL, Rvalue::Binary(BinOp::Eq, won.clone(), expected), span);
+        let block = self.new_block();
+        self.terminate(Terminator::Branch(this, block, next));
+        self.switch_to(block);
+        next
     }
 
     /// Whether the enum value at `place` holds `variant`.
