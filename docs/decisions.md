@@ -17351,7 +17351,8 @@ the statement has closed.
   socket at the loop's pace would give the first row sooner, and leaving the
   loop would then read all that is left or lose the connection with its
   transaction. A statement for which it opens none, as `SHOW` or `CALL`, is
-  read as it comes.
+  read as it comes. A statement that ran with a cursor gives no row when it
+  runs later without one, so a text has one prepared for each way.
 
 A million rows of a number and 100 bytes, read one at a time, hold about
 0.2 MiB of the heap at most, where `query` holds 139 MiB. The peak of the

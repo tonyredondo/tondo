@@ -22,13 +22,13 @@ fn mysql(): Driver {
 }
 
 /// A connection to MySQL: its wire, the sequence number of the next packet
-/// it sends, its prepared statements by their text, and whether results end
-/// with an OK packet rather than an EOF one. And what the answers to the
-/// last statement said of the transaction.
+/// it sends, its prepared statements by their text and whether they run with
+/// a cursor, and whether results end with an OK packet rather than an EOF
+/// one. And what the answers to the last statement said of the transaction.
 type MySql = {
     wire: Wire
     sequence: __sync.Mutex[Int]
-    kept: __sync.Map[String, Kept]
+    kept: __sync.Map[(String, Bool), Kept]
     okEnds: Bool
     said: __sync.Mutex[Int]
     /// Whether the last result left open a transaction that a statement
@@ -48,10 +48,13 @@ const SaidError: Int = 4
 // The error is one that undoes the transaction, if it ends it.
 const SaidLock: Int = 8
 
-/// A statement the server prepared: its id and how many parameters it has.
+/// A statement the server prepared: its id, how many parameters it has and
+/// whether it runs with a cursor. One that did gives no rows when it runs
+/// without one later, so each way has its own.
 type Kept = {
     id: Int
     parameters: Int
+    cursor: Bool
 }
 
 /// A column of a result: its name, its type, its flags and its character
@@ -106,7 +109,7 @@ fn connectMySql(url: String): Connection ! SqlError {
     let first = MySql {
         wire: Wire.of(plain)
         sequence: __sync.Mutex(0)
-        kept: __sync.Map[String, Kept]()
+        kept: __sync.Map[(String, Bool), Kept]()
         okEnds: false
         said: __sync.Mutex(0)
         holds: __sync.Atomic(false)
@@ -421,17 +424,17 @@ fn MySql.perform(self, statement: Statement): Outcome ! SqlError {
             }
         }
     }
-    let kept = self.ready(statement)?
+    let kept = self.ready(statement, cursor: false)?
     let executed = self.execute(kept, statement)
     self.release(kept, statement.text)
     executed?
 }
 
 // The statement as the server prepared it, now or before.
-fn MySql.ready(self, statement: Statement): Kept ! SqlError {
-    let kept = match self.kept.get(statement.text) {
+fn MySql.ready(self, statement: Statement, cursor: Bool): Kept ! SqlError {
+    let kept = match self.kept.get((statement.text, cursor)) {
         some(found) => found
-        none => self.prepare(statement.text)?
+        none => self.prepare(statement.text, cursor)?
     }
     if kept.parameters != statement.parameters.length() {
         fail SqlError.of(
@@ -444,20 +447,20 @@ fn MySql.ready(self, statement: Statement): Kept ! SqlError {
 
 // COM_STMT_CLOSE, for a statement that is not kept; it has no answer.
 fn MySql.release(self, kept: Kept, text: String) {
-    if self.kept.get(text).isNone() {
+    if self.kept.get((text, kept.cursor)).isNone() {
         _ = self.command(25, littleEndianBytes(kept.id, 4))
     }
 }
 
 /// Prepares a statement, which the server answers with its id, its
 /// parameters and its columns.
-fn MySql.prepare(self, text: String): Kept ! SqlError {
+fn MySql.prepare(self, text: String, cursor: Bool): Kept ! SqlError {
     self.command(22, text.bytes())?
     let answer = self.packet()?
     if answer.get(0) == Byte(255u8) {
         fail self.refused(answer)
     }
-    let kept = Kept { id: unsigned(answer, 1, 4), parameters: unsigned(answer, 7, 2) }
+    let kept = Kept { id: unsigned(answer, 1, 4), parameters: unsigned(answer, 7, 2), cursor }
     let columns = unsigned(answer, 5, 2)
     for count in [kept.parameters, columns] {
         if count > 0 {
@@ -470,16 +473,16 @@ fn MySql.prepare(self, text: String): Kept ! SqlError {
         }
     }
     if self.kept.length() < KeptStatements {
-        _ = self.kept.insert(text, kept)
+        _ = self.kept.insert((text, cursor), kept)
     }
     kept
 }
 
 /// Runs a prepared statement with its parameters in binary, and its rows
-/// come at once or, with a `cursor`, as they are asked for.
-fn MySql.start(self, kept: Kept, values: Array[Value], cursor: Bool): !SqlError {
+/// come at once or, with a cursor, as they are asked for.
+fn MySql.start(self, kept: Kept, values: Array[Value]): !SqlError {
     var body = littleEndianBytes(kept.id, 4)
-    body.push(if cursor { Byte(1u8) } else { Byte(0u8) })
+    body.push(if kept.cursor { Byte(1u8) } else { Byte(0u8) })
     body.extend(littleEndianBytes(1, 4))
     if not values.isEmpty() {
         var nulls = [Byte(0u8)].repeat((values.length() + 7) / 8)
@@ -505,7 +508,7 @@ fn MySql.start(self, kept: Kept, values: Array[Value], cursor: Bool): !SqlError 
 }
 
 fn MySql.execute(self, kept: Kept, statement: Statement): Outcome ! SqlError {
-    self.start(kept, statement.parameters, cursor: false)?
+    self.start(kept, statement.parameters)?
     let (more, outcome) = self.result(statement.operation)?
     self.rest(more)?
     outcome
@@ -558,7 +561,7 @@ fn MySql.rows(self, statement: Statement): Cursor ! SqlError {
 }
 
 fn MySql.opened(self, statement: Statement, alone: Bool): Cursor ! SqlError {
-    let kept = self.ready(statement)?
+    let kept = self.ready(statement, cursor: true)?
     match self.fetching(kept, statement, alone) {
         ok(fetching) => Cursor {
             columns: fetching.fields.map(field => field.name)
@@ -573,7 +576,7 @@ fn MySql.opened(self, statement: Statement, alone: Bool): Cursor ! SqlError {
 }
 
 fn MySql.fetching(self, kept: Kept, statement: Statement, alone: Bool): Fetching ! SqlError {
-    self.start(kept, statement.parameters, cursor: true)?
+    self.start(kept, statement.parameters)?
     let first = self.packet()?
     if first.get(0) == Byte(255u8) {
         fail self.refused(first)

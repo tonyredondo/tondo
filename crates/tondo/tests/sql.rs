@@ -1293,6 +1293,17 @@ fn main(): !sql.SqlError {
     _ = db.execute("DROP PROCEDURE opens")?
     for _ in db.rows[Word]("SHOW TABLES LIKE 'none'")? {}
     console.println("{db.queryOne[Int]("SELECT count(*) FROM words")?} words")
+    // The same text by the other way, whole and left early.
+    for _ in 0..2 {
+        for row in db.rows[Int](sql.raw(Many))? {
+            assert(row? == 1)
+            break
+        }
+        for _ in db.rows[Int]("SELECT 1")? {}
+        console.println(
+            "both ways {db.query[Int]("SELECT 1")?} {db.query[Int](sql.raw(Many))?.length()}",
+        )
+    }
     // Past those that a connection keeps prepared.
     for index in 0..520 {
         for row in db.rows[Int](sql.raw("SELECT {index} UNION ALL SELECT 0"))? {
@@ -1355,6 +1366,8 @@ row 2
 then Other -
 read
 4 words
+both ways [1] 200000
+both ways [1] 200000
 [1, 2] in a transaction
 the transaction still reads the rows of a query: read them to the end, or close them, before its next statement
 after it: transaction expired
