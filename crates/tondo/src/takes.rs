@@ -14,7 +14,9 @@
 //! function that every caller calls directly, with the argument in a place
 //! or a constant: not one called as a `fn` value, exported to C, called
 //! back from C, or with versions for wider vectors, whose callers the pass
-//! does not see, nor one that returns the parameter itself.
+//! does not see, nor one that returns the parameter itself. Nor is one that
+//! may hold a task: letting go of it may give the task's panic, which the
+//! caller asks for after it lets go, and a function that returns does not.
 
 use crate::hir::Callee;
 use crate::mir::*;
@@ -49,6 +51,7 @@ pub fn takes(bodies: &mut [Body], types: &Types, program: &crate::hir::Program) 
             }
         }
     }
+    let held = std::cell::OnceCell::new();
     // Of each parameter a function copies and changes, whether it takes
     // it, and why not.
     let mut taken: Vec<Vec<Option<Result<(), Kept>>>> = bodies
@@ -69,6 +72,10 @@ pub fn takes(bodies: &mut [Body], types: &Types, program: &crate::hir::Program) 
                         return Some(Err(why));
                     }
                     let param = body.params[at];
+                    let held = *held.get_or_init(|| crate::verify::holders(bodies, types));
+                    if crate::verify::holds_tasks(types, body.locals[param.0 as usize], held) {
+                        return Some(Err(Kept::Task));
+                    }
                     match copies.iter().any(|&(block, index, _)| !read_after(body, block, index + 2, param)) {
                         true => Some(Ok(())),
                         false => Some(Err(Kept::ReadAfter)),
@@ -105,6 +112,9 @@ pub fn takes(bodies: &mut [Body], types: &Types, program: &crate::hir::Program) 
                     Kept::Outside => format!("as `{function}` is called from outside the program's code"),
                     Kept::Versions => format!("as `{function}` has a version for wider vectors"),
                     Kept::ReadAfter => format!("as `{function}` reads `{name}` after copying it"),
+                    Kept::Task => {
+                        format!("as `{name}` may hold a task, whose panic comes where the caller lets go of it")
+                    }
                     Kept::MadeInPlace => format!("as a call gives `{function}` a value made in place for `{name}`"),
                 };
                 crate::mir_text::remark(body, span, "heap", || {
@@ -147,6 +157,8 @@ enum Kept {
     Versions,
     /// It reads the parameter after every copy it changes.
     ReadAfter,
+    /// It may hold a task, whose panic its release gives.
+    Task,
     /// A call gives it a value made in place, not in a place.
     MadeInPlace,
 }

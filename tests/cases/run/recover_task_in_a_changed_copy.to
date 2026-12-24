@@ -1,0 +1,50 @@
+// A function that copies a parameter and changes the copy, where the parameter
+// holds a task that panicked: its caller lets go of it, and the panic comes
+// out there, once and with nothing left behind.
+import std.console
+import std.sync
+
+type Work = {
+    name: String
+    steps: Array[Int]
+    job: sync.Mutex[Join[Int]]? = none
+}
+
+fn routed(work: Work): Array[Int] {
+    var next = work
+    next.steps.push(4)
+    next.steps
+}
+
+fn chosen(work: Work, other: Bool): Work {
+    var next = if other { Work { name: "other", steps: [] } } else { work }
+    next.steps.push(4)
+    next
+}
+
+fn made(name: String): Work {
+    Work { name, steps: [1, 2, 3], job: some(sync.Mutex(spawn broken())) }
+}
+
+fn broken(): Int {
+    panic("the job broke")
+}
+
+fn tell(outcome: Int ! Panic) {
+    match outcome {
+        ok(length) => console.println("ok {length}")
+        err(failure) => console.println("failed: {failure.message}")
+    }
+}
+
+fn main() {
+    tell(recover { routed(made("one")).length() })
+    tell(recover { chosen(made("two"), true).steps.length() })
+    tell(recover { chosen(made("three"), false).steps.length() })
+    tell(recover { routed(Work { name: "four", steps: [1] }).length() })
+}
+
+// expect-stdout: failed: the job broke
+// expect-stdout: failed: the job broke
+// expect-stdout: failed: the job broke
+// expect-stdout: ok 2
