@@ -850,20 +850,32 @@ fn a_task_in_c_is_shown_where_it_called_with_no_tool() {
     assert!(run.status.success() && said == "in the function that called C: true\n", "{said}");
 }
 
-/// `main` panics on its own thread as a task waits, whose cleanup the end
-/// of the program waits for: once cancelled, that task is next to `main`'s
-/// worker, which runs it, or one turn in 61 puts it in the queue. The other
-/// worker computes until `main` ends, so that the turns of `main`'s thread
-/// are those of the tasks it starts and waits for, two for each of `turns`.
+/// `main` panics on its own thread as a task waits, whose cleanup the program
+/// waits for: once cancelled, that task is next to `main`'s worker, which
+/// runs it, or one turn in 61 puts it in the queue. A `Ref` that holds itself
+/// keeps the `Join` of both tasks: neither is detached, so `main` ends with
+/// no wait for them, and its thread leaves the loop. The other worker
+/// computes until `main` ends, so that the turns of `main`'s thread are those
+/// of the tasks it starts and waits for, two for each of `turns`; and for a
+/// while more, or it takes the one that waits next to `main`'s worker, as an
+/// idle worker may after 20 us, which an emulated `main` needs to come back.
 const LEFT: &str = r#"import std.console
 import std.env
 import std.sync
+import std.time
+
+type Shelf = {
+    kept: Array[Join[Unit]]
+    itself: sync.Mutex[Array[Ref[Shelf]]]
+}
 
 fn nothing() {}
 
 fn holds(began: sync.Atomic[Bool], over: sync.Atomic[Bool]) {
     began.store(true)
     for not over.load() {}
+    let from = time.now()
+    for from.elapsed() < time.milliseconds(200) {}
 }
 
 fn waits(from: Receiver[Int], ready: sync.Atomic[Bool]) {
@@ -879,11 +891,11 @@ fn main() {
     let waiting = spawn waits(from, ready)
     let other = spawn holds(began, over)
     for not began.load() {}
+    let shelf = Ref(Shelf { kept: [waiting, other], itself: sync.Mutex([]) })
+    shelf.value.itself.update(itself => itself.push(shelf))
     for _ in 0..turns {
         (spawn nothing()).wait()
     }
-    waiting.detach()
-    other.detach()
     over.store(true)
     if ready.load() {
         panic("main panics")
@@ -935,10 +947,13 @@ fn main_leaves_no_task_it_put_in_the_queue() {
         });
         if held {
             let pid = child.id().to_string();
-            common::until("the other worker's sleep, the program ended", || {
+            let said = common::until("the other worker's sleep, the program ended", || {
                 let output = common::command(tondo).args(["blocked", &pid]).current_dir(&dir).output().unwrap();
-                String::from_utf8_lossy(&output.stdout).contains("1 asleep").then_some(())
+                let said = String::from_utf8_lossy(&output.stdout).into_owned();
+                said.contains("1 asleep").then_some(said)
             });
+            // Or its thread takes the task itself, and this shows nothing.
+            assert!(!said.contains(" in main has waited"), "`main` has not ended: {said}");
             std::fs::remove_file(&note).unwrap();
         }
         let run = common::ended(child, "left");

@@ -15978,6 +15978,12 @@ crates/tondo/tests/scheduler.rs ends a program there. How many turns `main`
 takes decides whether it is caught, so it is a test with a hold and not a
 case.
 
+Since the end goes by rounds, `main` waits for the detached tasks after its
+own panic too, and its thread runs what it queued. The thread leaves with a
+task there when `main` ends with no wait for it: one whose `Join` a value that
+holds itself keeps, which nothing lets go of. The test has such a one, and
+says when `main` had not ended as it was held.
+
 ## A worker that was called may be late
 
 `TONDO_CHECK_SCHEDULER=1` ended a program with `P0020` when a task was
