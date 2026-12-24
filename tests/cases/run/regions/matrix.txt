@@ -153,6 +153,7 @@ native tondo_rt_pb_reader                 projects/grpcweb
 native tondo_rt_pb_write_bytes            projects/grpcweb cases/run/protobuf_wire.to
 native tondo_rt_pb_write_raw              projects/grpcweb cases/run/protobuf.to
 native tondo_rt_reflect_name              cases/run/regions/natives_formats.to
+native tondo_rt_sqlite_rows               cases/run/regions/natives_system.to cases/run/regions/natives_files.to
 native tondo_rt_sqlite_run                cases/run/regions/natives_system.to cases/run/regions/natives_files.to
 native tondo_rt_tls_certificates          cases/run/regions/natives_net.to
 native tondo_rt_toml_field                cases/run/regions/natives_formats.to cases/run/regions/runtime_texts_formats.to

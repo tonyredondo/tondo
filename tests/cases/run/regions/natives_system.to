@@ -2,7 +2,8 @@
 // read what they are given or copy what they keep (`READING` in
 // regions.rs): each loop gives them an array its turn makes, uses what
 // they give within the turn, and uses again after the loop, once the
-// regions ended, what keeps state: a database, a pipe, a watch.
+// regions ended, what keeps state: a database, a pipe, a watch. A query read
+// by `rows` stays open between its blocks, bound to what it was given.
 
 import std.console
 import std.ffi
@@ -37,6 +38,32 @@ fn stored(db: var sql.Database): String {
         lines.push("{data.length()}")
     }
     lines.join(" ")
+}
+
+/// Each query gives back in every row the array that its turn made, for many
+/// more rows than a block has, and its last row outlives it.
+fn echoed(db: sql.Database): Array[Row] ! sql.SqlError {
+    var last: Array[Row] = []
+    for i in 0..3 {
+        var data = [b(i), b(i + 1)]
+        data.push(b(i + 2))
+        var right = 0
+        var kept: Row? = none
+        let query: sql.Query =
+            "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n LIMIT 2000) SELECT x AS id, {data} AS data FROM n"
+        for row in db.rows[Row](query)? {
+            let found = row?
+            if found.data == [b(i), b(i + 1), b(i + 2)] {
+                right += 1
+            }
+            kept = found
+        }
+        match kept {
+            some(row) if right == 2_000 => last.push(row)
+            _ => console.println("{right} rows were right")
+        }
+    }
+    last
 }
 
 fn piped(writer: unix.Fd): Int {
@@ -102,6 +129,7 @@ fn main(): !(sql.SqlError | fs.FsError) {
     _ = db.execute("CREATE TABLE rows (id INTEGER, data BLOB)")?
     let (reader, writer) = unix.pipe() ?? panic("no pipe")
     let a = stored(var db)
+    let last = echoed(db)?
     let c = piped(writer)
     let d = counted()
     let e = named()
@@ -114,7 +142,7 @@ fn main(): !(sql.SqlError | fs.FsError) {
     console.println("{c} {got} {read}")
     console.println(d)
     console.println("{e} {f} {quiet}")
-    for row in rows {
+    for row in rows.concat(last) {
         console.println("{row.id} {row.data}")
     }
     fs.remove(directory, recursive: true)?
@@ -128,3 +156,6 @@ fn main(): !(sql.SqlError | fs.FsError) {
 // expect-stdout: 0 [0, 1, 2]
 // expect-stdout: 1 [1, 2, 3]
 // expect-stdout: 2 [2, 3, 4]
+// expect-stdout: 2000 [0, 1, 2]
+// expect-stdout: 2000 [1, 2, 3]
+// expect-stdout: 2000 [2, 3, 4]

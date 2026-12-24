@@ -73,6 +73,9 @@ fn opened(dir: String, dbs: var Array[sql.Database]): String ! sql.SqlError {
         _ = db.execute(sql.raw("CREATE TABLE t{i} (x INTEGER)"))?
         _ = db.execute("INSERT INTO {sql.identifier("t{i}")} (x) VALUES ({i * 10})")?
         lines.push("d{i}")
+        for row in db.rows[Int](sql.raw("SELECT x + {i} FROM t{i}"))? {
+            lines.push("{row?}")
+        }
         dbs.push(db)
     }
     lines.join(" ")
@@ -132,7 +135,7 @@ fn main() {
 // expect-optimization: 35:26 region goes in a region of `entry`
 // expect-stdout: f0.txt f0.txt 6 true 2 0 true true f1.txt f1.txt 6 true 2 1 true true f2.txt f2.txt 6 true 2 2 true true 12
 // expect-stdout: enero CET, juin CEST, 11月 JST
-// expect-stdout: d0 d1
+// expect-stdout: d0 0 d1 11
 // expect-stdout: true true missing c string 0 false true missing c string 1 false true missing c string 2
 // expect-stdout: true none true none
 // expect-stdout: CEST CEST JST 0 3560
