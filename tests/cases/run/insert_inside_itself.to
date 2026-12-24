@@ -1,0 +1,75 @@
+// A value given to a map or an array that it holds is the value it was,
+// whatever is copied to make room for it (language 8.13, 10.11).
+import std.console
+
+type Tree = {
+    name: String
+    kids: Map[String, Tree]
+}
+
+type Node = {
+    name: String
+    next: Array[Node]
+}
+
+type Line = {
+    n: Int
+    rest: Deque[Line]
+}
+
+fn show(t: Tree): String {
+    "{t.name}[{t.kids.entries().map(e => "{e.0}:{show(e.1)}").collect().join(",")}]"
+}
+
+fn list(n: Node): String {
+    "{n.name}[{n.next.map(k => list(k)).join(",")}]"
+}
+
+fn put(t: var Map[String, Tree], one: Tree) {
+    t["p"] = one
+}
+
+fn main() {
+    var tree = Tree { name: "t", kids: [:] }
+    tree.kids["a"] = tree
+    console.println(show(tree))
+    // An entry that is there, and one that is not.
+    tree.kids["a"] = tree
+    tree.kids["b"] = tree
+    console.println(show(tree))
+
+    tree = Tree { name: "t", kids: ["a": Tree { name: "x", kids: [:] }] }
+    let kept = tree
+    _ = tree.kids.insert("a", tree)
+    put(var tree.kids, tree)
+    console.println("{show(tree)} {show(kept)}")
+
+    tree = Tree { name: "t", kids: [:] }
+    tree.kids["a", default: tree].name = "d"
+    console.println(show(tree))
+
+    // Inside an element, which is copied on the way.
+    var trees = [Tree { name: "t", kids: [:] }]
+    trees[0].kids["a"] = trees[0]
+    _ = trees[0].kids.insert("b", trees[0])
+    console.println(show(trees[0]))
+
+    var one = Node { name: "one", next: [Node { name: "a", next: [] }] }
+    let was = one
+    one.next[0].next.push(one)
+    one.next[0].next.insert(0, one.next[0])
+    console.println("{list(one)} {list(was)}")
+
+    var lines = [Line { n: 1, rest: Deque[Line]() }]
+    lines[0].rest.push(lines[0])
+    lines[0].rest.pushFront(lines[0])
+    console.println("{lines}")
+}
+
+// expect-stdout: t[a:t[]]
+// expect-stdout: t[a:t[a:t[]],b:t[a:t[a:t[]]]]
+// expect-stdout: t[a:t[a:x[]],p:t[a:t[a:x[]]]] t[a:x[]]
+// expect-stdout: t[a:d[]]
+// expect-stdout: t[a:t[],b:t[a:t[]]]
+// expect-stdout: one[a[a[one[a[]]],one[a[]]]] one[a[]]
+// expect-stdout: [Line { n: 1, rest: [Line { n: 1, rest: [Line { n: 1, rest: [] }] }, Line { n: 1, rest: [] }] }]

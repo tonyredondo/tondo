@@ -17632,3 +17632,22 @@ store changes: `grid[0] = grid[1]` of an array of arrays is as it was.
   `prelude.mergeSort` had up to 9% more instructions for texts and 51% for
   records. With the rule taken, no program of `examples/` and no benchmark of
   `bench/tondo` has other code for its stores.
+
+## An insert takes its value before it changes the map
+
+`one.kids["k"] = one` had the same end by another way. The value was counted in
+time, and given to the runtime by its address: with two holders the map was
+copied, which writes the new map where the old one was, in `one`, and the value
+was then read from there, the new map in it. A `push` to an array inside
+another, as `x.next[0].next.push(x)`, did the same with the array on the way.
+
+The generated code copies such a value to the frame before it asks for the
+place, as an array's `insert` and a deque's `push` do. It is there, and not in
+the runtime, as the generated code makes the collections on the way its own
+before it calls the runtime, which sees two addresses and not that one is
+inside the other. A value that is in the frame already, in a local other than
+the one that changes, is not copied again.
+
+In the programs of `examples/` and in `bench/tondo` two functions of the
+library are longer for it, `files.FileSystem.writeBytes` with its closure and
+`template.Run.node`, by 10 to 25 instructions each.

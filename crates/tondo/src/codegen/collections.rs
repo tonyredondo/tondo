@@ -164,7 +164,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
     ) -> Option<Val> {
         let ty = self.place_ty(place);
         let collection_ty = self.place_ty(target);
-        let values: Vec<Val> = operands.iter().map(|o| self.operand(o)).collect();
+        let mut values: Vec<Val> = operands.iter().map(|o| self.operand(o)).collect();
         for ((value, &retain), operand) in values.iter().zip(retain).zip(operands) {
             if retain {
                 let ty = self.operand_ty(operand);
@@ -172,11 +172,20 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             }
         }
         if let TyKind::Map(..) | TyKind::Set(_) = self.e.cg.types().kind(self.e.cg.types().repr(collection_ty)) {
+            if mutation == Mutation::Insert {
+                for (value, operand) in values.iter_mut().zip(operands) {
+                    *value = self.taken(*value, operand, target);
+                }
+            }
             return self.mutate_map(mutation, target, &values, collection_ty, place, ty);
         }
         let (element, deque) = self.e.cg.sequence_parts(collection_ty);
         if mutation == Mutation::Push && !deque {
-            self.push(target, element, values[0]);
+            // Only a place inside another collection has anything copied
+            // on the way to it before the array's end is written.
+            let within = target.path.iter().any(|step| matches!(step, Proj::Index(..) | Proj::InBounds(_)));
+            let value = if within { self.taken(values[0], &operands[0], target) } else { values[0] };
+            self.push(target, element, value);
             return None;
         }
         let size = self.e.element_size(element);
@@ -319,6 +328,27 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         }
         self.e.fb.ins().jump(done, &[]);
         self.e.fb.switch_to_block(done);
+    }
+
+    /// `value`, read from `operand`, as it is before `target` changes: a
+    /// collection that others hold is copied first, and where it was is
+    /// written, which may be inside the value, as in
+    /// `tree.kids.insert("k", tree)`. A slot of the frame that is another
+    /// local's own stays as it is.
+    fn taken(&mut self, value: Val, operand: &Operand, target: &Place) -> Val {
+        let apart = match operand {
+            Operand::Copy(Place { local, path }) => {
+                path.is_empty() && *local != target.local && matches!(self.storage[local.0 as usize], Storage::Slot(_))
+            }
+            Operand::Const(_) => true,
+        };
+        match value {
+            Val::Memory(_) if !apart => {
+                let ty = self.operand_ty(operand);
+                Val::Memory(self.copy_to_stack(ty, value))
+            }
+            value => value,
+        }
     }
 
     /// The address of a copy of `value` on the stack.
