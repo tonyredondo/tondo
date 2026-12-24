@@ -467,6 +467,9 @@ pub(crate) fn start_apart(work: Box<dyn FnOnce() + Send>) {
         // The only count is the task's, which lets go of it as it ends.
         (*join).detached = true;
         (*task).service = true;
+        // Also in the round of the program's end where no other starts: what
+        // it does is of values that the program had before.
+        (*task).late.fetch_and(!ending::NEVER, Ordering::SeqCst);
         enqueue(task);
     }
 }

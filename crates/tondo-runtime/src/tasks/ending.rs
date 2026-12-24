@@ -147,6 +147,13 @@ pub(super) fn library_stops() {
     }
 }
 
+/// Whether the tasks that the stop of a library's runtime waits for now have
+/// ended, or may have (`none_or_busy`): then `library_stops` goes on.
+pub(super) fn library_round_ended() -> bool {
+    let round = END.load(Ordering::SeqCst) & ROUND;
+    none_or_busy(|task| cancels(round, task))
+}
+
 /// The runtime of a library has stopped: the next call starts it again.
 pub(super) fn library_stopped() {
     END.store(0, Ordering::SeqCst);
@@ -462,5 +469,20 @@ mod tests {
         cancelled_now();
         assert!(cleaned_by(long_ago) >= before + LEAST);
         assert_eq!(cleaned_by(before), before + PANIC_GRACE);
+    }
+
+    /// Past the last round no task starts, but for those of the runtime's own
+    /// that close what a collection let go of.
+    #[test]
+    fn what_a_collection_left_is_done_in_any_round() {
+        if !crate::passes_alone("tasks::ending::tests::what_a_collection_left_is_done_in_any_round", None) {
+            return;
+        }
+        static CLOSED: AtomicBool = AtomicBool::new(false);
+        END.store(NONE, Ordering::SeqCst);
+        start_apart(Box::new(|| CLOSED.store(true, Ordering::SeqCst)));
+        queue().workers += 1;
+        work_until(false, Some(&|| none_or_busy(|_| true)));
+        assert!(CLOSED.load(Ordering::SeqCst), "the work did not run");
     }
 }

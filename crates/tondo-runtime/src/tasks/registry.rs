@@ -214,6 +214,22 @@ pub(crate) fn live_tasks() -> usize {
     tasks().len()
 }
 
+/// Whether none of those alive is `one`, or a shard is another thread's now,
+/// which this one does not wait for.
+pub(super) fn none_or_busy(one: impl Fn(&Task) -> bool) -> bool {
+    use std::sync::TryLockError;
+    let any = |tasks: &Tasks| tasks.iter().any(|&task| one(unsafe { &*(task as *const Task) }));
+    for shard in &TASKS {
+        match shard.0.try_lock() {
+            Err(TryLockError::WouldBlock) => return true,
+            Ok(tasks) if any(&tasks) => return false,
+            Err(TryLockError::Poisoned(tasks)) if any(tasks.get_ref()) => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
 /// The tasks alive now. Never inlined: a set's keys are a thread-local of
 /// Rust's, whose address a caller that waits between two sets would take
 /// once, for the thread it left.

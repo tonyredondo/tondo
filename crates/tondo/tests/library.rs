@@ -617,12 +617,98 @@ fn a_library_in_a_dead_cycle_ends_apart_from_the_collection() {
     std::fs::write(host.join("src/main.to"), LINGERS_HOST).unwrap();
     let built = tondo(&host, &["build", "--output", "host"]);
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    for file in ["go", "ended"] {
-        let _ = std::fs::remove_file(host.join(file));
+    // In a given order too, where the thread that ends the library runs its
+    // tasks, as none else does.
+    for order in [None, Some("0")] {
+        for file in ["go", "ended"] {
+            let _ = std::fs::remove_file(host.join(file));
+        }
+        let mut run = common::command(host.join("host"));
+        run.arg(&shared).current_dir(&host).envs(order.map(|seed| ("TONDO_RT_SCHEDULE", seed)));
+        let run = run.output().unwrap();
+        let (stdout, stderr) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        assert_eq!(stdout, "collected as the library ends: true\nit ended\n", "{order:?}: {stderr}");
     }
-    let run = common::command(host.join("host")).arg(&shared).current_dir(&host).output().unwrap();
-    let (stdout, stderr) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
-    assert_eq!(stdout, "collected as the library ends: true\nit ended\n", "{stderr}");
+}
+
+/// Its task's cleanup talks to itself over the network.
+const TALKS: &str = r#"import std.fs
+import std.net
+import std.time
+
+pub extern fn talks_start(): Int64 {
+    spawn detached waiting()
+    1
+}
+
+fn answers(listener: net.Listener): !net.NetError {
+    let connection = listener.accept()?
+    _ = connection.reader().readLine()
+    _ = connection.writer().writeLine("back")
+    _ = connection.writer().flush()
+}
+
+fn talk(): String? ! net.NetError {
+    let listener = net.listen("127.0.0.1", port: 0)?
+    let job = spawn answers(listener)
+    let connection = net.connect("127.0.0.1", port: listener.address().port)?
+    _ = connection.writer().writeLine("hello")
+    _ = connection.writer().flush()
+    let line = connection.reader().readLine() ?? none
+    job.wait()?
+    line
+}
+
+fn waiting() {
+    defer {
+        _ =
+            within time.minutes(5) {
+                _ = fs.writeText("talked", (talk() ?? none) ?? "nothing")
+            }
+    }
+    time.sleep(time.hours(1))
+}
+"#;
+
+const TALKS_HOST: &str = r#"import std.console
+import std.env
+import std.ffi
+import std.fs
+
+fn started(path: String): !ffi.LibraryError {
+    let library = ffi.Library.open(path)?
+    let start = unsafe { library.function[extern fn(): Int64]("talks_start")? }
+    _ = unsafe { start() }
+}
+
+fn main(): !ffi.LibraryError {
+    started(env.args()[0])?
+    console.println("ended: {fs.readText("talked") ?? "no"}")
+}
+"#;
+
+/// The thread that ends a library in a given order runs its tasks, and waits
+/// for the network and the clock as a worker does while none is ready.
+#[test]
+fn a_library_ends_a_cleanup_on_the_network_in_a_given_order() {
+    let dir = project("talks", TALKS);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let shared = dir.join(if cfg!(target_os = "macos") { "out/libtalks.dylib" } else { "out/libtalks.so" });
+    let host = project("talksHost", "");
+    std::fs::remove_file(host.join("src/talksHost.to")).unwrap();
+    std::fs::write(host.join("src/main.to"), TALKS_HOST).unwrap();
+    let built = tondo(&host, &["build", "--output", "host"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for order in [None, Some("0"), Some("5")] {
+        let _ = std::fs::remove_file(host.join("talked"));
+        let mut run = common::command(host.join("host"));
+        run.arg(&shared).current_dir(&host).envs(order.map(|seed| ("TONDO_RT_SCHEDULE", seed)));
+        let child = run.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let run = common::ended(child, "the library's end");
+        let (stdout, stderr) = (String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+        assert_eq!(stdout, "ended: back\n", "{order:?}: {stderr}");
+    }
 }
 
 const BODIES: &str = r#"import std.http
@@ -1582,12 +1668,18 @@ fn a_library_that_stops_ends_a_worker_that_starts_itself_again() {
     let compiled = common::command("cc").args(["leaver.c", "-o", "leaver"]).current_dir(&dir).output().unwrap();
     assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
     let shared = dir.join(if cfg!(target_os = "macos") { "out/libagain.dylib" } else { "out/libagain.so" });
-    let child =
-        common::command(dir.join("leaver")).arg(&shared).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    let run = common::ended(child, "a library whose worker starts itself again");
-    let life = "worker 1\nworker 2\nworker 3\nstopped\n";
-    assert_eq!(String::from_utf8_lossy(&run.stdout), life.repeat(2), "{}", String::from_utf8_lossy(&run.stderr));
-    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    // Free, and in the orders that two seeds give, where the thread that stops it
+    // runs its tasks.
+    for seed in [None, Some("0"), Some("5")] {
+        let mut leaver = common::command(dir.join("leaver"));
+        leaver.arg(&shared).envs(seed.map(|seed| ("TONDO_RT_SCHEDULE", seed)));
+        let child = leaver.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let run = common::ended(child, &format!("a library whose worker starts itself again, seed {seed:?}"));
+        let life = "worker 1\nworker 2\nworker 3\nstopped\n";
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(String::from_utf8_lossy(&run.stdout), life.repeat(2), "seed {seed:?}: {stderr}");
+        assert!(run.status.success(), "seed {seed:?}: {stderr}");
+    }
 }
 
 const FAILS: &str = r#"import std.console

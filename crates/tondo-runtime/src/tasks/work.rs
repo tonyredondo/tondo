@@ -128,6 +128,15 @@ pub(super) fn work_until(main: bool, until: Option<&dyn Fn() -> bool>) -> i32 {
     work_from(main, until, Started::Given, None)
 }
 
+/// `work_until` no task is left. Under the queue's lock, where `until` is
+/// asked, no shard of theirs is waited for: whoever cancels them all has the
+/// shards and takes that lock. One that is busy is read again out of it.
+pub(super) fn work_until_none() {
+    while live_tasks() > 0 {
+        work_until(false, Some(&|| none_or_busy(|_| true)));
+    }
+}
+
 /// What a worker is: one of those given, the main thread's and any thread
 /// that works until something, or one the runtime adds, in another's place
 /// or beside a held one, which alone retires for a retirement owed.

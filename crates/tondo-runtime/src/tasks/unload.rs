@@ -38,6 +38,19 @@ pub(crate) fn stop_runtime() {
     ending::library_stops();
     // And the processes they started end, as when a program ends.
     crate::process::cancel_live();
+    // Where one worker runs the tasks in an order, a library has none but the
+    // threads that wait in a call of it (`tondo_rt_callback`). No call is
+    // left, so this thread runs them to their end.
+    if exploring().is_some() && live_tasks() > 0 {
+        crate::replay::entered(0);
+        queue().workers += 1;
+        while live_tasks() > 0 {
+            work_until(false, Some(&ending::library_round_ended));
+            ending::library_stops();
+        }
+        queue().workers -= 1;
+        crate::replay::left();
+    }
     while live_tasks() > 0 {
         std::thread::sleep(Duration::from_millis(1));
         ending::library_stops();
