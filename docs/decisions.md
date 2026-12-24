@@ -16157,11 +16157,9 @@ that no race is left. Two kinds are known: the types of `std.sync` are `Send`
 and `Share` whatever they hold, and so are a `reflect.Value` and the cause
 of a `Failure`, which hide the type of what they hold.
 
-`tondo check` does 1.4 to 2% more work for it, by instructions, in
-`bench/tondo`, `examples/chat` and `examples/warehouse`. In the last, a
-quarter of that is finding what each body needs and another quarter the sets
-in which the walks over types remember what they saw, so that a type with
-many paths to its parts is walked once; no one place has the rest.
+With the checks of the bounds of types, below, `tondo check` does 0.9 to 1.3%
+more work, by instructions: 0.9% in `bench/tondo`, 1.2% in `examples/chat` and
+`examples/todo-api`, 1.3% in `examples/warehouse`.
 
 ## What a type asks of its parameters is checked
 
@@ -16207,6 +16205,11 @@ Only a type that never ends is refused. An argument that another `impl`
 result leaves out of its type is not held, and a record of the program's own
 or a closure that captures the result has a name, where the type ends: both
 hide a value that holds others like it, and the error says so.
+
+The specification said neither this nor that a reflected instance has only the
+methods its types can call, which the entry on the needs of `Send` and `Share`
+tells. Both are in it now, in 12.8 of the language and 14.8 of the library
+(decision 504).
 
 ## A count goes only where nothing between it and its release could need it
 

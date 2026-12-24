@@ -3676,7 +3676,11 @@ variante. Expone:
 - `underlying(): TypeInfo?`, el tipo que envuelve un newtype;
 - `fields(): Array[FieldInfo]` de un record;
 - `variants(): Array[VariantInfo]` de un enum;
-- `methods(): Array[MethodInfo]` con los métodos `pub`;
+- `methods(): Array[MethodInfo]` con los métodos `pub`; en un tipo genérico,
+  los que admiten los argumentos de tipo de esa instancia: uno cuyo receptor
+  pide un bound que no cumplen, o cuya firma o cuerpo necesitan de ellos otro
+  bound, `Send` o `Share` (16.13 del lenguaje), no aparece, y llamarlo por
+  nombre da `NoMethod`;
 - `tupleElements(): Array[TypeInfo]` de una tupla o unión, en el orden canónico
   del tipo; y
 - `function(): FunctionInfo?` de una función.

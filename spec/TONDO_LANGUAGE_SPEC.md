@@ -5061,6 +5061,11 @@ Reglas:
   éxito ordinario en vez de `impl Bound`. Dos expresiones de cierre distintas son
   tipos distintos y no se unifican por compartir firma; tampoco se inventa una
   unión o una coerción a `fn(...)`.
+- El tipo concreto no puede contener el propio resultado, ni directamente ni a
+  través del de otras funciones, porque no tendría fin. No lo contiene un
+  argumento que otro resultado opaco deja fuera de su tipo, ni un tipo nominal
+  que se contiene a sí mismo o un cierre que captura el resultado: su nombre
+  le pone fin.
 - El tipo concreto debe satisfacer todos los bounds publicados bajo los
   parámetros genéricos de la declaración. Un protocolo `Call`, `CallMut` o
   `CallOnce` solo puede proceder de la derivación cerrada de 11.8; no se abre a
@@ -5076,8 +5081,8 @@ Reglas:
 
 Fuera de `decl_outcome_annotation`, `impl Bound` no forma una expresión de tipo y
 produce `E0004`. Dentro de una declaración admitida, la ausencia de un testigo
-normal, retornos con tipos concretos distintos o un bound no satisfecho producen
-`E1117`. Esta forma
+normal, retornos con tipos concretos distintos, un tipo concreto que contiene el
+propio resultado o un bound no satisfecho producen `E1117`. Esta forma
 resuelve factories de cierres con estado y adaptadores concretos sin añadir trait
 objects ni borrar `Copy`, `Send`, `Share` o el modo de llamada declarado.
 
