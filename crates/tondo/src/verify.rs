@@ -1263,6 +1263,17 @@ pub(crate) fn holds_tasks(types: &Types, ty: Ty, held: Holders) -> bool {
     releases(types, ty, Handle::Join, held) || releases(types, ty, Handle::Group, held)
 }
 
+/// Whether a statement may let go of a `Join` or a `Group`, and so wait for
+/// its tasks.
+pub(crate) fn waits_for_tasks(
+    types: &Types,
+    held: Holders,
+    statement: &Statement,
+    place_ty: &dyn Fn(&Place) -> Ty,
+) -> bool {
+    matches!(rethrower(types, held, statement, place_ty), Some("tondo_rt_join_release" | "tondo_rt_group_release"))
+}
+
 /// Whether letting go of a value of `ty` may let go of a handle of the
 /// kind `handle`.
 fn releases(types: &Types, ty: Ty, handle: Handle, held: Holders) -> bool {

@@ -1960,6 +1960,8 @@ mod tests {
             // `lower::statement_stops` names these.
             ("tondo_rt_select", true),
             ("tondo_rt_spawn", true),
+            ("tondo_rt_join_release", true),
+            ("tondo_rt_group_release", true),
         ]
     }
 
@@ -1975,8 +1977,6 @@ mod tests {
         ("tondo_rt_fs_close", FILES),
         ("tondo_rt_fs_lock", FILES),
         ("tondo_rt_fs_try_lock", FILES),
-        ("tondo_rt_join_release", RELEASES),
-        ("tondo_rt_group_release", RELEASES),
         ("tondo_rt_process_release", RELEASES),
         ("tondo_rt_group_take", "the group settled first, so the task whose result it takes has ended"),
         ("tondo_rt_process_start", "only the stages of a pipeline that did not start are waited for"),

@@ -1,5 +1,5 @@
 // A task and its join (crates/tondo-runtime/src/tasks/join.rs: complete, finish,
-// take, cancel_join, tondo_rt_join_detach, end_detached, free_join; Wait::parked
+// take, cancel_join, finish_owned, tondo_rt_join_detach, end_detached, free_join; Wait::parked
 // in tasks/waits.rs), as Join.tla says it. A step is what the code does with
 // the join's lock held, or an atomic operation.
 import std.model
@@ -57,10 +57,21 @@ fn released(join: Join): Join {
     join with { rc: join.rc - 1 }
 }
 
-fn steps(join: Join, leak: Bool): Array[model.Step[Join]] {
+/// What each test puts back.
+enum Bug {
+    None
+    /// `end_detached` lets go of the join without asking whether it was the
+    /// last one.
+    Leak
+    /// The wait of `free_join` hears no cancel.
+    Deaf
+}
+
+fn steps(join: Join, bug: Bug): Array[model.Step[Join]] {
     var next: Array[model.Step[Join]] = []
     match join.task {
-        // The task waits, as for a channel; a cancellation ends the wait.
+        // The task waits, as for a channel, for what may never come: only a
+        // cancellation is sure to end the wait.
         Task.Runs => {
             if not join.flag {
                 next.push(model.step("wait", join with { task: Task.Waits }))
@@ -77,7 +88,7 @@ fn steps(join: Join, leak: Bool): Array[model.Step[Join]] {
                 ),
             )
         }
-        Task.Waits => next.push(model.step("wake", join with { task: Task.Runs }))
+        Task.Waits if join.flag => next.push(model.step("wake", join with { task: Task.Runs }))
         // A detached task leaves the list and lets go of its reference.
         Task.Unlisting => next.push(
             model.step("unlist", join with { listed: false, task: Task.Releasing }),
@@ -112,6 +123,8 @@ fn steps(join: Join, leak: Bool): Array[model.Step[Join]] {
                     ),
                 )
             }
+            // A block that ends lets go of a job nobody waited for.
+            next.push(model.step("let go", join with { owner: Owner.Releasing }))
             // `job.wait()`: it waits until the task is done, and takes the result.
             next.push(
                 model.step("wait for", join with { owner: Owner.Waiting, waiting: not join.done }),
@@ -131,6 +144,10 @@ fn steps(join: Join, leak: Bool): Array[model.Step[Join]] {
         Owner.Waiting if join.done => next.push(
             model.step("taken", join with { taken: true, owner: Owner.Releasing }),
         )
+        // The owner is cancelled in its wait, and lets go of the job.
+        Owner.Waiting => next.push(
+            model.step("wait cut", join with { waiting: false, owner: Owner.Releasing }),
+        )
         // The owner lets go of its reference.
         Owner.Releasing => next.push(
             model.step(
@@ -140,6 +157,11 @@ fn steps(join: Join, leak: Bool): Array[model.Step[Join]] {
         )
         Owner.Freeing if canFree(join) => next.push(
             model.step("owner free", free(join) with { owner: Owner.Gone }),
+        )
+        // `finish_owned`: the owner is cancelled as it waits to free the join,
+        // and cancels the task.
+        Owner.Freeing if not join.done and not join.flag and bug != Bug.Deaf => next.push(
+            model.step("free cut", join with { flag: true }),
         )
         _ => {}
     }
@@ -154,13 +176,11 @@ fn steps(join: Join, leak: Bool): Array[model.Step[Join]] {
                 join with { flag: join.flag or not join.done, ender: Ender.Finishing },
             ),
         )
-        // The bug the test reintroduces: `end_detached` lets go of the join
-        // without asking whether it was the last one.
         Ender.Finishing if join.done => next.push(
             model.step(
                 "end finish",
                 released(join) with {
-                    ender: if join.rc == 1 and not leak { Ender.Freeing } else { Ender.Idle }
+                    ender: if join.rc == 1 and bug != Bug.Leak { Ender.Freeing } else { Ender.Idle }
                 },
             ),
         )
@@ -172,7 +192,7 @@ fn steps(join: Join, leak: Bool): Array[model.Step[Join]] {
     next
 }
 
-fn check(leak: Bool): model.Checked ! model.Violation {
+fn check(bug: Bug): model.Checked ! model.Violation {
     let start = Join {
         task: Task.Runs
         done: false
@@ -207,16 +227,23 @@ fn check(leak: Bool): model.Checked ! model.Violation {
         (join: Join) { not over(join) or (join.rc == 0 and join.freed) },
         name: "NoLeak",
     )
-    model.check(start, join => steps(join, leak), holds: [safe, noLeak], ends: some(over))
+    model.check(start, join => steps(join, bug), holds: [safe, noLeak], ends: some(over))
 }
 
 test joinAsTlcDoes {
-    assert(model.expect(check(false)).states == 72)
+    assert(model.expect(check(Bug.None)).states == 83)
 }
 
 test joinFindsALeak {
-    match check(true) {
+    match check(Bug.Leak) {
         ok(_) => panic("a leak went unseen")
         err(broken) => assert(broken.property == "NoLeak", "{broken}")
+    }
+}
+
+test joinFindsADeafOwner {
+    match check(Bug.Deaf) {
+        ok(_) => panic("an owner that hears no cancel went unseen")
+        err(broken) => assert(broken.property == none, "{broken}")
     }
 }

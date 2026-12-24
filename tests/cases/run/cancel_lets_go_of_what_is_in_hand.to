@@ -1,0 +1,177 @@
+// A block that ends waits for the tasks it still owns, and a cancel that ends
+// that wait finds the block's value on its way out (11.15): made, and given to
+// nobody yet. It goes with what the function holds, whichever way the block is
+// left, and a task in it is cancelled and waited for as any other. The runner
+// fails the case for a value left behind. No job ends by itself, as each sleeps
+// for an hour.
+import std.console
+import std.sync
+import std.tasks
+import std.time
+
+fn waitsForEver(started: sync.Atomic[Bool]) {
+    started.store(true)
+    time.sleep(time.hours(1))
+    console.println("  a job went on")
+}
+
+/// It may be told to stop before it starts, so nothing waits for it to.
+fn cleansUp() {
+    defer {
+        console.println("  the cleanup of the job given back")
+    }
+    time.sleep(time.hours(1))
+}
+
+fn text(n: Int): String {
+    "a text made as the program runs, long enough for the heap: {n}"
+}
+
+/// Its value is made while its job, an argument, is held.
+fn textOf(jobs: Array[Join[Unit]], n: Int): String {
+    "{text(n)} with {jobs.length()} jobs"
+}
+
+fn refuses(n: Int): Int ! String {
+    fail text(n)
+}
+
+fn byReturn(started: sync.Atomic[Bool], n: Int): String {
+    let _job = spawn waitsForEver(started)
+    return text(n)
+}
+
+fn byItsEnd(started: sync.Atomic[Bool], n: Int): String {
+    let _job = spawn waitsForEver(started)
+    text(n)
+}
+
+fn byReturnInALoop(started: sync.Atomic[Bool], n: Int): Array[String] {
+    let _job = spawn waitsForEver(started)
+    for i in 0..n {
+        let kept = [text(i), text(i + 1)]
+        if i == 0 {
+            return kept
+        }
+    }
+    []
+}
+
+fn byFail(started: sync.Atomic[Bool], n: Int): Int ! String {
+    let _job = spawn waitsForEver(started)
+    if n > 0 {
+        fail text(n)
+    }
+    1
+}
+
+fn byQuestion(started: sync.Atomic[Bool], n: Int): Int ! String {
+    let _job = spawn waitsForEver(started)
+    let given = refuses(n)?
+    given + 1
+}
+
+fn byBreak(started: sync.Atomic[Bool], n: Int): String {
+    var last = ""
+    for i in 0..n {
+        let _job = spawn waitsForEver(started)
+        last = text(i)
+        break
+    }
+    last
+}
+
+fn ofAnIf(started: sync.Atomic[Bool], n: Int): String {
+    let given = if n > 0 { textOf([spawn waitsForEver(started)], n) } else { "none" }
+    "{given}!"
+}
+
+fn ofAMatch(started: sync.Atomic[Bool], n: Int): String {
+    let given = match n {
+        0 => "none"
+        _ => {
+            let _job = spawn waitsForEver(started)
+            text(n)
+        }
+    }
+    "{given}!"
+}
+
+fn ofAWithin(started: sync.Atomic[Bool], n: Int): String {
+    let given = within time.hours(1) { textOf([spawn waitsForEver(started)], n) }
+    "{given ?? "late"}!"
+}
+
+fn ofARecover(started: sync.Atomic[Bool], n: Int): String {
+    let given = recover { textOf([spawn waitsForEver(started)], n) }
+    "{given ?? "failed"}!"
+}
+
+fn ofALimit(started: sync.Atomic[Bool], n: Int): String {
+    let given = within tasks.limit(3) { textOf([spawn waitsForEver(started)], n) }
+    "{given}!"
+}
+
+fn ofATuple(started: sync.Atomic[Bool], n: Int): String {
+    let (one, other) = (text(n), textOf([spawn waitsForEver(started)], n))
+    "{one}{other}"
+}
+
+fn aJob(started: sync.Atomic[Bool]): (Join[Unit], String) {
+    let _job = spawn waitsForEver(started)
+    let given = spawn cleansUp()
+    return (given, text(1))
+}
+
+fn stops(name: String, started: sync.Atomic[Bool], way: fn(sync.Atomic[Bool])) {
+    console.println(name)
+    let job =
+        spawn (() {
+            way(started)
+            console.println("  went on")
+        })()
+    for not started.swap(false) {
+        time.sleep(time.milliseconds(1))
+    }
+    job.cancel()
+}
+
+fn main() {
+    let started = sync.Atomic(false)
+    stops("return", started, s => console.println(byReturn(s, 1)))
+    stops("the end", started, s => console.println(byItsEnd(s, 1)))
+    stops("return in a loop", started, s => console.println("{byReturnInALoop(s, 1)}"))
+    stops("fail", started, s => console.println("{byFail(s, 1)}"))
+    stops("?", started, s => console.println("{byQuestion(s, 1)}"))
+    stops("break", started, s => console.println(byBreak(s, 1)))
+    stops("if", started, s => console.println(ofAnIf(s, 1)))
+    stops("match", started, s => console.println(ofAMatch(s, 1)))
+    stops("within", started, s => console.println(ofAWithin(s, 1)))
+    stops("recover", started, s => console.println(ofARecover(s, 1)))
+    stops("a limit", started, s => console.println(ofALimit(s, 1)))
+    stops("a tuple", started, s => console.println(ofATuple(s, 1)))
+    stops(
+        "a job",
+        started,
+        (s) {
+            let (job, given) = aJob(s)
+            console.println(given)
+            job.wait()
+        },
+    )
+}
+
+// expect-stdout: return
+// expect-stdout: the end
+// expect-stdout: return in a loop
+// expect-stdout: fail
+// expect-stdout: ?
+// expect-stdout: break
+// expect-stdout: if
+// expect-stdout: match
+// expect-stdout: within
+// expect-stdout: recover
+// expect-stdout: a limit
+// expect-stdout: a tuple
+// expect-stdout: a job
+// expect-stdout:   the cleanup of the job given back

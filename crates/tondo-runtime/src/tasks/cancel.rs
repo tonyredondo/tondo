@@ -222,15 +222,24 @@ pub extern "C" fn tondo_rt_cancelled() -> u8 {
     if task.unwinding.is_some() {
         return 3;
     }
-    // A live build's reload ended the wait: the statement starts again.
+    // The statement starts again.
+    if starts_again(task) { 2 } else { 0 }
+}
+
+/// Whether a live build's reload ended a wait of the running task, `task`,
+/// whose mark this takes.
+fn starts_again(task: &Task) -> bool {
     // Read first: a swap at every call would cost more than the call.
-    match task.again.load(Ordering::Relaxed) && task.again.swap(false, Ordering::AcqRel) {
-        true => {
-            attend(false);
-            2
-        }
-        false => 0,
+    let again = task.again.load(Ordering::Relaxed) && task.again.swap(false, Ordering::AcqRel);
+    if again {
+        attend(false);
     }
+    again
+}
+
+/// The same for a wait of the runtime's own, which it then makes again.
+pub(super) fn reload_ended_it() -> bool {
+    unsafe { current().as_ref() }.is_some_and(starts_again)
 }
 
 /// Checked by compiled code after a call that only gives something out, as a

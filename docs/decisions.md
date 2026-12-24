@@ -19421,3 +19421,44 @@ middle of a statement stays in docs/pending.md.
 
 `a_frame_restarts_only_where_a_statement_starts` and
 `a_task_that_waits_in_a_call_does_not_restart` hold it.
+
+## A block's wait for its tasks ends with a cancel
+
+Decision 522. A task that already waited, as a block of its ended, for a job of
+that block heard no cancel until the job ended by itself, where 11.15 of the
+language says that a task that waits stops at once and that its own `Join`s and
+groups are cancelled too. The release of a `Join` or a `Group` cancelled the
+tasks when its owner was cancelled before it, and otherwise waited with a wait
+that nothing ends. So a `cancel()`, the deadline of a `within`, the panic of a
+`recover`'s task and the end of the program all waited for the job: one that
+listened until told to stop held them for ever, and a `within` gave its value
+long past its deadline.
+
+The release waits now as `job.wait()` does, and once that wait is cut it
+cancels the task and waits for its cleanups, which it always must, as the task
+may use what its owner holds (`join::finish_owned`). A live build's reload ends
+such a wait too, which then starts again: the job is not to pay for it.
+
+The owner stops there. The release of a value that holds a task has after it the
+check of what only gives something out, `hir::Stops::WhenCut`: the wait of a
+block brings nothing, and a task cancelled whose jobs had ended goes on, with
+what it computed. Without the check the task went on to the statement after the
+block. That a function lets go of a task is then a reason for its callers to ask
+too, and which values may hold one is what the check for a panic already knew
+(`verify::waits_for_tasks`).
+
+Such a release also comes while a value is on its way out, as a `return`'s or a
+branch's, which nothing owns yet. A cancel lets go of it as a panic does
+(`Builder::let_go_in_hand`), and a task in it is cancelled and waited for as any
+other. A closure called once goes after the part of an array that its call was
+lent is written back, as what the call did is done. Later passes take out the
+release of what was given away, and its check has then no wait before it. They
+also tell apart the ways to a check, some of which come straight from another.
+So the pass that takes out such checks runs once more after them, which leaves
+most programs smaller than they were without the checks of the releases.
+
+The model of a `Join` said nothing of it, as its task woke from any wait by
+itself, and its owner let go only of a job it had waited for or detached. Its
+task now waits for what may never come, and its owner may let go at once and be
+cancelled in either wait: without the cut, it finds the owner that waits for
+ever.

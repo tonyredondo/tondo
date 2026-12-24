@@ -61,7 +61,6 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
             let f = &program.functions[i];
             let functions = &program.functions[..];
             let entries = catch_ups.and_then(|plan| plan.get(&(f.name.clone(), f.span.start)));
-            let unwinding = recovering.then_some(held);
             lower_function(
                 &program.types,
                 f,
@@ -70,7 +69,8 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
                 waits,
                 live,
                 restart(i, f),
-                unwinding,
+                recovering,
+                held,
                 &computed,
                 entries,
                 &level,
@@ -78,7 +78,10 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
         })
     };
     let plain = lower_all(None, false, crate::verify::Holders::default());
-    let waits = waiting(&plain, live);
+    // What may hold a task beyond what its type shows, whose release then
+    // waits for it (11.11), and may give a panic it ended with (15.9).
+    let held = crate::verify::holders(&plain, &program.types);
+    let waits = waiting(&plain, &program.types, held, live);
     // A program with a `recover` unwinds to it from any panic (15.9).
     let recovering = plain.iter().flat_map(|b| &b.blocks).flat_map(|b| &b.stmts).any(|s| {
         matches!(s, Statement::Assign(_, r, _)
@@ -87,12 +90,7 @@ pub fn lower(program: &hir::Program, live: bool, debug: bool, catch_ups: Option<
     let recovering = recovering || live;
     let mut bodies = match !waits.any() && !recovering {
         true => plain,
-        false => {
-            // What may hold a task beyond what its type shows, whose release
-            // may then give a panic a task ended with (15.9).
-            let held = crate::verify::holders(&plain, &program.types);
-            lower_all(waits.any().then_some(&waits), recovering, held)
-        }
+        false => lower_all(waits.any().then_some(&waits), recovering, held),
     };
     for (base, clone) in &program.clones {
         bodies[base.0 as usize].widest = true;
@@ -140,10 +138,15 @@ pub fn drop_dead_checks(bodies: &mut [Body], types: &Types) {
 /// operation reaching them: when an adapter's closure is opened in a later
 /// round of inlining, the outer cancellation check stays behind with no
 /// wait left before it. One that only what gives something out reaches asks
-/// from here on whether a wait was cut, and no more.
-pub fn drop_dead_cancellations(bodies: &mut [Body]) {
+/// from here on whether a wait was cut, and no more. It says what it does only
+/// where `inlined` is why, as it runs again for what later passes leave. The
+/// wait of a `defer` counts for the check after the call of its function and
+/// is not read where the `defer` runs: a function with one is never inlined
+/// (`inline::never_inlined`).
+pub fn drop_dead_cancellations(bodies: &mut [Body], types: &Types, inlined: bool) {
     // A release build's pass: a live build is a debug one.
-    let waits = waiting(bodies, false);
+    let held = crate::verify::holders(bodies, types);
+    let waits = waiting(bodies, types, held, false);
     for body in bodies.iter_mut() {
         if body.osr.is_some() || body.blocks.is_empty() {
             continue;
@@ -159,7 +162,13 @@ pub fn drop_dead_cancellations(bodies: &mut [Body]) {
         // What a block's statements leave for the check that ends it.
         let left = |body: &Body, b: usize, before: Stops| {
             let end = body.blocks[b].stmts.len() - if checks[b].is_some() { 2 } else { 0 };
-            body.blocks[b].stmts[..end].iter().fold(before, |so_far, s| so_far.max(statement_stops(s, &waits, so_far)))
+            body.blocks[b].stmts[..end].iter().fold(before, |so_far, s| {
+                let stops = match waits.lets_go_of_tasks(types, held, s, &|place| body.place_ty(types, place)) {
+                    true => Stops::WhenCut,
+                    false => statement_stops(s, &waits, so_far),
+                };
+                so_far.max(stops)
+            })
         };
         let mut changed = true;
         while changed {
@@ -201,10 +210,10 @@ pub fn drop_dead_cancellations(bodies: &mut [Body]) {
             let Statement::Assign(_, asked, span) = &mut body.blocks[b].stmts[end] else { unreachable!() };
             // Said at the call it followed, which does less than it might
             // have once what it calls is inlined.
-            let span = *span;
+            let told = if inlined { *span } else { Span::default() };
             if asks != Stops::Never {
                 **asked = Rvalue::Cancelled(asks);
-                crate::mir_text::remark(body, span, "unchecked", || {
+                crate::mir_text::remark(body, told, "unchecked", || {
                     "checks after it only for a cancel that cut its wait: once inlined it only gives something out"
                         .to_string()
                 });
@@ -212,7 +221,7 @@ pub fn drop_dead_cancellations(bodies: &mut [Body]) {
             }
             body.blocks[b].stmts.truncate(end);
             body.blocks[b].terminator = Terminator::Goto(check.next);
-            crate::mir_text::remark(body, span, "unchecked", || {
+            crate::mir_text::remark(body, told, "unchecked", || {
                 "checks for no cancellation after it: nothing it does waits once inlined".to_string()
             });
         }
@@ -580,12 +589,25 @@ struct Waits {
     /// The program may put a stream of its own in the console's place, in
     /// which a print can wait.
     console: bool,
+    /// The program starts tasks, which what it lets go of may hold.
+    tasks: bool,
 }
 
 impl Waits {
     /// Whether any function may wait.
     fn any(&self) -> bool {
         self.functions.iter().any(|&stops| stops != Stops::Never)
+    }
+
+    /// Whether a statement may let go of a task, and so wait for it (11.11).
+    fn lets_go_of_tasks(
+        &self,
+        types: &Types,
+        held: crate::verify::Holders,
+        statement: &Statement,
+        place_ty: &dyn Fn(&Place) -> Ty,
+    ) -> bool {
+        self.tasks && crate::verify::waits_for_tasks(types, held, statement, place_ty)
     }
 
     /// Whether a cancelled task stops as it comes back from `callee`.
@@ -601,12 +623,12 @@ impl Waits {
 
 /// Which functions may wait and end early when their task is cancelled
 /// (11.15): those that use such an operation, call a function value, or
-/// call a function that may. One that only gives something out stops its
-/// caller no more than the write in it does. In a live build, a frame of
-/// older code may be within a limit that the new code no longer enters, and
-/// calls the new code: its spawns may wait for a place as if the new code
-/// entered one.
-fn waiting(bodies: &[Body], live: bool) -> Waits {
+/// call a function that may. One that only gives something out, or lets go of
+/// a task it waits for, stops its caller where that wait was cut. In a live
+/// build, a frame of older code may be within a limit that the new code no
+/// longer enters, and calls the new code: its spawns may wait for a place as
+/// if the new code entered one.
+fn waiting(bodies: &[Body], types: &Types, held: crate::verify::Holders, live: bool) -> Waits {
     let calls_one = |is: fn(hir::StdFn) -> bool| {
         live || bodies.iter().flat_map(|b| &b.blocks).flat_map(|b| &b.stmts).any(
             |s| matches!(s, Statement::Assign(_, r, _) if matches!(**r, Rvalue::Call(hir::Callee::Std(f), _) if is(f))),
@@ -616,9 +638,20 @@ fn waiting(bodies: &[Body], live: bool) -> Waits {
         functions: vec![Stops::Never; bodies.len()],
         limits: calls_one(|f| matches!(f, hir::StdFn::LimitEnter)),
         console: calls_one(|f| matches!(f, hir::StdFn::ConsoleSet(_))),
+        tasks: live
+            || bodies
+                .iter()
+                .flat_map(|b| &b.blocks)
+                .flat_map(|b| &b.stmts)
+                .any(|s| matches!(s, Statement::Assign(_, r, _) if matches!(**r, Rvalue::Spawn(..)))),
     };
     let mut calls = vec![Vec::new(); bodies.len()];
     for (index, body) in bodies.iter().enumerate() {
+        let place_ty = |place: &Place| body.place_ty(types, place);
+        let mut statements = body.blocks.iter().flat_map(|b| &b.stmts);
+        if statements.any(|s| waits.lets_go_of_tasks(types, held, s, &place_ty)) {
+            waits.functions[index] = Stops::WhenCut;
+        }
         let rvalues = body.blocks.iter().flat_map(|b| &b.stmts).filter_map(|s| match s {
             Statement::Assign(_, rvalue, _) => Some(&**rvalue),
             _ => None,
@@ -822,8 +855,8 @@ struct Builder<'a> {
     owners: HashSet<Local>,
     /// The values on their way out of a frame or a scope, given to a local
     /// that nothing owns yet while what the frame or the scope holds is let
-    /// go of, as a `return`'s or a branch's value: a panic that comes
-    /// meanwhile lets go of them too.
+    /// go of, as a `return`'s or a branch's value: a panic or a cancellation
+    /// that comes meanwhile lets go of them too.
     in_hand: Vec<Local>,
     /// The `recover` blocks being lowered, innermost last: how many scopes
     /// and frames were open outside it, and where it stops a panic.
@@ -844,7 +877,8 @@ fn lower_function(
     waits: Option<&Waits>,
     live: bool,
     restart: Option<hir::FnId>,
-    unwinding: Option<crate::verify::Holders>,
+    recovering: bool,
+    held: crate::verify::Holders,
     computed: &[u64],
     entries: Option<&crate::live::Entries>,
     level: &crate::target::Cpu,
@@ -894,8 +928,8 @@ fn lower_function(
         moving: None,
         taken: Vec::new(),
         rests: Vec::new(),
-        recovering: unwinding.is_some(),
-        held: unwinding.unwrap_or_default(),
+        recovering,
+        held,
         copies: HashSet::new(),
         owners: HashSet::new(),
         in_hand: Vec::new(),
@@ -1250,9 +1284,17 @@ impl Builder<'_> {
             && self.cleaning == 0
             && (may_panic(self.types, &|place| self.place_ty(place), &stmt) || self.rethrows(&stmt))
             && !self.computes_floats(&stmt);
+        let releases = self.cleaning == 0
+            && self
+                .waits
+                .is_some_and(|w| w.lets_go_of_tasks(self.types, self.held, &stmt, &|place| self.place_ty(place)));
         self.blocks[self.current.0 as usize].0.push(stmt);
         if check {
             self.unwind_check();
+        }
+        // The wait for the task let go of, which a cancel ends (11.15).
+        if releases {
+            self.cancellation_point_after(Span::default(), Stops::WhenCut, false, |_| {});
         }
     }
 
@@ -1458,11 +1500,7 @@ impl Builder<'_> {
         self.switch_to(block);
         self.cleaning += 1;
         self.std_call(hir::StdFn::UnwindHold, Span::default());
-        // What was on its way out, which the panic took the place of.
-        for local in self.in_hand.clone().into_iter().rev() {
-            self.push(Statement::Release(Place::local(local)));
-            self.push(Statement::Clear(local));
-        }
+        self.let_go_in_hand();
         self.cleanup_to(scope_depth, frame_depth);
         match catch {
             Some(catch) => self.goto(catch),
@@ -1482,6 +1520,15 @@ impl Builder<'_> {
         self.unwinds.insert(key, block);
         self.switch_to(current);
         block
+    }
+
+    /// Lets go of what was on its way out (`in_hand`), which a panic or a
+    /// cancellation took the place of.
+    fn let_go_in_hand(&mut self) {
+        for local in self.in_hand.clone().into_iter().rev() {
+            self.push(Statement::Release(Place::local(local)));
+            self.push(Statement::Clear(local));
+        }
     }
 
     /// A call of the runtime for its effect.
@@ -2381,6 +2428,8 @@ impl Builder<'_> {
     /// a `return` does, releasing what it owns and running its cleanups,
     /// with zeros its caller never uses (11.15).
     fn cancel_return(&mut self, span: Span) {
+        self.cleaning += 1;
+        self.let_go_in_hand();
         let result = match self.ret {
             Some(ret) => {
                 self.push(Statement::Clear(ret));
@@ -2388,7 +2437,6 @@ impl Builder<'_> {
             }
             None => Operand::Const(Const::Unit),
         };
-        self.cleaning += 1;
         self.cleanup_to(0, 0);
         self.std_call(hir::StdFn::CancelReturn, span);
         self.cleaning -= 1;
@@ -4185,14 +4233,15 @@ impl Builder<'_> {
                 let (operands, regions) = self.call_operands(args, modes, e.span);
                 let once = self.consumes_callee(args).then(|| operands[0].clone());
                 let result = self.temp(e.ty, Rvalue::Call(*callee, operands), e.span);
+                self.finish_call(e.ty, regions);
                 // The call consumed the closure: what it did not give away
-                // goes as the call ends.
+                // goes as the call ends, once what it lent is written back,
+                // as a cancellation may end the wait for a task of its there.
                 if let Some(Operand::Copy(closure)) = once
                     && self.take_temporary(&Operand::Copy(closure.clone()))
                 {
                     self.push(Statement::Release(closure));
                 }
-                self.finish_call(e.ty, regions);
                 let stops = match callee {
                     // The check is the caller's: it is where a function ends.
                     hir::Callee::Std(hir::StdFn::CutCheckpoint) => Stops::Never,
@@ -4745,7 +4794,7 @@ mod tests {
         body.blocks[0].stmts.insert(0, gives(call));
         body.names.resize(body.locals.len(), None);
         let mut bodies = [body];
-        drop_dead_cancellations(&mut bodies, types);
+        drop_dead_cancellations(&mut bodies, types, true);
         [0, 1].map(|block| cancellation_check(&bodies[0].blocks[block]).map(|check| check.stops))
     }
 

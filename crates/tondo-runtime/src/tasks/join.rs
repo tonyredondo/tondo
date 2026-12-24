@@ -768,6 +768,26 @@ pub(super) unsafe fn cancel_join(join: *mut JoinObject) {
     }
 }
 
+/// Waits until the task of a join that its owner lets go of is done. A
+/// cancelled task cancels the tasks it still owns (11.15), and so does one
+/// that unwinds from a panic (language 15.9), also when it already waits
+/// here: what ends the wait cancels the task, and the owner stops there, as
+/// after a write whose wait was cut.
+pub(super) unsafe fn finish_owned(join: *mut JoinObject) {
+    unsafe {
+        if crate::panics::cleaning() || crate::panics::unwinds() {
+            return cancel_join(join);
+        }
+        while !finish(join, false) {
+            // A live build's reload ends the wait too, which starts again.
+            if !reload_ended_it() {
+                crate::panics::start_noted();
+                return cancel_join(join);
+            }
+        }
+    }
+}
+
 /// What a finished task gives the task that waits for it.
 #[must_use]
 pub(super) enum Gave {
@@ -955,15 +975,9 @@ pub(super) unsafe fn free_join(join: *mut JoinObject) {
         if (*join).visit.is_some() {
             cycles::forget(join as *const u8);
         }
-        // A cancelled task cancels the tasks it still owns (11.15), and so
-        // does one that unwinds from a panic (language 15.9), as soon as
-        // one goes on: one of these tasks' own, given a moment ago.
         // Where a collection runs in a task, that task owns none of them.
         if !collecting {
-            if cancelled() || crate::panics::cleaning() || crate::panics::unwinds() {
-                cancel_join(join);
-            }
-            finish(join, true);
+            finish_owned(join);
         }
         // One its `recover` has goes on nowhere else unless a wait asks. No
         // task had the join where a collection lets go of it.

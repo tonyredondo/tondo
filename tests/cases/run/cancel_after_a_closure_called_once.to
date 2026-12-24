@@ -1,0 +1,77 @@
+// A closure called once is let go of as its call ends, and with it a task that
+// it still held (11.8, 11.11). A cancel ends that wait there, and what the call
+// did before is done: the part of an array it was lent is written back. And a
+// closure that a cancelled task stopped in gives nothing: its caller stops as
+// it comes back, also when the closure held no task any more, in place of
+// going on with a value never made (11.15).
+import std.console
+import std.sync
+import std.tasks
+import std.time
+
+fn waitsForEver(started: sync.Atomic[Bool]) {
+    started.store(true)
+    time.sleep(time.hours(1))
+}
+
+fn sum(numbers: Array[Int]): Int {
+    var total = 0
+    for number in numbers {
+        total += number
+    }
+    total
+}
+
+/// The closure gives its job away and stops at a call that waits for nothing.
+fn stopsInside(started: sync.Atomic[Bool]) {
+    let job = spawn waitsForEver(started)
+    let made = (n: Int): Array[Int] {
+        let mine = job
+        mine.cancel()
+        for not tasks.cancelled() {}
+        tasks.checkpoint()
+        [n, n + 1]
+    }
+    let numbers = made(7)
+    console.println("  went on with {numbers.length()} numbers, {sum(numbers)} in all")
+}
+
+/// The closure keeps its job, whose wait is cut as the closure goes.
+fn stopsAfter(started: sync.Atomic[Bool], shared: sync.Mutex[Array[Int]]) {
+    shared.update(
+        (numbers) {
+            let job = spawn waitsForEver(started)
+            let writes = (part: mut Array[Int]) {
+                part[0] = 40
+                if part.length() > 2 {
+                    let _mine = job
+                }
+            }
+            writes(mut numbers[0:2])
+            console.println("  went on")
+        },
+    )
+}
+
+fn stops(name: String, started: sync.Atomic[Bool], way: fn(sync.Atomic[Bool])) {
+    console.println(name)
+    let job = spawn way(started)
+    for not started.swap(false) {
+        time.sleep(time.milliseconds(1))
+    }
+    job.cancel()
+}
+
+fn main() {
+    let started = sync.Atomic(false)
+    stops("stopped inside", started, stopsInside)
+    let shared = sync.Mutex([1, 2, 3])
+    stops("stopped after", started, s => stopsAfter(s, shared))
+    console.println("  {shared.get()}")
+}
+
+// expect-stdout: stopped inside
+// expect-stdout: stopped after
+// expect-stdout:   [40, 2, 3]
+// expect-no-replay: a recorded run has one worker, which the computation keeps from the task that cancels it
+// expect-no-schedule: an order has one worker, which the computation keeps from the task that cancels it

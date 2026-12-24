@@ -1,6 +1,6 @@
 ---- MODULE Join ----
 \* A task and its join (crates/tondo-runtime/src/tasks/join.rs: complete, finish,
-\* take, cancel_join, tondo_rt_join_detach, end_detached, free_join; Wait::parked
+\* take, cancel_join, finish_owned, tondo_rt_join_detach, end_detached, free_join; Wait::parked
 \* in tasks/waits.rs). A step is what the code does with the join's lock held,
 \* or an atomic operation.
 EXTENDS Naturals, FiniteSets
@@ -22,13 +22,15 @@ Init == /\ task = "runs"
         /\ freed = FALSE
         /\ released = 0
 
-\* The task waits, as for a channel; a cancellation ends the wait.
+\* The task waits, as for a channel, for what may never come: only a
+\* cancellation is sure to end the wait.
 Wait == /\ task = "runs"
         /\ ~flag
         /\ task' = "waits"
         /\ UNCHANGED <<done, detached, rc, listed, flag, waiting, owner, ender, taken, freed, released>>
 
 Wake == /\ task = "waits"
+        /\ flag
         /\ task' = "runs"
         /\ UNCHANGED <<done, detached, rc, listed, flag, waiting, owner, ender, taken, freed, released>>
 
@@ -62,6 +64,11 @@ Detach == /\ Detaches
           /\ owner' = "releasing"
           /\ UNCHANGED <<task, done, flag, waiting, ender, taken, freed, released>>
 
+\* A block that ends lets go of a job nobody waited for.
+LetGo == /\ owner = "has"
+         /\ owner' = "releasing"
+         /\ UNCHANGED <<task, done, detached, rc, listed, flag, waiting, ender, taken, freed, released>>
+
 \* `job.wait()`: it waits until the task is done, and takes the result.
 WaitFor == /\ owner = "has"
            /\ owner' = "waiting"
@@ -73,6 +80,13 @@ Taken == /\ owner = "waiting"
          /\ taken' = TRUE
          /\ owner' = "releasing"
          /\ UNCHANGED <<task, done, detached, rc, listed, flag, waiting, ender, freed, released>>
+
+\* The owner is cancelled in its wait, and lets go of the job.
+WaitCut == /\ owner = "waiting"
+           /\ ~done
+           /\ owner' = "releasing"
+           /\ waiting' = FALSE
+           /\ UNCHANGED <<task, done, detached, rc, listed, flag, ender, taken, freed, released>>
 
 \* `cancel_join`, with the lock.
 Cancel == /\ Cancels
@@ -98,6 +112,14 @@ OwnerFree == /\ owner = "freeing"
              /\ Free(owner)
              /\ owner' = "gone"
              /\ UNCHANGED <<task, done, detached, rc, listed, flag, waiting, ender, taken>>
+
+\* `finish_owned`: the owner is cancelled as it waits to free the join, and
+\* cancels the task.
+FreeCut == /\ owner = "freeing"
+           /\ ~done
+           /\ ~flag
+           /\ flag' = TRUE
+           /\ UNCHANGED <<task, done, detached, rc, listed, waiting, owner, ender, taken, freed, released>>
 
 TaskFree == /\ task = "freeing"
             /\ Free(task)
@@ -133,7 +155,7 @@ Over == /\ task = "ended"
         /\ UNCHANGED vars
 
 Next == \/ Wait \/ Wake \/ Complete \/ Unlist \/ TaskRelease \/ TaskFree
-        \/ Detach \/ WaitFor \/ Taken \/ Cancel \/ OwnerRelease \/ OwnerFree
+        \/ Detach \/ WaitFor \/ Taken \/ Cancel \/ OwnerRelease \/ OwnerFree \/ LetGo \/ WaitCut \/ FreeCut
         \/ EndHold \/ EndCancel \/ EndFinish \/ EndFree \/ Over
 
 \* What is freed was done, the result is released once at most, and nothing

@@ -211,6 +211,11 @@ fn does(what: String, things: Things, after: sync.Atomic[Bool]) {
         "a lock" => {
             _ = things.lock.get()
         }
+        "a block with a job of its own" => {
+            {
+                let _job = spawn time.sleep(time.hours(1))
+            }
+        }
         _ => panic(what)
     }
     after.store(true)
@@ -291,6 +296,7 @@ fn main() {
         "a connect",
         "a receive",
         "a lock",
+        "a block with a job of its own",
     ] {
         let listener = net.listen("127.0.0.1", 0) ?? panic("no listener")
         let port = listener.address().port
@@ -409,6 +415,7 @@ fn prints(started: sync.Atomic[Bool], after: sync.Atomic[Bool]) {
 // expect-stdout: a connect: stops
 // expect-stdout: a receive: stops
 // expect-stdout: a lock: stops
+// expect-stdout: a block with a job of its own: stops
 // expect-stdout: by the WebSocket: [one, two]
 // expect-stdout: a print to a full pipe: stops
 // expect-no-replay: a recorded run has one worker, which the computation keeps from the task that cancels it

@@ -1,0 +1,129 @@
+// A block waits as it ends for the tasks it still owns (11.11), and what stops
+// the task that waits stops them too (11.15): a cancel, the deadline of a
+// `within`, the panic of a `recover`'s task and the end of the program. The task
+// stops there and does not go on to the statement after the block, nor its
+// caller to its own. No job ends by itself, as each sleeps for an hour.
+import std.console
+import std.sync
+import std.time
+
+type Things = {
+    started: sync.Atomic[Bool]
+    held: sync.Semaphore
+}
+
+/// Waits until a job says that it started.
+fn starts(started: sync.Atomic[Bool]) {
+    for not started.swap(false) {
+        time.sleep(time.milliseconds(1))
+    }
+}
+
+fn waitsForEver(started: sync.Atomic[Bool]) {
+    defer {
+        console.println("  the job's cleanup")
+    }
+    started.store(true)
+    time.sleep(time.hours(1))
+    console.println("  the job went on")
+}
+
+/// The deadline may come before it starts, so it says nothing of itself.
+fn waitsInSilence() {
+    time.sleep(time.hours(1))
+}
+
+fn holds(started: sync.Atomic[Bool]) {
+    {
+        let _job = spawn waitsForEver(started)
+    }
+    console.println("  past the block")
+}
+
+fn holdsInSilence(_: sync.Atomic[Bool]) {
+    {
+        let _job = spawn waitsInSilence()
+    }
+    console.println("  past the block")
+}
+
+fn holdsGroup(started: sync.Atomic[Bool]) {
+    {
+        var group = Group[Unit]()
+        group.add(spawn waitsForEver(started))
+    }
+    console.println("  past the block")
+}
+
+fn holdsArray(started: sync.Atomic[Bool]) {
+    {
+        let _jobs = [spawn waitsForEver(started)]
+    }
+    console.println("  past the block")
+}
+
+/// The wait is of a `defer`, which ends there; the next one runs.
+fn holdsInADefer(started: sync.Atomic[Bool]) {
+    defer {
+        console.println("  the next defer")
+    }
+    defer {
+        holds(started)
+        console.println("  past the call")
+    }
+}
+
+fn calls(way: fn(sync.Atomic[Bool]), started: sync.Atomic[Bool]) {
+    way(started)
+    console.println("  past the call")
+}
+
+fn stops(name: String, way: fn(sync.Atomic[Bool]), started: sync.Atomic[Bool]) {
+    console.println(name)
+    let job = spawn calls(way, started)
+    starts(started)
+    job.cancel()
+}
+
+fn fails(started: sync.Atomic[Bool]) {
+    starts(started)
+    panic("of the recover")
+}
+
+fn main() {
+    let started = sync.Atomic(false)
+    stops("a job", holds, started)
+    stops("a group", holdsGroup, started)
+    stops("an array", holdsArray, started)
+    stops("a defer", holdsInADefer, started)
+    console.println("a deadline")
+    let late = within time.milliseconds(20) { calls(holdsInSilence, started) }
+    console.println("  {if late.isErr() { "stopped" } else { "not stopped" }}")
+    console.println("a panic")
+    let failed =
+        recover {
+            spawn fails(started)
+            calls(holds, started)
+        }
+    console.println("  {if failed.isErr() { "stopped" } else { "not stopped" }}")
+    console.println("the end of the program")
+    spawn detached calls(holds, started)
+    starts(started)
+}
+
+// expect-stdout: a job
+// expect-stdout:   the job's cleanup
+// expect-stdout: a group
+// expect-stdout:   the job's cleanup
+// expect-stdout: an array
+// expect-stdout:   the job's cleanup
+// expect-stdout: a defer
+// expect-stdout:   the job's cleanup
+// expect-stdout:   the next defer
+// expect-stdout: a deadline
+// expect-stdout:   stopped
+// expect-stdout: a panic
+// expect-stdout:   the job's cleanup
+// expect-stdout:   stopped
+// expect-stdout: the end of the program
+// expect-stdout:   the job's cleanup

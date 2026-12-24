@@ -446,10 +446,7 @@ pub unsafe extern "C" fn tondo_rt_group_release(group: *mut GroupObject) {
                 tondo_rt_join_release(join);
                 continue;
             }
-            if cancelled() || crate::panics::cleaning() || crate::panics::unwinds() {
-                cancel_join(join);
-            }
-            finish(join, true);
+            finish_owned(join);
             if !(*join).delivered
                 && let Some(panic) = (*join).take_panic()
             {
