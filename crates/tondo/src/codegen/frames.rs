@@ -156,6 +156,17 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
         let state = self.scalar(state);
         let block = self.e.fb.ins().load(types::I64, flags(), state, 16);
         let slot = self.params_word_slot();
+        // What the frame owned in memory is no longer where `transfer` said:
+        // it gave it on, and its place is cleared.
+        for (index, arg) in args.iter().enumerate() {
+            if let Operand::Copy(place) = arg
+                && self.body.takes.get(index) == Some(&true)
+                && self.e.cg.class(self.place_ty(place)) == Class::Memory
+            {
+                let address = self.pointer_to(place, true);
+                self.e.fb.ins().stack_store(POINTER, address, slot, (index as i32 + 1) * 8);
+            }
+        }
         let params = self.e.fb.ins().stack_addr(POINTER, slot, 0);
         let given = self.e.fb.ins().icmp_imm_u(IntCC::NotEqual, block, 0);
         self.osr_params = Some(self.e.fb.ins().select(given, block, params));

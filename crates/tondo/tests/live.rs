@@ -120,6 +120,16 @@ impl Running {
 
     /// Ends it and what it started: dropping its `Group` does.
     fn stop(self) {}
+
+    /// Ends its input, and what it writes until it ends, which it does well.
+    fn ended(self) -> Vec<String> {
+        let Running { mut child, input, lines, errors, .. } = self;
+        drop(input);
+        let rest = lines.iter().collect();
+        let status = child.wait().unwrap();
+        assert!(status.success(), "{status} {rest:?} {:?}", errors.try_iter().collect::<Vec<_>>());
+        rest
+    }
 }
 
 fn reload(dir: &Path, pid: &str) -> (bool, String) {
@@ -2753,4 +2763,44 @@ fn main() {
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("the frame gave its parameter `out` away, so it cannot restart"), "{text}");
     assert!(text.contains("has true") && !text.contains("SIGSEGV"), "{text}");
+}
+
+/// A record that a frame owns goes with it to the new code, whole: it is
+/// passed in memory, where the frame clears it as it gives it on.
+#[test]
+fn a_frame_moves_with_the_record_it_owns() {
+    let source = r#"import std.console
+
+type Box = { out: Sender[Int], name: String }
+
+fn work(box: Box, inbox: Receiver[Int]) {
+    for {
+        match console.readLine() {
+            some(line) => {
+                box.out.send(1)
+                console.println("v1 {line} {box.name} {inbox.receive() ?? -1}")
+            }
+            none => break
+        }
+    }
+}
+
+fn main() {
+    let (out, inbox) = channel[Int](8)
+    work(Box { out, name: "b{inbox.isClosed()}" }, inbox)
+    console.println("done {inbox.isClosed()}")
+}
+"#;
+    let dir = dir("live_owned_record");
+    let file = dir.join("owned.to");
+    std::fs::write(&file, source).unwrap();
+    let variables = [("TONDO_HEAP_CHECK", "1"), ("TONDO_RT_CHECK_LEAKS", "1")];
+    let mut server = Running::with(&dir, &["run", "owned.to", "--live"], &variables);
+    assert_eq!(server.answer("a"), "v1 a bfalse 1");
+    edit(&file, "v1 {line}", "v2 {line}");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && !said.contains("old code"), "{said}");
+    server.answer("b");
+    assert_eq!(server.answer("c"), "v2 c bfalse 1");
+    assert_eq!(server.ended(), ["done true"]);
 }
