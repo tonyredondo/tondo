@@ -1390,6 +1390,34 @@ fn a_fault_that_was_sent_ends_the_program() {
     }
 }
 
+/// The first process of a container, which the system spares a signal that
+/// was sent once the report gives it back, ends with the status a shell gives
+/// of that signal, and not as if all were well.
+#[test]
+fn a_fault_that_was_sent_ends_the_first_process_of_a_container() {
+    let contained = |program: &Path| {
+        let mut command = common::command("unshare");
+        command.args(["--user", "--map-root-user", "--pid", "--fork"]).arg(program);
+        command.env("TONDO_DUMP", "off").stdout(Stdio::piped()).stderr(Stdio::piped());
+        command
+    };
+    if !contained(Path::new("true")).output().is_ok_and(|made| made.status.success()) {
+        eprintln!("not checked: the system gives no processes of their own to this user");
+        return;
+    }
+    let code = "#include <signal.h>\n\nvoid sends(int n) {\n    raise(n);\n}\n";
+    let program = "import std.console\nimport std.env\nimport std.ffi\n\nextern fn sends(n: ffi.CInt)\n\nfn main() {\n    \
+        unsafe { sends(Int32(Int.parse(env.args()[0]) ?? 0) ?? 0i32) }\n    console.println(\"went on\")\n}\n";
+    let Some(dir) = built_with_c("sent-first", code, program, &[]) else { return };
+    for signal in [libc::SIGSEGV, libc::SIGFPE, libc::SIGABRT, libc::SIGTRAP] {
+        let child = contained(&dir.join("app")).arg(signal.to_string()).spawn().unwrap();
+        let output = common::ended(child, "sent-first");
+        let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(stderr.contains("fatal: SIG"), "{signal}: {stderr}");
+        assert_eq!((output.status.code(), &*stdout), (Some(128 + signal), ""), "{signal}: {stderr}");
+    }
+}
+
 /// Functions of C that call the program back: one built without frame
 /// pointers that leaves the register as it is, so that a walk by them
 /// passes the function that called it, and on x86-64 Linux one that uses it

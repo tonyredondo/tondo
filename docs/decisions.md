@@ -17756,6 +17756,11 @@ And a real fault of the host's ends it though the host ignores that signal,
 as the system does without the library; the instruction ran again and again
 before.
 
+The system spares the first process of a container a signal at its default
+action, though a real fault ends it, so there the program said `fatal` and
+went on all the same. It ends with 128 and the signal's number, the status a
+shell gives of one ended so.
+
 ## A running task's own stack goes through C (2026-12-23)
 
 A task that another thread looks at was walked through the calls of C its

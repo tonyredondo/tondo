@@ -1664,9 +1664,14 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
         action.sa_sigaction = libc::SIG_DFL;
         libc::sigaction(signal, &action, std::ptr::null_mut());
         // What no instruction brings back is raised once more, and ends the
-        // process as the handler returns.
+        // process as the handler returns. But not the first process of a
+        // container, which the system spares every signal at its default
+        // action: that one ends with the status a shell gives of the signal.
         if comes_once(signal, info) {
             libc::raise(signal);
+            if libc::getpid() == 1 {
+                libc::_exit(128 + signal);
+            }
         }
     }
 }
