@@ -2927,7 +2927,8 @@ impl Builder<'_> {
     /// The operands of what takes those that `moves` says, with which of them
     /// it retains (`move_flags`), once each index that may panic was read,
     /// as those of the place it changes were (`read_before_taking`): it takes
-    /// a temporary, or a count more of what is not one, before it reads them.
+    /// a temporary, or a count more of what is not one, before it reads the
+    /// others and that place.
     fn taken(
         &mut self,
         operands: Vec<Operand>,
@@ -2937,12 +2938,16 @@ impl Builder<'_> {
         span: Span,
     ) -> (Vec<Operand>, Vec<bool>) {
         let mut operands = operands;
-        let counted = |((operand, &moves), &ty): ((&Operand, &bool), &Ty)| {
-            moves && self.needs_drop(ty) && matches!(operand, Operand::Copy(_))
-        };
-        if operands.iter().zip(moves).zip(types).any(counted) {
+        let counted = |at: usize| moves[at] && self.needs_drop(types[at]) && matches!(operands[at], Operand::Copy(_));
+        let read = |at: usize| matches!(&operands[at], Operand::Copy(place) if indexed(place));
+        // One counted alone is read before it is, and nothing panics after.
+        let changed = changed.filter(|place| indexed(place));
+        let all = 0..operands.len();
+        let lost =
+            |at: usize| counted(at) && (changed.is_some() || all.clone().any(|other| other != at && read(other)));
+        if all.clone().any(lost) {
             operands = self.read_before_taking(operands, types, span);
-            if let Some(place) = changed.filter(|place| indexed(place))
+            if let Some(place) = changed
                 && self.recovering
                 && self.cleaning == 0
             {
