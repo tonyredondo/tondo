@@ -314,11 +314,25 @@ impl<'a> Checker<'a> {
         let result = if name.starts_with("reflect.call") {
             self.reflect_method(target, text, name == "reflect.callMut")
         } else {
-            self.types.reflect_path(target, text)
+            let own = |ty| self.reflects_itself(ty);
+            self.types.reflect_path(target, text, name == "reflect.set", &own)
         };
         if let Err(why) = result {
             self.diags.error("E2110", arg.value.span, format!("`{name}` cannot reach `{text}`: {why}"));
         }
+    }
+
+    /// Whether the `Reflect` of a type is written for it, by the program or
+    /// the library, rather than derived.
+    fn reflects_itself(&self, ty: Ty) -> bool {
+        let reflect = self.trait_names.get("reflect.Reflect");
+        let template = |ty| self.types.instance_of(ty).map(|(template, _)| template);
+        matches!(self.types.kind(ty), TyKind::Adt(_))
+            && self.impls.iter().any(|def| {
+                Some(&def.trait_id) == reflect
+                    && (def.target == ty || template(ty).is_some() && template(def.target) == template(ty))
+                    && !self.sources.file_of(def.span.start).derived()
+            })
     }
 
     /// Whether reflection can call a method of the type by this name.
@@ -338,7 +352,17 @@ impl<'a> Checker<'a> {
                 Some(ast::Mode::Mut) if !mutating => {
                     Err(format!("`{shown}.{method}` takes `mut self`: call it with `callMut`"))
                 }
-                Some(_) => Ok(()),
+                Some(_) => {
+                    let Signature { generics, params, result, .. } = self.signatures[id.0 as usize].clone();
+                    let mut map = HashMap::new();
+                    self.types.matches(params[0], ty, &generics, &mut map);
+                    let result = self.types.subst(result, &map);
+                    if self.types.is_send(result) || self.reflects_itself(ty) {
+                        return Ok(());
+                    }
+                    let given = self.types.display(result);
+                    Err(format!("it gives `{given}`, which is not `Send`, and reflection leaves it out"))
+                }
                 None => Err(format!("`{shown}.{method}` has no receiver; call it as `{shown}.{method}(...)`")),
             },
             _ if names.is_empty() => Err(format!("`{shown}` has no `pub` methods, so it has no method `{method}`")),
@@ -570,6 +594,12 @@ impl<'a> Checker<'a> {
                 "{} does not implement `reflect.Reflect`, so it cannot become a `reflect.Value`{REFLECT_WHY}",
                 self.display(ty)
             );
+            self.diags.error("E1105", span, message);
+            return Self::error_expr(span);
+        }
+        if ty != Ty::ERROR && !self.types.is_send(ty) {
+            let message =
+                format!("{} is not `Send`, so it cannot become a `reflect.Value`{HELD_WHY}", self.display(ty));
             self.diags.error("E1105", span, message);
             return Self::error_expr(span);
         }

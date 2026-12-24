@@ -1,0 +1,54 @@
+// A `reflect.Value` is always `Send`, so the value put in it has to be
+// (language 27.10).
+import std.console
+import std.ffi
+import std.reflect
+
+pub type Holder = {
+    at: Pointer[Int]
+}
+
+pub type Outer = {
+    name: String
+    holder: Holder
+}
+
+pub fn Outer.first(self): Holder {
+    self.holder
+}
+
+fn wrap[T: reflect.Reflect](value: T): String {
+    "{reflect.valueOf(value)}"
+}
+
+fn told(value: reflect.Value) {
+    console.println("{value}")
+}
+
+fn passes[T: reflect.Reflect](value: T) {
+    told(value)
+}
+
+fn main(): !reflect.ReflectError {
+    let at = ffi.allocate[Int](1)
+    let holder = Holder { at }
+    console.println("{reflect.valueOf(holder)}")
+    console.println("{reflect.opaqueOf(at)}")
+    told(holder)
+    told([holder])
+    console.println(wrap(holder))
+    passes(holder)
+    let outer = Outer { name: "o", holder }
+    let part: Int = reflect.get(outer, "holder")?
+    let first: Int = reflect.call(outer, "first")?
+    _ = (part, first)
+}
+
+// expect-error: E1105 `Holder` does not implement `Send`, which `reflect.valueOf` requires of `T`: any task may take a `reflect.Value`
+// expect-error: E1105 `Pointer[Int]` does not implement `Send`, which `reflect.opaqueOf` requires of `T`: any task may take a `reflect.Value`
+// expect-error: E1105 `Holder` is not `Send`, so it cannot become a `reflect.Value`: any task may take a `reflect.Value`
+// expect-error: E1105 `Array[Holder]` is not `Send`, so it cannot become a `reflect.Value`: any task may take a `reflect.Value`
+// expect-error: E1105 `Holder` does not implement `Send`, which `wrap` requires of `T`
+// expect-error: E1105 `Holder` does not implement `Send`, which `passes` requires of `T`
+// expect-error: E2110 `reflect.get` cannot reach `holder`: `holder` is `Holder`, which is not `Send`, and reflection leaves it out
+// expect-error: E2110 `reflect.call` cannot reach `first`: it gives `Holder`, which is not `Send`, and reflection leaves it out

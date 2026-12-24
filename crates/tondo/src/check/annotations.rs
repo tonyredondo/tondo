@@ -367,11 +367,21 @@ impl<'a> Checker<'a> {
 
     /// What a derived reflection calls for the method of `ty` it names, each
     /// a function with its types: the method, what builds each argument and
-    /// what gives the result.
-    pub(super) fn reflected_call(&mut self, ty: Ty, name: &ast::Arg) -> Vec<hir::Expr> {
+    /// what gives the result. Or the function of `std.reflect` it names,
+    /// which makes a `reflect.Value` of a `ty`. None for a method refused
+    /// where it is declared, as one named as a field (`E1505`).
+    pub(super) fn reflected_call(&mut self, ty: Ty, name: &ast::Arg) -> Option<Vec<hir::Expr>> {
         let span = name.value.span;
+        if let ast::ExprKind::Path(segments) = &name.value.kind {
+            // Written `reflect.valueOf`, by its module, or as the import has it.
+            let function = segments.last().and_then(|s| s.name.rsplit('.').next()).expect("a name");
+            let Some(&ModuleName::Fn(id)) = self.names.get(&format!("reflect.{function}")) else {
+                unreachable!("a derived reflection names a function of `std.reflect`: {function}")
+            };
+            return Some(vec![Self::mk(hir::ExprKind::FnValue(id, vec![ty]), Ty::UNIT, span)]);
+        }
         let key = (self.owner_key(ty), text_of(&name.value).to_string());
-        let id = self.methods[&key];
+        let id = *self.methods.get(&key)?;
         let Signature { generics, params, result, .. } = self.signatures[id.0 as usize].clone();
         let mut map = HashMap::new();
         self.types.matches(params[0], ty, &generics, &mut map);
@@ -388,7 +398,7 @@ impl<'a> Checker<'a> {
             }
         }
         let value = |(id, types)| Self::mk(hir::ExprKind::FnValue(id, types), Ty::UNIT, span);
-        called.into_iter().map(value).collect()
+        Some(called.into_iter().map(value).collect())
     }
 
     /// `knownMessages()` of `std.protobuf`, which an `Any` in JSON reads:

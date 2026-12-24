@@ -152,7 +152,7 @@ pub enum Shell {
 ///     Notes.List => console.println("no notes yet")
 /// }
 /// ```
-pub fn parse[T: __reflect.Reflect](): T {
+pub fn parse[T: __reflect.Reflect + Send](): T {
     match parseArgs[T](__env.args()) {
         ok(value) => value
         err(error) => {
@@ -185,7 +185,7 @@ pub fn parse[T: __reflect.Reflect](): T {
 ///     err(error) => console.eprintln(error.message)
 /// }
 /// ```
-pub fn parseArgs[T: __reflect.Reflect](args: Array[String]): T ! CliError {
+pub fn parseArgs[T: __reflect.Reflect + Send](args: Array[String]): T ! CliError {
     let info = __reflect.typeInfo[T]()
     let read = valueOf(info, args, program())?
     let value = match read.to[T]() {
@@ -1739,7 +1739,7 @@ fn wideRanges(): Array[Int] {
 /// let down = cli.markup("[red]down[/]")
 /// console.print(cli.table([["api", up], ["db", down]], columns: ["Service", "State"]))
 /// ```
-pub fn table[T: __reflect.Reflect](
+pub fn table[T: __reflect.Reflect + Send](
     rows: Array[T],
     columns: Array[String] = [],
     title: String = "",
@@ -2186,7 +2186,7 @@ pub fn beside(texts: Array[String], gap: Int = 2, width: Int? = none): String {
 /// //     ├── memory: 512
 /// //     └── cpus: 2
 /// ```
-pub fn tree[T: __reflect.Reflect](value: T): String {
+pub fn tree[T: __reflect.Reflect + Send](value: T): String {
     let root = __reflect.valueOf(value)
     if root.typeInfo().secret() {
         return "<secret>"
@@ -2529,7 +2529,7 @@ fn capitalized(text: String): String {
 /// //   ]
 /// // }
 /// ```
-pub fn json[T: __reflect.Reflect + __serialization.Encode](value: T, indent: Int = 2): String {
+pub fn json[T: __reflect.Reflect + __serialization.Encode + Send](value: T, indent: Int = 2): String {
     let parsed =
         __json.parse(__json.encode(value).expect("noncanonical JSON text")) ?? __json.Value.Null
     let chars: Array[Char] = __json

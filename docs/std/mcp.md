@@ -37,7 +37,7 @@ mcp.serve(Calculator {})?
 #### serve
 
 ```tondo
-pub fn serve[T: reflect.Reflect](
+pub fn serve[T: reflect.Reflect + Send](
     server: T,
     name: String = "",
     version: String = "0.1.0",
@@ -52,7 +52,7 @@ request is answered in a task of its own.
 #### handler
 
 ```tondo
-pub fn handler[T: reflect.Reflect](
+pub fn handler[T: reflect.Reflect + Send](
     server: T,
     name: String = "",
     version: String = "0.1.0",

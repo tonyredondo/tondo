@@ -113,8 +113,8 @@ fn connectEnd(status: Status, trailers: __http.Trailers): __json.Value {
 
 /// A unary method: one request, one reply.
 pub fn unary[
-    In: __protobuf.Message + __reflect.Reflect,
-    Out: __protobuf.Message + __reflect.Reflect,
+    In: __protobuf.Message + __reflect.Reflect + Send,
+    Out: __protobuf.Message + __reflect.Reflect + Send,
 ](exchange: ServerCall, method: fn(In): Out ! Status): !Status {
     let request = match exchange.receive[In]()? {
         some(request) => request
@@ -139,7 +139,7 @@ pub fn serverStream[
 /// A method that receives a stream: the requests, and one reply.
 pub fn clientStream[
     In: __protobuf.Message + __reflect.Reflect,
-    Out: __protobuf.Message + __reflect.Reflect,
+    Out: __protobuf.Message + __reflect.Reflect + Send,
 ](exchange: ServerCall, method: fn(Stream[In]): Out ! Status): !Status {
     exchange.send(method(Stream[In] { source: Source.Server(exchange) })?)?
 }

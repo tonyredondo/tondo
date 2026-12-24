@@ -84,22 +84,22 @@ fn main(): !reflect.ReflectError {
     console.println("{methods(reflect.typeInfo[Box[Int]]())}")
 
     let place = Place { at: ffi.allocate[Int](1) }
-    let held = reflect.valueOf(Box { value: place })
-    console.println("{held} {held.call("size")?}")
+    let held = Box { value: place }
+    console.println("{held.reflectShow(false)} {held.reflectCall("size", [])?}")
     console.println("{methods(reflect.typeInfo[Box[Place]]())}")
-    match held.call("fetch") {
+    match held.reflectCall("fetch", []) {
         ok(value) => console.println("{value}")
         err(error) => console.println("{error}")
     }
 
-    console.println("{reflect.valueOf(Tag { value: 1 })} {reflect.valueOf(Tag { value: place })}")
-    console.println("{reflect.valueOf(Slot.Full(1))} {reflect.valueOf(Slot.Full(place))}")
+    console.println("{reflect.valueOf(Tag { value: 1 })} {Tag { value: place }.reflectShow(false)}")
+    console.println("{reflect.valueOf(Slot.Full(1))} {Slot.Full(place).reflectShow(false)}")
 }
 
 // expect-stdout: a box 7 1 shows 7 true
 // expect-stdout: [fetch, later, show, same, size]
 // expect-stdout: Box { value: Place { at: <Pointer[Int]> } } 1
 // expect-stdout: [size]
-// expect-stdout: `Box` has no `pub` method `fetch`; its methods are `size`
+// expect-stdout: `Box.fetch` gives what is not `Send`, or asks more than its types have, and reflection leaves it out
 // expect-stdout: <1> Tag { value: Place { at: <Pointer[Int]> } }
 // expect-stdout: a slot Full(Place { at: <Pointer[Int]> })

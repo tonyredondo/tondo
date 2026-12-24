@@ -285,7 +285,8 @@ bound; `tondo api` shows it as `T: Send`. It is written in an `impl[T: Send]`,
 in a trait's method and in an `impl ... + Send` result, whose users do not see
 the body; the error says where.
 A `Pointer` is not `Send`, nor is what holds one, as a `sync.Mutex` of it, which
-then stays in its task; the error given to `context` has to be `Send`.
+then stays in its task; the error given to `context` and what goes in a
+`reflect.Value` have to be `Send`.
 
 A bound on a type's parameter is asked of each argument it is given, where the
 type is written and where an expression makes one. Generic code that names the

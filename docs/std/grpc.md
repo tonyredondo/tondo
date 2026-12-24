@@ -78,8 +78,8 @@ Sets metadata that follows the server's last message, with the status.
 
 ```tondo
 pub fn unary[
-    In: protobuf.Message + reflect.Reflect,
-    Out: protobuf.Message + reflect.Reflect,
+    In: protobuf.Message + reflect.Reflect + Send,
+    Out: protobuf.Message + reflect.Reflect + Send,
 ](exchange: ServerCall, method: fn(In): Out ! Status): !Status
 ```
 
@@ -101,7 +101,7 @@ A method that sends a stream: one request, and replies as it sends them.
 ```tondo
 pub fn clientStream[
     In: protobuf.Message + reflect.Reflect,
-    Out: protobuf.Message + reflect.Reflect,
+    Out: protobuf.Message + reflect.Reflect + Send,
 ](exchange: ServerCall, method: fn(Stream[In]): Out ! Status): !Status
 ```
 
@@ -672,7 +672,7 @@ server.stop()
 #### ServerCall.receive
 
 ```tondo
-pub fn ServerCall.receive[T: protobuf.Message + reflect.Reflect](self): T? ! Status
+pub fn ServerCall.receive[T: protobuf.Message + reflect.Reflect + Send](self): T? ! Status
 ```
 
 The next message of the call, or `none` after the client's last.
@@ -680,7 +680,7 @@ The next message of the call, or `none` after the client's last.
 #### ServerCall.send
 
 ```tondo
-pub fn ServerCall.send[T: protobuf.Message + reflect.Reflect](self, message: T): !Status
+pub fn ServerCall.send[T: protobuf.Message + reflect.Reflect + Send](self, message: T): !Status
 ```
 
 Sends a message to the client.
@@ -802,8 +802,8 @@ Shows `observer` each message of each call, as it is sent or received.
 
 ```tondo
 pub fn Channel.unary[
-    In: protobuf.Message + reflect.Reflect,
-    Out: protobuf.Message + reflect.Reflect,
+    In: protobuf.Message + reflect.Reflect + Send,
+    Out: protobuf.Message + reflect.Reflect + Send,
 ](self, path: String, request: In, metadata: Map[String, String] = [:]): Out ! Status
 ```
 
@@ -813,7 +813,7 @@ A unary call: one request, one reply.
 
 ```tondo
 pub fn Channel.serverStream[
-    In: protobuf.Message + reflect.Reflect,
+    In: protobuf.Message + reflect.Reflect + Send,
     Out: protobuf.Message + reflect.Reflect,
 ](self, path: String, request: In, metadata: Map[String, String] = [:]): Stream[Out]
 ```
@@ -892,7 +892,7 @@ server.stop()
 
 ```tondo
 pub fn Upload[
-    In: protobuf.Message + reflect.Reflect,
+    In: protobuf.Message + reflect.Reflect + Send,
     Out: protobuf.Message + reflect.Reflect,
 ].send(self, message: In): !Status
 ```
@@ -904,7 +904,7 @@ Sends a request; a call that ended fails with its status.
 ```tondo
 pub fn Upload[
     In: protobuf.Message + reflect.Reflect,
-    Out: protobuf.Message + reflect.Reflect,
+    Out: protobuf.Message + reflect.Reflect + Send,
 ].finish(self): Out ! Status
 ```
 
@@ -961,7 +961,7 @@ server.stop()
 
 ```tondo
 pub fn Duplex[
-    In: protobuf.Message + reflect.Reflect,
+    In: protobuf.Message + reflect.Reflect + Send,
     Out: protobuf.Message + reflect.Reflect,
 ].send(self, message: In): !Status
 ```

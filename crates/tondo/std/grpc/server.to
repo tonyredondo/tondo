@@ -577,7 +577,7 @@ fn watched[T: __reflect.Reflect](
 }
 
 /// The next message of the call, or `none` after the client's last.
-pub fn ServerCall.receive[T: __protobuf.Message + __reflect.Reflect](self): T? ! Status {
+pub fn ServerCall.receive[T: __protobuf.Message + __reflect.Reflect + Send](self): T? ! Status {
     match grpcNative.readFrame(self.frames) {
         1 => match messageOf[T](grpcNative.frame(self.frames), self.json) {
             ok(message) => {
@@ -600,7 +600,7 @@ pub fn ServerCall.receive[T: __protobuf.Message + __reflect.Reflect](self): T? !
 }
 
 /// Sends a message to the client.
-pub fn ServerCall.send[T: __protobuf.Message + __reflect.Reflect](self, message: T): !Status {
+pub fn ServerCall.send[T: __protobuf.Message + __reflect.Reflect + Send](self, message: T): !Status {
     self.start()
     watched(self.watchers, Incoming.call, Direction.Sent, message)
     let bytes = if self.json {

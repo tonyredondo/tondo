@@ -1,0 +1,157 @@
+// A part that is not `Send` is left out of the reflection of the type that
+// has it, as a `reflect.Value` always is: no value is given of it, while the
+// type shows whole and is described whole (language 27.10).
+import std.console
+import std.ffi
+import std.reflect
+
+pub type Holder = {
+    at: Pointer[Int]
+    n: Int
+}
+
+impl Display for Holder {
+    fn display(self): String {
+        "holder {self.n}"
+    }
+}
+
+pub type Place = {
+    at: Pointer[Int]
+    name: String
+    held: Holder
+    many: Array[Holder] = []
+    maybe: Holder? = none
+}
+
+pub fn Place.first(self): Holder {
+    self.held
+}
+
+pub fn Place.title(self): String {
+    self.name
+}
+
+/// Its own `Reflect` gives a text for the pointer, and is built from a number.
+pub type Own = {
+    at: Pointer[Int]
+    n: Int
+}
+
+impl reflect.Reflect for Own {
+    fn reflectShow(self, _: Bool): String {
+        "own {self.n}"
+    }
+
+    fn reflectGet(self, name: String): reflect.Value ! reflect.ReflectError {
+        match name {
+            "at" => reflect.valueOf("an address")
+            _ => fail reflect.ReflectError.noField("Own", name, ["at"])
+        }
+    }
+
+    fn reflectFrom(value: reflect.Value): Own ! reflect.ReflectError {
+        Own { at: ffi.allocate[Int](1), n: value.to[Int]()? }
+    }
+}
+
+pub type Outer = {
+    own: Own
+}
+
+pub enum Step {
+    // Its elements are told by their place, so none is given without the rest.
+    Go(Holder, Int)
+    Wait { at: Pointer[Int], n: Int }
+    Stop
+}
+
+pub type Box[T] = {
+    value: T
+    @name("rest")
+    all: Array[T] = []
+}
+
+pub fn Box[T].get(self): T {
+    self.value
+}
+
+pub fn Box[T].size(self): Int {
+    1
+}
+
+fn main(): !reflect.ReflectError {
+    let at = ffi.allocate[Int](1)
+    let held = Holder { at, n: 3 }
+    let place = Place { at, name: "p", held, many: [held], maybe: held }
+    show(place)
+    show(Step.Go(held, 1))
+    show(Step.Wait { at, n: 2 })
+    show(Box { value: held, all: [held] })
+    show(Box { value: 7, all: [8] })
+    show([held])
+    show(["k": held])
+    console.println("{place.reflectGet("name")?}")
+    match place.reflectGet("held") {
+        ok(value) => console.println("got {value}")
+        err(error) => console.println("{error}")
+    }
+    match place.reflectCall("first", []) {
+        ok(value) => console.println("got {value}")
+        err(error) => console.println("{error}")
+    }
+    console.println("{place.reflectCall("title", [])?}")
+    console.println("{reflect.valueOf(Box { value: 7 }).call("get")?}")
+    // An array tells it of its elements, which have no name.
+    match [held].reflectGet("0") {
+        ok(value) => console.println("got {value}")
+        err(error) => console.println("{error}")
+    }
+    // A `Reflect` written for a type answers for it, by a literal path too.
+    let text: String = reflect.get(Own { at, n: 5 }, "at")?
+    var outer = Outer { own: Own { at, n: 5 } }
+    reflect.set(mut outer, "own", 6)?
+    console.println("{text} {outer.own.n}")
+    // What reads a path keeps the value here, so it takes one with a pointer.
+    var named = place
+    reflect.set(mut named, "name", "q")?
+    let name: String = reflect.get(named, "name")?
+    let title: String = reflect.call(named, "title")?
+    console.println("{name} {title}")
+    // A default goes with its field, by the type given.
+    console.println(
+        "{defaults(reflect.typeInfo[Box[Int]]())} | {defaults(reflect.typeInfo[Box[Holder]]())}",
+    )
+    let info = reflect.typeInfo[Place]()
+    console.println(defaults(info))
+    console.println("{info.methods().map(m => m.name())}")
+}
+
+fn defaults(info: reflect.TypeInfo): String {
+    info.fields().map(f => "{f.externalName()}: {f.default()}").join(", ")
+}
+
+fn show[T: reflect.Reflect](value: T) {
+    let fields = (value.reflectFields() ?? []).map(f => "{f.name}={f.value}")
+    let elements = (value.reflectElements() ?? []).map(v => "{v}")
+    console.println("{value.reflectShow(false)} | {fields} | {elements}")
+}
+
+// expect-stdout: Place { at: <Pointer[Int]>, name: "p", held: holder 3, many: [holder 3], maybe: some(holder 3) } | [name=p] | []
+// expect-stdout: Go(holder 3, 1) | [] | []
+// expect-stdout: Wait { at: <Pointer[Int]>, n: 2 } | [n=2] | []
+// expect-stdout: Box { value: holder 3, all: [holder 3] } | [] | []
+// expect-stdout: Box { value: 7, all: [8] } | [value=7, all=[8]] | []
+// expect-stdout: [holder 3] | [] | []
+// expect-stdout: ["k": holder 3] | [] | []
+// expect-stdout: p
+// expect-stdout: `Place.held` is not `Send`, and reflection leaves it out
+// expect-stdout: `Place.first` gives what is not `Send`, and reflection leaves it out
+// expect-stdout: p
+// expect-stdout: 7
+// expect-stdout: what `Array[Holder]` holds is not `Send`, and reflection leaves it out
+// expect-stdout: an address 6
+// expect-stdout: q q
+// expect-stdout: value: none, rest: some([]) | value: none, rest: none
+// expect-stdout: at: none, name: none, held: none, many: none, maybe: none
+// expect-stdout: [title]

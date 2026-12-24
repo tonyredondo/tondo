@@ -162,7 +162,7 @@ impl[T: reflect.Reflect] reflect.Reflect for Queue[T] {
     }
 
     fn reflectElements(self): Array[reflect.Value]? {
-        some(self.items().map(item => reflect.valueOf(item)))
+        self.items().reflectElements()
     }
 }
 
@@ -278,7 +278,7 @@ impl[T: reflect.Reflect] reflect.Reflect for Bag[T] {
     }
 
     fn reflectElements(self): Array[reflect.Value]? {
-        some(self.items().map(item => reflect.valueOf(item)))
+        self.items().reflectElements()
     }
 }
 
@@ -300,7 +300,7 @@ impl[T: serialization.Decode] serialization.Decode for Bag[T] {
 
 /// A bag of the items.
 pub fn Bag[T: reflect.Reflect](items: Array[T]): Bag[T] {
-    Bag { held: Queue(items.sortedBy(item => "{reflect.valueOf(item)}")) }
+    Bag { held: Queue(items.sortedBy(item => item.reflectShow(false))) }
 }
 
 /// The bag with `item` once more.
@@ -583,7 +583,7 @@ type Graph[S] = {
 }
 
 fn shown[S: reflect.Reflect](value: S): String {
-    "{reflect.valueOf(value)}"
+    value.reflectShow(false)
 }
 
 fn visits[S: reflect.Reflect + serialization.Decode](graph: Graph[S], end: Int): Array[Visit] {

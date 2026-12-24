@@ -41,7 +41,7 @@ match json.decode[Signup](r"""{"name": "al", "email": "x"}""") {
 #### check
 
 ```tondo
-pub fn check[T: reflect.Reflect](value: T): !Invalid
+pub fn check[T: reflect.Reflect + Send](value: T): !Invalid
 ```
 
 Whether a value the program made keeps the rules of its type, and those

@@ -234,14 +234,16 @@ fn nameOf[T: Reflect](_value: T): String {
     reflectNative.typeName[T]()
 }
 
-/// The operations of the type `T` on its boxed values.
+/// The operations of the type `T` on its boxed values. What it makes of a
+/// changed value is written as it is: `T` is not `Value` itself, which
+/// `valueOf` never puts in a box of its own.
 fn dispatch[T: Reflect](box: reflectNative.Box, op: Op): Reply ! ReflectError {
     var value = reflectNative.unbox[T](box)
     match op {
         Op.Get(name) => Reply.One(value.reflectGet(name)?)
         Op.Set(name, new) => {
             value.reflectSet(name, new)?
-            Reply.One(valueOf(value))
+            Reply.One(Value { box: reflectNative.box(value), ops: dispatch[T] })
         }
         Op.Fields => Reply.Fields(value.reflectFields())
         Op.Elements => Reply.Values(value.reflectElements())
@@ -250,7 +252,7 @@ fn dispatch[T: Reflect](box: reflectNative.Box, op: Op): Reply ! ReflectError {
         Op.Call(method, args) => Reply.One(value.reflectCall(method, args)?)
         Op.CallMut(method, args) => {
             let result = value.reflectCallMut(method, args)?
-            Reply.Changed(result, valueOf(value))
+            Reply.Changed(result, Value { box: reflectNative.box(value), ops: dispatch[T] })
         }
         Op.Show(nested) => Reply.Text(some(value.reflectShow(nested)))
         Op.Info => Reply.Info(typeInfo[T]())
@@ -259,7 +261,19 @@ fn dispatch[T: Reflect](box: reflectNative.Box, op: Op): Reply ! ReflectError {
 }
 
 /// A value of any type that implements `Reflect`, with its operations.
-pub fn valueOf[T: Reflect](value: T): Value {
+pub fn valueOf[T: Reflect + Send](value: T): Value {
+    let box = reflectNative.box(value)
+    if reflectNative.is[Value](box) {
+        return reflectNative.unbox[Value](box)
+    }
+    Value { box, ops: dispatch[T] }
+}
+
+/// `valueOf` of a value that may not be `Send`, for a `Value` that no code of
+/// the program is given: what reads a path of it, or shows its elements. It
+/// is written out rather than called there, as a program makes a copy of both
+/// for each type it reflects.
+fn kept[T: Reflect](value: T): Value {
     let box = reflectNative.box(value)
     if reflectNative.is[Value](box) {
         return reflectNative.unbox[Value](box)
@@ -279,8 +293,23 @@ pub fn valueOf[T: Reflect](value: T): Value {
 /// let value = reflect.opaqueOf((n: Int) { n + 1 })
 /// console.println("{value} {value.typeName()}")
 /// ```
-pub fn opaqueOf[T](value: T): Value {
+pub fn opaqueOf[T: Send](value: T): Value {
     Value { box: reflectNative.box(value), ops: carried[T] }
+}
+
+/// Whether a `T` can be in a `Value`, which any task may take: a part that
+/// cannot is left out of the reflection of what has it.
+fn sends[T](): Bool {
+    reflectNative.capabilities[T]() / 8 % 2 == 1
+}
+
+/// The part `name` of a value of the type `owner`.
+fn partOf[T: Reflect](part: T, owner: String, name: String): Value ! ReflectError {
+    if not sends[T]() {
+        let message = "what `{owner}` holds is not `Send`, and reflection leaves it out"
+        fail ReflectError { kind: ReflectErrorKind.NoField, path: name, message }
+    }
+    kept(part)
 }
 
 /// The operations of a value reflection carries as it is.
@@ -303,7 +332,7 @@ fn carried[T](_box: reflectNative.Box, op: Op): Reply ! ReflectError {
 
 /// The value at a path of fields, indexes and map keys separated by `.`.
 pub fn get[T: Reflect, S: Reflect](value: S, path: String): T ! ReflectError {
-    valueOf(value).get(path)?.to()?
+    kept(value).get(path)?.to()?
 }
 
 /// Changes the value at a path, to a value of its type or one that
@@ -313,7 +342,7 @@ pub fn set[S: Reflect](value: mut S, path: String, new: Value): !ReflectError {
     let replacement = if parts.length() == 1 {
         new
     } else {
-        valueOf(value).step(parts[0], path)?.replaced(parts, 1, new, path)?
+        kept(value).step(parts[0], path)?.replaced(parts, 1, new, path)?
     }
     match value.reflectSet(parts[0], replacement) {
         ok(_) => {}
@@ -323,7 +352,7 @@ pub fn set[S: Reflect](value: mut S, path: String, new: Value): !ReflectError {
 
 /// Calls a `pub` method with `self` by name.
 pub fn call[R: Reflect, S: Reflect](target: S, method: String, args: ...Value): R ! ReflectError {
-    valueOf(target).call(method, ...args)?.to()?
+    kept(target).call(method, ...args)?.to()?
 }
 
 /// Calls a `pub` method by name, which may change the value.
@@ -340,7 +369,8 @@ pub fn callMut[R: Reflect, S: Reflect](
 
 /// A value of another type of the same shape; the compiler checks the
 /// shapes when it compiles the call.
-pub fn convert[T: Reflect, S: Reflect](value: S): T {
+pub fn convert[T: Reflect, S: Reflect + Send](value: S): T {
+    // `Send`, as a `reflectFrom` of the program is given this `Value`.
     let converted: T ! ReflectError = valueOf(value).to()
     match converted {
         ok(done) => done
@@ -839,7 +869,8 @@ impl[T: Reflect] Reflect for Array[T] {
     }
 
     fn reflectGet(self, name: String): Value ! ReflectError {
-        valueOf(self[position(nameOf(self), name, self.length())?])
+        let index = position(nameOf(self), name, self.length())?
+        partOf(self[index], nameOf(self), name)?
     }
 
     fn reflectSet(mut self, name: String, value: Value): !ReflectError {
@@ -848,18 +879,11 @@ impl[T: Reflect] Reflect for Array[T] {
     }
 
     fn reflectElements(self): Array[Value]? {
-        var values: Array[Value] = []
-        for item in self {
-            values.push(valueOf(item))
-        }
-        values
+        if sends[T]() { some(self.map(kept)) } else { none }
     }
 
     fn reflectShow(self, _nested: Bool): String {
-        match self.reflectElements() {
-            some(values) => "[{shown(values)}]"
-            none => "[]"
-        }
+        "[{shown(self.map(kept))}]"
     }
 
     fn reflectFrom(value: Value): Array[T] ! ReflectError {
@@ -901,7 +925,7 @@ impl[T: Reflect] Reflect for T? {
 
     fn reflectElements(self): Array[Value]? {
         match self {
-            some(inner) => some([valueOf(inner)])
+            some(inner) => if sends[T]() { some([kept(inner)]) } else { none }
             none => []
         }
     }
@@ -1009,7 +1033,7 @@ impl[K: Reflect + Key, V: Reflect] Reflect for Map[K, V] {
     fn reflectGet(self, name: String): Value ! ReflectError {
         let key: K = keyOf(nameOf(self), name)?
         match self[key] {
-            some(found) => valueOf(found)
+            some(found) => partOf(found, nameOf(self), name)?
             none => fail noKey(nameOf(self), name)
         }
     }
@@ -1021,9 +1045,12 @@ impl[K: Reflect + Key, V: Reflect] Reflect for Map[K, V] {
     }
 
     fn reflectEntries(self): Array[(Value, Value)]? {
+        if not (sends[K]() and sends[V]()) {
+            return none
+        }
         var pairs: Array[(Value, Value)] = []
         for (key, item) in self {
-            pairs.push((valueOf(key), valueOf(item)))
+            pairs.push((kept(key), kept(item)))
         }
         pairs
     }
@@ -1065,8 +1092,8 @@ impl[T: Reflect, E: Reflect] Reflect for T ! E {
 
     fn reflectElements(self): Array[Value]? {
         match self {
-            ok(inner) => some([valueOf(inner)])
-            err(error) => some([valueOf(error)])
+            ok(inner) => if sends[T]() { some([kept(inner)]) } else { none }
+            err(error) => if sends[E]() { some([kept(error)]) } else { none }
         }
     }
 
@@ -1093,13 +1120,22 @@ impl[T: Reflect, E: Reflect] Reflect for T ! E {
     }
 }
 
+fn dequeValues[T: Reflect](items: Deque[T]): Array[Value] {
+    var values: Array[Value] = []
+    for item in items {
+        values.push(kept(item))
+    }
+    values
+}
+
 impl[T: Reflect] Reflect for Deque[T] {
     fn reflectDescription(): TypeDescription {
         applied(AppliedKind.Other, [typeInfo[T]()])
     }
 
     fn reflectGet(self, name: String): Value ! ReflectError {
-        valueOf(self[position(nameOf(self), name, self.length())?])
+        let index = position(nameOf(self), name, self.length())?
+        partOf(self[index], nameOf(self), name)?
     }
 
     fn reflectSet(mut self, name: String, value: Value): !ReflectError {
@@ -1108,18 +1144,11 @@ impl[T: Reflect] Reflect for Deque[T] {
     }
 
     fn reflectElements(self): Array[Value]? {
-        var values: Array[Value] = []
-        for item in self {
-            values.push(valueOf(item))
-        }
-        values
+        if sends[T]() { some(dequeValues(self)) } else { none }
     }
 
     fn reflectShow(self, _nested: Bool): String {
-        match self.reflectElements() {
-            some(values) => "[{shown(values)}]"
-            none => "[]"
-        }
+        "[{shown(dequeValues(self))}]"
     }
 
     fn reflectFrom(value: Value): Deque[T] ! ReflectError {
@@ -1136,24 +1165,25 @@ impl[T: Reflect] Reflect for Deque[T] {
     }
 }
 
+fn setValues[T: Reflect + Key](items: Set[T]): Array[Value] {
+    var values: Array[Value] = []
+    for item in items {
+        values.push(kept(item))
+    }
+    values
+}
+
 impl[T: Reflect + Key] Reflect for Set[T] {
     fn reflectDescription(): TypeDescription {
         applied(AppliedKind.Set, [typeInfo[T]()])
     }
 
     fn reflectElements(self): Array[Value]? {
-        var values: Array[Value] = []
-        for item in self {
-            values.push(valueOf(item))
-        }
-        values
+        if sends[T]() { some(setValues(self)) } else { none }
     }
 
     fn reflectShow(self, _nested: Bool): String {
-        match self.reflectElements() {
-            some(values) => "Set[{shown(values)}]"
-            none => "Set[]"
-        }
+        "Set[{shown(setValues(self))}]"
     }
 
     fn reflectFrom(value: Value): Set[T] ! ReflectError {

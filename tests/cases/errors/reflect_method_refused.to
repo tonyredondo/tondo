@@ -1,0 +1,51 @@
+// A method that is refused where it is declared, as one with the name of a
+// field, is not one that reflection can call: the derived code that names it
+// asks nothing of it, and gives no error of its own (language 27.10).
+import std.console
+import std.reflect
+
+pub type Id = {
+    n: Int
+}
+
+pub type User = {
+    id: Id
+}
+
+pub fn User.id(self): Id {
+    self.id
+}
+
+pub type Pair[T] = {
+    first: T
+}
+
+pub fn Pair[T].first(self): T {
+    self.first
+}
+
+pub enum Turn {
+    One(Id)
+    Two
+}
+
+pub fn Turn.Two(self): Id {
+    Id { n: 1 }
+}
+
+// A type that is not there is told where the program names it.
+pub type Order = {
+    owner: Usr
+}
+
+fn main() {
+    console.println("{reflect.valueOf(User { id: Id { n: 1 } })}")
+    console.println("{reflect.valueOf(Pair { first: 1 })} {reflect.valueOf(Turn.Two)}")
+}
+
+// expect-error: E1505 `id` is a field of `User`; a method with a receiver needs another name
+// expect-error: E1505 `first` is a field of `Pair[T]`; a method with a receiver needs another name
+// expect-error: E1505 `Turn.Two` is a variant; an operation of `Turn` needs another name
+// expect-error: E1001 unknown type `Usr`
+// expect-error: E1001 unknown type `Usr`
+// expect-warning: W1004 `Two` should be `two`: functions, fields, bindings and modules are `camelCase`, with acronyms written as words

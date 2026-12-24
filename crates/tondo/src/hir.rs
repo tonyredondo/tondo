@@ -1220,8 +1220,12 @@ pub enum ReflectOp {
     Describe,
     /// The last value; or, when the types given cannot call one of the
     /// functions named by the others, nothing, with the arm it guards or the
-    /// element of an array it is. Only before monomorphization, as the next.
+    /// element of an array it is. Only before monomorphization, as the next
+    /// two.
     Callable,
+    /// The last value, or nothing, as `Callable`, the other way round: what
+    /// tells of a part or a method that is left out.
+    Uncallable,
     /// The first value as its `Display` shows it, or the second when the
     /// types given do not have what the `impl` asks.
     Displayed,

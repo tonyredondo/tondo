@@ -116,6 +116,8 @@ struct Method {
     /// as written.
     params: Vec<String>,
     result: String,
+    /// Whether that result can be in a `reflect.Value`, as it is written.
+    crosses: bool,
     /// The names of its parameters after the receiver.
     names: Vec<String>,
     /// How many arguments a call must give: those before the defaults.
@@ -164,6 +166,21 @@ pub fn derive(modules: &mut [ModuleSource], sources: &mut SourceMap, diags: &mut
         }
     }
     crate::protobuf::derive(modules, sources, diags);
+}
+
+/// Whether a type is `Send` as it is written: made of numbers, texts and
+/// collections of them, which any program's are.
+fn crosses(ty: &ast::TypeExpr) -> bool {
+    match &ty.kind {
+        ast::TypeKind::Path { segments, args } => {
+            matches!(&segments[..], [name] if Kind::Reflect.builtin(&name.name, args) == Some(true) && name.name != "Ref")
+                && args.iter().all(crosses)
+        }
+        ast::TypeKind::Optional(inner) => crosses(inner),
+        ast::TypeKind::Tuple(items) | ast::TypeKind::Union(items) => items.iter().all(crosses),
+        ast::TypeKind::Fn { .. } => true,
+        _ => false,
+    }
 }
 
 /// The last name of a type written as a path: `Display` for `Display`,
@@ -506,6 +523,7 @@ fn callable(
                     mutating,
                     params: params.iter().filter_map(|p| p.ty.as_ref()).map(text).collect(),
                     result: f.result.as_ref().map_or_else(|| "Unit".to_string(), text),
+                    crosses: f.result.as_ref().is_none_or(crosses),
                     names: params.iter().map(|p| p.name.name.clone()).collect(),
                     required: fixed.iter().rposition(|p| p.default.is_none()).map_or(0, |i| i + 1),
                     variadic,
@@ -755,8 +773,49 @@ impl Generator<'_> {
 
     /// A part as a `reflect.Value`, as it is when its type has no `Reflect`.
     fn value_of(&self, ty: &ast::TypeExpr, expr: &str) -> String {
+        format!("{}({expr})", self.taker(ty))
+    }
+
+    /// The function that makes a `reflect.Value` of a part.
+    fn taker(&self, ty: &ast::TypeExpr) -> String {
+        format!("{}.{}", self.alias, if (self.opaque)(ty) { "opaqueOf" } else { "valueOf" })
+    }
+
+    /// `code`, with the element or the arm it is, only where a part of type
+    /// `ty` can be in a `reflect.Value`: one that is not `Send` cannot, which
+    /// only the checker knows.
+    fn if_held(&self, ty: &ast::TypeExpr, code: String) -> String {
+        match crosses(ty) {
+            true => code,
+            false => format!("__callable[{}]({}, {code})", self.text(ty), self.taker(ty)),
+        }
+    }
+
+    /// The arm of a `match` on a part's name, as `if_held` leaves it.
+    fn held_arm(&self, ty: &ast::TypeExpr, label: &str, code: String) -> String {
+        let guard = match crosses(ty) {
+            true => String::new(),
+            false => format!(" if {}", self.if_held(ty, "true".into())),
+        };
+        format!("{label:?}{guard} => {}", self.if_held(ty, code))
+    }
+
+    /// The arm that tells of the part `label` of `owner` when it is left out,
+    /// or nothing for one that never is.
+    fn left_out_arm(&self, ty: &ast::TypeExpr, label: &str, owner: &str, indent: &str) -> String {
+        if crosses(ty) {
+            return String::new();
+        }
+        let guard = format!("__uncallable[{}]({}, true)", self.text(ty), self.taker(ty));
+        let message = format!("`{owner}.{label}` is not `Send`, and reflection leaves it out");
+        format!("{indent}{label:?} if {guard} => {}\n", self.left_out("NoField", label, &message))
+    }
+
+    /// The failure that tells of a part or a method that is left out.
+    fn left_out(&self, kind: &str, name: &str, message: &str) -> String {
         let r = self.alias;
-        if (self.opaque)(ty) { format!("{r}.opaqueOf({expr})") } else { format!("{r}.valueOf({expr})") }
+        let (name, message) = (literal(name), literal(message));
+        format!("fail {r}.ReflectError {{ kind: {r}.ReflectErrorKind.{kind}, path: {name}, message: {message} }}")
     }
 
     /// The description of a part's type.
@@ -1277,12 +1336,17 @@ impl Generator<'_> {
     /// `value`, with what holds it, only where reflection can call `method`
     /// with the types given to a generic type: it may ask more of them than
     /// its type does, and so may its body (16.13), its parameters and its
-    /// result. Nothing in `value` is asked of the type itself.
-    fn if_callable(&self, method: &str, value: String) -> String {
-        match self.declared.generics.is_empty() {
+    /// result, which may not be `Send` in any type (`if_held`). Nothing in
+    /// `value` is asked of the type itself.
+    fn if_callable(&self, method: &Method, value: String) -> String {
+        match self.always_callable(method) {
             true => value,
-            false => format!("__callable[{}]({method:?}, {value})", self.target()),
+            false => format!("__callable[{}]({:?}, {value})", self.target(), method.name),
         }
+    }
+
+    fn always_callable(&self, method: &Method) -> bool {
+        self.declared.generics.is_empty() && method.crosses
     }
 
     /// `reflectDescription`: the kind, generic arguments, visible fields
@@ -1310,19 +1374,26 @@ impl Generator<'_> {
                         (false, None) => notes(1, ordinal, 0, ""),
                         (false, Some(variant)) => notes(3, variant, ordinal, ""),
                     };
-                    let defaulted =
-                        f.default.as_ref().filter(|_| !(self.opaque)(&f.ty)).map_or(String::new(), |default| {
-                            let text = self.sources.slice(default.span);
-                            format!(".defaulted({r}.valueOf[{}]({text}))", self.text(&f.ty))
-                        });
                     let named =
                         named(&f.annotations).map_or(String::new(), |name| format!(".externallyNamed({name:?})"));
                     let hidden = if f.annotations.iter().any(|a| a.name.name == "secret") { ".hidden()" } else { "" };
-                    format!(
-                        "{r}.FieldInfo.of({:?}, {ordinal}, {docs}, {}){annotated}{defaulted}{named}{hidden}",
+                    let mut described = format!(
+                        "{r}.FieldInfo.of({:?}, {ordinal}, {docs}, {}){annotated}",
                         f.name.name,
                         self.info_of(&f.ty)
-                    )
+                    );
+                    if let Some(default) = f.default.as_ref().filter(|_| !(self.opaque)(&f.ty)) {
+                        let value = format!("{r}.valueOf[{}]({})", self.text(&f.ty), self.sources.slice(default.span));
+                        described = match crosses(&f.ty) {
+                            true => format!("{described}.defaulted({value})"),
+                            false => format!(
+                                "(match {described} {{ __info if {} => {}, __info => __info }})",
+                                self.if_held(&f.ty, "true".into()),
+                                self.if_held(&f.ty, format!("__info.defaulted({value})"))
+                            ),
+                        };
+                    }
+                    format!("{described}{named}{hidden}")
                 })
                 .collect();
             format!("[{}]", described.join(", "))
@@ -1415,7 +1486,7 @@ impl Generator<'_> {
                     m.variadic,
                     documented(m.docs.clone())
                 );
-                self.if_callable(&m.name, described)
+                self.if_callable(m, described)
             })
             .collect();
         if !described.is_empty() {
@@ -1482,14 +1553,18 @@ impl Generator<'_> {
     fn reflect_record(&self, fields: &[ast::FieldDecl]) -> String {
         let (r, name) = (self.alias, &self.declared.name);
         let visible: Vec<&ast::FieldDecl> = fields.iter().filter(|f| !f.private).collect();
-        let listed: Vec<String> = visible.iter().map(|f| format!("{:?}", f.name.name)).collect();
+        let listed: Vec<String> = visible.iter().map(|f| self.if_held(&f.ty, format!("{:?}", f.name.name))).collect();
         let missing = format!("fail {r}.ReflectError.noField({name:?}, __name, [{}])", listed.join(", "));
         let mut out = format!(
             "    fn reflectGet(self, __name: String): {r}.Value ! {r}.ReflectError {{\n        match __name {{\n"
         );
         for f in &visible {
             let n = &f.name.name;
-            out.push_str(&format!("            {n:?} => {}\n", self.value_of(&f.ty, &format!("self.{n}"))));
+            let value = self.value_of(&f.ty, &format!("self.{n}"));
+            out.push_str(&format!("            {}\n", self.held_arm(&f.ty, n, value)));
+        }
+        for f in &visible {
+            out.push_str(&self.left_out_arm(&f.ty, &f.name.name, name, "            "));
         }
         out.push_str(&format!("            _ => {missing}\n        }}\n    }}\n\n"));
         out.push_str(&format!(
@@ -1508,10 +1583,8 @@ impl Generator<'_> {
         out.push_str(&format!("    fn reflectFields(self): Array[{r}.Field]? {{\n        some([\n"));
         for f in &visible {
             let n = &f.name.name;
-            out.push_str(&format!(
-                "            {r}.Field {{ name: {n:?}, value: {} }},\n",
-                self.value_of(&f.ty, &format!("self.{n}"))
-            ));
+            let field = format!("{r}.Field {{ name: {n:?}, value: {} }}", self.value_of(&f.ty, &format!("self.{n}")));
+            out.push_str(&format!("            {},\n", self.if_held(&f.ty, field)));
         }
         out.push_str("        ])\n    }\n\n");
         let parts: Vec<(String, String)> =
@@ -1580,12 +1653,22 @@ impl Generator<'_> {
         out.push_str(&format!(
             "    fn reflectElements(self): Array[{r}.Value]? {{\n{}    }}\n\n",
             arms(&|_, parts, payload| {
-                let values: Vec<String> = if record(payload) {
-                    Vec::new()
-                } else {
-                    parts.iter().zip(payload_types(payload)).map(|((_, l), ty)| self.value_of(ty, l)).collect()
+                if record(payload) {
+                    return "some([])".into();
+                }
+                let types = payload_types(payload);
+                let values: Vec<String> = parts.iter().zip(&types).map(|((_, l), ty)| self.value_of(ty, l)).collect();
+                let values = format!("some([{}])", values.join(", "));
+                // Each is told by its place, so all of them are given or none.
+                let asked: Vec<String> = types.iter().filter(|ty| !crosses(ty)).map(|ty| self.text(ty)).collect();
+                let held = |code: &str| match asked.as_slice() {
+                    [only] => format!("__callable[{only}]({r}.opaqueOf, {code})"),
+                    all => format!("__callable[({})]({r}.opaqueOf, {code})", all.join(", ")),
                 };
-                format!("some([{}])", values.join(", "))
+                match asked.is_empty() {
+                    true => values,
+                    false => format!("match true {{ _ if {} => {}, _ => none }}", held("true"), held(&values)),
+                }
             })
         ));
         out.push_str(&format!(
@@ -1595,7 +1678,10 @@ impl Generator<'_> {
                     parts
                         .iter()
                         .zip(payload_types(payload))
-                        .map(|((f, l), ty)| format!("{r}.Field {{ name: {f:?}, value: {} }}", self.value_of(ty, l)))
+                        .map(|((f, l), ty)| {
+                            let field = format!("{r}.Field {{ name: {f:?}, value: {} }}", self.value_of(ty, l));
+                            self.if_held(ty, field)
+                        })
                         .collect()
                 } else {
                     Vec::new()
@@ -1603,8 +1689,12 @@ impl Generator<'_> {
                 format!("some([{}])", fields.join(", "))
             })
         ));
-        let missing = |variant: &str, parts: &[(String, String)]| {
-            let listed: Vec<String> = parts.iter().map(|(f, _)| format!("{f:?}")).collect();
+        let missing = |variant: &str, parts: &[(String, String)], payload: &ast::VariantPayload| {
+            let listed: Vec<String> = parts
+                .iter()
+                .zip(payload_types(payload))
+                .map(|((f, _), ty)| self.if_held(ty, format!("{f:?}")))
+                .collect();
             format!("fail {r}.ReflectError.noField(\"{name}.{variant}\", __name, [{}])", listed.join(", "))
         };
         out.push_str(&format!(
@@ -1612,9 +1702,13 @@ impl Generator<'_> {
             arms(&|variant, parts, payload| {
                 let mut body = String::from("match __name {\n");
                 for ((label, local), ty) in parts.iter().zip(payload_types(payload)) {
-                    body.push_str(&format!("                {label:?} => {}\n", self.value_of(ty, local)));
+                    let arm = self.held_arm(ty, label, self.value_of(ty, local));
+                    body.push_str(&format!("                {arm}\n"));
                 }
-                body.push_str(&format!("                _ => {}\n            }}", missing(variant, parts)));
+                for ((label, _), ty) in parts.iter().zip(payload_types(payload)) {
+                    body.push_str(&self.left_out_arm(ty, label, &format!("{name}.{variant}"), "                "));
+                }
+                body.push_str(&format!("                _ => {}\n            }}", missing(variant, parts, payload)));
                 body
             })
         ));
@@ -1647,7 +1741,7 @@ impl Generator<'_> {
                         "                {label:?} => {{\n                    self = {rebuilt}\n                }}\n"
                     ));
                 }
-                body.push_str(&format!("                _ => {}\n            }}", missing(variant, parts)));
+                body.push_str(&format!("                _ => {}\n            }}", missing(variant, parts, payload)));
                 body
             })
         ));
@@ -1704,7 +1798,7 @@ impl Generator<'_> {
             return String::new();
         }
         let (r, name) = (self.alias, &self.declared.name);
-        let listed: Vec<String> = methods.iter().map(|m| self.if_callable(&m.name, format!("{:?}", m.name))).collect();
+        let listed: Vec<String> = methods.iter().map(|m| self.if_callable(m, format!("{:?}", m.name))).collect();
         let mut out = String::new();
         for (function, receiver) in [("reflectCall", "self"), ("reflectCallMut", "mut self")] {
             out.push_str(&format!(
@@ -1712,9 +1806,9 @@ impl Generator<'_> {
             ));
             for method in methods {
                 let m = &method.name;
-                let guard = match self.declared.generics.is_empty() {
+                let guard = match self.always_callable(method) {
                     true => String::new(),
-                    false => format!(" if {}", self.if_callable(m, "true".into())),
+                    false => format!(" if {}", self.if_callable(method, "true".into())),
                 };
                 if method.mutating && receiver == "self" {
                     out.push_str(&format!(
@@ -1755,7 +1849,20 @@ impl Generator<'_> {
                     fixed - method.required,
                     method.variadic
                 ));
-                out.push_str(&format!("            {m:?}{guard} => {}\n", self.if_callable(m, arm)));
+                out.push_str(&format!("            {m:?}{guard} => {}\n", self.if_callable(method, arm)));
+            }
+            for method in methods.iter().filter(|method| !self.always_callable(method)) {
+                let m = &method.name;
+                let why = match self.declared.generics.is_empty() {
+                    true => "gives what is not `Send`",
+                    false => "gives what is not `Send`, or asks more than its types have",
+                };
+                let message = format!("`{name}.{m}` {why}, and reflection leaves it out");
+                out.push_str(&format!(
+                    "            {m:?} if __uncallable[{}]({m:?}, true) => {}\n",
+                    self.target(),
+                    self.left_out("NoMethod", m, &message)
+                ));
             }
             out.push_str(&format!(
                 "            _ => fail {r}.ReflectError.noMethod({name:?}, __method, [{}])\n        }}\n    }}\n\n",

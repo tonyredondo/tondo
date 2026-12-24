@@ -312,8 +312,8 @@ fn Outgoing.reply[T: __protobuf.Message + __reflect.Reflect](self): T ! Status {
 
 /// A unary call: one request, one reply.
 pub fn Channel.unary[
-    In: __protobuf.Message + __reflect.Reflect,
-    Out: __protobuf.Message + __reflect.Reflect,
+    In: __protobuf.Message + __reflect.Reflect + Send,
+    Out: __protobuf.Message + __reflect.Reflect + Send,
 ](self, path: String, request: In, metadata: Map[String, String] = [:]): Out ! Status {
     let rpc = self.callOf(path, metadata)
     let opening = self.opening(request)
@@ -328,7 +328,7 @@ pub fn Channel.unary[
 
 /// A call that receives a stream: one request, and the replies.
 pub fn Channel.serverStream[
-    In: __protobuf.Message + __reflect.Reflect,
+    In: __protobuf.Message + __reflect.Reflect + Send,
     Out: __protobuf.Message + __reflect.Reflect,
 ](self, path: String, request: In, metadata: Map[String, String] = [:]): Stream[Out] {
     let rpc = self.callOf(path, metadata)
@@ -386,7 +386,7 @@ pub fn Channel.clientStream[
 
 /// Sends a request; a call that ended fails with its status.
 pub fn Upload[
-    In: __protobuf.Message + __reflect.Reflect,
+    In: __protobuf.Message + __reflect.Reflect + Send,
     Out: __protobuf.Message + __reflect.Reflect,
 ].send(self, message: In): !Status {
     self.outgoing.send(message)?
@@ -395,7 +395,7 @@ pub fn Upload[
 /// Says the requests are all sent, and gives the reply.
 pub fn Upload[
     In: __protobuf.Message + __reflect.Reflect,
-    Out: __protobuf.Message + __reflect.Reflect,
+    Out: __protobuf.Message + __reflect.Reflect + Send,
 ].finish(self): Out ! Status {
     grpcNative.closeSend(self.outgoing.native)
     self.outgoing.reply[Out]()?
@@ -453,7 +453,7 @@ pub fn Channel.bidiStream[
 
 /// Sends a request; a call that ended fails with its status.
 pub fn Duplex[
-    In: __protobuf.Message + __reflect.Reflect,
+    In: __protobuf.Message + __reflect.Reflect + Send,
     Out: __protobuf.Message + __reflect.Reflect,
 ].send(self, message: In): !Status {
     self.outgoing.send(message)?

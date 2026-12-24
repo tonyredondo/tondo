@@ -402,15 +402,18 @@ impl<'a> Mono<'a> {
     /// Whether `e` is left out with what holds it: what the reflection of a
     /// generic type says of a method that the types given cannot call.
     fn left_out(&mut self, e: &Expr, map: &HashMap<Ty, Ty>) -> bool {
-        let ExprKind::Reflect(ReflectOp::Callable, _, values) = &e.kind else { return false };
+        let ExprKind::Reflect(op @ (ReflectOp::Callable | ReflectOp::Uncallable), _, values) = &e.kind else {
+            return false;
+        };
         let (_, called) = values.split_last().expect("what is left out");
-        !called.iter().all(|function| {
+        let callable = called.iter().all(|function| {
             let ExprKind::FnValue(id, types) = &function.kind else { unreachable!("a function") };
             let types: Vec<Ty> = types.iter().map(|&t| self.ty(t, map)).collect();
             let generics = &self.functions[id.0 as usize].generics;
             let given: HashMap<Ty, Ty> = generics.iter().copied().zip(types).collect();
             generics.iter().all(|&param| self.holds(param, &given, &mut HashSet::new()))
-        })
+        });
+        callable != (*op == ReflectOp::Callable)
     }
 
     /// The concrete function for `id` applied to `args`, queued on first use.
@@ -663,10 +666,15 @@ impl<'a> Mono<'a> {
             self.note_held(ty, e.span);
         }
         e.ty = self.fixed(ty);
-        if let ExprKind::Reflect(op @ (ReflectOp::Callable | ReflectOp::Displayed), ty, values) = &mut e.kind {
+        if let ExprKind::Reflect(
+            op @ (ReflectOp::Callable | ReflectOp::Uncallable | ReflectOp::Displayed),
+            ty,
+            values,
+        ) = &mut e.kind
+        {
             let ty = self.ty(*ty, map);
             let last = values.pop().expect("two values or more");
-            if *op == ReflectOp::Callable || !self.displays(ty, &mut HashSet::new()) {
+            if *op != ReflectOp::Displayed || !self.displays(ty, &mut HashSet::new()) {
                 *e = last;
                 return self.expr(e, map);
             }

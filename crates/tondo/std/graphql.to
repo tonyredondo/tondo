@@ -123,14 +123,17 @@ type Member = {
 
 /// The schema of `query`, whose fields and methods answer queries, the
 /// documents of its clients read within `limits`.
-pub fn schema[Q: __reflect.Reflect](query: Q, limits: GraphqlLimits = GraphqlLimits.Default): Schema {
+pub fn schema[Q: __reflect.Reflect + Send](
+    query: Q,
+    limits: GraphqlLimits = GraphqlLimits.Default,
+): Schema {
     var types: Array[Named] = []
     _ = described(__reflect.typeInfo[Q](), false, var types, "Query")
     Schema { query: __reflect.valueOf(query), mutations: none, types, bounds: limits }
 }
 
 /// The schema with the methods of `root` as its mutations.
-pub fn Schema.mutation[M: __reflect.Reflect](self, root: M): Schema {
+pub fn Schema.mutation[M: __reflect.Reflect + Send](self, root: M): Schema {
     var types = self.types
     _ = described(__reflect.typeInfo[M](), false, var types, "Mutation")
     self with { mutations: some(__reflect.valueOf(root)), types: types }

@@ -177,15 +177,27 @@ impl<'a> Checker<'a> {
         };
         let names: Vec<&str> = segments.iter().map(|s| s.name.as_str()).collect();
         // What the reflection of a generic type leaves out (`ReflectOp`).
-        if let ([op @ ("__callable" | "__displayed")], [ty], [first, second]) = (names.as_slice(), type_args, args)
+        if let ([op @ ("__callable" | "__uncallable" | "__displayed")], [ty], [first, second]) =
+            (names.as_slice(), type_args, args)
             && self.sources.file_of(span.start).derived()
         {
+            // A type that is not there is told where the program writes it.
+            let told = self.diags.list.len();
             let ty = self.resolve_type(ty);
-            let (op, mut values) = match *op {
-                "__callable" => (hir::ReflectOp::Callable, self.reflected_call(ty, first)),
-                _ => (hir::ReflectOp::Displayed, vec![self.expr(cx, &first.value, None)]),
+            self.diags.list.truncate(told);
+            let op = match *op {
+                "__callable" => hir::ReflectOp::Callable,
+                "__uncallable" => hir::ReflectOp::Uncallable,
+                _ => hir::ReflectOp::Displayed,
             };
-            self.left_out = op == hir::ReflectOp::Callable;
+            let mut values = match op {
+                hir::ReflectOp::Displayed => vec![self.expr(cx, &first.value, None)],
+                _ => match self.reflected_call(ty, first) {
+                    Some(called) => called,
+                    None => return Self::error_expr(span),
+                },
+            };
+            self.left_out = op != hir::ReflectOp::Displayed;
             let second = self.expr(cx, &second.value, expected);
             self.left_out = false;
             let result = second.ty;
@@ -4098,6 +4110,7 @@ impl<'a> Checker<'a> {
                     {
                         ": an average is of floats; give `value` as a float, as in `averageBy(item => Float(item.count))`".into()
                     }
+                    None if signature.name.starts_with("reflect.") && missing == "`Send`" => HELD_WHY.into(),
                     // The type of a `Failure` does not name its cause (15.10).
                     None if signature.name == "Result.context" && missing == "`Send`" => {
                         let told = match self.satisfies(actual, DISPLAY, &[]) {

@@ -1,7 +1,7 @@
 //! Interned semantic types.
 
 pub use crate::ast::Mode;
-use crate::hash::FastSet;
+use crate::hash::{FastMap, FastSet};
 use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 
@@ -620,6 +620,12 @@ pub struct Types {
     reaches: RwLock<HashMap<(Ty, Ty), bool>>,
     needs_drop: RwLock<HashMap<Ty, bool>>,
     can_cycle: RwLock<HashMap<Ty, bool>>,
+    /// Whether a type is `Copy`; and whether it is `Share`, or `Send`: a
+    /// program asks it of each part of a type for every type that holds it.
+    /// Forgotten when a type asked about may be defined, or a parameter
+    /// changes what it asks.
+    copies: RwLock<FastMap<Ty, bool>>,
+    capable: RwLock<FastMap<(Ty, bool), bool>>,
     /// Whether the program has a `Vector[T]` or a `Mask[T]`, without which
     /// nothing gives one a width or checks where it is kept (18.11).
     pub widest: bool,
@@ -726,6 +732,8 @@ impl Default for Types {
             reaches: RwLock::default(),
             needs_drop: RwLock::default(),
             can_cycle: RwLock::default(),
+            copies: RwLock::default(),
+            capable: RwLock::default(),
             widest: false,
             shown: HashMap::new(),
             foreign: HashMap::new(),
@@ -929,6 +937,12 @@ impl Types {
         self.adts[id.0 as usize].kind = kind;
         self.reaches.get_mut().unwrap_or_else(|e| e.into_inner()).clear();
         self.needs_drop.get_mut().unwrap_or_else(|e| e.into_inner()).clear();
+        self.capable_changes();
+    }
+
+    fn capable_changes(&mut self) {
+        self.copies.get_mut().unwrap_or_else(|e| e.into_inner()).clear();
+        self.capable.get_mut().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     pub fn adt(&self, id: AdtId) -> &AdtDef {
@@ -958,6 +972,7 @@ impl Types {
 
     pub fn param_mut(&mut self, ty: Ty) -> &mut ParamDef {
         let TyKind::Param(index) = *self.kind(ty) else { panic!("not a type parameter") };
+        self.capable_changes();
         &mut self.params[index as usize]
     }
 
@@ -976,6 +991,7 @@ impl Types {
         for (adt, within) in std::mem::take(&mut self.pending) {
             match self.adts[adt.0 as usize].instance {
                 Some((template, _)) if template == id => {
+                    self.capable_changes();
                     self.making.extend(within);
                     self.define_instance(adt);
                     self.making.clear();
@@ -1803,13 +1819,17 @@ impl Types {
     /// Whether a path of `std.reflect` can reach a value inside `ty` (14.8
     /// of the standard library), as far as the type tells: an enum's
     /// active variant and a map's keys are only known when the program runs.
-    pub fn reflect_path(&self, ty: Ty, path: &str) -> Result<(), String> {
+    /// `own` tells a type with a `Reflect` written for it, which may answer
+    /// for a part that is not `Send`; setting the last part, `sets`, takes no
+    /// value of it.
+    pub fn reflect_path(&self, ty: Ty, path: &str, sets: bool, own: &dyn Fn(Ty) -> bool) -> Result<(), String> {
         let mut ty = ty;
-        for segment in path.split('.') {
+        let mut segments = path.split('.').peekable();
+        while let Some(segment) = segments.next() {
             while let TyKind::Option(inner) = self.kind(ty) {
                 ty = *inner;
             }
-            let shown = self.display(ty);
+            let (shown, answers) = (self.display(ty), own(ty));
             ty = match self.kind(ty) {
                 TyKind::Array(element) | TyKind::Deque(element) => {
                     if segment.is_empty() || !segment.bytes().all(|b| b.is_ascii_digit()) {
@@ -1844,6 +1864,10 @@ impl Types {
                 TyKind::Map(..) | TyKind::Result(..) => return Ok(()),
                 _ => return Err(format!("`{shown}` has no fields, so it has no field `{segment}`")),
             };
+            if !answers && !(sets && segments.peek().is_none()) && !self.is_send(ty) {
+                let part = self.display(ty);
+                return Err(format!("`{segment}` is `{part}`, which is not `Send`, and reflection leaves it out"));
+            }
         }
         Ok(())
     }
@@ -2088,16 +2112,36 @@ impl Types {
     /// it (`~Copy`, or a type's or trait's), and composites holding them,
     /// are affine.
     pub fn is_copy(&self, ty: Ty) -> bool {
-        self.copy_in(ty, &mut FastSet::default())
+        if self.is_leaf(ty) {
+            return true;
+        }
+        if let Some(&known) = read(&self.copies).get(&ty) {
+            return known;
+        }
+        let mut seen = FastSet::default();
+        let copies = self.copy_in(ty, &mut seen);
+        // What was seen on the way is `Copy` too, when the whole is.
+        if copies {
+            write(&self.copies).extend(seen.into_iter().map(|part| (part, true)));
+        }
+        copies
     }
 
     /// `Copy`, structural and computed coinductively: a type parameter has
     /// what it declares; a handle is `Copy` only when it is shared.
     fn copy_in(&self, ty: Ty, seen: &mut FastSet<Ty>) -> bool {
         // The first part that is not ends the walk: one seen already is.
-        if !self.is_leaf(ty) && !seen.insert(ty) {
+        if self.is_leaf(ty) || read(&self.copies).get(&ty) == Some(&true) || !seen.insert(ty) {
             return true;
         }
+        let copies = self.parts_copy(ty, seen);
+        if !copies {
+            write(&self.copies).insert(ty, false);
+        }
+        copies
+    }
+
+    fn parts_copy(&self, ty: Ty, seen: &mut FastSet<Ty>) -> bool {
         let repr = self.repr(ty);
         let parts: Vec<Ty> = match self.kind(repr) {
             TyKind::Param(index) => return self.params[*index as usize].copy,
@@ -2121,7 +2165,7 @@ impl Types {
     /// The closed `Send` capability (16.13): a value may move or be copied
     /// to another task. A raw `Pointer` is not, nor what holds one.
     pub fn is_send(&self, ty: Ty) -> bool {
-        self.not_send(ty).is_none()
+        self.is_capable(ty, false)
     }
 
     pub fn not_send(&self, ty: Ty) -> Option<Ty> {
@@ -2131,7 +2175,12 @@ impl Types {
     /// The closed `Share` capability (16.13): several tasks may observe a
     /// value at once. A `Join` or a `Group` is not.
     pub fn is_share(&self, ty: Ty) -> bool {
-        self.capability(ty, true, &mut Vec::new()).is_none()
+        self.is_capable(ty, true)
+    }
+
+    fn is_capable(&self, ty: Ty, share: bool) -> bool {
+        let known = read(&self.capable).get(&(ty, share)).copied();
+        known.unwrap_or_else(|| self.capability(ty, share, &mut Vec::new()).is_none())
     }
 
     /// The part of a type that is not `Share`, or `Send`, if any. What it
@@ -2141,7 +2190,13 @@ impl Types {
     /// The part comes from the walk that checks the capability: searching
     /// again for a failing field can follow a recursive type forever.
     pub fn capability(&self, ty: Ty, share: bool, open: &mut Vec<(Ty, bool)>) -> Option<Ty> {
-        self.missing_capability(ty, share, &mut FastSet::default(), open)
+        let (mut seen, from) = (FastSet::default(), open.len());
+        let missing = self.missing_capability(ty, share, &mut seen, open);
+        // What was seen on the way has it too, when nothing was left to ask.
+        if missing.is_none() && open.len() == from {
+            write(&self.capable).extend(seen.into_iter().map(|asked| (asked, true)));
+        }
+        missing
     }
 
     fn missing_capability(
@@ -2154,9 +2209,24 @@ impl Types {
         // The first part that lacks it ends the walk, so what was seen, as
         // what is being proven, has it. Ref can ask for Share while proving
         // Send, and a channel the converse: each is a question of its own.
-        if !self.is_leaf(ty) && !seen.insert((ty, share)) {
+        if self.is_leaf(ty) || read(&self.capable).get(&(ty, share)) == Some(&true) || !seen.insert((ty, share)) {
             return None;
         }
+        let missing = self.lacks_capability(ty, share, seen, open);
+        if missing.is_some() {
+            write(&self.capable).insert((ty, share), false);
+        }
+        missing
+    }
+
+    /// The part of `ty` itself, or of what it holds, that lacks it.
+    fn lacks_capability(
+        &self,
+        ty: Ty,
+        share: bool,
+        seen: &mut FastSet<(Ty, bool)>,
+        open: &mut Vec<(Ty, bool)>,
+    ) -> Option<Ty> {
         let repr = self.repr(ty);
         match *self.kind(repr) {
             TyKind::Pointer(_) => Some(ty),

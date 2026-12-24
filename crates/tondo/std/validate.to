@@ -163,7 +163,7 @@ impl Display for Invalid {
 
 /// Whether a value the program made keeps the rules of its type, and those
 /// of the types of its fields, as one read from outside does.
-pub fn check[T: __reflect.Reflect](value: T): !Invalid {
+pub fn check[T: __reflect.Reflect + Send](value: T): !Invalid {
     checkAs(__reflect.valueOf(value), __reflect.typeOf(value))?
 }
 

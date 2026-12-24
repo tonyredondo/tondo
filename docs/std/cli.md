@@ -559,7 +559,7 @@ subcommands.
 #### parse
 
 ```tondo
-pub fn parse[T: reflect.Reflect](): T
+pub fn parse[T: reflect.Reflect + Send](): T
 ```
 
 The command line of the program read as a `T`: writes the help asked
@@ -592,7 +592,7 @@ match cli.parse[Notes]() {
 #### parseArgs
 
 ```tondo
-pub fn parseArgs[T: reflect.Reflect](args: Array[String]): T ! CliError
+pub fn parseArgs[T: reflect.Reflect + Send](args: Array[String]): T ! CliError
 ```
 
 The arguments, without the program's name, read as a `T`: what `parse`
@@ -765,7 +765,7 @@ console.println(cli.markup("[black on #ffcc00] note [/] use [[brackets]] so"))
 #### table
 
 ```tondo
-pub fn table[T: reflect.Reflect](
+pub fn table[T: reflect.Reflect + Send](
     rows: Array[T],
     columns: Array[String] = [],
     title: String = "",
@@ -882,7 +882,7 @@ console.println(cli.beside([left, right]))
 #### tree
 
 ```tondo
-pub fn tree[T: reflect.Reflect](value: T): String
+pub fn tree[T: reflect.Reflect + Send](value: T): String
 ```
 
 Any value as a tree, as the debugger shows it: a record's fields, an
@@ -984,7 +984,7 @@ console.println(cli.calendar(2026, 11, marked: [release]))
 #### json
 
 ```tondo
-pub fn json[T: reflect.Reflect + serialization.Encode](value: T, indent: Int = 2): String
+pub fn json[T: reflect.Reflect + serialization.Encode + Send](value: T, indent: Int = 2): String
 ```
 
 A value as JSON, as `json.encode` writes it, with each level `indent`

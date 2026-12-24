@@ -49,7 +49,7 @@ console.println(reflect.get[String, User](ada, "name")?)
 #### valueOf
 
 ```tondo
-pub fn valueOf[T: Reflect](value: T): Value
+pub fn valueOf[T: Reflect + Send](value: T): Value
 ```
 
 A value of any type that implements `Reflect`, with its operations.
@@ -57,7 +57,7 @@ A value of any type that implements `Reflect`, with its operations.
 #### opaqueOf
 
 ```tondo
-pub fn opaqueOf[T](value: T): Value
+pub fn opaqueOf[T: Send](value: T): Value
 ```
 
 A value of a type without `Reflect`, which reflection carries as it is:
@@ -113,7 +113,7 @@ Calls a `pub` method by name, which may change the value.
 #### convert
 
 ```tondo
-pub fn convert[T: Reflect, S: Reflect](value: S): T
+pub fn convert[T: Reflect, S: Reflect + Send](value: S): T
 ```
 
 A value of another type of the same shape; the compiler checks the

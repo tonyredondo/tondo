@@ -1734,6 +1734,10 @@ fn markup_problem(segments: &[ast::StrSegment]) -> Option<String> {
     open.pop().map(|tag| format!("`[{tag}]` is not closed: close it with `[/]`"))
 }
 
+/// Why reflection holds nothing that is not `Send`.
+pub(crate) const HELD_WHY: &str =
+    ": any task may take a `reflect.Value`; give it the parts of this one that can go to another task, or a text of it";
+
 /// Why a type has no `Reflect`, which the compiler implements for every type
 /// of the program, and how to reflect a value of it.
 pub(crate) const REFLECT_WHY: &str = "; the compiler implements it for every record, enum and newtype of the program: a field of one holds this value, which reflection carries as it is";

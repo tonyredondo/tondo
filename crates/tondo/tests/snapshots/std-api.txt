@@ -550,7 +550,7 @@ pub fn confirm(question: String, default: Bool = false): Bool
 pub fn figlet(text: String, font: String? = none, width: Int? = none): String
 pub fn help[T: reflect.Reflect](): String
 pub fn isTerminal(): Bool
-pub fn json[T: reflect.Reflect + serialization.Encode](value: T, indent: Int = 2): String
+pub fn json[T: reflect.Reflect + serialization.Encode + Send](value: T, indent: Int = 2): String
 pub fn markup(text: String): String
 pub fn panel(
     text: String,
@@ -559,13 +559,13 @@ pub fn panel(
     padding: Int = 1,
     width: Int? = none,
 ): String
-pub fn parseArgs[T: reflect.Reflect](args: Array[String]): T ! CliError
-pub fn parse[T: reflect.Reflect](): T
+pub fn parseArgs[T: reflect.Reflect + Send](args: Array[String]): T ! CliError
+pub fn parse[T: reflect.Reflect + Send](): T
 pub fn progress(label: String, total: Int? = none): Progress
 pub fn redraws(): Receiver[Size]
 pub fn rule(title: String = "", width: Int? = none): String
 pub fn secret(question: String): String
-pub fn table[T: reflect.Reflect](
+pub fn table[T: reflect.Reflect + Send](
     rows: Array[T],
     columns: Array[String] = [],
     title: String = "",
@@ -573,7 +573,7 @@ pub fn table[T: reflect.Reflect](
 ): String
 pub fn terminalSize(): Size?
 pub fn terminalWidth(): Int
-pub fn tree[T: reflect.Reflect](value: T): String
+pub fn tree[T: reflect.Reflect + Send](value: T): String
 pub type CliError = {
     message: String
     help: Bool
@@ -1231,9 +1231,12 @@ pub fn Schema.execute(
     operation: String? = none,
 ): json.Value
 pub fn Schema.handler(self): fn(http.Request): http.Reply ! http.Problem
-pub fn Schema.mutation[M: reflect.Reflect](self, root: M): Schema
+pub fn Schema.mutation[M: reflect.Reflect + Send](self, root: M): Schema
 pub fn Schema.sdl(self): String
-pub fn schema[Q: reflect.Reflect](query: Q, limits: GraphqlLimits = GraphqlLimits.Default): Schema
+pub fn schema[Q: reflect.Reflect + Send](
+    query: Q,
+    limits: GraphqlLimits = GraphqlLimits.Default,
+): Schema
 pub type GraphqlLimits = {
     maxNestingDepth: Int
 }
@@ -1246,7 +1249,7 @@ impl Display for Direction
 impl Display for ServingStatus
 impl Display for Status
 impl http.GrpcService for Service
-impl[T: protobuf.Message + reflect.Reflect] Iterator[T ! Status] for Stream[T]
+impl[T: protobuf.Message + reflect.Reflect + Send] Iterator[T ! Status] for Stream[T]
 pub const GrpcLimits.Default: GrpcLimits = GrpcLimits { maxMessageBytes: 16 * 1024 * 1024 }
 pub enum Balancing {
     /// All on the first address that answers, in order, until it drops.
@@ -1299,43 +1302,43 @@ pub fn Channel.clientStream[
 pub fn Channel.onCall(self, interceptor: fn(Call, fn(Call): !Status): !Status): Channel
 pub fn Channel.onMessage(self, observer: fn(Call, Direction, reflect.Value)): Channel
 pub fn Channel.serverStream[
-    In: protobuf.Message + reflect.Reflect,
+    In: protobuf.Message + reflect.Reflect + Send,
     Out: protobuf.Message + reflect.Reflect,
 ](self, path: String, request: In, metadata: Map[String, String] = [:]): Stream[Out]
 pub fn Channel.unary[
-    In: protobuf.Message + reflect.Reflect,
-    Out: protobuf.Message + reflect.Reflect,
+    In: protobuf.Message + reflect.Reflect + Send,
+    Out: protobuf.Message + reflect.Reflect + Send,
 ](self, path: String, request: In, metadata: Map[String, String] = [:]): Out ! Status
 pub fn Code.number(self): Int
 pub fn Code.of(number: Int): Code
 pub fn Duplex[
-    In: protobuf.Message + reflect.Reflect,
+    In: protobuf.Message + reflect.Reflect + Send,
     Out: protobuf.Message + reflect.Reflect,
-].replies(self): Stream[Out]
+].send(self, message: In): !Status
 pub fn Duplex[
     In: protobuf.Message + reflect.Reflect,
     Out: protobuf.Message + reflect.Reflect,
-].send(self, message: In): !Status
+].replies(self): Stream[Out]
 pub fn Duplex[In, Out].closeSend(self)
 pub fn Duplex[In, Out].headers(self): Map[String, String]
 pub fn Duplex[In, Out].trailers(self): Map[String, String]
 pub fn Health(): Health
 pub fn Health.service(self, limits: GrpcLimits = GrpcLimits.Default): Service
 pub fn Health.set(self, service: String, status: ServingStatus)
-pub fn ServerCall.receive[T: protobuf.Message + reflect.Reflect](self): T? ! Status
-pub fn ServerCall.send[T: protobuf.Message + reflect.Reflect](self, message: T): !Status
+pub fn ServerCall.receive[T: protobuf.Message + reflect.Reflect + Send](self): T? ! Status
+pub fn ServerCall.send[T: protobuf.Message + reflect.Reflect + Send](self, message: T): !Status
 pub fn Service.compress(self): Service
 pub fn Service.onCall(self, interceptor: fn(Call, fn(): !Status): !Status): Service
 pub fn Service.onMessage(self, observer: fn(Call, Direction, reflect.Value)): Service
 pub fn Status.from[E: Display](error: E): Status
 pub fn Upload[
-    In: protobuf.Message + reflect.Reflect,
-    Out: protobuf.Message + reflect.Reflect,
-].finish(self): Out ! Status
-pub fn Upload[
-    In: protobuf.Message + reflect.Reflect,
+    In: protobuf.Message + reflect.Reflect + Send,
     Out: protobuf.Message + reflect.Reflect,
 ].send(self, message: In): !Status
+pub fn Upload[
+    In: protobuf.Message + reflect.Reflect,
+    Out: protobuf.Message + reflect.Reflect + Send,
+].finish(self): Out ! Status
 pub fn bidiStream[
     In: protobuf.Message + reflect.Reflect,
     Out: protobuf.Message + reflect.Reflect + Send,
@@ -1343,7 +1346,7 @@ pub fn bidiStream[
 pub fn call(): Call
 pub fn clientStream[
     In: protobuf.Message + reflect.Reflect,
-    Out: protobuf.Message + reflect.Reflect,
+    Out: protobuf.Message + reflect.Reflect + Send,
 ](exchange: ServerCall, method: fn(Stream[In]): Out ! Status): !Status
 pub fn connect(
     target: String,
@@ -1362,8 +1365,8 @@ pub fn serverStream[
 pub fn setHeader(name: String, value: String)
 pub fn setTrailer(name: String, value: String)
 pub fn unary[
-    In: protobuf.Message + reflect.Reflect,
-    Out: protobuf.Message + reflect.Reflect,
+    In: protobuf.Message + reflect.Reflect + Send,
+    Out: protobuf.Message + reflect.Reflect + Send,
 ](exchange: ServerCall, method: fn(In): Out ! Status): !Status
 pub type Call = {
     method: String = ""
@@ -2393,12 +2396,12 @@ pub annotation Resource = {
     uri: String
     mime: String = "text/plain"
 }
-pub fn handler[T: reflect.Reflect](
+pub fn handler[T: reflect.Reflect + Send](
     server: T,
     name: String = "",
     version: String = "0.1.0",
 ): fn(http.Request): http.Reply ! http.Problem
-pub fn serve[T: reflect.Reflect](
+pub fn serve[T: reflect.Reflect + Send](
     server: T,
     name: String = "",
     version: String = "0.1.0",
@@ -3586,14 +3589,14 @@ pub fn callMut[R: Reflect, S: Reflect](
     args: ...Value,
 ): R ! ReflectError
 pub fn call[R: Reflect, S: Reflect](target: S, method: String, args: ...Value): R ! ReflectError
-pub fn convert[T: Reflect, S: Reflect](value: S): T
+pub fn convert[T: Reflect, S: Reflect + Send](value: S): T
 pub fn get[T: Reflect, S: Reflect](value: S, path: String): T ! ReflectError
 pub fn opaqueInfo[T](): TypeInfo
-pub fn opaqueOf[T](value: T): Value
+pub fn opaqueOf[T: Send](value: T): Value
 pub fn set[S: Reflect](value: mut S, path: String, new: Value): !ReflectError
 pub fn typeInfo[T: Reflect](): TypeInfo
 pub fn typeOf[T: Reflect](value: T): TypeInfo
-pub fn valueOf[T: Reflect](value: T): Value
+pub fn valueOf[T: Reflect + Send](value: T): Value
 pub trait Reflect {
     /// The value of a field, element or key.
     fn reflectGet(self, name: String): Value ! ReflectError { ... }
@@ -4385,11 +4388,11 @@ impl serialization.Encode for Html
 pub fn Set.add(mut self, name: String, source: String): !TemplateError
 pub fn Set.addFile(mut self, path: String): !TemplateError
 pub fn Set.addFiles(mut self, files: fs.FileSystem, pattern: String = "**"): !TemplateError
-pub fn Set.functions[H: reflect.Reflect](mut self, helpers: H)
+pub fn Set.functions[H: reflect.Reflect + Send](mut self, helpers: H)
 pub fn Set.html(): Set
-pub fn Set.render[T: reflect.Reflect](self, name: String, data: T): String ! TemplateError
+pub fn Set.render[T: reflect.Reflect + Send](self, name: String, data: T): String ! TemplateError
 pub fn Set.text(): Set
-pub fn Set.write[T: reflect.Reflect](
+pub fn Set.write[T: reflect.Reflect + Send](
     self,
     name: String,
     data: T,
@@ -4951,7 +4954,7 @@ pub annotation Min = {
     value: Float
 }
 pub fn checkAs(value: reflect.Value, info: reflect.TypeInfo): !Invalid
-pub fn check[T: reflect.Reflect](value: T): !Invalid
+pub fn check[T: reflect.Reflect + Send](value: T): !Invalid
 pub trait Rules {
     fn violations(self): Array[Violation]
 }

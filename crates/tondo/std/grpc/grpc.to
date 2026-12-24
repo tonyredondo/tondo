@@ -439,7 +439,7 @@ pub type Stream[T] = {
     priv ended: Bool = false
 }
 
-impl[T: __protobuf.Message + __reflect.Reflect] Iterator[T ! Status] for Stream[T] {
+impl[T: __protobuf.Message + __reflect.Reflect + Send] Iterator[T ! Status] for Stream[T] {
     fn next(mut self): (T ! Status)? {
         if self.ended {
             return none

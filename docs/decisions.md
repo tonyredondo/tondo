@@ -16199,8 +16199,7 @@ who asks: it was always both.
 The compiler checks once more, as it makes each instance of a function, that
 the types have what was found: one that was found and not carried to a caller
 stops there. A need that nothing records passes both, so this does not prove
-that no race is left. One is known: a `reflect.Value` is `Send` and `Share`
-whatever it holds, as it hides the type of that.
+that no race is left.
 
 With the checks of the bounds of types, below, `tondo check` does 0.9 to 1.3%
 more work, by instructions: 0.9% in `bench/tondo`, 1.2% in `examples/chat` and
@@ -18727,3 +18726,61 @@ else of its type. That was written and left out: it moves no place of
 It is read with no order, as before: a store that comes after the array is made
 leaves the array on the heap too. The reason of a result tells a store from a
 change of a part inside it, which said the first of a number too.
+
+## A `reflect.Value` holds only what is `Send`
+
+A `reflect.Value` is `Send` and `Share` and hides the type of what it holds,
+so a raw pointer went to another task in one: two tasks that added one through
+it 400,000 times ended at 272,953.
+
+`reflect.valueOf`, `reflect.opaqueOf` and the conversion of an argument ask
+`Send` of the value. `Send` is enough for both: what goes in a `Value` is
+`Copy`, and only a `Join` and a `Group`, which are not, are `Send` without
+being `Share`. `reflect.get`, `set`, `call` and `callMut` ask nothing of the
+value they are given, as no code of the program sees the `Value` they make of
+it; `reflect.convert` does, as a `reflectFrom` of the program is given it.
+
+What the library puts in one asks it too, and its signature says so (16.13), as
+the maintainer approved: `cli.parse`, `parseArgs`, `table`, `tree` and `json`,
+`validate.check`, `Set.functions`, `render` and `write` of `std.template`,
+`mcp.serve` and `handler`, `graphql.schema` and `Schema.mutation`, and
+`reflect.convert`. So do the messages of gRPC, which its watchers are given. A
+program can no longer give these a value that holds a raw `Pointer`, as a row of
+`cli.table`: it gives them a record of the parts that it wants seen. No program
+of the repository gave one.
+
+Every type of a program has `Reflect`, one with a `Pointer` in it too, whose
+derived code made a `Value` of each part. The part that is not `Send` is left
+out where a `Value` of it was made: in the fields, the elements and the
+entries, by its name, in the default of a field, and with the method that
+gives it. A path or a method written as a literal that leads to one is
+`E2110`, as any that reflection does not see. The part shows as it did, and its
+type is described as it was. Whether a type is `Send` is known only once its
+parts are, or once a type parameter has its type, so the derived code names the
+function that makes the `Value` and the code that needs it, in the form that
+already left out the methods a type cannot call, and that code goes when the
+types are known. The library's `Reflect` of an array, a map or an option asks
+by itself, as it is made for each type.
+
+The elements of an enum's payload are told by their place, so a payload with a
+part that is not `Send` gives none of them, where leaving one out would put the
+next in its place; `reflectGet` still gives the others by their number. To ask
+for a part that is left out, by a path or a name known only when the program
+runs, fails with what it is: "`Place.held` is not `Send`, and reflection leaves
+it out". A `Reflect` written for a type answers what it wants, so a literal path
+through it is not refused, nor is setting a part, which takes no value of it.
+
+Whether a type is `Copy`, `Send` or `Share` is now asked for each part of each
+type, and each question walked all that the type holds: of 150 records that each
+hold the one before, checking took 44% more. The answer is kept by type, which
+left it under what it took before.
+
+- `Send` written in the library's implementations, as `impl[T: Reflect + Send]
+  Reflect for Array[T]`, was not taken: an array of values that hold a pointer
+  would have no `Reflect`, and would lose its text and its description, or the
+  type that holds it would not compile.
+- To give no `Reflect` to a type with such a part was not taken: a type that
+  holds one would show it by its name alone, as `<Place>`.
+- An entry of the library's own that makes a `Value` without asking, for what
+  only looks at it, as `cli.table`, was not taken: it would keep four
+  signatures for one more way in that nothing checks.

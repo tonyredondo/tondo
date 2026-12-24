@@ -91,7 +91,7 @@ impl Display for McpError {
 /// message a line, until the input ends; meanwhile the console's output
 /// goes to standard error, since standard output is the protocol's. Each
 /// request is answered in a task of its own.
-pub fn serve[T: __reflect.Reflect](
+pub fn serve[T: __reflect.Reflect + Send](
     server: T,
     name: String = "",
     version: String = "0.1.0",
@@ -120,7 +120,7 @@ pub fn serve[T: __reflect.Reflect](
 
 /// Serves the methods of `server` on a route of `std.http`: a message a
 /// `POST`, answered with JSON, without sessions.
-pub fn handler[T: __reflect.Reflect](
+pub fn handler[T: __reflect.Reflect + Send](
     server: T,
     name: String = "",
     version: String = "0.1.0",

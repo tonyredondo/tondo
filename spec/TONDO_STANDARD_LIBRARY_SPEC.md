@@ -3461,14 +3461,14 @@ superficie es:
 pub type Value
 pub type Field = { name: String, value: Value }
 
-pub fn valueOf[T: Reflect](value: T): Value
-pub fn opaqueOf[T](value: T): Value                  // tal cual: se muestra como <T>
+pub fn valueOf[T: Reflect + Send](value: T): Value
+pub fn opaqueOf[T: Send](value: T): Value            // tal cual: se muestra como <T>
 pub fn opaqueInfo[T](): TypeInfo                     // un TypeKind.Opaque con su nombre
 pub fn get[T: Reflect, S: Reflect](value: S, path: String): T ! ReflectError
 pub fn set[S: Reflect](value: mut S, path: String, new: Value): Unit ! ReflectError
 pub fn call[R: Reflect, S: Reflect](target: S, method: String, args: ...Value): R ! ReflectError
 pub fn callMut[R: Reflect, S: Reflect](target: mut S, method: String, args: ...Value): R ! ReflectError
-pub fn convert[T: Reflect, S: Reflect](value: S): T
+pub fn convert[T: Reflect, S: Reflect + Send](value: S): T
 pub fn typeOf[T: Reflect](value: T): TypeInfo
 pub fn typeInfo[T: Reflect](): TypeInfo
 
@@ -6121,9 +6121,9 @@ pub fn Set.text(): Set
 pub fn Set.add(mut self, name: String, source: String): !TemplateError
 pub fn Set.addFile(mut self, path: String): !TemplateError
 pub fn Set.addFiles(mut self, files: fs.FileSystem, pattern: String = "**"): !TemplateError
-pub fn Set.functions[H: reflect.Reflect](mut self, helpers: H)
-pub fn Set.render[T: reflect.Reflect](self, name: String, data: T): String ! TemplateError
-pub fn Set.write[T: reflect.Reflect](self, name: String, data: T, out: io.Writer): !TemplateError
+pub fn Set.functions[H: reflect.Reflect + Send](mut self, helpers: H)
+pub fn Set.render[T: reflect.Reflect + Send](self, name: String, data: T): String ! TemplateError
+pub fn Set.write[T: reflect.Reflect + Send](self, name: String, data: T, out: io.Writer): !TemplateError
 
 pub type Html = { value: String }
 pub type TemplateError = { message: String, template: String, line: Int, column: Int }
@@ -6310,8 +6310,8 @@ pub annotation Rest = { name: String = "args" }
 pub type CliError = { message: String, help: Bool }
 pub enum Shell { Bash, Zsh, Fish }
 
-pub fn parse[T: reflect.Reflect](): T
-pub fn parseArgs[T: reflect.Reflect](args: Array[String]): T ! CliError
+pub fn parse[T: reflect.Reflect + Send](): T
+pub fn parseArgs[T: reflect.Reflect + Send](args: Array[String]): T ! CliError
 pub fn help[T: reflect.Reflect](): String
 pub fn completions[T: reflect.Reflect](shell: Shell): String
 
@@ -6331,20 +6331,20 @@ pub enum Key {
 }
 pub fn markup(text: String): String
 pub enum Border { Square, Rounded, Double, Heavy, Ascii, None }
-pub fn table[T: reflect.Reflect](
+pub fn table[T: reflect.Reflect + Send](
     rows: Array[T], columns: Array[String] = [], title: String = "", border: Border = Border.Square,
 ): String
 pub fn panel(text: String, title: String = "", border: Border = Border.Rounded, padding: Int = 1, width: Int? = none): String
 pub fn rule(title: String = "", width: Int? = none): String
 pub fn beside(texts: Array[String], gap: Int = 2, width: Int? = none): String
-pub fn tree[T: reflect.Reflect](value: T): String
+pub fn tree[T: reflect.Reflect + Send](value: T): String
 pub fn bars(values: Array[(String, Float)], width: Int? = none): String
 pub fn breakdown(parts: Array[(String, Float)], width: Int? = none): String
 pub fn calendar(
     year: Int, month: Int, marked: Array[time.DateTime] = [],
     first: time.Weekday = time.Weekday.Monday, locale: String = "en",
 ): String
-pub fn json[T: reflect.Reflect + serialization.Encode](value: T, indent: Int = 2): String
+pub fn json[T: reflect.Reflect + serialization.Encode + Send](value: T, indent: Int = 2): String
 pub fn figlet(text: String, font: String? = none, width: Int? = none): String
 pub type Pane
 pub fn Pane(
@@ -6631,8 +6631,8 @@ pub annotation Resource = { uri: String, mime: String = "text/plain" }
 pub annotation Prompt = {}
 pub type McpError = { message: String }
 
-pub fn serve[T: reflect.Reflect](server: T, name: String = "", version: String = "0.1.0"): !McpError
-pub fn handler[T: reflect.Reflect](server: T, name: String = "", version: String = "0.1.0"): fn(http.Request): http.Reply ! http.Problem
+pub fn serve[T: reflect.Reflect + Send](server: T, name: String = "", version: String = "0.1.0"): !McpError
+pub fn handler[T: reflect.Reflect + Send](server: T, name: String = "", version: String = "0.1.0"): fn(http.Request): http.Reply ! http.Problem
 ~~~
 
 - Una herramienta se llama como su método, y su `///` es su descripción. Si el
@@ -6787,7 +6787,7 @@ pub annotation Email = {}
 pub alias Violation = serialization.Violation      // { path: String, message: String }
 pub type Invalid = { violations: Array[Violation] }
 pub trait Rules { fn violations(self): Array[Violation] }
-pub fn check[T: reflect.Reflect](value: T): !Invalid
+pub fn check[T: reflect.Reflect + Send](value: T): !Invalid
 pub fn checkAs(value: reflect.Value, info: reflect.TypeInfo): !Invalid
 ~~~
 
@@ -7368,8 +7368,8 @@ fn main(): !http.HttpError {
 pub type Schema
 pub type GraphqlLimits = { maxNestingDepth: Int }
 pub const GraphqlLimits.Default: GraphqlLimits              // 128
-pub fn schema[Q: reflect.Reflect](query: Q, limits: GraphqlLimits = GraphqlLimits.Default): Schema
-pub fn Schema.mutation[M: reflect.Reflect](self, root: M): Schema
+pub fn schema[Q: reflect.Reflect + Send](query: Q, limits: GraphqlLimits = GraphqlLimits.Default): Schema
+pub fn Schema.mutation[M: reflect.Reflect + Send](self, root: M): Schema
 pub fn Schema.sdl(self): String
 pub fn Schema.execute(self, document: String, variables: Map[String, json.Value] = [:],
     operation: String? = none): json.Value

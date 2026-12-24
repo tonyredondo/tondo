@@ -210,7 +210,7 @@ each named by its path in the tree: `site.addFiles(fs.disk("themes/simple"),
 #### Set.functions
 
 ```tondo
-pub fn Set.functions[H: reflect.Reflect](mut self, helpers: H)
+pub fn Set.functions[H: reflect.Reflect + Send](mut self, helpers: H)
 ```
 
 Makes the `pub` methods of `helpers` functions of the templates:
@@ -219,7 +219,7 @@ Makes the `pub` methods of `helpers` functions of the templates:
 #### Set.render
 
 ```tondo
-pub fn Set.render[T: reflect.Reflect](self, name: String, data: T): String ! TemplateError
+pub fn Set.render[T: reflect.Reflect + Send](self, name: String, data: T): String ! TemplateError
 ```
 
 What the template `name` writes for `data`.
@@ -227,7 +227,7 @@ What the template `name` writes for `data`.
 #### Set.write
 
 ```tondo
-pub fn Set.write[T: reflect.Reflect](
+pub fn Set.write[T: reflect.Reflect + Send](
     self,
     name: String,
     data: T,

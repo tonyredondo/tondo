@@ -374,19 +374,19 @@ pub fn Set.addFiles(mut self, files: __fs.FileSystem, pattern: String = "**"): !
 
 /// Makes the `pub` methods of `helpers` functions of the templates:
 /// `{{ slug(title) }}` calls `helpers.slug(title)`.
-pub fn Set.functions[H: __reflect.Reflect](mut self, helpers: H) {
+pub fn Set.functions[H: __reflect.Reflect + Send](mut self, helpers: H) {
     self.helpers.push(__reflect.valueOf(helpers))
 }
 
 /// What the template `name` writes for `data`.
-pub fn Set.render[T: __reflect.Reflect](self, name: String, data: T): String ! TemplateError {
+pub fn Set.render[T: __reflect.Reflect + Send](self, name: String, data: T): String ! TemplateError {
     var run = Run { set: self, pieces: [] }
     run.template(name, __reflect.valueOf(data), 0, none)?
     run.pieces.join("")
 }
 
 /// Writes what the template `name` writes for `data` to `out`.
-pub fn Set.write[T: __reflect.Reflect](
+pub fn Set.write[T: __reflect.Reflect + Send](
     self,
     name: String,
     data: T,

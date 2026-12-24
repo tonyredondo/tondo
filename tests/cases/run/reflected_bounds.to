@@ -95,8 +95,9 @@ fn main(): !reflect.ReflectError {
     console.println("{number.call("set")?} {number.call("counted", [7: 2])?}")
 
     console.println(methods(reflect.valueOf(Box { value: 1.5 })))
-    let place = reflect.valueOf(Box { value: Place { at: ffi.allocate[Int](1) } })
-    console.println("{methods(place)} {place.call("size")?}")
+    let place = Box { value: Place { at: ffi.allocate[Int](1) } }
+    let names = reflect.typeInfo[Box[Place]]().methods().map(method => method.name())
+    console.println("{names} {place.reflectCall("size", [])?}")
 }
 
 // expect-stdout: [team, joins, joinsAll, slot, sent, takes, set, counted, size]
@@ -104,7 +105,7 @@ fn main(): !reflect.ReflectError {
 // expect-stdout: false
 // expect-stdout: [slot, sent, takes, set, counted, size]
 // expect-stdout: Full(7) Sent { value: 7 }
-// expect-stdout: `Box` has no `pub` method `team`; its methods are `slot`, `sent`, `takes`, `set`, `counted` and `size`
+// expect-stdout: `Box.team` gives what is not `Send`, or asks more than its types have, and reflection leaves it out
 // expect-stdout: Set[7] 2
 // expect-stdout: [slot, sent, takes, size]
 // expect-stdout: [size] 1

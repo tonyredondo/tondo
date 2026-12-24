@@ -46,7 +46,10 @@ Documents nested up to 128 levels deep.
 #### schema
 
 ```tondo
-pub fn schema[Q: reflect.Reflect](query: Q, limits: GraphqlLimits = GraphqlLimits.Default): Schema
+pub fn schema[Q: reflect.Reflect + Send](
+    query: Q,
+    limits: GraphqlLimits = GraphqlLimits.Default,
+): Schema
 ```
 
 The schema of `query`, whose fields and methods answer queries, the
@@ -83,7 +86,7 @@ console.print(schema.sdl())
 #### Schema.mutation
 
 ```tondo
-pub fn Schema.mutation[M: reflect.Reflect](self, root: M): Schema
+pub fn Schema.mutation[M: reflect.Reflect + Send](self, root: M): Schema
 ```
 
 The schema with the methods of `root` as its mutations.
