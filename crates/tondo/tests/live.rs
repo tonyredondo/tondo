@@ -2666,6 +2666,30 @@ fn a_closure_s_frame_knows_which_capture_it_gave_away() {
     server.stop();
 }
 
+/// It knows it too where the closure captures the same in another order: the
+/// places of the captures are others there.
+#[test]
+fn a_capture_given_away_is_known_in_another_order() {
+    let dir = dir("live_given_capture_order");
+    let file = dir.join("given.to");
+    std::fs::write(&file, TWO_CAPTURES).unwrap();
+    let mut server = Running::start(&dir, &["run", "given.to", "--live"]);
+    assert_eq!(server.answer("a"), "v1 a 1");
+    edit(&file, "        _ = a\n", "");
+    edit(&file, "        _ = b\n", "");
+    edit(&file, "v1 {line}", "v2 {line}");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && !said.contains("stays on the old code"), "{said}");
+    server.answer("b");
+    assert_eq!(server.answer("c"), "v2 c 1");
+    edit(&file, "        a.send(1)\n        b.send(1)\n", "        b.send(1)\n        a.send(1)\n");
+    edit(&file, "b.send(2)", "a.send(2)");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done && said.contains("what the closure captures has another shape now"), "{said}");
+    assert_eq!(server.answer("d"), "v2 d 1");
+    server.stop();
+}
+
 const PARAMETER: &str = r#"import std.console
 
 fn consume(out: Sender[Int]) {

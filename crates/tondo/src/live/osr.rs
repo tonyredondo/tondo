@@ -801,13 +801,17 @@ fn copies(
     // The frame passes on what it was called with, zeros for what it gave
     // away, which the code may let go of, and neither read nor convert.
     for key in list(old, "given") {
-        let converts = |param: &Passed| param.conversion.is_some() && *key == format!("@{}", param.index);
-        let why = match list(new, "needs").contains(key) {
-            true => "the new code reads it",
-            false if called.passed.iter().any(converts) => "its type changed",
+        let key_of = key.as_str().unwrap_or_default();
+        let (param, capture) = key_of.split_once('.').map_or((key_of, false), |(param, _)| (param, true));
+        let converts = |passed: &Passed| passed.conversion.is_some() && param == format!("@{}", passed.index);
+        // A capture has another place in a closure of another shape.
+        let why = match called.passed.iter().any(converts) {
+            true if capture => "what the closure captures has another shape now",
+            true => "its type changed",
+            false if list(new, "needs").contains(key) => "the new code reads it",
             false => continue,
         };
-        let what = called.owns[key.as_str().unwrap_or_default()].as_str().unwrap_or("what it was called with");
+        let what = called.owns[key_of].as_str().unwrap_or("what it was called with");
         return Err(running.without(what, why));
     }
     let mut given = given_state(old, paths);
