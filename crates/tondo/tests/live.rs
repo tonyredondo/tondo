@@ -2898,6 +2898,42 @@ fn main() {
     }
 }
 
+/// New code that gives a capture away does not take a frame whose captures
+/// it would convert: it would give a copy away, and the closure, which its
+/// caller still has, would hold what the program gave.
+#[test]
+fn a_closure_that_gives_a_capture_away_now_does_not_convert_them() {
+    let source = r#"import std.console
+
+fn main() {
+    let (a, seenA) = channel[Int](8)
+    let (b, seenB) = channel[Int](8)
+    let twice = () {
+        a.send(1)
+        b.send(1)
+        for {
+            match console.readLine() {
+                some(line) => {
+                    console.println("v1 {line} {if seenA.isClosed() { 0 } else { 1 }}")
+                }
+                none => break
+            }
+        }
+        console.println("left {seenA.isClosed()} {seenB.isClosed()}")
+    }
+    twice()
+}
+"#;
+    let edits = [
+        ("        a.send(1)\n        b.send(1)\n", "        b.send(1)\n        a.send(1)\n"),
+        ("        console.println(\"left", "        _ = a\n        console.println(\"left"),
+        ("v1 {line}", "v2 {line}"),
+    ];
+    let (said, answers) = given_away("live_gives_now", source, &edits);
+    assert!(said.contains("it gives its captures away, and they have another shape now"), "{said}");
+    assert_eq!(answers, ["v1 b 1", "v1 c 1"]);
+}
+
 const PARAMETER: &str = r#"import std.console
 
 fn consume(out: Sender[Int]) {

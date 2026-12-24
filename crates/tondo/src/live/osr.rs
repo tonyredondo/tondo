@@ -697,7 +697,7 @@ fn parameters(before: &Value, after: &Value, migrations: &Migrations) -> Result<
         // A value lent goes back converted, and a closure's captures, which
         // it works on, unless it gives them away.
         let lent = old["loan"].as_bool() == Some(true);
-        if lent && index == 0 && before["consumes"] == true {
+        if lent && index == 0 && (before["consumes"] == true || after["consumes"] == true) {
             return Err("it gives its captures away, and they have another shape now".into());
         }
         let back = match back(old_type, new_type) {
