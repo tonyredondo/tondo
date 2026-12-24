@@ -18264,11 +18264,14 @@ the order they came in.
   a bound of its own, and a program that prints and ends would pay a thread.
 
 Not standing still behind a reader has its price, in medians of five runs on a
-quiet machine that count the program and not the system: a print does 27
-instructions more, of some 256, in up to 2.3% more cycles; a line and its
-`console.flush()` 12.5% more in 138 more cycles, 18% to `/dev/null` and 14% to
-a file; a line on the errors 4% more in 3% more cycles; and one on each, in
-turn, up to 12.6% more in 13.5% more cycles.
+quiet machine that count the program and not the system: a print that the
+buffer holds costs what it did; a line and its `console.flush()` 9.8% more
+instructions, in 90 more cycles to `/dev/null`, 12%, and 73 to a file, 8%; a
+line on the errors 3.9% more instructions in no more cycles; and one on each, in
+turn, up to 10.7% more in 9.9% more cycles. Who has the turn, and how many
+writes ended, are noted with plain stores, as only who has the turn does it:
+alone that took 88 cycles from the flush to `/dev/null` and 45 from the one to
+a file.
 
 `what_is_printed_while_the_output_waits_comes_after_it` and
 `tasks_that_print_while_nobody_reads_wait_with_the_buffer_full` hold it over a
