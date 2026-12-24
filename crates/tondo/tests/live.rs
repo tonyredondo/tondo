@@ -2690,6 +2690,37 @@ fn a_capture_given_away_is_known_in_another_order() {
     server.stop();
 }
 
+/// A `recover` does not have its block's statements read again after it: the
+/// frame of a closure moves within it, where nothing reads what it gave away.
+#[test]
+fn a_frame_moves_in_a_recover_that_reads_no_more_what_it_gave_away() {
+    let source = r#"import std.console
+
+fn main() {
+    let (out, inbox) = channel[Int](8)
+    let once = () {
+        _ = recover {
+            out.send(1)
+            _ = out
+            for {
+                match console.readLine() {
+                    some(line) => {
+                        console.println("v1 {line} {inbox.receive() ?? -1}")
+                    }
+                    none => break
+                }
+            }
+        }
+    }
+    once()
+}
+"#;
+    let edits = [("            _ = out\n", ""), ("v1 {line}", "v2 {line}")];
+    let (said, answers) = given_away("live_given_recover", source, &edits);
+    assert!(!said.contains("stays on the old code"), "{said}");
+    assert_eq!(answers[1], "v2 c -1");
+}
+
 const PARAMETER: &str = r#"import std.console
 
 fn consume(out: Sender[Int]) {

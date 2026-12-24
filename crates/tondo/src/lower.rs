@@ -1553,10 +1553,14 @@ impl Builder<'_> {
         self.goto(outer);
         self.switch_to(stop);
         self.in_frame(|b| {
+            // Making it waits for nothing, and the block ran: no way goes
+            // back from here to run it again.
+            let again = b.again.take();
             let error = match catch_kind {
                 Catch::Recover(caught) => b.expr(caught),
                 Catch::Within(_, failure) => b.expr(failure),
             };
+            b.again = again;
             let err = b.variant(e.ty, ERR, vec![error], e.span);
             b.store(Place::local(result), err, e.span);
         });
