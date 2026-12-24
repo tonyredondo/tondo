@@ -1,0 +1,458 @@
+// What a function stores in an argument it owns, once it has moved it to a
+// place of its own: the caller had put the array or map in its region, which
+// lets go of nothing the array holds when it ends, and no one else counted
+// it, so that it changed where it was and what was stored there was lost, one
+// value at each call. An array, a map, a deque, a record's array, a literal,
+// a `let` given last, an optional, a part, and an argument given on, given
+// back or put in a record; and values that are not `Copy`, which a function
+// always owns: given, through a generic function, and taken apart by a `let`
+// and a `match`. A closure's parameter and captures too, and what a task is
+// given. Moved more than once, in one arm, back in each turn of a loop and by
+// a `with`, and changed inside an array it holds. One that a function only
+// reads stays in the region of its caller.
+import std.console
+
+type Rec = {
+    names: Array[String]
+    at: Int
+}
+
+type Row = {
+    names: Array[String]
+    cells: Array[Array[Int]]
+}
+
+type Named = {
+    name: String
+    names: Array[String]
+}
+
+type Table = {
+    rows: Array[Row]
+    out: Sender[Int]
+}
+
+type Sole = {
+    names: Array[String]
+    out: Sender[Int]
+}
+
+fn quiet() {}
+
+fn told(n: Int): String {
+    "a name that a task of the program made, number {n}"
+}
+
+fn array(n: Int): Array[String] {
+    defer quiet()
+    ["a text long enough to be on the heap, number {n}", "another text long enough, number {n}"]
+}
+
+fn map(n: Int): Map[String, String] {
+    defer quiet()
+    ["a": "a text long enough to be on the heap, number {n}"]
+}
+
+fn deque(n: Int): Deque[String] {
+    defer quiet()
+    var out = Deque[String]()
+    for i in 0..3 {
+        out.push("a text long enough to be on the heap, number {n + i}")
+    }
+    out
+}
+
+fn rec(n: Int): Rec {
+    defer quiet()
+    Rec { names: ["a text long enough to be on the heap, number {n}"], at: n }
+}
+
+fn sole(n: Int, out: Sender[Int]): Sole {
+    defer quiet()
+    Sole { names: ["a text long enough to be on the heap, number {n}"], out }
+}
+
+fn rows(n: Int): Array[Row] {
+    defer quiet()
+    [Row { names: ["a text long enough to be on the heap, number {n}"], cells: [[n, 2], [3]] }]
+}
+
+fn table(n: Int, out: Sender[Int]): Table {
+    defer quiet()
+    Table { rows: rows(n), out }
+}
+
+fn maybe(n: Int): Array[String]? {
+    defer quiet()
+    if n < 0 {
+        return none
+    }
+    ["a text long enough to be on the heap, number {n}"]
+}
+
+fn inArray(given: Array[String], name: String): Int {
+    defer quiet()
+    var mine = given
+    mine[0] = name
+    mine[0].length()
+}
+
+fn inMap(given: Map[String, String], name: String): Int {
+    defer quiet()
+    var mine = given
+    mine["a"] = name
+    mine.length()
+}
+
+fn inDeque(given: Deque[String], name: String): Int {
+    defer quiet()
+    var mine = given
+    mine.push(name)
+    mine.length()
+}
+
+fn inRecord(given: Rec, name: String): Int {
+    defer quiet()
+    var mine = given
+    mine.names[0] = name
+    mine.names[0].length()
+}
+
+fn inOptional(given: Array[String]?, name: String): Int {
+    defer quiet()
+    match given {
+        some(all) => {
+            var mine = all
+            mine[0] = name
+            mine[0].length()
+        }
+        none => 0
+    }
+}
+
+fn inPart(given: Rec, name: String): Int {
+    defer quiet()
+    inArray(given.names, name) + given.at
+}
+
+fn givenOn(given: Array[String], name: String): Int {
+    defer quiet()
+    inArray(given, name)
+}
+
+fn same(given: Array[String]): Array[String] {
+    defer quiet()
+    given
+}
+
+fn givenBack(given: Array[String], name: String): Int {
+    defer quiet()
+    var mine = same(given)
+    mine[0] = name
+    mine[0].length()
+}
+
+fn wrapped(given: Array[String], name: String): Int {
+    defer quiet()
+    var mine = Rec { names: [], at: 1 }
+    mine.names = given
+    mine.names[0] = name
+    mine.names[0].length() + mine.at
+}
+
+fn inSole(given: Sole, name: String): Int {
+    defer quiet()
+    var mine = given
+    mine.names[0] = name
+    mine.names[0].length()
+}
+
+fn through[T: ~Copy](value: T, name: String, use: fn(T, String): Int): Int {
+    use(value, name)
+}
+
+fn apart(given: Sole, name: String): Int {
+    defer quiet()
+    let Sole { names, .. } = given
+    var mine = names
+    mine[0] = name
+    mine[0].length()
+}
+
+fn matched(given: Sole, name: String): Int {
+    defer quiet()
+    match given {
+        Sole { names, .. } => {
+            var mine = names
+            mine[0] = name
+            mine[0].length()
+        }
+    }
+}
+
+/// An inner array that grows, though what it holds counts nothing: it grows
+/// on the heap, and the array around it is the caller's.
+fn grows(given: Array[Row], n: Int): Int {
+    defer quiet()
+    var mine = given
+    mine[0].cells[0].push(n)
+    mine[0].cells[0].length()
+}
+
+fn replaces(given: Array[Row], name: String): Int {
+    defer quiet()
+    var mine = given
+    mine[0].names = [name]
+    mine[0] = Row { names: [name], cells: [[1]] }
+    mine[0].names[0].length()
+}
+
+/// Moved twice, and changed inside.
+fn twice(given: Table, name: String, n: Int): Int {
+    defer quiet()
+    let first = given
+    var mine = first
+    mine.rows[0].cells[1].push(n)
+    mine.rows[0].names = [name]
+    mine.rows[0].cells[1].length()
+}
+
+/// A part of it, moved in one arm only.
+fn oneArm(given: Table, name: String, n: Int): Int {
+    defer quiet()
+    if n > 1 {
+        var mine = given.rows
+        mine[0].cells[0].push(n)
+        mine[0].names = [name]
+        return mine[0].cells[0].length()
+    }
+    given.rows.length()
+}
+
+fn unpacked(given: Table, name: String, n: Int): Int {
+    defer quiet()
+    match given {
+        Table { rows: all, .. } => {
+            var kept = [all]
+            kept[0][0].names = [name]
+            kept[0][0].cells[0].push(n)
+            kept[0][0].cells[0].length()
+        }
+    }
+}
+
+fn renewed(given: Table, name: String): Int {
+    defer quiet()
+    var mine = given with { rows: [Row { names: [name], cells: [] }] }
+    mine.rows.push(Row { names: [name, name], cells: [] })
+    mine.rows[1].names.length()
+}
+
+fn inTurns(given: Array[Row], name: String): Int {
+    defer quiet()
+    var mine = given
+    for i in 0..3 {
+        var turn = mine
+        turn[0].names = [name]
+        turn[0].cells[0].push(i)
+        mine = turn
+    }
+    mine[0].cells[0].length()
+}
+
+fn entries(given: Map[String, Array[String]], name: String): Int {
+    defer quiet()
+    var mine = given
+    mine["a"] = [name]
+    mine["b"] = [name, name]
+    mine.length()
+}
+
+fn listed(n: Int): Map[String, Array[String]] {
+    defer quiet()
+    ["a": ["a text long enough to be on the heap, number {n}"]]
+}
+
+/// A text of the record, which may be of the heap, put in its array.
+fn within(given: Named): Int {
+    defer quiet()
+    var mine = given
+    mine.names[0] = mine.name
+    mine.names[0].length()
+}
+
+/// Its own elements moved within it: the array stays in the region.
+fn swapped(given: Array[String]): Int {
+    defer quiet()
+    var mine = given
+    let first = mine[0]
+    mine[0] = mine[1]
+    mine[1] = first
+    mine[0].length()
+}
+
+/// An element copied out, changed and put back: the change copied it to the
+/// heap, whatever counts in it.
+fn putBack(given: Array[Array[Int]], n: Int): Int {
+    defer quiet()
+    var mine = given
+    var row = mine[0]
+    row.push(n)
+    mine[0] = row
+    var other = mine[1]
+    other[0] = n
+    mine[1] = other
+    var last = mine.pop() ?? return 0
+    last.clear()
+    mine.push(last)
+    mine[0].length() + mine.length()
+}
+
+/// What a `select` receives, whatever the argument held before.
+fn received(given: Array[String], from: Receiver[String]): Int {
+    defer quiet()
+    var mine = given
+    select {
+        let got = from.receive() => {
+            match got {
+                some(text) => mine[0] = text
+                none => ()
+            }
+        }
+    }
+    mine[0].length()
+}
+
+type Tree = {
+    n: Int
+    kids: Array[Tree]
+}
+
+fn trees(n: Int): Array[Tree] {
+    defer quiet()
+    [Tree { n, kids: [] }, Tree { n: n + 1, kids: [] }]
+}
+
+/// The argument, changed and so copied to the heap, put in its second name.
+fn inItself(given: Array[Tree]): Int {
+    defer quiet()
+    var first = given
+    var second = given
+    first[0] = first[1]
+    second[0] = Tree { n: 3, kids: first }
+    second[0].kids.length() + second.length()
+}
+
+fn cells(n: Int): Array[Array[Int]] {
+    defer quiet()
+    [[n], [n, 2], [n, 3, 4]]
+}
+
+fn runs(use: fn(): Int): Int {
+    defer quiet()
+    use()
+}
+
+fn reads(given: Array[String], name: String): Int {
+    defer quiet()
+    var mine = given
+    mine[0].length() + name.length()
+}
+
+fn main() {
+    for i in 1..=2 {
+        let job = spawn told(i)
+        let name = job.wait()
+        console.println("{inArray(array(i), name)} {inMap(map(i), name)} {inDeque(deque(i), name)}")
+        console.println(
+            "{inRecord(rec(i), name)} {inOptional(maybe(i), name)} {inPart(rec(i), name)}",
+        )
+        console.println("{inArray(["a text of the caller, long enough, number {i}"], name)}")
+        let last = ["another text of the caller, number {i}"]
+        console.println("{inArray(last, name)}")
+        console.println(
+            "{givenOn(array(i), name)} {givenBack(array(i), name)} {wrapped(array(i), name)}",
+        )
+        let (to, at) = channel[Int]()
+        console.println("{inSole(sole(i, to), name)} {at.isClosed()}")
+        let (more, atMore) = channel[Int]()
+        console.println("{through(sole(i, more), name, inSole)} {atMore.isClosed()}")
+        let (parts, atParts) = channel[Int]()
+        console.println("{apart(sole(i, parts), name)} {atParts.isClosed()}")
+        let (arm, atArm) = channel[Int]()
+        console.println("{matched(sole(i, arm), name)} {atArm.isClosed()}")
+        console.println("{grows(rows(i), i)} {replaces(rows(i), name)}")
+        let (first, atFirst) = channel[Int]()
+        console.println("{twice(table(i, first), name, i)} {atFirst.isClosed()}")
+        let (one, atOne) = channel[Int]()
+        console.println("{oneArm(table(i, one), name, i)} {atOne.isClosed()}")
+        let (taken, atTaken) = channel[Int]()
+        console.println("{unpacked(table(i, taken), name, i)} {atTaken.isClosed()}")
+        console.println("{within(Named { name, names: array(i) })} {swapped(array(i))}")
+        let (tell, heard) = channel[String](1)
+        tell.send("a text sent to the task, number {i}")
+        console.println("{received(array(i), heard)} {inItself(trees(i))}")
+        console.println("{putBack(cells(i), i)}")
+        let (renew, atRenew) = channel[Int]()
+        console.println("{renewed(table(i, renew), name)} {atRenew.isClosed()}")
+        console.println("{inTurns(rows(i), name)} {entries(listed(i), name)}")
+        console.println("{runs(() => grows(rows(i), i) + inArray(array(i), name))}")
+        let use = (given: Array[String]): Int {
+            var mine = given
+            mine[0] = name
+            mine[0].length()
+        }
+        let held = array(i)
+        let captured = () {
+            var mine = held
+            mine[0] = name
+            mine[0].length()
+        }
+        console.println("{use(array(i))} {captured()} {captured()} {held[1].length()}")
+        let task = spawn inArray(array(i), name)
+        console.println("{task.wait()} {reads(array(i), name)}")
+    }
+}
+
+// expect-stdout: 48 1 4
+// expect-stdout: 48 48 49
+// expect-stdout: 48
+// expect-stdout: 48
+// expect-stdout: 48 48 49
+// expect-stdout: 48 true
+// expect-stdout: 48 true
+// expect-stdout: 48 true
+// expect-stdout: 48 true
+// expect-stdout: 3 48
+// expect-stdout: 2 true
+// expect-stdout: 1 true
+// expect-stdout: 3 true
+// expect-stdout: 48 34
+// expect-stdout: 33 4
+// expect-stdout: 5
+// expect-stdout: 2 true
+// expect-stdout: 5 2
+// expect-stdout: 51
+// expect-stdout: 48 48 48 34
+// expect-stdout: 48 94
+// expect-stdout: 48 1 4
+// expect-stdout: 48 48 50
+// expect-stdout: 48
+// expect-stdout: 48
+// expect-stdout: 48 48 49
+// expect-stdout: 48 true
+// expect-stdout: 48 true
+// expect-stdout: 48 true
+// expect-stdout: 48 true
+// expect-stdout: 3 48
+// expect-stdout: 2 true
+// expect-stdout: 3 true
+// expect-stdout: 3 true
+// expect-stdout: 48 34
+// expect-stdout: 33 4
+// expect-stdout: 5
+// expect-stdout: 2 true
+// expect-stdout: 5 2
+// expect-stdout: 51
+// expect-stdout: 48 48 48 34
+// expect-stdout: 48 94

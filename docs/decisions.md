@@ -17656,3 +17656,26 @@ the one that changes, is not copied again.
 In the programs of `examples/` and in `bench/tondo` two functions of the
 library are longer for it, `files.FileSystem.writeBytes` with its closure and
 `template.Run.node`, by 10 to 25 instructions each.
+
+## What a function stores in an argument it owns keeps the argument
+
+`fn put(all: Array[String], name: String)` that begins with `var mine = all`
+and then stores `name` in `mine` lost `name` in a release build, one text at
+each call. The function owns `all`, so it moves it and changes it where it is.
+Its caller had put the array in a region, as the function was said to keep
+nothing of it: only a change through the parameter itself, or through a loan of
+it, was seen, and not one through the place it had moved to. A function always
+owns an argument that is not `Copy`, so every such value had this open.
+
+A function now keeps, for its callers, an argument it owns when it stores a
+value that counts inside what the argument may have moved to, by the reading
+that a call's result already had: a local, a part, a record, what a call gave
+back of it. The caller makes that argument on the heap. An argument that is
+only read, or whose numbers change, stays in the region.
+
+- What a collection held, by copies alone, may be put back in it, as a sort
+  moves the elements of its array: without that no array of texts that is
+  sorted would stay in a region. Not in another array, though it came from the
+  same argument: a record, or an element, may hold an array of a region and a
+  text of the heap. Nor once it is changed, as an element copied out is shared,
+  and its change copies it to the heap.

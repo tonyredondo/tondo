@@ -1713,27 +1713,40 @@ fn stored_in_result(
     made: &[bool],
     local: Local,
 ) -> Option<crate::mir::By> {
-    if inner.is_empty() {
-        return None;
-    }
-    let mut parts: Vec<Ty> =
-        types.reach(body.locals[local.0 as usize]).into_iter().map(|part| types.repr(part)).collect();
-    parts.push(types.repr(body.locals[local.0 as usize]));
-    let elsewhere = |operand: &&Operand| {
-        let Operand::Copy(from) = operand else { return false };
+    let changes = changes_parts(body, types, inner, local, |from| {
         let ty = body.place_ty(types, from);
         types.needs_drop(ty) && !made[from.local.0 as usize] || holds_object(types, ty)
-    };
-    let changes = |inside: &&Inside| {
-        inside.around.iter().any(|ty| parts.contains(ty))
-            || inside.into.is_some_and(|into| parts.contains(&into)) && inside.written.iter().any(|&o| elsewhere(&o))
-    };
-    if !inner.iter().any(|inside| changes(&inside)) {
+    });
+    if changes.is_empty() {
         return None;
     }
     let holders = flow.holders(types, body, local, true);
-    let inside = inner.iter().filter(changes).find(|inside| holders[inside.local.0 as usize])?;
+    let inside = changes.into_iter().find(|inside| holders[inside.local.0 as usize])?;
     Some((inside.by, body.scopes.get(inside.at.0 as usize).copied().flatten()))
+}
+
+/// The changes of `inner` that may leave, in an array or a map of the type
+/// of a part of `local`, a value that is `elsewhere`: what they write there,
+/// or the copy of a part that is shared.
+fn changes_parts<'a, 'b>(
+    body: &Body,
+    types: &Types,
+    inner: &'b [Inside<'a>],
+    local: Local,
+    elsewhere: impl Fn(&Place) -> bool,
+) -> Vec<&'b Inside<'a>> {
+    if inner.is_empty() {
+        return Vec::new();
+    }
+    let ty = body.locals[local.0 as usize];
+    let mut parts: Vec<Ty> = types.reach(ty).into_iter().map(|part| types.repr(part)).collect();
+    parts.push(types.repr(ty));
+    let leaves = |operand: &&Operand| matches!(operand, Operand::Copy(from) if elsewhere(from));
+    let changes = |inside: &&Inside| {
+        inside.around.iter().any(|ty| parts.contains(ty))
+            || inside.into.is_some_and(|into| parts.contains(&into)) && inside.written.iter().any(leaves)
+    };
+    inner.iter().filter(changes).collect()
 }
 
 /// As `holding`, with the results of `calls`, which a region takes too: the
@@ -3171,33 +3184,213 @@ impl Flow {
 /// result in a region the caller gives makes its parts there, places this
 /// function does not see.
 fn fate(flow: &Flow, body: &Body, types: &Types, start: Local, summaries: &[Summary], bodies: &[Body]) -> Fate {
-    fate_from(flow, body, types, start, None, summaries, bodies)
+    let (held, variants) = held_from_start(flow, body, types, start, summaries);
+    fate_of(flow, body, types, None, &held, &variants, summaries, bodies)
 }
 
 /// What becomes of the value a parameter was given: as `fate`, but a
 /// parameter changed in place, as `mut self` is, still holds what it was
 /// given, which stays where it was, unless what changes is inside one of
-/// the arrays or maps it was given (`changes_inside`).
-fn given_fate(flow: &Flow, body: &Body, types: &Types, param: Local, summaries: &[Summary], bodies: &[Body]) -> Fate {
+/// the arrays or maps it was given (`changes_inside`). One the function owns
+/// it may move, and change inside from where it moved it, `inner`
+/// (`changed_when_owned`), with no copy first, as no one else counts it.
+fn given_fate(
+    flow: &Flow,
+    body: &Body,
+    types: &Types,
+    param: Local,
+    inner: &[Inside],
+    summaries: &[Summary],
+    bodies: &[Body],
+) -> Fate {
+    let kept = |at: Span| Fate::Kept("it is stored in what the function was given".to_string(), at);
     if let Some(&(_, at)) = flow.changed.iter().find(|&&(changed, _)| changed == param) {
-        return Fate::Kept("it is stored in what the function was given".to_string(), at);
+        return kept(at);
     }
-    fate_from(flow, body, types, param, Some(param), summaries, bodies)
+    let (held, variants) = held_from_start(flow, body, types, param, summaries);
+    let mut changes = changes_parts(body, types, inner, param, |_| true).into_iter();
+    if let Some(inside) = changes.find(|inside| held[inside.local.0 as usize]) {
+        return kept(inside.by);
+    }
+    fate_of(flow, body, types, Some(param), &held, &variants, summaries, bodies)
 }
 
-fn fate_from(
+/// For each parameter, when the function owns it, the changes that may leave
+/// in it what its caller's region did not make: a copy of a part that was
+/// shared, or a value that counts and did not come from it.
+fn changed_when_owned<'a>(body: &'a Body, types: &Types, loans: &[Vec<bool>]) -> Vec<Vec<Inside<'a>>> {
+    let owned = |at: usize| body.takes.get(at).copied().unwrap_or(false);
+    let mut inner = Vec::new();
+    if body.takes.contains(&true) {
+        for (at, statement) in positioned(body) {
+            Inside::of(at, statement, body, types, loans, &mut inner);
+        }
+    }
+    let changes = |(at, &param): (usize, &Local)| {
+        if inner.is_empty() || !owned(at) {
+            return Vec::new();
+        }
+        let whole = moved_whole(body, loans, param);
+        let own = only_from(body, types, loans, param, &whole);
+        let mut left = Vec::new();
+        for inside in &inner {
+            // What it held may be put back in itself, and not in an array it
+            // held: it may be on the heap with that array in a region.
+            let itself = whole[inside.local.0 as usize];
+            let foreign = |operand: &&Operand| {
+                matches!(operand, Operand::Copy(from)
+                    if types.needs_drop(body.place_ty(types, from)) && !(itself && part_of(from, &own, &whole)))
+            };
+            let written: Vec<&Operand> = inside.written.iter().copied().filter(foreign).collect();
+            if !inside.around.is_empty() || !written.is_empty() {
+                left.push(Inside { around: inside.around.clone(), written, ..*inside });
+            }
+        }
+        left
+    };
+    body.params.iter().enumerate().map(changes).collect()
+}
+
+/// The locals that are the parameter `param` whole, and nothing else: it, and
+/// those that only copies of these write whole.
+fn moved_whole(body: &Body, loans: &[Vec<bool>], param: Local) -> Vec<bool> {
+    let mut whole = only_assigned(body, loans, param);
+    loop {
+        let mut changed = false;
+        for statement in body.blocks.iter().flat_map(|block| &block.stmts) {
+            if let Statement::Assign(place, rvalue, _) = statement
+                && place.path.is_empty()
+                && whole[place.local.0 as usize]
+                && !matches!(&**rvalue, Rvalue::Use(Operand::Copy(from))
+                    if from.path.is_empty() && whole[from.local.0 as usize])
+            {
+                whole[place.local.0 as usize] = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            return whole;
+        }
+    }
+}
+
+/// The locals that hold only parts of what the parameter `param`, a
+/// collection, held, each copied out of it and never changed inside: what a
+/// sort moves within its array. A collection of a region holds only what the
+/// region made, where one field of a record may be of the heap and the array
+/// of another of a region. What was copied out of it is shared, so that a
+/// change of it copies it to the heap first. `whole` is the parameter, which
+/// is no part of itself.
+fn only_from(body: &Body, types: &Types, loans: &[Vec<bool>], param: Local, whole: &[bool]) -> Vec<bool> {
+    let collection = matches!(
+        types.kind(types.repr(body.locals[param.0 as usize])),
+        TyKind::Array(_) | TyKind::Deque(_) | TyKind::Map(..) | TyKind::Set(_)
+    );
+    if !collection {
+        return vec![false; body.locals.len()];
+    }
+    let mut own = only_assigned(body, loans, param);
+    for (own, &whole) in own.iter_mut().zip(whole) {
+        *own &= !whole;
+    }
+    loop {
+        let mut changed = false;
+        for statement in body.blocks.iter().flat_map(|block| &block.stmts) {
+            let Statement::Assign(place, rvalue, _) = statement else { continue };
+            let part = |operand: &Operand| match operand {
+                Operand::Copy(place) => !types.needs_drop(body.place_ty(types, place)) || part_of(place, &own, whole),
+                Operand::Const(_) => true,
+            };
+            let ty = body.place_ty(types, place);
+            let copied = match &**rvalue {
+                Rvalue::Use(operand) => part(operand),
+                // A part that lives in a box is a new value of the heap.
+                Rvalue::Aggregate(operands) => operands.iter().all(|operand| {
+                    part(operand)
+                        && !matches!(operand, Operand::Copy(part) if types.is_boxed(ty, body.place_ty(types, part)))
+                }),
+                // What it takes out of the parameter.
+                Rvalue::Mutate(_, target, ..) => target.path.is_empty() && whole[target.local.0 as usize],
+                _ => false,
+            };
+            let changes = match &**rvalue {
+                Rvalue::Mutate(_, target, ..) | Rvalue::AssignSlice(target, ..) => Some(target.local),
+                _ => None,
+            };
+            let written = (!copied || !objects(body, types, place).is_empty()).then_some(place.local);
+            for local in written.into_iter().chain(changes) {
+                changed |= std::mem::replace(&mut own[local.0 as usize], false);
+            }
+        }
+        if !changed {
+            return own;
+        }
+    }
+}
+
+/// Whether what a place reads is a part of a parameter: of it `whole`, or of
+/// a local that holds only parts of it. What a `Ref` holds is not, whoever
+/// holds the `Ref`.
+fn part_of(place: &Place, own: &[bool], whole: &[bool]) -> bool {
+    let local = place.local.0 as usize;
+    (own[local] || whole[local] && !place.path.is_empty()) && !place.path.contains(&Proj::Deref)
+}
+
+/// The parameter `param` and the locals that assignments alone write: not
+/// one lent, which another writes through its loan, nor what a `select`
+/// receives, nor another parameter.
+fn only_assigned(body: &Body, loans: &[Vec<bool>], param: Local) -> Vec<bool> {
+    let mut only = vec![false; body.locals.len()];
+    let statements = || body.blocks.iter().flat_map(|block| &block.stmts);
+    for statement in statements() {
+        if let Statement::Assign(place, ..) = statement {
+            only[place.local.0 as usize] = true;
+        }
+    }
+    for &other in &body.params {
+        only[other.0 as usize] = other == param;
+    }
+    for statement in statements() {
+        match statement {
+            Statement::Assign(_, rvalue, _) => match &**rvalue {
+                Rvalue::Call(Callee::Fn(id), args) => {
+                    for (arg, _) in args.iter().zip(&loans[id.0 as usize]).filter(|&(_, &loan)| loan) {
+                        if let Operand::Copy(place) = arg {
+                            only[place.local.0 as usize] = false;
+                        }
+                    }
+                }
+                Rvalue::Select(cases, ..) => {
+                    cases.iter().for_each(|case| only[case.out.0 as usize] = false);
+                }
+                _ => {}
+            },
+            Statement::Lend(alias, place) => {
+                only[alias.0 as usize] = false;
+                only[place.local.0 as usize] = false;
+            }
+            Statement::LendAt(alias, _) => only[alias.0 as usize] = false,
+            // It writes any local.
+            Statement::OsrLoad(_) => return vec![false; body.locals.len()],
+            _ => {}
+        }
+    }
+    only
+}
+
+/// The locals that may hold what `start` holds, through the calls that
+/// return it too, and the variants of each that may (`Flow::holders_in`).
+fn held_from_start(
     flow: &Flow,
     body: &Body,
     types: &Types,
     start: Local,
-    param: Option<Local>,
     summaries: &[Summary],
-    bodies: &[Body],
-) -> Fate {
+) -> (Vec<bool>, Vec<u64>) {
     let parts = flow.called[start.0 as usize];
     let (mut held, mut variants) = flow.holders_in(types, body, start, parts, flow.start_variants(start));
     through(flow, body, types, &mut held, &mut variants, summaries);
-    fate_of(flow, body, types, param, &held, &variants, summaries, bodies)
+    (held, variants)
 }
 
 /// Adds to the locals `held` that may hold a value the results of the
@@ -3502,6 +3695,9 @@ fn summaries(bodies: &[Body], types: &Types, roots: &[usize], flows: &[Flow], si
         }
     }
     let all_sites: Vec<Vec<Local>> = sites.iter().map(|sites| sites.iter().map(|site| site.local).collect()).collect();
+    // What each function changes inside the parameters it owns.
+    let loans: Vec<Vec<bool>> = bodies.iter().map(|body| body.loans.clone()).collect();
+    let inner: Vec<Vec<Vec<Inside>>> = bodies.iter().map(|body| changed_when_owned(body, types, &loans)).collect();
     let mut queued = vec![true; bodies.len()];
     let mut pending: Vec<usize> = (0..bodies.len()).rev().collect();
     // As many looks as 16 rounds over all of them, should it not settle;
@@ -3526,8 +3722,9 @@ fn summaries(bodies: &[Body], types: &Types, roots: &[usize], flows: &[Flow], si
             let fates: Vec<Fate> = body
                 .params
                 .iter()
-                .map(|&param| match types.needs_drop(body.locals[param.0 as usize]) {
-                    true => given_fate(&flows[index], body, types, param, &summaries, bodies),
+                .enumerate()
+                .map(|(at, &param)| match types.needs_drop(body.locals[param.0 as usize]) {
+                    true => given_fate(&flows[index], body, types, param, &inner[index][at], &summaries, bodies),
                     false => Fate::Here,
                 })
                 .collect();
