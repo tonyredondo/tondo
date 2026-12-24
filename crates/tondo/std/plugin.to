@@ -43,6 +43,7 @@ import std.process
 import std.reflect as __reflect
 import std.serialization as __serialization
 import std.sync
+import std.time
 
 /// Marks a trait as a contract (14.48): each method takes `self`, has no
 /// type parameters, and gives `T ! Error` or `T ! (E | Error)`, of types
@@ -312,7 +313,8 @@ type Peer = {
     process: sync.Mutex[process.Process]
     waiting: sync.Map[Int, Sender[(Int, Array[Byte])]]
     next: sync.Atomic[Int]
-    gone: sync.Atomic[Bool]
+    // Closes once nobody reads the answers.
+    gone: Receiver[Unit]
 }
 
 /// The library at `path`, which must offer `contract`.
@@ -358,8 +360,7 @@ pub fn Link.load(path: String, contract: Description): Link ! Error {
 }
 
 /// Starts `command`, which must serve `contract` over its standard input
-/// and output. Started in a cleanup that runs as the program ends, its calls
-/// fail with `Error.Closed`.
+/// and output.
 pub fn Link.start(command: Command, contract: Description): Link ! Error {
     let child = match command.stdin(process.Input.Pipe).stdout(process.Output.Pipe).start() {
         ok(child) => child
@@ -371,6 +372,7 @@ pub fn Link.start(command: Command, contract: Description): Link ! Error {
         none => fail Error.NotLoaded("the program ended before it said its contract")
     }
     contract.agrees(contractIn(given)?)?
+    let (reads, gone) = channel[Unit](1)
     // The program ends with the last copy of the link, as a process does
     // with its last holder.
     let peer = Peer {
@@ -378,9 +380,9 @@ pub fn Link.start(command: Command, contract: Description): Link ! Error {
         process: sync.Mutex(child)
         waiting: sync.Map()
         next: sync.Atomic(0)
-        gone: sync.Atomic(false)
+        gone
     }
-    spawn detached answers(output, peer.waiting, peer.gone)
+    spawn detached answers(output, peer.waiting, reads)
     Link { contract, way: Way.Program(peer) }
 }
 
@@ -428,17 +430,10 @@ fn called(exports: Exports, method: Int, input: Array[Byte]): (Int, Array[Byte])
 /// the answer of that `id`, which the task of `answers` hands over.
 fn asked(peer: Peer, method: Int, input: Array[Byte]): (Int, Array[Byte]) ! Error {
     let id = peer.next.add(1)
-    // Only the reader keeps the sender: when it goes, the wait ends.
     let receive = {
         let (send, receive) = channel[(Int, Array[Byte])](1)
         _ = peer.waiting.insert(id, send)
         receive
-    }
-    // The reader marks the program gone before it lets the waiting calls
-    // go: one registered after that would wait for nothing.
-    if peer.gone.load() {
-        _ = peer.waiting.remove(id)
-        fail Error.Closed
     }
     let request = triple(id, method, input)
     let written = peer.input.update(writer => framed(writer, request))
@@ -446,31 +441,28 @@ fn asked(peer: Peer, method: Int, input: Array[Byte]): (Int, Array[Byte]) ! Erro
         _ = peer.waiting.remove(id)
         fail Error.Closed
     }
-    match receive.receive() {
+    let given = select {
+        let answer = receive.receive() => answer
+        // One that came before the reader went is still there.
+        peer.gone.receive() => receive.receive(timeout: time.seconds(0))
+    }
+    match given {
         some(answer) => answer
-        none => fail Error.Closed
+        none => {
+            _ = peer.waiting.remove(id)
+            fail Error.Closed
+        }
     }
 }
 
-/// Reads a program's answers and hands each to the call that waits for it;
-/// when the program ends, or this task is cancelled, every call still waiting
-/// gets `Closed`.
+/// Reads a program's answers and hands each to the call that waits for it.
+/// Only this task has `reads`: when the program ends, or the task does, also
+/// without having run, every call still waiting gets `Closed`.
 fn answers(
     output: io.Reader,
     waiting: sync.Map[Int, Sender[(Int, Array[Byte])]],
-    gone: sync.Atomic[Bool],
+    reads: Sender[Unit],
 ) {
-    defer {
-        gone.store(true)
-        // Closed here: the snapshot keeps a copy of each sender until the loop
-        // ends.
-        for (id, _) in waiting.snapshot() {
-            match waiting.remove(id) {
-                some(send) => send.close()
-                none => {}
-            }
-        }
-    }
     for {
         let bytes = match frame(output) {
             some(bytes) => bytes
@@ -485,6 +477,7 @@ fn answers(
             none => {}
         }
     }
+    reads.close()
 }
 
 /// MessagePack of `[first, second, value]`, where `value` is MessagePack

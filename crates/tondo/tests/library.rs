@@ -1371,9 +1371,9 @@ pub extern fn again_start() {
 "#;
 
 /// A detached worker that starts itself again in its `defer` does not keep the
-/// end of a library's runtime: the one that starts then starts cancelled, and
-/// the next does not start (language 11.11). In the library's next life a
-/// worker starts as in the first.
+/// end of a library's runtime, which goes by rounds as that of a program: in the
+/// third the next one does not start (language 11.11). In the library's next
+/// life a worker starts as in the first.
 #[test]
 fn a_library_that_stops_ends_a_worker_that_starts_itself_again() {
     let dir = project("again", AGAIN);
@@ -1386,7 +1386,7 @@ fn a_library_that_stops_ends_a_worker_that_starts_itself_again() {
     let child =
         common::command(dir.join("leaver")).arg(&shared).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let run = common::ended(child, "a library whose worker starts itself again");
-    let life = "worker 1\nworker 2\nstopped\n";
+    let life = "worker 1\nworker 2\nworker 3\nstopped\n";
     assert_eq!(String::from_utf8_lossy(&run.stdout), life.repeat(2), "{}", String::from_utf8_lossy(&run.stderr));
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
 }

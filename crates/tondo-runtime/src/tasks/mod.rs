@@ -202,8 +202,8 @@ pub(crate) struct Task {
     waiting: *const Wait,
     waiting_lock: AtomicBool,
     finished: bool,
-    /// How it stands to an end that had cancelled the others before it started
-    /// or was detached: bits of `ending`, as `NEVER`.
+    /// How far the end of the program was when it started (`ending::END`), and
+    /// `ending::NEVER` if it does not run.
     pub(super) late: AtomicU8,
     /// The wait it waited with last, which its next takes again when
     /// nothing else holds it (`Wait::new`).
@@ -814,7 +814,7 @@ pub(crate) extern "C" fn trampoline() -> ! {
                 let captures = body.add(super::FN_HEADER);
                 super::compiled::body(kind, code as usize, captures, (*join).result, (*join).size);
             } else {
-                join::gives_nothing(&mut *join);
+                join::left_out(&mut *join);
             }
             super::tondo_rt_fn_release(body as *mut super::FnObject);
             super::panics::unheld(&mut *task);
@@ -976,8 +976,7 @@ fn new_task(
         },
     };
     unsafe { (*task).shard = native.map_or(((task as usize >> 6) % SHARDS) as u8, |(_, shard)| shard) };
-    register(task);
-    ending::starts(task, parent, detached);
+    register(task, detached);
     super::clock::woke(task);
     task
 }
@@ -1007,7 +1006,11 @@ pub fn run_main(code: unsafe extern "C" fn() -> i32) -> i32 {
     // finds this one, or its mark is read here: it marks the end first, and
     // both take the lock of the tasks after.
     if ENDING.load(Ordering::SeqCst) != usize::MAX {
-        unsafe { cancel_task(task) };
+        unsafe {
+            // It is one of those that the end cancels, not one started since.
+            (*task).late.store(0, Ordering::SeqCst);
+            cancel_task(task);
+        }
     }
     schedule(task);
     let status = work(true);

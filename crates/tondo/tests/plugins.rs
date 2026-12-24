@@ -151,8 +151,23 @@ fn asksAsItEnds(program: Command, ready: Sender[Unit]) {
             console.println("had {asked(had)}")
             console.println("started {asked(api.GreeterPlugin.start(program))}")
         }
+        spawn detached asksInTheLast(2, program)
     }
     ready.send(())
+    time.sleep(time.hours(1))
+}
+
+/// Asks one that it starts in the third round of the end.
+fn asksInTheLast(round: Int, program: Command) {
+    defer {
+        if round < 3 {
+            spawn detached asksInTheLast(round + 1, program)
+        } else {
+            _ = within time.minutes(10) {
+                console.println("last {asked(api.GreeterPlugin.start(program))}")
+            }
+        }
+    }
     time.sleep(time.hours(1))
 }
 
@@ -217,8 +232,9 @@ fn a_contract_crosses_to_a_library_and_to_a_program_alike() {
     assert!(ended.ends_with("ended\n"), "{ended}");
 }
 
-/// Once `main` returned, a cleanup still has the plugin it had: what reads its
-/// answers is cancelled after the task that started it. One started there has
+/// Once `main` returned, a cleanup still has the plugin it had, as what reads
+/// its answers is cancelled after the task that started it, and one that it
+/// starts there. One started in the last round of the end (language 11.11) has
 /// nobody to read them, and its calls say so rather than wait.
 #[test]
 fn a_cleanup_asks_the_plugin_it_had_as_the_program_ends() {
@@ -226,7 +242,8 @@ fn a_cleanup_asks_the_plugin_it_had_as_the_program_ends() {
     let (app, _) = built(&dir, CONTRACT);
     let ended = dir.join("ended");
     let asked = run(&app, &["--cleanup", app.to_str().unwrap(), ended.to_str().unwrap()]);
-    assert_eq!(asked, "had ok(good morning, Ada)\nstarted err(the plugin is gone)\n");
+    let answered = "ok(good morning, Ada)";
+    assert_eq!(asked, format!("had {answered}\nstarted {answered}\nlast err(the plugin is gone)\n"));
 }
 
 #[test]

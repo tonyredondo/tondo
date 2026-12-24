@@ -400,14 +400,15 @@ pub(super) unsafe fn complete(join: *mut JoinObject) -> bool {
     }
 }
 
-/// The task of `join` ends with no result: whoever waits for it goes on, and
-/// nothing releases what it never made.
-pub(super) unsafe fn gives_nothing(join: &mut JoinObject) {
+/// The task of `join` ends without having run (`ending::NEVER`). Whoever waits
+/// for it gets no value, also where it had none to give: the wait ends as one
+/// that a cancellation ended, and does not say that the work was done.
+pub(super) unsafe fn left_out(join: &mut JoinObject) {
     if !join.result.is_null() {
         unsafe { std::ptr::write_bytes(join.result, 0, join.size) };
     }
     join.taken = true;
-    join.empty = join.size > 0;
+    join.empty = true;
 }
 
 /// The joins of detached tasks that are still running.
@@ -437,32 +438,49 @@ pub unsafe extern "C" fn tondo_rt_join_detach(join: *mut JoinObject) {
             // A detached task belongs to no `recover` but its own, and to
             // no deadline.
             if !j.task.is_null() {
-                let started_so = (*j.task).free.swap(true, Ordering::AcqRel);
+                (*j.task).free.store(true, Ordering::Release);
                 (*j.task).inherited.store(u64::MAX, Ordering::Release);
-                if !started_so {
-                    ending::detaches(j.task);
-                }
+                ending::detaches(&*j.task);
             }
         }
         unlock(&j.lock);
     }
 }
 
-/// When `main` returns: cancels the detached tasks still running and waits
-/// for their cleanup (11.11), including tasks they detach meanwhile. One after
-/// another, so that a cleanup still has the tasks that its own one detached.
+/// When `main` returns, or ends by its panic: cancels the detached tasks still
+/// running and waits for their cleanup (11.11), round after round (`ending`).
+/// One after another, so that a cleanup still has the tasks that its own one
+/// detached, unless the end hurries. `main`'s own task does it, in its turns, so
+/// that a replay has the same rounds.
 pub(super) fn end_detached() {
-    ending::returned();
+    let mut round = ending::begins();
     loop {
         let joins: Vec<usize> = {
             let detached = DETACHED.lock().unwrap_or_else(|e| e.into_inner());
-            for &join in detached.iter() {
+            if detached.is_empty() {
+                return;
+            }
+            // One listed here has its task: it is taken out before that goes.
+            let of = |&join: &usize| unsafe { ending::cancels(round, &*(*(join as *mut JoinObject)).task) };
+            let joins: Vec<usize> = detached.iter().copied().filter(of).collect();
+            if joins.is_empty() {
+                round = ending::goes_on(round);
+                continue;
+            }
+            for &join in &joins {
                 unsafe { (*(join as *mut JoinObject)).rc.fetch_add(1, Ordering::Relaxed) };
             }
-            detached.clone()
+            joins
         };
-        if joins.is_empty() {
-            return;
+        if ending::hurries() {
+            for &join in &joins {
+                let j = unsafe { &mut *(join as *mut JoinObject) };
+                lock(&j.lock);
+                if !j.done {
+                    unsafe { cancel_task(j.task) };
+                }
+                unlock(&j.lock);
+            }
         }
         for join in joins {
             unsafe {

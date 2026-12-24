@@ -1,0 +1,98 @@
+// A worker that starts itself again in its `defer` ends with the program, and
+// takes nothing from the tasks that have no part in it (language 11.11): the
+// cleanup of another starts a job, which starts its own, and a call back from a
+// thread of C detaches one, all while the first has long gone past what it may
+// start.
+import std.console
+import std.ffi
+import std.time
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+extern fn pthread_join(thread: UInt64, result: Pointer[Pointer[ffi.Void]?]?): ffi.CInt
+
+unsafe fn asks(_argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    let (said, saying) = channel[Unit](1)
+    spawn detached say(said)
+    if saying.receive() == none {
+        console.println("what a thread of C detached does not start")
+    }
+    none
+}
+
+fn say(said: Sender[Unit]) {
+    console.println("said for a thread of C")
+    said.send(())
+}
+
+fn throughC() {
+    unsafe {
+        let thread = ffi.allocate[UInt64](1)
+        _ = pthread_create(thread, none, asks, none)
+        _ = pthread_join(thread.read(), none)
+        ffi.free(thread)
+    }
+}
+
+fn worker(turn: Int, turns: Sender[Int]) {
+    let next = turns.copy()
+    turns.send(turn)
+    spawn detached worker(turn + 1, next)
+}
+
+fn send(part: Int): Int {
+    time.sleep(time.milliseconds(1))
+    part
+}
+
+fn flush() {
+    let parts = [1, 2, 3].map(part => spawn send(part)).wait()
+    console.println("sent {parts}")
+}
+
+fn tracer(ready: Sender[Unit], turns: Receiver[Int]) {
+    defer {
+        _ =
+            within time.minutes(10) {
+                for turn in turns {
+                    if turn >= 100 {
+                        break
+                    }
+                }
+                let job = spawn flush()
+                job.wait()
+                throughC()
+            }
+        console.println("the tracer is clean")
+    }
+    ready.send(())
+    time.sleep(time.hours(1))
+}
+
+fn starts(ready: Sender[Unit], turns: Sender[Int]) {
+    defer {
+        spawn detached worker(1, turns)
+    }
+    ready.send(())
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let (ready, readies) = channel[Unit](2)
+    let (turns, turning) = channel[Int](capacity: 1, discardWhenAbandoned: true)
+    spawn detached starts(ready.copy(), turns)
+    _ = readies.receive()
+    spawn detached tracer(ready, turning)
+    _ = readies.receive()
+    console.println("main returns")
+}
+
+// expect-stdout: main returns
+// expect-stdout: sent [1, 2, 3]
+// expect-stdout: said for a thread of C
+// expect-stdout: the tracer is clean

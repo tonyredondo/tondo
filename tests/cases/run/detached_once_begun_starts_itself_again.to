@@ -1,9 +1,8 @@
 // A worker that hands over: its `defer` starts the next one, waits until that
 // one runs and detaches it then, so that every one has begun when it is
-// detached. Once `main` returned (language 11.11) such a one is cancelled where
-// it is detached, and so is the next, detached by one that was; nothing that
-// this one starts begins, which ends the chain. Before, there was always one
-// more.
+// detached. The end (language 11.11) cannot leave out one that has begun: that
+// of the last round is cancelled and waited for as well, and from there on
+// nothing starts, which ends the chain. Before, there was always one more.
 import std.console
 import std.time
 
@@ -36,4 +35,5 @@ fn main() {
 // expect-stdout: main returns
 // expect-stdout: worker 2
 // expect-stdout: worker 3
-// expect-stdout: worker 4 does not begin
+// expect-stdout: worker 4
+// expect-stdout: worker 5 does not begin

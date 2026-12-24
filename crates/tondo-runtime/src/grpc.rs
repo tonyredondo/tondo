@@ -911,6 +911,35 @@ struct Slot {
     notify: tokio::sync::Notify,
 }
 
+/// The half of a slot that the task of the interceptors has: once it lets go of
+/// it, also without having run, as the program ends (language 11.11), nobody
+/// makes the call that the caller waits for.
+struct Giver(Arc<Slot>);
+
+impl Drop for Giver {
+    fn drop(&mut self) {
+        self.0.close(CANCELLED, || "the call was cancelled".into());
+    }
+}
+
+impl Slot {
+    /// No call comes: the caller's ends with `code`, if none was made.
+    fn close(&self, code: i64, message: impl FnOnce() -> String) {
+        let mut held = lock(&self.held);
+        if matches!(*held, Held::Waiting) {
+            *held = Held::Closed(code, message());
+        }
+        drop(held);
+        self.notify.notify_waiters();
+    }
+}
+
+/// The slot of an object that is one, or the half of one.
+fn slot<'a>(object: *mut NativeObject) -> Option<&'a Slot> {
+    let whole = native::get::<Arc<Slot>>(object);
+    whole.or_else(|| native::get::<Giver>(object).map(|giver| &giver.0)).map(|slot| &**slot)
+}
+
 #[derive(Default)]
 enum Held {
     #[default]
@@ -923,7 +952,14 @@ enum Held {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_grpc_slot() -> *mut NativeObject {
-    native::new(Slot::default())
+    native::new(Arc::new(Slot::default()))
+}
+
+/// The half of a slot for the task that makes its call.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_grpc_giver(object: *mut NativeObject) -> *mut NativeObject {
+    let Some(slot) = native::get::<Arc<Slot>>(object) else { return std::ptr::null_mut() };
+    native::new(Giver(slot.clone()))
 }
 
 /// `next`: makes the call, which the slot keeps for the caller in place of
@@ -937,7 +973,7 @@ pub unsafe extern "C" fn tondo_rt_grpc_open(
     message: *mut ArrayHeader,
     single: u8,
 ) -> *mut NativeObject {
-    let (Some(slot), Some(call)) = (native::get::<Slot>(slot), begin(channel, path, headers, message, single != 0))
+    let (Some(slot), Some(call)) = (self::slot(slot), begin(channel, path, headers, message, single != 0))
     else {
         return std::ptr::null_mut();
     };
@@ -989,7 +1025,7 @@ pub extern "C" fn tondo_rt_grpc_ended(
 /// with the status they closed the slot with.
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_grpc_take(object: *mut NativeObject) -> *mut NativeObject {
-    let Some(slot) = native::get::<Slot>(object) else { return std::ptr::null_mut() };
+    let Some(slot) = slot(object) else { return std::ptr::null_mut() };
     let taken = wait_for(async {
         loop {
             let notified = slot.notify.notified();
@@ -1014,13 +1050,8 @@ pub extern "C" fn tondo_rt_grpc_take(object: *mut NativeObject) -> *mut NativeOb
 /// `code` and `message`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_grpc_close(object: *mut NativeObject, code: i64, message: *const Str) {
-    if let Some(slot) = native::get::<Slot>(object) {
-        let mut held = lock(&slot.held);
-        if matches!(*held, Held::Waiting) {
-            *held = Held::Closed(code, text(message));
-        }
-        drop(held);
-        slot.notify.notify_waiters();
+    if let Some(slot) = slot(object) {
+        slot.close(code, || text(message));
     }
 }
 

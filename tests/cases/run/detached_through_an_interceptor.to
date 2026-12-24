@@ -1,7 +1,7 @@
 // A worker that starts the next one from an interceptor of a gRPC call that its
-// cleanup makes. The library runs the interceptors in a task that starts as
-// before the end, and what that one detaches is a link of the chain all the
-// same: the program ends (language 11.11).
+// cleanup makes, in the task that the library runs the interceptors in: the
+// program ends (language 11.11). In the last round that task does not start,
+// and the call ends rather than wait for it.
 import std.console
 import std.grpc
 import std.protobuf

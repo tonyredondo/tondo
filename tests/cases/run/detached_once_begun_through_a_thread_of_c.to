@@ -1,7 +1,6 @@
 // As detached_through_a_thread_of_c.to, but the call back from C waits until the
-// worker that it starts runs, and detaches it then: once such a one was detached
-// by one that was, nothing that a call from a thread of C starts begins, as it
-// may come from that one's cleanup.
+// worker that it starts runs, and detaches it then, as in
+// detached_once_begun_starts_itself_again.to.
 import std.console
 import std.ffi
 import std.time
@@ -59,4 +58,6 @@ fn main() {
 // expect-stdout: C calls for worker 3
 // expect-stdout: worker 3
 // expect-stdout: C calls for worker 4
-// expect-stdout: worker 4 does not begin
+// expect-stdout: worker 4
+// expect-stdout: C calls for worker 5
+// expect-stdout: worker 5 does not begin

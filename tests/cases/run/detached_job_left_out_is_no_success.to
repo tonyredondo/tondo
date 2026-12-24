@@ -1,0 +1,47 @@
+// The end leaves out, after its last round, the job that a cleanup starts and
+// waits for as well (language 11.11): here that of the fourth worker, which had
+// begun when it was detached. The wait does not go on as if the job had done its
+// work, though it gives nothing: it ends as one that was cut short.
+import std.console
+import std.time
+
+fn save(turn: Int) {
+    console.println("the work of {turn}")
+}
+
+fn worker(turn: Int, began: Sender[Unit]) {
+    defer {
+        _ =
+            within time.minutes(10) {
+                let (begun, begins) = channel[Unit](1)
+                let next = spawn worker(turn + 1, begun)
+                _ = begins.receive()
+                next.detach()
+            }
+    }
+    defer {
+        _ =
+            within time.minutes(10) {
+                let job = spawn save(turn)
+                job.wait()
+                console.println("worker {turn} saved")
+            }
+    }
+    began.send(())
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let (began, begins) = channel[Unit](1)
+    spawn detached worker(1, began)
+    _ = begins.receive()
+    console.println("main returns")
+}
+
+// expect-stdout: main returns
+// expect-stdout: the work of 1
+// expect-stdout: worker 1 saved
+// expect-stdout: the work of 2
+// expect-stdout: worker 2 saved
+// expect-stdout: the work of 3
+// expect-stdout: worker 3 saved

@@ -1,0 +1,53 @@
+// In the last round of the end a detached task does not start (language 11.11),
+// nor the one in which the library runs the interceptors of a gRPC call that
+// streams: the call ends as cancelled, and the cleanup that made it does not
+// wait for one that nobody makes.
+import std.console
+import std.grpc
+import std.protobuf
+import std.time
+
+pub type Line = {
+    @protobuf.Field(1)
+    text: String = ""
+}
+
+fn flush(link: grpc.Channel): String {
+    match link.clientStream[Line, Line]("/demo.Log/Write").finish() {
+        ok(reply) => reply.text
+        err(status) => "{status.code}: {status.message}"
+    }
+}
+
+fn worker(turn: Int, link: grpc.Channel, began: Sender[Unit]) {
+    let next = began.copy()
+    defer {
+        match within time.minutes(10) { flush(link) } {
+            ok(said) => console.println("worker {turn}, {said}")
+            err(_) => console.println("worker {turn}, nothing came")
+        }
+        spawn detached worker(turn + 1, link, next)
+    }
+    if turn == 1 {
+        began.send(())
+    }
+    time.sleep(time.hours(1))
+}
+
+fn main(): !grpc.Status {
+    let link =
+        grpc.connect("http://127.0.0.1:1")?.onCall(
+            (_, _) {
+                fail grpc.Status { code: grpc.Code.Aborted, message: "no call" }
+            },
+        )
+    let (began, begins) = channel[Unit](1)
+    spawn detached worker(1, link, began)
+    _ = begins.receive()
+    console.println("main returns")
+}
+
+// expect-stdout: main returns
+// expect-stdout: worker 1, Aborted: no call
+// expect-stdout: worker 2, Aborted: no call
+// expect-stdout: worker 3, Cancelled: the call was cancelled

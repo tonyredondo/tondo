@@ -1,8 +1,8 @@
 // A panic ends the program while a detached worker that starts itself again in
 // its `defer` gives up requests, whose cleanup enters a `within` (language
-// 11.11): the one that starts then starts cancelled, the next not at all, and
-// what their cleanups enter gives the end no time. Before, each request put the
-// end off by five seconds, for good.
+// 11.11): those that start then work until the end comes round to them, the
+// fourth does not start, and what their cleanups enter gives the end no time.
+// Before, each request put the end off by five seconds, for good.
 import std.console
 import std.time
 
@@ -53,3 +53,5 @@ fn main() {
 // expect-stdout: worker 1 ends
 // expect-stdout: worker 2 starts
 // expect-stdout: worker 2 ends
+// expect-stdout: worker 3 starts
+// expect-stdout: worker 3 ends

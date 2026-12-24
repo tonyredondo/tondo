@@ -1,8 +1,6 @@
 // As in detached_starts_itself_again.to, where a job of the cleanup detaches
-// the next worker: that job runs, as the cleanup waits for it, and what it
-// detaches starts cancelled, or not at all if the cleanup is one of a worker
-// that did. No other chain runs beside it: once one that has begun may start
-// nothing more, neither may the jobs of this one's workers.
+// the next worker (language 11.11): a job runs whenever it starts, as the
+// cleanup waits for it, and what it detaches in the last round does not.
 import std.console
 import std.time
 
@@ -36,3 +34,5 @@ fn main() {
 // expect-stdout: a job starts worker 2
 // expect-stdout: worker 2
 // expect-stdout: a job starts worker 3
+// expect-stdout: worker 3
+// expect-stdout: a job starts worker 4

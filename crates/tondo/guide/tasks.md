@@ -331,12 +331,15 @@ whole, also while it waits for a task it cancelled, as in
 `within time.seconds(30) { job.cancel() }`; what is left of the cleanups
 then has five seconds more. A job that a cleanup starts then has that
 cleanup's time, whatever its own `within`s say: put the `within` around the
-wait for it. A `spawn detached` there starts cancelled, and does only what
-needs no wait and its `defer`s, and so does a job that `detach()` lets go
-there; one that it starts in turn does not start, so a worker that starts
-itself again in its `defer` ends with the program, or once `main` returns.
-What a detached task feeds, as `fs.watch` or `Terminal.keys`, is of no use to
-a cleanup then. A second signal ends the program at once.
+wait for it. A second signal ends the program at once.
+
+What starts while a program cleans up, once `main` returned or after a panic
+or a signal, works as any other task: a cleanup can make a request, or
+`spawn detached` what it needs. Once the tasks that there were have ended,
+those are cancelled and waited for in turn, and so once more; a task detached
+in that last round does not start. So a worker that starts itself again in its
+`defer` ends with the program. Do not have a cleanup wait for such a chain to
+end: it goes on while the cleanup does.
 
 The end of the program cancels every task, also one that a cleanup waits
 for. A task cut short so has no value to give, and a wait for it ends that

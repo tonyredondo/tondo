@@ -114,7 +114,8 @@ impl Tasks {
     }
 }
 
-pub(super) fn register(task: *mut Task) {
+/// `task` is alive from here on, `detached` from its start or not.
+pub(super) fn register(task: *mut Task, detached: bool) {
     let mut shard = TASKS[unsafe { (*task).shard } as usize].0.lock().unwrap_or_else(|e| e.into_inner());
     let slot = match shard.free.pop() {
         Some(slot) => {
@@ -127,6 +128,7 @@ pub(super) fn register(task: *mut Task) {
         }
     };
     unsafe { (*task).slot = slot };
+    ending::starts(unsafe { &*task }, detached);
 }
 
 pub(super) fn unregister(task: *mut Task) {

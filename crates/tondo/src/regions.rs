@@ -4095,6 +4095,7 @@ const OBJECTS_ON_THE_HEAP: &[&str] = &[
     "tondo_rt_grpc_channel",
     "tondo_rt_grpc_frames",
     "tondo_rt_grpc_frames_of",
+    "tondo_rt_grpc_giver",
     "tondo_rt_grpc_open",
     "tondo_rt_grpc_signal",
     "tondo_rt_grpc_slot",

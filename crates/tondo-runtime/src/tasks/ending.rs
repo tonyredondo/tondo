@@ -27,6 +27,29 @@ pub(super) static ENDING: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// `EPOCH`, or 0.
 static CANCELLED_AT: AtomicU64 = AtomicU64::new(0);
 
+/// How far the end is, which a task copies as it starts (`Task::late`): its
+/// round, 0 until it begins, and `NO_TIME`.
+///
+/// The end goes by rounds (language 11.11). The first cancels the tasks there
+/// were when it began and waits for them, and meanwhile whatever starts works
+/// as any other: the cleanups there may need it. Each of the next does the same
+/// with those that started in the one before. So a task needs no mark of who
+/// started it, which a call from C has not, and a round ends, as its tasks are
+/// counted before it cancels them.
+static END: AtomicU8 = AtomicU8::new(0);
+const ROUND: u8 = 7;
+/// In this round a task that starts detached does not run: where each starts
+/// the next there would always be one more.
+const LAST: u8 = 3;
+/// After it nothing runs that starts, for what is left: jobs of the last round
+/// that had begun when they were detached, which start the next as well.
+const NONE: u8 = LAST + 1;
+/// The task does not run its body.
+pub(super) const NEVER: u8 = 0x40;
+/// A panic or a signal had cancelled the tasks there were: what this one's
+/// cleanups enter gives the end no time.
+pub(super) const NO_TIME: u8 = 0x80;
+
 /// Every task ran its cleanups. What is left is the end of any program, which
 /// waits for whoever reads its output, and which nothing cuts.
 static CLEANED: AtomicBool = AtomicBool::new(false);
@@ -42,146 +65,81 @@ pub(super) fn cleaned_by(from: Instant) -> Instant {
     (from + PANIC_GRACE).max(cancelled).max(graces::last())
 }
 
-/// Set as the tasks there are are about to be cancelled, for one that starts
-/// from then on, which nobody would cancel: why they are, or 0.
-static CANCELS: AtomicU8 = AtomicU8::new(0);
-/// `main` returned: the detached tasks are cancelled in turn, each once the
-/// one before has cleaned up. Those that there were by then work as before
-/// until theirs (`works`).
-pub(super) const RETURNED: u8 = 1;
-/// A library's runtime stops: every task is cancelled, and it waits for all.
-pub(super) const STOPS: u8 = 2;
-/// A panic or a signal ends the program: the cleanups have a time.
-const ENDED: u8 = 3;
-
-/// How a task stands to that, in the bits of `Task::late`: its cleanups give
-/// the end no time (`graces::say`), as it started once the others had theirs.
-pub(super) const NO_TIME: u8 = 1;
-/// Detached since, or started by one so: what it detaches does not start.
-const LOOSE: u8 = 2;
-/// Detached by one that is `LOOSE`: it does not start, or if it had, nothing
-/// that it starts from then on does.
-pub(super) const NEVER: u8 = 4;
-/// Started since: what it detaches starts cancelled.
-const LATE: u8 = 8;
-/// What it detaches next is the library's (`tondo_rt_tasks_helps`).
-const HELPED: u8 = 16;
-
-/// The marks that tasks which have begun have by now, `LOOSE` and `NEVER`. A
-/// call from a thread of C has them all: it has no parent, and may come from
-/// the cleanup of any of those tasks, which would go on for good through it.
-static MARKS: AtomicU8 = AtomicU8::new(0);
-
-/// `main` returned: whoever is cancelled from here on reads it (`starts`).
-pub(super) fn returned() {
-    CANCELS.fetch_max(RETURNED, Ordering::SeqCst);
-}
-
-/// `cancels` every task there is; those that start from then on read it
-/// (`starts`). Meanwhile none goes on from detaching another, which takes this
-/// lock: one not cancelled yet would lose what it detaches, and go on without
-/// it.
-pub(super) fn cancels_all(why: u8, cancels: unsafe fn(*mut Task)) {
-    let _detaches = DETACHED.lock().unwrap_or_else(|e| e.into_inner());
-    CANCELS.fetch_max(why, Ordering::SeqCst);
-    let me = current();
-    for task in tasks().in_start_order() {
-        if task != me {
-            unsafe { cancels(task) };
-        }
-    }
-}
-
-/// The library detaches a task next whose work ends with what the running one
-/// gives it: a cleanup may need it, so it starts as before the end.
-#[unsafe(no_mangle)]
-pub extern "C" fn tondo_rt_tasks_helps() {
-    if CANCELS.load(Ordering::SeqCst) != 0
-        && let Some(task) = unsafe { current().as_ref() }
-    {
-        task.late.fetch_or(HELPED, Ordering::SeqCst);
-    }
-}
-
-/// A library's runtime has ended: a call starts it again.
-pub(super) fn cancels_none() {
-    CANCELS.store(0, Ordering::SeqCst);
-    MARKS.store(0, Ordering::SeqCst);
-}
-
-/// `parent` starts `task`, which is already among the tasks alive: if the end
-/// did not find it there, it reads here that the end cancels them.
+/// `task` starts, and is among those alive from here on. Called with the lock
+/// of its shard held: the end that cancels every task has all of them, so it
+/// either finds this one or is read here.
 #[inline]
-pub(super) fn starts(task: *mut Task, parent: *mut Task, detached: bool) {
-    let cancels = CANCELS.load(Ordering::SeqCst);
-    if cancels != 0 {
-        starts_late(unsafe { &*task }, parent, detached, cancels);
+pub(super) fn starts(task: &Task, detached: bool) {
+    let end = END.load(Ordering::SeqCst);
+    if end != 0 {
+        starts_late(task, detached, end);
     }
 }
 
 #[cold]
 #[inline(never)]
-fn starts_late(task: &Task, parent: *mut Task, detached: bool, cancels: u8) {
-    let time = if cancels == ENDED { NO_TIME } else { 0 };
-    let helped = |parent: &Task| parent.late.fetch_and(!HELPED, Ordering::SeqCst) & HELPED != 0;
-    if unsafe { parent.as_ref() }.is_some_and(helped) {
-        // It always starts, as its caller waits for it, but in a chain what
-        // it detaches does not.
-        let chain = if marks(parent) != 0 { LOOSE } else { 0 };
-        task.late.fetch_or(LATE | time | chain, Ordering::SeqCst);
+fn starts_late(task: &Task, detached: bool, end: u8) {
+    let round = end & ROUND;
+    // A call from C, which has no join, always runs, as C waits for it.
+    let never = !task.join.is_null() && (round >= NONE || detached && round == LAST);
+    task.late.store(end | if never { NEVER } else { 0 }, Ordering::SeqCst);
+}
+
+/// `task`, which started before, is detached now: in the last round it does not
+/// run either, unless it had begun.
+pub(super) fn detaches(task: &Task) {
+    if END.load(Ordering::SeqCst) & ROUND >= LAST {
+        task.late.fetch_or(NEVER, Ordering::SeqCst);
+    }
+}
+
+/// `main` returned, or its panic ends the program: the first round begins, if a
+/// signal or another's panic did not begin it. Gives the round.
+pub(super) fn begins() -> u8 {
+    let first = |end| (end & ROUND == 0).then_some(end + 1);
+    let _ = END.fetch_update(Ordering::SeqCst, Ordering::SeqCst, first);
+    END.load(Ordering::SeqCst) & ROUND
+}
+
+/// The round after `round`, whose tasks have ended.
+pub(super) fn goes_on(round: u8) -> u8 {
+    if round < NONE {
+        END.fetch_add(1, Ordering::SeqCst);
+    }
+    NONE.min(round + 1)
+}
+
+/// Whether `round` cancels `task`: it started before it.
+pub(super) fn cancels(round: u8, task: &Task) -> bool {
+    round == NONE || task.late.load(Ordering::SeqCst) & ROUND < round
+}
+
+/// Whether a panic or a signal ends the program, which has then so long: the
+/// tasks of a round are cancelled at once, and not one after another.
+pub(super) fn hurries() -> bool {
+    END.load(Ordering::SeqCst) & NO_TIME != 0
+}
+
+/// The runtime of a library stops: begins the next round once the tasks of the
+/// one before have ended. Asked again until no task is left.
+pub(super) fn library_stops() {
+    let all = tasks();
+    let round = END.load(Ordering::SeqCst) & ROUND;
+    let of = |task: *mut Task, round: u8| cancels(round, unsafe { &*task });
+    if round == NONE || all.iter().any(|&task| of(task as *mut Task, round)) {
         return;
     }
-    task.late.fetch_or(LATE | time | marks(parent), Ordering::SeqCst);
-    if detached && !works(parent, cancels) {
-        goes_loose(task, parent, false);
+    let round = goes_on(round);
+    for task in all.in_start_order() {
+        if of(task, round) {
+            unsafe { cancel_always(task) };
+        }
     }
 }
 
-/// Whether `parent` works as before `main` returned, its turn to be cancelled
-/// yet to come: so will come that of what it detaches. Only one that there was
-/// by then does: workers that hand over to the next and end, each before its
-/// turn, would keep the end for good.
-fn works(parent: *mut Task, cancels: u8) -> bool {
-    let parent = unsafe { parent.as_ref() };
-    let before = |parent: &Task| !parent.cancelled.load(Ordering::SeqCst) && parent.late.load(Ordering::SeqCst) == 0;
-    cancels == RETURNED && parent.is_some_and(before)
-}
-
-/// What a task has from `parent`, which starts it, or from C. One started
-/// since may be the next link of a chain already, though who started it has
-/// yet to detach it: once a link that has begun is `NEVER`, so is what it
-/// starts.
-fn marks(parent: *mut Task) -> u8 {
-    let all = MARKS.load(Ordering::SeqCst);
-    let Some(parent) = (unsafe { parent.as_ref() }) else { return all };
-    let late = parent.late.load(Ordering::SeqCst);
-    let chain = if late & LATE != 0 { all & NEVER } else { 0 };
-    late & (LOOSE | NEVER) | chain
-}
-
-/// `parent` detaches `task`, which may have `begun`, once it was cancelled: the
-/// other is cancelled too, and what it detaches, or a task that it starts
-/// does, does not start (11.11): a worker that starts itself again in its
-/// `defer` would keep the end for good.
-fn goes_loose(task: &Task, parent: *mut Task, begun: bool) {
-    let late = if marks(parent) != 0 { LOOSE | NEVER } else { LOOSE };
-    // One that never starts calls nothing.
-    if begun || late & NEVER == 0 {
-        MARKS.fetch_or(late, Ordering::SeqCst);
-    }
-    task.late.fetch_or(late, Ordering::SeqCst);
-    if !task.cancelled.load(Ordering::SeqCst) {
-        unsafe { cancel_task(std::ptr::from_ref(task).cast_mut()) };
-    }
-}
-
-/// The running task detaches `task`, which it started before, and which may
-/// have begun: from here on it is as one that started detached.
-pub(super) fn detaches(task: *mut Task) {
-    let cancels = CANCELS.load(Ordering::SeqCst);
-    if cancels != 0 && !works(current(), cancels) {
-        goes_loose(unsafe { &*task }, current(), true);
-    }
+/// The runtime of a library has stopped: the next call starts it again.
+pub(super) fn library_stopped() {
+    END.store(0, Ordering::SeqCst);
 }
 
 /// Waits at a `pace` until `by`, asked again each time, as a `within` may end
@@ -221,13 +179,20 @@ pub(crate) fn end_all(status: i32) -> ! {
         let join = (*me).join;
         if (*me).main {
             MAIN_STATUS.store(status as usize, Ordering::SeqCst);
+            end_detached();
         } else if !(*me).foreign.is_null() {
             // The thread of C that waits for the callback goes on.
             (*(*me).foreign).end();
             // Its thread may be working for it, and sleep.
             wake_every_sleeper(queue());
         } else if !join.is_null() {
-            join::gives_nothing(&mut *join);
+            // Its join completes without a result, so whoever waits for
+            // it goes on and nothing releases what it never made.
+            if !(*join).result.is_null() {
+                std::ptr::write_bytes((*join).result, 0, (*join).size);
+            }
+            (*join).taken = true;
+            (*join).empty = (*join).size > 0;
             give_places(&mut *me);
             if complete(join) {
                 DETACHED.lock().unwrap_or_else(|e| e.into_inner()).retain(|&j| j != join as usize);
@@ -404,7 +369,16 @@ pub(crate) fn end_others(status: i32) {
 /// The program ends with `status`: `cancels` every task but the running one.
 fn end_with(status: i32, cancels: unsafe fn(*mut Task)) {
     let _ = ENDING.compare_exchange(usize::MAX, status as usize, Ordering::SeqCst, Ordering::SeqCst);
-    cancels_all(ENDED, cancels);
+    let me = current();
+    let all = tasks();
+    // With the lock of every shard held (`starts`).
+    begins();
+    END.fetch_or(NO_TIME, Ordering::SeqCst);
+    for task in all.in_start_order() {
+        if task != me {
+            unsafe { cancels(task) };
+        }
+    }
 }
 
 /// The time of the cleanups runs, if it did not yet, and the program cancels

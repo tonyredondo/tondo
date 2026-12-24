@@ -1,8 +1,8 @@
 // A worker that starts itself again in its `defer` through a thread of C, whose
-// call back has no parent (language 11.11, 23.10): once a task detached after
-// `main` returned has begun, what such a call detaches does not start. Before,
-// there was always one more.
-// detached_once_begun_through_a_thread_of_c.to hands over to one that runs.
+// call back has no parent (language 11.11, 23.10): what it starts is of the
+// round that the end is in, as what any other task starts. Before, there was
+// always one more. detached_once_begun_through_a_thread_of_c.to hands over to
+// one that runs.
 import std.console
 import std.ffi
 import std.time
@@ -56,3 +56,5 @@ fn main() {
 // expect-stdout: C calls for worker 2
 // expect-stdout: worker 2
 // expect-stdout: C calls for worker 3
+// expect-stdout: worker 3
+// expect-stdout: C calls for worker 4

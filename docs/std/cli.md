@@ -1357,8 +1357,7 @@ The keys pressed from now on: arrows, Enter and the rest as their own
 variants, a key with Ctrl or Alt as one with that letter, and a lone
 Escape told from the start of a sequence by the pause after it. While a
 question of this module asks, the keys are its own. The channel closes
-when the terminal is given back, and at once for a cleanup that calls this
-as the program ends: a question, as `choose`, has its keys there.
+when the terminal is given back.
 
 ### Key
 

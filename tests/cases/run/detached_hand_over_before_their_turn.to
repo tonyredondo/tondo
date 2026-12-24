@@ -1,49 +1,47 @@
-// A worker that starts the next one and ends, before its turn to be cancelled
-// comes, as `main`, which returned, waits for the cleanup of another task
-// (language 11.11): the first works as before, as it was there when `main`
-// returned, and so does the one that it starts, but what that one starts, which
-// was not, starts cancelled, and its own next one does not start. Were each to
-// work until its turn, none would ever be cancelled.
+// Workers that start the next one and end, as fast as they can, while `main`,
+// which returned, waits for the cleanup of another task (language 11.11). They
+// work as before for as long as it takes, thousands of them, as that cleanup may
+// need them: here it waits for one far down the line. Once it is over the end
+// goes on, though there is always one more, and none of them has a turn to be
+// cancelled in.
 import std.console
-import std.tasks
 import std.time
 
-fn first(ready: Sender[Unit], go: Sender[Unit], gone: Receiver[Unit]) {
+fn first(ready: Sender[Unit], go: Sender[Unit], far: Receiver[Int]) {
     defer {
         go.send(())
-        // Closed once no worker is left with its sender.
-        match within time.minutes(10) { gone.receive() } {
-            ok(_) => console.println("no worker is left")
-            err(_) => console.println("there is always one more")
+        match within time.minutes(10) { far.receive() } {
+            ok(turn) => console.println("worker {turn ?? 0} works")
+            err(_) => console.println("the workers stopped")
         }
     }
     ready.send(())
     time.sleep(time.hours(1))
 }
 
-fn worker(turn: Int, held: Sender[Unit]) {
-    console.println("worker {turn}, cancelled: {tasks.cancelled()}")
-    spawn detached worker(turn + 1, held)
+fn worker(turn: Int, far: Sender[Int]) {
+    if turn == 1000 {
+        far.send(turn)
+    }
+    spawn detached worker(turn + 1, far)
 }
 
-fn waits(ready: Sender[Unit], goes: Receiver[Unit], held: Sender[Unit]) {
+fn waits(ready: Sender[Unit], goes: Receiver[Unit], far: Sender[Int]) {
     ready.send(())
     _ = goes.receive()
-    spawn detached worker(1, held)
+    spawn detached worker(1, far)
 }
 
 fn main() {
     let (ready, readies) = channel[Unit](2)
     let (go, goes) = channel[Unit](1)
-    let (held, gone) = channel[Unit](1)
-    spawn detached first(ready.copy(), go, gone)
+    let (far, fars) = channel[Int](1)
+    spawn detached first(ready.copy(), go, fars)
     _ = readies.receive()
-    spawn detached waits(ready, goes, held)
+    spawn detached waits(ready, goes, far)
     _ = readies.receive()
     console.println("main returns")
 }
 
 // expect-stdout: main returns
-// expect-stdout: worker 1, cancelled: false
-// expect-stdout: worker 2, cancelled: true
-// expect-stdout: no worker is left
+// expect-stdout: worker 1000 works

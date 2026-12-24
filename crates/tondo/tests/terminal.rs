@@ -507,9 +507,8 @@ fn a_choice_with_search_shows_what_matches_what_is_typed() {
     assert_eq!(terminal.status(), 0);
 }
 
-/// A cleanup that asks, once `main` returned, has the answer that is typed.
-/// The task that read the keys was detached: started then, it started
-/// cancelled, and the question had its first option as if it was chosen.
+/// A cleanup that asks, once `main` returned, has the answer that is typed: the
+/// task that reads the keys, which starts then, works while the cleanup does.
 #[test]
 fn a_choice_as_the_program_ends_waits_for_the_keys() {
     let mut terminal = Terminal::start("leaving", false);

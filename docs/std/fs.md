@@ -375,8 +375,7 @@ pub fn watch(
 Watches the paths, with all that their directories hold, and sends their
 changes in batches: once `settle` (100 ms without it) passes with no
 other change, each path that changed once, sorted. Watching ends when no
-copy of the receiver is left; a cleanup that starts it as the program ends
-gets no change.
+copy of the receiver is left.
 
 #### disk
 

@@ -1,8 +1,8 @@
 // As detached_once_begun_starts_itself_again.to, where each worker keeps the
 // next one started: its `defer` tells that one to work, waits until it has
-// started its own and detaches it then. When a worker is detached so, the next
-// link is there already, before anything says that it is one: once a link that
-// has begun may start nothing more, neither may what started since the end.
+// started its own and detaches it then. There are then two more workers at each
+// round of the end, and still an end (language 11.11): the last ones find none
+// to tell.
 import std.console
 import std.time
 
@@ -37,3 +37,7 @@ fn main() {
 // expect-stdout: worker 2
 // expect-stdout: worker 3
 // expect-stdout: worker 4
+// expect-stdout: worker 5
+// expect-stdout: worker 6
+// expect-stdout: worker 7
+// expect-stdout: worker 8

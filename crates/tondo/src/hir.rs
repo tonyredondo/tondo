@@ -2012,7 +2012,6 @@ pub const NATIVES: &[Native] = {
         // `std.internal.tasks`: the runtime's limits, for `std.tasks`.
         tasks("limit", &[Int], Object, "tondo_rt_tasks_limit"),
         tasks("cancelled", &[], Bool, "tondo_rt_tasks_cancelled"),
-        tasks("helps", &[], Unit, "tondo_rt_tasks_helps"),
         env("cores", &[], Int, "tondo_rt_env_cores"),
         env("user", &[], Strings, "tondo_rt_env_user"),
         env("system", &[], Strings, "tondo_rt_env_system"),
@@ -2329,6 +2328,7 @@ pub const NATIVES: &[Native] = {
         grpc("channelError", &[Object], String, "tondo_rt_grpc_channel_error"),
         grpc("start", &[Object, String, Strings, Bytes, Bool], Object, "tondo_rt_grpc_start"),
         grpc("slot", &[], Object, "tondo_rt_grpc_slot"),
+        grpc("giver", &[Object], Object, "tondo_rt_grpc_giver"),
         grpc("open", &[Object, Object, String, Strings, Bytes, Bool], Object, "tondo_rt_grpc_open"),
         grpc("ended", &[Object], Strings, "tondo_rt_grpc_ended"),
         grpc("take", &[Object], Object, "tondo_rt_grpc_take"),

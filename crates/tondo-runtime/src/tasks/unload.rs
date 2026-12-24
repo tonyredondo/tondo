@@ -35,11 +35,12 @@ pub(crate) fn stop_runtime() {
         std::thread::sleep(Duration::from_millis(1));
     }
     // Each task stops at its next wait, as a cancelled one does.
-    ending::cancels_all(ending::STOPS, cancel_always);
+    ending::library_stops();
     // And the processes they started end, as when a program ends.
     crate::process::cancel_live();
     while live_tasks() > 0 {
         std::thread::sleep(Duration::from_millis(1));
+        ending::library_stops();
     }
     // The turns of the host's futures end first: one let in polls what it
     // took and gives the pool what it let go of before it leaves, and none
@@ -99,7 +100,7 @@ pub(crate) fn stop_runtime() {
     give_back_kept();
     graces::give_back();
     // As before the first call.
-    ending::cancels_none();
+    ending::library_stopped();
     MONITOR.clear();
     WATCHER.clear();
     MONITOR_ASLEEP.store(false, Ordering::SeqCst);

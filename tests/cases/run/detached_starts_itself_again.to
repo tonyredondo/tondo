@@ -1,10 +1,9 @@
 // A detached worker that starts itself again in its `defer`, as one that is
 // kept alive does, does not keep the program once `main` returns (language
-// 11.11): the one that starts then starts cancelled, does what needs no wait
-// and its cleanups, and the one that it detaches does not start. Before, there
-// was always one more, for good.
+// 11.11): the end cancels the tasks there are and waits for them, then those
+// that started meanwhile, and once more those that started then, whose next
+// does not start. Before, there was always one more, for good.
 import std.console
-import std.tasks
 import std.time
 
 fn worker(turn: Int, started: Sender[Unit]) {
@@ -13,7 +12,7 @@ fn worker(turn: Int, started: Sender[Unit]) {
         console.println("worker {turn} ends")
         spawn detached worker(turn + 1, again)
     }
-    console.println("worker {turn} starts, cancelled: {tasks.cancelled()}")
+    console.println("worker {turn} starts")
     if turn == 1 {
         started.send(())
     }
@@ -27,8 +26,10 @@ fn main() {
     console.println("main returns")
 }
 
-// expect-stdout: worker 1 starts, cancelled: false
+// expect-stdout: worker 1 starts
 // expect-stdout: main returns
 // expect-stdout: worker 1 ends
-// expect-stdout: worker 2 starts, cancelled: true
+// expect-stdout: worker 2 starts
 // expect-stdout: worker 2 ends
+// expect-stdout: worker 3 starts
+// expect-stdout: worker 3 ends

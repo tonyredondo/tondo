@@ -1,7 +1,7 @@
 // While `main`, which returned, waits for the cleanup of one detached task,
 // another whose turn to be cancelled has not come works as before (language
-// 11.11): the helpers that it detaches answer it. They started cancelled, as
-// what a cancelled task detaches does, and it lost every answer.
+// 11.11), and so do the helpers that it detaches, and those that these detach:
+// a helper that started cancelled, or not at all, would leave it with no answer.
 import std.console
 import std.time
 
@@ -18,8 +18,12 @@ fn first(ready: Sender[Unit], ask: Sender[Unit], answered: Receiver[Int]) {
 }
 
 fn double(n: Int, reply: Sender[Int]) {
+    spawn detached answer(2 * n, reply)
+}
+
+fn answer(twice: Int, reply: Sender[Int]) {
     time.sleep(time.milliseconds(1))
-    reply.send(2 * n)
+    reply.send(twice)
 }
 
 fn second(ready: Sender[Unit], asks: Receiver[Unit], answered: Sender[Int]) {

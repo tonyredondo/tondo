@@ -1,8 +1,8 @@
 // A cleanup that runs once `main` returned makes a gRPC call that streams, over
 // a channel whose interceptor waits, as one that asks for a token does. The
-// library runs the interceptors in a detached task of their own, which starts
-// as before the end: cancelled, as those a cleanup detaches (language 11.11),
-// it would make no call, and the cleanup would wait for it.
+// library runs the interceptors in a detached task of their own, which works as
+// any that starts while the cleanup runs (language 11.11): cancelled, it would
+// make no call, and the cleanup would wait for it.
 import std.console
 import std.grpc
 import std.protobuf
