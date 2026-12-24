@@ -46,6 +46,17 @@ struct Flow {
     moved: HashMap<Origin, Moved>,
 }
 
+/// Whether an expression reads a value where it is, rather than make one.
+fn in_place(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Local(_) | ExprKind::RefValue(_) => true,
+        ExprKind::Field(base, _) | ExprKind::Retype(base) | ExprKind::Index(base, _) | ExprKind::Slice(base, _) => {
+            in_place(base)
+        }
+        _ => false,
+    }
+}
+
 /// The state after two paths join; `None` is a path that does not continue.
 fn merge(a: Option<Flow>, b: Option<Flow>) -> Option<Flow> {
     match (a, b) {
@@ -798,8 +809,9 @@ impl Checker<'_> {
             // A boxed value moves into the box; a box is only read.
             ExprKind::Reflect(op, _, values) => self.all(values, flow, *op == crate::hir::ReflectOp::Box),
             ExprKind::Select(arms, otherwise) => {
-                // Every operation is evaluated first; each arm then takes
-                // what its own operation takes.
+                // The operands of every arm run first; each operation then
+                // takes the bindings it is given, where the others are still
+                // in place, and only what won moves.
                 let mut flow = flow;
                 for arm in arms {
                     for operand in Self::operands(&arm.operation) {
@@ -809,15 +821,16 @@ impl Checker<'_> {
                 let mut out = None;
                 for arm in arms {
                     let mut arm_flow = flow.clone();
-                    if let ExprKind::TaskOp(op, operands) = &arm.operation.kind {
-                        self.quiet = true;
-                        let taken = operands
-                            .iter()
-                            .enumerate()
-                            .filter(|&(i, _)| op.takes(i))
-                            .try_fold(arm_flow, |flow, (_, operand)| self.consume(operand, flow));
-                        self.quiet = false;
-                        arm_flow = taken?;
+                    let takes = |i| matches!(&arm.operation.kind, ExprKind::TaskOp(op, _) if op.takes(i));
+                    for (i, operand) in Self::operands(&arm.operation).iter().enumerate() {
+                        if takes(i) && !self.types.is_copy(operand.ty) && in_place(operand) {
+                            self.quiet = true;
+                            let taken = self.consume(operand, arm_flow);
+                            self.quiet = false;
+                            arm_flow = taken?;
+                        } else {
+                            self.still_there(operand, &arm_flow);
+                        }
                     }
                     if let Some(pattern) = &arm.pattern {
                         self.bind(pattern, &mut arm_flow);

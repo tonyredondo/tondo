@@ -1,0 +1,104 @@
+// What a `select` sends may be the value of a call, or of any expression,
+// that takes a value which is not `Copy`: the operands run once, before any
+// operation, and the call has it whether the send wins or not (11.14).
+import std.console
+
+type Own = {
+    name: String
+    out: Sender[Int]
+}
+
+fn label(own: Own): String {
+    own.name
+}
+
+fn same(own: Own): Own {
+    own
+}
+
+fn last(own: Own): Int {
+    own.name.length() - 1
+}
+
+fn make(name: String): (Own, Receiver[Int]) {
+    let (out, inbox) = channel[Int]()
+    (Own { name: "{name} of a length", out }, inbox)
+}
+
+fn wins(first: Bool) {
+    let (names, inbox) = channel[String](capacity: 1)
+    let (owns, owned) = channel[Own](capacity: 1)
+    let (own, closed) = make("one")
+    select {
+        names.send(label(own)) => console.println("sent {inbox.receive()} {closed.isClosed()}")
+    }
+    let (next, open) = make("two")
+    select {
+        owns.send(same(next)) => console.println("sent an owner {open.isClosed()}")
+    }
+    _ = owned.receive()
+    console.println("received {open.isClosed()}")
+    let (a, atA) = make("a")
+    let (b, atB) = make("b")
+    select {
+        owns.send(if first { a } else { b }) => console.println("sent one of two")
+    }
+    match owned.receive() {
+        some(sent) => console.println("{sent.name} {atA.isClosed()} {atB.isClosed()}")
+        none => console.println("none")
+    }
+}
+
+fn loses() {
+    let (names, _inbox) = channel[String](capacity: 1)
+    let (owns, owned) = channel[Own](capacity: 1)
+    names.send("full")
+    let (own, closed) = make("lost")
+    select {
+        names.send(label(own)) => console.println("sent")
+        else => console.println("lost {closed.isClosed()}")
+    }
+    let (kept, open) = make("full")
+    owns.send(kept)
+    let (next, late) = make("lost")
+    select {
+        owns.send(same(next)) => console.println("sent")
+        else => console.println("full {open.isClosed()}")
+    }
+    console.println("after {late.isClosed()}")
+    _ = owned
+}
+
+// An arm reads a part, and a later one takes the whole.
+fn together() {
+    let (names, inbox) = channel[String](capacity: 1)
+    let (full, _held) = channel[Int](capacity: 1)
+    full.send(1)
+    let (own, closed) = make("part")
+    select {
+        names.send(own.name) => console.println("sent {inbox.receive()} {closed.isClosed()}")
+        full.send(last(own)) => console.println("no")
+    }
+}
+
+fn main() {
+    wins(true)
+    wins(false)
+    loses()
+    together()
+}
+
+// expect-stdout: sent some(one of a length) true
+// expect-stdout: sent an owner false
+// expect-stdout: received true
+// expect-stdout: sent one of two
+// expect-stdout: a of a length false false
+// expect-stdout: sent some(one of a length) true
+// expect-stdout: sent an owner false
+// expect-stdout: received true
+// expect-stdout: sent one of two
+// expect-stdout: b of a length false false
+// expect-stdout: lost true
+// expect-stdout: full false
+// expect-stdout: after true
+// expect-stdout: sent some(part of a length) true

@@ -1,0 +1,64 @@
+// The operands of every arm of a `select` run before any operation, which
+// then needs what it reads in place still there.
+type Own = {
+    name: String
+    out: Sender[Int]
+}
+
+fn size(own: Own): Int {
+    own.name.length()
+}
+
+fn label(own: Own): String {
+    own.name
+}
+
+fn receiver(own: Own) {
+    select {
+        own.out.send(size(own)) => {}
+    }
+}
+
+fn laterArm(own: Own, other: Sender[Int]) {
+    select {
+        own.out.send(1) => {}
+        other.send(size(own)) => {}
+    }
+}
+
+fn earlierArm(own: Own, names: Sender[String], sizes: Sender[Int]) {
+    select {
+        sizes.send(size(own)) => {}
+        names.send(own.name) => {}
+    }
+}
+
+fn valueSent(own: Own, owns: Sender[Own], sizes: Sender[Int]) {
+    select {
+        owns.send(own) => {}
+        sizes.send(size(own)) => {}
+    }
+}
+
+fn afterwards(own: Own, names: Sender[String]): String {
+    select {
+        names.send(label(own)) => {}
+        else => {}
+    }
+    own.name
+}
+
+fn part(own: Own, outs: Sender[Sender[Int]]) {
+    select {
+        outs.send(own.out) => {}
+    }
+}
+
+fn main() {}
+
+// expect-error: E1401 `own` was moved before this use
+// expect-error: E1401 `own` was moved before this use
+// expect-error: E1401 `own` was moved before this use
+// expect-error: E1401 `own` was moved before this use
+// expect-error: E1401 `own` was moved before this use
+// expect-error: E1406 moving a part of type `Sender[Int]` out of `own` would leave it incomplete
