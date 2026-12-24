@@ -431,7 +431,7 @@ impl<'a> Checker<'a> {
         if !self.loses_failure(operation.ty) {
             return;
         }
-        let written = self.sources.slice(operation.span).to_string();
+        let written = self.written_shortly(operation.span);
         let message = format!(
             "the result of this arm, of type {}, may be a failure{}, and nothing reads it: name it, as `let result = {written} => ...`, or discard it with `let _ = {written} => ...`",
             self.display(operation.ty),

@@ -16680,10 +16680,10 @@ change.
 - An arm of `select` whose operation may fail has a pattern, or is `E1303`.
   `let _ =` discards what it gives, and changes nothing of when a task runs.
 - A binding that holds a task that may fail and is never read warns
-  (`W1002`) whatever its name, so `_job` as `job`, alone or in an array, a
-  tuple or an option. It is a warning, as the work does get done. A value
-  that is no task keeps `_value`: its name says that nobody reads it. A
-  parameter keeps `_job`, as its signature may be imposed.
+  (`W1002`) whatever its name, so `_job` as `job`, alone or in a collection,
+  a tuple, an option, a result or a union. It is a warning, as the work does
+  get done. A value that is no task keeps `_value`: its name says that nobody
+  reads it. A parameter keeps `_job`, as its signature may be imposed.
 - `job.detach()` is enough to say that a failure is meant to be lost.
 - A generic body that drops a `T`, or a `Join`, an array or a tuple of it, is
   `E1303` where it is written, whatever its uses give it.
@@ -16703,8 +16703,15 @@ a body used only with what cannot fail writes `_ =` too.
 
 It leaves out `T?`, so that `self.items.remove(key)` in a container stays as
 it is, and a parameter that no result can be: one that is called, or bound by
-a trait that no result has, as `T: Number`. Which those are is known, since
-only the module of a trait can implement it for a result (12.6).
+`Integer`, which no program implements. Any other bound leaves the parameter
+one that may fail, also where no result meets it today: a newtype,
+`type Saved = Int ! String`, may implement `Number`, `Ordered` or a trait of
+its own, in a module that the generic body never sees. The first version
+looked for the results that met a bound, and lost the failure of such a type.
+
+A newtype may hold itself, `type Tree = Array[Tree]`, and a bound may come
+back to itself by many ways, so what walks types or asks for a trait keeps
+what it has seen and looks at each once.
 
 In a generic body the unread `_job` and the arm of `select` follow the same
 reading: a `Join[T]` is a task that may fail, and a `T` a result that may.

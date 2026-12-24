@@ -1532,6 +1532,22 @@ impl Types {
         ty
     }
 
+    /// A type and the types it holds, each once, by what `parts` says a kind
+    /// holds: a newtype may hold itself, as `type Tree = Array[Tree]`.
+    pub fn held(&self, ty: Ty, parts: impl Fn(&TyKind) -> Vec<Ty>) -> Vec<Ty> {
+        let mut held = vec![ty];
+        let mut next = 0;
+        while let Some(&ty) = held.get(next) {
+            for part in parts(self.kind(self.repr(ty))) {
+                if !held.contains(&part) {
+                    held.push(part);
+                }
+            }
+            next += 1;
+        }
+        held
+    }
+
     /// Component types of a tuple or record, in declaration order.
     pub fn components(&self, ty: Ty) -> Option<Vec<Ty>> {
         match self.kind(self.repr(ty)) {

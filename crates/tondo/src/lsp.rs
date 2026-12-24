@@ -4916,7 +4916,7 @@ fn declared_item(declared: &Value, call: bool) -> Value {
         _ => 22,
     };
     let code = declared["declaration"].as_str().unwrap_or("");
-    let detail = one_line(code.split(" {").next().unwrap_or(code));
+    let detail = crate::api::one_line(code.split(" {").next().unwrap_or(code));
     let mut item = json!({ "label": declared["name"], "kind": kind, "detail": detail });
     if let Some(docs) = declared["doc"].as_str().filter(|docs| !docs.is_empty()) {
         item["documentation"] = json!({ "kind": "markdown", "value": docs });
@@ -4927,17 +4927,11 @@ fn declared_item(declared: &Value, call: bool) -> Value {
     item
 }
 
-/// A declaration written over several lines, on one.
-fn one_line(text: &str) -> String {
-    let joined = text.lines().map(str::trim).collect::<Vec<_>>().join(" ");
-    joined.replace("( ", "(").replace(", )", ")").replace(",)", ")")
-}
-
 /// A function's item: its parameters but `self` and its result beside
 /// its name, and its parentheses inserted with the cursor between them,
 /// unless the call is written already, then the hints of its parameters.
 fn callable(item: &mut Value, declaration: &str, call: bool) {
-    let declaration = one_line(declaration);
+    let declaration = crate::api::one_line(declaration);
     let Some(after) = crate::api::parameters(&declaration) else { return };
     let mut rest = after;
     if crate::api::takes_self(&declaration) {

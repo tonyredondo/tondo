@@ -2806,6 +2806,50 @@ fn each_repeated_constant_key_names_the_first_occurrence() {
 /// Each repair of a failure dropped in silence (language 11.9) compiles, in a
 /// statement, a closure's arrow, an arm of `match` or `select` and a loop,
 /// and says that the drop is meant: nothing is told of the program after it.
+/// The repair that writes an arrow as a block would take out a comment
+/// between the arrow and its body, so it is not offered there.
+#[test]
+fn an_arrow_with_a_comment_keeps_it() {
+    let dir = scratch("dropped-in-an-arrow");
+    let source = |comment: &str| {
+        format!(
+            "fn save(n: Int): Int ! String {{\n    n\n}}\n\nfn each(f: fn(Int)) {{\n    f(1)\n}}\n\n\
+             fn main() {{\n    each(k =>\n{comment}        save(k)\n    )\n}}\n"
+        )
+    };
+    for (comment, repairs) in [("", 1), ("        // Nobody waits for the first.\n", 0), ("/* first */", 0)] {
+        std::fs::write(dir.join("arrow.to"), source(comment)).unwrap();
+        let (report, status) = json(&dir, &["check", "--json", "arrow.to"]);
+        assert_eq!(status, 1, "{report}");
+        let told = &report["diagnostics"][0];
+        assert_eq!(told["code"], "E1303", "{report}");
+        assert!(told["message"].as_str().unwrap().ends_with("discard it with `(k) { _ = ... }`"), "{told}");
+        assert_eq!(told["fixes"].as_array().map_or(0, Vec::len), repairs, "{told}");
+    }
+}
+
+/// A `?` does not parse after the `}` of a `select` or a `within` that is a
+/// statement, so passing its failure on is not a repair of one.
+#[test]
+fn a_dropped_block_is_not_passed_on_with_a_mark() {
+    let dir = scratch("dropped-blocks");
+    let source = "import std.time\n\nfn save(): Int ! String {\n    fail \"lost\"\n}\n\n\
+                  fn tried(): Unit ! (String | time.TimedOut) {\n    save()\n    \
+                  within time.seconds(1) {\n        save()\n    }\n}\n\nfn main() {}\n";
+    std::fs::write(dir.join("blocks.to"), source).unwrap();
+    let (report, status) = json(&dir, &["check", "--json", "blocks.to"]);
+    assert_eq!(status, 1, "{report}");
+    let passes = |told: &Value| {
+        told["fixes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|fix| fix["title"].as_str().unwrap().starts_with("pass the failure"))
+    };
+    let told: Vec<bool> = report["diagnostics"].as_array().unwrap().iter().map(passes).collect();
+    assert_eq!(told, [true, false], "{report}");
+}
+
 #[test]
 fn the_repairs_of_a_dropped_failure_compile() {
     let dir = scratch("dropped-failures");

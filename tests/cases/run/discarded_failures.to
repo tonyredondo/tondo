@@ -48,15 +48,15 @@ fn given[T](f: fn(): T): T {
     job.wait()
 }
 
-/// An option is dropped as any other, and so is what a bound that no result
-/// meets gives.
+/// An option is dropped as any other, and so is what a bound that no program
+/// can make a result meet gives.
 fn remove[K: Key, V](values: Map[K, V], key: K): Map[K, V] {
     var left = values
     left.remove(key)
     left
 }
 
-fn add[T: Number](total: sync.Mutex[T], more: fn(): T) {
+fn add[T: Integer](total: sync.Mutex[T], more: fn(): T) {
     more()
     total.set(more())
 }

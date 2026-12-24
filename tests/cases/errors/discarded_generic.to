@@ -88,24 +88,36 @@ fn bare[T](value: T) {
     value
 }
 
-// Left out: what no result can be, by a bound or by being called, an option
-// of a `T`, and a type that holds one.
+// So does one that no result meets by itself: a newtype of one may, as
+// `Saved` here, or as one of a module not written yet.
 trait Named {
     fn name(self): String
 }
 
-impl[T: Number] Named for T {
-    fn name(self): String {
-        "a number"
-    }
-}
+type Saved = Int ! String
 
-type Held[T] = {
-    value: T
+impl Named for Saved {
+    fn name(self): String {
+        "saved"
+    }
 }
 
 fn named[T: Named](f: fn(): T) {
     f()
+}
+
+fn numbers[T: Number](f: fn(): T) {
+    f()
+}
+
+// Left out: what no program can make a result be, an integer and a value that
+// is called; an option of a `T`, and a type that holds one.
+fn integers[T: Integer](f: fn(): T) {
+    f()
+}
+
+type Held[T] = {
+    value: T
 }
 
 fn called[F: Call[fn(): Int]](f: fn(): F) {
@@ -141,3 +153,5 @@ fn main() {}
 // expect-error: E1303 a value of type `Self` is not used, and it may be a failure where `Self` is a result
 // expect-error: E1303 a value of type `T` is not used
 // expect-error: E1306 this value does nothing
+// expect-error: E1303 a value of type `T` is not used
+// expect-error: E1303 a value of type `T` is not used

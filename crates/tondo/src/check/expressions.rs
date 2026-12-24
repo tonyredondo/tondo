@@ -24,8 +24,8 @@ impl<'a> Checker<'a> {
                 }
                 let start = Span::new(value.span.start, value.span.start);
                 self.diags.fix("discard it with `_ = ...`", false, vec![(start, "_ = ".into())]);
-                return value;
             }
+            // Told or not it ends here: an `if` around it drops nothing more.
             let span = value.span;
             let block = hir::Block { stmts: vec![hir::Stmt::Expr(value)], tail: None, ty: Ty::UNIT };
             return Self::mk(hir::ExprKind::Block(block), Ty::UNIT, span);

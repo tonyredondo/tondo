@@ -16,9 +16,19 @@ fn each(f: fn(Int)) {
 fn arrows() {
     each(_ => risky())
     each(n => spawn detached riskyWith(n))
+    each(n => spawn riskyWith(n))
 }
 
 fn riskyWith(n: Int): Int ! Problem { n }
+
+// What an `if` drops is told where it is dropped, and once.
+fn either(ready: Bool) {
+    if ready {
+        risky()
+    } else {
+        value()
+    }
+}
 
 // An option that nobody reads is no failure: it warns as any value that a
 // call with no effect gives.
@@ -33,3 +43,4 @@ fn main() {
 // expect-warning: W1018 nothing uses what this call gives
 // expect-error: E1303 pass a failure on with `?`, handle it with `match`, or discard it with `(_) { _ = ... }`
 // expect-error: E1303 or discard it on purpose with `(n) { _ = spawn detached ... }`
+// expect-error: E1303 keep its `Join` and wait for it, as `(n) { let job = spawn riskyWith(n) ... }` and later `job.wait()?`, or handle the failure in the task

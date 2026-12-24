@@ -1,6 +1,7 @@
 // A name like `_job` says that nobody reads the task, and not that its
-// failure is lost: a binding that holds one that may fail, alone or in an
-// array, a tuple or an option, warns whatever its name (`W1002`, 11.9). The
+// failure is lost: a binding that holds one that may fail, alone or in a
+// collection, a tuple, an option, a result or a union, warns whatever its
+// name (`W1002`, 11.9). The
 // `_name` of a task that cannot fail, of a value and of a parameter does not.
 // `let _ = spawn` waits at once, as `_ = spawn` does (`W1026`).
 
@@ -30,6 +31,11 @@ fn main() {
     let _pair = (spawn save(4), spawn count(5))
     let _maybe: Join[Int ! Failed]? = some(spawn save(6))
     let array = [spawn save(7)]
+    let _map = [1: spawn save(15)]
+    let _deque = Deque[Join[Int ! Failed]]()
+    let _tried = recover { spawn save(16) }
+    let _either: Join[Int ! Failed] | Int = spawn save(17)
+    let _sureMap = [1: spawn count(18)]
     let _sure = spawn count(8)
     let _sureOnes = [spawn count(9)]
     let _value = save(10)
@@ -46,5 +52,9 @@ fn main() {
 // expect-warning: W1002 `_pair` is never used, so its tasks are waited for when the block ends, and nothing reads their failures: wait for them where they should end, as `_pair.waitOrCancel()?`
 // expect-warning: W1002 `_maybe` is never used, so its tasks are waited for when the block ends, and nothing reads their failures: wait for each where it should end, or drop the failures on purpose with `_ = _maybe`, which waits there
 // expect-warning: W1002 `array` is never used, so its tasks are waited for when the block ends, and nothing reads their failures
+// expect-warning: W1002 `_map` is never used, so its tasks are waited for when the block ends, and nothing reads their failures: wait for each where it should end, or drop the failures on purpose with `_ = _map`, which waits there
+// expect-warning: W1002 `_deque` is never used, so its tasks are waited for when the block ends, and nothing reads their failures
+// expect-warning: W1002 `_tried` is never used, so its tasks are waited for when the block ends, and nothing reads their failures
+// expect-warning: W1002 `_either` is never used, so its tasks are waited for when the block ends, and nothing reads their failures
 // expect-warning: W1026 the task is waited for here, at once, as `let _ =` drops its `Join`: keep its `Join` to run it beside the rest, as `let job = spawn ...`, and wait for it where it should have ended
 // expect-warning: W1026 the task is waited for here, at once, as `let _ =` drops its `Join`

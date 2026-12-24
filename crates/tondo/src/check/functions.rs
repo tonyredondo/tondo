@@ -817,20 +817,30 @@ impl<'a> Checker<'a> {
     }
 
     /// An arrow's body is one expression (11.8), so what was told of it since
-    /// `told` discards it in a block: `n => f(n)` is `(n) { _ = f(n) }`.
+    /// `told` discards it in a block, `n => f(n)` as `(n) { _ = f(n) }`, or
+    /// keeps its task in one. A comment before the body keeps the repair
+    /// from being offered, as it would take the comment out.
     pub(super) fn discards_in_a_block(&mut self, head: &str, closure: Span, body: Span, told: usize) {
+        let before = self.sources.slice(Span::new(closure.start, body.start));
+        let commented = before.contains("//") || before.contains("/*");
         for said in self.diags.list[told..].iter_mut().filter(|d| d.span == Some(body)) {
             for discard in ["_ = ...", "_ = spawn detached ..."] {
                 said.message = said.message.replace(&format!("`{discard}`"), &format!("`{head} {{ {discard} }}`"));
             }
-            for fix in &mut said.fixes {
-                if matches!(fix.edits.as_slice(), [(at, text)] if at.start == body.start && text == "_ = ") {
-                    fix.title = format!("discard it with `{head} {{ _ = ... }}`");
-                    let end = Span::new(body.end, body.end);
-                    fix.edits =
-                        vec![(Span::new(closure.start, body.start), format!("{head} {{ _ = ")), (end, " }".into())];
-                }
+            if let Some((start, rest)) = said.message.split_once("`let job = ")
+                && let Some((spawned, end)) = rest.split_once('`')
+            {
+                said.message = format!("{start}`{head} {{ let job = {spawned} ... }}`{end}");
             }
+            said.fixes.retain_mut(|fix| {
+                if !matches!(fix.edits.as_slice(), [(at, text)] if at.start == body.start && text == "_ = ") {
+                    return true;
+                }
+                fix.title = format!("discard it with `{head} {{ _ = ... }}`");
+                let end = Span::new(body.end, body.end);
+                fix.edits = vec![(Span::new(closure.start, body.start), format!("{head} {{ _ = ")), (end, " }".into())];
+                !commented
+            });
         }
     }
 
@@ -1257,6 +1267,17 @@ impl<'a> Checker<'a> {
         Self::with_arguments(stmts, detached)
     }
 
+    /// The code of a span as a message quotes it: on one line, and `...` for
+    /// one with a comment, which would hide what follows it there.
+    pub(super) fn written_shortly(&self, span: Span) -> String {
+        let written = self.sources.slice(span);
+        match written.contains('\n') {
+            false => written.to_string(),
+            true if written.contains("//") || written.contains("/*") => "...".into(),
+            true => crate::api::one_line(written),
+        }
+    }
+
     /// E1303: a task that can fail, whose `Join` is dropped where it is
     /// made, so that nothing would read its failure (11.9).
     fn failure_lost(&mut self, spawned: &ast::Expr, join: Ty, detached: bool) {
@@ -1273,7 +1294,7 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         let task = name.map_or("the task".to_string(), |name| format!("the task of `{name}`"));
-        let text = self.sources.file_of(call.span.start).slice(call.span).to_string();
+        let text = self.written_shortly(call.span);
         let unknown = self.where_result(join);
         let message = match detached {
             // A `T` has no failure to pass on or to handle here.

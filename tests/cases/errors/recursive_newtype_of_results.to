@@ -1,0 +1,21 @@
+// A newtype that holds itself holds its failures too (11.9): the walk that
+// looks at each type once still finds them.
+
+type Tried = Array[Tried ! String]
+
+type Started = Array[(Join[Int ! String], Started?)]
+
+fn tried(): Tried {
+    Tried([err("lost")])
+}
+
+fn main() {
+    tried()
+}
+
+fn keep() {
+    let _started = Started([])
+}
+
+// expect-error: E1303 a value of type `Tried` is not used, and it holds results that may be failures; read them, or discard them with `_ = ...`
+// expect-warning: W1002 `_started` is never used, so its tasks are waited for when the block ends, and nothing reads their failures

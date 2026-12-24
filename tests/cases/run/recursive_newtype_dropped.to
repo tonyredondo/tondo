@@ -1,0 +1,69 @@
+// A newtype may hold itself, so what asks whether a value holds a failure or
+// a task looks at each type once (11.9): where a binding is never read, a
+// collection is dropped, an arm of `select` has no pattern, a pattern leaves
+// a part out and a `for` leaves its element out.
+import std.console
+
+type Tree = Array[Tree]
+
+type Named = Map[String, Named]
+
+type Line = Deque[Line]
+
+type Chain = (Int, Chain?)
+
+type Tried = Array[Tried ! String]
+
+fn tree(): Tree {
+    console.println("tree")
+    Tree([Tree([]), Tree([])])
+}
+
+fn named(): Named {
+    console.println("named")
+    Named([:])
+}
+
+fn line(): Line {
+    console.println("line")
+    Line(Deque[Line]())
+}
+
+fn first(chain: Chain): Int {
+    let (n, _rest) = chain.value
+    n
+}
+
+fn count(root: Tree): Int {
+    var n = 0
+    for _child in root.value {
+        n += 1
+    }
+    n
+}
+
+fn tried(): Tried {
+    Tried([err("lost")])
+}
+
+fn main() {
+    let _unread = tree()
+    tree()
+    named()
+    line()
+    _ = tried()
+    let (sender, receiver) = channel[Tree](1)
+    sender.send(Tree([]))
+    select {
+        receiver.receive() => console.println("received")
+    }
+    console.println("{first(Chain((7, none)))} {count(tree())}")
+}
+
+// expect-stdout: tree
+// expect-stdout: tree
+// expect-stdout: named
+// expect-stdout: line
+// expect-stdout: received
+// expect-stdout: tree
+// expect-stdout: 7 2

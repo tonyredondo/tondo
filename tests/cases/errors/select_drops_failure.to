@@ -21,6 +21,10 @@ fn dropped(items: Receiver[Int ! String]) {
         group.next() => {}
         items.receive() => {}
     }
+    select {
+        group
+            .next() => {}
+    }
 }
 
 fn said(items: Receiver[Int ! String]): Int {
@@ -48,3 +52,4 @@ fn main() {}
 // expect-error: E1303 the result of this arm, of type `Int ! String`, may be a failure, and nothing reads it: name it, as `let result = job.wait() => ...`, or discard it with `let _ = job.wait() => ...`
 // expect-error: E1303 the result of this arm, of type `(Int ! String)?`, may be a failure, and nothing reads it: name it, as `let result = group.next() => ...`, or discard it with `let _ = group.next() => ...`
 // expect-error: E1303 or discard it with `let _ = items.receive() => ...`
+// expect-error: E1303 name it, as `let result = group.next() => ...`, or discard it with `let _ = group.next() => ...`

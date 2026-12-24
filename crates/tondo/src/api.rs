@@ -87,6 +87,20 @@ pub fn takes_self(declaration: &str) -> bool {
     first.strip_prefix("self").is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
 }
 
+/// Code written over several lines, on one.
+pub fn one_line(code: &str) -> String {
+    let mut lines = code.lines();
+    let mut joined = lines.next().unwrap_or_default().trim().to_string();
+    for line in lines.map(str::trim).filter(|line| !line.is_empty()) {
+        // A chain goes on where it was.
+        if !line.starts_with('.') {
+            joined.push(' ');
+        }
+        joined.push_str(line);
+    }
+    joined.replace("( ", "(").replace(", )", ")").replace(",)", ")")
+}
+
 /// A function declaration from the `(` of its parameters on: what follows
 /// its name and type parameters.
 pub fn parameters(declaration: &str) -> Option<&str> {

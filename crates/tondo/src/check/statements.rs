@@ -136,14 +136,18 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether a binding holds a task that may fail: its `Join`, alone or in
-    /// an array, a tuple or an option.
+    /// a collection, a tuple, an option, a result or a union.
     fn holds_failing_task(&mut self, ty: Ty) -> bool {
-        match self.types.kind(self.types.repr(ty)).clone() {
+        let tasks = self.types.held(ty, |kind| match kind {
+            TyKind::Result(value, error) => vec![*value, *error],
+            TyKind::Union(members) => members.clone(),
+            TyKind::Handle(..) => Vec::new(),
+            kind => Self::dropped_with(kind),
+        });
+        tasks.into_iter().any(|ty| match *self.types.kind(self.types.repr(ty)) {
             TyKind::Handle(Handle::Join, result) => self.loses_failure(result),
-            TyKind::Array(element) | TyKind::Option(element) => self.holds_failing_task(element),
-            TyKind::Tuple(items) => items.into_iter().any(|item| self.holds_failing_task(item)),
             _ => false,
-        }
+        })
     }
 
     /// W1002 of a binding that holds a task that may fail, by what waits for
@@ -703,7 +707,9 @@ impl<'a> Checker<'a> {
                     self.dropped_results(&value);
                     let start = Span::new(value.span.start, value.span.start);
                     let end = Span::new(value.span.end, value.span.end);
-                    if matches!(self.types.kind(value.ty), TyKind::Result(..)) && cx.error.is_some() {
+                    // A `?` does not follow the `}` that ends a statement.
+                    let block = self.sources.slice(value.span).ends_with('}');
+                    if matches!(self.types.kind(value.ty), TyKind::Result(..)) && cx.error.is_some() && !block {
                         self.diags.fix("pass the failure on with `?`", false, vec![(end, "?".into())]);
                     }
                     if let Some(name) = self.wait_name(&value).filter(|_| cx.error.is_some()) {
@@ -2410,22 +2416,30 @@ impl<'a> Checker<'a> {
     /// Whether a value may be a failure the program must see (11.9): a
     /// result that can fail.
     pub(super) fn must_use(&self, ty: Ty) -> bool {
-        match self.types.kind(self.types.repr(ty)) {
-            TyKind::Result(_, error) => *error != Ty::NEVER,
-            _ => self.holds_results(ty),
-        }
+        self.types.held(ty, Self::dropped_with).into_iter().any(|ty| self.can_fail(ty))
+    }
+
+    /// Whether a type is a result that can fail.
+    fn can_fail(&self, ty: Ty) -> bool {
+        matches!(self.types.kind(self.types.repr(ty)), TyKind::Result(_, error) if *error != Ty::NEVER)
     }
 
     /// Whether a collection, a tuple or an option holds results that may be
     /// failures, which a statement cannot drop either (11.9).
     pub(super) fn holds_results(&self, ty: Ty) -> bool {
-        match self.types.kind(self.types.repr(ty)) {
-            TyKind::Array(element) | TyKind::Deque(element) | TyKind::Option(element) => self.must_use(*element),
-            TyKind::Map(key, value) => self.must_use(*key) || self.must_use(*value),
-            // A task's `Join`, whose failure nothing else would read.
-            TyKind::Handle(Handle::Join, result) => self.must_use(*result),
-            TyKind::Tuple(items) => items.iter().any(|&item| self.must_use(item)),
-            _ => false,
+        !self.can_fail(ty) && self.must_use(ty)
+    }
+
+    /// The types of what a value of a kind holds, whose failures are dropped
+    /// with it: a task's `Join` too, as nothing else would read its failure.
+    fn dropped_with(kind: &TyKind) -> Vec<Ty> {
+        match kind {
+            TyKind::Array(part) | TyKind::Deque(part) | TyKind::Option(part) | TyKind::Handle(Handle::Join, part) => {
+                vec![*part]
+            }
+            TyKind::Map(key, value) => vec![*key, *value],
+            TyKind::Tuple(items) => items.clone(),
+            _ => Vec::new(),
         }
     }
 
@@ -2446,13 +2460,17 @@ impl<'a> Checker<'a> {
     /// The type parameter that a value is, or that a `Join`, an array or a
     /// tuple of it holds, when a result can be its argument.
     fn unknown_result(&mut self, ty: Ty) -> Option<Ty> {
-        let parts = match self.types.kind(self.types.repr(ty)) {
-            TyKind::Param(_) => return self.result_can_be(ty, 0).then_some(ty),
-            TyKind::Array(part) | TyKind::Handle(Handle::Join, part) => vec![*part],
-            TyKind::Tuple(items) => items.clone(),
-            _ => return None,
-        };
-        parts.into_iter().find_map(|part| self.unknown_result(part))
+        let held = self.types.held(ty, |kind| match kind {
+            TyKind::Array(_) | TyKind::Tuple(_) | TyKind::Handle(..) => Self::dropped_with(kind),
+            _ => Vec::new(),
+        });
+        for ty in held {
+            let ty = self.types.repr(ty);
+            if self.types.param(ty).is_some() && self.result_can_be(ty) {
+                return Some(ty);
+            }
+        }
+        None
     }
 
     /// When a value that may be a failure is one: ` where `T` is a result`
