@@ -202,6 +202,9 @@ pub(crate) struct Task {
     waiting: *const Wait,
     waiting_lock: AtomicBool,
     finished: bool,
+    /// How it stands to an end that had cancelled the others before it started
+    /// or was detached: bits of `ending`, as `NEVER`.
+    pub(super) late: AtomicU8,
     /// The wait it waited with last, which its next takes again when
     /// nothing else holds it (`Wait::new`).
     kept_wait: Option<Arc<Wait>>,
@@ -803,8 +806,13 @@ pub(crate) extern "C" fn trampoline() -> ! {
             super::panics::unheld(&mut *task);
             end_detached();
         } else {
-            let captures = body.add(super::FN_HEADER);
-            super::compiled::body(kind, code as usize, captures, (*join).result, (*join).size);
+            let starts = (*task).late.load(Ordering::SeqCst) & ending::NEVER == 0;
+            if starts {
+                let captures = body.add(super::FN_HEADER);
+                super::compiled::body(kind, code as usize, captures, (*join).result, (*join).size);
+            } else {
+                join::gives_nothing(&mut *join);
+            }
             super::tondo_rt_fn_release(body as *mut super::FnObject);
             super::panics::unheld(&mut *task);
             // Before whoever waits for it hears: the request may end then.
@@ -824,7 +832,7 @@ pub(crate) extern "C" fn trampoline() -> ! {
                 (*join).panic = Some(panic);
                 (*join).delivered = delivered;
             }
-            if (*join).failed >= 0 {
+            if (*join).failed >= 0 && starts {
                 join::note_failure(join, &*task);
             }
             // Its places, before whoever waits for it hears that it ended.
@@ -927,6 +935,7 @@ fn new_task(
         service: unsafe { parent.as_ref() }.is_some_and(|parent| parent.service),
         probes: Vec::new(),
         finished: false,
+        late: AtomicU8::new(0),
         main: join.is_null(),
         foreign: std::ptr::null(),
         native: native.is_some(),
@@ -964,6 +973,7 @@ fn new_task(
     };
     unsafe { (*task).shard = native.map_or(((task as usize >> 6) % SHARDS) as u8, |(_, shard)| shard) };
     register(task);
+    ending::starts(task, parent, detached);
     super::clock::woke(task);
     task
 }

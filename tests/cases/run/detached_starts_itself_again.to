@@ -1,0 +1,34 @@
+// A detached worker that starts itself again in its `defer`, as one that is
+// kept alive does, does not keep the program once `main` returns (language
+// 11.11): the one that starts then starts cancelled, does what needs no wait
+// and its cleanups, and the one that it detaches does not start. Before, there
+// was always one more, for good.
+import std.console
+import std.tasks
+import std.time
+
+fn worker(turn: Int, started: Sender[Unit]) {
+    let again = started.copy()
+    defer {
+        console.println("worker {turn} ends")
+        spawn detached worker(turn + 1, again)
+    }
+    console.println("worker {turn} starts, cancelled: {tasks.cancelled()}")
+    if turn == 1 {
+        started.send(())
+    }
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let (started, starts) = channel[Unit](1)
+    spawn detached worker(1, started)
+    _ = starts.receive()
+    console.println("main returns")
+}
+
+// expect-stdout: worker 1 starts, cancelled: false
+// expect-stdout: main returns
+// expect-stdout: worker 1 ends
+// expect-stdout: worker 2 starts, cancelled: true
+// expect-stdout: worker 2 ends

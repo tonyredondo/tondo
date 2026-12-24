@@ -4176,7 +4176,9 @@ varias tareas que corren a la vez se reúnen en un `Group` (11.12).
 Una tarea suelta sigue sujeta a las demás reglas: un pánico que ella misma no
 recupera (15.9) termina el programa, y cancelar la tarea que la lanzó no la
 cancela. Cuando `main` termina, el runtime cancela las tareas sueltas que sigan
-corriendo y espera su cleanup antes de finalizar el proceso.
+corriendo y espera su cleanup antes de finalizar el proceso. Lo mismo vale para
+las que se suelten desde entonces: empiezan canceladas, y las que ellas suelten
+no empiezan.
 
 Un pánico que ningún `recover` detiene (15.9) termina el programa: el runtime
 informa el pánico, ejecuta los `defer` pendientes de esa tarea y cancela todas
@@ -4191,8 +4193,11 @@ desde entonces al menos un segundo. Un `within` en el que entra un `defer`
 tiene todo su plazo (11.15), también más allá de esos cinco segundos y
 mientras espera a que acabe una tarea que canceló; cuando termina, lo que
 quede de las limpiezas tiene otros cinco segundos. Si hay varios, cuenta el
-que acabe más tarde. Lo mismo vale al terminar por `SIGINT` o `SIGTERM`
-(20.10).
+que acabe más tarde. Una limpieza que entra en un `within` tras otro no tiene
+límite. Una tarea suelta que se lanza cuando las demás ya se han cancelado
+empieza cancelada, y las que ella suelte no empiezan. Las tareas que empiezan
+desde entonces no dan más tiempo: tienen el de la limpieza que las espera. Lo
+mismo vale al terminar por `SIGINT` o `SIGTERM` (20.10).
 
 ### 11.12 Grupos de tareas
 

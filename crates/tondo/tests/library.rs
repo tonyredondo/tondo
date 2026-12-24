@@ -1347,6 +1347,50 @@ fn a_library_that_stops_ends_a_cleanup_that_waits_for_a_task() {
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
 }
 
+const AGAIN: &str = r#"import std.console
+import std.time
+
+fn worker(turn: Int, started: Sender[Unit]) {
+    let again = started.copy()
+    defer {
+        spawn detached worker(turn + 1, again)
+    }
+    console.println("worker {turn}")
+    if turn == 1 {
+        started.send(())
+    }
+    time.sleep(time.hours(1))
+}
+
+/// Starts a worker that starts itself again as it ends.
+pub extern fn again_start() {
+    let (started, starts) = channel[Unit](1)
+    spawn detached worker(1, started)
+    _ = starts.receive()
+}
+"#;
+
+/// A detached worker that starts itself again in its `defer` does not keep the
+/// end of a library's runtime: the one that starts then starts cancelled, and
+/// the next does not start (language 11.11). In the library's next life a
+/// worker starts as in the first.
+#[test]
+fn a_library_that_stops_ends_a_worker_that_starts_itself_again() {
+    let dir = project("again", AGAIN);
+    let built = tondo(&dir, &["build", "--library", "--output", "out"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    std::fs::write(dir.join("leaver.c"), LEAVER.replace("leaves_", "again_")).unwrap();
+    let compiled = common::command("cc").args(["leaver.c", "-o", "leaver"]).current_dir(&dir).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let shared = dir.join(if cfg!(target_os = "macos") { "out/libagain.dylib" } else { "out/libagain.so" });
+    let child =
+        common::command(dir.join("leaver")).arg(&shared).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let run = common::ended(child, "a library whose worker starts itself again");
+    let life = "worker 1\nworker 2\nstopped\n";
+    assert_eq!(String::from_utf8_lossy(&run.stdout), life.repeat(2), "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+}
+
 const FAILS: &str = r#"import std.console
 import std.time
 

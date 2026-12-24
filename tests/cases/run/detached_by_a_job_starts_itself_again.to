@@ -1,0 +1,52 @@
+// As in detached_starts_itself_again.to, where a job of the cleanup detaches
+// the next worker: that job runs, as the cleanup waits for it, and what it
+// detaches starts cancelled, or not at all if the cleanup is one of a worker
+// that did. A worker that starts its next one and detaches it then ends too:
+// how far that one came before is not said, so it prints nothing.
+import std.console
+import std.time
+
+fn again(turn: Int, started: Sender[Unit]) {
+    console.println("a job starts worker {turn}")
+    spawn detached worker(turn, started)
+}
+
+fn worker(turn: Int, started: Sender[Unit]) {
+    let next = started.copy()
+    defer {
+        let job = spawn again(turn + 1, next)
+        job.wait()
+    }
+    console.println("worker {turn}")
+    if turn == 1 {
+        started.send(())
+    }
+    time.sleep(time.hours(1))
+}
+
+fn letGo(turn: Int, started: Sender[Unit]) {
+    let sender = started.copy()
+    defer {
+        let next = spawn letGo(turn + 1, sender)
+        next.detach()
+    }
+    if turn == 1 {
+        started.send(())
+    }
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let (started, starts) = channel[Unit](2)
+    spawn detached worker(1, started.copy())
+    spawn detached letGo(1, started)
+    _ = starts.receive()
+    _ = starts.receive()
+    console.println("main returns")
+}
+
+// expect-stdout: worker 1
+// expect-stdout: main returns
+// expect-stdout: a job starts worker 2
+// expect-stdout: worker 2
+// expect-stdout: a job starts worker 3

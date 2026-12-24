@@ -1,0 +1,55 @@
+// A cleanup of the task that panicked starts a job once its five seconds are
+// over and the others were cancelled, and waits for it (language 11.11). The
+// job runs, but gives the end no time: it has that of the cleanup, whatever its
+// own cleanups enter. Before, each request that it gave up put the end off by
+// five seconds, for good.
+import std.console
+import std.time
+
+fn request() {
+    defer {
+        _ = within time.milliseconds(1) { time.sleep(time.hours(1)) }
+    }
+    time.sleep(time.hours(1))
+}
+
+fn asks() {
+    console.println("the job starts")
+    let from = time.now()
+    // Only so long that the case fails, rather than hangs, when nothing ends
+    // the program.
+    for from.elapsed() < time.seconds(60) {
+        let job = spawn request()
+        _ = job.wait(timeout: time.milliseconds(50))
+    }
+    console.println("nothing ended the program")
+}
+
+fn other(cancelled: Sender[Unit]) {
+    defer {
+        cancelled.send(())
+    }
+    time.sleep(time.hours(1))
+}
+
+fn fails() {
+    let (cancelled, cancels) = channel[Unit](1)
+    spawn detached other(cancelled)
+    defer {
+        // The others are cancelled as the five seconds end.
+        _ = cancels.receive()
+        let job = spawn asks()
+        job.wait()
+    }
+    panic("the first")
+}
+
+fn main() {
+    spawn detached fails()
+    // As a server's, which does not end by itself.
+    time.sleep(time.hours(1))
+}
+
+// expect-panic: P0008
+// expect-stdout: the job starts
+// expect-no-replay: the end cuts it as it waits, which its recording does not say

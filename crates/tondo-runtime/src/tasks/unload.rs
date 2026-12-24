@@ -35,6 +35,7 @@ pub(crate) fn stop_runtime() {
         std::thread::sleep(Duration::from_millis(1));
     }
     // Each task stops at its next wait, as a cancelled one does.
+    ending::cancels_all(ending::RETURNED);
     let all = tasks();
     for task in all.in_start_order() {
         unsafe { cancel_always(task) };
@@ -103,6 +104,7 @@ pub(crate) fn stop_runtime() {
     give_back_kept();
     graces::give_back();
     // As before the first call.
+    ending::cancels_none();
     MONITOR.clear();
     WATCHER.clear();
     MONITOR_ASLEEP.store(false, Ordering::SeqCst);

@@ -1,0 +1,55 @@
+// A panic ends the program while a detached worker that starts itself again in
+// its `defer` gives up requests, whose cleanup enters a `within` (language
+// 11.11): the one that starts then starts cancelled, the next not at all, and
+// what their cleanups enter gives the end no time. Before, each request put the
+// end off by five seconds, for good.
+import std.console
+import std.time
+
+fn request() {
+    defer {
+        _ = within time.milliseconds(1) { time.sleep(time.hours(1)) }
+    }
+    time.sleep(time.hours(1))
+}
+
+fn worker(turn: Int, serves: Sender[Unit]) {
+    let again = serves.copy()
+    defer {
+        console.println("worker {turn} ends")
+        spawn detached worker(turn + 1, again)
+    }
+    console.println("worker {turn} starts")
+    let from = time.now()
+    var told = false
+    // Only so long that the case fails, rather than hangs, when nothing ends
+    // the program.
+    for from.elapsed() < time.seconds(60) {
+        let job = spawn request()
+        _ = job.wait(timeout: time.milliseconds(50))
+        if turn == 1 and not told {
+            serves.send(())
+            told = true
+        }
+    }
+    console.println("nothing ended the program")
+}
+
+fn fails(served: Receiver[Unit]) {
+    _ = served.receive()
+    panic("the first")
+}
+
+fn main() {
+    let (serves, served) = channel[Unit](1)
+    spawn detached worker(1, serves)
+    spawn detached fails(served)
+    // As a server's, which does not end by itself.
+    time.sleep(time.hours(1))
+}
+
+// expect-panic: P0008
+// expect-stdout: worker 1 starts
+// expect-stdout: worker 1 ends
+// expect-stdout: worker 2 starts
+// expect-stdout: worker 2 ends

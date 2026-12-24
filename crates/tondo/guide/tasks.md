@@ -325,7 +325,12 @@ those that a panic of their own ends too, whose cleanups go on in that same
 time. A cleanup that needs longer says so with a `within`, which it has
 whole, also while it waits for a task it cancelled, as in
 `within time.seconds(30) { job.cancel() }`; what is left of the cleanups
-then has five seconds more. A second signal ends the program at once.
+then has five seconds more. A job that a cleanup starts then has that
+cleanup's time, whatever its own `within`s say: put the `within` around the
+wait for it. A `spawn detached` there starts cancelled, and does only what
+needs no wait and its `defer`s; one that it starts in turn does not start, so
+a worker that starts itself again in its `defer` ends with the program, or
+once `main` returns. A second signal ends the program at once.
 
 The end of the program cancels every task, also one that a cleanup waits
 for. A task cut short so has no value to give, and a wait for it ends that

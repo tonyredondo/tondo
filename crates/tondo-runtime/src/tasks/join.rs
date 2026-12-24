@@ -400,6 +400,16 @@ pub(super) unsafe fn complete(join: *mut JoinObject) -> bool {
     }
 }
 
+/// The task of `join` ends with no result: whoever waits for it goes on, and
+/// nothing releases what it never made.
+pub(super) unsafe fn gives_nothing(join: &mut JoinObject) {
+    if !join.result.is_null() {
+        unsafe { std::ptr::write_bytes(join.result, 0, join.size) };
+    }
+    join.taken = true;
+    join.empty = join.size > 0;
+}
+
 /// The joins of detached tasks that are still running.
 pub(super) static DETACHED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
@@ -429,6 +439,7 @@ pub unsafe extern "C" fn tondo_rt_join_detach(join: *mut JoinObject) {
             if !j.task.is_null() {
                 (*j.task).free.store(true, Ordering::Release);
                 (*j.task).inherited.store(u64::MAX, Ordering::Release);
+                ending::detaches(j.task);
             }
         }
         unlock(&j.lock);
@@ -436,8 +447,10 @@ pub unsafe extern "C" fn tondo_rt_join_detach(join: *mut JoinObject) {
 }
 
 /// When `main` returns: cancels the detached tasks still running and waits
-/// for their cleanup (11.11), including tasks they detach meanwhile.
+/// for their cleanup (11.11), including tasks they detach meanwhile, which
+/// start cancelled.
 pub(super) fn end_detached() {
+    ending::cancels_all(ending::RETURNED);
     loop {
         let joins: Vec<usize> = {
             let detached = DETACHED.lock().unwrap_or_else(|e| e.into_inner());

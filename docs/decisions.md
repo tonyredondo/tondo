@@ -17037,3 +17037,30 @@ the two comes last, `close` or the connection, finds it. A statement on a
 closed database still opens a connection, as before, and that one closes with
 its statement. Two tests of the pool in `tests/sql.rs` hold it in every order
 of the tasks.
+
+## A task that starts after the end cancelled the others starts cancelled if nobody waits for it
+
+A program that ends cancels its tasks once. One that a cleanup started after
+that was cancelled by nobody. A detached worker that starts itself again in its
+`defer`, as one that is kept alive does, left always one more: a return of
+`main` and the stop of a library waited for it for good. After a panic the time
+of the cleanups bounds the end, but the `within`s of such tasks counted as time
+of theirs, so a worker that gave up requests with a `within` in their cleanup
+put the end off at each one. A job that a late cleanup started did the same.
+
+A detached task that starts from then on starts cancelled: it does what needs
+no wait, and its cleanups. What it detaches does not start, nor what a job of
+it does, which closes the chain. A job that a cleanup starts and waits for
+still runs, as the cleanup needs what it does, and has the time of that
+cleanup: its own `within`s bound its own waits and give the end none. To have
+more, the `within` goes around the wait, in the cleanup.
+
+- Letting the first one be cancelled and the next ones start cancelled too was
+  refused: each would start one more.
+- Starting none at all was refused: a `defer` that detaches a last message,
+  which waits for nothing, works, and would lose it.
+- A task that was started and then detached with `job.detach()` may have begun:
+  it is cancelled there, and one not begun yet does not start where a detached
+  one would not.
+- A cleanup that enters one `within` after another, as one that polls, has no
+  bound: each is the time that its author gave it.

@@ -106,12 +106,22 @@ pub(super) fn unwinds(task: &Task) -> bool {
     task.cancelled.load(Ordering::SeqCst) || task.ends.load(Ordering::SeqCst)
 }
 
+/// Whether the task started once a panic or a signal that ends the program had
+/// cancelled the others: it has the time of the cleanup that waits for it, and
+/// gives the end none (language 11.11).
+fn gives_none(task: &Task) -> bool {
+    task.late.load(Ordering::Relaxed) & ending::NO_TIME != 0
+}
+
 /// A `within` of a cleanup of the task started or ended. One entered past
 /// the deadline of another around it has that one, which is over: the time
 /// after it counts from now, and so never takes back what was given before.
 /// The last one that ends leaves time to the cleanups of a task that unwinds
 /// for good.
 pub(super) fn say(task: &Task) {
+    if gives_none(task) {
+        return;
+    }
     let last = task.withins.iter().filter(|within| within.gives()).map(|within| within.at).max();
     if let Some(word) = word(task, true) {
         let now = now();
@@ -143,6 +153,7 @@ pub(super) fn leave(task: &Task, waiter: *mut Task) {
         return;
     };
     if unwinds(waiter)
+        && !gives_none(waiter)
         && let Some(own) = word_said(task)
     {
         let left = own.until.load(Ordering::SeqCst).min(after(now()));

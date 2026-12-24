@@ -1,0 +1,35 @@
+// A job that a cleanup starts once `main` has returned panics, and its own
+// cleanup enters a `within` (language 11.11), which it has whole: its panic is
+// what ends the program, whose time counts from there, and nobody was
+// cancelled by a panic before it.
+import std.console
+import std.time
+
+fn fails() {
+    defer {
+        // Time is what is under test: more than the five seconds.
+        _ = within time.minutes(1) { time.sleep(time.milliseconds(5500)) }
+        console.println("all of its within")
+    }
+    panic("a late one")
+}
+
+fn worker(started: Sender[Unit]) {
+    defer {
+        let job = spawn fails()
+        job.wait()
+    }
+    started.send(())
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let (started, starts) = channel[Unit](1)
+    spawn detached worker(started)
+    _ = starts.receive()
+    console.println("main returns")
+}
+
+// expect-panic: P0008
+// expect-stdout: main returns
+// expect-stdout: all of its within

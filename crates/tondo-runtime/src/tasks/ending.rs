@@ -42,6 +42,80 @@ pub(super) fn cleaned_by(from: Instant) -> Instant {
     (from + PANIC_GRACE).max(cancelled).max(graces::last())
 }
 
+/// Set as every task there is is about to be cancelled, for one that starts
+/// from then on, which nobody would cancel: `RETURNED` or `ENDED`, or 0.
+static CANCELS: AtomicU8 = AtomicU8::new(0);
+/// `main` returned, or a library's runtime stops: the end waits for every
+/// cleanup.
+pub(super) const RETURNED: u8 = 1;
+/// A panic or a signal ends the program: the cleanups have a time.
+const ENDED: u8 = 2;
+
+/// How a task stands to that, in the bits of `Task::late`: its cleanups give
+/// the end no time (`graces::say`), as it started once the others had theirs.
+pub(super) const NO_TIME: u8 = 1;
+/// Detached since, or started by one so: what it detaches does not start.
+const LOOSE: u8 = 2;
+/// Detached by one that is `LOOSE`: it does not start.
+pub(super) const NEVER: u8 = 4;
+
+/// Every task there is is cancelled, once this says so.
+pub(super) fn cancels_all(why: u8) {
+    CANCELS.fetch_max(why, Ordering::SeqCst);
+}
+
+/// A library's runtime has ended: a call starts it again.
+pub(super) fn cancels_none() {
+    CANCELS.store(0, Ordering::SeqCst);
+}
+
+/// `parent` starts `task`, which is already among the tasks alive: if the end
+/// did not find it there, it reads here that the end cancels them.
+#[inline]
+pub(super) fn starts(task: *mut Task, parent: *mut Task, detached: bool) {
+    let cancels = CANCELS.load(Ordering::SeqCst);
+    if cancels != 0 {
+        starts_late(unsafe { &*task }, parent, detached, cancels);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn starts_late(task: &Task, parent: *mut Task, detached: bool, cancels: u8) {
+    if cancels == ENDED {
+        task.late.fetch_or(NO_TIME, Ordering::SeqCst);
+    }
+    if detached {
+        goes_loose(task, parent);
+    } else if is_loose(parent) {
+        task.late.fetch_or(LOOSE, Ordering::SeqCst);
+    }
+}
+
+fn is_loose(task: *mut Task) -> bool {
+    unsafe { task.as_ref() }.is_some_and(|task| task.late.load(Ordering::SeqCst) & LOOSE != 0)
+}
+
+/// `parent` detaches `task` once every task was cancelled: it is cancelled
+/// too, and what it detaches, or a task that it starts does, does not start
+/// (11.11): a worker that starts itself again in its `defer` would keep the
+/// end for good.
+fn goes_loose(task: &Task, parent: *mut Task) {
+    let late = if is_loose(parent) { LOOSE | NEVER } else { LOOSE };
+    task.late.fetch_or(late, Ordering::SeqCst);
+    if !task.cancelled.load(Ordering::SeqCst) {
+        unsafe { cancel_task(std::ptr::from_ref(task).cast_mut()) };
+    }
+}
+
+/// The running task detaches `task`, which it started before, and which may
+/// have begun: from here on it is as one that started detached.
+pub(super) fn detaches(task: *mut Task) {
+    if CANCELS.load(Ordering::SeqCst) != 0 {
+        goes_loose(unsafe { &*task }, current());
+    }
+}
+
 /// Waits at a `pace` until `by`, asked again each time, as a `within` may end
 /// before its deadline, or until it is `done`. What a debugger holds the
 /// program for counts in `held`, which the wait has besides.
@@ -85,13 +159,7 @@ pub(crate) fn end_all(status: i32) -> ! {
             // Its thread may be working for it, and sleep.
             wake_every_sleeper(queue());
         } else if !join.is_null() {
-            // Its join completes without a result, so whoever waits for
-            // it goes on and nothing releases what it never made.
-            if !(*join).result.is_null() {
-                std::ptr::write_bytes((*join).result, 0, (*join).size);
-            }
-            (*join).taken = true;
-            (*join).empty = (*join).size > 0;
+            join::gives_nothing(&mut *join);
             give_places(&mut *me);
             if complete(join) {
                 DETACHED.lock().unwrap_or_else(|e| e.into_inner()).retain(|&j| j != join as usize);
@@ -153,7 +221,7 @@ fn count_down(status: i32) -> bool {
 /// its `within`s say in `own`. Once it is over the others are cancelled, if
 /// that task has not ended and done it: from there none of those goes on but
 /// at its cleanups, whose `within`s give time. A task that a cleanup starts
-/// later is not among them: it goes on, and its `within`s give time too.
+/// later is not among them: it goes on, but its `within`s give none (`starts`).
 /// Were the others cancelled sooner, a job that a cleanup of that task
 /// started and waits for would be cut.
 fn watch(status: i32, own: Option<&'static graces::Word>, from: Instant) {
@@ -218,6 +286,7 @@ pub(crate) fn end_others(status: i32) {
 /// The program ends with `status`: `cancels` every task but the running one.
 fn end_with(status: i32, cancels: unsafe fn(*mut Task)) {
     let _ = ENDING.compare_exchange(usize::MAX, status as usize, Ordering::SeqCst, Ordering::SeqCst);
+    cancels_all(ENDED);
     let me = current();
     let all = tasks();
     for task in all.in_start_order() {
