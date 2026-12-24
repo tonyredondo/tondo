@@ -2685,6 +2685,24 @@ impl Builder<'_> {
         later
     }
 
+    /// Whether `value`, of type `ty` and read from the binding that `place`
+    /// is in, may be or hold an array or a map that a store at `place`
+    /// changes. Only a type that holds itself can.
+    fn shares_written(&self, place: &Place, value: &Operand, ty: Ty) -> bool {
+        let Operand::Copy(read) = value else { return false };
+        read.local == place.local
+            && place
+                .path
+                .iter()
+                .enumerate()
+                .filter(|(_, step)| matches!(step, Proj::Index(..) | Proj::InBounds(_)))
+                .any(|(at, _)| {
+                    let written = self.place_ty(&Place { local: place.local, path: place.path[..at].to_vec() });
+                    let (written, ty) = (self.types.repr(written), self.types.repr(ty));
+                    written == ty || self.types.reaches(ty, written)
+                })
+    }
+
     fn copy_operand(&mut self, value: Operand, ty: Ty, span: Span) -> Operand {
         let local = self.new_local(ty);
         self.assign(Place::local(local), Rvalue::Use(value), span);
@@ -3024,6 +3042,13 @@ impl Builder<'_> {
                     let value = match rvalue {
                         Rvalue::Use(value) => value,
                         rvalue => self.temp(ty, rvalue, *span),
+                    };
+                    // A value that shares what the store writes in, as in
+                    // `one.next[0] = one`, is counted first: the store then
+                    // copies it, and does not put it inside itself.
+                    let value = match self.shares_written(&place, &value, ty) {
+                        true => self.copy_operand(value, ty, *span),
+                        false => value,
                     };
                     let old = self.new_local(ty);
                     self.assign(Place::local(old), Rvalue::Use(Operand::Copy(place.clone())), *span);

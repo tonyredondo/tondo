@@ -1,0 +1,112 @@
+// A value stored in an array or a map that it holds is the value it was: it
+// does not come to hold itself (language 8.13, 13.8).
+import std.console
+
+type Node = {
+    name: String
+    next: Array[Node]
+}
+
+type Pair = {
+    left: Array[Pair]
+    right: Array[Pair]
+    n: Int
+}
+
+type Gen[T] = {
+    value: T
+    more: Array[Gen[T]]
+}
+
+fn node(name: String, next: Array[Node]): Node {
+    Node { name, next }
+}
+
+fn show(n: Node): String {
+    "{n.name}[{n.next.map(k => show(k)).join(",")}]"
+}
+
+fn Node.fold(mut self) {
+    self.next[0] = self
+}
+
+fn put(n: var Node, m: Node) {
+    n.next[0] = m
+}
+
+fn within[T](g: var Gen[T]) {
+    g.more[0] = g
+}
+
+fn main() {
+    var one = node("one", [node("a", [])])
+    one.next[0] = one
+    console.println(show(one))
+
+    // Through a method and a loan.
+    one = node("one", [node("a", [])])
+    one.fold()
+    console.println(show(one))
+    put(var one.next[0], one)
+    console.println(show(one))
+
+    // Deeper, and the array itself.
+    one = node("one", [node("a", [node("b", [])])])
+    one.next[0].next[0] = one
+    console.println(show(one))
+    one = node("one", [node("a", [node("b", [])])])
+    one.next[0].next = one.next
+    console.println(show(one))
+    one.next[0].next[0] = one.next[0]
+    console.println(show(one))
+
+    // With another that holds it, and again and again.
+    one = node("one", [node("a", []), node("b", [])])
+    let kept = one
+    for i in 0..2 {
+        one.next[i] = one
+    }
+    console.println("{show(one)} {show(kept)}")
+
+    // An element that is one of its own.
+    var all = [node("a", [node("b", [])]), node("c", [])]
+    all[1] = all[0]
+    all[1].next[0] = all[1]
+    console.println(all.map(n => show(n)).join(" "))
+
+    // A place that is not reached leaves it as it was.
+    one = node("one", [node("a", [])])
+    let far = 7
+    _ =
+        recover {
+            one.next[far] = one
+        }
+    one.next[0] = one
+    console.println(show(one))
+
+    var pair = Pair { left: [Pair { left: [], right: [], n: 1 }], right: [], n: 0 }
+    pair.left[0].right = pair.left
+    console.println("{pair.left[0].right.length()} {pair.left[0].right[0].right.length()}")
+
+    var parts: (Array[Node], Node) = ([node("a", [])], node("b", []))
+    parts.0[0].next = parts.0
+    parts.1.next = parts.0
+    console.println("{show(parts.0[0])} {show(parts.1)}")
+
+    var gen = Gen { value: 1, more: [Gen { value: 2, more: [] }] }
+    within(var gen)
+    console.println("{gen}")
+}
+
+// expect-stdout: one[one[a[]]]
+// expect-stdout: one[one[a[]]]
+// expect-stdout: one[one[one[one[a[]]]]]
+// expect-stdout: one[a[one[a[b[]]]]]
+// expect-stdout: one[a[a[b[]]]]
+// expect-stdout: one[a[a[a[b[]]]]]
+// expect-stdout: one[one[a[],b[]],one[one[a[],b[]],b[]]] one[a[],b[]]
+// expect-stdout: a[b[]] a[a[b[]]]
+// expect-stdout: one[one[a[]]]
+// expect-stdout: 1 0
+// expect-stdout: a[a[]] b[a[a[]]]
+// expect-stdout: Gen { value: 1, more: [Gen { value: 1, more: [Gen { value: 2, more: [] }] }] }

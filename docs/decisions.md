@@ -17610,3 +17610,25 @@ them and stops as it returns, which 11.15 allows of any call that may wait.
   be a line decoded, or half of a text read to its end.
 - `accept` and the receive of a datagram had no last try: a wait cut there
   drops its future, which takes nothing until it gives it.
+
+## A value stored inside itself is counted before the store
+
+`one.next[0] = one`, of a record whose `next` is an array of the same type, put
+the record inside itself: every read of `one.next[0]` gave one more level, in
+every mode, and the count of the array never came to nothing. The store looks
+at how many hold the array to know whether to write in place, and the value it
+stores was counted only after: with one holder, the array was written where it
+was, though the value is a second one. Where others held it too, the array was
+copied, and the value then read from the copy.
+
+A value read from the binding that is written, of a type that may be or hold an
+array or a map on the way to the place, is now counted first, in a temporary.
+The store then finds two holders and copies. The counts are those of before, in
+another order. Only a type that holds itself can ask for it, so no other
+store changes: `grid[0] = grid[1]` of an array of arrays is as it was.
+
+- To count first every value that is stored in an element was not taken. It is
+  right too, and simpler to say, and a sort moves its elements with such stores:
+  `prelude.mergeSort` had up to 9% more instructions for texts and 51% for
+  records. With the rule taken, no program of `examples/` and no benchmark of
+  `bench/tondo` has other code for its stores.
