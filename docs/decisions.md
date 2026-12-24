@@ -17563,3 +17563,46 @@ was one too of each function whose every result lives past its turn of a loop.
 
 - Copying the array to the heap at the first such store was not taken: the
   store would have to ask, at each element written, where its array is.
+
+## What comes as a wait is cut is the next read's
+
+An operation of a stream that waits, on a pipe, a connection, TLS, a child's
+pipe, a body or the console, was tried once more after a deadline or a cancel
+ended its wait, with its host told to fail where it would wait again. A host
+that had something by then did not wait: the read took the bytes and the task
+stopped, as 11.15 has it do on its way back from a call that waited. The code
+after the read does not run, so nobody had them, and what the program did next
+with the stream, after its `within`, found it without them. A write could give
+its bytes in the same way and be stopped as if it had not. Bodies alone asked
+first.
+
+The last try is now against another host, `Cut`, which only fails, and with
+nothing read ahead: the operation gives the failure it would give, and what
+came meanwhile stays where it was, in the host and among the bytes another
+task read ahead. It is done in the one place where a wait ends, so that a new
+host has nothing to remember.
+
+Of 3,000 reads of a connection under a deadline of 4 ms, whose line came as
+the deadline passed, 2,677 lost it with one worker and 370 with four; over
+TLS, 1,169 and 142 of 1,500; of a pipe, 12 of 3,000 with four workers. Now
+none does, and the read after the `within` has the line.
+
+A wait that ended well is cut too when its task was cancelled before it went
+on (`io::wait_in`). A line written to a pipe whose reader was cancelled at once
+was lost 1,500 times of 1,500: the line woke the read, which took it, and the
+task stopped as the read returned. It is the same for a connection that
+`accept` waits for and for a datagram, which wait there. With one worker none
+is lost now, and with four 8 of 1,500 are: the cancel comes when the read has
+the line already, and the task stops as it returns.
+
+An operation that finds its bytes as its wait ends by them is not cut, though
+its deadline has passed: a deadline counts as a wait expires. A task
+cancelled before it calls a read whose bytes are already there still takes
+them and stops as it returns, which 11.15 allows of any call that may wait.
+
+- A look at the deadline before each host reads was not taken: each host
+  would have to do it, and the lines another task read ahead would still go.
+- Giving the bytes back to the stream after the read was not taken: they may
+  be a line decoded, or half of a text read to its end.
+- `accept` and the receive of a datagram had no last try: a wait cut there
+  drops its future, which takes nothing until it gives it.

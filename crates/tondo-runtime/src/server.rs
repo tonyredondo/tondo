@@ -1702,7 +1702,6 @@ struct RequestBody {
     chunk: Bytes,
     answering: Arc<Answering>,
     waiting: bool,
-    gave_up: Option<std::io::ErrorKind>,
 }
 
 /// The body's frames, until its end, when the body is let go.
@@ -1746,7 +1745,7 @@ impl crate::io::Pieces for Option<http_body_util::Limited<Idle>> {
 impl Host for RequestBody {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         while self.chunk.is_empty() {
-            match self.body.take(&mut self.waiting, self.gave_up)? {
+            match self.body.take(&mut self.waiting)? {
                 Some(Ok(frame)) => {
                     if let Ok(data) = frame.into_data() {
                         self.chunk = data;
@@ -1771,10 +1770,6 @@ impl Host for RequestBody {
 
     fn blocked(&mut self) -> Option<crate::io::Ready> {
         std::mem::take(&mut self.waiting).then(|| self.body.ready())
-    }
-
-    fn give_up(&mut self, kind: Option<std::io::ErrorKind>) {
-        self.gave_up = kind;
     }
 
     fn in_runtime(&self) -> bool {
@@ -1836,7 +1831,6 @@ pub extern "C" fn tondo_rt_http_request_body(object: *mut NativeObject) -> *mut 
         chunk: Bytes::new(),
         answering: r.answering.clone(),
         waiting: false,
-        gave_up: None,
     };
     crate::io::stream(Box::new(body), Mode::Ready, false)
 }

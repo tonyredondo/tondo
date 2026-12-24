@@ -242,7 +242,10 @@ fn wait_in<T>(context: bool, future: impl std::future::Future<Output = T>) -> Op
             super::clock::external(false);
         }
         HOST_WORK.fetch_sub(1, Ordering::SeqCst);
-        if woken == super::tasks::CANCELLED {
+        // A task cancelled since its wake stops too, before another poll or
+        // try takes what came, a piece or a connection, which nobody would
+        // have.
+        if woken == super::tasks::CANCELLED || super::tasks::stops() {
             // What called gives back nothing, and the check after it stops
             // the code, whatever the call gives (11.15).
             super::panics::start_noted();
@@ -513,9 +516,6 @@ pub(crate) trait Host: Send {
     fn blocked(&mut self) -> Option<Ready> {
         None
     }
-    /// From now on a `Mode::Ready` host fails with `kind` where it would
-    /// block; `None` lets it block again.
-    fn give_up(&mut self, _kind: Option<ErrorKind>) {}
     /// For a `Mode::Console` host: writes `data`, and a line's end with
     /// `newline`, when that waits for nothing; otherwise writes nothing and
     /// gives false.
@@ -648,15 +648,10 @@ impl<P: Pieces> Arriving<P> {
         }
     }
 
-    /// The next piece for a read of a host, or its failure where it would
-    /// wait: `WouldBlock`, once `waiting` notes it, or what it gave up
-    /// with. One that gave up takes no piece: a piece that came as it gave
-    /// up is the next read's, which a cancelled task would lose.
-    pub(crate) fn take(&mut self, waiting: &mut bool, gave_up: Option<ErrorKind>) -> std::io::Result<P::Piece> {
-        if let Some(kind) = gave_up {
-            return Err(kind.into());
-        }
-        self.next().ok_or_else(|| super::net::would_block(waiting, None))
+    /// The next piece for a read of a host, or `WouldBlock` where it would
+    /// wait, once `waiting` notes it.
+    pub(crate) fn take(&mut self, waiting: &mut bool) -> std::io::Result<P::Piece> {
+        self.next().ok_or_else(|| super::net::would_block(waiting))
     }
 
     /// What a read that found no piece waits for: a piece, or the end.
@@ -807,7 +802,6 @@ impl Host for std::fs::File {
 #[derive(Default)]
 struct Stdin {
     waiting: bool,
-    gave_up: Option<ErrorKind>,
 }
 
 /// What the host thread read from the console input and no task took yet.
@@ -839,9 +833,6 @@ impl Host for Stdin {
         }
         if std::mem::take(&mut input.end) {
             return Ok(0);
-        }
-        if let Some(kind) = self.gave_up {
-            return Err(kind.into());
         }
         // A recorded run reads on its one thread, whose calls it records,
         // and the other tasks wait meanwhile.
@@ -906,10 +897,6 @@ impl Host for Stdin {
                 }
             }))
         })
-    }
-
-    fn give_up(&mut self, kind: Option<ErrorKind>) {
-        self.gave_up = kind;
     }
 }
 
@@ -1356,7 +1343,7 @@ fn ready<R: Send + 'static>(
         if waited == Some(true) {
             continue;
         }
-        // Cancelled or out of time: the operation fails where it would wait.
+        // Cancelled or out of time: the operation fails (`StreamState::cut`).
         // Outside a task, only a library's end ends the wait, which stops
         // what it waited for.
         let kind = match waited {
@@ -1364,11 +1351,7 @@ fn ready<R: Send + 'static>(
             None => ErrorKind::Interrupted,
             Some(_) => ErrorKind::TimedOut,
         };
-        let mut state = shared.state();
-        state.give_up(Some(kind));
-        let result = op(&mut state);
-        state.give_up(None);
-        return result;
+        return shared.state().cut(kind, op);
     }
 }
 
@@ -1487,11 +1470,41 @@ fn write_apart(stream: *mut StreamObject, data: &[u8]) -> std::io::Result<()> {
     run(stream, |s| s.write(data))
 }
 
+/// The host of an operation whose wait a deadline or a cancel ended, in the
+/// place of the stream's own: it fails, and takes and gives nothing.
+struct Cut(ErrorKind);
+
+impl Host for Cut {
+    fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+        Err(self.0.into())
+    }
+    fn write(&mut self, _data: &[u8]) -> std::io::Result<()> {
+        Err(self.0.into())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(self.0.into())
+    }
+}
+
 impl StreamState {
-    fn give_up(&mut self, kind: Option<ErrorKind>) {
-        if let Some(host) = self.host.as_mut() {
-            host.give_up(kind);
+    /// The failure of an operation whose wait was ended with `kind`, as the
+    /// operation gives it. What comes as the wait ends stays for the next
+    /// one, in the host and among the bytes another task read ahead: the
+    /// code after this one does not run (language 11.15), so nobody would
+    /// have what it read, or know that it wrote.
+    #[cold]
+    fn cut<R>(&mut self, kind: ErrorKind, op: impl FnOnce(&mut StreamState) -> R) -> R {
+        let ahead = (self.position, self.filled);
+        (self.position, self.filled) = (0, 0);
+        let host = self.host.take();
+        self.host = host.is_some().then(|| Box::new(Cut(kind)) as Box<dyn Host>);
+        let result = op(self);
+        // One that closes the stream let go of its host.
+        if self.host.is_some() {
+            self.host = host;
         }
+        (self.position, self.filled) = ahead;
+        result
     }
 
     /// Whether a whole line was read ahead. A line longer than its bound is
@@ -2334,27 +2347,36 @@ mod tests {
         assert!(arriving.next().is_none());
     }
 
-    /// A read that gives up takes no piece and notes no wait, so that the
-    /// operation after it, which a stream's host waits for when it was
-    /// noted, keeps what it read; the piece that came as it gave up is the
-    /// next read's.
+    /// An operation whose wait ended before it was done fails, and leaves
+    /// what came meanwhile: a read, the bytes of the host and those another
+    /// task read ahead; a write writes nothing; a close lets the host go.
     #[test]
-    fn a_read_that_gave_up_takes_nothing() {
+    fn a_cut_operation_takes_and_gives_nothing() {
         use std::io::ErrorKind;
-        let line = Line::default();
-        let sent = line.0.clone();
-        let mut arriving = super::Arriving::Alone(line);
-        let mut waiting = false;
-        assert_eq!(arriving.take(&mut waiting, None).unwrap_err().kind(), ErrorKind::WouldBlock);
-        assert!(std::mem::take(&mut waiting));
-        let _ready = arriving.ready();
-        sent.lock().unwrap().0 = Some(7);
-        for kind in [ErrorKind::Interrupted, ErrorKind::TimedOut] {
-            assert_eq!(arriving.take(&mut waiting, Some(kind)).unwrap_err().kind(), kind);
-            assert!(!waiting);
+        let ends = crate::pipes::tondo_rt_pipe(1);
+        let (writer, reader) = (crate::pipes::tondo_rt_pipe_writer(ends), crate::pipes::tondo_rt_pipe_reader(ends));
+        let (output, input) = (super::Shared(writer), super::Shared(reader));
+        let line = |s: &mut super::StreamState| s.read_line(100, |line| line.to_vec());
+        let cut = [ErrorKind::Interrupted, ErrorKind::TimedOut];
+        output.state().write(b"one\ntwo\n").unwrap();
+        for next in [b"one", b"two"] {
+            for kind in cut {
+                assert_eq!(input.state().cut(kind, line).unwrap_err().kind(), kind);
+                assert_eq!(input.state().cut(kind, |s| s.read_rest()).unwrap_err().kind(), kind);
+            }
+            assert_eq!(line(&mut input.state()).unwrap().unwrap(), next);
         }
-        assert_eq!(arriving.take(&mut waiting, None).unwrap(), 7);
-        assert!(!waiting);
+        for kind in cut {
+            assert_eq!(output.state().cut(kind, |s| s.write(b"never\n")).unwrap_err().kind(), kind);
+        }
+        output.state().write(b"three\n").unwrap();
+        assert_eq!(line(&mut input.state()).unwrap().unwrap(), b"three");
+        assert_eq!(output.state().cut(cut[0], |s| s.close()).unwrap_err().kind(), cut[0]);
+        assert_eq!(line(&mut input.state()).unwrap(), None);
+        for stream in [writer, reader] {
+            unsafe { super::tondo_rt_stream_release(stream) };
+        }
+        unsafe { crate::native::tondo_rt_native_release(ends) };
     }
 
     /// Pieces whose first poll wakes their waker as it gives nothing, as a

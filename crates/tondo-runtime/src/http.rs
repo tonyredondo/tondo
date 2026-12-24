@@ -925,7 +925,6 @@ struct Chunks {
     /// Whether to give the body's Windows-1252 as UTF-8.
     windows_1252: bool,
     waiting: bool,
-    gave_up: Option<std::io::ErrorKind>,
 }
 
 /// The body's chunks, until its end, when the body is let go.
@@ -960,7 +959,7 @@ impl Host for Chunks {
             return Err(std::io::Error::other(ALREADY_READ));
         }
         while self.chunk.is_empty() {
-            match self.body.take(&mut self.waiting, self.gave_up)? {
+            match self.body.take(&mut self.waiting)? {
                 Ok(Some(chunk)) if self.windows_1252 => self.chunk = windows_1252(&chunk).into_bytes().into(),
                 Ok(Some(chunk)) => self.chunk = chunk,
                 Ok(None) => return Ok(0),
@@ -990,10 +989,6 @@ impl Host for Chunks {
 
     fn blocked(&mut self) -> Option<crate::io::Ready> {
         std::mem::take(&mut self.waiting).then(|| self.body.ready())
-    }
-
-    fn give_up(&mut self, kind: Option<std::io::ErrorKind>) {
-        self.gave_up = kind;
     }
 
     fn in_runtime(&self) -> bool {
@@ -1026,7 +1021,6 @@ pub extern "C" fn tondo_rt_http_body(object: *mut NativeObject, windows_1252: u8
         taken,
         windows_1252: windows_1252 != 0,
         waiting: false,
-        gave_up: None,
     };
     crate::io::stream(Box::new(chunks), Mode::Ready, false)
 }

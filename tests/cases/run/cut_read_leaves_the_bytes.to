@@ -1,0 +1,144 @@
+// A read that a deadline or a cancel ends leaves what came just then to the
+// next read, as nobody would have it: the code after it does not run
+// (11.15). The operation was tried once more after its wait ended, and took
+// the line with it; and a read that the line woke took it though its task
+// was cancelled before it went on. One worker, which a task holds until the
+// line is there and the deadline has passed or the reader is cancelled, so
+// that the read finds both as it goes on. Under a deadline, the line of
+// a pipe comes from a task whose sleep ends before the deadline, as writing
+// it wakes the read; those of a connection and of a child's output wait in
+// the system meanwhile. A line is good whether the read had it or the next
+// did, so no margin of time holds the case: one missed only does not show
+// the fault.
+import std.console
+import std.io
+import std.net
+import std.process
+import std.sync
+import std.time
+
+/// Whether the line came to a read under a deadline or to the next one.
+fn kept(reader: io.Reader): Bool ! io.IoError {
+    var line: String? = none
+    _ =
+        within time.milliseconds(2) {
+            line = reader.readLine()?
+        }
+    if line.isNone() {
+        line = reader.readLine()?
+    }
+    line == "line"
+}
+
+/// Holds the worker until the deadline has passed.
+fn hold(start: time.Instant) {
+    for start.elapsed() < time.milliseconds(4) {}
+}
+
+fn sends(writer: io.Writer): !io.IoError {
+    time.sleep(time.milliseconds(1))
+    writer.writeLine("line")?
+    writer.close()?
+}
+
+fn piped(): Bool ! io.IoError {
+    let (writer, reader) = io.pipe()
+    let sender = spawn sends(writer)
+    let holder = spawn hold(time.now())
+    let found = kept(reader)?
+    holder.wait()
+    sender.wait()?
+    found
+}
+
+fn answers(peer: net.Stream): !net.NetError {
+    let start = time.now()
+    peer.write("line\n")?
+    peer.closeWrite()?
+    hold(start)
+}
+
+fn connected(): Bool ! (net.NetError | io.IoError) {
+    let listener = net.listen("127.0.0.1", 0)?
+    let stream = net.connect("127.0.0.1", listener.address().port)?
+    let peer = listener.accept()?
+    let answer = spawn answers(peer)
+    let found = kept(stream.reader())?
+    answer.wait()?
+    found
+}
+
+fn tells(child: io.Writer): !io.IoError {
+    let start = time.now()
+    child.writeLine("go")?
+    hold(start)
+}
+
+fn printed(): Bool ! (process.ProcessError | io.IoError) {
+    let child =
+        process
+            .command("sh", "-c", "read word; echo line")
+            .stdin(process.Input.Pipe)
+            .stdout(process.Output.Pipe)
+            .start()?
+    let told = spawn tells(child.stdin())
+    let found = kept(child.stdout())?
+    told.wait()?
+    _ = child.wait()?
+    found
+}
+
+fn reads(reader: io.Reader, got: sync.Atomic[Int]) {
+    if reader.readLine().isOk() {
+        got.store(1)
+    }
+}
+
+/// Whether a line whose reader is cancelled as soon as it is written came to
+/// that read or to the next one.
+fn cancelled(reader: io.Reader, writer: io.Writer): Bool ! io.IoError {
+    let got = sync.Atomic(0)
+    let task = spawn reads(reader, got)
+    // The one worker runs the reader up to its wait before this goes on.
+    time.sleep(time.milliseconds(1))
+    writer.writeLine("line")?
+    task.cancel()
+    writer.close()?
+    got.load() == 1 or reader.readLine()? == "line"
+}
+
+fn pipedAndCancelled(): Bool ! io.IoError {
+    let (writer, reader) = io.pipe()
+    cancelled(reader, writer)
+}
+
+fn connectedAndCancelled(): Bool ! (net.NetError | io.IoError) {
+    let listener = net.listen("127.0.0.1", 0)?
+    let stream = net.connect("127.0.0.1", listener.address().port)?
+    let peer = listener.accept()?
+    cancelled(stream.reader(), peer.writer())?
+}
+
+fn main() {
+    var lost = [0, 0, 0, 0, 0]
+    for _ in 0..20 {
+        let rounds = [
+            piped() ?? false,
+            connected() ?? false,
+            printed() ?? false,
+            pipedAndCancelled() ?? false,
+            connectedAndCancelled() ?? false,
+        ]
+        for (kind, found) in rounds.enumerate() {
+            lost[kind] += if found { 0 } else { 1 }
+        }
+    }
+    console.println(
+        "past a deadline: {lost[0]} of a pipe, {lost[1]} of a connection, {lost[2]} of a child",
+    )
+    console.println("cancelled: {lost[3]} of a pipe, {lost[4]} of a connection")
+}
+
+// expect-env: TONDO_WORKERS=1
+// expect-stdout: past a deadline: 0 of a pipe, 0 of a connection, 0 of a child
+// expect-stdout: cancelled: 0 of a pipe, 0 of a connection

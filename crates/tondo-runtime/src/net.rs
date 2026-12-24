@@ -581,7 +581,6 @@ fn fail<S: Wire>(unsent: &mut Unsent<S>, error: std::io::Error) -> std::io::Erro
 struct TcpIn<S: Wire> {
     tcp: Arc<Tcp<S>>,
     waiting: bool,
-    gave_up: Option<ErrorKind>,
 }
 
 /// The writing half of a TCP connection as the host of a stream, which
@@ -590,7 +589,6 @@ struct TcpIn<S: Wire> {
 struct TcpOut<S: Wire> {
     tcp: Arc<Tcp<S>>,
     waiting: bool,
-    gave_up: Option<ErrorKind>,
 }
 
 /// The reading half of a TLS connection as the host of a stream, which
@@ -598,7 +596,6 @@ struct TcpOut<S: Wire> {
 struct SecureIn {
     secure: Arc<Secure>,
     waiting: Option<Awaited>,
-    gave_up: Option<ErrorKind>,
 }
 
 /// The writing half of a TLS connection as the host of a stream, which
@@ -606,29 +603,19 @@ struct SecureIn {
 struct SecureOut {
     secure: Arc<Secure>,
     waiting: Option<Awaited>,
-    gave_up: Option<ErrorKind>,
 }
 
-/// The error of a host that would block: what it gave up with, or
-/// `WouldBlock` after noting that it waits.
-pub(crate) fn would_block(waiting: &mut bool, gave_up: Option<ErrorKind>) -> std::io::Error {
-    gave_up
-        .unwrap_or_else(|| {
-            *waiting = true;
-            ErrorKind::WouldBlock
-        })
-        .into()
+/// The error of a host that would block, after noting that it waits.
+pub(crate) fn would_block(waiting: &mut bool) -> std::io::Error {
+    *waiting = true;
+    ErrorKind::WouldBlock.into()
 }
 
 /// `would_block` for a stream of a TLS connection, which notes what it waits
 /// for.
-fn would_wait(waiting: &mut Option<Awaited>, gave_up: Option<ErrorKind>, awaited: Awaited) -> std::io::Error {
-    gave_up
-        .unwrap_or_else(|| {
-            *waiting = Some(awaited);
-            ErrorKind::WouldBlock
-        })
-        .into()
+fn would_wait(waiting: &mut Option<Awaited>, awaited: Awaited) -> std::io::Error {
+    *waiting = Some(awaited);
+    ErrorKind::WouldBlock.into()
 }
 
 fn failed(failure: &Option<Failure>) -> std::io::Result<()> {
@@ -638,7 +625,7 @@ fn failed(failure: &Option<Failure>) -> std::io::Result<()> {
 impl<S: Wire> Host for TcpIn<S> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         match self.tcp.socket.attempt(Direction::Read, |socket| socket.take(buffer)) {
-            Err(error) if error.kind() == ErrorKind::WouldBlock => Err(would_block(&mut self.waiting, self.gave_up)),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => Err(would_block(&mut self.waiting)),
             read => {
                 super::diagnostics::NET_READ.add(*read.as_ref().unwrap_or(&0) as i64);
                 read
@@ -649,10 +636,6 @@ impl<S: Wire> Host for TcpIn<S> {
     fn blocked(&mut self) -> Option<Ready> {
         std::mem::take(&mut self.waiting).then(|| Ready::Socket(self.tcp.socket.ready(Direction::Read)))
     }
-
-    fn give_up(&mut self, kind: Option<ErrorKind>) {
-        self.gave_up = kind;
-    }
 }
 
 impl Host for SecureIn {
@@ -660,7 +643,7 @@ impl Host for SecureIn {
         let secure = &self.secure;
         let mut session = lock(&secure.session);
         if session.shaking.is_some() {
-            return Err(would_wait(&mut self.waiting, self.gave_up, Awaited::Handshake));
+            return Err(would_wait(&mut self.waiting, Awaited::Handshake));
         }
         failed(&session.failures[0])?;
         loop {
@@ -675,7 +658,7 @@ impl Host for SecureIn {
             match session.tls.read_tls(&mut Raw(&secure.socket)) {
                 Ok(_) => {}
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                    return Err(would_wait(&mut self.waiting, self.gave_up, Awaited::Socket(Direction::Read)));
+                    return Err(would_wait(&mut self.waiting, Awaited::Socket(Direction::Read)));
                 }
                 Err(error) => return Err(error),
             }
@@ -687,10 +670,6 @@ impl Host for SecureIn {
 
     fn blocked(&mut self) -> Option<Ready> {
         self.waiting.take().map(|awaited| self.secure.ready(awaited))
-    }
-
-    fn give_up(&mut self, kind: Option<ErrorKind>) {
-        self.gave_up = kind;
     }
 }
 
@@ -712,7 +691,7 @@ impl<S: Wire> Host for TcpOut<S> {
             unsent.bytes.extend_from_slice(rest);
             return Ok(());
         }
-        Err(would_block(&mut self.waiting, self.gave_up))
+        Err(would_block(&mut self.waiting))
     }
 
     /// Waits until the socket took everything.
@@ -722,15 +701,11 @@ impl<S: Wire> Host for TcpOut<S> {
         if unsent.bytes.is_empty() {
             return Ok(());
         }
-        Err(would_block(&mut self.waiting, self.gave_up))
+        Err(would_block(&mut self.waiting))
     }
 
     fn blocked(&mut self) -> Option<Ready> {
         std::mem::take(&mut self.waiting).then(|| Ready::Socket(self.tcp.socket.ready(Direction::Write)))
-    }
-
-    fn give_up(&mut self, kind: Option<ErrorKind>) {
-        self.gave_up = kind;
     }
 }
 
@@ -755,12 +730,12 @@ impl Host for SecureOut {
         let secure = &self.secure;
         let mut session = lock(&secure.session);
         if session.shaking.is_some() {
-            return Err(would_wait(&mut self.waiting, self.gave_up, Awaited::Handshake));
+            return Err(would_wait(&mut self.waiting, Awaited::Handshake));
         }
         failed(&session.failures[1])?;
         secure.sent(&mut session)?;
         if session.unsent > 0 && session.unsent + data.len() > HIGH {
-            return Err(would_wait(&mut self.waiting, self.gave_up, Awaited::Socket(Direction::Write)));
+            return Err(would_wait(&mut self.waiting, Awaited::Socket(Direction::Write)));
         }
         session.tls.writer().write_all(data)?;
         super::diagnostics::NET_WRITTEN.add(data.len() as i64);
@@ -773,22 +748,18 @@ impl Host for SecureOut {
         let secure = &self.secure;
         let mut session = lock(&secure.session);
         if session.shaking.is_some() {
-            return Err(would_wait(&mut self.waiting, self.gave_up, Awaited::Handshake));
+            return Err(would_wait(&mut self.waiting, Awaited::Handshake));
         }
         failed(&session.failures[1])?;
         secure.sent(&mut session)?;
         if session.tls.wants_write() {
-            return Err(would_wait(&mut self.waiting, self.gave_up, Awaited::Socket(Direction::Write)));
+            return Err(would_wait(&mut self.waiting, Awaited::Socket(Direction::Write)));
         }
         Ok(())
     }
 
     fn blocked(&mut self) -> Option<Ready> {
         self.waiting.take().map(|awaited| self.secure.ready(awaited))
-    }
-
-    fn give_up(&mut self, kind: Option<ErrorKind>) {
-        self.gave_up = kind;
     }
 }
 
@@ -898,16 +869,16 @@ fn link<S: Wire>(socket: Registered<S>, local: Endpoint, remote: Endpoint) -> Co
             tcp.writable();
         }
     }));
-    let reader = TcpIn { tcp: tcp.clone(), waiting: false, gave_up: None };
-    let writer = TcpOut { tcp, waiting: false, gave_up: None };
+    let reader = TcpIn { tcp: tcp.clone(), waiting: false };
+    let writer = TcpOut { tcp, waiting: false };
     Connection { upgraded, ..Connection::new(Box::new(reader), Box::new(writer), local, remote) }
 }
 
 /// A connection over TLS, from its handshake on.
 fn secured(secure: Arc<Secure>) -> Result<Connection, Failure> {
     let (local, remote) = (secure.socket.io().local_addr()?, secure.socket.io().peer_addr()?);
-    let reader = SecureIn { secure: secure.clone(), waiting: None, gave_up: None };
-    let writer = SecureOut { secure, waiting: None, gave_up: None };
+    let reader = SecureIn { secure: secure.clone(), waiting: None };
+    let writer = SecureOut { secure, waiting: None };
     Ok(Connection::new(Box::new(reader), Box::new(writer), local.into(), remote.into()))
 }
 

@@ -1549,7 +1549,7 @@ fn reading_end(reader: std::io::PipeReader) -> std::io::Result<*mut StreamObject
     let pipe = mio::unix::pipe::Receiver::from(OwnedFd::from(reader));
     pipe.set_nonblocking(true)?;
     let pipe = Registered::with(pipe, mio::Interest::READABLE)?;
-    Ok(stream(Box::new(PipeIn { pipe, waiting: false, gave_up: None }), Mode::Ready, false))
+    Ok(stream(Box::new(PipeIn { pipe, waiting: false }), Mode::Ready, false))
 }
 
 /// The stream of the end of an input pipe the program writes, as
@@ -1569,32 +1569,25 @@ fn writing_end(writer: std::io::PipeWriter) -> std::io::Result<*mut StreamObject
             outgoing.writable();
         }
     }));
-    Ok(stream(Box::new(PipeOut { outgoing, waiting: false, gave_up: None }), Mode::Ready, false))
+    Ok(stream(Box::new(PipeOut { outgoing, waiting: false }), Mode::Ready, false))
 }
 
 /// The end of a child's output pipe that the program reads.
 struct PipeIn {
     pipe: Registered<mio::unix::pipe::Receiver>,
     waiting: bool,
-    gave_up: Option<ErrorKind>,
 }
 
 impl super::io::Host for PipeIn {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         match self.pipe.attempt(Direction::Read, |pipe| (&*pipe).read(buffer)) {
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                Err(super::net::would_block(&mut self.waiting, self.gave_up))
-            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => Err(super::net::would_block(&mut self.waiting)),
             read => read,
         }
     }
 
     fn blocked(&mut self) -> Option<Ready> {
         std::mem::take(&mut self.waiting).then(|| Ready::Socket(self.pipe.ready(Direction::Read)))
-    }
-
-    fn give_up(&mut self, kind: Option<ErrorKind>) {
-        self.gave_up = kind;
     }
 }
 
@@ -1606,7 +1599,6 @@ impl super::io::Host for PipeIn {
 struct PipeOut {
     outgoing: Arc<Outgoing>,
     waiting: bool,
-    gave_up: Option<ErrorKind>,
 }
 
 struct Outgoing {
@@ -1675,7 +1667,7 @@ impl super::io::Host for PipeOut {
         let mut unsent = self.outgoing.unsent.lock().unwrap_or_else(|e| e.into_inner());
         self.outgoing.push(&mut unsent)?;
         if !unsent.bytes.is_empty() {
-            return Err(super::net::would_block(&mut self.waiting, self.gave_up));
+            return Err(super::net::would_block(&mut self.waiting));
         }
         match self.outgoing.send(data) {
             Ok(sent) => {
@@ -1696,15 +1688,11 @@ impl super::io::Host for PipeOut {
         if unsent.bytes.is_empty() {
             return Ok(());
         }
-        Err(super::net::would_block(&mut self.waiting, self.gave_up))
+        Err(super::net::would_block(&mut self.waiting))
     }
 
     fn blocked(&mut self) -> Option<Ready> {
         std::mem::take(&mut self.waiting).then(|| Ready::Socket(self.outgoing.pipe.ready(Direction::Write)))
-    }
-
-    fn give_up(&mut self, kind: Option<ErrorKind>) {
-        self.gave_up = kind;
     }
 }
 

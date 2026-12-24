@@ -52,23 +52,10 @@ impl Pipe {
     }
 }
 
-/// An end of a pipe, and whether its last operation would have waited, or
-/// fails instead of waiting.
+/// An end of a pipe, and whether its last operation would have waited.
 struct End {
     pipe: Arc<Pipe>,
     waiting: bool,
-    gave_up: Option<ErrorKind>,
-}
-
-impl End {
-    fn would_block(&mut self) -> std::io::Error {
-        self.gave_up
-            .unwrap_or_else(|| {
-                self.waiting = true;
-                ErrorKind::WouldBlock
-            })
-            .into()
-    }
 }
 
 /// The writing end: a write waits while `capacity` bytes are unread, and
@@ -83,7 +70,7 @@ impl Host for Sink {
         }
         if !flow.bytes.is_empty() && flow.bytes.len() >= self.0.pipe.capacity {
             drop(flow);
-            return Err(self.0.would_block());
+            return Err(super::net::would_block(&mut self.0.waiting));
         }
         flow.bytes.extend(data);
         drop(flow);
@@ -94,10 +81,6 @@ impl Host for Sink {
     fn blocked(&mut self) -> Option<Ready> {
         std::mem::take(&mut self.0.waiting)
             .then(|| self.0.pipe.until(|flow, capacity| flow.bytes.len() < capacity || flow.reader_gone))
-    }
-
-    fn give_up(&mut self, kind: Option<ErrorKind>) {
-        self.0.gave_up = kind;
     }
 
     fn other_end_gone(&mut self) -> Option<super::io::Gone> {
@@ -137,7 +120,7 @@ impl Host for Source {
                 return Ok(0);
             }
             drop(flow);
-            return Err(self.0.would_block());
+            return Err(super::net::would_block(&mut self.0.waiting));
         }
         let count = buffer.len().min(flow.bytes.len());
         for (slot, byte) in buffer.iter_mut().zip(flow.bytes.drain(..count)) {
@@ -151,10 +134,6 @@ impl Host for Source {
     fn blocked(&mut self) -> Option<Ready> {
         std::mem::take(&mut self.0.waiting)
             .then(|| self.0.pipe.until(|flow, _| !flow.bytes.is_empty() || flow.writer_gone))
-    }
-
-    fn give_up(&mut self, kind: Option<ErrorKind>) {
-        self.0.gave_up = kind;
     }
 }
 
@@ -170,7 +149,7 @@ struct Ends(Mutex<(usize, usize)>);
 #[unsafe(no_mangle)]
 pub extern "C" fn tondo_rt_pipe(capacity: i64) -> *mut NativeObject {
     let pipe = Arc::new(Pipe { flow: Mutex::default(), changed: Notify::new(), capacity: capacity.max(1) as usize });
-    let end = || End { pipe: pipe.clone(), waiting: false, gave_up: None };
+    let end = || End { pipe: pipe.clone(), waiting: false };
     let writer = stream(Box::new(Sink(end())), Mode::Ready, false);
     let reader = stream(Box::new(Source(end())), Mode::Ready, false);
     native::new(Ends(Mutex::new((writer as usize, reader as usize))))
