@@ -18597,3 +18597,23 @@ Refused: sorting by address, which is what differs. And a list of cells
 that a removal fills with the last: it keeps an order of the program's, but
 to remove a cell needs its place, so a map from its address stays, with the
 list's memory beside it.
+
+## CI's longest jobs are split, and a test holds the parts to the whole
+
+A run of CI took 108 minutes, the last 28 for one job alone: the tests of the
+workspace on the Mac of Intel, the slowest runner, which build for 27 minutes
+and run for 80, two binaries at a time. The next jobs took 79, 68 and 64. Two
+jobs share them now, some 40 minutes of tests each: `tests.sh 2 1/2`
+runs the cases, the examples' tests and those of `simd`, and `tests.sh 2 2/2`
+every other binary.
+
+- The second part is what the first does not name, so a new test binary runs
+  in it with nobody naming it, and none runs in both or in neither. A test
+  runs the script whole and in parts, over binaries that only say they ran.
+- Another test reads the matrix of `ci.yml`: on each platform a way of
+  running the tests is one job's, or the workspace's in parts from 1/n to n/n.
+- The live builds of the cases run whole in the second job of the Mac of
+  arm64, where each had half of them: the first had 20 minutes more.
+- Both parts build everything, so a run takes some 27 minutes more of a Mac.
+  An account runs five jobs of macOS at once, and with the two packs these
+  are six: one waits for a pack to end.

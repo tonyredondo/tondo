@@ -1,14 +1,26 @@
 #!/bin/sh
 # Runs what `cargo test --workspace` runs, its test binaries two at a time
-# instead of one after another: tests.sh [<at once>]. Each runs from its
-# package's directory, as cargo runs it, the longest first; each says when
+# instead of one after another: tests.sh [<at once> [<part>]]. Each runs from
+# its package's directory, as cargo runs it, the longest first; each says when
 # it starts, so that one that hangs shows, and its output comes whole once
 # it ends. A binary is one process, as under cargo, which the tests that
 # take ports and directories by process rely on, but the cases': theirs is
 # two, each with half of the cases (`TONDO_CASES_SHARD`), in a directory of
 # its own and under a watch of its own.
+#
+# On a slow runner two jobs share them: the part 1/2 runs the binaries that
+# `first` names, and 2/2 every other, whatever it is, so that a new one runs
+# in one of them without being named here, and none in both.
 set -u
-at_once=${1:-2}
+at_once=${1:-2} part=${2:-}
+first="cases examples simd"
+case $part in
+    '' | 1/2 | 2/2) ;;
+    *)
+        echo "tests.sh: the part is 1/2 or 2/2, or none for every test, not $part" >&2
+        exit 1
+        ;;
+esac
 if [ -n "${TONDO_CASES_SHARD:-}" ]; then
     echo "tests.sh shares the cases out by itself: run it without TONDO_CASES_SHARD=$TONDO_CASES_SHARD," \
         "or that share alone with cargo test --workspace --test cases" >&2
@@ -38,7 +50,13 @@ jq -r 'select(.profile.test == true and .executable != null)
     for half in 1/2 2/2; do grep -E '/cases-[0-9a-f]+$' "$work/all" | sed "s|^|$half |"; done
     grep -E '/(testing|observe)-[0-9a-f]+$' "$work/all" | sed 's/^/whole /'
     grep -vE '/(cases|testing|observe)-[0-9a-f]+$' "$work/all" | sed 's/^/whole /'
-} > "$work/order"
+} > "$work/every"
+named="/($(echo "$first" | tr ' ' '|'))-[0-9a-f]+\$"
+case $part in
+    1/2) grep -E "$named" "$work/every" ;;
+    2/2) grep -vE "$named" "$work/every" ;;
+    *) cat "$work/every" ;;
+esac > "$work/order"
 # The name a line of these goes by: the binary's, and which half.
 name_of() {
     case ${1%% *} in
@@ -226,6 +244,6 @@ while read -r line; do
     fi
 done < "$work/order"
 # The documentation's examples, none today, as cargo would run them.
-cargo test --workspace --doc || status=1
+[ "$part" = 1/2 ] || cargo test --workspace --doc || status=1
 rm -rf "$work"
 exit $status

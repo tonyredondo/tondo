@@ -277,6 +277,135 @@ fn the_second_half_of_the_cases_runs_every_test_that_shares() {
     );
 }
 
+/// The rows of a job's matrix, written `- { key: value, ... }`: each with
+/// what it says.
+fn rows<'a>(lines: &[&'a str]) -> Vec<Vec<(&'a str, &'a str)>> {
+    let row = |line: &&'a str| line.trim().strip_prefix("- {")?.strip_suffix('}');
+    lines
+        .iter()
+        .filter_map(row)
+        .map(|row| row.split(',').filter_map(|pair| pair.trim().split_once(": ")).collect())
+        .collect()
+}
+
+/// What each target of `rows` does not run whole, or runs twice: a word of
+/// `run` is one row's, but `workspace`, which rows may share out whose
+/// `part` are 1/n to n/n.
+fn not_whole(rows: &[Vec<(&str, &str)>]) -> Vec<String> {
+    let mut shares: std::collections::BTreeMap<(&str, &str), Vec<&str>> = Default::default();
+    for row in rows {
+        let get = |key: &str| row.iter().find(|pair| pair.0 == key).map(|pair| pair.1);
+        let target = get("target").expect("a target");
+        for word in get("run").expect("what it runs").split(' ') {
+            let part = get("part").filter(|_| word == "workspace");
+            shares.entry((target, word)).or_default().push(part.unwrap_or("1/1"));
+        }
+    }
+    let mut wrong = Vec::new();
+    for ((target, word), mut given) in shares {
+        given.sort();
+        let whole: Vec<String> = (1..=given.len()).map(|k| format!("{k}/{}", given.len())).collect();
+        if given != whole {
+            wrong.push(format!("{target} runs of `{word}` the shares {given:?}, not {whole:?}"));
+        }
+    }
+    wrong
+}
+
+/// Jobs that share a platform's tests leave none out and run none twice.
+#[test]
+fn the_jobs_that_share_the_tests_run_all_of_them_once() {
+    let workflow = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/ci.yml");
+    let workflow = std::fs::read_to_string(workflow).unwrap();
+    for (job, lines) in jobs(&workflow).into_iter().filter(|(job, _)| matches!(*job, "test" | "musl")) {
+        let rows = rows(&lines);
+        assert_eq!(not_whole(&rows), Vec::<String>::new(), "the matrix of `{job}`");
+        let targets: std::collections::BTreeSet<&str> =
+            rows.iter().flatten().filter(|pair| pair.0 == "target").map(|pair| pair.1).collect();
+        let tested = rows.iter().filter(|row| row.iter().any(|(key, run)| *key == "run" && run.contains("workspace")));
+        let tested: std::collections::BTreeSet<&str> =
+            tested.flatten().filter(|pair| pair.0 == "target").map(|pair| pair.1).collect();
+        assert!(
+            !targets.is_empty() && tested == targets,
+            "`{job}`: the workspace's tests run on {tested:?} of {targets:?}"
+        );
+    }
+    let given = "run: .github/scripts/tests.sh 2 ${{ matrix.part }}";
+    assert!(workflow.lines().any(|line| line.trim() == given), "the job gives tests.sh its part: write `{given}`");
+}
+
+/// What the test above takes for a whole, and what it refuses.
+#[test]
+fn shares_that_leave_a_gap_or_overlap_are_refused() {
+    let wrong = |matrix: &str| not_whole(&rows(&matrix.lines().collect::<Vec<_>>())).len();
+    let intel =
+        "- { os: x, target: intel, run: workspace, part: 1/2 }\n- { os: x, target: intel, run: workspace, part: 2/2 }";
+    assert_eq!(rows(&[intel.lines().next().unwrap()])[0][3], ("part", "1/2"));
+    assert_eq!(wrong(intel), 0);
+    assert_eq!(wrong("- { target: arm, run: workspace }\n- { target: arm, run: debug live }"), 0);
+    assert_eq!(wrong(&intel.replace("2/2", "1/2")), 1, "one part twice");
+    assert_eq!(wrong(intel.lines().next().unwrap()), 1, "one part alone");
+    assert_eq!(wrong(&intel.replace(", part: 2/2", "")), 1, "a part beside the whole");
+    assert_eq!(wrong("- { target: arm, run: debug }\n- { target: arm, run: debug live }"), 1, "the same builds twice");
+}
+
+/// `tests.sh` in two parts runs what it runs whole: every binary, the ones it
+/// does not name too, each half of the cases and the documentation's
+/// examples, all of them once.
+#[test]
+fn the_parts_of_the_tests_are_the_whole() {
+    // Where the tests run in a container it may be missing; CI's have it.
+    if !common::command("jq").arg("--version").output().is_ok_and(|output| output.status.success()) {
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("parts");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("crate")).unwrap();
+    let binaries =
+        ["cases-0a", "testing-1b", "observe-2c", "examples-3d", "simd-4e", "tondo-5f", "simd_later-6a", "a_new_one-7b"];
+    let mut built = String::new();
+    for name in binaries {
+        let path = dir.join(name);
+        common::script(&path, "#!/bin/sh\necho \"${0##*/} ${TONDO_CASES_SHARD:-} $*\" >> \"$RAN\"\n");
+        built.push_str(&format!(
+            "{{\"profile\":{{\"test\":true}},\"manifest_path\":\"{}\",\"executable\":\"{}\"}}\n",
+            dir.join("crate/Cargo.toml").display(),
+            path.display()
+        ));
+    }
+    std::fs::write(dir.join("built"), built).unwrap();
+    common::script(
+        &dir.join("cargo"),
+        "#!/bin/sh\ncase \"$*\" in *--doc*) echo documentation >> \"$RAN\" ;; *) cat \"${0%/*}/built\" ;; esac\n",
+    );
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/scripts/tests.sh");
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let run = |part: &str| {
+        let ran = dir.join("ran");
+        std::fs::write(&ran, "").unwrap();
+        let output = common::command("sh")
+            .arg(&script)
+            .args(["8", part])
+            .env("PATH", &path)
+            .env("RAN", &ran)
+            .env_remove("TONDO_CASES_SHARD")
+            .output()
+            .unwrap();
+        let mut ran: Vec<String> = std::fs::read_to_string(&ran).unwrap().lines().map(str::to_string).collect();
+        ran.sort();
+        (output.status.success(), ran)
+    };
+    let (passed, whole) = run("");
+    // The cases are two processes, and the documentation a run of cargo.
+    assert!(passed && whole.len() == binaries.len() + 2, "{whole:?}");
+    let ((first, mut parts), (second, rest)) = (run("1/2"), run("2/2"));
+    assert!(first && second && !parts.is_empty() && !rest.is_empty(), "{parts:?} {rest:?}");
+    parts.extend(rest);
+    parts.sort();
+    assert_eq!(parts, whole);
+    assert_eq!(run("3/2"), (false, Vec::new()), "a part that is none runs nothing, and says so");
+}
+
 #[test]
 fn a_function_calls_what_its_lines_name() {
     let source = "fn all(paths: u8) {\n}\n\n#[test]\nfn one() {\n    all(1);\n    all(2);\n}\n\n\

@@ -50,13 +50,15 @@ jobs:
   test:
     needs: tested
     if: ${{ !cancelled() && needs.tested.outputs.test != 'passed' }}
-    name: test (${{ matrix.target }}, ${{ matrix.run }})
+    name: test (${{ matrix.target }}, ${{ matrix.run }}${{ matrix.part && format(' {0}', matrix.part) }})
     strategy:
       fail-fast: false
       matrix:
         # Each platform's tests split between jobs that build by themselves,
         # with the caches the job of the workspace keeps; `run` says what each
-        # job runs, and `shard` the share of the cases its live builds take.
+        # job runs, and `part` the share of the workspace's tests it takes
+        # (tests.sh). `workflows.rs` checks that a target's jobs run all of
+        # them, and nothing twice.
         include:
           # A build asks for the glibc of where it is built, and so does what
           # it compiles: an old system, for what is published to run on most.
@@ -66,13 +68,14 @@ jobs:
           - { os: ubuntu-22.04-arm, target: aarch64-linux-gnu, run: workspace clippy }
           - { os: ubuntu-22.04-arm, target: aarch64-linux-gnu, run: system-cc static debug replay }
           - { os: ubuntu-22.04-arm, target: aarch64-linux-gnu, run: live no-cc }
-          # An account runs five jobs of macOS at once: two here, one for
-          # Intel, and the two packs.
-          - { os: macos-latest, target: aarch64-macos, run: workspace clippy live, shard: 1/2 }
-          - { os: macos-latest, target: aarch64-macos, run: system-cc debug replay live, shard: 2/2 }
-          # The slowest runner: its clippy and the cases' other builds run
-          # each night (nightly.yml).
-          - { os: macos-15-intel, target: x86_64-macos, run: workspace }
+          # An account runs five jobs of macOS at once: with the two packs
+          # these are six, so one waits for a pack to end, most often the
+          # last. Intel's is the slowest runner: its clippy and the cases'
+          # other builds run each night (nightly.yml).
+          - { os: macos-15-intel, target: x86_64-macos, run: workspace, part: 1/2 }
+          - { os: macos-15-intel, target: x86_64-macos, run: workspace, part: 2/2 }
+          - { os: macos-latest, target: aarch64-macos, run: workspace clippy }
+          - { os: macos-latest, target: aarch64-macos, run: system-cc debug replay live }
     runs-on: ${{ matrix.os }}
     # A test that hangs fails the job instead of holding a runner for hours.
     timeout-minutes: 150
@@ -92,7 +95,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: test-${{ matrix.target }}
-          save-if: ${{ contains(matrix.run, 'workspace') }}
+          save-if: ${{ contains(matrix.run, 'workspace') && matrix.part != '1/2' }}
       - uses: ./.github/actions/runtime
         with:
           label: ${{ matrix.os }}-${{ matrix.target }}
@@ -125,7 +128,7 @@ jobs:
           save: true
       # What `cargo test --workspace` runs, two test binaries at a time.
       - if: contains(matrix.run, 'workspace')
-        run: .github/scripts/tests.sh 2
+        run: .github/scripts/tests.sh 2 ${{ matrix.part }}
       # Linking with the system's C compiler, as `TONDO_CC` asks.
       - if: contains(matrix.run, 'system-cc')
         run: cargo test --workspace --test cases cases
@@ -151,7 +154,6 @@ jobs:
         run: cargo test --workspace --test cases cases
         env:
           TONDO_CASES_LIVE: 1
-          TONDO_CASES_SHARD: ${{ matrix.shard }}
       # The cases and projects where there is no C compiler, dynamic and
       # static.
       - if: contains(matrix.run, 'no-cc')
