@@ -15612,6 +15612,10 @@ holds a binding that is gone where its own text says that it has a value,
 so the reload writes that in the manifest of the process, and the next one
 finds it. The debugger's `goto` asks and writes the same.
 
+A `Ref`, a `Sender` and any other value with identity is itself when what it
+holds has another shape, as that converts in place. A frame takes one along
+as it is, given away or not, so only the other values that changed keep it.
+
 The answer is for every frame at a statement: one that took the branch
 that keeps the value stays too. Looking at the value as the frame moves
 would tell them apart, but zeros are also a value, as `none` is, and

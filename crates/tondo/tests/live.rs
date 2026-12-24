@@ -2048,6 +2048,24 @@ fn a_select_that_has_not_sent_a_value_starts_again() {
     assert_eq!(server.ended(), ["kept own", "closed true"]);
 }
 
+/// A frame that gave a `Sender` away moves though what the channel carries has
+/// another shape: the `Sender` is itself, and what a reload converts is what
+/// the channel holds.
+#[test]
+fn a_frame_that_gave_a_sender_away_moves_when_what_it_sends_changes() {
+    let dir = dir("live_sender_given");
+    let file = dir.join("offers.to");
+    std::fs::write(&file, OFFERS).unwrap();
+    let mut server = Running::start(&dir, &["run", "offers.to", "--live"]);
+    assert_eq!(server.answer("a"), "v1 a own");
+    edit(&file, "    out: Sender[Int]\n}", "    out: Sender[Int]\n    tag: Int = 7\n}");
+    edit(&file, "\"closed {", "\"now closed {");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done, "{said}");
+    assert!(!said.contains("given away"), "{said}");
+    assert_eq!(server.ended(), ["kept own", "now closed true"]);
+}
+
 /// Nor does one that sent it in a `select`. A closure called once, whose
 /// frame never restarts, goes on past a reload with what it has left.
 #[test]

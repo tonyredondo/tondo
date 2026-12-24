@@ -5,7 +5,7 @@
 //! there comes from what the old has.
 
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The moves a patch ends with, as the runtime reads them, how many, and
 /// where frames stay on the old code and why.
@@ -690,7 +690,7 @@ fn parameters(before: &Value, after: &Value, migrations: &Migrations) -> Result<
         let memory = class == "memory";
         let size = new["size"].as_u64().unwrap_or(0) as u32;
         let own = new["own"] == true;
-        if old_type == new_type {
+        if migrations.same(old_type, new_type) {
             passed.push(Passed { index: index as u32, conversion: None, memory, own, size, back: None });
             continue;
         }
@@ -854,7 +854,11 @@ fn copies(
         // What the frame gave away is zeros now, which the code may let go
         // of, and neither read nor convert.
         let reads = item["unread"] != true;
-        if from["gone"] == true && (reads || from["type"] != item["type"]) {
+        let word = |v: &Value, key: &str| v[key].as_u64().unwrap_or(0) as u32;
+        let (old_type, new_type) =
+            (from["type"].as_str().unwrap_or_default(), item["type"].as_str().unwrap_or_default());
+        let same = migrations.same(old_type, new_type);
+        if from["gone"] == true && (reads || !same) {
             let what = if made { "a value of the statement around it".into() } else { format!("`{}`", named(key)) };
             return Err(running.without(&what, if reads { "the new code reads it" } else { "its type changed" }));
         }
@@ -866,10 +870,7 @@ fn copies(
             let why = "the rest, whose type changed, cannot be converted without it";
             return Err(running.without(&format!("an element of {what}"), why));
         }
-        let word = |v: &Value, key: &str| v[key].as_u64().unwrap_or(0) as u32;
-        let (old_type, new_type) =
-            (from["type"].as_str().unwrap_or_default(), item["type"].as_str().unwrap_or_default());
-        if old_type == new_type && from["size"] == item["size"] {
+        if same && from["size"] == item["size"] {
             copies.push((word(from, "offset"), word(item, "offset"), word(item, "size")));
             continue;
         }
@@ -915,6 +916,16 @@ pub(super) struct Migrations {
     pub refused: HashMap<String, String>,
     /// The conversions back, from a new type to the old, that lose nothing.
     pub backs: HashMap<(String, String), usize>,
+    /// The types of `conversions` whose values have identity: one is itself,
+    /// as what it holds converts in place.
+    pub handles: HashSet<(String, String)>,
+}
+
+impl Migrations {
+    /// Whether a value of the old type is, as it is, one of the new.
+    fn same(&self, old: &str, new: &str) -> bool {
+        old == new || self.handles.contains(&(old.to_string(), new.to_string()))
+    }
 }
 
 /// The move of a frame of the version `entry` of a function, at the

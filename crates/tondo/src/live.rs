@@ -1008,7 +1008,8 @@ fn patch(
             "a `Ref`, a channel, a context or a `std.sync` value may hold a `{unknown}`, which a reload does not convert: start the program again"
         )));
     }
-    let mut migrations = osr::Migrations { refused: migrated.refused, ..osr::Migrations::default() };
+    let mut migrations =
+        osr::Migrations { refused: migrated.refused, handles: migrated.handles, ..osr::Migrations::default() };
     // Why what is held in place may not convert, by the place of its
     // conversion: the runtime refuses the patch if a value does not.
     let mut refusals = HashMap::new();

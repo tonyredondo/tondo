@@ -26,6 +26,8 @@ pub(super) struct Migrations {
     /// of those that lose nothing: what the old code takes back from the
     /// new, a result or a value it lent.
     pub backs: HashMap<(String, String), FnId>,
+    /// The types of `conversions` whose values have identity.
+    pub handles: HashSet<(String, String)>,
     /// Of the types whose values convert in place and do not convert: a
     /// function that gives `none`, with which the runtime refuses the patch
     /// if a value of one is alive, and why, by their keys.
@@ -131,6 +133,9 @@ pub(super) fn add(
         let keys = (key, super::type_key(&generate.program.types, new));
         if let Some(why) = doubts {
             migrations.doubts.insert(keys.clone(), why);
+        }
+        if matches!(generate.program.types.kind(old), TyKind::Handle(..)) {
+            migrations.handles.insert(keys.clone());
         }
         migrations.conversions.insert(keys, function);
     }
