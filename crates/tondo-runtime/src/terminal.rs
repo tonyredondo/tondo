@@ -111,8 +111,10 @@ impl Stack {
         }
         unsafe { libc::tcsetattr(0, libc::TCSANOW, &settings) };
         if screen != self.screen {
-            // What the program wrote goes to the screen it wrote it on.
-            super::io::tondo_rt_console_flush();
+            // What the program wrote goes to the screen it wrote it on. Only
+            // the runtime's own output here, where the lock is held out of
+            // Tondo code: another may wait for the host (`written`).
+            super::flush_stdout();
             write_out(if screen { ENTER_SCREEN } else { LEAVE_SCREEN });
             self.screen = screen;
         }
@@ -150,6 +152,14 @@ impl Drop for Taken {
     }
 }
 
+/// What the program wrote goes to the screen it wrote it on, before a level
+/// changes the screen. Its output may be a stream that waits for the host, as
+/// a file is, and the task then switches out: so not in `Stack::apply`, but
+/// here, in Tondo code and with no lock held.
+fn written() {
+    super::io::tondo_rt_console_flush();
+}
+
 /// Whether standard input is the process's own and a terminal.
 fn input_is_terminal() -> bool {
     super::io::tondo_rt_console_terminal(2) != 0
@@ -167,6 +177,9 @@ pub extern "C" fn tondo_rt_terminal_take(
 ) -> *mut NativeObject {
     let keys = Arc::new(Keys::default());
     let given = keys.clone();
+    if screen != 0 && input_is_terminal() {
+        written();
+    }
     // Out of Tondo code with the lock taken there, as the terminal may take
     // no more of what it writes.
     let (id, status) = out_of_tondo(|| take(given, echo != 0, lines != 0, screen != 0, signals, program != 0));
@@ -226,6 +239,13 @@ pub extern "C" fn tondo_rt_terminal_release(object: *mut NativeObject) {
 fn release(id: u64) {
     if id == 0 {
         return;
+    }
+    let screen = out_of_tondo(|| {
+        let stack = stack();
+        !stack.ended && stack.levels.iter().any(|level| level.id == id && level.mode.screen)
+    });
+    if screen {
+        written();
     }
     let released = out_of_tondo(|| {
         let mut stack = stack();

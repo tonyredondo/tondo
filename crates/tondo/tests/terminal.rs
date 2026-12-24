@@ -16,12 +16,14 @@ use std::time::Duration;
 const PROGRAM: &str = r#"import std.cli
 import std.console
 import std.env
+import std.fs
 import std.time
 
-fn main(): !cli.TerminalError {
+fn main(): Unit ! (cli.TerminalError | fs.FsError) {
     match env.args().get(0) ?? "" {
         "keys" => pressing()?
         "screen" => drawing()?
+        "elsewhere" => elsewhere()?
         "secret" => console.println("got {cli.secret("Password")}")
         "raw" => raw()?
         "live" => living()
@@ -116,6 +118,18 @@ fn asksAtTheLast(turn: Int, ready: Sender[Unit]) {
     }
     ready.send(())
     time.sleep(time.hours(1))
+}
+
+// The program's output is a file, the terminal opened again. Many times, as a
+// write to it may end before its task waits, and then no task switches out.
+fn elsewhere(): Unit ! (cli.TerminalError | fs.FsError) {
+    console.setOutput(fs.open("/dev/tty", fs.OpenMode.Write)?.writer())
+    for n in 0..100 {
+        console.println("before {n}")
+        let terminal = cli.Terminal(screen: true)?
+        console.println("inside {n}")
+        terminal.release()
+    }
 }
 
 fn living() {
@@ -395,6 +409,20 @@ fn a_panic_shows_on_the_main_screen() {
     terminal.expect("panic[P0008]: explicit-panic: pressed p");
     assert_ne!(terminal.status(), 0);
     assert_eq!(terminal.mode(), (true, true));
+}
+
+/// A write to a file waits for the host, and its task switches out: what the
+/// program wrote there goes to the screen it wrote it on, before the lock of
+/// the terminal's modes is taken. With the heap's checks the runtime faults
+/// where a task switches out with it held, out of Tondo code.
+#[test]
+fn what_an_output_of_its_own_holds_goes_to_its_screen() {
+    let mut terminal = Terminal::start("elsewhere", false);
+    // First how it ends, which says of a fault at once.
+    assert_eq!(terminal.status(), 0, "{}", terminal.text());
+    for n in 0..100 {
+        terminal.expect(&format!("before {n}\n\x1b[?1049hinside {n}\n\x1b[?1049l"));
+    }
 }
 
 #[test]

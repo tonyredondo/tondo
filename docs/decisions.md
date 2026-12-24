@@ -16805,6 +16805,10 @@ it may wait for the end of a stop.
   other way.
 - **The delivery before a read of the console** is in the read's own job,
   which holds neither the input nor a task's thread.
+- **A program's own output, as a file given to `setOutput`, is flushed before
+  the terminal changes its screen**, in Tondo code and with no lock held: its
+  write waits for the host, and the task switches out, which none does in a
+  pause.
 - **A test's frames are written in Tondo code**, as the runner's lock is
   held around them: `tondo test` reads all the while.
 - Setting the output itself not to wait was refused: the flag is of the

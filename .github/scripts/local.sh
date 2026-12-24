@@ -164,7 +164,7 @@ heap() {
   export TONDO_RUNTIME_HEAP_CHECKS=1 CARGO_TARGET_DIR=$S/heap-target
   local status=0
   cargo test --workspace --test cases cases || status=1
-  cargo test -p tondo --test examples || status=1
+  cargo test -p tondo --test examples --test terminal || status=1
   # The models ten times: a count released twice that the compiler made
   # broke their heap in about half the runs (db420526), and ten catch it.
   cargo build -q -p tondo && (cd testing/models && "$CARGO_TARGET_DIR/debug/tondo" test --models --repeat 10) || status=1
