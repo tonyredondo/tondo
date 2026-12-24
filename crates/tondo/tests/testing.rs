@@ -1117,6 +1117,79 @@ test deepens {
     }
 }
 
+/// A search that finds 4242, which hangs, while a simpler input does `late`
+/// once it was found: what it says hangs, and how many inputs it found late
+/// that then were not.
+fn found_beside_a_late_input(name: &str, late: &str) -> (serde_json::Value, u64) {
+    let tests = "import std.testing\n\ntest hangs {\n    testing.fuzz(\"hang\", [1], (n: Int) { _ = tried(n) })\n}\n";
+    let code = format!(
+        "\
+import std.fs
+import std.process
+import std.time
+
+pub fn tried(n: Int): Int {{
+    if n == 4242 {{
+        _ = fs.writeText(\"found\", \"\")
+        var i = 0
+        for {{
+            i = (i + 1) % 1000
+        }}
+    }}
+    if fs.exists(\"found\") {{
+        late()
+    }}
+    n
+}}
+
+fn late() {{
+{late}
+}}
+
+fn main() {{}}
+"
+    );
+    let dir = project(name, tests);
+    std::fs::write(dir.join("src/main.to"), code).unwrap();
+    // The cap only bounds a hang: the search ends as it finds 4242.
+    let args = ["test", "--fuzz", "--fuzz-time", "120", "--fuzz-timeout", "1", "--jobs", "1", "--test-format", "json"];
+    let (stdout, stderr, status) = tondo(&dir, &args);
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("{stdout}{stderr}"));
+    let attempt = &report["tests"][0]["attempts"][0];
+    assert_eq!((status, attempt["status"].as_str()), (1, Some("timeout")), "{report}");
+    let call = &attempt["fuzz"][0];
+    (call["input"]["json"].clone(), call["search"]["timeouts_not_repeated"].as_u64().unwrap())
+}
+
+/// An input that a busy machine made late twice, in the reduction and as it
+/// ran again alone, is not what the search says hangs: the last one of a
+/// reduction is asked once more, and one that ends in time gives its place to
+/// the one before it (testing 10.6).
+#[test]
+fn a_fuzz_input_late_twice_is_not_what_hangs() {
+    // Time is what is under test: past the second that an input has.
+    let late = "\
+    for mark in [\"once\", \"twice\"] {
+        if not fs.exists(mark) {
+            _ = fs.writeText(mark, \"\")
+            time.sleep(time.seconds(3))
+        }
+    }";
+    let (input, in_time) = found_beside_a_late_input("fuzz-late-twice", late);
+    assert_eq!((input.as_str(), in_time), (Some("4242"), 1));
+}
+
+/// Nor is one whose process stood still, as on a machine that gives it no
+/// processor: that time is not the input's, however often it happens.
+#[cfg(unix)]
+#[test]
+fn a_fuzz_input_whose_process_stood_still_is_not_late() {
+    // Time is what is under test: longer than the second that an input has.
+    let late = "    _ = process.command(\"sh\", \"-c\", \"kill -STOP $PPID; sleep 1.5; kill -CONT $PPID\").run()";
+    let (input, in_time) = found_beside_a_late_input("fuzz-stood-still", late);
+    assert_eq!((input.as_str(), in_time), (Some("4242"), 0));
+}
+
 /// An input of the search that runs past `--fuzz-timeout` runs again alone
 /// before it fails: one that then ends in time, as after a stop of a busy
 /// machine, is counted apart and the search goes on with the time left,

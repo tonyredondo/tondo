@@ -16639,3 +16639,31 @@ with no `recover` nor `within` is lowered as before, but for a live build.
   value on its way out of a function, was not taken: whether the statement had
   taken it when it panicked depends on which of its parts did, and the array
   begun would still be lost.
+
+## A fuzz input is late by the time its process ran
+
+A search gave `0` as an input that hangs, reduced from one of thirteen
+digits that did. `0` only came back: on CI's x86-64 macOS the machine made
+it late twice, in the reduction and again as it ran alone, and nobody asked
+a third time. Both looks measured the clock on the wall, in which a process
+that gets no processor is as late as one that hangs.
+
+An input's time is now counted in the looks of the thread that watches it,
+one each 10 ms, and a look counts for no more than two. While the process
+stands still there are none. A machine that is slow to wake that thread
+gives an input longer, never less.
+
+What is late for another reason, as a slow disk, still counts, so the last
+input of a reduction for a timeout runs alone once more. If it ends in time,
+the reduction goes back to the input before it and on from there. That costs
+one more `--fuzz-timeout` for each input that hangs.
+
+- **The processor time an input took** was refused as its measure: one that
+  waits for good takes none.
+- **A longer second look** was refused: an input slower than
+  `--fuzz-timeout` fails, by the specification, whatever it would take.
+- **Asking twice at each step** was refused: the reduction has 30 seconds, and
+  each step would cost three.
+
+`a_fuzz_input_late_twice_is_not_what_hangs` and
+`a_fuzz_input_whose_process_stood_still_is_not_late` hold it.

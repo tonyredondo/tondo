@@ -60,13 +60,22 @@ fn now_ms() -> u64 {
 
 /// Watches the inputs that run, from a thread of its own: one that runs
 /// past `timeout`, or with the process holding more than `memory` MiB,
-/// ends the worker, telling `tondo test` which and why.
+/// ends the worker, telling `tondo test` which and why. An input's time is
+/// counted in the looks that find it, so that what the process stands still
+/// is none of it: on a machine that gives it no processor, stopped by a
+/// signal or a native debugger, or while a laptop sleeps.
 fn watch(timeout: Duration, memory: u64) {
+    const LOOK: Duration = Duration::from_millis(10);
     let _ = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
+        let (mut seen, mut ran, mut looked) = (0, Duration::ZERO, Instant::now());
         loop {
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(LOOK);
             let since = RUNNING_SINCE.load(Ordering::Relaxed);
-            if since != 0 && now_ms().saturating_sub(since) > timeout.as_millis() as u64 {
+            let took = looked.elapsed().min(LOOK * 2);
+            looked = Instant::now();
+            ran = if since == seen { ran + took } else { Duration::ZERO };
+            seen = since;
+            if since != 0 && ran > timeout {
                 limit("timeout", format!("an input ran longer than --fuzz-timeout, {}s", timeout.as_secs_f64()));
             }
             let held = resident() >> 20;
