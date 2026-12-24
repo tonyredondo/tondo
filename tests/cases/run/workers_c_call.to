@@ -1,33 +1,57 @@
 // One worker runs the program's code, but a task held in a long call of C
 // does not hold it: the worker is replaced, and the other task runs during
-// the call.
+// the call, which ends only once that task has run.
 
 import std.console
 import std.ffi
 import std.sync
 
-extern fn usleep(micros: ffi.CUInt): ffi.CInt
+/// The two ends of a pipe, as `pipe` writes them.
+extern type Ends = {
+    reading: ffi.CInt
+    writing: ffi.CInt
+}
 
-/// Says it is about to call, then holds its worker in C.
-fn calls(ready: Sender[Bool], other: sync.Atomic[Int]): Int {
+extern fn pipe(ends: Pointer[Ends]): ffi.CInt
+
+extern fn read(fd: ffi.CInt, buffer: Pointer[ffi.CChar], count: ffi.CSize): ffi.CSSize
+
+extern fn close(fd: ffi.CInt): ffi.CInt
+
+/// Says it is about to call, then holds its worker in C until the pipe has
+/// no writer left.
+fn calls(ready: Sender[Bool], from: ffi.CInt, other: sync.Atomic[Int]): Int {
     ready.send(true)
+    let byte = ffi.allocate[ffi.CChar](1)
     unsafe {
-        _ = usleep(300000u32)
+        _ = read(from, byte, 1u64)
+        ffi.free(byte)
     }
     other.load()
 }
 
-/// Runs only once the call has begun.
-fn quick(ready: Receiver[Bool], other: sync.Atomic[Int]) {
+/// Runs only once the call has begun, and ends it.
+fn quick(ready: Receiver[Bool], to: ffi.CInt, other: sync.Atomic[Int]) {
     _ = ready.receive()
     other.store(1)
+    unsafe {
+        _ = close(to)
+    }
 }
 
 fn main() {
+    let made = ffi.allocate[Ends]()
+    let ends =
+        unsafe {
+            assert(pipe(made) == 0, "no pipe")
+            let ends = made.read()
+            ffi.free(made)
+            ends
+        }
     let other = sync.Atomic(0)
     let (ready, begun) = channel[Bool](1)
-    let calling = spawn calls(ready, other)
-    let running = spawn quick(begun, other)
+    let calling = spawn calls(ready, ends.reading, other)
+    let running = spawn quick(begun, ends.writing, other)
     running.wait()
     console.println("the other ran during the call: {calling.wait() == 1}")
 }
