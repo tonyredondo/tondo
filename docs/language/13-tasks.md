@@ -162,7 +162,10 @@ fn main() {
 ```
 
 A program ends when `main` does, and detached tasks are cancelled then.
-`job.detach()` does the same to a task that was started with a `Join`.
+`job.detach()` does the same to a task that was started with a `Join`. A
+task whose `Join` nothing can reach any more, as one kept only by values that
+refer to each other, goes on as a detached one does, and a panic that it does
+not stop with a `recover` ends the program.
 
 A task that can fail is a result that somebody has to read. Started and
 left alone, it would be waited for at the end of its block and its failure

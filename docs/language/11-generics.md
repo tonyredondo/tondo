@@ -580,8 +580,8 @@ the compiler works it out.
 | `Copy` | assigning it leaves the original usable | nearly everything: numbers, text, records, enums and collections of them |
 | `Equatable` | `==` and `!=` | values whose parts can be compared; not functions |
 | `Key` | it can be a map's key or a set's element | what can be compared and hashed; not floats |
-| `Send` | it can go to another task | values that own what they hold |
-| `Share` | several tasks can read it at once | values, and the types of `std.sync` |
+| `Send` | it can go to another task | everything but a `Pointer` and what holds one |
+| `Share` | several tasks can read it at once | what is `Send`, but for the `Join` and the `Group` of tasks |
 
 They are bounds like any other: `fn unique[T: Key](values: Array[T])` takes
 only what can be put in a set.
@@ -591,6 +591,32 @@ nearly every type is, and code that copies its values is the usual kind.
 `T: ~Copy` takes that away, for the rare function that also accepts values
 that cannot be copied, as a handle to something outside the program
 ([Ownership](12-ownership.md)).
+
+`Send` and `Share` need no bound in a function: the compiler finds them from
+its body, and asks them of the type each caller gives.
+
+```tondo
+import std.console
+
+/// A function that gives `value`, for any task to call.
+fn later[T](value: T): fn(): T {
+    () => value
+}
+
+fn main() {
+    let three = later(3)
+    console.println("{three()}")
+}
+```
+
+```text
+3
+```
+
+`tondo api` shows it as `later[T: Send]`. Given a `Pointer[Int]?`, the call is
+an error that says which line of `later` needs it. They are written only where
+a caller does not see the body: in an `impl[T: Send]`, in a trait and its
+methods, and in an `impl ... + Send` result.
 
 ## Hiding a result's type: impl
 

@@ -482,8 +482,9 @@ some(one) 2
 Values cross to another task by being copied or moved there, never lent. The
 compiler checks it: what goes to a task must be `Send`, and what several
 tasks read at once must be `Share`, both of which a type has when its parts
-do. A plain value has them. So there is no data race in safe code, and
-nothing to annotate to get that.
+do. A plain value has them, and what a generic function needs of its types is
+[found from its body](11-generics.md#what-a-type-can-do-by-nature). So there
+is no data race in safe code, and nothing to annotate to get that.
 
 State that several tasks change together goes in `std.sync`
 ([Tasks](13-tasks.md)): its types are the ones built to be shared, and the
