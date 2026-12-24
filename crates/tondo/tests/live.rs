@@ -2819,6 +2819,61 @@ fn main() {
     assert_eq!(server.ended(), ["box true false", "done true true"]);
 }
 
+/// A function that takes what it was lent, or the other way around, is
+/// another to the code that calls it: a frame that goes on with the old code
+/// calls the one that it was made for, or the value would go twice, or never.
+#[test]
+fn a_parameter_taken_or_lent_now_is_another_function() {
+    let source = r#"import std.console
+
+fn consume(out: Sender[Int]) {
+    out.send(1)
+}
+
+fn work(out: Sender[Int], inbox: Receiver[Int]) {
+    out.send(1)
+    console.println("v1 {inbox.receive() ?? -1}")
+}
+
+fn main() {
+    let (given, _seen) = channel[Int](4)
+    consume(given)
+    for {
+        if console.readLine() == none {
+            break
+        }
+        let (out, inbox) = channel[Int](4)
+        work(out, inbox)
+        console.println("closed {inbox.isClosed()}")
+    }
+}
+"#;
+    let lent =
+        source.replace("work(out: Sender", "work(out: ref Sender").replace("work(out, inbox)", "work(ref out, inbox)");
+    assert_eq!(lent.matches("ref ").count(), 2);
+    for (name, from, to) in [("live_lent_now", source, lent.as_str()), ("live_taken_now", lent.as_str(), source)] {
+        let dir = dir(name);
+        let file = dir.join("mode.to");
+        std::fs::write(&file, from).unwrap();
+        let variables = [("TONDO_HEAP_CHECK", "1"), ("TONDO_RT_CHECK_LEAKS", "1")];
+        let mut server = Running::with(&dir, &["run", "mode.to", "--live"], &variables);
+        assert_eq!(server.answer("a"), "v1 1");
+        let closed = format!("closed {}", from == source);
+        assert_eq!(server.lines.recv_timeout(BUILDING).unwrap(), closed);
+        // The new `main` reads what its frame gave away, so the frame stays.
+        let to =
+            to.replace("    consume(given)\n", "").replace("        work(", "        given.send(1)\n        work(");
+        save(&file, &to);
+        let (done, said) = reload(&dir, &server.pid());
+        assert!(done && said.contains("`given` may have been given away by then"), "{said}");
+        for line in ["b", "c"] {
+            assert_eq!(server.answer(line), "v1 1");
+            assert_eq!(server.lines.recv_timeout(BUILDING).unwrap(), closed);
+        }
+        assert_eq!(server.ended(), Vec::<String>::new());
+    }
+}
+
 /// A record that a frame owns goes with it to the new code, whole: it is
 /// passed in memory, where the frame clears it as it gives it on.
 #[test]

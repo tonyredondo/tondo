@@ -17420,7 +17420,9 @@ loan, and what is `Copy`, are passed as they were.
   has not. What it went without is told to the next reload and to the
   debugger, as the code there says that it has it.
 - A frame that moves with a parameter it owns converted lets go of the old
-  value, and the new code of the new one.
+  value, and the new code of the new one. Whether a function takes a
+  parameter or is lent it is a part of its identity in a live build: a frame
+  that stays calls the code that it was made for.
 
 ## A parameter written `_` lets go as the call is entered
 

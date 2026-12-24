@@ -61,9 +61,21 @@ impl LiveCodegen {
                 .params
                 .iter()
                 .zip(&body.loans)
-                .map(|(param, &loan)| {
-                    let ty = types.display(body.locals[param.0 as usize]);
-                    if loan { format!("mut {ty}") } else { ty }
+                .enumerate()
+                .map(|(place, (param, &loan))| {
+                    // Who lets go of a value is a part of how it is passed:
+                    // code that lends one calls no code that takes it.
+                    let ty = body.locals[param.0 as usize];
+                    let taken = body.takes.get(place).copied().unwrap_or(false);
+                    let lent = types.needs_drop(ty) && !types.is_copy(ty) && !taken;
+                    let how = if loan {
+                        "mut "
+                    } else if lent {
+                        "ref "
+                    } else {
+                        ""
+                    };
+                    format!("{how}{}", types.display(ty))
                 })
                 .collect();
             let name = match closures.get_mut(body.name.as_str()) {
