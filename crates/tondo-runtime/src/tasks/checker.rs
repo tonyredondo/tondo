@@ -691,10 +691,11 @@ fn marks(pairs: &[(bool, bool)]) -> usize {
 /// Ends the program with `P0020`: the rule, the state under it, the dump.
 fn report(broken: &Broken, look: &Look) -> ! {
     use std::io::Write;
-    flush_stdout();
+    crate::console::flush_before_errors();
     crate::terminal::give_back();
     let _ = writeln!(std::io::stderr(), "{}", report_text(broken, look, &named));
     crate::diagnostics::crash_dump("scheduler-rule", &broken.headline, Vec::new(), true);
+    flush_stdout();
     std::process::exit(crate::PANIC_EXIT_CODE)
 }
 

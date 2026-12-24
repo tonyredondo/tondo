@@ -862,9 +862,11 @@ struct Stderr;
 
 impl Host for Stderr {
     fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
-        // Keeps the order of output and errors on a terminal, and the live
+        // Keeps the order of output and errors where they meet, and the live
         // region below them.
-        super::flush_stdout();
+        if !super::console::flush_before_errors() {
+            return std::io::stderr().write_all(data);
+        }
         let mut written = Ok(());
         super::console::region_around(|| written = std::io::stderr().write_all(data));
         written

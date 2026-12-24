@@ -976,7 +976,7 @@ fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
 /// `kill -QUIT` without `TONDO_DUMP`: where each task is, for whoever asks a
 /// program that seems stuck, with nothing set up beforehand.
 pub(crate) fn tasks_to_stderr() {
-    crate::flush_stdout();
+    crate::console::flush_before_errors();
     let tasks = crate::cycles::without_collections(|| {
         let stopped = crate::tasks::stop_world(std::time::Duration::from_millis(200));
         let tasks = crate::tasks::snapshot(None);

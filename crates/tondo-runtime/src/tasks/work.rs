@@ -1003,7 +1003,7 @@ pub(super) fn deadlock() -> ! {
             std::thread::park();
         }
     }
-    flush_stdout();
+    crate::console::flush_before_errors();
     crate::terminal::give_back();
     let headline = "panic[P0013]: deadlock: every task waits and none of them can wake the others";
     // A debugger shows where every task waits first.
@@ -1045,6 +1045,8 @@ pub(super) fn deadlock() -> ! {
         Vec::new(),
         true,
     );
+    // Told already, the program waits for whoever reads its output.
+    flush_stdout();
     std::process::exit(crate::PANIC_EXIT_CODE)
 }
 

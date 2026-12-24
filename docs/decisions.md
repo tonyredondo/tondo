@@ -16792,3 +16792,36 @@ it may wait for the end of a stop.
 `a_task_that_waits_for_the_outputs_reader_holds_nothing_up` has each such
 wait stand over a full pipe while the program is dumped, collects and takes
 a logpoint.
+
+## A crash is told before the output that nobody reads
+
+A panic, a deadlock, a broken rule of the scheduler, a fault and `kill
+-QUIT` delivered what the program had printed and then wrote their report.
+With that output in a pipe nobody reads, a panic wrote nothing and the
+program did not end, and a stack overflow ended after 30 seconds with no
+report. `console.eprintln` waited in the same way, for an order that no one
+sees when the two go to different files.
+
+Before a write to standard error the two descriptors are compared. Where
+they are one file, as with `2>&1`, or both a terminal, however each was
+opened, the output goes first and is waited for, as before, so that each
+line keeps its place. Otherwise the output delivers what its reader takes
+without waiting, the errors are written at once, and what is left goes after
+the report, as the program ends. The end still waits for it, as decided for
+the cleanups of a panic ("the output that is left waits for its reader"):
+only when the report goes out has changed.
+
+- **They are compared at each write**, and no answer is kept: C may put
+  another file at either descriptor while the program runs.
+- **A program that gives `setOutput` or `setError` a writer of its own** has
+  no descriptor there, and nothing of this is asked of it.
+- **In a recorded run and its replay the output goes first**, always: what a
+  reader takes at once is of each run.
+- **A fault writes the rest under a second alarm** of 30 seconds, whose
+  message says that nobody read the output, where the first says that the
+  report did not finish.
+- The library's specification promises no order between the output and the
+  errors, and says as much as it did.
+
+`a_crash_is_told_while_nobody_reads_the_output` and
+`errors_keep_their_place_in_an_output_they_share` hold it over a full pipe.

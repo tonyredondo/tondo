@@ -344,7 +344,7 @@ impl Record {
 
     /// Writes the report to standard error, as text or as JSON.
     fn print(&self, recovered: bool, suppressed: bool) {
-        crate::flush_stdout();
+        crate::console::flush_before_errors();
         let text = match json_reports() {
             true => self.panic.json(&self.frames, recovered, suppressed),
             false => self.text(suppressed),
@@ -1401,7 +1401,7 @@ pub(crate) unsafe fn end_in_panic(mut code: u32, message: *const Str, location: 
     if code == panics::FAIL_NOW {
         code = 7;
     }
-    flush_stdout();
+    flush_before_errors();
     terminal::give_back();
     let message = (!message.is_null()).then(|| String::from_utf8_lossy(unsafe { str_bytes(&message) }).into_owned());
     let mut location = String::from_utf8_lossy(unsafe { str_bytes(&location) }).into_owned();
@@ -1599,7 +1599,7 @@ pub(crate) unsafe fn values_message(code: u32, detail: u32, values: *const [u64;
 /// `tondo-panic-0.1/1` (toolchain 7.5).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_report_error(description: *const Str, ty: *const Str) {
-    flush_stdout();
+    flush_before_errors();
     let text = String::from_utf8_lossy(unsafe { str_bytes(&description) });
     if panics::json_reports() {
         let ty = String::from_utf8_lossy(unsafe { str_bytes(&ty) });
@@ -1617,10 +1617,11 @@ pub unsafe extern "C" fn tondo_rt_report_error(description: *const Str, ty: *con
 /// An internal invariant of the runtime or the generated code was broken.
 pub(crate) fn runtime_fault(message: &str) -> ! {
     let _outside = replay::Outside::enter();
-    flush_stdout();
+    flush_before_errors();
     let _ = writeln!(std::io::stderr(), "tondo runtime fault: {message}{}", trace::report());
     diagnostics::crash_dump("fault", message, Vec::new(), false);
     terminal::give_back();
+    flush_stdout();
     std::process::abort()
 }
 

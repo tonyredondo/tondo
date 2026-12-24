@@ -71,6 +71,8 @@ pub(crate) fn end_all(status: i32) -> ! {
         flush_stdout();
         crate::terminal::give_back();
         crate::process::cancel_live();
+        // What the live region last showed.
+        flush_stdout();
         exit(status)
     }
     unsafe {

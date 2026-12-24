@@ -56,6 +56,11 @@ impl Output {
         self.write(bytes);
     }
 
+    /// Whether nothing is left to deliver.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.buffer.is_empty() && self.late.is_empty()
+    }
+
     fn has_region(&self) -> bool {
         self.drawn > 0 || (!self.region.is_empty() && self.terminal == Some(true))
     }
@@ -66,7 +71,7 @@ impl Output {
     /// system has no write that does not wait, `asking` first does
     /// (`write_asking`).
     fn deliver_ready(&mut self, fd: i32, asking: bool) {
-        if self.failed.is_some() || (self.buffer.is_empty() && self.late.is_empty()) {
+        if self.failed.is_some() || self.is_empty() {
             return;
         }
         let mut bytes = if self.has_region() { self.redrawn() } else { std::mem::take(&mut self.buffer) };
@@ -241,12 +246,19 @@ pub(crate) fn region_read() {
 }
 
 /// Writes what a part of the region last showed as the program ends, a
-/// panic too, with the cursor below it: no screen is left half drawn.
+/// panic too, with the cursor below it: no screen is left half drawn. The
+/// report of a crash may come after it, so it waits for the output's reader
+/// only as `flush_before_errors` does, and the rest goes as the program ends.
 pub(crate) fn region_finish() {
     let Some(mut out) = try_stdout() else { return };
-    let parts: Vec<u64> = out.region.iter().map(|(id, _)| *id).collect();
-    for id in parts {
-        end_part(&mut out, id);
+    let parts = std::mem::take(&mut out.region);
+    if parts.is_empty() {
+        return;
+    }
+    parts.iter().for_each(|(_, text)| out.last_text(text));
+    match errors_come_after() {
+        true => out.deliver(),
+        false => out.deliver_ready(libc::STDOUT_FILENO, true),
     }
 }
 
@@ -350,6 +362,42 @@ pub fn flush_stdout() {
     out_of_tondo(|| stdout().deliver());
 }
 
+/// Delivers what the program wrote before something goes to standard error,
+/// as an error it prints or the report of its panic. Where the two meet it
+/// waits for the output's reader, so that each keeps its place, and gives
+/// true. Where they are two files no order shows, and the errors do not wait
+/// for a reader of the output's, nor for who holds it: it delivers what the
+/// output takes at once, and the rest goes later.
+pub(crate) fn flush_before_errors() -> bool {
+    if try_stdout().is_some_and(|out| out.is_empty() && out.drawn == 0) {
+        return false;
+    }
+    if errors_come_after() {
+        flush_stdout();
+        return true;
+    }
+    if let Some(mut out) = try_stdout() {
+        out.deliver_ready(libc::STDOUT_FILENO, true);
+    }
+    false
+}
+
+/// Whether what goes to standard error waits for the output before it: the
+/// two are one file, as one pipe with `2>&1`, or a terminal, however each was
+/// opened. Asked for each write, as C may put another file at either. And in
+/// a run that is recorded or replayed, whose writes have as many bytes in the
+/// one as in the other. A signal's handler asks too.
+pub(crate) fn errors_come_after() -> bool {
+    let file = |fd| {
+        let mut about: libc::stat = unsafe { std::mem::zeroed() };
+        (unsafe { libc::fstat(fd, &mut about) } == 0).then_some((about.st_dev, about.st_ino))
+    };
+    let (out, errors) = (libc::STDOUT_FILENO, libc::STDERR_FILENO);
+    super::replay::on()
+        || file(out).is_some_and(|out| file(errors) == Some(out))
+        || unsafe { libc::isatty(out) == 1 && libc::isatty(errors) == 1 }
+}
+
 /// Delivers what the program wrote as its last worker stops, which goes on:
 /// what the output takes without waiting for its reader goes at once, and a
 /// thread of the runtime, one at a time, waits with the rest. That one gets
@@ -372,7 +420,7 @@ pub(crate) fn flush_stdout_idle() {
             None => out.deliver_ready(libc::STDOUT_FILENO, true),
         }
         STDOUT_WAITS.store(false, Ordering::SeqCst);
-        if out.buffer.is_empty() && out.late.is_empty() {
+        if out.is_empty() {
             return;
         }
     }
@@ -468,7 +516,7 @@ fn write_ready(fd: i32, bytes: &[u8], asking: bool) -> usize {
 /// for a system with no write that does not wait. Another writer of the same
 /// pipe may fill it in between, and the write then waits as any does. It
 /// only calls the system, as a signal's handler may.
-fn write_asking(fd: i32, bytes: &[u8]) -> usize {
+pub(crate) fn write_asking(fd: i32, bytes: &[u8]) -> usize {
     let mut about: libc::stat = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstat(fd, &mut about) } != 0 {
         return 0;
@@ -726,5 +774,41 @@ mod tests {
         // One that takes more is, for as long as the holder may need.
         while stdout_unless_full(fd).is_none() {}
         holder.join().unwrap();
+    }
+
+    /// The errors wait for the output where the two meet now, whatever they
+    /// were before: C may put another file at either.
+    #[test]
+    fn what_the_errors_meet_is_asked_for_each_write() {
+        const PATH: &str = "console::tests::what_the_errors_meet_is_asked_for_each_write";
+        if !alone_in_process(PATH, |ended, out, errors| assert!(ended.success(), "{out}{errors}")) {
+            return;
+        }
+        let put = |file: &OwnedFd, at: i32| assert_eq!(unsafe { libc::dup2(file.as_raw_fd(), at) }, at);
+        let [own_output, own_errors] = [1, 2].map(|fd| unsafe { OwnedFd::from_raw_fd(libc::dup(fd)) });
+        let mut found = Vec::new();
+        let (_one, one) = std::io::pipe().unwrap();
+        let (_two, two) = std::io::pipe().unwrap();
+        let (one, two) = (OwnedFd::from(one), OwnedFd::from(two));
+        for (output, errors) in [(&one, &one), (&one, &two), (&two, &two)] {
+            put(output, 1);
+            put(errors, 2);
+            found.push(errors_come_after());
+        }
+        // One terminal opened twice, as by its name.
+        let (_, _reader, terminal) = outputs().pop().unwrap();
+        let mut name = [0; 256];
+        assert_eq!(unsafe { libc::ttyname_r(terminal.as_raw_fd(), name.as_mut_ptr(), name.len()) }, 0);
+        let again = unsafe { OwnedFd::from_raw_fd(libc::open(name.as_ptr(), libc::O_WRONLY | libc::O_NOCTTY)) };
+        for errors in [&again, &one] {
+            put(&terminal, 1);
+            put(errors, 2);
+            found.push(errors_come_after());
+        }
+        unsafe { libc::close(2) };
+        found.push(errors_come_after());
+        put(&own_output, 1);
+        put(&own_errors, 2);
+        assert_eq!(found, [true, false, true, true, false, false]);
     }
 }

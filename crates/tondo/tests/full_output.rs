@@ -1,16 +1,16 @@
 //! A program whose output nobody reads, as a pager left at its first page: a
 //! task that waits for the reader holds up neither the tools, nor the
-//! collector, nor the other tasks. Each output here is a pipe that is full
-//! before the program starts, so that what it writes waits at once, and until
-//! the test reads.
+//! collector, nor the other tasks, and a crash is told all the same. Each
+//! output here is a pipe that is full before the program starts, so that what
+//! it writes waits at once, and until the test reads.
 
 #![cfg(unix)]
 
 use serde_json::Value;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Child, Stdio};
 
 mod common;
 use common::{Started, until};
@@ -175,4 +175,120 @@ fn a_task_that_waits_for_the_outputs_reader_holds_nothing_up() {
             });
         }
     });
+}
+
+const CRASHES: &str = r#"import std.console
+import std.env
+import std.time
+
+fn deeper(n: Int): Int {
+    if n < 0 { 0 } else { 1 + deeper(n + 1) * 3 }
+}
+
+fn third(values: Array[Int]): Int {
+    values[2]
+}
+
+fn main() {
+    console.println("what the program wrote")
+    match env.args().last() {
+        some("overflow") => { let _ = deeper(1) }
+        some("deadlock") => {
+            let (sender, receiver) = channel[Int]()
+            let _ = receiver.receive()
+            sender.send(1)
+        }
+        some("eprintln") => console.eprintln("a line of the errors")
+        some("asked") => {
+            console.eprintln("it runs")
+            time.sleep(time.hours(1))
+        }
+        _ => { let _ = third([1]) }
+    }
+}
+"#;
+
+/// The lines of standard error, as they come.
+fn errors(child: &mut Child) -> std::sync::mpsc::Receiver<String> {
+    let lines = BufReader::new(child.stderr.take().unwrap()).lines().map_while(Result::ok);
+    let (told, says) = std::sync::mpsc::channel();
+    std::thread::spawn(move || lines.map(|line| told.send(line)).take_while(Result::is_ok).count());
+    says
+}
+
+#[test]
+fn a_crash_is_told_while_nobody_reads_the_output() {
+    let dir = &built("full-output-crashes", CRASHES);
+    std::thread::scope(|scope| {
+        for (how, says, status) in [
+            ("panic", "panic[P0001]", Some(101)),
+            ("deadlock", "panic[P0013]", Some(101)),
+            ("overflow", "fatal: stack overflow", None),
+            ("eprintln", "a line of the errors", Some(0)),
+            // `kill -QUIT`, once it says that it runs: it may sleep by then
+            // or still be where it said so.
+            ("asked", "  main  full.to:2", None),
+        ] {
+            scope.spawn(move || {
+                let (mut reader, writer, held) = full();
+                let mut child = common::command(dir.join("full"))
+                    .arg(how)
+                    .current_dir(dir)
+                    .env("TONDO_DUMP", "off")
+                    .stdout(writer)
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let lines = errors(&mut child);
+                let program = Started::new(child);
+                if how == "asked" {
+                    assert_eq!(lines.recv_timeout(common::CAP).as_deref(), Ok("it runs"));
+                    unsafe { libc::kill(program.id() as i32, libc::SIGQUIT) };
+                }
+                let mut told = Vec::new();
+                while !told.last().is_some_and(|line: &String| line.contains(says)) {
+                    match lines.recv_timeout(common::CAP) {
+                        Ok(line) => told.push(line),
+                        Err(_) => panic!("{how}: not told while nobody read the output, but {told:?}"),
+                    }
+                }
+                // What the program wrote is still there for a late reader.
+                let mut read = Vec::new();
+                reader.read_to_end(&mut read).unwrap();
+                assert_eq!(String::from_utf8_lossy(&read[held..]), "what the program wrote\n", "{how}");
+                let ended = common::ended(program.take(), "a program that crashed");
+                assert_eq!(ended.status.code(), status, "{how}: {told:?}");
+            });
+        }
+    });
+}
+
+/// With both in one pipe, as `2>&1 | less`, an error comes neither before
+/// what was printed first nor inside a line of it. The program writes more
+/// than the pipe holds, and nobody reads until it takes no more; then a page
+/// at a time.
+#[test]
+fn errors_keep_their_place_in_an_output_they_share() {
+    let source = "import std.console\n\nfn main() {\n    for n in 0..60 {\n        \
+                  console.println(\"output {n} {\"o\".repeat(6000)}\")\n        console.eprintln(\"error {n}\")\n    }\n}\n";
+    let dir = built("full-output-shared", source);
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let [output, errors] = [writer.try_clone().unwrap(), writer.try_clone().unwrap()];
+    let child = common::command(dir.join("full")).stdout(output).stderr(errors).spawn().unwrap();
+    until("the pipe full", || {
+        let mut takes = libc::pollfd { fd: writer.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+        (unsafe { libc::poll(&mut takes, 1, 0) } == 0).then_some(())
+    });
+    drop(writer);
+    let (mut read, mut page) = (Vec::new(), [0; 4096]);
+    loop {
+        match reader.read(&mut page).unwrap() {
+            0 => break,
+            count => read.extend_from_slice(&page[..count]),
+        }
+    }
+    let read = String::from_utf8_lossy(&read).replace(&"o".repeat(6000), "whole");
+    let whole = (0..60).map(|n| format!("output {n} whole\nerror {n}\n")).collect::<String>();
+    assert!(read == whole, "{} lines, {read:.2000}", read.lines().count());
+    assert!(common::ended(child, "a program that writes to one pipe").status.success());
 }

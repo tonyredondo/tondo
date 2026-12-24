@@ -291,6 +291,7 @@ pub(crate) fn watch() -> bool {
                 }
                 super::diagnostics::tasks_to_stderr();
                 super::terminal::give_back();
+                super::flush_stdout();
                 unsafe {
                     libc::signal(libc::SIGQUIT, libc::SIG_DFL);
                     libc::raise(libc::SIGQUIT);

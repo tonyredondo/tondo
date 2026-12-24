@@ -905,7 +905,7 @@ impl Stderr {
 }
 
 /// Writes to a file descriptor, as a signal handler may.
-fn write_all(fd: i32, bytes: &[u8]) {
+fn write_all(fd: i32, bytes: &[u8]) -> usize {
     let mut written = 0;
     while written < bytes.len() {
         let n = unsafe { libc::write(fd, bytes[written..].as_ptr().cast(), bytes.len() - written) };
@@ -914,6 +914,7 @@ fn write_all(fd: i32, bytes: &[u8]) {
         }
         written += n as usize;
     }
+    written
 }
 
 impl Write for Stderr {
@@ -1264,10 +1265,17 @@ unsafe fn end_by(signal: i32) -> ! {
     }
 }
 
+/// The report of a fault is whole, and what is left is output of the program
+/// that nobody reads.
+static TOLD: AtomicBool = AtomicBool::new(false);
+
 /// The watchdog's: the report took too long, as when a lock no rule
-/// foresaw is held.
+/// foresaw is held, or the reader of the program's output did.
 extern "C" fn unfinished(_: i32) {
-    let line = b"tondo runtime: the crash report did not finish in 30 s\n";
+    let line: &[u8] = match TOLD.load(Ordering::Relaxed) {
+        true => b"tondo runtime: nobody read the rest of the program's output in 30 s\n",
+        false => b"tondo runtime: the crash report did not finish in 30 s\n",
+    };
     unsafe {
         libc::write(2, line.as_ptr().cast(), line.len());
         end_by(REPORTED.load(Ordering::Relaxed) as i32);
@@ -1352,13 +1360,21 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
         }
         // Under `tondo test --fuzz`, the input that faulted.
         crate::fuzz::faulted();
-        // The output the program wrote so far comes first.
-        if let Some(mut stdout) = crate::try_stdout() {
-            write_all(1, &stdout.late);
-            write_all(1, &stdout.buffer);
-            stdout.late.clear();
-            stdout.buffer.clear();
-        }
+        // The output the program wrote so far comes first, but for what
+        // would hold the report back until somebody reads it. Only for that
+        // is the output held until the end, as another task may print and would
+        // go first.
+        let left = crate::try_stdout().and_then(|mut stdout| {
+            let waits = crate::console::errors_come_after();
+            let write = if waits { write_all } else { crate::console::write_asking };
+            let taken = write(1, &stdout.late);
+            stdout.late.drain(..taken);
+            if stdout.late.is_empty() {
+                let taken = write(1, &stdout.buffer);
+                stdout.buffer.drain(..taken);
+            }
+            (!waits && !stdout.is_empty()).then_some(stdout)
+        });
         let mut out = Stderr { buffer: [0; 512], len: 0 };
         let task = crate::tasks::current();
         let bounds = crate::tasks::stack_bounds().unwrap_or((0, 0));
@@ -1510,6 +1526,12 @@ extern "C" fn fault(signal: i32, info: *mut libc::siginfo_t, context: *mut libc:
             let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
         }
         crate::debugger::crashed();
+        if let Some(stdout) = left {
+            TOLD.store(true, Ordering::Relaxed);
+            libc::alarm(WATCH);
+            write_all(1, &stdout.late);
+            write_all(1, &stdout.buffer);
+        }
         // A recorded run ends here, its recording as it was.
         crate::replay::ending();
         libc::alarm(0);
