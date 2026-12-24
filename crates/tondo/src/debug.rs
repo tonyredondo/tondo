@@ -65,14 +65,19 @@ extern "C" fn ending(signal: libc::c_int) {
     end_owned(signal);
 }
 
-/// Ends what the debugger owns, and then the debugger, by `signal`.
-fn end_owned(signal: libc::c_int) {
+/// Ends what the debugger owns, as a signal's handler may.
+pub(crate) fn kill_owned() {
     for slot in &OWNED {
         let process = slot.load(Ordering::SeqCst);
         if process != 0 {
             unsafe { libc::kill(process, libc::SIGKILL) };
         }
     }
+}
+
+/// Ends what the debugger owns, and then the debugger, by `signal`.
+fn end_owned(signal: libc::c_int) {
+    kill_owned();
     unsafe {
         libc::signal(signal, libc::SIG_DFL);
         libc::raise(signal);

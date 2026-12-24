@@ -6868,6 +6868,55 @@ fn a_program_that_the_tools_do_not_reach_ends_with_them() {
     }
 }
 
+/// A program that a trace started ends with it: where it does not answer in
+/// time, as one on a busy machine, and at a Ctrl-C as it takes long to end after
+/// its trace, which is written all the same. The program has the tool's output,
+/// which comes to its end once both are gone.
+#[test]
+fn a_program_that_a_trace_started_ends_with_it() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    // Given a directory in `SILENT`, it listens there for the tools and never
+    // answers; otherwise it stays in its exit, once it said so in a file.
+    let code = "#include <stdio.h>\n#include <stdlib.h>\n#include <sys/socket.h>\n#include <sys/un.h>\n\
+        #include <unistd.h>\n\n__attribute__((constructor)) static void starts(void) {\n    \
+        const char *directory = getenv(\"SILENT\");\n    if (!directory) return;\n    \
+        struct sockaddr_un at = { .sun_family = AF_UNIX };\n    \
+        snprintf(at.sun_path, sizeof at.sun_path, \"%s/%d\", directory, (int)getpid());\n    \
+        int tools = socket(AF_UNIX, SOCK_STREAM, 0);\n    \
+        if (bind(tools, (struct sockaddr *)&at, sizeof at) || listen(tools, 8)) abort();\n    \
+        alarm(900);\n    pause();\n}\n\n__attribute__((destructor)) static void ends(void) {\n    \
+        fclose(fopen(\"ending\", \"w\"));\n    alarm(900);\n    pause();\n}\n\nlong one(void) {\n    return 1;\n}\n";
+    let program = "import std.console\n\nextern fn one(): Int\n\nfn main() {\n    \
+        console.println(\"{unsafe { one() }}\")\n}\n";
+    let Some(dir) = built_with_c("trace-ends", code, program, &[]) else { return };
+    let trace = |command: &mut std::process::Command| {
+        let command = command.args(["trace", "--output", "whole", "--", "."]).current_dir(&dir).stdin(Stdio::null());
+        Started::new(command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap())
+    };
+
+    let silent = std::env::temp_dir().join(format!("tondo-silent-{}", std::process::id()));
+    let sockets = silent.join(format!("tondo-{}", unsafe { libc::geteuid() }));
+    // The user's alone, as the tools and the runtime make it.
+    let mut made = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut made, 0o700).recursive(true).create(&sockets).unwrap();
+    let mut asked = common::command(env!("CARGO_BIN_EXE_tondo"));
+    let ran = trace(asked.env("TMPDIR", &silent).env("SILENT", &sockets));
+    let ran = common::ended(ran.take(), "a trace of a program that does not answer");
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(!ran.status.success() && said.contains("did not answer `info` in time"), "{said}");
+    std::fs::remove_dir_all(&silent).unwrap();
+
+    let traced = trace(&mut common::command(env!("CARGO_BIN_EXE_tondo")));
+    until("the end of the program's main", || dir.join("ending").exists().then_some(()));
+    unsafe { libc::kill(traced.id() as i32, libc::SIGINT) };
+    let ran = common::ended(traced.take(), "a trace interrupted as its program ends");
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success() && said.contains("whole.json"), "{}: {said}", ran.status);
+    assert!(dir.join("whole.json").exists() && dir.join("whole.folded").exists(), "{said}");
+}
+
 /// An editor that leaves as the adapter waits for a program to start has its
 /// answer then, and the program ends.
 #[test]

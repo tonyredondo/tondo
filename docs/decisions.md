@@ -17354,6 +17354,13 @@ the program that it started too.
   started, and the message names both.
 - The adapter reads what the editor sends as it waits: a `disconnect`, or the
   end of its input, ends the wait and the program.
+- A program that is reached and then gives no trace, as one that a busy machine
+  keeps from answering in time, ends too: `tondo trace` and `tondo profile`
+  left it running, with nobody to look at it.
+- A trace is over once the program ran its `main` and what is registered for
+  its exit, and its C may take longer. A Ctrl-C then ended the tool alone, and
+  the trace was lost. It ends the program now, and the trace is written, as
+  with one that comes before.
 
 ## A value lets go of its parts in the order they are declared
 

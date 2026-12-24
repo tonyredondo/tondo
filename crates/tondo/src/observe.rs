@@ -493,6 +493,24 @@ extern "C" fn interrupted(_: i32) {
     INTERRUPTED.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// As `interrupted`, once the trace is over and its program is waited for:
+/// it ends the program, whose end is all that is left to come.
+extern "C" fn interrupted_at_the_end(signal: i32) {
+    interrupted(signal);
+    crate::debug::kill_owned();
+}
+
+/// Has a program record what it does for this trace: its `info`, and its
+/// answer.
+fn begin(program: &mut Program, instructions: bool) -> Result<(Value, Value), String> {
+    let info = program.ask("info")?;
+    let reply = program.ask(if instructions { "trace instructions" } else { "trace" })?;
+    match reply["error"].as_str() {
+        Some(error) => Err(format!("the program {} cannot be traced: {error}", program.pid)),
+        None => Ok((info, reply)),
+    }
+}
+
 /// What a trace gathered.
 #[derive(Default)]
 pub(crate) struct Recording {
@@ -538,7 +556,7 @@ pub(crate) fn record(
     counting: bool,
     instructions: bool,
 ) -> Result<Recorded, String> {
-    let (mut program, mut child) = match traced {
+    let (mut program, running) = match traced {
         Traced::Running(name) => (connect(&name)?, None),
         Traced::Started(executable, arguments, whose) => {
             use crate::debug::{Running, end_owned_on_signals, own, reached, starting};
@@ -564,14 +582,20 @@ pub(crate) fn record(
             })
             .map_err(|e| format!("cannot start {}: {e}", executable.display()))?;
             let (program, running) = reached(&executable, Running::Started(child), whose)?;
-            (program, running.child())
+            (program, Some(running))
         }
     };
-    let info = program.ask("info")?;
-    let reply = program.ask(if instructions { "trace instructions" } else { "trace" })?;
-    if let Some(error) = reply["error"].as_str() {
-        return Err(format!("the program {} cannot be traced: {error}", program.pid));
-    }
+    let (info, reply) = match begin(&mut program, instructions) {
+        Ok(begun) => begun,
+        // With no trace of it, a program this started would run on by itself.
+        Err(message) => {
+            if let Some(running) = running {
+                running.end();
+            }
+            return Err(message);
+        }
+    };
+    let mut child = running.and_then(crate::debug::Running::child);
     unsafe { libc::signal(libc::SIGINT, interrupted as *const () as libc::sighandler_t) };
     let mut recording = Recording { clock: reply["clock"].as_u64().unwrap_or(0), ..Recording::default() };
     let _ = program.reader.get_ref().set_read_timeout(Some(Duration::from_millis(200)));
@@ -614,9 +638,13 @@ pub(crate) fn record(
             Err(_) => break,
         }
     }
-    unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
     let mut end = None;
     if let Some(child) = child.as_mut() {
+        // A program may take long to end once its trace did, as in what its
+        // C runs at the exit: a Ctrl-C ends it then too, and one that came
+        // before its handler is seen here.
+        unsafe { libc::signal(libc::SIGINT, interrupted_at_the_end as *const () as libc::sighandler_t) };
+        stopping |= INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst);
         // A trace stopped early ends the program it started at once, even
         // one that computes without waiting, which `SIGINT` would cancel
         // only at its next wait; otherwise how the program ended is told,
@@ -626,6 +654,7 @@ pub(crate) fn record(
         }
         let status = child.wait();
         crate::debug::disown(-(child.id() as i32));
+        stopping |= INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst);
         if let Ok(status) = status
             && !status.success()
             && !stopping
@@ -633,6 +662,7 @@ pub(crate) fn record(
             end = Some(ended(status, "the program"));
         }
     }
+    unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
     let pid = program.pid;
     Ok(Recorded { info, pid, recording, end, asked, started: started_at, sampled, exited })
 }
