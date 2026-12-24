@@ -18617,3 +18617,33 @@ every other binary.
 - Both parts build everything, so a run takes some 27 minutes more of a Mac.
   An account runs five jobs of macOS at once, and with the two packs these
   are six: one waits for a pack to end.
+- With musl on x86-64 the static cases and the runs without a C compiler,
+  three runs of the cases of 22 minutes each, are two jobs as well: they were
+  the longest after that Mac, at 79 minutes. On arm64 they take 64, and stay
+  one.
+
+Measured, in minutes of each job without its wait for a runner: three runs
+before, which are those of `eb6a35103`, `7157f07a5` on its branch and
+`7157f07a5` on main, and the run of the split.
+
+| Job | Before | Split |
+| --- | --- | --- |
+| Mac of Intel, workspace | 108, 91, 97 | 65 and 60 |
+| Mac of arm64, workspace and clippy, with `live` before | red, 83, 59 | 44 |
+| Mac of arm64, the other cases, all of `live` now | red, 50, 55 | 55 |
+| musl on x86-64, static and no C compiler | 79, 59, 74 | 26 and 67 |
+| The longest | 108, 91, 97 | 67 |
+
+- That whole run took 98 minutes, no less than before, where they took 108
+  and 94: it ran beside one of main's, and the Mac's jobs waited for their
+  places, the first half of Intel's 32 minutes and the first job of arm64 36.
+  Alone it would take what the longest job does and at most the wait for a
+  pack, 70 to 75, which nothing has measured.
+- Of what the first job of arm64 gained, 8 minutes are `live`'s. It found
+  main's cache of cargo too, and built in 6 minutes what took 20.
+- The three runs of musl's cases take as long as each other, and a runner
+  may take 1.6 times what another does for the same: the two without a C
+  compiler were the longest job on such a one, where the three would have
+  taken some 90.
+- Every test ran once: the parts passed 25 and 1170, where the job before
+  them passed 1187, and the 8 more are new.

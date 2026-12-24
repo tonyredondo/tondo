@@ -329,6 +329,20 @@ fn the_jobs_that_share_the_tests_run_all_of_them_once() {
             !targets.is_empty() && tested == targets,
             "`{job}`: the workspace's tests run on {tested:?} of {targets:?}"
         );
+        // Nor does a way of running them go with its row: both architectures
+        // of a Linux have the same. The Nightly runs what the Mac of Intel
+        // leaves out.
+        let mut ways: std::collections::BTreeMap<&str, std::collections::BTreeSet<&str>> = Default::default();
+        for row in &rows {
+            let get = |key: &str| row.iter().find(|pair| pair.0 == key).unwrap().1;
+            ways.entry(get("target")).or_default().extend(get("run").split(' '));
+        }
+        for (target, run) in &ways {
+            let (_, system) = target.split_once('-').unwrap();
+            for (other, theirs) in ways.iter().filter(|(other, _)| system != "macos" && other.ends_with(system)) {
+                assert_eq!(run, theirs, "`{job}`: what {target} runs, and {other}");
+            }
+        }
     }
     let given = "run: .github/scripts/tests.sh 2 ${{ matrix.part }}";
     assert!(workflow.lines().any(|line| line.trim() == given), "the job gives tests.sh its part: write `{given}`");

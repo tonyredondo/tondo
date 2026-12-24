@@ -353,11 +353,12 @@ jobs:
       fail-fast: false
       matrix:
         # As the other platforms, split between jobs that build by
-        # themselves: the workspace, and the static cases with the runs
-        # without a C compiler.
+        # themselves: the workspace, the static cases, and the runs without a
+        # C compiler, the last two in one job where the runner is quicker.
         include:
           - { os: ubuntu-latest, target: x86_64-linux-musl, run: workspace }
-          - { os: ubuntu-latest, target: x86_64-linux-musl, run: static no-cc }
+          - { os: ubuntu-latest, target: x86_64-linux-musl, run: static }
+          - { os: ubuntu-latest, target: x86_64-linux-musl, run: no-cc }
           - { os: ubuntu-24.04-arm, target: aarch64-linux-musl, run: workspace }
           - { os: ubuntu-24.04-arm, target: aarch64-linux-musl, run: static no-cc }
     runs-on: ${{ matrix.os }}
@@ -388,7 +389,8 @@ jobs:
           "rm -rf target/tmp &&
           apk add --no-cache musl-dev zlib-dev zlib-static git curl tar jq findutils &&
           (rustup show active-toolchain || rustup toolchain install) &&
-          ${{ contains(matrix.run, 'workspace') && '.github/scripts/tests.sh 2' || 'TONDO_CASES_STATIC=1 cargo test --workspace --test cases cases' }} &&
+          ${{ contains(matrix.run, 'workspace') && '.github/scripts/tests.sh 2' || 'true' }} &&
+          ${{ contains(matrix.run, 'static') && 'TONDO_CASES_STATIC=1 cargo test --workspace --test cases cases' || 'true' }} &&
           cargo test --workspace --test cases --no-run 2>&1 | grep -o 'target/debug/deps/cases-[0-9a-f]*' > target/cases"
       # The cases and projects where there is no C compiler, dynamic and
       # static.
