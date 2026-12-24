@@ -1,0 +1,39 @@
+// The panic of a task whose only `Join` a dead cycle holds ends the program
+// too when no collection came before `main` ended (language 15.9, 16.7): the
+// exit status does not say whether one did.
+import std.console
+import std.sync
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Array[Join[Int]]
+}
+
+/// A cycle that alone holds `held`.
+fn ring(held: Array[Join[Int]]): WeakRef[Node] {
+    let node = Ref(Node { next: sync.Mutex(none), held: held })
+    node.value.next.set(node)
+    WeakRef(node)
+}
+
+/// Belongs to the `recover` it was started in, and panics once that ended.
+fn bad(gate: Receiver[Int], ends: Sender[Int]): Int {
+    defer {
+        ends.send(1)
+    }
+    _ = gate.receive()
+    panic("nobody waits for this")
+}
+
+fn main() {
+    let (give, gate) = channel[Int]()
+    let (ends, ended) = channel[Int]()
+    _ = recover { ring([spawn bad(gate, ends)]) }
+    give.send(1)
+    _ = ended.receive()
+    console.println("main ends")
+}
+
+// expect-stdout: main ends
+// expect-panic: P0008
+// expect-stderr: panic[P0008]: explicit-panic: nobody waits for this

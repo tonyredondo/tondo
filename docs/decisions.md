@@ -18442,6 +18442,9 @@ for goes elsewhere:
   reads, as nothing in the program asked for less. A group gives each of its
   tasks that runs its own, and the task forgets the group. The end of `main`
   cancels them and waits for their cleanup, as it does for a detached one.
+  What it ends with, as what any detached task does, is garbage: it lets go of
+  it by the rules of a collection, before it says that it ended, so that
+  whoever waits for the task waits for nothing of it.
 - **A close, a process's end and a library's** are work for the host's
   threads, given once the frees are over. Where one worker runs the program
   they are tasks of the runtime's own, which inherit nothing of the task the
@@ -18510,6 +18513,13 @@ times does not say so.
 - **A task that itself has the cycle that holds its `Join`** is not ended:
   while it runs it reaches that cycle, which is not dead. No collection finds
   it, sooner or later, and the program ends under it, as it did.
+- **What a detached task gives is let go of before it is done**, so that the end
+  waits for it. The task closes the files itself, as a block does, and what it
+  wrote is in them (8.10). The tasks of a `Join` it gives go on as detached
+  ones: it does not wait for them, as a wait at the end of a block does not end
+  when its task is cancelled. Where the file is a full FIFO that nobody
+  reads, the close holds the end of `main`, as a write that a detached task
+  makes there itself already did.
 
 What was refused:
 
@@ -18521,3 +18531,35 @@ What was refused:
   as it let go of its `Join`.
 - To cancel the first of them to have started, and look again, still ends a job
   before a newer task that it was given to.
+
+## A panic that only a dead cycle's `Join` holds ends the program
+
+A panic outside every `recover` ends the program where it is raised, so a
+`Join` holds one only when its task belonged to a `recover`: one that had
+ended, or that had another panic already. Whoever waits for the task has it
+then, and a `Join` let go of with nobody waiting gives it to the task that
+lets go. A collection has no task to give it to. Free, the panic was lost;
+in a given order it went on in the task the collection ran in, which had
+nothing to do with it.
+
+It is a panic nobody can recover, so it ends the program: it is reported,
+every task is cancelled and cleans up, and the status is 101. The same goes
+for a task that took its join from a collection and panics later, and for a
+join that a detached task gives.
+
+- **At the end of `main`** a panic may still be in a cycle that no
+  collection found, and the status would say 0 or 101 by whether one had
+  come. The runtime counts the joins that hold a panic nobody took, where
+  one enters a join and where it leaves. With any, one collection runs
+  once `main` ended and finds it. With none, which is nearly every program,
+  that is a read of the count.
+- **The status is said before the panic stops counting**: `main` may end while
+  another thread writes the report, for as long as nobody reads it. A
+  collection that tells one has the lock that the last one waits for; a task
+  tells its own before it says that it ended, which `main` waits for. It told
+  it after, and the count was lowered first: a program ended with 0 in some of
+  its runs, its report whole, cut or missing.
+- **The second panic of a `recover`** is one of these. The `recover` gives
+  the first and the block's end reports the others as suppressed, as it
+  lets go of their joins. In a dead cycle nothing did, and it ends the
+  program.

@@ -402,8 +402,9 @@ pub(crate) fn abandon(status: i32) {
     end_with(status, cancel_always);
 }
 
-/// Ends the program as a signal nothing listens for does, from a task:
-/// cancels every task, this one too, which unwinds at its next wait.
+/// Ends the program as a signal nothing listens for does, from a task or
+/// from none: cancels every task, this one too, which unwinds at its next
+/// wait.
 pub(crate) fn abandon_all(status: i32) {
     abandon(status);
     let me = current();

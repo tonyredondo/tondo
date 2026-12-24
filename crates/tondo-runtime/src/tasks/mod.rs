@@ -836,8 +836,7 @@ pub(crate) extern "C" fn trampoline() -> ! {
             if let Some(panic) = (*task).unwinding.take() {
                 attend(false);
                 let (panic, delivered) = super::panics::deliver(&*task, panic);
-                (*join).panic = Some(panic);
-                (*join).delivered = delivered;
+                (*join).keep_panic(panic, delivered);
             }
             if (*join).failed >= 0 && starts {
                 join::note_failure(join, &*task);
@@ -1016,6 +1015,7 @@ pub fn run_main(code: unsafe extern "C" fn() -> i32) -> i32 {
     }
     schedule(task);
     let status = work(true);
+    tell_untaken();
     // After a panic, the other tasks' cleanups, which no other worker runs
     // when this is the only one: exploring orders, recording or on one core.
     if ENDING.load(Ordering::SeqCst) != usize::MAX && queue().workers == 1 {

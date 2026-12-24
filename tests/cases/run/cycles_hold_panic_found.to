@@ -1,0 +1,71 @@
+// The panic of a task whose only `Join` a dead cycle held, and whose `recover`
+// ended before it, is nobody's: the collection that finds the cycle ends the
+// program with it, and the other tasks run their cleanups (language 15.9,
+// 16.7).
+import std.console
+import std.diagnostics
+import std.sync
+import std.time
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Array[Join[Int]]
+}
+
+/// A cycle that alone holds `held`.
+fn ring(held: Array[Join[Int]]): WeakRef[Node] {
+    let node = Ref(Node { next: sync.Mutex(none), held: held })
+    node.value.next.set(node)
+    WeakRef(node)
+}
+
+fn collections(): Int {
+    diagnostics.metrics().find(each => each.name == "collector.collections").map(each => each.value) ??
+        0
+}
+
+fn garbage() {
+    for _ in 0..500 {
+        _ = ring([])
+    }
+    time.sleep(time.nanoseconds(1))
+}
+
+/// Makes garbage until a collection has let go of what `kept` held: a
+/// `WeakRef` gives none from when one finds the cycle, before it does, so
+/// another has to end.
+fn collected(kept: WeakRef[Node]) {
+    for kept.get().isSome() {
+        garbage()
+    }
+    let ended = collections()
+    for collections() == ended {
+        garbage()
+    }
+}
+
+/// Belongs to the `recover` it was started in, and panics once that ended.
+fn bad(gate: Receiver[Int]): Int {
+    _ = gate.receive()
+    panic("nobody waits for this")
+}
+
+fn main() {
+    defer {
+        console.println("main cleans up")
+    }
+    let (give, gate) = channel[Int]()
+    let (_never, idle) = channel[Int]()
+    let kept = recover { ring([spawn bad(gate)]) }
+    give.send(1)
+    match kept {
+        ok(found) => collected(found)
+        err(_) => console.println("recovered")
+    }
+    _ = idle.receive()
+    console.println("main went on")
+}
+
+// expect-stdout: main cleans up
+// expect-panic: P0008
+// expect-stderr: panic[P0008]: explicit-panic: nobody waits for this

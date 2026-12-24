@@ -740,16 +740,31 @@ pub(crate) fn rethrow(record: Box<Record>, waited: bool) {
         crate::tasks::attend(true);
         return;
     }
-    // As `end_in_panic` does: one after another that ends the program, as in
-    // a cleanup that one runs, is reported as suppressed.
+    tell_the_end(record);
+    crate::tasks::ends_in_panic();
+    run_cleanups();
+    crate::tasks::end_all(crate::PANIC_EXIT_CODE)
+}
+
+/// Reports a panic that a task ended with and that ends the program. As
+/// `end_in_panic` does: one after another that does, as in a cleanup that
+/// one runs, is reported as suppressed.
+fn tell_the_end(record: Box<Record>) {
     let suppressed = PANICKING.fetch_add(1, Ordering::SeqCst) > 0;
     let left = record.owner.as_ref().is_some_and(|owner| owner.state().left);
     if !(suppressed && record.copy) || left {
         record.tell(suppressed);
     }
-    crate::tasks::ends_in_panic();
-    run_cleanups();
-    crate::tasks::end_all(crate::PANIC_EXIT_CODE)
+}
+
+/// A panic that a task ended with, whose `Join` nobody can wait for any
+/// more, as one that a dead cycle held (16.7): it ends the program, as it
+/// would where the `Join` was let go of, but in no task: the task that runs
+/// here, if one does, has nothing to do with it, and is cancelled as every
+/// other is.
+pub(crate) fn nobodys(record: Box<Record>) {
+    tell_the_end(record);
+    crate::tasks::abandon_all(crate::PANIC_EXIT_CODE);
 }
 
 /// Whether the running task runs the cleanups of a frame a panic unwinds.

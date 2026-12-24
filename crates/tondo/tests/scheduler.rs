@@ -1455,6 +1455,250 @@ fn a_task_ends_or_its_within_does_as_a_collection_gives_it_its_join() {
     }
 }
 
+/// A panic that only a dead cycle's `Join` holds, or held, which a collection
+/// tells, or the task that took its join from one, as `main` ends.
+const NOBODYS: &str = r#"import std.console
+import std.diagnostics
+import std.env
+import std.sync
+import std.time
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Array[Join[Int]]
+}
+
+/// A cycle that alone holds `held`.
+fn ring(held: Array[Join[Int]]): WeakRef[Node] {
+    let node = Ref(Node { next: sync.Mutex(none), held: held })
+    node.value.next.set(node)
+    WeakRef(node)
+}
+
+fn collections(): Int {
+    diagnostics.metrics().find(each => each.name == "collector.collections").map(each => each.value) ?? 0
+}
+
+/// Makes garbage until a collection finds the cycle.
+fn found(kept: WeakRef[Node]) {
+    for kept.get().isSome() {
+        for _ in 0..500 {
+            _ = ring([])
+        }
+        time.sleep(time.nanoseconds(1))
+    }
+}
+
+/// Belongs to the `recover` it was started in, and panics once that ended.
+fn bad(gate: Receiver[Int], ends: Sender[Int]): Int {
+    defer {
+        ends.send(1)
+    }
+    _ = gate.receive()
+    panic("nobody waits for this")
+}
+
+fn main() {
+    let (give, gate) = channel[Int]()
+    let (ends, ended) = channel[Int]()
+    let kept = recover { ring([spawn bad(gate, ends)]) } ?? ring([])
+    if env.args()[0] == "task" {
+        found(kept)
+        let last = collections()
+        for collections() == last {
+            _ = ring([])
+        }
+        give.send(1)
+        _ = ended.receive()
+    } else {
+        give.send(1)
+        _ = ended.receive()
+        found(kept)
+    }
+    // Room for whoever has the panic to begin to tell it, which nothing says
+    // it did: the program ends the same without it.
+    time.sleep(time.milliseconds(20))
+    console.println("main ends")
+    // As no worker is at rest to do it: one tells the panic.
+    _ = console.flush()
+}
+"#;
+
+#[test]
+fn a_panic_nobody_can_wait_for_ends_the_program_however_long_it_takes_to_tell() {
+    use std::io::{BufRead, Read, Write};
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("scheduler-nobodys");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("nobodys.to"), NOBODYS).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "nobodys.to", "--output", "nobodys"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for teller in ["task", "collection"] {
+        // Its error output is a full pipe, which nobody reads yet.
+        let (mut said, mut full) = std::io::pipe().unwrap();
+        let blocks = |fd: i32, blocks: bool| {
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            let flags = if blocks { flags & !libc::O_NONBLOCK } else { flags | libc::O_NONBLOCK };
+            assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFL, flags) }, 0);
+        };
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&full);
+        blocks(fd, false);
+        for size in [4096, 1] {
+            while full.write(&vec![b'.'; size]).is_ok() {}
+        }
+        blocks(fd, true);
+        let mut child = common::Started::new(
+            common::command(dir.join("nobodys"))
+                .arg(teller)
+                .env("TONDO_DUMP", "off")
+                .stdout(std::process::Stdio::piped())
+                .stderr(full)
+                .spawn()
+                .unwrap(),
+        );
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line, "main ends\n", "{teller}");
+        // Time is what is under test: nothing ends the program meanwhile.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(child.try_wait().unwrap(), None, "{teller}: the program ended with its panic untold");
+        let reading = std::thread::spawn(move || {
+            let mut text = Vec::new();
+            said.read_to_end(&mut text).unwrap();
+            String::from_utf8_lossy(&text).trim_start_matches('.').to_string()
+        });
+        let status = common::ended(child.take(), teller).status;
+        let said = reading.join().unwrap();
+        assert_eq!(status.code(), Some(101), "{teller}: {said}");
+        assert!(said.contains("explicit-panic: nobody waits for this"), "{teller}: {said}");
+    }
+}
+
+/// A detached task gives a file whose last bytes the system does not take yet,
+/// alone or before the `Join` of a task that panicked.
+const GIVES: &str = r#"import std.console
+import std.env
+import std.fs
+
+/// Belongs to the `recover` it was started in, and panics once that ended.
+fn bad(gate: Receiver[Int], ends: Sender[Int]): Int {
+    defer {
+        ends.send(1)
+    }
+    _ = gate.receive()
+    panic("nobody waits for this")
+}
+
+fn opened(path: String): fs.File ! fs.FsError {
+    var log = fs.open(path, fs.OpenMode.Write)?
+    log.write("whole")?
+    log
+}
+
+/// The end of `main` finds it past its last wait, where a cancel would have it
+/// let go of both before it ends.
+fn gives(path: String, jobs: Array[Join[Int]], past: Sender[Int]): (fs.File ! fs.FsError, Array[Join[Int]]) {
+    let log = opened(path)
+    past.send(1)
+    (log, jobs)
+}
+
+fn main() {
+    let args = env.args()
+    let (give, gate) = channel[Int]()
+    let (ends, ended) = channel[Int]()
+    let (past, passed) = channel[Int](1)
+    let jobs = if args[1] == "panic" { recover { [spawn bad(gate, ends)] } ?? [] } else { [] }
+    if args[1] == "panic" {
+        give.send(1)
+        _ = ended.receive()
+    }
+    _ = spawn detached gives(args[0], jobs, past)
+    _ = passed.receive()
+    console.println("main ends")
+    _ = console.flush()
+}
+"#;
+
+/// The program of `GIVES`, in a directory of its own, and a full pipe with a
+/// name, its reader and its writer: the file it opens, which nobody reads yet.
+fn gives(mode: &str) -> (common::Started, std::fs::File, std::fs::File) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("scheduler-gives-{mode}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("gives.to"), GIVES).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "gives.to", "--output", "gives"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let path = dir.join("file");
+    let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let open = |write: bool| {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(!write).write(write).custom_flags(libc::O_NONBLOCK).open(&path).unwrap()
+    };
+    let (read, mut full) = (open(false), open(true));
+    for size in [4096, 1] {
+        while full.write(&vec![b'.'; size]).is_ok() {}
+    }
+    let child = common::command(dir.join("gives"))
+        .args([path.to_str().unwrap(), mode])
+        .env("TONDO_DUMP", "off")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    (common::Started::new(child), read, full)
+}
+
+/// All that the pipe of `gives` was given, once nobody writes to it any more.
+fn written(mut read: std::fs::File, full: std::fs::File) -> String {
+    use std::io::Read;
+    drop(full);
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&read);
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) }, 0);
+    let mut text = String::new();
+    read.read_to_string(&mut text).unwrap();
+    text
+}
+
+#[test]
+fn main_waits_for_the_file_a_detached_task_gives() {
+    use std::io::BufRead;
+    let (mut child, read, full) = gives("file");
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    assert_eq!(line, "main ends\n");
+    // Time is what is under test: nothing ends the program meanwhile.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(child.try_wait().unwrap(), None, "the program ended with a file half written");
+    assert_eq!(written(read, full).trim_start_matches('.'), "whole");
+    let run = common::ended(child.take(), "file");
+    assert!(run.status.success(), "{:?}: {}", run.status, String::from_utf8_lossy(&run.stderr));
+}
+
+/// A task that let go of the file first would wait there, already done, and the
+/// program end with no panic told. Told, the program has its five seconds, and
+/// may leave the file.
+#[test]
+fn main_waits_for_the_panic_in_what_a_detached_task_gives() {
+    use std::io::BufRead;
+    let (mut child, read, full) = gives("panic");
+    // Kept until the program ends, which has more to say.
+    let mut lines = std::io::BufReader::new(child.stderr.take().unwrap()).lines();
+    let told = lines.any(|line| line.unwrap().contains("explicit-panic: nobody waits for this"));
+    written(read, full);
+    let status = common::ended(child.take(), "panic").status;
+    assert!(told, "the panic was not told: {status:?}");
+    assert_eq!(status.code(), Some(101));
+}
+
 /// A thread of C is in a call of the program's that waits for a job of its own
 /// as `main` ends.
 const CALL_WITH_A_JOB: &str = r#"import std.console

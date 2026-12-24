@@ -389,6 +389,24 @@ pub(crate) fn apart(work: impl FnOnce() + Send + 'static) {
     APART.lock().unwrap_or_else(|e| e.into_inner()).push(Box::new(work));
 }
 
+/// The work left so far.
+fn left_apart() -> Vec<Work> {
+    std::mem::take(&mut *APART.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Lets go, by the rules of a collection, of what the running task, which is
+/// detached, ended with: garbage, as nobody can take it, and no more to be
+/// waited for. But its streams are closed here, by the task, as at the end of a
+/// block: what is written to a file is in it whenever `main` ends (language
+/// 8.10), which waits for the task and not for what it left.
+pub(crate) fn let_go_here(release: impl FnOnce()) {
+    let busy = Busy::enter();
+    let streams = super::io::letting_go(release);
+    drop(busy);
+    do_apart(left_apart(), Vec::new());
+    streams.into_iter().for_each(super::io::close_let_go);
+}
+
 /// Does what a collection left, and closes the `streams` it let go of. On
 /// the host's threads, or in tasks of the runtime's own where one worker
 /// runs the program in an order, which a thread's time would change: there
@@ -451,11 +469,10 @@ fn collect_then(resumed: fn()) -> Option<usize> {
         let found = count_and_free(resumed);
         drop(busy);
         let (freed, streams) = found?;
-        let work = std::mem::take(&mut *APART.lock().unwrap_or_else(|e| e.into_inner()));
         // To give work to the host's threads waits for nothing, and a
         // library's end knows it given once it has the lock (`rest`). With no
         // thread to be had it faults, and shows its dump under that lock.
-        (freed, streams, work, (!deterministic).then_some(one))
+        (freed, streams, left_apart(), (!deterministic).then_some(one))
     };
     super::diagnostics::COLLECTIONS.add(1);
     super::diagnostics::COLLECTED.add(freed as i64);

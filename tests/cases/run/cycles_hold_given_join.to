@@ -1,0 +1,91 @@
+// A task whose only `Join` a dead cycle held gives the `Join` of another,
+// which panicked once its `recover` had ended: nobody can wait for that one
+// either, and the program ends with its panic (language 15.9, 16.7).
+import std.console
+import std.diagnostics
+import std.sync
+import std.time
+
+type Node = {
+    next: sync.Mutex[Ref[Node]?]
+    held: Array[Join[Join[Int]]]
+}
+
+/// A cycle that alone holds `held`.
+fn ring(held: Array[Join[Join[Int]]]): WeakRef[Node] {
+    let node = Ref(Node { next: sync.Mutex(none), held: held })
+    node.value.next.set(node)
+    WeakRef(node)
+}
+
+fn collections(): Int {
+    diagnostics.metrics().find(each => each.name == "collector.collections").map(each => each.value) ??
+        0
+}
+
+fn garbage() {
+    for _ in 0..500 {
+        _ = ring([])
+    }
+    time.sleep(time.nanoseconds(1))
+}
+
+/// Makes garbage until a collection has let go of what `kept` held: a
+/// `WeakRef` gives none from when one finds the cycle, before it does, so
+/// another has to end.
+fn collected(kept: WeakRef[Node]) {
+    for kept.get().isSome() {
+        garbage()
+    }
+    let ended = collections()
+    for collections() == ended {
+        garbage()
+    }
+}
+
+/// Belongs to the `recover` it was started in, and panics once that ended.
+fn bad(gate: Receiver[Int], ends: Sender[Int]): Int {
+    defer {
+        ends.send(1)
+    }
+    _ = gate.receive()
+    panic("nobody waits for this")
+}
+
+/// Gives the `Join` it was given, once it may: the end of `main` finds it past
+/// its wait, or it would let go of the `Join` as it was cancelled there.
+fn gives(gate: Receiver[Int], past: Sender[Int], job: Join[Int]): Join[Int] {
+    _ = gate.receive()
+    past.send(1)
+    job
+}
+
+fn started(
+    first: Receiver[Int],
+    ends: Sender[Int],
+    second: Receiver[Int],
+    past: Sender[Int],
+): WeakRef[Node] {
+    let job = spawn bad(first, ends)
+    ring([spawn gives(second, past, job)])
+}
+
+fn main() {
+    let (giveFirst, first) = channel[Int]()
+    let (giveSecond, second) = channel[Int]()
+    let (ends, ended) = channel[Int]()
+    let (past, passed) = channel[Int](1)
+    match recover { started(first, ends, second, past) } {
+        ok(kept) => collected(kept)
+        err(_) => console.println("recovered")
+    }
+    giveFirst.send(1)
+    _ = ended.receive()
+    console.println("main ends")
+    giveSecond.send(1)
+    _ = passed.receive()
+}
+
+// expect-stdout: main ends
+// expect-panic: P0008
+// expect-stderr: panic[P0008]: explicit-panic: nobody waits for this

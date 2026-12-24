@@ -364,7 +364,7 @@ unsafe fn group_panic(group: *mut GroupObject, index: usize) -> i64 {
         lock(&g.lock);
         let join = g.take(index);
         unlock(&g.lock);
-        if let Some(panic) = (*join).panic.take() {
+        if let Some(panic) = (*join).take_panic() {
             Gave::of((*join).delivered, panic).go_on();
         }
         -2
@@ -451,7 +451,7 @@ pub unsafe extern "C" fn tondo_rt_group_release(group: *mut GroupObject) {
             }
             finish(join, true);
             if !(*join).delivered
-                && let Some(panic) = (*join).panic.take()
+                && let Some(panic) = (*join).take_panic()
             {
                 crate::panics::rethrow(panic, false);
             }

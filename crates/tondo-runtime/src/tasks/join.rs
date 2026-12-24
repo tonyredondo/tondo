@@ -57,7 +57,8 @@ pub struct JoinObject {
     pub(super) index: usize,
     /// The task, alive while it is not done.
     pub(super) task: *mut Task,
-    /// Let go with `detach()`: the task holds a reference until it ends.
+    /// Let go with `detach()`, or by a collection (`leave_to_task`): the task
+    /// holds a reference until it ends.
     pub(super) detached: bool,
     /// The task ended in a panic that went to the `recover` it belongs to:
     /// `panic` is a copy, for whoever waits for the task all the same.
@@ -78,6 +79,62 @@ pub struct JoinObject {
     pub(super) panic: Option<Box<crate::panics::Record>>,
     /// How a dump shows a result that failed.
     pub(super) show: Option<Show>,
+}
+
+/// How many joins hold a panic that went to no `recover` and that nobody
+/// took: more than none as `main` ends, a dead cycle may hold one, and a
+/// collection then looks (`tell_untaken`). One that is told as nobody's
+/// counts until the program ends with it.
+static UNTAKEN: AtomicUsize = AtomicUsize::new(0);
+
+impl JoinObject {
+    /// The panic its task ended with, `delivered` when its `recover` has it.
+    pub(super) fn keep_panic(&mut self, panic: Box<crate::panics::Record>, delivered: bool) {
+        if !delivered {
+            UNTAKEN.fetch_add(1, Ordering::SeqCst);
+        }
+        self.panic = Some(panic);
+        self.delivered = delivered;
+    }
+
+    pub(super) fn take_panic(&mut self) -> Option<Box<crate::panics::Record>> {
+        let panic = self.panic.take()?;
+        if !self.delivered {
+            UNTAKEN.fetch_sub(1, Ordering::SeqCst);
+        }
+        Some(panic)
+    }
+
+    /// Ends the program with the panic its task ended with, which nobody can
+    /// wait for any more.
+    fn tell_nobodys(&mut self) {
+        if !self.delivered
+            && let Some(panic) = self.panic.take()
+        {
+            crate::panics::nobodys(panic);
+            // Only now, with the status the program ends with said: `main`,
+            // which may end meanwhile, would find neither.
+            UNTAKEN.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Whether the task that ends has what nobody can take from it, as it is
+    /// detached: a panic, or a result to let go of.
+    fn unheard(&self) -> bool {
+        self.detached && (self.panic.is_some() && !self.delivered || self.release.is_some() && !self.taken)
+    }
+}
+
+/// Once `main` ended, on its thread: a panic that only the `Join` of a dead
+/// cycle holds ends the program as it would had a collection come before
+/// (16.7). A collection that is telling one has the lock that this one waits
+/// for. With no panic left in a join, which is nearly always, it is a read.
+#[cfg_attr(not(tondo_staticlib), allow(dead_code))]
+#[inline(never)]
+pub(super) fn tell_untaken() {
+    if UNTAKEN.load(Ordering::SeqCst) > 0 {
+        cycles::collect_all();
+    }
 }
 
 /// How the program shows a value, appended to a builder.
@@ -420,6 +477,28 @@ unsafe extern "C" fn run_apart(captures: *mut u8) {
     crate::indirect::run(*work);
 }
 
+/// Lets go of what a detached task ended with, which nobody can take from it:
+/// a panic ends the program, and a result is garbage, let go of as a
+/// collection does: a panic in a join it holds is then nobody's too, and a
+/// task it holds goes on as a detached one, not waited for here, where the end
+/// of `main` waits for this one. What it wrote to a file is in it once this
+/// task is done.
+#[cold]
+#[inline(never)]
+unsafe fn let_go_unheard(join: *mut JoinObject) {
+    unsafe {
+        let j = &mut *join;
+        j.tell_nobodys();
+        if std::mem::replace(&mut j.taken, true) {
+            return;
+        }
+        read(join);
+        if let Some(release) = j.release {
+            cycles::let_go_here(|| release.call(j.result));
+        }
+    }
+}
+
 /// Marks the task done and notifies whoever waits for it. The group hears
 /// of it under the join's lock, so nobody sees the task done, and frees the
 /// group, before that. True when the task was detached.
@@ -428,6 +507,13 @@ pub(super) unsafe fn complete(join: *mut JoinObject) -> bool {
         tools::ended(join as usize);
         let j = &mut *join;
         lock(&j.lock);
+        // Before it is done, as the program may end once it is. Asked again
+        // under the lock: a collection may leave it its join meanwhile.
+        while j.unheard() {
+            unlock(&j.lock);
+            let_go_unheard(join);
+            lock(&j.lock);
+        }
         j.done = true;
         let detached = j.detached;
         // Most often one task to wake, kept in place.
@@ -542,6 +628,7 @@ pub unsafe extern "C" fn tondo_rt_join_detach(join: *mut JoinObject) {
 ///    those ever listed says that none came and went between.
 /// 3. So one not done then is a call from C, or has its own `Join`, or is a job
 ///    of these: nothing is left, nor to come, that this end owes a cleanup.
+/// 4. And a task lets go of what it gives before it is done (`complete`).
 pub(super) fn end_detached() {
     let mut round = ending::begins();
     loop {
@@ -717,7 +804,7 @@ impl Gave {
 pub(super) unsafe fn take(join: *mut JoinObject, out: *mut u8) -> Gave {
     unsafe {
         (*join).taken = true;
-        if let Some(panic) = (*join).panic.take() {
+        if let Some(panic) = (*join).take_panic() {
             std::ptr::write_bytes(out, 0, (*join).size);
             return Gave::of((*join).delivered, panic);
         }
@@ -875,10 +962,12 @@ pub(super) unsafe fn free_join(join: *mut JoinObject) {
             }
             finish(join, true);
         }
-        // One its `recover` has goes on nowhere else unless a wait asks.
-        if let Some(panic) = (*join).panic.take()
+        // One its `recover` has goes on nowhere else unless a wait asks. No
+        // task had the join where a collection lets go of it.
+        if collecting || current().is_null() {
+            (*join).tell_nobodys();
+        } else if let Some(panic) = (*join).take_panic()
             && !(*join).delivered
-            && !collecting
         {
             crate::panics::rethrow(panic, false);
         }
