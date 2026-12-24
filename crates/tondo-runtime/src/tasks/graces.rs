@@ -153,7 +153,6 @@ pub(super) fn leave(task: &Task, waiter: *mut Task) {
         return;
     };
     if unwinds(waiter)
-        && !gives_none(waiter)
         && let Some(own) = word_said(task)
     {
         let left = own.until.load(Ordering::SeqCst).min(after(now()));

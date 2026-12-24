@@ -35,12 +35,7 @@ pub(crate) fn stop_runtime() {
         std::thread::sleep(Duration::from_millis(1));
     }
     // Each task stops at its next wait, as a cancelled one does.
-    ending::cancels_all(ending::RETURNED);
-    let all = tasks();
-    for task in all.in_start_order() {
-        unsafe { cancel_always(task) };
-    }
-    drop(all);
+    ending::cancels_all(ending::STOPS, cancel_always);
     // And the processes they started end, as when a program ends.
     crate::process::cancel_live();
     while live_tasks() > 0 {

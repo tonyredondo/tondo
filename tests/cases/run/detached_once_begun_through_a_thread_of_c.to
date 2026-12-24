@@ -1,0 +1,62 @@
+// As detached_through_a_thread_of_c.to, but the call back from C waits until the
+// worker that it starts runs, and detaches it then: once such a one was detached
+// by one that was, nothing that a call from a thread of C starts begins, as it
+// may come from that one's cleanup.
+import std.console
+import std.ffi
+import std.time
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+extern fn pthread_join(thread: UInt64, result: Pointer[Pointer[ffi.Void]?]?): ffi.CInt
+
+unsafe fn starts(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    let turn = ffi.fromContext[Int](argument?)
+    console.println("C calls for worker {turn}")
+    let (began, begins) = channel[Unit](1)
+    let job = spawn worker(turn, began)
+    if begins.receive() == none {
+        console.println("worker {turn} does not begin")
+    }
+    job.detach()
+    none
+}
+
+fn throughC(turn: Int) {
+    unsafe {
+        let context = ffi.context(turn)
+        let thread = ffi.allocate[UInt64](1)
+        _ = pthread_create(thread, none, starts, context)
+        _ = pthread_join(thread.read(), none)
+        ffi.freeContext[Int](context)
+        ffi.free(thread)
+    }
+}
+
+fn worker(turn: Int, began: Sender[Unit]) {
+    defer throughC(turn + 1)
+    console.println("worker {turn}")
+    began.send(())
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let (began, begins) = channel[Unit](1)
+    spawn detached worker(1, began)
+    _ = begins.receive()
+    console.println("main returns")
+}
+
+// expect-stdout: worker 1
+// expect-stdout: main returns
+// expect-stdout: C calls for worker 2
+// expect-stdout: worker 2
+// expect-stdout: C calls for worker 3
+// expect-stdout: worker 3
+// expect-stdout: C calls for worker 4
+// expect-stdout: worker 4 does not begin

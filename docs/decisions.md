@@ -17048,19 +17048,52 @@ of the cleanups bounds the end, but the `within`s of such tasks counted as time
 of theirs, so a worker that gave up requests with a `within` in their cleanup
 put the end off at each one. A job that a late cleanup started did the same.
 
-A detached task that starts from then on starts cancelled: it does what needs
-no wait, and its cleanups. What it detaches does not start, nor what a job of
-it does, which closes the chain. A job that a cleanup starts and waits for
-still runs, as the cleanup needs what it does, and has the time of that
-cleanup: its own `within`s bound its own waits and give the end none. To have
-more, the `within` goes around the wait, in the cleanup.
+What a cancelled task detaches from then on starts cancelled: it does what
+needs no wait, and its cleanups. What it detaches does not start, nor what a job
+of it does. A job that a cleanup starts and waits for still runs, as the cleanup
+needs what it does, and has the time of that cleanup: its own `within`s bound
+its own waits and give the end none. To have more, the `within` goes around the
+wait, in the cleanup.
 
+As `main` returns the detached tasks are cancelled one after another, each once
+the one before has cleaned up. A task that was there by then works as before
+until its turn, and so does what it detaches: started cancelled, that lost it
+every answer it asked a helper for. What such a helper detaches starts cancelled
+whether its turn came or not. Were every one to work until its turn, workers
+that start the next one and end would never be cancelled.
+
+The chain has other ways to go on, each closed:
+
+- A task that a worker starts, and detaches once it runs, has begun: it is
+  cancelled there, and if the worker was itself detached since, nothing that it
+  starts from there on begins.
+- A worker that keeps the next one started has it there before anything says
+  that it is a link. Once a link that has begun may start nothing more, neither
+  may a job of what started since. A cleanup may still start its jobs, but those
+  not theirs, in a program that had such a chain.
+- A call back from a thread of C has no parent, and may come from the cleanup
+  of any task: what it starts is held to what the links there were by then may
+  do.
+
+What was refused, and what is left:
+
+- To cancel every detached task at once as `main` returns, as a panic does, was
+  refused: a cleanup that asks what its own task had detached, as the plugin it
+  started, whose answers a task reads, had it until then.
 - Letting the first one be cancelled and the next ones start cancelled too was
   refused: each would start one more.
 - Starting none at all was refused: a `defer` that detaches a last message,
   which waits for nothing, works, and would lose it.
-- A task that was started and then detached with `job.detach()` may have begun:
-  it is cancelled there, and one not begun yet does not start where a detached
-  one would not.
+- The library starts tasks of its own. Two that a cleanup needs start as before
+  the end: the interceptors of a gRPC call that streams, which end with the
+  call, and the keys of a question of `std.cli`, which are read by a job of it:
+  it had its first option as if somebody chose it. That the call held the task
+  of its interceptors was refused: whatever may hold a call, as any request of
+  HTTP, would be a value whose release may wait for a task. In a chain, what the
+  interceptors detach does not start.
+- `Terminal.keys`, `fs.watch`, `plugin.Link.start` and `App.client` give back
+  what their detached task feeds, and nothing comes of them if a cleanup calls
+  them then: the first closes, the second sees no change, and the calls of the
+  others fail.
 - A cleanup that enters one `within` after another, as one that polls, has no
   bound: each is the time that its author gave it.

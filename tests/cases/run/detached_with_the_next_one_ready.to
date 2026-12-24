@@ -1,0 +1,39 @@
+// As detached_once_begun_starts_itself_again.to, where each worker keeps the
+// next one started: its `defer` tells that one to work, waits until it has
+// started its own and detaches it then. When a worker is detached so, the next
+// link is there already, before anything says that it is one: once a link that
+// has begun may start nothing more, neither may what started since the end.
+import std.console
+import std.time
+
+fn worker(turn: Int, work: Receiver[Unit], works: Sender[Unit]) {
+    if work.receive() == none {
+        return
+    }
+    let (next, nexts) = channel[Unit](1)
+    let (nextWorks, workings) = channel[Unit](1)
+    let spare = spawn worker(turn + 1, nexts, nextWorks)
+    defer {
+        next.send(())
+        _ = within time.minutes(10) { workings.receive() }
+        spare.detach()
+    }
+    console.println("worker {turn}")
+    works.send(())
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let (first, firsts) = channel[Unit](1)
+    let (works, workings) = channel[Unit](1)
+    spawn detached worker(1, firsts, works)
+    first.send(())
+    _ = workings.receive()
+    console.println("main returns")
+}
+
+// expect-stdout: worker 1
+// expect-stdout: main returns
+// expect-stdout: worker 2
+// expect-stdout: worker 3
+// expect-stdout: worker 4

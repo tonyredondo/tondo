@@ -1997,6 +1997,7 @@ pub const NATIVES: &[Native] = {
         // `std.internal.tasks`: the runtime's limits, for `std.tasks`.
         tasks("limit", &[Int], Object, "tondo_rt_tasks_limit"),
         tasks("cancelled", &[], Bool, "tondo_rt_tasks_cancelled"),
+        tasks("helps", &[], Unit, "tondo_rt_tasks_helps"),
         env("cores", &[], Int, "tondo_rt_env_cores"),
         env("user", &[], Strings, "tondo_rt_env_user"),
         env("system", &[], Strings, "tondo_rt_env_system"),

@@ -4177,8 +4177,10 @@ Una tarea suelta sigue sujeta a las demás reglas: un pánico que ella misma no
 recupera (15.9) termina el programa, y cancelar la tarea que la lanzó no la
 cancela. Cuando `main` termina, el runtime cancela las tareas sueltas que sigan
 corriendo y espera su cleanup antes de finalizar el proceso. Lo mismo vale para
-las que se suelten desde entonces: empiezan canceladas, y las que ellas suelten
-no empiezan.
+las que suelte desde entonces una tarea cancelada, o una que haya empezado
+después: empiezan canceladas, y las que ellas suelten no empiezan. Si una de
+estas ya había empezado cuando se suelta, se cancela ahí, y nada de lo que lance
+desde entonces empieza.
 
 Un pánico que ningún `recover` detiene (15.9) termina el programa: el runtime
 informa el pánico, ejecuta los `defer` pendientes de esa tarea y cancela todas

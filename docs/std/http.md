@@ -2357,7 +2357,8 @@ pub fn App.client(self): Client
 A client whose requests this app answers in this process: the app
 serves on a Unix socket of its own, with no port, and the client sends
 there. A test makes its requests with it as it would to a server:
-`app.client().get("/users/1")?.json[User]()?`.
+`app.client().get("/users/1")?.json[User]()?`. In a cleanup that runs as the
+program ends nobody serves it, and its requests fail.
 
 #### App.trustProxies
 

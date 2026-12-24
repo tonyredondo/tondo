@@ -31,6 +31,11 @@ fn main(): !cli.TerminalError {
             let picked = cli.chooseMany("Pick", drinks, search: true)
             console.println("picked {picked}")
         }
+        "leaving" => {
+            let (ready, readies) = channel[Unit](1)
+            spawn detached asksAsItEnds(ready)
+            _ = readies.receive()
+        }
         "sizes" => {
             // Only a change of size can wake it: no deadlock. It says when
             // it listens for one, which the test then makes.
@@ -79,6 +84,17 @@ fn drawing(): !cli.TerminalError {
             panic("pressed p")
         }
     }
+}
+
+fn asksAsItEnds(ready: Sender[Unit]) {
+    defer {
+        match within time.minutes(10) { cli.choose("Keep", ["all", "some", "none"]) } {
+            ok(kept) => console.println("kept {kept}")
+            err(_) => console.println("nobody answered")
+        }
+    }
+    ready.send(())
+    time.sleep(time.hours(1))
 }
 
 fn living() {
@@ -488,5 +504,19 @@ fn a_choice_with_search_shows_what_matches_what_is_typed() {
     terminal.expect("❯ ○ tea");
     terminal.send("\tw\t\r");
     terminal.expect("Pick: tea, water\npicked [0, 2]\n");
+    assert_eq!(terminal.status(), 0);
+}
+
+/// A cleanup that asks, once `main` returned, has the answer that is typed.
+/// The task that read the keys was detached: started then, it started
+/// cancelled, and the question had its first option as if it was chosen.
+#[test]
+fn a_choice_as_the_program_ends_waits_for_the_keys() {
+    let mut terminal = Terminal::start("leaving", false);
+    terminal.expect("❯ all");
+    terminal.send("\x1b[B");
+    terminal.expect("❯ some");
+    terminal.send("\r");
+    terminal.expect("Keep: some\nkept 1\n");
     assert_eq!(terminal.status(), 0);
 }

@@ -46,6 +46,7 @@ import std.ffi
 import std.fs
 import std.plugin
 import std.process
+import std.time
 
 type Polite = {}
 
@@ -133,7 +134,32 @@ fn main() {
             // The plugin ended when its last copy went.
             console.println("{fs.readText(args[2]) ?? "running"}")
         }
+        "--cleanup" => {
+            let (ready, readies) = channel[Unit](1)
+            spawn detached asksAsItEnds(process.command(args[1], "--serve", args[2]), ready)
+            _ = readies.receive()
+        }
         _ => console.println("--serve, --library or --program")
+    }
+}
+
+/// Asks a plugin once `main` returned: one it had, and one it starts then.
+fn asksAsItEnds(program: Command, ready: Sender[Unit]) {
+    let had = api.GreeterPlugin.start(program)
+    defer {
+        _ = within time.minutes(10) {
+            console.println("had {asked(had)}")
+            console.println("started {asked(api.GreeterPlugin.start(program))}")
+        }
+    }
+    ready.send(())
+    time.sleep(time.hours(1))
+}
+
+fn asked(plugged: api.GreeterPlugin ! plugin.Error): String {
+    match plugged {
+        ok(polite) => "{polite.greet("Ada")}"
+        err(error) => "nothing: {error}"
     }
 }
 "#;
@@ -189,6 +215,18 @@ fn a_contract_crosses_to_a_library_and_to_a_program_alike() {
     assert_eq!(status, 0, "{err}");
     let ended = run(&app, &["--program", app.to_str().unwrap(), marker.to_str().unwrap()]);
     assert!(ended.ends_with("ended\n"), "{ended}");
+}
+
+/// Once `main` returned, a cleanup still has the plugin it had: what reads its
+/// answers is cancelled after the task that started it. One started there has
+/// nobody to read them, and its calls say so rather than wait.
+#[test]
+fn a_cleanup_asks_the_plugin_it_had_as_the_program_ends() {
+    let dir = scratch("plugins-cleanup");
+    let (app, _) = built(&dir, CONTRACT);
+    let ended = dir.join("ended");
+    let asked = run(&app, &["--cleanup", app.to_str().unwrap(), ended.to_str().unwrap()]);
+    assert_eq!(asked, "had ok(good morning, Ada)\nstarted err(the plugin is gone)\n");
 }
 
 #[test]

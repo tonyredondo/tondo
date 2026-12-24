@@ -358,7 +358,8 @@ pub fn Link.load(path: String, contract: Description): Link ! Error {
 }
 
 /// Starts `command`, which must serve `contract` over its standard input
-/// and output.
+/// and output. Started in a cleanup that runs as the program ends, its calls
+/// fail with `Error.Closed`.
 pub fn Link.start(command: Command, contract: Description): Link ! Error {
     let child = match command.stdin(process.Input.Pipe).stdout(process.Output.Pipe).start() {
         ok(child) => child
@@ -452,12 +453,24 @@ fn asked(peer: Peer, method: Int, input: Array[Byte]): (Int, Array[Byte]) ! Erro
 }
 
 /// Reads a program's answers and hands each to the call that waits for it;
-/// when the program ends, every call still waiting gets `Closed`.
+/// when the program ends, or this task is cancelled, every call still waiting
+/// gets `Closed`.
 fn answers(
     output: io.Reader,
     waiting: sync.Map[Int, Sender[(Int, Array[Byte])]],
     gone: sync.Atomic[Bool],
 ) {
+    defer {
+        gone.store(true)
+        // Closed here: the snapshot keeps a copy of each sender until the loop
+        // ends.
+        for (id, _) in waiting.snapshot() {
+            match waiting.remove(id) {
+                some(send) => send.close()
+                none => {}
+            }
+        }
+    }
     for {
         let bytes = match frame(output) {
             some(bytes) => bytes
@@ -469,15 +482,6 @@ fn answers(
         }
         match waiting.remove(id) {
             some(send) => _ = send.send((status, payload))
-            none => {}
-        }
-    }
-    gone.store(true)
-    // Closed here: the snapshot keeps a copy of each sender until the loop
-    // ends.
-    for (id, _) in waiting.snapshot() {
-        match waiting.remove(id) {
-            some(send) => send.close()
             none => {}
         }
     }

@@ -1,0 +1,58 @@
+// A worker that starts itself again in its `defer` through a thread of C, whose
+// call back has no parent (language 11.11, 23.10): once a task detached after
+// `main` returned has begun, what such a call detaches does not start. Before,
+// there was always one more.
+// detached_once_begun_through_a_thread_of_c.to hands over to one that runs.
+import std.console
+import std.ffi
+import std.time
+
+extern fn pthread_create(
+    thread: Pointer[UInt64],
+    attributes: Pointer[ffi.Void]?,
+    start: extern fn(Pointer[ffi.Void]?): Pointer[ffi.Void]?,
+    argument: Pointer[ffi.Void]?,
+): ffi.CInt
+
+extern fn pthread_join(thread: UInt64, result: Pointer[Pointer[ffi.Void]?]?): ffi.CInt
+
+unsafe fn starts(argument: Pointer[ffi.Void]?): Pointer[ffi.Void]? {
+    let turn = ffi.fromContext[Int](argument?)
+    console.println("C calls for worker {turn}")
+    spawn detached worker(turn, none)
+    none
+}
+
+fn throughC(turn: Int) {
+    unsafe {
+        let context = ffi.context(turn)
+        let thread = ffi.allocate[UInt64](1)
+        _ = pthread_create(thread, none, starts, context)
+        _ = pthread_join(thread.read(), none)
+        ffi.freeContext[Int](context)
+        ffi.free(thread)
+    }
+}
+
+fn worker(turn: Int, began: Sender[Unit]?) {
+    defer throughC(turn + 1)
+    console.println("worker {turn}")
+    match began {
+        some(first) => first.send(())
+        none => {}
+    }
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let (began, begins) = channel[Unit](1)
+    spawn detached worker(1, began)
+    _ = begins.receive()
+    console.println("main returns")
+}
+
+// expect-stdout: worker 1
+// expect-stdout: main returns
+// expect-stdout: C calls for worker 2
+// expect-stdout: worker 2
+// expect-stdout: C calls for worker 3

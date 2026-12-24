@@ -1,0 +1,39 @@
+// A worker that hands over: its `defer` starts the next one, waits until that
+// one runs and detaches it then, so that every one has begun when it is
+// detached. Once `main` returned (language 11.11) such a one is cancelled where
+// it is detached, and so is the next, detached by one that was; nothing that
+// this one starts begins, which ends the chain. Before, there was always one
+// more.
+import std.console
+import std.time
+
+fn worker(turn: Int, began: Sender[Unit]) {
+    defer {
+        let (begun, begins) = channel[Unit](1)
+        let next = spawn worker(turn + 1, begun)
+        // The time is only for the wait not to end at once, as those of a
+        // cancelled task do: one that does not begin lets go of its sender.
+        match within time.minutes(10) { begins.receive() } {
+            ok(some(_)) => {}
+            ok(none) => console.println("worker {turn + 1} does not begin")
+            err(_) => console.println("worker {turn + 1} said nothing")
+        }
+        next.detach()
+    }
+    console.println("worker {turn}")
+    began.send(())
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let (began, begins) = channel[Unit](1)
+    spawn detached worker(1, began)
+    _ = begins.receive()
+    console.println("main returns")
+}
+
+// expect-stdout: worker 1
+// expect-stdout: main returns
+// expect-stdout: worker 2
+// expect-stdout: worker 3
+// expect-stdout: worker 4 does not begin

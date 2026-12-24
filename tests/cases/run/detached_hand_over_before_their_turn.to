@@ -1,0 +1,49 @@
+// A worker that starts the next one and ends, before its turn to be cancelled
+// comes, as `main`, which returned, waits for the cleanup of another task
+// (language 11.11): the first works as before, as it was there when `main`
+// returned, and so does the one that it starts, but what that one starts, which
+// was not, starts cancelled, and its own next one does not start. Were each to
+// work until its turn, none would ever be cancelled.
+import std.console
+import std.tasks
+import std.time
+
+fn first(ready: Sender[Unit], go: Sender[Unit], gone: Receiver[Unit]) {
+    defer {
+        go.send(())
+        // Closed once no worker is left with its sender.
+        match within time.minutes(10) { gone.receive() } {
+            ok(_) => console.println("no worker is left")
+            err(_) => console.println("there is always one more")
+        }
+    }
+    ready.send(())
+    time.sleep(time.hours(1))
+}
+
+fn worker(turn: Int, held: Sender[Unit]) {
+    console.println("worker {turn}, cancelled: {tasks.cancelled()}")
+    spawn detached worker(turn + 1, held)
+}
+
+fn waits(ready: Sender[Unit], goes: Receiver[Unit], held: Sender[Unit]) {
+    ready.send(())
+    _ = goes.receive()
+    spawn detached worker(1, held)
+}
+
+fn main() {
+    let (ready, readies) = channel[Unit](2)
+    let (go, goes) = channel[Unit](1)
+    let (held, gone) = channel[Unit](1)
+    spawn detached first(ready.copy(), go, gone)
+    _ = readies.receive()
+    spawn detached waits(ready, goes, held)
+    _ = readies.receive()
+    console.println("main returns")
+}
+
+// expect-stdout: main returns
+// expect-stdout: worker 1, cancelled: false
+// expect-stdout: worker 2, cancelled: true
+// expect-stdout: no worker is left

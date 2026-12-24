@@ -42,31 +42,71 @@ pub(super) fn cleaned_by(from: Instant) -> Instant {
     (from + PANIC_GRACE).max(cancelled).max(graces::last())
 }
 
-/// Set as every task there is is about to be cancelled, for one that starts
-/// from then on, which nobody would cancel: `RETURNED` or `ENDED`, or 0.
+/// Set as the tasks there are are about to be cancelled, for one that starts
+/// from then on, which nobody would cancel: why they are, or 0.
 static CANCELS: AtomicU8 = AtomicU8::new(0);
-/// `main` returned, or a library's runtime stops: the end waits for every
-/// cleanup.
+/// `main` returned: the detached tasks are cancelled in turn, each once the
+/// one before has cleaned up. Those that there were by then work as before
+/// until theirs (`works`).
 pub(super) const RETURNED: u8 = 1;
+/// A library's runtime stops: every task is cancelled, and it waits for all.
+pub(super) const STOPS: u8 = 2;
 /// A panic or a signal ends the program: the cleanups have a time.
-const ENDED: u8 = 2;
+const ENDED: u8 = 3;
 
 /// How a task stands to that, in the bits of `Task::late`: its cleanups give
 /// the end no time (`graces::say`), as it started once the others had theirs.
 pub(super) const NO_TIME: u8 = 1;
 /// Detached since, or started by one so: what it detaches does not start.
 const LOOSE: u8 = 2;
-/// Detached by one that is `LOOSE`: it does not start.
+/// Detached by one that is `LOOSE`: it does not start, or if it had, nothing
+/// that it starts from then on does.
 pub(super) const NEVER: u8 = 4;
+/// Started since: what it detaches starts cancelled.
+const LATE: u8 = 8;
+/// What it detaches next is the library's (`tondo_rt_tasks_helps`).
+const HELPED: u8 = 16;
 
-/// Every task there is is cancelled, once this says so.
-pub(super) fn cancels_all(why: u8) {
+/// The marks that tasks which have begun have by now, `LOOSE` and `NEVER`. A
+/// call from a thread of C has them all: it has no parent, and may come from
+/// the cleanup of any of those tasks, which would go on for good through it.
+static MARKS: AtomicU8 = AtomicU8::new(0);
+
+/// `main` returned: whoever is cancelled from here on reads it (`starts`).
+pub(super) fn returned() {
+    CANCELS.fetch_max(RETURNED, Ordering::SeqCst);
+}
+
+/// `cancels` every task there is; those that start from then on read it
+/// (`starts`). Meanwhile none goes on from detaching another, which takes this
+/// lock: one not cancelled yet would lose what it detaches, and go on without
+/// it.
+pub(super) fn cancels_all(why: u8, cancels: unsafe fn(*mut Task)) {
+    let _detaches = DETACHED.lock().unwrap_or_else(|e| e.into_inner());
     CANCELS.fetch_max(why, Ordering::SeqCst);
+    let me = current();
+    for task in tasks().in_start_order() {
+        if task != me {
+            unsafe { cancels(task) };
+        }
+    }
+}
+
+/// The library detaches a task next whose work ends with what the running one
+/// gives it: a cleanup may need it, so it starts as before the end.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_tasks_helps() {
+    if CANCELS.load(Ordering::SeqCst) != 0
+        && let Some(task) = unsafe { current().as_ref() }
+    {
+        task.late.fetch_or(HELPED, Ordering::SeqCst);
+    }
 }
 
 /// A library's runtime has ended: a call starts it again.
 pub(super) fn cancels_none() {
     CANCELS.store(0, Ordering::SeqCst);
+    MARKS.store(0, Ordering::SeqCst);
 }
 
 /// `parent` starts `task`, which is already among the tasks alive: if the end
@@ -82,26 +122,53 @@ pub(super) fn starts(task: *mut Task, parent: *mut Task, detached: bool) {
 #[cold]
 #[inline(never)]
 fn starts_late(task: &Task, parent: *mut Task, detached: bool, cancels: u8) {
-    if cancels == ENDED {
-        task.late.fetch_or(NO_TIME, Ordering::SeqCst);
+    let time = if cancels == ENDED { NO_TIME } else { 0 };
+    let helped = |parent: &Task| parent.late.fetch_and(!HELPED, Ordering::SeqCst) & HELPED != 0;
+    if unsafe { parent.as_ref() }.is_some_and(helped) {
+        // It always starts, as its caller waits for it, but in a chain what
+        // it detaches does not.
+        let chain = if marks(parent) != 0 { LOOSE } else { 0 };
+        task.late.fetch_or(LATE | time | chain, Ordering::SeqCst);
+        return;
     }
-    if detached {
-        goes_loose(task, parent);
-    } else if is_loose(parent) {
-        task.late.fetch_or(LOOSE, Ordering::SeqCst);
+    task.late.fetch_or(LATE | time | marks(parent), Ordering::SeqCst);
+    if detached && !works(parent, cancels) {
+        goes_loose(task, parent, false);
     }
 }
 
-fn is_loose(task: *mut Task) -> bool {
-    unsafe { task.as_ref() }.is_some_and(|task| task.late.load(Ordering::SeqCst) & LOOSE != 0)
+/// Whether `parent` works as before `main` returned, its turn to be cancelled
+/// yet to come: so will come that of what it detaches. Only one that there was
+/// by then does: workers that hand over to the next and end, each before its
+/// turn, would keep the end for good.
+fn works(parent: *mut Task, cancels: u8) -> bool {
+    let parent = unsafe { parent.as_ref() };
+    let before = |parent: &Task| !parent.cancelled.load(Ordering::SeqCst) && parent.late.load(Ordering::SeqCst) == 0;
+    cancels == RETURNED && parent.is_some_and(before)
 }
 
-/// `parent` detaches `task` once every task was cancelled: it is cancelled
-/// too, and what it detaches, or a task that it starts does, does not start
-/// (11.11): a worker that starts itself again in its `defer` would keep the
-/// end for good.
-fn goes_loose(task: &Task, parent: *mut Task) {
-    let late = if is_loose(parent) { LOOSE | NEVER } else { LOOSE };
+/// What a task has from `parent`, which starts it, or from C. One started
+/// since may be the next link of a chain already, though who started it has
+/// yet to detach it: once a link that has begun is `NEVER`, so is what it
+/// starts.
+fn marks(parent: *mut Task) -> u8 {
+    let all = MARKS.load(Ordering::SeqCst);
+    let Some(parent) = (unsafe { parent.as_ref() }) else { return all };
+    let late = parent.late.load(Ordering::SeqCst);
+    let chain = if late & LATE != 0 { all & NEVER } else { 0 };
+    late & (LOOSE | NEVER) | chain
+}
+
+/// `parent` detaches `task`, which may have `begun`, once it was cancelled: the
+/// other is cancelled too, and what it detaches, or a task that it starts
+/// does, does not start (11.11): a worker that starts itself again in its
+/// `defer` would keep the end for good.
+fn goes_loose(task: &Task, parent: *mut Task, begun: bool) {
+    let late = if marks(parent) != 0 { LOOSE | NEVER } else { LOOSE };
+    // One that never starts calls nothing.
+    if begun || late & NEVER == 0 {
+        MARKS.fetch_or(late, Ordering::SeqCst);
+    }
     task.late.fetch_or(late, Ordering::SeqCst);
     if !task.cancelled.load(Ordering::SeqCst) {
         unsafe { cancel_task(std::ptr::from_ref(task).cast_mut()) };
@@ -111,8 +178,9 @@ fn goes_loose(task: &Task, parent: *mut Task) {
 /// The running task detaches `task`, which it started before, and which may
 /// have begun: from here on it is as one that started detached.
 pub(super) fn detaches(task: *mut Task) {
-    if CANCELS.load(Ordering::SeqCst) != 0 {
-        goes_loose(unsafe { &*task }, current());
+    let cancels = CANCELS.load(Ordering::SeqCst);
+    if cancels != 0 && !works(current(), cancels) {
+        goes_loose(unsafe { &*task }, current(), true);
     }
 }
 
@@ -286,14 +354,7 @@ pub(crate) fn end_others(status: i32) {
 /// The program ends with `status`: `cancels` every task but the running one.
 fn end_with(status: i32, cancels: unsafe fn(*mut Task)) {
     let _ = ENDING.compare_exchange(usize::MAX, status as usize, Ordering::SeqCst, Ordering::SeqCst);
-    cancels_all(ENDED);
-    let me = current();
-    let all = tasks();
-    for task in all.in_start_order() {
-        if task != me {
-            unsafe { cancels(task) };
-        }
-    }
+    cancels_all(ENDED, cancels);
 }
 
 /// The time of the cleanups runs, if it did not yet, and the program cancels

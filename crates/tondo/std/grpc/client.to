@@ -1,6 +1,7 @@
 // A gRPC client: channels, calls of each kind, retries and balancing.
 
 import std.internal.grpc as grpcNative
+import std.internal.tasks as tasksNative
 import std.protobuf as __protobuf
 import std.reflect as __reflect
 import std.time as __time
@@ -223,7 +224,8 @@ fn Channel.started(self, rpc: Call, opening: Opening): Outgoing {
     } else {
         let slot = grpcNative.slot()
         // Its status reaches the caller through the slot, which it closes
-        // with it.
+        // with it. A cleanup may be who calls, as the program ends.
+        tasksNative.helps()
         _ = spawn detached self.intercepted(slot, rpc, opening)
         grpcNative.take(slot)
     }
@@ -233,6 +235,8 @@ fn Channel.started(self, rpc: Call, opening: Opening): Outgoing {
 /// Runs the interceptors around `next`, which makes the call into the
 /// slot; when they make none, the caller's call ends as they did.
 fn Channel.intercepted(self, slot: grpcNative.Native, rpc: Call, opening: Opening): !Status {
+    // Cancelled before they make a call, they leave nobody waiting for it.
+    defer grpcNative.close(slot, Code.Cancelled.number(), "the call was cancelled")
     let outcome = match recover { self.layered(0, slot, rpc, opening) } {
         ok(outcome) => outcome
         err(failure) => err(panicked("an interceptor", failure.message))

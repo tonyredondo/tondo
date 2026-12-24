@@ -1161,9 +1161,12 @@ pub fn Terminal.release(self) {
 /// variants, a key with Ctrl or Alt as one with that letter, and a lone
 /// Escape told from the start of a sequence by the pause after it. While a
 /// question of this module asks, the keys are its own. The channel closes
-/// when the terminal is given back.
+/// when the terminal is given back, and at once for a cleanup that calls this
+/// as the program ends: a question, as `choose`, has its keys there.
 pub fn Terminal.keys(self): Receiver[Key] {
-    keysOf(fsNative.terminalKeys(ref self.native))
+    let (sender, receiver) = channel[Key](discardWhenAbandoned: true)
+    spawn detached forwardKeys(fsNative.terminalKeys(ref self.native), sender)
+    receiver
 }
 
 /// A key pressed on a taken terminal.
@@ -1208,13 +1211,7 @@ pub enum Key {
     F(Int)
 }
 
-/// The keys of the runtime's reader, as a channel.
-fn keysOf(reader: fsNative.Native): Receiver[Key] {
-    let (sender, receiver) = channel[Key](discardWhenAbandoned: true)
-    spawn detached forwardKeys(reader, sender)
-    receiver
-}
-
+/// Sends the keys of the runtime's reader until the terminal is given back.
 fn forwardKeys(reader: fsNative.Native, sender: Sender[Key]) {
     for {
         let code = fsNative.terminalKey(reader)
@@ -3271,7 +3268,10 @@ fn selected(
     if fsNative.terminalStatus(ref mode) != 0 {
         return none
     }
-    let keys = keysOf(fsNative.terminalKeys(ref mode))
+    let (pressed, keys) = channel[Key](discardWhenAbandoned: true)
+    // Not detached: as the program ends it would start cancelled, and a
+    // cleanup that asks would have an answer that nobody gave.
+    let _reading = spawn forwardKeys(fsNative.terminalKeys(ref mode), pressed)
     let sizes = redraws()
     // A channel of sizes that closes, as when the output stops being a
     // terminal, is no longer waited for.

@@ -329,7 +329,8 @@ pub fn Link.start(command: Command, contract: Description): Link ! Error
 ```
 
 Starts `command`, which must serve `contract` over its standard input
-and output.
+and output. Started in a cleanup that runs as the program ends, its calls
+fail with `Error.Closed`.
 
 #### Link.call
 

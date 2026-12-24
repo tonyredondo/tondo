@@ -1,0 +1,55 @@
+// A cleanup that runs once `main` returned makes a gRPC call that streams, over
+// a channel whose interceptor waits, as one that asks for a token does. The
+// library runs the interceptors in a detached task of their own, which starts
+// as before the end: cancelled, as those a cleanup detaches (language 11.11),
+// it would make no call, and the cleanup would wait for it.
+import std.console
+import std.grpc
+import std.protobuf
+import std.time
+
+pub type Line = {
+    @protobuf.Field(1)
+    text: String = ""
+}
+
+fn flush(link: grpc.Channel): String {
+    let upload = link.clientStream[Line, Line]("/demo.Log/Write")
+    match upload.finish() {
+        ok(reply) => reply.text
+        err(status) => "{status.code}: {status.message}"
+    }
+}
+
+fn tracer(link: grpc.Channel, ready: Sender[Unit]) {
+    defer {
+        match within time.minutes(10) { flush(link) } {
+            ok(said) => console.println("as it ends, {said}")
+            err(_) => console.println("as it ends, nothing came")
+        }
+    }
+    console.println("before, {flush(link)}")
+    ready.send(())
+    time.sleep(time.hours(1))
+}
+
+fn main(): !grpc.Status {
+    let link =
+        grpc.connect("http://127.0.0.1:1")?.onCall(
+            (call, _) {
+                time.sleep(time.milliseconds(1))
+                fail grpc.Status {
+                    code: grpc.Code.Unauthenticated
+                    message: "no token for {call.method}"
+                }
+            },
+        )
+    let (ready, readies) = channel[Unit](1)
+    spawn detached tracer(link, ready)
+    _ = readies.receive()
+    console.println("main returns")
+}
+
+// expect-stdout: before, Unauthenticated: no token for /demo.Log/Write
+// expect-stdout: main returns
+// expect-stdout: as it ends, Unauthenticated: no token for /demo.Log/Write

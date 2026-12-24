@@ -1,0 +1,44 @@
+// A worker that starts the next one from an interceptor of a gRPC call that its
+// cleanup makes. The library runs the interceptors in a task that starts as
+// before the end, and what that one detaches is a link of the chain all the
+// same: the program ends (language 11.11).
+import std.console
+import std.grpc
+import std.protobuf
+import std.time
+
+pub type Line = {
+    @protobuf.Field(1)
+    text: String = ""
+}
+
+fn hands(): !grpc.Status {
+    let link =
+        grpc.connect("http://127.0.0.1:1")?.onCall(
+            (_, _) {
+                spawn detached worker(none)
+                fail grpc.Status { code: grpc.Code.Aborted, message: "handed over" }
+            },
+        )
+    _ = link.clientStream[Line, Line]("/demo.Log/Write").finish()?
+}
+
+fn worker(ready: Sender[Unit]?) {
+    defer {
+        _ = hands()
+    }
+    match ready {
+        some(sender) => sender.send(())
+        none => {}
+    }
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let (ready, readies) = channel[Unit](1)
+    spawn detached worker(ready)
+    _ = readies.receive()
+    console.println("main returns")
+}
+
+// expect-stdout: main returns

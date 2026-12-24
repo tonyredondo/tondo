@@ -1,0 +1,52 @@
+// While `main`, which returned, waits for the cleanup of one detached task,
+// another whose turn to be cancelled has not come works as before (language
+// 11.11): the helpers that it detaches answer it. They started cancelled, as
+// what a cancelled task detaches does, and it lost every answer.
+import std.console
+import std.time
+
+fn first(ready: Sender[Unit], ask: Sender[Unit], answered: Receiver[Int]) {
+    defer {
+        ask.send(())
+        match within time.minutes(10) { answered.receive() } {
+            ok(answers) => console.println("answers as the first cleans up: {answers ?? 0}")
+            err(_) => console.println("the second said nothing")
+        }
+    }
+    ready.send(())
+    time.sleep(time.hours(1))
+}
+
+fn double(n: Int, reply: Sender[Int]) {
+    time.sleep(time.milliseconds(1))
+    reply.send(2 * n)
+}
+
+fn second(ready: Sender[Unit], asks: Receiver[Unit], answered: Sender[Int]) {
+    ready.send(())
+    _ = asks.receive()
+    var answers = 0
+    for n in 0..3 {
+        let (reply, replies) = channel[Int](1)
+        spawn detached double(n, reply)
+        if replies.receive().isSome() {
+            answers += 1
+        }
+    }
+    answered.send(answers)
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let (ready, readies) = channel[Unit](2)
+    let (ask, asks) = channel[Unit](1)
+    let (answered, answers) = channel[Int](1)
+    spawn detached first(ready.copy(), ask, answers)
+    _ = readies.receive()
+    spawn detached second(ready, asks, answered)
+    _ = readies.receive()
+    console.println("main returns")
+}
+
+// expect-stdout: main returns
+// expect-stdout: answers as the first cleans up: 3

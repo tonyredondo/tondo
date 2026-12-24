@@ -437,9 +437,11 @@ pub unsafe extern "C" fn tondo_rt_join_detach(join: *mut JoinObject) {
             // A detached task belongs to no `recover` but its own, and to
             // no deadline.
             if !j.task.is_null() {
-                (*j.task).free.store(true, Ordering::Release);
+                let started_so = (*j.task).free.swap(true, Ordering::AcqRel);
                 (*j.task).inherited.store(u64::MAX, Ordering::Release);
-                ending::detaches(j.task);
+                if !started_so {
+                    ending::detaches(j.task);
+                }
             }
         }
         unlock(&j.lock);
@@ -447,10 +449,10 @@ pub unsafe extern "C" fn tondo_rt_join_detach(join: *mut JoinObject) {
 }
 
 /// When `main` returns: cancels the detached tasks still running and waits
-/// for their cleanup (11.11), including tasks they detach meanwhile, which
-/// start cancelled.
+/// for their cleanup (11.11), including tasks they detach meanwhile. One after
+/// another, so that a cleanup still has the tasks that its own one detached.
 pub(super) fn end_detached() {
-    ending::cancels_all(ending::RETURNED);
+    ending::returned();
     loop {
         let joins: Vec<usize> = {
             let detached = DETACHED.lock().unwrap_or_else(|e| e.into_inner());
