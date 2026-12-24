@@ -735,6 +735,13 @@ fn analyze(isa: Isa, macho: bool, functions: &[Function], taken: &BTreeMap<Strin
     })
 }
 
+/// The function whose own section of a kind this is, `.text.` for its code or
+/// `.rodata.` for the tables of its jumps: a cold one's is under `unlikely`.
+fn own_section<'a>(section: &'a str, kind: &str) -> Option<&'a str> {
+    let function = section.strip_prefix(kind)?;
+    Some(function.strip_prefix("unlikely.").unwrap_or(function))
+}
+
 fn read_object(
     file: &object::File,
     decoded: crate::disassembly::Decoded,
@@ -772,7 +779,7 @@ fn read_object(
             object::SymbolKind::Section => symbol
                 .section_index()
                 .and_then(|i| file.section_by_index(i).ok())
-                .and_then(|s| s.name().ok().map(|n| n.strip_prefix(".text.").unwrap_or(n).to_string())),
+                .and_then(|s| s.name().ok().map(|n| own_section(n, ".text.").unwrap_or(n).to_string())),
             _ => symbol.name().ok().map(&plain),
         };
         (name, tls)
@@ -796,7 +803,7 @@ fn read_object(
             }
             for (_, relocation) in section.relocations() {
                 if let (Some(name), false) = reached(relocation.target(), relocation.flags())
-                    && section_name.strip_prefix(".rodata.") != Some(name.as_str())
+                    && own_section(section_name, ".rodata.") != Some(name.as_str())
                 {
                     taken.entry(name).or_insert_with(|| section_name.to_string());
                 }
@@ -1808,6 +1815,17 @@ mod tests {
             (target.to_string(), std::fs::read(kept.join("libtondo_runtime.a")).unwrap())
         };
         targets.split_whitespace().map(runtime).collect()
+    }
+
+    /// An ELF object names a call of a function of its own by the function's
+    /// section, which is of another name for a cold one: a call of it is one of
+    /// that function, and the tables of its jumps are its own.
+    #[test]
+    fn a_cold_function_is_found_by_its_sections() {
+        assert_eq!(own_section(".text._RNv4wait", ".text."), Some("_RNv4wait"));
+        assert_eq!(own_section(".text.unlikely._RNv4wait", ".text."), Some("_RNv4wait"));
+        assert_eq!(own_section(".rodata.unlikely._RNv4wait", ".rodata."), Some("_RNv4wait"));
+        assert_eq!(own_section(".rodata", ".rodata."), None);
     }
 
     /// What tests/switches.rs holds of the runtime this `tondo` links, of the

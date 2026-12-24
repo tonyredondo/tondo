@@ -13461,6 +13461,13 @@ table goes to the places nothing falls through to and no branch reaches,
 as the cases of a table are, since joining every place after a jump made
 paths that cannot run together.
 
+An ELF object names a function of its own by the function's section, and a
+cold one's is `.text.unlikely.` and its name, not `.text.` and its name. Until
+2026-12-24 the check knew only the second, so a call of a cold function led
+nowhere, and neither a wait behind it nor a switch was seen. With those calls
+followed, on x86-64 Linux, macOS having no such sections, it found no use of
+an address past a switch that was not allowed already.
+
 What it found on x86-64 Linux, each read through functions never inlined
 since, as `worker` and `undelivered` are:
 - `tondo_rt_debug_line` read the debugger's `SHOWING` after `live::park`:
