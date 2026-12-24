@@ -4055,7 +4055,11 @@ impl Builder<'_> {
                     self.push(Statement::Release(closure));
                 }
                 self.finish_call(e.ty, regions);
-                let stops = self.call_stops(*callee);
+                let stops = match callee {
+                    // The check is the caller's: it is where a function ends.
+                    hir::Callee::Std(hir::StdFn::CutCheckpoint) => Stops::Never,
+                    _ => self.call_stops(*callee),
+                };
                 if e.ty != Ty::NEVER && stops != Stops::Never {
                     // Not again: a virtual clock moved, a part was written, or
                     // a native may have done part of its work.

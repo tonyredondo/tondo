@@ -461,6 +461,8 @@ pub fn Reader.next(self): Event? ! JsonError {
         9 => Event.EndObject
         10 => Event.Key(self.native.text())
         _ => {
+            // A stream's read that a cancel cut fails here, and stops the task.
+            tasksNative.cutCheckpoint()
             let kind = if self.native.where(0).startsWith("cannot read") {
                 ErrorKind.Io
             } else {
@@ -497,6 +499,7 @@ pub fn Reader.skip(self, first: Event): !JsonError {
         _ => 0
     }
     if self.native.skip(code) < 0 {
+        tasksNative.cutCheckpoint()
         fail self.error(ErrorKind.Syntax)
     }
 }
@@ -614,59 +617,70 @@ pub fn writer(pretty: Bool = false, canonical: Bool = false, htmlSafe: Bool = fa
 /// Writes `null`.
 pub fn Writer.null(self) {
     self.native.word(0)
+    tasksNative.cutCheckpoint()
 }
 
 /// Writes `true` or `false`.
 pub fn Writer.bool(self, value: Bool) {
     self.native.word(if value { 1 } else { 2 })
+    tasksNative.cutCheckpoint()
 }
 
 /// Writes the integer.
 pub fn Writer.int(self, value: Int) {
     self.native.int(value)
+    tasksNative.cutCheckpoint()
 }
 
 /// Writes a float. A non-finite value gives `ErrorKind.Range` in
 /// canonical mode and writes `null` otherwise.
 pub fn Writer.float(self, value: Float) {
     self.native.float(value)
+    tasksNative.cutCheckpoint()
 }
 
 /// Writes the number as its JSON text.
 pub fn Writer.number(self, value: Number) {
     self.native.number(value.digits)
+    tasksNative.cutCheckpoint()
 }
 
 /// Writes the text as a JSON string, escaped.
 pub fn Writer.string(self, value: String) {
     self.native.string(value)
+    tasksNative.cutCheckpoint()
 }
 
 /// Writes the key of the next member of the object being written. Only
 /// canonical JSON looks for a name written twice.
 pub fn Writer.key(self, name: String) {
     self.native.key(name)
+    tasksNative.cutCheckpoint()
 }
 
 /// Starts an array; `endArray` ends it.
 pub fn Writer.beginArray(self) {
     self.native.bracket(true, false)
+    tasksNative.cutCheckpoint()
 }
 
 /// Ends the array being written.
 pub fn Writer.endArray(self) {
     self.native.bracket(false, false)
+    tasksNative.cutCheckpoint()
 }
 
 /// Starts an object, whose members are each a `key` and a value;
 /// `endObject` ends it.
 pub fn Writer.beginObject(self) {
     self.native.bracket(true, true)
+    tasksNative.cutCheckpoint()
 }
 
 /// Ends the object being written.
 pub fn Writer.endObject(self) {
     self.native.bracket(false, true)
+    tasksNative.cutCheckpoint()
 }
 
 /// A JSON document written value by value to a stream, which receives the
@@ -818,6 +832,8 @@ fn bracket(first: serialization.Event): Int {
 
 /// A JSON writer is a sink of the events of every format. Bytes are
 /// written as a base64 string.
+/// These ask nothing of a cancel, as a value most often goes to memory: what
+/// writes it to a stream asks as it ends (`encodeTo`, `finish`, `flush`).
 impl serialization.Sink for Writer {
     fn null(self) {
         self.native.word(0)

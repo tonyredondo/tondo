@@ -1150,13 +1150,15 @@ fn past_cancellation(blocks: &[BlockData], next: BlockId, callee: &Body) -> Bloc
 
 /// Whether a function may wait, and so be cancelled there: it asks
 /// whether its task was, or whether a spawn whose wait for a place may
-/// end early started its task.
+/// end early started its task, or it leaves the question to its caller.
 fn waits(callee: &Body) -> bool {
-    callee
-        .blocks
-        .iter()
-        .flat_map(|b| &b.stmts)
-        .any(|s| matches!(s, Statement::Assign(_, r, _) if matches!(**r, Rvalue::Cancelled(_) | Rvalue::Started(_))))
+    use crate::hir::StdFn;
+    callee.blocks.iter().flat_map(|b| &b.stmts).any(|s| {
+        matches!(s, Statement::Assign(_, r, _) if matches!(
+            **r,
+            Rvalue::Cancelled(_) | Rvalue::Started(_) | Rvalue::Call(Callee::Std(StdFn::CutCheckpoint), _)
+        ))
+    })
 }
 
 /// How the callee's locals are the caller's: a parameter is the argument,

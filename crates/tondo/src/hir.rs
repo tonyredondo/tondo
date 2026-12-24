@@ -1123,8 +1123,9 @@ pub enum StdFn {
     /// `tasks.checkpoint()`: a point where the task stops if it was
     /// cancelled or a deadline of its passed, as at a wait (11.15).
     Checkpoint,
-    /// A point of the library where the task stops only if a cancel ended a
-    /// wait of its before: it does nothing, and the check is the one after it.
+    /// Where a function of the library is about to end: a cancelled task stops
+    /// as it comes back from that function if a cancel ended a wait of its. It
+    /// does nothing and has no check, but for the one after the function's call.
     CutCheckpoint,
     /// `time.now()`, `unixTime()`, `utcNow()` and `utc(sinceEpoch)` (14.3).
     TimeNow,
@@ -1676,9 +1677,10 @@ pub const STOP_WHEN_CUT: &[&str] = &[
 /// array, which wait for nothing, and over a stream: compiled code looks for no
 /// cancel after each, which made what writes a value to memory twice as long.
 /// One whose wait was cut fails its reader or its writer, which reads and
-/// writes nothing more, and the library asks once, where it is done with the
-/// stream (`json.encodeTo`, `finish`, `flush`, by `StdFn::CutCheckpoint`).
-/// Those that make a reader or a writer may let go of a stream, whose close
+/// writes nothing more, and the library asks where a call of the program's ends
+/// (`json.encodeTo`, `finish`, `flush` and the writers' own methods, by
+/// `StdFn::CutCheckpoint`), and not in those of `Sink`, by which values are
+/// written. Those that make a reader or a writer may let go of a stream, whose close
 /// waits.
 pub const STOP_IN_STD: &[&str] = &[
     "tondo_rt_json_fail",

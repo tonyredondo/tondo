@@ -170,10 +170,13 @@ fn does(what: String, things: Things, after: sync.Atomic[Bool]) {
         "JSON to a full pipe" => {
             _ = json.encodeTo([1, 2], things.full)
         }
+        // Each value goes to the stream once enough gathers, or as `flush` is
+        // called, so a text this long goes at once.
         "JSON by its values to a full pipe" => {
-            let out = json.writerTo(things.full)
-            out.int(1)
-            _ = out.finish()
+            json.writerTo(things.full).string("x".repeat(100000))
+        }
+        "MessagePack by its values to a full pipe" => {
+            messagepack.writerTo(things.full).string("x".repeat(100000))
         }
         // Until what the system keeps for the connection is full.
         "a full connection" => for things.stream.write("x".repeat(100000)).isOk() {}
@@ -185,6 +188,16 @@ fn does(what: String, things: Things, after: sync.Atomic[Bool]) {
         }
         "JSON of a stream" => {
             _ = json.decodeFrom[Array[Int]](io.reader("[1, 2]"))
+        }
+        // Nothing comes to it, nor ends it.
+        "JSON's next event of a silent stream" => {
+            let (_silent, empty) = io.pipe()
+            _ = json.readerFrom(empty).next()
+        }
+        "JSON skipped in a silent stream" => {
+            let (sent, begun) = io.pipe()
+            _ = sent.write("[1,")
+            _ = json.readerFrom(begun).skip(json.Event.BeginArray)
         }
         "an accept" => {
             _ = things.listener.accept()
@@ -267,10 +280,13 @@ fn main() {
         "a full pipe in a helper's defer",
         "JSON to a full pipe",
         "JSON by its values to a full pipe",
+        "MessagePack by its values to a full pipe",
         "a full connection",
         "a read",
         "a pipe's read",
         "JSON of a stream",
+        "JSON's next event of a silent stream",
+        "JSON skipped in a silent stream",
         "an accept",
         "a connect",
         "a receive",
@@ -382,10 +398,13 @@ fn prints(started: sync.Atomic[Bool], after: sync.Atomic[Bool]) {
 // expect-stdout: a full pipe in a helper's defer: stops
 // expect-stdout: JSON to a full pipe: stops
 // expect-stdout: JSON by its values to a full pipe: stops
+// expect-stdout: MessagePack by its values to a full pipe: stops
 // expect-stdout: a full connection: stops
 // expect-stdout: a read: stops
 // expect-stdout: a pipe's read: stops
 // expect-stdout: JSON of a stream: stops
+// expect-stdout: JSON's next event of a silent stream: stops
+// expect-stdout: JSON skipped in a silent stream: stops
 // expect-stdout: an accept: stops
 // expect-stdout: a connect: stops
 // expect-stdout: a receive: stops

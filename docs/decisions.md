@@ -18902,10 +18902,16 @@ other databases read their answer. Those of JSON and MessagePack are in a third,
 `hir::STOP_IN_STD`: they are the same over a text and over a stream, and a check
 after each, for the stream's sake, made the code that writes a value to memory
 over twice as long, at 4% to 7% more instructions. A writer whose wait was cut
-writes nothing more, so `encodeTo`, `finish` and `flush` ask once at their end,
-and a task that writes value by value to a stream goes on, writing nothing, to
-one of them or to its next call that stops it. `decodeFrom` and `values`, which
-read a stream, stop the task at each call.
+writes nothing more, so the library asks where the program's own call ends:
+`encodeTo`, `finish`, `flush`, and each method of a `Writer` that the program
+calls itself, as `out.int(1)`, whichever of the two it writes to, for 2.5% to
+3.3% more instructions in one to memory. Each only says that its caller asks
+(`StdFn::CutCheckpoint`), as its end is where the task would stop. The methods of
+`Sink`, by which a value writes itself, ask nothing. `decodeFrom` and `values`,
+which read a stream, stop the task at each call. `next` and `skip` of a `Reader`
+ask where they fail, as a read whose wait was cut does, so that an event that
+came costs nothing there; those of `Source`, by which a value reads itself, ask
+nothing.
 
 After a function value a task may stop though it does not wait, as nothing says
 which it is. A record of CSV is written without one, so that a cancelled

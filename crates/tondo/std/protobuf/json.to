@@ -82,54 +82,54 @@ pub type JsonWriter = {
 
 /// Starts an object, a message's or a map's.
 pub fn JsonWriter.begin(self) {
-    self.json.beginObject()
+    serialization.Sink.beginMap(self.json, 0)
 }
 
 /// Ends the object.
 pub fn JsonWriter.end(self) {
-    self.json.endObject()
+    serialization.Sink.endMap(self.json)
 }
 
 /// A field's name: its name in JSON, or its name in the `.proto` when the
 /// writer keeps those.
 pub fn JsonWriter.field(self, jsonName: String, protoName: String) {
-    self.json.key(if self.protoNames { protoName } else { jsonName })
+    serialization.Sink.key(self.json, if self.protoNames { protoName } else { jsonName })
 }
 
 /// A key of a map, or of an object as it is.
 pub fn JsonWriter.key(self, key: String) {
-    self.json.key(key)
+    serialization.Sink.key(self.json, key)
 }
 
 /// Starts an array, a repeated field's.
 pub fn JsonWriter.beginArray(self) {
-    self.json.beginArray()
+    serialization.Sink.beginList(self.json, 0)
 }
 
 /// Ends the array.
 pub fn JsonWriter.endArray(self) {
-    self.json.endArray()
+    serialization.Sink.endList(self.json)
 }
 
 /// An `int32`, `sint32` or `sfixed32`, as a number.
 pub fn JsonWriter.int32(self, value: Int32) {
-    self.json.int(Int(value))
+    serialization.Sink.int(self.json, Int(value))
 }
 
 /// A `uint32` or `fixed32`, as a number.
 pub fn JsonWriter.uint32(self, value: UInt32) {
-    self.json.int(Int(value))
+    serialization.Sink.int(self.json, Int(value))
 }
 
 /// An `int64`, `sint64` or `sfixed64`, as text, which JavaScript reads
 /// without losing digits.
 pub fn JsonWriter.int64(self, value: Int) {
-    self.json.string("{value}")
+    serialization.Sink.text(self.json, "{value}")
 }
 
 /// A `uint64` or `fixed64`, as text.
 pub fn JsonWriter.uint64(self, value: UInt) {
-    self.json.string("{value}")
+    serialization.Sink.text(self.json, "{value}")
 }
 
 /// A `float`: a number, or `"NaN"`, `"Infinity"` or `"-Infinity"`.
@@ -139,7 +139,7 @@ pub fn JsonWriter.float(self, value: Float32) {
         return
     }
     match __json.number("{value}") {
-        ok(number) => self.json.number(number)
+        ok(number) => serialization.Sink.number(self.json, number.text())
         err(_) => self.double(Float(value))
     }
 }
@@ -147,35 +147,35 @@ pub fn JsonWriter.float(self, value: Float32) {
 /// A `double`: a number, or `"NaN"`, `"Infinity"` or `"-Infinity"`.
 pub fn JsonWriter.double(self, value: Float) {
     if value.isNaN() {
-        self.json.string("NaN")
+        serialization.Sink.text(self.json, "NaN")
     } else if value.isInfinite() {
-        self.json.string(if value > 0.0 { "Infinity" } else { "-Infinity" })
+        serialization.Sink.text(self.json, if value > 0.0 { "Infinity" } else { "-Infinity" })
     } else {
-        self.json.float(value)
+        serialization.Sink.float(self.json, value)
     }
 }
 
 /// A `bool`.
 pub fn JsonWriter.bool(self, value: Bool) {
-    self.json.bool(value)
+    serialization.Sink.bool(self.json, value)
 }
 
 /// A `string`.
 pub fn JsonWriter.string(self, value: String) {
-    self.json.string(value)
+    serialization.Sink.text(self.json, value)
 }
 
 /// `bytes`, in Base64 with its padding.
 pub fn JsonWriter.bytes(self, value: Array[Byte]) {
-    self.json.string(__encoding.base64Encode(value))
+    serialization.Sink.text(self.json, __encoding.base64Encode(value))
 }
 
 /// An enum's value, by its name in the `.proto`.
 pub fn JsonWriter.enumValue[T: Enum](self, value: T) {
     let name = value.protobufValueName()
     match Int.parse(name) {
-        ok(number) => self.json.int(number)
-        err(_) => self.json.string(name)
+        ok(number) => serialization.Sink.int(self.json, number)
+        err(_) => serialization.Sink.text(self.json, name)
     }
 }
 
@@ -189,7 +189,7 @@ pub fn JsonWriter.message[T: Message](self, value: T): !ProtobufError {
 pub fn JsonWriter.timestamp(self, value: __time.DateTime) {
     let nanoseconds = value.sinceEpoch().nanoseconds()
     let fraction = ((nanoseconds % 1_000_000_000) + 1_000_000_000) % 1_000_000_000
-    self.json.string("{value.format("%Y-%m-%dT%H:%M:%S")}{fractionText(fraction)}Z")
+    serialization.Sink.text(self.json, "{value.format("%Y-%m-%dT%H:%M:%S")}{fractionText(fraction)}Z")
 }
 
 /// A `google.protobuf.Duration`, in seconds with 0, 3, 6 or 9 digits:
@@ -198,30 +198,30 @@ pub fn JsonWriter.duration(self, value: __time.Duration) {
     let nanoseconds = value.nanoseconds()
     let sign = if nanoseconds < 0 { "-" } else { "" }
     let magnitude = nanoseconds.abs()
-    self.json.string("{sign}{magnitude / 1_000_000_000}{fractionText(magnitude % 1_000_000_000)}s")
+    serialization.Sink.text(self.json, "{sign}{magnitude / 1_000_000_000}{fractionText(magnitude % 1_000_000_000)}s")
 }
 
 /// A `google.protobuf.Value`, `Struct` or `ListValue`: the JSON it holds.
 pub fn JsonWriter.jsonValue(self, value: __json.Value) {
     match value {
-        __json.Value.Null => self.json.null()
-        __json.Value.Bool(flag) => self.json.bool(flag)
-        __json.Value.Number(number) => self.json.number(number)
-        __json.Value.Text(text) => self.json.string(text)
+        __json.Value.Null => serialization.Sink.null(self.json)
+        __json.Value.Bool(flag) => serialization.Sink.bool(self.json, flag)
+        __json.Value.Number(number) => serialization.Sink.number(self.json, number.text())
+        __json.Value.Text(text) => serialization.Sink.text(self.json, text)
         __json.Value.Array(items) => {
-            self.json.beginArray()
+            serialization.Sink.beginList(self.json, 0)
             for item in items {
                 self.jsonValue(item)
             }
-            self.json.endArray()
+            serialization.Sink.endList(self.json)
         }
         __json.Value.Object(fields) => {
-            self.json.beginObject()
+            serialization.Sink.beginMap(self.json, 0)
             for (key, field) in fields {
-                self.json.key(key)
+                serialization.Sink.key(self.json, key)
                 self.jsonValue(field)
             }
-            self.json.endObject()
+            serialization.Sink.endMap(self.json)
         }
     }
 }

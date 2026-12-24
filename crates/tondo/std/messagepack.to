@@ -393,47 +393,56 @@ pub fn writerTo(stream: packio.Writer): Writer {
 /// Nil.
 pub fn Writer.nil(self) {
     packnative.writeNull(self.native)
+    tasksNative.cutCheckpoint()
 }
 
 /// A boolean.
 pub fn Writer.bool(self, value: Bool) {
     packnative.writeBool(self.native, value)
+    tasksNative.cutCheckpoint()
 }
 
 /// An integer, in its shortest form.
 pub fn Writer.int(self, value: Int) {
     packnative.writeInt(self.native, value)
+    tasksNative.cutCheckpoint()
 }
 
 /// A float of 64 bits.
 pub fn Writer.float(self, value: Float) {
     packnative.writeFloat(self.native, value)
+    tasksNative.cutCheckpoint()
 }
 
 /// Text, as a `str`.
 pub fn Writer.string(self, value: String) {
     packnative.writeText(self.native, value)
+    tasksNative.cutCheckpoint()
 }
 
 /// Bytes, as a `bin`.
 pub fn Writer.bytes(self, value: Array[Byte]) {
     packnative.writeBytes(self.native, value)
+    tasksNative.cutCheckpoint()
 }
 
 /// The header of an array of `count` items, which follow.
 pub fn Writer.beginArray(self, count: Int) {
     packnative.writeHeader(self.native, false, count)
+    tasksNative.cutCheckpoint()
 }
 
 /// The header of a map of `count` members, which follow, each a key and a
 /// value.
 pub fn Writer.beginMap(self, count: Int) {
     packnative.writeHeader(self.native, true, count)
+    tasksNative.cutCheckpoint()
 }
 
 /// Any value with `Encode`, as `encode` writes it.
 pub fn Writer.value[T: serialization.Encode](self, value: T) {
     value.encode(self)
+    tasksNative.cutCheckpoint()
 }
 
 /// The bytes written; for a writer to a stream, those not passed to it yet.
