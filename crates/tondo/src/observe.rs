@@ -2451,9 +2451,28 @@ pub fn opened(path: &std::path::Path) -> Result<(String, Vec<Value>, Value, crat
 }
 
 /// The tasks of a dump that came over a connection.
-pub(crate) fn seen_tasks(mut dump: Value) -> Vec<Value> {
+pub(crate) fn seen_tasks(mut dump: Value) -> Seen {
     name_frames(&mut dump);
-    tasks(&dump)
+    let missing = values_missing(&dump).map(|why| values_line(why, kept_values(&dump)));
+    Seen { tasks: tasks(&dump), missing }
+}
+
+/// The tasks a dump shows, and that it has no values of their bindings, or
+/// that they stop short, with why.
+#[derive(Default)]
+pub(crate) struct Seen {
+    pub(crate) tasks: Vec<Value>,
+    pub(crate) missing: Option<String>,
+}
+
+impl Seen {
+    /// Something not found among the bindings, with why when some are missing.
+    pub(crate) fn without(&self, error: String) -> String {
+        match &self.missing {
+            Some(missing) => format!("{error}; {missing}"),
+            None => error,
+        }
+    }
 }
 
 /// What a dump holds of the frame at `index` of a task's stack: of its frames

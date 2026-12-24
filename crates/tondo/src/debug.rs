@@ -2491,6 +2491,9 @@ impl Session {
                     println!("    {}", binding(local));
                 }
             }
+            if let Some(missing) = snapshot["missing"].as_str() {
+                println!("{missing}");
+            }
             for place in snapshot["spawned"].as_array().into_iter().flatten() {
                 println!("   spawned at {}", place.as_str().unwrap_or_default());
             }

@@ -5,7 +5,7 @@
 //! the whole program as it was there, and what the debugger is asked comes from
 //! that dump. The program goes on all the while.
 
-use crate::observe::{self, Program};
+use crate::observe::{self, Program, Seen};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -113,9 +113,9 @@ struct Standing {
     stands: u64,
     /// A step asked for that the program has not taken yet: its breakpoint,
     /// and the tasks as they were seen, which a refusal brings back.
-    stepping: Option<(u64, Option<Vec<Value>>)>,
+    stepping: Option<(u64, Option<Seen>)>,
     /// The tasks as the last stop saw them.
-    seen: Option<Vec<Value>>,
+    seen: Option<Seen>,
     selected: (u64, usize),
     /// Who debugs waits for a stop: until it says `continue`, as it would
     /// with a debugger, a task that stops waits to be told.
@@ -216,14 +216,20 @@ impl Standing {
     }
 
     fn task(&self, id: u64) -> Option<&Value> {
-        self.seen.as_ref()?.iter().find(|task| task["id"] == id)
+        self.seen.as_ref()?.tasks.iter().find(|task| task["id"] == id)
+    }
+
+    /// What the selected frame does not have, with why when the last stop's
+    /// values are missing.
+    fn without(&self, error: &str) -> String {
+        self.seen.as_ref().map_or(error.to_string(), |seen| seen.without(error.to_string()))
     }
 
     /// The bindings of the selected frame, or why there are none.
     fn frame(&self) -> Result<&Value, String> {
         let (task, frame) = self.selected;
         let task = self.task(task).ok_or("the program runs: a breakpoint, or `pause`, shows it")?;
-        observe::frame_of_task(task, frame).ok_or("this frame has no bindings".to_string())
+        observe::frame_of_task(task, frame).ok_or_else(|| self.without("this frame has no bindings"))
     }
 
     fn answer(&mut self, word: &str, rest: &str) -> Value {
@@ -336,10 +342,10 @@ impl Standing {
     fn picture(&mut self) -> Result<Value, String> {
         let mut program = reach(&self.name, self.via.as_deref())?;
         let _ = program.reader.get_ref().set_read_timeout(Some(Duration::from_secs(60)));
-        let tasks = observe::seen_tasks(program.ask("dump")?);
-        let first = tasks.iter().find(|task| task["at"].is_string()).or(tasks.first());
+        let seen = observe::seen_tasks(program.ask("dump")?);
+        let first = seen.tasks.iter().find(|task| task["at"].is_string()).or(seen.tasks.first());
         self.selected = (first.and_then(|task| task["id"].as_u64()).unwrap_or(1), 0);
-        self.seen = Some(tasks);
+        self.seen = Some(seen);
         self.tell(&json!({ "logged": "a picture of the program as it was: it goes on" }));
         Ok(json!({ "pausing": true }))
     }
@@ -360,7 +366,7 @@ impl Standing {
         let mut tasks: Vec<Value> = self
             .seen
             .iter()
-            .flatten()
+            .flat_map(|seen| &seen.tasks)
             .map(|task| {
                 let why = if task["id"].as_u64() == held { json!("breakpoint") } else { task["state"].clone() };
                 json!({ "task": task["id"], "at": task["at"], "why": why, "request": task["request"] })
@@ -381,7 +387,8 @@ impl Standing {
     fn children(&self, rest: &str) -> Result<Value, String> {
         let mut words = rest.split_whitespace();
         let path = words.next().unwrap_or_default();
-        let value = observe::dumped_value(self.frame()?, path).ok_or(format!("nothing is called `{path}` here"))?;
+        let value = observe::dumped_value(self.frame()?, path)
+            .ok_or_else(|| self.without(&format!("nothing is called `{path}` here")))?;
         let start = words.next().and_then(|word| word.parse().ok()).unwrap_or(0);
         let count = words.next().and_then(|word| word.parse().ok()).unwrap_or(usize::MAX);
         let parts = value["parts"].as_array().map_or(&[][..], Vec::as_slice);
@@ -390,8 +397,9 @@ impl Standing {
     }
 
     fn print(&self, path: &str) -> Result<Value, String> {
-        let value = observe::dumped_value(self.frame()?, path)
-            .ok_or(format!("the stop has no `{path}` here: it holds the bindings and their parts"))?;
+        let value = observe::dumped_value(self.frame()?, path).ok_or_else(|| {
+            self.without(&format!("the stop has no `{path}` here: it holds the bindings and their parts"))
+        })?;
         let mut shown = listed(&json!([value]), "").remove(0);
         shown["name"] = json!(path);
         shown["path"] = json!(path);
@@ -409,7 +417,11 @@ impl Standing {
             .collect();
         let tasks = self.tasks()["tasks"].clone();
         let why = if self.held.is_some() { "breakpoint" } else { "pause" };
-        let answer = json!({ "task": id, "why": why, "frames": frames, "spawned": task["spawned"], "tasks": tasks });
+        let mut answer =
+            json!({ "task": id, "why": why, "frames": frames, "spawned": task["spawned"], "tasks": tasks });
+        if let Some(missing) = self.seen.as_ref().and_then(|seen| seen.missing.as_ref()) {
+            answer["missing"] = json!(missing);
+        }
         Ok(json!({ "snapshot": answer }))
     }
 }
@@ -432,7 +444,7 @@ fn listed(values: &Value, path: &str) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Point, Said, Standing};
+    use super::{Point, Said, Seen, Standing};
     use serde_json::{Value, json};
     use std::collections::HashMap;
     use std::io::Read;
@@ -471,7 +483,8 @@ mod tests {
         standing.reached(json!({ "hit": 1, "task": 3, "whole": {} }));
         // As the dump of a program shows them.
         let task = |id: u64, at: &str| json!({ "id": id, "at": at, "stack": [at] });
-        standing.seen = Some(vec![task(3, "a.to:7 in f"), task(9, "a.to:2 in g")]);
+        let tasks = vec![task(3, "a.to:7 in f"), task(9, "a.to:2 in g")];
+        standing.seen = Some(Seen { tasks, missing: None });
         (standing, told, asked)
     }
 
@@ -492,6 +505,23 @@ mod tests {
         }
         assert_eq!(standing.answer("continue", "")["running"], true);
         assert_eq!(read(&mut asked), "step 1 next\nstep 1 in\nstep 1 out\ngo 1\n");
+    }
+
+    /// A stop whose values could not be read says so where they are asked for.
+    #[test]
+    fn a_frame_with_no_bindings_says_why() {
+        let (mut standing, _told, _asked) = stopped_at_one();
+        let mut said = |word: &str| standing.answer(word, "order")["error"].as_str().unwrap().to_string();
+        assert_eq!(said("locals"), "this frame has no bindings");
+        let whole = json!({ "tasks": [{ "id": 3, "stack": ["0x1"] }], "values_cut": "the copy had not ended",
+            "frames": { "0x1": { "function": "f", "file": "a.to", "line": 7 } } });
+        standing.waiting = true;
+        standing.reached(json!({ "hit": 1, "task": 3, "whole": whole }));
+        let mut said = |word: &str| standing.answer(word, "order")["error"].as_str().unwrap().to_string();
+        for word in ["locals", "print", "children"] {
+            assert_eq!(said(word), "this frame has no bindings; no values: the copy had not ended", "{word}");
+        }
+        assert_eq!(standing.answer("snapshot", "")["snapshot"]["missing"], "no values: the copy had not ended");
     }
 
     /// One refused because the task's time had ended brings nothing back:
