@@ -1361,6 +1361,42 @@ mod tests {
         }
     }
 
+    /// A worker says that it looks for a task from its start, and again from
+    /// each wait it comes back from, and not while it waits: what the checker
+    /// reads of one that is back and that the system runs late. It works with
+    /// no task of its own, in a process of its own, as the tasks and the
+    /// counts are the whole runtime's.
+    #[test]
+    fn a_worker_says_that_it_looks_from_its_start_and_after_each_wait() {
+        if !crate::passes_alone(
+            "tasks::work::tests::a_worker_says_that_it_looks_from_its_start_and_after_each_wait",
+            None,
+        ) {
+            return;
+        }
+        use super::super::workers::{ADDED_LOOKING, LOOKING, NOT_LOOKING};
+        // More than there are, so that none sees a deadlock.
+        queue().workers = 4;
+        for (started, looking) in [(Started::Given, LOOKING), (Started::Beside, ADDED_LOOKING)] {
+            let worker = std::thread::spawn(move || {
+                let said = std::cell::RefCell::new(Vec::new());
+                // Asked before each look for a task, and in a wait, which a
+                // yes there ends.
+                let until = || {
+                    let looks = own_next().expect("a slot").looks.load(Ordering::Relaxed);
+                    let mut said = said.borrow_mut();
+                    if said.last() != Some(&looks) {
+                        said.push(looks);
+                    }
+                    looks == NOT_LOOKING || said.len() == 3
+                };
+                work_from(false, Some(&until), started, None);
+                said.into_inner()
+            });
+            assert_eq!(worker.join().unwrap(), [looking, NOT_LOOKING, looking]);
+        }
+    }
+
     /// A recorded run's signals wait for a worker's turn, and their wake
     /// went to a worker as any other: a thread back from a RECHECK looks,
     /// and one that leaves passes the wake on, while they wait, and not
