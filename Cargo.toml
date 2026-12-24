@@ -10,6 +10,12 @@ rust-version = "1.97"
 license = "MIT OR Apache-2.0"
 publish = false
 
+# A debug build keeps the lines a backtrace names and leaves out the types and
+# the variables, which half of its executables was. For the values under gdb:
+# CARGO_PROFILE_DEV_DEBUG=full in cargo's environment.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 2
 
