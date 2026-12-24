@@ -18156,3 +18156,18 @@ themselves, and their streams keep the bytes they had.
 A line for each document is still the program's to write, as is what parts one
 `encodeTo` from another or from bytes of its own: each is a writer that does
 not see what the stream took before.
+
+## The key of a built runtime holds everything that makes it
+
+A build of the runtime is kept by a key, and one that finds its key builds
+nothing. The key had the runtime's source, `Cargo.lock`, the versions of Rust
+and of `cc`, and the variables that the build reads. A change to how
+`build.rs` calls cargo, to a profile or a patch of the root `Cargo.toml`, to
+cargo's own configuration, or to a compiler that `CC_<target>` names, kept the
+runtime of before, with nothing to say so. The key now holds them, with the
+text of a compiler that is a script, and where cargo keeps the dependencies,
+whose files a panic names.
+
+The C headers of the system stay out: they are many files, found by asking
+the compiler, and they come with a version of the system. After an update
+that changes them alone, `cargo clean` builds the runtime again.

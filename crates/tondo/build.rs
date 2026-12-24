@@ -15,16 +15,29 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "build/runtimes.rs"]
+mod runtimes;
+
+use runtimes::{cargo_home, compiler, configurations, found, shapes};
+
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let runtime = manifest.join("../tondo-runtime");
     for part in ["src", "data", "build.rs", "Cargo.toml"] {
         println!("cargo:rerun-if-changed={}", runtime.join(part).display());
     }
-    // The versions of the runtime's dependencies, and the allocator the
-    // workspace carries in vendor/, whose C the runtime compiles.
-    println!("cargo:rerun-if-changed={}", manifest.join("../../Cargo.lock").display());
     let workspace = manifest.join("../..");
+    // The versions of the runtime's dependencies, the profiles and patches of
+    // the workspace, how this script builds, and cargo's own configuration;
+    // and the allocator the workspace carries in vendor/, whose C the runtime
+    // compiles.
+    let cargo_home = cargo_home();
+    let mut configured = vec![workspace.join("Cargo.lock"), workspace.join("Cargo.toml")];
+    configured.extend(["build.rs", "build/runtimes.rs"].map(|part| manifest.join(part)));
+    configured.extend(configurations(&runtime.canonicalize().unwrap(), &cargo_home));
+    for file in &configured {
+        println!("cargo:rerun-if-changed={}", file.display());
+    }
     let allocator = workspace.join("vendor/libmimalloc-sys");
     println!("cargo:rerun-if-changed={}", allocator.display());
 
@@ -56,18 +69,29 @@ fn main() {
     }
     std::fs::write(out_dir.join("runtime-identity.txt"), format!("{identity:016x}")).unwrap();
 
-    // What else makes the runtime what it is, besides its source: the
-    // versions of its dependencies, the toolchains of Rust and C, and the
-    // environment they read.
-    let version =
-        |program: &str, flag: &str| Command::new(program).arg(flag).output().map(|o| o.stdout).unwrap_or_default();
-    let mut inputs = fnv(identity, &std::fs::read(manifest.join("../../Cargo.lock")).unwrap_or_default());
-    inputs = fnv(inputs, &version(&rustc, "-vV"));
-    inputs = fnv(inputs, &version("cc", "--version"));
+    // What else makes the runtime what it is, besides its source: those
+    // files, the toolchains of Rust and C, the environment they read, and
+    // where cargo keeps the dependencies and Rust its libraries, as a panic
+    // names the files of the ones and coverage links with the others. The
+    // system's C headers are not in it.
+    let mut inputs = identity;
+    for file in &configured {
+        inputs = fnv(inputs, &std::fs::read(file).unwrap_or_default());
+    }
+    inputs = fnv(inputs, cargo_home.as_os_str().as_encoded_bytes());
+    inputs = fnv(inputs, sysroot.as_os_str().as_encoded_bytes());
+    inputs = fnv(inputs, &Command::new(&rustc).arg("-vV").output().map(|o| o.stdout).unwrap_or_default());
+    for name in ["cc".to_string(), musl_compiler(&target), "musl-gcc".to_string()] {
+        inputs = fnv(inputs, &compiler(&name));
+    }
     let mut shaping: Vec<(String, String)> = env::vars().filter(|(name, _)| shapes(name)).collect();
     shaping.sort();
     for (name, value) in shaping {
         inputs = fnv(fnv(inputs, name.as_bytes()), value.as_bytes());
+        // `CC`, and `CC_<target>`: the compilers of C the `cc` crate runs.
+        if name == "CC" || name.starts_with("CC_") || name.ends_with("_CC") {
+            inputs = fnv(inputs, &compiler(&value));
+        }
     }
     let root = runtime_root(&out_dir);
 
@@ -117,14 +141,6 @@ fn main() {
 
 fn fnv(start: u64, bytes: &[u8]) -> u64 {
     bytes.iter().fold(start, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
-}
-
-/// The variables of the environment that change what the runtime's build
-/// makes: the C compilers and their flags, which the `cc` crate reads,
-/// Rust's flags, and Apple's deployment target and SDK.
-fn shapes(name: &str) -> bool {
-    let prefixes = ["CC", "CFLAGS", "CXX", "AR", "TARGET_", "HOST_", "RUSTFLAGS", "LIBSQLITE3", "MACOSX_", "SDKROOT"];
-    prefixes.iter().any(|prefix| name.starts_with(prefix))
 }
 
 /// `tondo-runtime` in the directory cargo builds in, which `OUT_DIR` is
@@ -208,11 +224,10 @@ fn build_runtime(runtime: &Path, root: &Path, target: &str, inputs: u64) -> (Pat
     // functions, nor the C23 names its headers give functions, as
     // `__isoc23_strtol`, which musl does not have.
     let key = target.replace('-', "_");
-    let compiler = format!("{}-linux-musl-gcc", target.split('-').next().unwrap_or_default());
     if target.contains("musl")
         && env::var_os(format!("CC_{key}")).is_none()
-        && !on_path(&compiler)
-        && !on_path("musl-gcc")
+        && found(musl_compiler(target)).is_none()
+        && found("musl-gcc").is_none()
     {
         command.env(format!("CC_{key}"), "cc").env(format!("CFLAGS_{key}"), "-U_FORTIFY_SOURCE -std=gnu11");
     }
@@ -285,8 +300,9 @@ fn keep(kept: &Path, library: &Path, link_args: &str) {
     }
 }
 
-fn on_path(program: &str) -> bool {
-    env::var_os("PATH").is_some_and(|path| env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+/// The C compiler for musl on a system that has one for each target.
+fn musl_compiler(target: &str) -> String {
+    format!("{}-linux-musl-gcc", target.split('-').next().unwrap_or_default())
 }
 
 fn compress(bytes: &[u8], path: &Path) {
