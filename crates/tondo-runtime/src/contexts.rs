@@ -153,7 +153,8 @@ static REGISTRY: AtomicPtr<Registry> = AtomicPtr::new(std::ptr::null_mut());
 
 struct Registry {
     entries: Vec<Entry>,
-    /// Whether a context has fields marked `@label`.
+    /// Whether a context has fields marked `@label`, or had before a patch:
+    /// a task may be in a `with` that gave it one.
     labelled: bool,
 }
 
@@ -209,7 +210,7 @@ fn gathered() -> *mut Registry {
     let registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
     let entries: Vec<Entry> =
         registered.iter().map(|entry| entry.clone().expect("every context is registered")).collect();
-    let labelled = entries.iter().any(|entry| entry.label.is_some());
+    let labelled = registry().labelled || entries.iter().any(|entry| entry.label.is_some());
     Box::into_raw(Box::new(Registry { entries, labelled }))
 }
 

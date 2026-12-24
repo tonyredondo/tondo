@@ -2049,6 +2049,70 @@ fn main() {
     assert!(!report.iter().any(|line| line.contains("user=ada")), "{report:#?}");
 }
 
+/// The label that a `with` gave a task goes as its block ends, though a
+/// reload took out the last field marked `@label` meanwhile.
+#[test]
+fn a_label_ends_with_its_block_after_the_last_one_is_gone() {
+    let source = r#"import std.console
+import std.gzip
+import std.profile
+
+context Work = {
+    @label
+    user: String = "none"
+}
+
+fn fib(n: Int): Int {
+    if n < 2 {
+        return n
+    }
+    fib(n - 1) + fib(n - 2)
+}
+
+// Whether the samples of the task's processor time have the label.
+fn labelled(): Bool {
+    let cpu = profile.startCpu()
+    var taken = cpu.period()
+    for not taken.folded().contains("fib") {
+        _ = fib(24)
+        taken = cpu.period()
+    }
+    _ = cpu.stop()
+    let label = "ada-of-the-label".bytes()
+    match gzip.decompress(taken.pprof()) {
+        ok(bytes) => bytes.windows(label.length()).contains(label)
+        err(_) => false
+    }
+}
+
+fn inside() {
+    with Work { user: "ada-of-the-label" }
+    for {
+        let line = console.readLine() ?? break
+        if line == "out" {
+            break
+        }
+        console.println("{line} {labelled()}")
+    }
+}
+
+fn main() {
+    inside()
+    console.println("out {labelled()}")
+}
+"#;
+    let dir = dir("live_label_gone");
+    let file = dir.join("server.to");
+    std::fs::write(&file, source).unwrap();
+    let mut server = Running::start(&dir, &["run", "server.to", "--live"]);
+    assert_eq!(server.answer("a"), "a true");
+    edit(&file, "    @label\n", "");
+    let (done, said) = reload(&dir, &server.pid());
+    assert!(done, "{said}");
+    assert_eq!(server.answer("out"), "out false", "{said}");
+    server.stop();
+}
+
 /// A closure that an edit numbers otherwise, and its undo numbers as before.
 const NUMBERED: &str = r#"import std.console
 

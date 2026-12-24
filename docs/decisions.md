@@ -15691,7 +15691,9 @@ context's values says which field is which, as it has the order and the
 types that the last reload left. The number of a context or a field that is
 gone is nobody's: one that comes back later is new, and another that takes
 its name is itself. The tasks keep the values of a context that is gone, for
-the frames of the code that has it, but no log, label or tool shows them.
+the frames of the code that has it, but no log or tool shows them. A label
+that a `with` gave was made as its block began, and stays for the block and
+for the tasks started in it.
 
 A reload registers the contexts again, with the functions of the new code.
 An initial value that nobody has read yet is made by the new code, with its
