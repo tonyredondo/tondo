@@ -130,7 +130,9 @@ with the input that broke it.
 
 `tondo run --record` keeps a run: what the program read, the time it saw,
 and the order of its tasks. The recording is a directory, to copy
-anywhere.
+anywhere. It holds the program's whole environment, with the tokens that are
+in it, and so only your user can read it: look at what it has before you give
+it to someone. Recording again into a directory replaces the recording there.
 
 ```text
 $ tondo run --record run.rec

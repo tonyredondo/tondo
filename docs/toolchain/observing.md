@@ -267,18 +267,20 @@ for the network's events, nor while every worker does; the monitor goes on
 looking while a task waits beside a worker; no part of the machine counts as
 searched for tasks while every worker sleeps; and the counts a wake for
 tasks goes by, of the workers asleep and of the added ones among them, agree
-with the workers at rest. It judges by what it sees, tasks ready and workers
-asleep. A worker that was called, or whose time to wake came, may only be
-late, as when the machine gives its thread no core: the task, the timer, the
-retirement or the search may then last 5,000 looks, and the headline says
-that one was called. So may what waits for the monitor, the thread that puts
-a worker beside a held one or in its place, while the machine runs it late;
-one that looks and does nothing breaks the rule at 500. It counts in looks
-of its own, a millisecond apart, so a machine that stops the whole process
-for a while breaks no rule. It has no effect under `tondo test --schedules`
-or in a recorded run and its replay, where one task runs at a time by
-design, and a program started without the variable pays nothing for it. A
-`P0020` is a defect of Tondo's to report, with the dump.
+with the workers at rest; and what the program printed does not wait while
+every worker rests, unless it waits for its reader. It judges by what it
+sees, tasks ready and workers asleep. A worker that was called, or whose
+time to wake came, may only be late, as when the machine gives its thread no
+core: the task, the timer, the retirement, the search or the output may then
+last 5,000 looks, and the headline says that one was called. So may what
+waits for the monitor, the thread that puts a worker beside a held one or in
+its place, while the machine runs it late; one that looks and does nothing
+breaks the rule at 500. It counts in looks of its own, a millisecond apart,
+so a machine that stops the whole process for a while breaks no rule. It has
+no effect under `tondo test --schedules` or in a recorded run and its
+replay, where one task runs at a time by design, and a program started
+without the variable pays nothing for it. A `P0020` is a defect of Tondo's
+to report, with the dump.
 
 ## What a line holds: logpoint
 

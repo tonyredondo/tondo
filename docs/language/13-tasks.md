@@ -242,7 +242,10 @@ work is done. `_ = spawn save(order)` does not: it lets go of the `Join` at
 once, so the task is waited for right there, as a call would be, and the
 compiler warns (`W1026`). A `spawn detached` of a call that can fail has
 nobody to wait for it, and is written `_ = spawn detached save(order)` to
-say that its failure is dropped, as a server does with each connection.
+say that its failure is dropped, as a server does with each connection. Nor
+does a name nobody reads drop it: `let _job = spawn save(order)` warns
+(`W1002`), and `job.detach()` is what lets the task go with its failure. A
+`Group` of tasks that may fail is held to both rules, as each of its tasks is.
 
 One consequence: a `spawn` in a loop whose `Join` is dropped waits for each
 task before starting the next, which is rarely what was meant. The compiler
@@ -1132,8 +1135,10 @@ the answer: 42
 ```
 
 An arm is a receive, a send, the wait of a `Join`, or a sleep, which makes a
-timeout. `select` is an expression: its arms give a value. With `else =>`,
-it does not wait at all and takes that arm when nothing is ready:
+timeout. When what an arm waits for may fail, the arm names what it gives, or
+drops it on purpose with `let _ = job.wait() => ...`. `select` is an
+expression: its arms give a value. With `else =>`, it does not wait at all and
+takes that arm when nothing is ready:
 
 ```tondo
 import std.console

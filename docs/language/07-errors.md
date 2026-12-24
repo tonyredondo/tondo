@@ -151,13 +151,29 @@ error[E1303]: a value of type `String ! fs.FsError` is not used; pass a failure 
 error[E1102]: expected `Int`, found `Int ! text.TextError`: add `?` to pass the failure on, give a fallback with `value ?? fallback`, or handle it with `match`
 ```
 
-The same holds one level in. An array, a tuple or an option that holds
-results cannot be left unused either, as the `Array[T ! E]` that waiting
+The same holds one level in. An array, a map, a set, a deque, a tuple or an option
+that holds results cannot be left unused either, as the `Array[T ! E]` that waiting
 for tasks gives ([Tasks](13-tasks.md#errors-and-panics-in-tasks)): any of
 its values may be a failure. It is read, or discarded with `_ = ...`. Nor
 can a task that can fail be started and left alone, since its failure is a
 result that nobody would read
 ([Tasks](13-tasks.md#a-task-belongs-to-its-block)).
+
+A generic function cannot leave a `T` unused, since a caller may give it a
+function that fails:
+
+```tondo error E1303
+fn timed[T](work: fn(): T) {
+    work()
+}
+
+fn main() {
+    timed(() => Int.parse("x"))
+}
+```
+
+Return what `work` gives, or write `_ = work()`, which is right for every
+`T`.
 
 ## Passing a failure on with ?
 

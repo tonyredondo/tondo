@@ -125,7 +125,8 @@ Protocol. It does not leave the editor without an answer: a request the
 program has not answered in 10 seconds fails with `the program has not
 answered for 10 seconds; the session goes on, and ends when the program
 does`, and attaching to one that stays silent says `the program does not
-answer the debugger`.
+answer the debugger`. Starting a program may take up to a minute on a busy
+machine; the editor can leave meanwhile, and the program then ends with it.
 
 ## Coding agents
 
