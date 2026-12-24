@@ -1,0 +1,42 @@
+// A type's bound may name a type declared after it (language 12.1), and
+// whether a key is a `Key` does not depend on where its type is declared.
+trait Linked[T] {
+    fn next(self): T?
+}
+
+type Chain[T: Linked[Thing]] = {
+    head: T
+}
+
+enum Step[T: Linked[Array[Thing]] + Call[fn(Thing): Thing]] {
+    One(T)
+}
+
+type Outer = {
+    items: Set[Inner]
+    names: Map[Name, Int]
+}
+
+type Pair[T] = {
+    items: Map[Inner, T]
+}
+
+type Thing = {
+    n: Int
+}
+
+type Inner = {
+    x: Float
+}
+
+type Name = {
+    text: String
+}
+
+fn main() {
+    _ = Chain { head: 1 }
+}
+
+// expect-error: E1105 `Inner` cannot be a map key or set element: it is not `Key`
+// expect-error: E1105 `Inner` cannot be a map key or set element: it is not `Key`
+// expect-error: E1105 `Int` does not implement `Linked[Thing]`, which `Chain` requires of its `T`

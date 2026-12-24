@@ -660,6 +660,7 @@ impl<'a> Checker<'a> {
     pub(super) fn declare_types(&mut self, items: &'a [ast::Item]) {
         let mut declared = Vec::new();
         let mut templates = Vec::new();
+        self.deferred_keys = Some(Vec::new());
         for item in items {
             self.index_type(item);
             let owner = match item {
@@ -732,7 +733,7 @@ impl<'a> Checker<'a> {
                     ast::Item::Enum(decl) => decl.module,
                     _ => unreachable!(),
                 };
-                let params = self.declare_generics(generics, false, module);
+                let params = self.name_generics(generics, false, module);
                 let template = self.types.declare_template(self.shown_type_name(&name.name, module), params.clone());
                 if secret_type(item) {
                     self.types.hide_template(template);
@@ -796,6 +797,10 @@ impl<'a> Checker<'a> {
             }
             declared.push((item, name, id));
         }
+        // A bound may name any type, `T: Linked[Thing]`.
+        for &(_, _, _, generics, ref params) in &templates {
+            self.bound_generics(generics, params);
+        }
         // What crosses to C, once every type is defined.
         self.deferred_c = Some(Vec::new());
         for &(item, _, id) in &declared {
@@ -824,6 +829,9 @@ impl<'a> Checker<'a> {
         for index in 0..self.aliases.len() {
             self.resolve_alias(index);
         }
+        for (ty, span) in self.deferred_keys.take().unwrap_or_default() {
+            self.require_key(ty, span);
+        }
         if let Some(name) = self.types.runaway.take() {
             let message = format!("the generic type `{name}` contains itself with ever larger type arguments");
             self.diags.error_without_span("E1107", message);
@@ -833,10 +841,16 @@ impl<'a> Checker<'a> {
 
     /// Declares the parameters of a generic declaration with the
     /// capabilities their bounds grant.
+    pub(super) fn declare_generics(&mut self, generics: &[ast::GenericParam], code: bool, module: u32) -> Vec<Ty> {
+        let params = self.name_generics(generics, code, module);
+        self.bound_generics(generics, &params);
+        params
+    }
+
     /// Declares type parameters. Those of functions, methods and impls are
     /// `Copy` unless they say `~Copy`; a type's parameters assume nothing
     /// (12.1).
-    pub(super) fn declare_generics(&mut self, generics: &[ast::GenericParam], code: bool, module: u32) -> Vec<Ty> {
+    fn name_generics(&mut self, generics: &[ast::GenericParam], code: bool, module: u32) -> Vec<Ty> {
         let mut params = Vec::new();
         for generic in generics {
             // Outside the root, the root's types are out of sight: other
@@ -851,11 +865,14 @@ impl<'a> Checker<'a> {
             self.types.param_mut(param).copy = code;
             params.push(param);
         }
-        // A bound may mention any parameter of the list.
-        self.enter_generics(generics, &params);
-        self.apply_bounds(generics, &params);
-        self.leave_generics(generics);
         params
+    }
+
+    /// Records their bounds, which may mention any parameter of the list.
+    fn bound_generics(&mut self, generics: &[ast::GenericParam], params: &[Ty]) {
+        self.enter_generics(generics, params);
+        self.apply_bounds(generics, params);
+        self.leave_generics(generics);
     }
 
     /// Records the bounds of each parameter of a generic declaration.

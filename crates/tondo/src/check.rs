@@ -198,6 +198,7 @@ fn check_with<'a>(
         c_functions: Vec::new(),
         c_decls: HashMap::new(),
         deferred_c: None,
+        deferred_keys: None,
         consts: Vec::new(),
         const_uses: HashSet::new(),
     };
@@ -1094,6 +1095,9 @@ struct Checker<'a> {
     /// every type is: a newtype a C struct holds, as `ffi.HResult`, may be
     /// defined after it.
     deferred_c: Option<Vec<(Ty, Span)>>,
+    /// The keys of the maps and sets that types hold, likewise: whether a
+    /// type is a `Key` shows once it is defined.
+    deferred_keys: Option<Vec<(Ty, Span)>>,
     /// The module's constants (6.5), evaluated when first used.
     consts: Vec<ConstEntry<'a>>,
     /// Where an integer constant is used: its value fits any integer type
