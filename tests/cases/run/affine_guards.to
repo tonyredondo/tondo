@@ -1,0 +1,93 @@
+// A guard that matches a value of its own, as a `??`, a `?.` or a `match`,
+// leaves the array of the arm as it is: the remainder that the pattern bound
+// leaves it once the guard holds, and a guard that is false gives the next arm
+// every element (14.1).
+import std.console
+
+fn pairs(count: Int): (Array[Sender[Int]], Array[Receiver[Int]]) {
+    var outs: Array[Sender[Int]] = []
+    var inboxes: Array[Receiver[Int]] = []
+    for _ in 0..count {
+        let (out, inbox) = channel[Int](capacity: 1)
+        outs.push(out)
+        inboxes.push(inbox)
+    }
+    (outs, inboxes)
+}
+
+fn closed(inboxes: Array[Receiver[Int]]): String {
+    "{inboxes.map((inbox) { inbox.isClosed() })}"
+}
+
+fn dropAll(outs: Array[Sender[Int]], inboxes: Array[Receiver[Int]]): String {
+    _ = outs
+    closed(inboxes)
+}
+
+fn byDefault(outs: Array[Sender[Int]], inboxes: Array[Receiver[Int]], wanted: Bool?): String {
+    match outs {
+        [first, ..rest] if wanted ?? false => {
+            first.send(1)
+            "rest {dropAll(rest, inboxes)}"
+        }
+        [first, second, third] => {
+            let before = closed(inboxes)
+            second.send(2)
+            _ = (first, third)
+            "three {before} {inboxes[1].receive() ?? 0}"
+        }
+        _ => "other"
+    }
+}
+
+fn byField(outs: Array[Sender[Int]], inboxes: Array[Receiver[Int]], wanted: String?): String {
+    match outs {
+        [_, ..rest] if wanted?.isEmpty() == false => "rest {dropAll(rest, inboxes)}"
+        [first, ..rest] => {
+            let before = closed(inboxes)
+            let after = dropAll(rest, inboxes)
+            first.send(1)
+            "all {before} {after}"
+        }
+        [] => "none"
+    }
+}
+
+fn byMatch(outs: Array[Sender[Int]], inboxes: Array[Receiver[Int]], wanted: Bool?): String {
+    match outs {
+        [first, ..rest] if match wanted {
+            some(x) => x
+            none => true
+        } => {
+            let after = dropAll(rest, inboxes)
+            first.send(1)
+            "rest {after}"
+        }
+        whole => "whole {closed(inboxes)} {dropAll(whole, inboxes)}"
+    }
+}
+
+fn main() {
+    for wanted in [some(true), some(false), none] {
+        let (a, b) = pairs(3)
+        console.println(byDefault(a, b, wanted))
+        let (c, d) = pairs(3)
+        console.println(byField(c, d, if wanted ?? false { "x" } else { none }))
+        let (e, f) = pairs(3)
+        console.println(byMatch(e, f, wanted))
+        console.println("{closed(b)} {closed(d)} {closed(f)}")
+    }
+}
+
+// expect-stdout: rest [false, true, true]
+// expect-stdout: rest [false, true, true]
+// expect-stdout: rest [false, true, true]
+// expect-stdout: [true, true, true] [true, true, true] [true, true, true]
+// expect-stdout: three [false, false, false] 2
+// expect-stdout: all [false, false, false] [false, true, true]
+// expect-stdout: whole [false, false, false] [true, true, true]
+// expect-stdout: [true, true, true] [true, true, true] [true, true, true]
+// expect-stdout: three [false, false, false] 2
+// expect-stdout: all [false, false, false] [false, true, true]
+// expect-stdout: rest [false, true, true]
+// expect-stdout: [true, true, true] [true, true, true] [true, true, true]

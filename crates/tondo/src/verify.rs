@@ -429,10 +429,12 @@ fn given_read(body: &Body) -> Option<String> {
 }
 
 fn read_after(body: &Body, what: &str, zeroed: impl Fn(&Statement) -> Option<Place>) -> Option<String> {
+    let mut indices = None;
     for (block, data) in body.blocks.iter().enumerate() {
         for (at, statement) in data.stmts.iter().enumerate() {
             let Some(moved) = zeroed(statement) else { continue };
-            if let Some(problem) = read_after_move(body, block, at + 1, &moved) {
+            let indices = indices.get_or_insert_with(|| Indices::of(body));
+            if let Some(problem) = read_after_move(body, indices, block, at + 1, &moved) {
                 return Some(format!("{problem} after `{what}` in b{block} zeroed it"));
             }
         }
@@ -538,18 +540,93 @@ fn overlap(a: &Place, b: &Place) -> bool {
         })
 }
 
-/// Whether a read of `read` reads what `moved` named: two indices held by
-/// different locals name different elements, as those of a pattern do.
-fn reads_moved(read: &Place, moved: &Place) -> bool {
-    overlap(read, moved)
-        && read.path.iter().zip(&moved.path).all(|pair| match pair {
-            (Proj::Index(i, _) | Proj::InBounds(i), Proj::Index(j, _) | Proj::InBounds(j)) => i == j,
-            _ => true,
-        })
+/// What is known of the locals that hold indices: the first element each
+/// names, and whether it goes on from there one by one, as the cursor of a
+/// loop does, or stays, as the place of an element in a pattern.
+struct Indices(std::collections::HashMap<Local, (i128, bool)>);
+
+/// The index of an element that a cursor which began at it, or before, has
+/// passed: no local of a body.
+const PASSED: u32 = 1 << 31;
+
+impl Indices {
+    fn of(body: &Body) -> Indices {
+        let (mut known, mut other) = (std::collections::HashMap::new(), std::collections::HashSet::new());
+        other.extend(body.params.iter().chain(&body.osr).copied());
+        for statement in body.blocks.iter().flat_map(|block| &block.stmts) {
+            if let Statement::Assign(target, value, _) = statement
+                && target.path.is_empty()
+            {
+                match &**value {
+                    Rvalue::Use(Operand::Const(Const::Int(at, _))) => {
+                        let (first, goes) = known.entry(target.local).or_insert((*at, false));
+                        // Two places it may hold are told as a cursor's are.
+                        (*first, *goes) = ((*first).min(*at), *goes || first != at);
+                        continue;
+                    }
+                    Rvalue::Increment(Operand::Copy(from)) if from == target => {
+                        known.entry(target.local).or_insert((i128::MAX, true)).1 = true;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            other.extend(effects(statement).1);
+            if let Statement::Lend(_, place) = statement {
+                other.insert(place.local);
+            }
+        }
+        known.retain(|local, _| !other.contains(local));
+        Indices(known)
+    }
+
+    fn get(&self, local: Local) -> Option<(i128, bool)> {
+        self.0.get(&Local(local.0 & !PASSED)).copied()
+    }
+
+    /// Whether two indices name different elements, whatever the way.
+    fn differ(&self, a: Local, b: Local) -> bool {
+        match (self.get(a), self.get(b)) {
+            (Some((a, false)), Some((b, false))) => a != b,
+            (Some((at, false)), Some((first, true))) | (Some((first, true)), Some((at, false))) => at < first,
+            _ => false,
+        }
+    }
+
+    /// Whether two indices may name one element. Nothing tells of those
+    /// held by two locals: they are taken for different, as those of a
+    /// pattern are, but where both are known.
+    fn same(&self, a: Local, b: Local) -> bool {
+        a == b
+            || match (self.get(a), self.get(b)) {
+                (Some((_, true)), Some((_, true))) => false,
+                (Some(_), Some(_)) => !self.differ(a, b),
+                _ => false,
+            }
+    }
+
+    /// Whether a read of `read` reads what `moved` named.
+    fn reads(&self, read: &Place, moved: &Place) -> bool {
+        overlap(read, moved) && indices(read, moved).all(|(a, b)| self.same(a, b))
+    }
+
+    /// Whether a write of `target` may write what `moved` named, or a part
+    /// of it.
+    fn writes(&self, target: &Place, moved: &Place) -> bool {
+        overlap(target, moved) && !indices(target, moved).any(|(a, b)| self.differ(a, b))
+    }
 }
 
-fn read_after_move(body: &Body, block: usize, from: usize, moved: &Place) -> Option<String> {
-    let mut seen: std::collections::HashSet<(usize, Local)> = std::collections::HashSet::new();
+/// The indices that two places have at the same step.
+fn indices<'a>(a: &'a Place, b: &'a Place) -> impl Iterator<Item = (Local, Local)> + 'a {
+    a.path.iter().zip(&b.path).filter_map(|pair| match pair {
+        (Proj::Index(a, _) | Proj::InBounds(a), Proj::Index(b, _) | Proj::InBounds(b)) => Some((*a, *b)),
+        _ => None,
+    })
+}
+
+fn read_after_move(body: &Body, known: &Indices, block: usize, from: usize, moved: &Place) -> Option<String> {
+    let mut seen: std::collections::HashSet<(usize, Local, bool)> = std::collections::HashSet::new();
     let mut ways = vec![(block, from, moved.clone())];
     while let Some((block, from, mut place)) = ways.pop() {
         let data = &body.blocks[block];
@@ -588,7 +665,7 @@ fn read_after_move(body: &Body, block: usize, from: usize, moved: &Place) -> Opt
                 && source.path[..place.path.len()] == place.path[..]
                 && target.path.is_empty()
             {
-                if seen.insert((block, target.local)) {
+                if seen.insert((block, target.local, false)) {
                     ways.push((block, index + 1, Place::local(target.local)));
                 }
                 continue;
@@ -629,14 +706,33 @@ fn read_after_move(body: &Body, block: usize, from: usize, moved: &Place) -> Opt
                 }
                 _ => {}
             }
-            // The element moved out is another one once its index is written,
-            // as a loop does on its way to the next.
+            // The element moved out is another one once its index is written.
+            // Where a loop goes on to the next, it is one its cursor passed.
             let (mut used, mut defined) = (Vec::new(), Vec::new());
             statement_locals(statement, &mut used, &mut defined);
-            let index = |proj: &Proj| matches!(proj, Proj::Index(i, _) | Proj::InBounds(i) if defined.contains(i));
-            if place.path.iter().any(index) {
-                done = true;
-                break;
+            let index = |proj: &Proj| match proj {
+                Proj::Index(i, _) | Proj::InBounds(i) if defined.contains(i) => Some(*i),
+                _ => None,
+            };
+            if let Some(index) = place.path.iter().find_map(index) {
+                let on = matches!(statement, Statement::Assign(_, value, _) if matches!(**value, Rvalue::Increment(_)));
+                match known.get(index) {
+                    // The same element, written again.
+                    Some((_, false)) => continue,
+                    Some(_) if on => {
+                        for step in &mut place.path {
+                            match step {
+                                Proj::Index(i, _) | Proj::InBounds(i) if *i == index => i.0 |= PASSED,
+                                _ => {}
+                            }
+                        }
+                        continue;
+                    }
+                    _ => {
+                        done = true;
+                        break;
+                    }
+                }
             }
             // Nor is an array's length one of its elements.
             if let Statement::Assign(target, value, _) = statement
@@ -671,12 +767,12 @@ fn read_after_move(body: &Body, block: usize, from: usize, moved: &Place) -> Opt
             }
             let mut read = false;
             crate::inline::visit_statement(&mut statement.clone(), &mut |seen_place: &mut Place| {
-                read |= reads_moved(seen_place, &place);
+                read |= known.reads(seen_place, &place);
             });
             // A write of the part, or of one that holds it, gives it a value
             // again.
             if let Statement::Assign(target, _, _) = statement
-                && overlap(target, &place)
+                && known.writes(target, &place)
                 && !read_besides_target(statement, &place)
             {
                 done = true;
@@ -691,13 +787,15 @@ fn read_after_move(body: &Body, block: usize, from: usize, moved: &Place) -> Opt
         }
         let mut read = false;
         crate::inline::visit_terminator(&mut data.terminator.clone(), &mut |seen_place: &mut Place| {
-            read |= reads_moved(seen_place, &place);
+            read |= known.reads(seen_place, &place);
         });
         if read {
             return Some(format!("b{block}'s end reads `l{}`", place.local.0));
         }
         for next in successors(&data.terminator) {
-            if seen.insert((next, place.local)) {
+            let passed =
+                place.path.iter().any(|p| matches!(p, Proj::Index(i, _) | Proj::InBounds(i) if i.0 & PASSED != 0));
+            if seen.insert((next, place.local, passed)) {
                 ways.push((next, 0, place.clone()));
             }
         }
@@ -1711,6 +1809,45 @@ mod tests {
         assert!(element_moved(true, false).is_some());
         assert_eq!(element_moved(true, true), None);
         assert_eq!(element_moved(false, false), None);
+    }
+
+    /// `values[first..]` moved out by a cursor, then `values[at]` read, or
+    /// all of `values` where `at` is `None`.
+    fn rest_moved(first: i128, at: Option<i128>) -> Option<String> {
+        let mut body = taking(|_, _, _| Vec::new());
+        let values = body.params[0];
+        let mut local = |ty| {
+            body.locals.push(ty);
+            Local(body.locals.len() as u32 - 1)
+        };
+        let (cursor, index, x, flag) = (local(Ty::INT), local(Ty::INT), local(Ty::INT), local(Ty::BOOL));
+        let set = |to, value| Statement::Assign(Place::local(to), Box::new(value), Span::default());
+        let int = |value| Rvalue::Use(Operand::Const(Const::Int(value, Ty::INT)));
+        let read = match at {
+            Some(_) => Rvalue::Use(Operand::Copy(Place::local(values).in_bounds(index))),
+            None => Rvalue::Slice(Operand::local(values), [None, None, None], Span::default()),
+        };
+        body.blocks = vec![
+            block(vec![set(cursor, int(first)), set(flag, Rvalue::Use(Operand::Const(Const::Bool(true))))], goto(1)),
+            block(Vec::new(), branch(flag, 2, 3)),
+            block(
+                vec![
+                    Statement::Moved(Place::local(values).in_bounds(cursor)),
+                    set(cursor, Rvalue::Increment(Operand::local(cursor))),
+                ],
+                goto(1),
+            ),
+            block(vec![set(index, int(at.unwrap_or(0))), set(x, read)], back()),
+        ];
+        moved_read(&body)
+    }
+
+    #[test]
+    fn what_a_cursor_moved_out_is_not_read_by_its_place() {
+        assert_eq!(rest_moved(1, Some(0)), None);
+        assert!(rest_moved(1, Some(1)).is_some());
+        assert!(rest_moved(1, Some(2)).is_some());
+        assert!(rest_moved(1, None).is_some());
     }
 
     fn block(stmts: Vec<Statement>, terminator: Terminator) -> BlockData {

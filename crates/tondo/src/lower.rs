@@ -1771,6 +1771,16 @@ impl Builder<'_> {
         self.switch_to(next);
     }
 
+    /// Binds a pattern that every value matches, whose bindings take the
+    /// parts out of `place`, when it `gives` them, rather than copy them.
+    fn bind_moving(&mut self, pattern: &hir::Pattern, place: &Place, gives: bool) {
+        self.moving = gives.then_some(place.local);
+        self.bind_pattern(pattern, place);
+        self.moving = None;
+        let rests = std::mem::take(&mut self.rests);
+        self.leave_rests(rests, pattern.span);
+    }
+
     /// Copies the matched components into the pattern's bindings, which the
     /// current scope then owns.
     fn bind_pattern(&mut self, pattern: &hir::Pattern, place: &Place) {
@@ -1832,8 +1842,8 @@ impl Builder<'_> {
     /// Lets go of the elements that the remainder a pattern bound took from
     /// the array it is of, which are not `Copy`: the remainder is their one
     /// owner.
-    fn leave_rests(&mut self, span: Span) {
-        for (array, start) in std::mem::take(&mut self.rests) {
+    fn leave_rests(&mut self, rests: Vec<(Place, usize)>, span: Span) {
+        for (array, start) in rests {
             let length = self.temp(Ty::INT, Rvalue::Length(Operand::Copy(array.clone())), span);
             let cursor = self.new_local(Ty::INT);
             let start = Rvalue::Use(Operand::Const(Const::Int(start as i128, Ty::INT)));
@@ -1882,7 +1892,8 @@ impl Builder<'_> {
             self.taken.clear();
             self.bind_pattern(&arm.pattern, &place);
             self.moving = None;
-            let taken = std::mem::take(&mut self.taken);
+            // Kept apart from what a `match` inside the guard binds.
+            let (taken, rests) = (std::mem::take(&mut self.taken), std::mem::take(&mut self.rests));
             if let Some(guard) = &arm.guard {
                 let passed = self.in_frame(|b| b.expr(guard));
                 let (body, failed) = (self.new_block(), self.new_block());
@@ -1898,7 +1909,7 @@ impl Builder<'_> {
                 self.goto(next);
                 self.switch_to(body);
             }
-            self.leave_rests(arm.pattern.span);
+            self.leave_rests(rests, arm.pattern.span);
             // A branch is each arm of a match the program wrote, and the
             // two ways of a `??` or a `?.`, whose patterns are where the
             // value they look at is: it was there, or it was none or an
@@ -2810,10 +2821,7 @@ impl Builder<'_> {
                 let value = self.expr(value);
                 let place = self.place_of(value, pattern.ty);
                 let takes = !self.types.is_copy(pattern.ty) && place.path.is_empty() && self.owned(place.local);
-                self.moving = takes.then_some(place.local);
-                self.bind_pattern(pattern, &place);
-                self.moving = None;
-                self.leave_rests(pattern.span);
+                self.bind_moving(pattern, &place, takes);
             }
             hir::Stmt::Assign { local, path, op, value, span } => {
                 if op.is_none()
@@ -3014,10 +3022,7 @@ impl Builder<'_> {
                         false => Place::local(snapshot).index(cursor, array.span),
                     }
                 };
-                self.moving = takes.then_some(snapshot);
-                self.bind_pattern(pattern, &element);
-                self.moving = None;
-                self.leave_rests(pattern.span);
+                self.bind_moving(pattern, &element, takes);
                 self.in_frame(|b| b.block(body));
                 self.leave_scope();
                 self.loops.pop();
