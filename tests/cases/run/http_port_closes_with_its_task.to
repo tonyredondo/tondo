@@ -1,0 +1,59 @@
+// The task that accepts for a server closes its port as it ends, also when it
+// is cancelled with clients at the door, as the end of the program does while
+// the `Server` is kept: whoever asks later is refused, not left in the queue of
+// a port that nobody accepts from. Each server here gets its clients just as its
+// task is cancelled, from the cleanup of the task cancelled before it.
+import std.console
+import std.fs
+import std.http
+import std.net
+import std.path
+import std.time
+
+fn knocks(address: String, began: Sender[Unit]) {
+    defer {
+        // A cleanup of a cancelled task waits only in a `within` of its own.
+        // More than one, so that the cancel may find the server's task
+        // between two of them, with clients left to accept.
+        for _ in 0..20 {
+            _ = within time.minutes(10) { net.connectUnix(address) }
+        }
+    }
+    began.send(())
+    time.sleep(time.hours(1))
+}
+
+/// Asks every server once the end has cancelled its task.
+fn asks(dir: String, servers: Array[http.Server], began: Sender[Unit]) {
+    defer {
+        var open = 0
+        for at in 0..servers.length() {
+            match within time.minutes(10) { net.connectUnix(path.join(dir, "{at}")) } {
+                ok(_) => open += 1
+                _ => {}
+            }
+        }
+        console.println("{open} of {servers.length()} ports open")
+        _ = fs.remove(dir, recursive: true)
+    }
+    began.send(())
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let dir = fs.createTemporaryDirectory()?
+    let (began, begins) = channel[Unit](1)
+    var servers: Array[http.Server] = []
+    for at in 0..50 {
+        let address = path.join(dir, "{at}")
+        spawn detached knocks(address, began.copy())
+        _ = begins.receive()
+        servers.push(http.App().start(socket: address)?)
+    }
+    spawn detached asks(dir, servers, began)
+    _ = begins.receive()
+    console.println("main returns")
+}
+
+// expect-stdout: main returns
+// expect-stdout: 0 of 50 ports open

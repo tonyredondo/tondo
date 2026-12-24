@@ -437,9 +437,13 @@ fn serveThenSignal(
     log: __io.Writer?,
     finished: Sender[Unit],
 ) {
+    defer {
+        // Also when it is cancelled, as nobody accepts after it.
+        httpNative.serverClosePort(server)
+        // Every one that waits hears it: `stop` and `wait`.
+        finished.close()
+    }
     serving(server, handler, log)
-    // Every one that waits hears it: `stop` and `wait`.
-    finished.close()
 }
 
 /// Serves with a line for each request in `log` when there is one. The

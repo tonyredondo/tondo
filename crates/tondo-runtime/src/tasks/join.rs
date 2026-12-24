@@ -359,6 +359,11 @@ pub unsafe extern "C" fn tondo_rt_spawn(
             crate::diagnostics::step(parent.flight, parent.id, did, crate::diagnostics::At::Spawn(spawned.frames()));
         }
         (*task).origin = Some(spawned);
+        // Before it runs: the end finds it wherever it finds what it detached,
+        // which is cancelled after it (`end_detached`).
+        if (*task).free.load(Ordering::Relaxed) {
+            list(&mut *join, &mut DETACHED.lock().unwrap_or_else(|e| e.into_inner()));
+        }
     }
     enqueue(task);
     may_switch();
@@ -423,18 +428,26 @@ pub extern "C" fn tondo_rt_spawn_detached() {
     }
 }
 
+/// The task of `join` is detached, and holds its join until it ends.
+fn list(join: &mut JoinObject, detached: &mut Vec<usize>) {
+    join.detached = true;
+    join.rc.fetch_add(1, Ordering::Relaxed);
+    detached.push(std::ptr::from_mut(join) as usize);
+}
+
 /// `job.detach()`: the task runs on without anyone waiting for it, and
-/// holds its join until it ends.
+/// holds its join until it ends. One that started detached does already.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_join_detach(join: *mut JoinObject) {
     unsafe {
         let j = &mut *join;
+        if j.detached {
+            return;
+        }
         let mut detached = DETACHED.lock().unwrap_or_else(|e| e.into_inner());
         lock(&j.lock);
         if !j.done {
-            j.detached = true;
-            j.rc.fetch_add(1, Ordering::Relaxed);
-            detached.push(join as usize);
+            list(j, &mut detached);
             // A detached task belongs to no `recover` but its own, and to
             // no deadline.
             if !j.task.is_null() {
@@ -462,7 +475,9 @@ pub(super) fn end_detached() {
             }
             // One listed here has its task: it is taken out before that goes.
             let of = |&join: &usize| unsafe { ending::cancels(round, &*(*(join as *mut JoinObject)).task) };
-            let joins: Vec<usize> = detached.iter().copied().filter(of).collect();
+            let mut joins: Vec<usize> = detached.iter().copied().filter(of).collect();
+            // As they started: a job may be detached long after what it did.
+            joins.sort_unstable_by_key(|&join| unsafe { (*(*(join as *mut JoinObject)).task).id });
             if joins.is_empty() {
                 round = ending::goes_on(round);
                 continue;

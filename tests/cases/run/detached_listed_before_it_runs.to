@@ -1,0 +1,65 @@
+// The end cancels the detached tasks one after another, in the order that they
+// started (language 11.11): a cleanup still has those that its own task
+// detached. The first is among them before it runs, however soon it does, so
+// what it detaches at once comes after it. A server whose task was cancelled
+// before the one that asks it, as here that of `main`, refuses who asks, also
+// while its `Server` is kept, rather than leave the client waiting.
+import std.console
+import std.http
+import std.time
+
+fn helper(asks: Receiver[Sender[Int]]) {
+    for ask in asks {
+        ask.send(1)
+    }
+}
+
+fn worker(at: Int, began: Sender[Unit]) {
+    let (ask, asks) = channel[Sender[Int]](1)
+    spawn detached helper(asks)
+    defer {
+        let said =
+            within time.minutes(10) {
+                let (back, answer) = channel[Int](1)
+                ask.send(back)
+                answer.receive()
+            }
+        match said {
+            ok(some(_)) => {}
+            _ => console.println("{at} lost its helper")
+        }
+    }
+    began.send(())
+    time.sleep(time.hours(1))
+}
+
+fn visitor(server: http.Server, began: Sender[Unit]) {
+    defer {
+        match within time.minutes(10) { http.get("{server.url()}/hello").isOk() } {
+            ok(answered) => console.println("the server answered: {answered}")
+            err(_) => console.println("the server kept its client waiting")
+        }
+    }
+    began.send(())
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let count = 200
+    let (began, begins) = channel[Unit](count)
+    var app = http.App()
+    app.get("/hello", _ => http.Reply.text("hello"))
+    let server = app.start().expect("a server")
+    spawn detached visitor(server, began.copy())
+    _ = begins.receive()
+    for at in 0..count {
+        spawn detached worker(at, began.copy())
+    }
+    for _ in 0..count {
+        _ = begins.receive()
+    }
+    console.println("main returns")
+}
+
+// expect-stdout: main returns
+// expect-stdout: the server answered: false

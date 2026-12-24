@@ -1354,6 +1354,11 @@ pub extern "C" fn tondo_rt_http_accept(server: *mut NativeObject) -> *mut Native
     let closed = || native::new(Connection(Exchange::new()));
     let Some(server) = native::get::<Server>(server) else { return closed() };
     let Some(life) = server.life.clone() else { return closed() };
+    // Cancelled while it started the last one's task: it takes no other, as a
+    // busy server always has a client at the door, and would never end.
+    if super::tasks::stops() {
+        return closed();
+    }
     let accepted = super::io::wait_for(async {
         let (mut phase, mut open) = (life.phase.subscribe(), life.open.subscribe());
         loop {
@@ -1640,6 +1645,16 @@ pub extern "C" fn tondo_rt_http_server_stop(server: *mut NativeObject, grace: i6
     }
     if let Some(path) = &server.socket {
         let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Closes the server's port, as the task that accepts ends, however it does:
+/// a client is refused from there on, rather than left in the queue of a port
+/// that the server still holds. Its connections go on.
+#[unsafe(no_mangle)]
+pub extern "C" fn tondo_rt_http_server_close_port(server: *mut NativeObject) {
+    if let Some(server) = native::get::<Server>(server) {
+        drop(lock(&server.listening).take());
     }
 }
 

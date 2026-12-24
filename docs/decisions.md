@@ -17119,6 +17119,15 @@ does, as a cleanup may wait for it.
   taken from what works while the cleanups that need it do.
 - Three rounds, and not two, let what a cleanup detaches detach once more: a
   message left for last, whose own task leaves another.
+- They are cancelled in the order that they started, and one that starts detached
+  is among them before it runs. It was listed once it might be running, so a server
+  that it had started could go first, and its cleanup asked it for good. A job that
+  is detached later keeps the place of its start, before those it started; one that
+  started before the task that uses it, and was detached after that, goes before
+  it, as no order serves both. The task that accepts for a server closes its port
+  as it ends, so whoever asks one that went first, as that of `main`, is refused;
+  and once cancelled it takes no client, though one always waits at a busy one's
+  door.
 - After `main` returns the tasks of a round are cancelled one after another, as
   before: a cleanup that asks what its own task had detached, as the plugin it
   started, still has it. After a panic or a signal, which has five seconds, they

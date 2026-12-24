@@ -2049,3 +2049,102 @@ fn ready() {
     let lost: Vec<_> = (0..100).map(|round| (round, run(round))).filter(|(_, end)| *end != whole).collect();
     assert!(lost.is_empty(), "{} of 100 lost their cleanup: {lost:?}", lost.len());
 }
+
+/// A server whose task is held before its first turn, with twenty clients
+/// connected by the time `main` returns and cancels it. They ask from the
+/// cleanup of the task cancelled after the server's.
+const DOOR: &str = r#"import std.console
+import std.env
+import std.ffi
+import std.http
+import std.net
+import std.time
+
+extern fn access(path: ffi.CString, mode: ffi.CInt): ffi.CInt
+
+fn asks(clients: Array[net.Stream], began: Sender[Unit]) {
+    defer {
+        var answered = 0
+        for client in clients {
+            // A cleanup of a cancelled task waits only in a `within` of its own.
+            let line = within time.minutes(10) {
+                _ = client.write("GET / HTTP/1.1\r\nHost: here\r\n\r\n")
+                client.readLine()
+            }
+            match line {
+                ok(some(_)) => answered += 1
+                _ => {}
+            }
+        }
+        console.println("answered {answered} of {clients.length()}")
+    }
+    began.send(())
+    time.sleep(time.hours(1))
+}
+
+fn main() {
+    let (path, held) = (env.args()[0], ffi.toCString(env.args()[1]))
+    var app = http.App()
+    app.get("/", _ => http.Reply.text("hello"))
+    _ = app.start(socket: path)?
+    // It waits for nothing, so that no other task is taken before.
+    for unsafe { access(held, 0) } != 0 {}
+    var clients: Array[net.Stream] = []
+    for _ in 0..20 {
+        clients.push(net.connectUnix(path)?)
+    }
+    let (began, begins) = channel[Unit](1)
+    spawn detached asks(clients, began)
+    _ = begins.receive()
+}
+"#;
+
+/// The task that accepts takes no client once it is cancelled, though some
+/// wait at the door: a busy server always has one there, and a program that
+/// ended would wait for its task without end. Its port closes with it.
+#[test]
+fn a_cancelled_server_takes_no_client_at_its_door() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("http-door");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("door.to"), DOOR).unwrap();
+    let tondo = env!("CARGO_BIN_EXE_tondo");
+    let built =
+        common::command(tondo).args(["build", "door.to", "--output", "door"]).current_dir(&dir).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    // The first task that a worker takes is the main one, the second the
+    // server's (`stalls::Point::Take`).
+    let held = dir.join("take");
+    // Its path by the directory, as a socket's is short.
+    let mut child = common::command("./door")
+        .current_dir(&dir)
+        .arg("door.sock")
+        .arg(&held)
+        .env("TONDO_CHECK_SCHEDULER", "1")
+        .env("TONDO_RT_STALLS_HOLD", "take 2")
+        .env("TONDO_RT_STALLS_NOTE", &dir)
+        .env("TONDO_WORKERS", "2")
+        .env("TONDO_DIAGNOSTICS", "1")
+        .env("TONDO_DUMP", "off")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id().to_string();
+    // The program ends once the server's task does, which it has cancelled.
+    let cancelled = common::until("the program's wait for the server's task", || {
+        if child.try_wait().unwrap().is_some() {
+            return Some(false);
+        }
+        let output = common::command(tondo).args(["blocked", &pid]).current_dir(&dir).output().unwrap();
+        let blocked = String::from_utf8_lossy(&output.stdout).into_owned();
+        blocked.lines().any(|line| line.contains(" has waited ") && line.ends_with(" to end")).then_some(true)
+    });
+    if cancelled {
+        std::fs::remove_file(&held).unwrap();
+    }
+    let run = common::ended(child, "door");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(cancelled && run.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "answered 0 of 20", "{stderr}");
+}

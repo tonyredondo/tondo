@@ -2238,6 +2238,7 @@ pub const NATIVES: &[Native] = {
         http("connectionNext", &[Object], Object, "tondo_rt_http_connection_next"),
         http("requestInTurn", &[Object], Bool, "tondo_rt_http_request_in_turn"),
         http("serverStop", &[Object, Int], Unit, "tondo_rt_http_server_stop"),
+        http("serverClosePort", &[Object], Unit, "tondo_rt_http_server_close_port"),
         http("signalEnd", &[Int], Unit, "tondo_rt_signal_end"),
         http("signalFirst", &[], Unit, "tondo_rt_signal_first"),
         http("requestOpen", &[Object], Bool, "tondo_rt_http_request_open"),
