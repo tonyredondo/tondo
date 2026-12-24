@@ -331,6 +331,16 @@ pub fn make_recording(dir: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
 }
 
+/// Keeps the program of a recording in its directory, in a file of its own.
+/// An older recording's is not written over: macOS keeps the signature of a
+/// program it ran with its file, and kills one written over it, and Linux
+/// refuses to write a program that a replay runs.
+pub fn keep_program(executable: &Path, dir: &Path) -> std::io::Result<()> {
+    let program = dir.join("program");
+    let _ = std::fs::remove_file(&program);
+    std::fs::copy(executable, program).map(drop)
+}
+
 /// Writes `run.json` of a recording, which only its user reads, whatever the
 /// mode of the directory or of an older one there.
 pub fn write_run(dir: &Path, run: &Value) -> std::io::Result<()> {

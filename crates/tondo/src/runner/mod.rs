@@ -1661,7 +1661,7 @@ fn recorded(recordings: &Path, executable: &Path, tree: &Tree, attempts: &[Attem
         |attempt: &Attempt| recordings.join(worker::recording(tree, attempt.node, attempt.iteration, attempt.round));
     let went_well = |attempt: &Attempt| matches!(attempt.status, Status::Passed | Status::Skipped(_));
     let kept_up = |dir: &Path| {
-        std::fs::copy(executable, dir.join("program")).map_err(|e| format!("cannot write {}: {e}", dir.display()))
+        crate::debug::keep_program(executable, dir).map_err(|e| format!("cannot write {}: {e}", dir.display()))
     };
     let mut kept = Vec::new();
     let mut parted = Vec::new();

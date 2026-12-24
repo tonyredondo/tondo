@@ -84,8 +84,6 @@ impl Program {
     }
 }
 
-/// The programs running now, each with its `info`. A socket whose
-/// program is gone is removed.
 /// Whether a process runs. One that ended and nobody collected still
 /// answers a signal, as an orphan does in a container with no init, which
 /// never collects it.
@@ -93,10 +91,24 @@ pub(crate) fn alive(pid: u32) -> bool {
     if unsafe { libc::kill(pid as i32, 0) } != 0 {
         return false;
     }
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-    !stat.rsplit_once(") ").is_some_and(|(_, state)| state.starts_with('Z'))
+    #[cfg(target_os = "macos")]
+    {
+        let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+        let size = size_of_val(&info) as i32;
+        // 1 looks among those that ended too.
+        let read =
+            unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDT_SHORTBSDINFO, 1, (&raw mut info).cast(), size) };
+        read != size || info.pbsi_status != libc::SZOMB
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        !stat.rsplit_once(") ").is_some_and(|(_, state)| state.starts_with('Z'))
+    }
 }
 
+/// The programs running now, each with its `info`. A socket whose
+/// program is gone is removed.
 fn running() -> Vec<Value> {
     let (mut found, seen) = elsewhere_running();
     let Ok(entries) = std::fs::read_dir(directory()) else { return found };
@@ -4225,6 +4237,21 @@ fn object_text(object: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A program that ended does not run, though nobody collected it: what
+    /// waits for it to listen says so at once.
+    #[test]
+    fn a_program_nobody_collected_does_not_run() {
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        assert!(super::alive(child.id()));
+        child.kill().unwrap();
+        // It ended, and is still to be collected.
+        let mut ended: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let waited = unsafe { libc::waitid(libc::P_PID, child.id(), &mut ended, libc::WEXITED | libc::WNOWAIT) };
+        assert_eq!(waited, 0, "{}", std::io::Error::last_os_error());
+        assert!(!super::alive(child.id()), "one that ended is taken to run");
+        child.wait().unwrap();
+    }
+
     /// A dump whose values were cut short or left out says why, in `why`
     /// and in its summary, and as `locals` and `print` find none: that it
     /// has none, or that those it has stop short. No real dump of the tests

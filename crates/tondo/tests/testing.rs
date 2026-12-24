@@ -2560,6 +2560,40 @@ test fails {
     assert!(began.elapsed() < std::time::Duration::from_secs(50), "{:?}", began.elapsed());
 }
 
+/// A test is recorded where an older recording of it lies that a debugger
+/// replays now, and the new one replays: its program is another file, not the
+/// older one's written over.
+#[test]
+fn records_again_what_a_debugger_replays() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let dir = project("records-again", "test fails {\n    assert(1 > 2, \"never\")\n}\n");
+    let recording = "target/recordings/app.unit.app.fails";
+    let record = || {
+        let (stdout, stderr, status) = tondo(&dir, &["test", "--record", "target/recordings"]);
+        assert!(status == 1 && stdout.contains(&format!("tondo debug --replay {recording}")), "{stdout}{stderr}");
+    };
+    record();
+    let mut debugger = common::command(env!("CARGO_BIN_EXE_tondo"))
+        .args(["debug", "--replay", recording])
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut waits = String::new();
+    let mut shown = std::io::BufReader::new(debugger.stdout.take().unwrap());
+    std::io::BufRead::read_line(&mut shown, &mut waits).unwrap();
+    assert!(waits.contains("waits before main"), "{waits}");
+    record();
+    std::io::Write::write_all(debugger.stdin.as_mut().unwrap(), b"quit\n").unwrap();
+    debugger.wait().unwrap();
+    let (shown, said, status) = tondo(&dir, &["debug", "--replay", recording]);
+    assert!(status == 101 && said.contains("never"), "{shown}{said}");
+}
+
 #[test]
 fn a_test_that_passes_and_fails_says_where_its_runs_part() {
     if !cfg!(any(target_os = "linux", target_os = "macos")) {

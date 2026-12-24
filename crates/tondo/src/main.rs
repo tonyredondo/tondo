@@ -3417,9 +3417,8 @@ fn record_run(
     let cannot = |e: std::io::Error| format!("cannot write the recording in {}: {e}", dir.display());
     tondo::debug::make_recording(dir).map_err(cannot)?;
     tondo::debug::forget_run(dir).map_err(cannot)?;
+    tondo::debug::keep_program(&executable, dir).map_err(cannot)?;
     let program = dir.join("program");
-    let _ = std::fs::remove_file(&program);
-    std::fs::copy(&executable, &program).map_err(cannot)?;
     tondo::debug::keep_sources(&program, dir);
     let seed = match std::env::var("TONDO_RT_SCHEDULE") {
         Ok(seed) => {
