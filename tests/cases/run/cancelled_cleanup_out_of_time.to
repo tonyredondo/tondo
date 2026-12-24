@@ -40,10 +40,11 @@ fn main() {
             "a panic {stopped.isErr()}"
         }
     console.println("in a within: {ended ?? "out of time"}")
+    // Before the task starts, as its 300 ms may pass before `main` goes on.
+    console.println("main ends")
     let (ready, started) = channel[Unit](1)
     spawn detached work("detached", ready)
     _ = started.receive()
-    console.println("main ends")
 }
 
 // expect-stdout: waited for: cleaned up
