@@ -1,0 +1,46 @@
+// What `pop` takes out of a `sync.Stack` is freed in batches, once nobody can
+// still read it: here many batches of values that hold memory, from two tasks
+// at once, while a third reads each that is left, node by node, until none is:
+// one that is freed too soon is one that it may be on.
+import std.console
+import std.sync
+import std.tasks
+
+fn pops(stack: sync.Stack[String]): Int {
+    var bytes = 0
+    for {
+        match stack.pop() {
+            some(text) => bytes += text.byteLength()
+            none => return bytes
+        }
+    }
+}
+
+fn wrong(stack: sync.Stack[String]): Int {
+    var found = 0
+    for stack.length() > 0 {
+        // On one worker the two that pop need their turns.
+        tasks.checkpoint()
+        for text in stack.snapshot() {
+            if text.byteLength() != 33 or not text.endsWith(" of the stack") {
+                found += 1
+            }
+        }
+    }
+    found
+}
+
+fn main() {
+    let stack = sync.Stack[String]()
+    for n in 1_000..2_000 {
+        stack.push("the text number {n} of the stack")
+    }
+    let reader = spawn wrong(stack)
+    let first = spawn pops(stack)
+    let second = spawn pops(stack)
+    console.println(
+        "{first.wait() + second.wait()} bytes, {reader.wait()} wrong, {stack.length()} left",
+    )
+}
+
+// expect-stdout: 33000 bytes, 0 wrong, 0 left

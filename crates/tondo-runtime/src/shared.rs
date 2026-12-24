@@ -38,7 +38,26 @@ struct Participant {
     next: *const Participant,
 }
 
-struct Garbage(Box<dyn FnOnce()>);
+/// What a writer removed: work to run, in a box, or a node of a stack, as a
+/// box for each would cost a `pop` an allocation.
+enum Garbage {
+    Work(Box<dyn FnOnce()>),
+    StackNode(*mut StackNode),
+}
+
+// The lists of garbage grow with each removal of a map too, and move as they do:
+// a node says itself how it is let go of, so that an entry is no larger.
+const _: () = assert!(std::mem::size_of::<Garbage>() == std::mem::size_of::<Box<dyn FnOnce()>>());
+
+impl Garbage {
+    #[inline(always)]
+    fn free(self) {
+        match self {
+            Garbage::Work(work) => crate::indirect::run(work),
+            Garbage::StackNode(node) => unsafe { free_stack_node(node) },
+        }
+    }
+}
 
 // Garbage is freed by whichever thread collects it: it frees memory, and
 // lets go of values that the program shares between threads.
@@ -157,16 +176,25 @@ impl Pin {
     /// thread holds would not do, as `pin` may have stopped before it stored what
     /// it read, and the epoch gone on. Two models hold this:
     /// testing/models/tests/epoch.to and queue_tail.to.
-    fn retire(&self, garbage: impl FnOnce() + 'static) {
+    #[inline(always)]
+    fn retire(&self, garbage: Garbage) {
         let epoch = EPOCH.load(Ordering::Relaxed) + 1;
-        self.participant.garbage.lock().unwrap_or_else(|e| e.into_inner()).push((epoch, Garbage(Box::new(garbage))));
+        self.participant.garbage.lock().unwrap_or_else(|e| e.into_inner()).push((epoch, garbage));
     }
 
-    /// Runs `garbage` once no thread can still see it, before the operation
+    /// The same for what goes once in many operations, apart from their code,
+    /// which would keep fewer values in registers for it.
+    #[cold]
+    #[inline(never)]
+    fn retire_seldom(&self, garbage: Garbage) {
+        self.retire(garbage);
+    }
+
+    /// Frees `garbage` once no thread can still see it, before the operation
     /// that pinned returns, with `prompt`; otherwise as `retire` does.
     #[inline(always)]
-    fn retire_now(&self, prompt: bool, garbage: impl FnOnce() + 'static) {
-        if prompt { self.retire_prompt(Garbage(Box::new(garbage))) } else { self.retire(garbage) }
+    fn retire_now(&self, prompt: bool, garbage: Garbage) {
+        if prompt { self.retire_prompt(garbage) } else { self.retire(garbage) }
     }
 
     #[inline(never)]
@@ -225,11 +253,11 @@ fn let_go(participant: &'static Participant) {
     if prompt.len() == 1 {
         let garbage = prompt.pop();
         drop(prompt);
-        garbage.into_iter().for_each(|garbage| crate::indirect::run(garbage.0));
+        garbage.into_iter().for_each(Garbage::free);
     } else {
         let all = std::mem::take(&mut *prompt);
         drop(prompt);
-        all.into_iter().for_each(|garbage| crate::indirect::run(garbage.0));
+        all.into_iter().for_each(Garbage::free);
     }
     collect(participant, false);
 }
@@ -267,7 +295,7 @@ fn collect(participant: &'static Participant, everything: bool) {
         std::mem::replace(&mut *garbage, keep)
     };
     for (_, garbage) in ready {
-        crate::indirect::run(garbage.0);
+        garbage.free();
     }
 }
 
@@ -277,7 +305,7 @@ pub fn flush() {
     for participant in participants() {
         let prompt = std::mem::take(&mut *participant.prompt.lock().unwrap_or_else(|e| e.into_inner()));
         for garbage in prompt {
-            crate::indirect::run(garbage.0);
+            garbage.free();
         }
         collect(participant, true);
     }
@@ -424,7 +452,8 @@ impl SharedMap {
     /// its key and value.
     fn retire_node(&self, pin: &Pin, node: *mut Node) {
         let (glue, layout, offset) = (self.glue, self.node_layout(), self.value_offset);
-        pin.retire_now(self.glue().prompt != 0, move || unsafe { free_node(node, glue, layout, offset, true) });
+        let work = move || unsafe { free_node(node, glue, layout, offset, true) };
+        pin.retire_now(self.glue().prompt != 0, Garbage::Work(Box::new(work)));
     }
 
     /// The stripe of a bucket.
@@ -508,7 +537,8 @@ impl SharedMap {
             self.table.store(Box::into_raw(Box::new(Table { buckets })), Ordering::Release);
             let (glue, layout, offset) = (self.glue, self.node_layout(), self.value_offset);
             let seen = seen as usize;
-            pin().retire(move || unsafe { free_table(seen as *mut Table, glue, layout, offset, false) });
+            let work = move || unsafe { free_table(seen as *mut Table, glue, layout, offset, false) };
+            pin().retire_seldom(Garbage::Work(Box::new(work)));
         }
         for stripe in self.stripes.iter() {
             release(&stripe.lock);
@@ -1078,7 +1108,7 @@ pub unsafe extern "C" fn tondo_rt_shared_queue_pop(queue: *mut SharedQueue, out:
                 if q.head.compare_exchange(pointer, next, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
                     let release = q.release;
                     let pointer = pointer as usize;
-                    pin.retire(move || free_segment(pointer as *mut Segment, release));
+                    pin.retire_seldom(Garbage::Work(Box::new(move || free_segment(pointer as *mut Segment, release))));
                 }
                 continue;
             }
@@ -1097,11 +1127,13 @@ pub unsafe extern "C" fn tondo_rt_shared_queue_pop(queue: *mut SharedQueue, out:
                     if q.size <= 32 {
                         let mut value = [0u64; 4];
                         std::ptr::copy_nonoverlapping(segment.value(position), value.as_mut_ptr() as *mut u8, q.size);
-                        pin.retire_now(true, move || release.call(value.as_mut_ptr() as *mut u8));
+                        let work = move || release.call(value.as_mut_ptr() as *mut u8);
+                        pin.retire_now(true, Garbage::Work(Box::new(work)));
                     } else {
                         let mut value = scratch(q.size);
                         std::ptr::copy_nonoverlapping(segment.value(position), value.as_mut_ptr() as *mut u8, q.size);
-                        pin.retire_now(true, move || release.call(value.as_mut_ptr() as *mut u8));
+                        let work = move || release.call(value.as_mut_ptr() as *mut u8);
+                        pin.retire_now(true, Garbage::Work(Box::new(work)));
                     }
                 }
                 return 1;
@@ -1235,24 +1267,26 @@ pub struct SharedStack {
 struct StackNode {
     next: *mut StackNode,
     depth: usize,
+    /// How its value, of `size` bytes, is let go of.
+    release: Option<Release>,
+    size: usize,
 }
 
-const STACK_HEADER: usize = 16;
+const STACK_HEADER: usize = std::mem::size_of::<StackNode>();
+// The value after it is aligned as the block is.
+const _: () = assert!(STACK_HEADER.is_multiple_of(16));
 
 impl SharedStack {
-    fn layout(&self) -> Layout {
-        Layout::from_size_align(STACK_HEADER + self.size, 16).unwrap()
-    }
-
     fn push(&self, value: *const u8) {
         let _pin = pin();
         unsafe {
-            let node = alloc(self.layout()) as *mut StackNode;
+            let node = alloc(stack_layout(self.size)) as *mut StackNode;
             std::ptr::copy_nonoverlapping(value, stack_value(node), self.size);
             let mut spins = 0;
             loop {
                 let top = self.top.load(Ordering::Acquire);
-                node.write(StackNode { next: top, depth: if top.is_null() { 1 } else { (*top).depth + 1 } });
+                let depth = if top.is_null() { 1 } else { (*top).depth + 1 };
+                node.write(StackNode { next: top, depth, release: self.release, size: self.size });
                 if self.top.compare_exchange_weak(top, node, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
                     return;
                 }
@@ -1273,8 +1307,26 @@ impl SharedStack {
     }
 }
 
+/// The room of a node whose value takes `size` bytes.
+fn stack_layout(size: usize) -> Layout {
+    Layout::from_size_align(STACK_HEADER + size, 16).unwrap()
+}
+
 unsafe fn stack_value(node: *mut StackNode) -> *mut u8 {
     unsafe { (node as *mut u8).add(STACK_HEADER) }
+}
+
+/// Lets go of a node's value and frees it, once nobody can see it. Never
+/// inlined, as the garbage of a map and of a queue would pay for its frame.
+#[inline(never)]
+unsafe fn free_stack_node(node: *mut StackNode) {
+    unsafe {
+        let StackNode { release, size, .. } = node.read();
+        if let Some(release) = release {
+            release.call(stack_value(node));
+        }
+        dealloc(node as *mut u8, stack_layout(size));
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -1331,15 +1383,7 @@ pub unsafe extern "C" fn tondo_rt_shared_stack_pop(stack: *mut SharedStack, out:
             }
             if s.top.compare_exchange_weak(top, (*top).next, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
                 copy_retained(stack_value(top), out, s.size, s.retain);
-                let (release, layout) = (s.release, s.layout());
-                let top = top as usize;
-                pin.retire_now(s.prompt, move || {
-                    let node = top as *mut StackNode;
-                    if let Some(release) = release {
-                        release.call(stack_value(node));
-                    }
-                    dealloc(node as *mut u8, layout);
-                });
+                pin.retire_now(s.prompt, Garbage::StackNode(top));
                 return 1;
             }
             backoff(&mut spins);
@@ -1405,10 +1449,7 @@ pub unsafe extern "C" fn tondo_rt_shared_stack_release(stack: *mut SharedStack) 
         }
         let s = Box::from_raw(stack);
         for node in s.nodes() {
-            if let Some(release) = s.release {
-                release.call(stack_value(node));
-            }
-            dealloc(node as *mut u8, s.layout());
+            free_stack_node(node);
         }
         LIVE_OBJECTS.gone_at(stack as usize, std::mem::size_of::<SharedStack>());
     }
@@ -1427,15 +1468,9 @@ pub(crate) unsafe fn clear_stack(stack: *mut u8) -> Option<Taken> {
     let s = unsafe { &*(stack as *const SharedStack) };
     let nodes: Vec<usize> = s.nodes().into_iter().map(|node| node as usize).collect();
     s.top.store(std::ptr::null_mut(), Ordering::Release);
-    let (release, layout) = (s.release, s.layout());
     Some(Box::new(move || {
         for node in nodes {
-            unsafe {
-                if let Some(release) = release {
-                    release.call(stack_value(node as *mut StackNode));
-                }
-                dealloc(node as *mut u8, layout);
-            }
+            unsafe { free_stack_node(node as *mut StackNode) };
         }
     }))
 }
@@ -1695,7 +1730,7 @@ mod tests {
             }
         };
         // More than a batch, so that what may go does.
-        let collects = || (0..65).for_each(|_| pin().retire(|| {}));
+        let collects = || (0..65).for_each(|_| pin().retire(Garbage::Work(Box::new(|| {}))));
         let full = Segment::new(FIRST_SEGMENT, 0, 8);
         let mut queue = SharedQueue {
             rc: AtomicUsize::new(1),

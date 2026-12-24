@@ -84,10 +84,6 @@ const ALLOWED_TAKEN: &[(&str, &str)] = &[
         "tondo_runtime::shared::tondo_rt_shared_queue_pop::{closure",
         "what an epoch lets go of, called through `indirect::run`",
     ),
-    (
-        "tondo_runtime::shared::tondo_rt_shared_stack_pop::{closure",
-        "what an epoch lets go of, called through `indirect::run`",
-    ),
     ("tondo_runtime::shared::clear_", "what the cycle collector lets go of, called through `indirect::run`"),
     ("tondo_runtime::sync::clear::", "what the cycle collector lets go of, called through `indirect::run`"),
     (
