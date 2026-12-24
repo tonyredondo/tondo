@@ -2,8 +2,8 @@ import std.console
 import std.io
 import std.process
 
-// A program that `exec` cannot start leaves this one as it was: the console's
-// streams that it set are still its own.
+// A program that `exec` cannot start leaves this one the console's streams that
+// it set.
 fn main(): Unit ! io.IoError {
     let output = io.Buffer()
     let errors = io.Buffer()
