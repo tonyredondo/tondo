@@ -232,6 +232,21 @@ pub(crate) fn go_on_here() {
     }
 }
 
+/// Runs `work`, which may wait in the kernel, as a write that waits for its
+/// reader, out of Tondo code, so that a dump, a tool's stop and the
+/// collector do not wait for it. The locks it needs it takes itself, as who
+/// holds one may wait there too, and it lets go of them all: this thread
+/// waits for the end of a stop with none that a thread in Tondo code waits
+/// for. It neither runs code of the program nor lets the task switch.
+pub(crate) fn out_of_tondo<R>(work: impl FnOnce() -> R) -> R {
+    let paused = pause_here(crate::trace::frame_pointer());
+    let result = work();
+    if paused {
+        go_on_here();
+    }
+    result
+}
+
 /// Ends the process with `status`, out of Tondo code for good: what runs at
 /// its end waits for others, as for a dump being written or for the tools'
 /// lock, whose holder may wait in its turn for the world to stop.

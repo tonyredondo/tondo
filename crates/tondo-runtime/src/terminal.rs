@@ -10,6 +10,7 @@
 
 use super::ArrayHeader;
 use super::native::{self, NativeObject};
+use super::tasks::out_of_tondo;
 use super::tasks::{ChannelObject, SenderObject, tondo_rt_channel_new, tondo_rt_sender_new, tondo_rt_sender_release};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -165,23 +166,34 @@ pub extern "C" fn tondo_rt_terminal_take(
     program: u8,
 ) -> *mut NativeObject {
     let keys = Arc::new(Keys::default());
+    let given = keys.clone();
+    // Out of Tondo code with the lock taken there, as the terminal may take
+    // no more of what it writes.
+    let (id, status) = out_of_tondo(|| take(given, echo != 0, lines != 0, screen != 0, signals, program != 0));
+    match status {
+        0 => WANTED.notify_waiters(),
+        _ => keys.end(),
+    }
+    native::new(Taken { id, status, keys })
+}
+
+/// The number of the new level, 0 for none, and its status.
+fn take(keys: Arc<Keys>, echo: bool, lines: bool, screen: bool, signals: i64, program: bool) -> (u64, i64) {
     let mut stack = stack();
     let status = if !input_is_terminal() {
         1
-    } else if program != 0 && stack.levels.iter().any(|level| level.program) {
+    } else if program && stack.levels.iter().any(|level| level.program) {
         2
     } else {
         0
     };
     if status != 0 {
-        keys.end();
-        return native::new(Taken { id: 0, status, keys });
+        return (0, status);
     }
     if stack.levels.is_empty() {
         let mut settings: libc::termios = unsafe { std::mem::zeroed() };
         if unsafe { libc::tcgetattr(0, &mut settings) } != 0 {
-            keys.end();
-            return native::new(Taken { id: 0, status: 1, keys });
+            return (0, 1);
         }
         stack.bottom = Some(settings);
         started();
@@ -190,17 +202,10 @@ pub extern "C" fn tondo_rt_terminal_take(
     }
     let id = stack.next;
     stack.next += 1;
-    let mode = Mode {
-        echo: echo != 0,
-        lines: lines != 0,
-        screen: screen != 0,
-        signals: (signals >= 0).then_some(signals != 0),
-    };
-    stack.levels.push(Level { id, mode, program: program != 0, keys: keys.clone() });
+    let mode = Mode { echo, lines, screen, signals: (signals >= 0).then_some(signals != 0) };
+    stack.levels.push(Level { id, mode, program, keys });
     stack.apply();
-    drop(stack);
-    WANTED.notify_waiters();
-    native::new(Taken { id, status: 0, keys })
+    (id, 0)
 }
 
 /// `terminalStatus`: 0 when the level took the terminal, 1 when there is
@@ -222,16 +227,20 @@ fn release(id: u64) {
     if id == 0 {
         return;
     }
-    let mut stack = stack();
-    let Some(at) = stack.levels.iter().position(|level| level.id == id) else { return };
-    let level = stack.levels.remove(at);
-    level.keys.end();
-    stack.apply();
-    if stack.levels.is_empty() {
-        unsafe { libc::signal(libc::SIGTSTP, libc::SIG_DFL) };
+    let released = out_of_tondo(|| {
+        let mut stack = stack();
+        let Some(at) = stack.levels.iter().position(|level| level.id == id) else { return false };
+        let level = stack.levels.remove(at);
+        level.keys.end();
+        stack.apply();
+        if stack.levels.is_empty() {
+            unsafe { libc::signal(libc::SIGTSTP, libc::SIG_DFL) };
+        }
+        true
+    });
+    if released {
+        WANTED.notify_waiters();
     }
-    drop(stack);
-    WANTED.notify_waiters();
 }
 
 /// Once: the signals that change the terminal are caught. The runtime gives
@@ -261,12 +270,14 @@ pub(crate) fn give_back() {
 /// Runs `f`, as `exec`, with the terminal as the program found it, and
 /// takes it again if `f` returns.
 pub(crate) fn around<T>(f: impl FnOnce() -> T) -> T {
-    stack().restore();
+    out_of_tondo(|| stack().restore());
     let result = f();
-    let mut stack = stack();
-    if !stack.levels.is_empty() {
-        stack.apply();
-    }
+    out_of_tondo(|| {
+        let mut stack = stack();
+        if !stack.levels.is_empty() {
+            stack.apply();
+        }
+    });
     result
 }
 

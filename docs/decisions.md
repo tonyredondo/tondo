@@ -16758,3 +16758,37 @@ that stop at once the second finds the first.
   fills the same pipe in between makes that write wait, as it did before.
 - A run that is recorded, and its replay, wait as they did: each delivery is
   to have the same bytes in both.
+
+## A write that waits for the output's reader leaves Tondo code
+
+With standard output in a pipe that nobody reads, as a pager left at its
+first page, a task that printed waited in `write` on a thread marked as one
+that runs Tondo code, with the output's lock held. Nothing could stop the
+world meanwhile: a logpoint was refused after two seconds, a dump said that
+the program had not stopped, and no collection ran, so every task that made
+cycles waited for one up to a tenth of a second at each safe point.
+
+What may wait for that reader now runs out of Tondo code, with the place of
+its task said, as a pause does (`tasks::out_of_tondo`): a print that
+delivers, a flush, the end of `main`, the live region and what the terminal
+writes as a program takes it or gives it back. The locks of the output and
+of its stream are taken there and let go there, as who waits for one waits
+for the same reader, and the thread goes back to Tondo code with none, where
+it may wait for the end of a stop.
+
+- **A print that only fills the buffer stays in Tondo code** and pays for
+  none of this: it takes the two locks if they are free, adds its bytes and
+  goes on. One that finds a lock taken, or that has to deliver, goes the
+  other way.
+- **The delivery before a read of the console** is in the read's own job,
+  which holds neither the input nor a task's thread.
+- **A test's frames are written in Tondo code**, as the runner's lock is
+  held around them: `tondo test` reads all the while.
+- Setting the output itself not to wait was refused: the flag is of the
+  open file, which other processes share.
+- Giving the write to the pool of the host was refused: a program that
+  prints would switch the task and wake two threads at every delivery.
+
+`a_task_that_waits_for_the_outputs_reader_holds_nothing_up` has each such
+wait stand over a full pipe while the program is dumped, collects and takes
+a logpoint.

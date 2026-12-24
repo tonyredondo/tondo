@@ -445,6 +445,12 @@ pub(crate) trait Host: Send {
     /// From now on a `Mode::Ready` host fails with `kind` where it would
     /// block; `None` lets it block again.
     fn give_up(&mut self, _kind: Option<ErrorKind>) {}
+    /// For a `Mode::Console` host: writes `data`, and a line's end with
+    /// `newline`, when that waits for nothing; otherwise writes nothing and
+    /// gives false.
+    fn gather(&mut self, _data: &[u8], _newline: bool) -> bool {
+        false
+    }
     /// Whether a read went past the bound of a host that bounds what it
     /// gives, as a response's body: what failed it.
     fn passed(&self) -> bool {
@@ -770,9 +776,11 @@ impl Host for Stdin {
         // and the other tasks wait meanwhile.
         if super::replay::on() {
             drop(input);
-            super::flush_stdout();
             let mut chunk = vec![0; READ_CHUNK];
-            let read = std::io::stdin().read(&mut chunk);
+            let read = super::tasks::out_of_tondo(|| {
+                super::flush_stdout();
+                std::io::stdin().read(&mut chunk)
+            });
             let mut input = console_input();
             match read {
                 Ok(0) => input.end = true,
@@ -783,13 +791,15 @@ impl Host for Stdin {
             return self.read(buffer);
         }
         if !input.reading {
-            // Output written so far is delivered before waiting for input.
-            super::flush_stdout();
-            // Nor once a library's end has begun: a thread that is neither
+            // Not once a library's end has begun: a thread that is neither
             // a task nor a turn, as a process's feeder, would give the
             // pool a read there that the end waits for while the input is
             // silent, or that no thread takes. The end stops it.
             let queued = submit_before_the_end(Box::new(|| {
+                // Output written so far is delivered before waiting for
+                // input, here, where nothing is held as it waits for its
+                // reader.
+                super::flush_stdout();
                 let mut chunk = vec![0; READ_CHUNK];
                 let read = std::io::stdin().read(&mut chunk);
                 let mut input = console_input();
@@ -836,8 +846,11 @@ struct Stdout;
 
 impl Host for Stdout {
     fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
-        super::console_append(data, false);
+        super::console_append(data);
         Ok(())
+    }
+    fn gather(&mut self, data: &[u8], newline: bool) -> bool {
+        super::console_gather(data, newline)
     }
     fn flush(&mut self) -> std::io::Result<()> {
         super::flush_stdout();
@@ -910,6 +923,10 @@ impl Drop for BufferSink {
 pub(crate) enum Mode {
     /// On the calling thread: they never block for long.
     Inline,
+    /// On the calling thread too, out of Tondo code, as they may wait for
+    /// whoever reads the program's output or its errors; but for a write that
+    /// only gathers (`gathered`).
+    Console,
     /// On the host pool.
     Host,
     /// On the host pool, possibly waiting indefinitely.
@@ -1208,6 +1225,7 @@ pub(crate) fn run_until<R: Send + 'static>(
     let shared = Shared(stream);
     match unsafe { (*stream).mode } {
         Mode::Inline => op(&mut shared.state()),
+        Mode::Console => super::tasks::out_of_tondo(|| op(&mut shared.state())),
         Mode::Host => host(false, move || op(&mut shared.state())),
         Mode::Long => host(true, move || op(&mut shared.state())),
         // A host that polls the runtime's futures reads off the thread of a
@@ -1361,33 +1379,39 @@ pub(crate) fn run_ready<R: Send + 'static>(
     run(stream, op)
 }
 
-/// `run_ready` for a write of `count` bytes, in place when they fit among
+/// A write to the console's output that only adds to its buffer, in place:
+/// false when it would do more, with nothing written.
+fn gathered(stream: *mut StreamObject, data: &[u8], newline: bool) -> bool {
+    let StreamObject { mode: Mode::Console, state, .. } = (unsafe { &*stream }) else { return false };
+    state.try_lock().is_ok_and(|mut state| state.host.as_mut().is_some_and(|host| host.gather(data, newline)))
+}
+
+/// `run_ready` for a write of `data`, in place when it fits among
 /// the gathered writes. Where it waits is a function apart, cold, so that
 /// the code that waits takes none of the registers of a write that only
 /// gathers: inlined, it cost each such write two instructions more. A
 /// read keeps `run_ready`, whose path in place is the shorter with `run`
 /// inlined.
-pub(crate) fn write_ready<R: Send + 'static>(
-    stream: *mut StreamObject,
-    count: usize,
-    mut op: impl FnMut(&mut StreamState) -> R + Send,
-) -> R {
+pub(crate) fn write_ready(stream: *mut StreamObject, data: &[u8]) -> std::io::Result<()> {
     if unsafe { (*stream).mode } == Mode::Inline {
-        return op(&mut Shared(stream).state());
+        return Shared(stream).state().write(data);
     }
     if let Ok(mut state) = unsafe { (*stream).state.try_lock() }
-        && state.has_room(count)
+        && state.has_room(data.len())
     {
-        return op(&mut state);
+        return state.write(data);
     }
-    run_apart(stream, op)
+    write_apart(stream, data)
 }
 
-/// `run`, for `write_ready` when the write cannot gather.
+/// `write_ready` when the write does not gather in the stream.
 #[cold]
 #[inline(never)]
-fn run_apart<R: Send + 'static>(stream: *mut StreamObject, op: impl FnMut(&mut StreamState) -> R + Send) -> R {
-    run(stream, op)
+fn write_apart(stream: *mut StreamObject, data: &[u8]) -> std::io::Result<()> {
+    if gathered(stream, data, false) {
+        return Ok(());
+    }
+    run(stream, |s| s.write(data))
 }
 
 impl StreamState {
@@ -1731,8 +1755,7 @@ impl WaitingRegion {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_io_write(stream: *mut StreamObject, text: *const Str) -> i64 {
-    let data = unsafe { str_bytes(&text) };
-    status(write_ready(stream, data.len(), |s| s.write(data)), |_| ())
+    status(write_ready(stream, unsafe { str_bytes(&text) }), |_| ())
 }
 
 #[unsafe(no_mangle)]
@@ -1746,6 +1769,9 @@ pub unsafe extern "C" fn tondo_rt_io_write_line(stream: *mut StreamObject, text:
         state.pending.push(b'\n');
         return 0;
     }
+    if gathered(stream, bytes, true) {
+        return 0;
+    }
     let mut data = Vec::with_capacity(bytes.len() + 1);
     data.extend_from_slice(bytes);
     data.push(b'\n');
@@ -1754,8 +1780,7 @@ pub unsafe extern "C" fn tondo_rt_io_write_line(stream: *mut StreamObject, text:
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_io_write_bytes(stream: *mut StreamObject, data: *mut ArrayHeader) -> i64 {
-    let data = unsafe { array_items::<u8>(data) };
-    status(write_ready(stream, data.len(), |s| s.write(data)), |_| ())
+    status(write_ready(stream, unsafe { array_items::<u8>(data) }), |_| ())
 }
 
 #[unsafe(no_mangle)]
@@ -1979,8 +2004,8 @@ fn console() -> MutexGuard<'static, Option<Console>> {
     console.get_or_insert_with(|| {
         Console(
             [
-                stream(Box::new(Stdout), Mode::Inline, false),
-                stream(Box::new(Stderr), Mode::Inline, false),
+                stream(Box::new(Stdout), Mode::Console, false),
+                stream(Box::new(Stderr), Mode::Console, false),
                 stream(Box::<Stdin>::default(), Mode::Ready, false),
             ],
             [false; 3],
@@ -1997,15 +2022,18 @@ fn console_stream(index: usize) -> *mut StreamObject {
 /// Writes to the console output or error: failures wait for `flush`.
 fn console_write(index: usize, text: *const Str, newline: bool) {
     let stream = console_stream(index);
-    let mut data = unsafe { str_bytes(&text).to_vec() };
-    if newline {
-        data.push(b'\n');
-    }
-    run(stream, move |s| {
-        if let Err(error) = s.write(&data) {
-            s.failed.get_or_insert(error.kind());
+    let text = unsafe { str_bytes(&text) };
+    if !gathered(stream, text, newline) {
+        let mut data = text.to_vec();
+        if newline {
+            data.push(b'\n');
         }
-    });
+        run(stream, move |s| {
+            if let Err(error) = s.write(&data) {
+                s.failed.get_or_insert(error.kind());
+            }
+        });
+    }
     unsafe { tondo_rt_stream_release(stream) };
 }
 

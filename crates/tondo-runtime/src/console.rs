@@ -2,6 +2,7 @@
 //! delivered when it fills, at a line when it is a terminal, and as the
 //! program ends.
 
+use super::tasks::out_of_tondo;
 use super::*;
 use std::sync::atomic::AtomicU64;
 
@@ -47,7 +48,7 @@ impl Output {
         }
     }
 
-    fn deliver(&mut self) {
+    pub(crate) fn deliver(&mut self) {
         if self.has_region() {
             return self.redraw();
         }
@@ -71,7 +72,7 @@ impl Output {
         let mut bytes = if self.has_region() { self.redrawn() } else { std::mem::take(&mut self.buffer) };
         bytes.drain(..write_ready(fd, &bytes, asking));
         if !bytes.is_empty() {
-            STDOUT_WAITS.store(true, Ordering::Release);
+            say_it_waits();
         }
         match self.drawn {
             0 => self.buffer = bytes,
@@ -177,15 +178,17 @@ pub extern "C" fn tondo_rt_region_new() -> *mut super::native::NativeObject {
 pub unsafe extern "C" fn tondo_rt_region_show(part: *mut super::native::NativeObject, text: *const Str) {
     let Some(&RegionPart(id)) = super::native::get::<RegionPart>(part) else { return };
     let text = String::from_utf8_lossy(unsafe { str_bytes(&text) }).into_owned();
-    let mut out = stdout();
-    out.terminal.get_or_insert_with(|| std::io::IsTerminal::is_terminal(&std::io::stdout()));
-    match out.region.iter_mut().find(|(known, _)| *known == id) {
-        Some((_, shown)) => *shown = text,
-        None => out.region.push((id, text)),
-    }
-    if out.terminal == Some(true) {
-        out.redraw();
-    }
+    out_of_tondo(|| {
+        let mut out = stdout();
+        out.on_terminal();
+        match out.region.iter_mut().find(|(known, _)| *known == id) {
+            Some((_, shown)) => *shown = text,
+            None => out.region.push((id, text)),
+        }
+        if out.terminal == Some(true) {
+            out.redraw();
+        }
+    })
 }
 
 /// Ends the part, its last text written above the region, and to the
@@ -193,45 +196,48 @@ pub unsafe extern "C" fn tondo_rt_region_show(part: *mut super::native::NativeOb
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_region_end(part: *mut super::native::NativeObject) {
     if let Some(&RegionPart(id)) = super::native::get::<RegionPart>(part) {
-        end_part(&mut stdout(), id);
+        out_of_tondo(|| end_part(&mut stdout(), id));
     }
 }
 
 fn end_part(out: &mut Output, id: u64) {
     let Some(at) = out.region.iter().position(|(known, _)| *known == id) else { return };
     let (_, text) = out.region.remove(at);
-    if !text.is_empty() {
-        out.buffer.extend_from_slice(text.as_bytes());
-        out.buffer.push(b'\n');
-    }
+    out.last_text(&text);
     out.deliver();
 }
 
 impl Drop for RegionPart {
     fn drop(&mut self) {
         // As the program ends the region may be another's to finish.
-        if let Some(mut out) = try_stdout() {
-            end_part(&mut out, self.0);
-        }
+        out_of_tondo(|| {
+            if let Some(mut out) = try_stdout() {
+                end_part(&mut out, self.0);
+            }
+        })
     }
 }
 
 /// Draws the region again, as at a new size of the terminal.
 pub(crate) fn region_redraw() {
-    let mut out = stdout();
-    if !out.region.is_empty() && out.terminal == Some(true) {
-        out.redraw();
-    }
+    out_of_tondo(|| {
+        let mut out = stdout();
+        if !out.region.is_empty() && out.terminal == Some(true) {
+            out.redraw();
+        }
+    })
 }
 
 /// Before a prompt reads a line: the cursor is at its end, and the region
 /// comes back below the line typed once it is read.
 pub(crate) fn region_read() {
-    let mut out = stdout();
-    if out.open && !out.region.is_empty() {
-        out.open = false;
-        out.redraw();
-    }
+    out_of_tondo(|| {
+        let mut out = stdout();
+        if out.open && !out.region.is_empty() {
+            out.open = false;
+            out.redraw();
+        }
+    })
 }
 
 /// Writes what a part of the region last showed as the program ends, a
@@ -271,38 +277,77 @@ pub(crate) fn try_stdout() -> Option<std::sync::MutexGuard<'static, Output>> {
     }
 }
 
-pub(crate) fn console_append(bytes: &[u8], newline: bool) {
+impl Output {
+    fn on_terminal(&mut self) -> bool {
+        *self.terminal.get_or_insert_with(|| std::io::IsTerminal::is_terminal(&std::io::stdout()))
+    }
+
+    /// Whether `bytes`, once printed, are delivered at once. A test's output
+    /// must survive a crash, so a test build delivers it as it comes; a debug
+    /// or live build's goes at every line, as to a terminal, for the tool
+    /// that reads it.
+    fn goes_out(&mut self, bytes: &[u8], newline: bool) -> bool {
+        let lines = self.on_terminal() || debugger::built() || live::on();
+        self.buffer.len() + bytes.len() + newline as usize >= STDOUT_FLUSH_THRESHOLD
+            || (lines && (newline || bytes.contains(&b'\n')))
+            || testing::ACTIVE.load(Ordering::Relaxed)
+    }
+
+    fn append(&mut self, bytes: &[u8], newline: bool) {
+        self.buffer.extend_from_slice(bytes);
+        if newline {
+            self.buffer.push(b'\n');
+        }
+    }
+
+    /// The last text of a part of the region, which ends.
+    fn last_text(&mut self, text: &str) {
+        if !text.is_empty() {
+            self.append(text.as_bytes(), true);
+        }
+    }
+}
+
+/// Prints `bytes`, out of Tondo code, as it may wait for the output's reader.
+pub(crate) fn console_append(bytes: &[u8]) {
     let mut out = stdout();
-    out.buffer.extend_from_slice(bytes);
-    if newline {
-        out.buffer.push(b'\n');
+    let goes_out = out.goes_out(bytes, false);
+    out.append(bytes, false);
+    match goes_out {
+        true => out.deliver(),
+        false => say_it_waits(),
     }
-    let terminal = *out.terminal.get_or_insert_with(|| std::io::IsTerminal::is_terminal(&std::io::stdout()));
-    let line = newline || bytes.contains(&b'\n');
-    // A test's output must survive a crash, so a test build delivers it at
-    // once; a debug or live build's comes at every line, as to a terminal, for
-    // the tool that reads it.
-    let lines = terminal || debugger::built() || live::on();
-    if out.buffer.len() >= STDOUT_FLUSH_THRESHOLD || (lines && line) || testing::ACTIVE.load(Ordering::Relaxed) {
-        out.deliver();
-    } else {
-        // After what a thread that delivers said under the same lock
-        // (`flush_stdout_idle`), which whoever reads this sees too.
-        STDOUT_WAITS.store(true, Ordering::Release);
+}
+
+/// Prints `bytes` when that only adds them to the buffer, which waits for
+/// nothing; otherwise prints nothing and gives false.
+pub(crate) fn console_gather(bytes: &[u8], newline: bool) -> bool {
+    let Some(mut out) = try_stdout() else { return false };
+    if out.goes_out(bytes, newline) {
+        return false;
     }
+    out.append(bytes, newline);
+    say_it_waits();
+    true
 }
 
 /// Output is waiting in the buffer: a program with nothing left to do lets it go.
 pub(crate) static STDOUT_WAITS: AtomicBool = AtomicBool::new(false);
+
+/// Said under the output's lock, after what a thread that delivers said under
+/// it (`flush_stdout_idle`), which whoever reads this sees too.
+fn say_it_waits() {
+    STDOUT_WAITS.store(true, Ordering::Release);
+}
 
 /// Whether there is output to deliver, which says so once.
 pub(crate) fn stdout_waits() -> bool {
     STDOUT_WAITS.swap(false, Ordering::SeqCst)
 }
 
-/// Delivers pending output before the process reports a failure itself.
+/// Delivers pending output, waiting for its reader out of Tondo code.
 pub fn flush_stdout() {
-    stdout().deliver();
+    out_of_tondo(|| stdout().deliver());
 }
 
 /// Delivers what the program wrote as its last worker stops, which goes on:
@@ -506,9 +551,12 @@ pub(crate) fn stdout_failure() -> std::io::Result<()> {
 /// is reported on stderr and makes the process exit with status 1.
 pub fn finish_stdout() -> Option<i32> {
     let failed = io::finish();
-    let mut out = stdout();
-    out.deliver();
-    let kind = failed.or(out.failed.take())?;
+    let late = out_of_tondo(|| {
+        let mut out = stdout();
+        out.deliver();
+        out.failed.take()
+    });
+    let kind = failed.or(late)?;
     let variant = match kind {
         std::io::ErrorKind::NotConnected | std::io::ErrorKind::BrokenPipe => "Closed",
         std::io::ErrorKind::InvalidData => "InvalidData",
