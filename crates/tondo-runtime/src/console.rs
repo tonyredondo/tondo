@@ -12,7 +12,7 @@
 
 use super::tasks::out_of_tondo;
 use super::*;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, compiler_fence};
 
 /// Standard output. `print` and `println` append to this ordered buffer
 /// (std.console); it is delivered when it fills, at every line when stdout
@@ -328,7 +328,12 @@ fn soon_stdout() -> Option<Held> {
 /// The turn to deliver the output, of one thread at a time.
 static DELIVERS: Mutex<()> = Mutex::new(());
 /// The thread that has it, or 0: a signal's handler on that thread does not
-/// wait for it.
+/// wait for it. Only that handler has to find its thread here, and it runs on
+/// the thread that wrote it, whose own stores it sees in their order, so they
+/// are relaxed, with a fence that keeps the compiler from moving them past what
+/// is done in the turn. A handler elsewhere reads 0 or a thread that is not its
+/// own: each thread writes only itself here, and takes itself out before it
+/// lets go of the lock.
 static DELIVERER: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) struct Turn {
@@ -337,14 +342,16 @@ pub(crate) struct Turn {
 
 impl Turn {
     fn of(held: std::sync::MutexGuard<'static, ()>) -> Turn {
-        DELIVERER.store(super::tasks::this_thread(), Ordering::SeqCst);
+        DELIVERER.store(super::tasks::this_thread(), Ordering::Relaxed);
+        compiler_fence(Ordering::SeqCst);
         Turn { _held: held }
     }
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        DELIVERER.store(0, Ordering::SeqCst);
+        compiler_fence(Ordering::SeqCst);
+        DELIVERER.store(0, Ordering::Relaxed);
     }
 }
 
@@ -393,7 +400,7 @@ pub(crate) fn free_turn() -> Option<Turn> {
 pub(crate) fn turn_at_crash() -> Option<Turn> {
     drop(super::tasks::soon(&STDOUT)?);
     let me = super::tasks::this_thread();
-    if DELIVERER.load(Ordering::SeqCst) == me {
+    if DELIVERER.load(Ordering::Relaxed) == me {
         return None;
     }
     CRASHING.store(me, Ordering::SeqCst);
@@ -424,11 +431,13 @@ pub(crate) fn deliver_at_crash(_turn: &Turn, write: fn(i32, &[u8]) -> usize) -> 
 /// The bytes of a part, where who waits for the output counts them.
 const PART: usize = 4096;
 /// The writes to the output that ended: whoever waits for the output to go
-/// knows a slow reader from one that takes nothing.
+/// knows a slow reader from one that takes nothing. Only who has the turn adds
+/// to it, so it is read and stored; who looks at it wants to see it change, and
+/// nothing else by it.
 static WRITES: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn writes() -> usize {
-    WRITES.load(Ordering::SeqCst)
+    WRITES.load(Ordering::Relaxed)
 }
 
 type Held = std::sync::MutexGuard<'static, Output>;
@@ -457,7 +466,7 @@ fn send(_turn: &Turn, out: Held, bytes: &[u8], part: usize) -> Option<Held> {
             kept.get_or_insert_with(stdout).failed = Some(error.kind());
             break;
         }
-        WRITES.fetch_add(1, Ordering::SeqCst);
+        WRITES.store(WRITES.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
     }
     kept
 }
@@ -1072,7 +1081,8 @@ mod tests {
     }
 
     /// Whoever delivers without a pause leaves the turn to the report of a
-    /// crash that asks for it.
+    /// crash that asks for it, and a crash of the thread that has the turn does
+    /// not ask.
     #[test]
     fn a_crash_has_the_next_turn() {
         const PATH: &str = "console::tests::a_crash_has_the_next_turn";
@@ -1082,6 +1092,7 @@ mod tests {
         static HAD: Mutex<Vec<&str>> = Mutex::new(Vec::new());
         let had = |who| HAD.lock().unwrap().push(who);
         let first = turn();
+        assert!(turn_at_crash().is_none());
         let crash = std::thread::spawn(move || {
             let turn = turn_at_crash();
             had("the crash");
