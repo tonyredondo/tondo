@@ -895,10 +895,22 @@ fn run_with_timeout(command: &mut Command, seconds: u64, stops: &[Stop]) -> Resu
         let _ = out.read_to_end(&mut bytes);
         bytes
     });
-    let stderr = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = err.read_to_end(&mut bytes);
-        bytes
+    // What it says is kept as it comes: one cut short shows its last lines,
+    // though a program of its own may hold the pipe open after it.
+    let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stderr = std::thread::spawn({
+        let said = said.clone();
+        move || {
+            let mut bytes = [0; 4096];
+            loop {
+                match err.read(&mut bytes) {
+                    Ok(0) => break,
+                    Ok(count) => said.lock().unwrap().extend_from_slice(&bytes[..count]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+        }
     });
     // Its end, which a thread waits for; the time only bounds a hang.
     let pid = child.id();
@@ -946,10 +958,18 @@ fn run_with_timeout(command: &mut Command, seconds: u64, stops: &[Stop]) -> Resu
             let why = why_it_hangs(pid);
             unsafe { libc::kill(pid as i32, libc::SIGKILL) };
             let _ = waiter.join();
-            return Err(format!("timed out after {seconds}s{why}"));
+            let said = String::from_utf8_lossy(&said.lock().unwrap()).into_owned();
+            let lines: Vec<&str> = said.lines().collect();
+            let last = match &lines[lines.len().saturating_sub(5)..] {
+                [] => String::new(),
+                last => format!("\n--- the end of its stderr\n{}", last.join("\n")),
+            };
+            return Err(format!("timed out after {seconds}s{why}{last}"));
         }
     };
-    Ok(std::process::Output { status, stdout: stdout.join().unwrap(), stderr: stderr.join().unwrap() })
+    stderr.join().unwrap();
+    let stderr = std::mem::take(&mut *said.lock().unwrap());
+    Ok(std::process::Output { status, stdout: stdout.join().unwrap(), stderr })
 }
 
 /// Returns once the process has ended, and before it is reaped.
