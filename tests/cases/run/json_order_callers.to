@@ -1,0 +1,70 @@
+// An `Encode` of the program's own whose events are not in the order of JSON:
+// `protobuf.toJson` gives its error, and what has none to give panics.
+import std.console
+import std.http
+import std.protobuf
+import std.serialization
+import std.template
+
+/// Leaves its key without a value.
+type Half = {
+    n: Int
+}
+
+impl serialization.Encode for Half {
+    fn encode[S: serialization.Sink](self, out: S) {
+        out.beginMap(1)
+        out.key("n")
+        out.endMap()
+    }
+}
+
+pub type Page = {
+    half: Half
+}
+
+type Point = {
+    x: Int
+}
+
+impl protobuf.Message for Point {
+    fn writeTo(self, out: protobuf.Writer) {
+        out.sint64(1, self.x)
+    }
+
+    fn readFrom(input: protobuf.Reader): Point ! protobuf.ProtobufError {
+        for input.next()? != 0 {
+            input.skip()?
+        }
+        Point { x: 0 }
+    }
+
+    fn protobufName(): String {
+        "geo.Point"
+    }
+
+    fn writeJson(self, out: protobuf.JsonWriter): !protobuf.ProtobufError {
+        out.begin()
+        out.key("x")
+        out.end()
+    }
+}
+
+fn main() {
+    match protobuf.toJson(Point { x: 1 }) {
+        ok(text) => console.println("ok {text}")
+        err(error) => console.println("toJson: {error.kind}: {error.message}")
+    }
+    let half = Half { n: 1 }
+    let page = template.html[Page](r"""<script>let a = {{ half }};</script>""")
+    let reply = recover { http.Reply.json(half).status() }
+    let body =
+        recover {
+            _ = http.Body.json(half)
+        }
+    let script = recover { page.render(Page { half: half }) }
+    console.println("{reply.isErr()} {body.isErr()} {script.isErr()}")
+}
+
+// expect-stdout: toJson: Syntax: write a value after the JSON object key
+// expect-stdout: true true true

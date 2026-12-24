@@ -35,7 +35,9 @@ pub fn html[T](source: String): Template[T]
 
 The template of HTML `source`, compiled with the program: a raw string,
 `r"..."`, or `embed.text("...")`. It escapes each value for the place of
-HTML where it goes.
+HTML where it goes. In the code of a script it goes as JSON, and an
+`Encode` of the program's own that writes its events in an order that is
+not JSON panics in `render`.
 
 #### text
 

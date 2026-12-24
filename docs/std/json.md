@@ -227,7 +227,8 @@ pub fn encode[T: serialization.Encode](
 ): String ! JsonError
 ```
 
-The JSON text of a value, as `writer` writes it. Canonical encoding
+The JSON text of a value, as `writer` writes it. An `Encode` that writes
+its events in an order that is not JSON gives `Syntax`. Canonical encoding
 reports a repeated name as `Syntax` and an unsupported number as `Range`.
 
 #### decode
@@ -329,7 +330,8 @@ pub fn encodeTo[T: serialization.Encode](
 ```
 
 Writes the JSON text of a value to a stream. Canonical output is
-validated before writing. A stream failure gives `ErrorKind.Io`.
+validated before writing. A stream failure gives `ErrorKind.Io`, and an
+`Encode` that writes its events in an order that is not JSON `Syntax`.
 
 #### raw
 
@@ -760,7 +762,9 @@ pub type Writer = {
 }
 ```
 
-A JSON document written value by value.
+A JSON document written value by value. What is written out of the order
+of JSON, as a value without its key in an object, is an error that
+`finish` or `flush` gives.
 
 ```tondo
 import std.console
@@ -835,7 +839,8 @@ Writes the text as a JSON string, escaped.
 pub fn Writer.key(self, name: String)
 ```
 
-Writes the key of the next member of the object being written.
+Writes the key of the next member of the object being written. Only
+canonical JSON looks for a name written twice.
 
 #### Writer.beginArray
 
@@ -876,8 +881,10 @@ Ends the object being written.
 pub fn Writer.finish(self): String ! JsonError
 ```
 
-The document or the first encoding error. A stream writer gives an
-empty string on success. Use `flush` to end it.
+The document, or the first error of what was written: one that is empty
+or not whole, or whose values, keys and ends do not come in the order of
+JSON, gives `ErrorKind.Syntax`. A stream's writer passes on what is
+pending and gives an empty string.
 
 #### Writer.flush
 
@@ -885,8 +892,11 @@ empty string on success. Use `flush` to end it.
 pub fn Writer.flush(self): !JsonError
 ```
 
-Delivers what is pending and reports the first encoding or stream error.
-In canonical mode the whole document is checked before any bytes are sent.
+Passes on to the stream what is pending, though the document is half
+written, and reports the first error, of what was written or of the
+stream, which keeps what it already took. After a whole document another
+may start. In canonical mode the document must be whole, and is checked
+before any bytes are sent. Without a stream the text stays for `finish`.
 
 ### Values
 

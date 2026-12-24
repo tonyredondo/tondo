@@ -1028,6 +1028,24 @@ enum WriteError {
     Syntax(String),
 }
 
+/// A container being written: whether it is an object, whether it has
+/// members yet, and whether a key was just written.
+struct Open {
+    object: bool,
+    members: bool,
+    keyed: bool,
+}
+
+/// How far the document being written is.
+#[derive(Clone, Copy, PartialEq)]
+enum Document {
+    Unwritten,
+    /// It has its value, or its start.
+    Begun,
+    /// Its stream took it whole: another may follow, or none.
+    Delivered,
+}
+
 struct Writer {
     out: String,
     pretty: bool,
@@ -1035,9 +1053,9 @@ struct Writer {
     /// `htmlSafe`: `<`, `>`, `&`, U+2028 and U+2029 escaped, so the output
     /// can go inside an HTML page's script.
     html: bool,
-    /// Per open container: whether it has members yet, and whether a key was
-    /// just written.
-    open: Vec<(bool, bool)>,
+    /// The containers open.
+    open: Vec<Open>,
+    document: Document,
     /// Canonical output: the containers being built, and finished roots.
     stack: Vec<(Tree, Option<Key>)>,
     root: Option<Tree>,
@@ -1183,17 +1201,25 @@ fn float_text(value: f64) -> String {
 }
 
 impl Writer {
-    fn separator(&mut self) {
+    /// What goes before a value, when one may go here.
+    #[inline]
+    fn before_value(&mut self) {
+        match self.open.last_mut() {
+            Some(open) if open.keyed => open.keyed = false,
+            Some(open) if !open.object => self.before_member(),
+            Some(_) => self.syntax("write a JSON object key before its value"),
+            None if self.document == Document::Begun => self.syntax("write only one top-level JSON value"),
+            None => self.document = Document::Begun,
+        }
+    }
+
+    fn before_member(&mut self) {
         let indent = self.open.len();
-        if let Some((members, keyed)) = self.open.last_mut() {
-            if *keyed {
-                *keyed = false;
-                return;
-            }
-            if *members {
+        if let Some(open) = self.open.last_mut() {
+            if open.members {
                 self.out.push(',');
             }
-            *members = true;
+            open.members = true;
             if self.pretty {
                 self.out.push('\n');
                 self.out.push_str(&"  ".repeat(indent));
@@ -1215,10 +1241,11 @@ impl Writer {
         if self.canonical {
             return self.add(Tree::Leaf(text.to_string()));
         }
-        self.separator();
+        self.before_value();
         self.out.push_str(text);
     }
 
+    #[cold]
     fn syntax(&mut self, message: &'static str) {
         self.failed.get_or_insert_with(|| WriteError::Syntax(message.into()));
     }
@@ -1268,9 +1295,9 @@ impl Writer {
             self.stack.push((tree, key));
             return;
         }
-        self.separator();
+        self.before_value();
         self.out.push(if object { '{' } else { '[' });
-        self.open.push((false, false));
+        self.open.push(Open { object, members: false, keyed: false });
     }
 
     fn end(&mut self, object: bool) {
@@ -1288,10 +1315,16 @@ impl Writer {
             self.add(tree);
             return;
         }
-        if let Some((members, _)) = self.open.pop()
-            && members
-            && self.pretty
-        {
+        let Some(open) = self.open.pop() else {
+            return self.syntax("start a JSON object or array before closing it");
+        };
+        if open.object != object {
+            return self.syntax("close the JSON container with its matching end");
+        }
+        if open.keyed {
+            return self.syntax("write a value after the JSON object key");
+        }
+        if open.members && self.pretty {
             self.out.push('\n');
             self.out.push_str(&"  ".repeat(self.open.len()));
         }
@@ -1315,18 +1348,31 @@ impl Writer {
             self.pending_key = Some(key);
             return;
         }
-        self.separator();
+        match self.open.last_mut() {
+            Some(open) if open.object && !open.keyed => open.keyed = true,
+            Some(open) if open.object => {
+                return self.syntax("write a value before the next JSON object key");
+            }
+            _ => return self.syntax("write a JSON key only inside an object"),
+        }
+        self.before_member();
         quote(&mut self.out, name, self.html);
         self.out.push_str(if self.pretty { ": " } else { ":" });
-        if let Some((_, keyed)) = self.open.last_mut() {
-            *keyed = true;
-        }
     }
 
-    /// Ends the document: in canonical mode, its text, whole.
-    fn finish(&mut self) {
-        if self.canonical && (self.root.is_none() || !self.stack.is_empty()) {
+    /// Ends what is written so far, which goes to a stream when `streamed`.
+    /// The document must be `whole`, as a canonical one always is; one that
+    /// may go on stays here without a stream to take its start.
+    fn finish(&mut self, whole: bool, streamed: bool) {
+        let missing = match self.canonical {
+            true => self.root.is_none() || !self.stack.is_empty(),
+            false => whole && (self.document == Document::Unwritten || !self.open.is_empty()),
+        };
+        if missing {
             self.syntax("write one complete JSON value before finishing");
+        }
+        if !whole && !streamed {
+            return;
         }
         if let Some(root) = self.root.take()
             && self.failed.is_none()
@@ -1359,6 +1405,9 @@ impl Writer {
                 }
             }
             emit(&root, &mut self.out);
+        }
+        if self.open.is_empty() && self.document == Document::Begun {
+            self.document = if streamed { Document::Delivered } else { Document::Unwritten };
         }
     }
 }
@@ -1407,6 +1456,7 @@ fn writer_object(pretty: u8, canonical: u8, html: u8, sink: Option<Sink>) -> *mu
         // Canonical output has one way to write each text.
         html: html != 0 && canonical == 0,
         open: Vec::new(),
+        document: Document::Unwritten,
         stack: Vec::new(),
         root: None,
         pending_key: None,
@@ -1561,7 +1611,7 @@ pub unsafe extern "C" fn tondo_rt_json_write_string(object: *mut WriterObject, t
         return w.leaf(quoted);
     }
     // Quoted straight into the output.
-    w.separator();
+    w.before_value();
     let html = w.html;
     quote(&mut w.out, text, html);
 }
@@ -1581,22 +1631,24 @@ pub unsafe extern "C" fn tondo_rt_json_write_bracket(object: *mut WriterObject, 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tondo_rt_json_finish(
     object: *mut WriterObject,
+    whole: u8,
     region: *mut crate::regions::Region,
 ) -> *mut Str {
     crate::tasks::touch(object as usize);
     let object = unsafe { &*object };
     let mut writer = object.locked();
-    writer.finish();
+    writer.finish(whole != 0, object.sink.is_some());
     if object.sink.is_some() {
         drop(writer);
         object.deliver(true);
         object.flush();
-        return crate::strings::str_in(region, b"");
+    } else if whole != 0 {
+        let text = crate::strings::str_in(region, writer.out.as_bytes());
+        // The writer keeps its room, empty, as a writer let go may serve again.
+        writer.out.clear();
+        return text;
     }
-    let text = crate::strings::str_in(region, writer.out.as_bytes());
-    // The writer keeps its room, empty, as a writer let go may serve again.
-    writer.out.clear();
-    text
+    crate::strings::str_in(region, b"")
 }
 
 #[unsafe(no_mangle)]
@@ -1618,6 +1670,7 @@ pub unsafe extern "C" fn tondo_rt_json_writer_release(object: *mut WriterObject)
         if !to_stream && writer.out.capacity() <= KEPT_ROOM {
             writer.out.clear();
             writer.open.clear();
+            writer.document = Document::Unwritten;
             writer.stack.clear();
             (writer.root, writer.pending_key, writer.failed) = (None, None, None);
             spare(|spare| {

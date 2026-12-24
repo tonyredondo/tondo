@@ -1,0 +1,170 @@
+// The ordinary writer refuses an order of events that is not JSON, and a
+// document that is not whole when it finishes.
+import std.console
+import std.io
+import std.json
+import std.serialization
+
+fn events(out: json.Writer, order: Int) {
+    match order {
+        0 => {
+            out.beginObject()
+            out.key("x")
+            out.endObject()
+        }
+        1 => {
+            out.int(1)
+            out.int(2)
+        }
+        2 => {
+            out.beginArray()
+            out.endObject()
+        }
+        3 => {
+            out.beginObject()
+            out.string("no key")
+            out.endObject()
+        }
+        4 => {
+            out.beginObject()
+            out.key("a")
+            out.key("b")
+            out.int(1)
+            out.endObject()
+        }
+        5 => {
+            out.beginArray()
+            out.key("a")
+            out.endArray()
+        }
+        6 => out.endArray()
+        7 => out.key("x")
+        _ => {
+            // What follows an error does not hide it.
+            out.endObject()
+            out.beginArray()
+            out.endArray()
+        }
+    }
+}
+
+// Each writes its events short of a whole value.
+type Half = {
+    n: Int
+}
+
+impl serialization.Encode for Half {
+    fn encode[S: serialization.Sink](self, out: S) {
+        out.beginMap(1)
+        out.key("n")
+    }
+}
+
+type Nothing = {
+    n: Int
+}
+
+impl serialization.Encode for Nothing {
+    fn encode[S: serialization.Sink](self, _: S) {}
+}
+
+fn said[T: Display](result: T ! json.JsonError): String {
+    match result {
+        ok(value) => "ok `{value}`"
+        err(error) => "{error.kind}: {error.message}"
+    }
+}
+
+fn passed(result: !json.JsonError): String {
+    match result {
+        ok(_) => "ok"
+        err(error) => "{error.kind}: {error.message}"
+    }
+}
+
+fn main() {
+    for order in 0..9 {
+        let out = json.writer()
+        events(out, order)
+        let whole = said(out.finish())
+        let buffer = io.Buffer()
+        let stream = json.writerTo(buffer.writer())
+        events(stream, order)
+        assert(passed(stream.flush()) == whole)
+        assert(buffer.length() == 0)
+        console.println("{order}: {whole}")
+    }
+
+    console.println("empty: {said(json.writer().finish())}")
+    let open = json.writer()
+    open.beginArray()
+    open.int(1)
+    console.println("open: {said(open.finish())}")
+
+    // A flush passes on a document half written, and another may follow a
+    // whole one.
+    let buffer = io.Buffer()
+    let stream = json.writerTo(buffer.writer())
+    stream.beginArray()
+    stream.int(1)
+    console.println("half: {passed(stream.flush())} {buffer.length()}")
+    stream.int(2)
+    stream.endArray()
+    console.println("whole: {passed(stream.flush())} {buffer.length()}")
+    stream.beginObject()
+    stream.endObject()
+    console.println("another: {said(stream.finish())}")
+    // What the stream took stays.
+    stream.endObject()
+    console.println("then: {passed(stream.flush())}")
+    console.println(String.fromBytes(buffer.bytes()).expect("it is UTF-8"))
+
+    // Without a stream the text stays for `finish`, which may be followed by
+    // another document too.
+    let kept = json.writer()
+    kept.beginArray()
+    kept.int(1)
+    console.println("kept: {passed(kept.flush())}")
+    kept.int(2)
+    kept.endArray()
+    console.println("kept: {said(kept.finish())}")
+    kept.bool(true)
+    console.println("kept: {said(kept.finish())}")
+
+    console.println("encode: {said(json.encode(Half { n: 1 }))}")
+    console.println("encode: {said(json.encode(Nothing { n: 1 }))}")
+    console.println("encodeTo: {passed(json.encodeTo(Half { n: 1 }, io.Buffer().writer()))}")
+    // Only canonical JSON looks for a name written twice.
+    let twice = json.writer()
+    twice.beginObject()
+    for n in 0..2 {
+        twice.key("n")
+        twice.int(n)
+    }
+    twice.endObject()
+    console.println("twice: {said(twice.finish())}")
+}
+
+// expect-stdout: 0: Syntax: write a value after the JSON object key
+// expect-stdout: 1: Syntax: write only one top-level JSON value
+// expect-stdout: 2: Syntax: close the JSON container with its matching end
+// expect-stdout: 3: Syntax: write a JSON object key before its value
+// expect-stdout: 4: Syntax: write a value before the next JSON object key
+// expect-stdout: 5: Syntax: write a JSON key only inside an object
+// expect-stdout: 6: Syntax: start a JSON object or array before closing it
+// expect-stdout: 7: Syntax: write a JSON key only inside an object
+// expect-stdout: 8: Syntax: start a JSON object or array before closing it
+// expect-stdout: empty: Syntax: write one complete JSON value before finishing
+// expect-stdout: open: Syntax: write one complete JSON value before finishing
+// expect-stdout: half: ok 2
+// expect-stdout: whole: ok 5
+// expect-stdout: another: ok ``
+// expect-stdout: then: Syntax: start a JSON object or array before closing it
+// expect-stdout: [1,2]{}
+// expect-stdout: kept: ok
+// expect-stdout: kept: ok `[1,2]`
+// expect-stdout: kept: ok `true`
+// expect-stdout: encode: Syntax: write one complete JSON value before finishing
+// expect-stdout: encode: Syntax: write one complete JSON value before finishing
+// expect-stdout: encodeTo: Syntax: write one complete JSON value before finishing
+// expect-stdout: twice: ok `{"n":0,"n":1}`

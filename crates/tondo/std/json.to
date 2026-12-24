@@ -576,7 +576,9 @@ fn Reader.error(self, kind: ErrorKind): JsonError {
 // Writing
 // ---------------------------------------------------------------------------
 
-/// A JSON document written value by value.
+/// A JSON document written value by value. What is written out of the order
+/// of JSON, as a value without its key in an object, is an error that
+/// `finish` or `flush` gives.
 ///
 /// ```tondo
 /// import std.console
@@ -639,7 +641,8 @@ pub fn Writer.string(self, value: String) {
     self.native.string(value)
 }
 
-/// Writes the key of the next member of the object being written.
+/// Writes the key of the next member of the object being written. Only
+/// canonical JSON looks for a name written twice.
 pub fn Writer.key(self, name: String) {
     self.native.key(name)
 }
@@ -676,18 +679,23 @@ pub fn writerTo(
     Writer { native: jsonnative.streamWriter(stream, pretty, canonical, htmlSafe) }
 }
 
-/// The document or the first encoding error. A stream writer gives an
-/// empty string on success. Use `flush` to end it.
+/// The document, or the first error of what was written: one that is empty
+/// or not whole, or whose values, keys and ends do not come in the order of
+/// JSON, gives `ErrorKind.Syntax`. A stream's writer passes on what is
+/// pending and gives an empty string.
 pub fn Writer.finish(self): String ! JsonError {
-    let text = self.native.finish()
+    let text = self.native.finish(true)
     self.checkWritten()?
     text
 }
 
-/// Delivers what is pending and reports the first encoding or stream error.
-/// In canonical mode the whole document is checked before any bytes are sent.
+/// Passes on to the stream what is pending, though the document is half
+/// written, and reports the first error, of what was written or of the
+/// stream, which keeps what it already took. After a whole document another
+/// may start. In canonical mode the document must be whole, and is checked
+/// before any bytes are sent. Without a stream the text stays for `finish`.
 pub fn Writer.flush(self): !JsonError {
-    _ = self.native.finish()
+    _ = self.native.finish(false)
     self.checkWritten()?
 }
 
@@ -858,7 +866,8 @@ impl serialization.Sink for Writer {
 // Encoding and decoding
 // ---------------------------------------------------------------------------
 
-/// The JSON text of a value, as `writer` writes it. Canonical encoding
+/// The JSON text of a value, as `writer` writes it. An `Encode` that writes
+/// its events in an order that is not JSON gives `Syntax`. Canonical encoding
 /// reports a repeated name as `Syntax` and an unsupported number as `Range`.
 pub fn encode[T: serialization.Encode](
     value: T,
@@ -866,16 +875,13 @@ pub fn encode[T: serialization.Encode](
     canonical: Bool = false,
     htmlSafe: Bool = false,
 ): String ! JsonError {
-    if not canonical {
-        return encodeText(value, pretty, htmlSafe)
-    }
-    let out = writer(canonical: true)
+    let out = writer(pretty, canonical, htmlSafe)
     value.encode(out)
     out.finish()?
 }
 
-// Snapshots and Display use ordinary JSON text. There is no stream
-// and no canonical validation on this path.
+// Snapshots and Display use ordinary JSON text, whatever `finish` would say
+// of it: there is no stream and no canonical validation on this path.
 fn encodeText[T: serialization.Encode](
     value: T,
     pretty: Bool = false,
@@ -883,7 +889,7 @@ fn encodeText[T: serialization.Encode](
 ): String {
     let out = writer(pretty, false, htmlSafe)
     value.encode(out)
-    out.native.finish()
+    out.native.finish(true)
 }
 
 /// A value of `T` from JSON text, which must hold exactly one value.
@@ -1020,7 +1026,8 @@ pub fn decodeFrom[T: serialization.Decode](
 }
 
 /// Writes the JSON text of a value to a stream. Canonical output is
-/// validated before writing. A stream failure gives `ErrorKind.Io`.
+/// validated before writing. A stream failure gives `ErrorKind.Io`, and an
+/// `Encode` that writes its events in an order that is not JSON `Syntax`.
 pub fn encodeTo[T: serialization.Encode](
     value: T,
     stream: jsonio.Writer,
@@ -1030,7 +1037,7 @@ pub fn encodeTo[T: serialization.Encode](
 ): !JsonError {
     let out = writerTo(stream, pretty, canonical, htmlSafe)
     value.encode(out)
-    out.flush()?
+    _ = out.finish()?
 }
 
 /// JSON text kept as it is, validated: a member whose content another part

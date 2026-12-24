@@ -18028,3 +18028,38 @@ connection, the `Host` of its target and the length of the body, which is
 the one it came with or that of the bytes given on: a `Content-Length`
 changed by a middleware cut a body that was still arriving. Cookies sent in
 several headers, as HTTP/2 does, go on in one, joined by `; `.
+
+## A JSON writer refuses an order that is not JSON
+
+Decision 499. The ordinary writer wrote its events as they came: a key with
+no value gave `{"x":}`, two integers `12`, and an array closed as an object
+`[}`, all with success. The canonical one already refused them, as it builds
+the document before it writes it. Both now give the same `Syntax` errors, in
+`finish` or `flush`, as the methods that write give nothing. An `Encode` of
+the program's own that writes its events out of order fails in `encode` and
+`encodeTo` for the same reason, and a document left half written, or never
+begun, fails in `finish`. `protobuf.toJson` gives it as its `ProtobufError`.
+`Reply.json`, `Body.json` and a value in a template's script have no error to
+give, and panic: such an `Encode` is a fault of the program, which they sent
+on as a text that no reader takes.
+
+`flush` passes on a document half written, which is what a stream that shows
+something as it grows needs, and after a whole one another may start, so a
+stream of documents one after another, each flushed, is still written with
+one writer. Nothing goes between them: `1` and then `1` read as `11`, unless
+the program parts them. Two with no `flush` between them are refused:
+nothing says that the second was meant. A writer with no stream has nowhere to pass its text
+on, so its `flush` leaves it for `finish`, which gave the end of the
+document alone.
+
+A name written twice is not looked for: only canonical JSON forbids it by
+its own rule, and finding one keeps every name of every open object. The
+text of a `json.Raw` and the digits of a `Number` are taken as they are, as
+their types have checked them. `Display` of a `Value` and a snapshot go on
+as before, since they have no error to give.
+
+What it costs is a look at the container open before each event, in
+instructions: 10 more on the 195 of a value in an array, 12 on the 130 of a
+bracket, and 5 fewer on the 242 of a member. The benchmarks that encode a
+hundred structs and a mebibyte run 0.7% and 1.0% more, and those that read
+the same.

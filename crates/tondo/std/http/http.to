@@ -114,7 +114,9 @@ pub fn Body.bytes(bytes: Array[Byte], contentType: String = "application/octet-s
     Body { content: Content.Data(bytes, contentType) }
 }
 
-/// The value as JSON (`std.json`).
+/// The value as JSON (`std.json`). An `Encode` of the program's own that
+/// writes its events in an order that is not JSON panics, where `json.encode`
+/// gives an error.
 pub fn Body.json[T: __serialization.Encode](value: T): Body {
     Body {
         content: Content.Data(

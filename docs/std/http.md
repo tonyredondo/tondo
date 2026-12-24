@@ -474,7 +474,9 @@ A body of bytes, sent with its content type.
 pub fn Body.json[T: serialization.Encode](value: T): Body
 ```
 
-The value as JSON (`std.json`).
+The value as JSON (`std.json`). An `Encode` of the program's own that
+writes its events in an order that is not JSON panics, where `json.encode`
+gives an error.
 
 #### Body.form
 
@@ -1923,7 +1925,9 @@ A reply of HTML, as `text/html; charset=utf-8`.
 pub fn Reply.json[T: serialization.Encode](value: T, status: Int = 200): Reply
 ```
 
-The value as JSON (`std.json`).
+The value as JSON (`std.json`). An `Encode` of the program's own that
+writes its events in an order that is not JSON panics, where `json.encode`
+gives an error.
 
 #### Reply.bytes
 

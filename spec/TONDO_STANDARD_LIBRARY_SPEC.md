@@ -3993,9 +3993,19 @@ Lectura y escritura por eventos:
 - `finish` y `flush` dan el primer error de codificación o escritura como
   `JsonError`. Un fallo del stream tiene clase `Io`. Con `canonical` se valida
   el documento antes de entregarlo al stream.
+- Un `Writer` solo escribe JSON bien formado. Un valor sin su clave en un
+  objeto, una clave fuera de un objeto, dos claves seguidas, un cierre que no
+  corresponde o un segundo valor en la raíz dan un `JsonError` de clase
+  `Syntax` en `finish` o `flush`; lo que un stream ya recibió no se retira.
+  `finish` rechaza también un documento vacío o a medias. `flush` entrega lo
+  escrito aunque el documento esté a medias, salvo con `canonical`, y tras un
+  documento completo puede empezar otro. Fuera de `canonical` no se buscan
+  nombres repetidos.
+- `encode` y `encodeTo` dan ese mismo error cuando un `Encode` escribe sus
+  eventos en un orden que no es JSON.
 - `readerFrom` lee un stream de `std.io` a medida que el documento lo necesita, y
-  `writerTo` le entrega la salida a medida que crece; `flush` termina el
-  documento y devuelve los fallos de escritura. Solo la parte en curso del
+  `writerTo` le entrega la salida a medida que crece; `flush` entrega lo
+  pendiente y devuelve los fallos de escritura. Solo la parte en curso del
   documento está en memoria, salvo con `canonical`, que ordena las claves al
   final. `decodeFrom` y `encodeTo` son `decode` y `encode` sobre ellos.
 - `parseAll` y `decodeAll` leen un texto con varios valores seguidos, con

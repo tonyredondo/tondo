@@ -66,7 +66,9 @@ pub fn Reply.html(html: String, status: Int = 200): Reply {
     }
 }
 
-/// The value as JSON (`std.json`).
+/// The value as JSON (`std.json`). An `Encode` of the program's own that
+/// writes its events in an order that is not JSON panics, where `json.encode`
+/// gives an error.
 pub fn Reply.json[T: __serialization.Encode](value: T, status: Int = 200): Reply {
     Reply {
         code: status

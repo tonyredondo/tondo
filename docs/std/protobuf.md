@@ -147,7 +147,9 @@ pub fn toJson[T: Message](message: T, protoNames: Bool = false): String ! Protob
 The message as proto3's mapping to JSON writes it: fields by their
 names in lowerCamel, or with `protoNames` as the `.proto` writes them;
 fields with their default values left out; 64-bit integers as text,
-bytes in Base64 and enum values by name.
+bytes in Base64 and enum values by name. A `writeJson` of the program's
+own whose keys, values and ends do not come in the order of JSON fails
+with `ErrorKind.Syntax`.
 
 #### fromJson
 
