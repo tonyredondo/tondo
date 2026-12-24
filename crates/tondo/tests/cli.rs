@@ -1947,7 +1947,7 @@ fn compares_with_another_compiler() {
 /// A comparison of two compilers says which of them refuses the code, and
 /// why: this one, the other, or both for a library with no `main`, whose
 /// tests are what there is to read. A benchmark's is told before anything
-/// is measured with this one.
+/// is measured with this one, and what the other wrote itself only once.
 #[test]
 fn says_which_compiler_refuses_the_code() {
     let program =
@@ -1956,7 +1956,15 @@ fn says_which_compiler_refuses_the_code() {
     let manifest = b"[package]\nname = \"app\"\nversion = \"0.1.0\"\n";
     let library = "pub fn half(n: Int): Int {\n    n / 2\n}\n";
     let test = "import std.testing\n\ntest halves {\n    testing.bench(\"half\", () => half(4))\n}\n";
-    let files: [(&str, &[u8]); 9] = [
+    // As a library for C, which publishes a function; one does not (E1807).
+    let published = library.replace("pub fn", "pub extern fn");
+    let files: [(&str, &[u8]); 15] = [
+        ("goodc/tondo.toml", manifest),
+        ("goodc/src/app.to", published.as_bytes()),
+        ("goodc/src/app_test.to", test.as_bytes()),
+        ("badc/tondo.toml", manifest),
+        ("badc/src/app.to", library.as_bytes()),
+        ("badc/src/app_test.to", test.as_bytes()),
         ("good.to", good.as_bytes()),
         ("bad.to", bad.as_bytes()),
         ("half.to", library.as_bytes()),
@@ -1993,18 +2001,30 @@ fn says_which_compiler_refuses_the_code() {
             assert!(told["message"].as_str().unwrap().contains(refused), "{told}");
         }
         // A library on its own, compared or not.
-        let help = "a library has no `main`: for a project, --tests reads the code its tests run";
+        let help = "for a project, `--tests` reads the code its tests run, as a library's";
         let (_, stderr, status) = tondo(&dir, &[command, &["half.to", "--compiler", other]].concat());
         assert!(status == 3 && stderr.contains("error[E1806]") && stderr.contains(help), "{stderr}");
         let (_, stderr, status) = tondo(&dir, &[command, &["half.to"]].concat());
         assert!(status == 1 && stderr.contains("error[E1806]") && stderr.contains(help), "{stderr}");
+        let (told, _) = json(&dir, &[command, &["half.to", "--json"]].concat());
+        assert!(told["diagnostics"][0]["message"].as_str().unwrap().contains(help), "{told}");
     }
-    for (project, refused, asked) in [("badlib", this, false), ("goodlib", &theirs, true)] {
-        let (_, stderr, status) = tondo(&dir, &["test", project, "--bench", "--compiler", other]);
+    let above = theirs.replace("\nerror[", " its diagnostics are above");
+    let bench =
+        |project, more: &[&str]| tondo(&dir, &[&["test", project, "--bench", "--compiler", other][..], more].concat());
+    for (project, more, refused, asked, wrong) in [
+        ("badlib", &[][..], this, false, "badlib/src/app_test.to:2:"),
+        ("goodlib", &[], &above, true, "badlib/src/app_test.to:2:"),
+        ("badc", &["--library"], this, false, "error[E1807]"),
+        ("goodc", &["--library"], &above, true, "error[E1807]"),
+    ] {
+        let (_, stderr, status) = bench(project, more);
         assert_eq!(status, 3, "{stderr}");
-        assert!(stderr.contains(refused) && stderr.contains("badlib/src/app_test.to:2:"), "{stderr}");
+        assert!(stderr.contains(refused) && stderr.matches(wrong).count() == 1, "{stderr}");
         assert_eq!(stderr.contains("measuring the benchmarks"), asked, "{stderr}");
     }
+    let (told, _) = json(&dir, &["test", "goodlib", "--bench", "--compiler", other, "--json"]);
+    assert!(told["message"].as_str().unwrap().contains(&theirs), "{told}");
 }
 
 /// A call of the library that stays a call says what the places in the
@@ -2555,6 +2575,19 @@ fn what_a_release_build_makes_differently_since_a_revision() {
     let (said, _, _) = tondo(&dir, &["optimizations", "main.to", "--against", "HEAD", "--kind", "call"]);
     assert!(said.starts_with("only in HEAD ("), "{said}");
     assert!(said.contains("\n  main.to:3:16: `quarter(0 - value)` stays a call of `quarter`"), "{said}");
+    // A revision that does not compile is told with the names given.
+    std::fs::write(dir.join("main.to"), "fn main() {\n    let one: Int = \"1\"\n}\n").unwrap();
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qam", "wrong"]);
+    std::fs::write(dir.join("main.to"), fast).unwrap();
+    for command in [&["optimizations", "main.to"][..], &["asm", "main.to", "--all"]] {
+        let (_, stderr, status) = tondo(&dir, &[command, &["--against", "HEAD"]].concat());
+        assert_eq!(status, 3, "{stderr}");
+        assert!(
+            stderr.contains("the code of HEAD does not compile, so there is nothing to compare:\nerror["),
+            "{stderr}"
+        );
+        assert!(stderr.contains("\n --> main.to:2:"), "{stderr}");
+    }
     let (_, stderr, status) = tondo(&dir, &["optimizations", "main.to", "--against", "nowhere"]);
     assert_eq!(status, 3, "{stderr}");
     assert!(stderr.contains("git knows no revision nowhere"), "{stderr}");

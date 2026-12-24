@@ -1066,8 +1066,11 @@ fn compiler_baseline(
         .status()
         .map_err(|e| format!("cannot run {}: {e}", executable.display()))?;
     if !saved.is_file() {
-        if let Some(why) = driver::tests_refused(path, &executable) {
-            return Err(why);
+        if let Some(why) = driver::tests_refused(path, library, &executable) {
+            // Whoever reads the errors has its diagnostics already, as that
+            // `tondo` wrote them itself.
+            let refused = why.lines().next().unwrap_or_default();
+            return Err(if rest_json(args) { why } else { format!("{refused} its diagnostics are above") });
         }
         return Err(format!("the tondo of {reference} measured nothing (it ended with {ran}): run it to see why"));
     }
@@ -2444,8 +2447,7 @@ fn optimizations_command(args: &[OsString]) -> Result<ExitCode, String> {
             let diagnostics = analysis.diags.json(&analysis.sources, &analysis.source_id);
             print_json("optimizations", false, serde_json::json!({ "diagnostics": diagnostics }));
         } else {
-            let said = shown_text(&analysis, Shown::Human);
-            eprint!("{said}{}", driver::tests_help(&said));
+            show(&analysis, Shown::Human);
         }
         return Ok(ExitCode::FAILURE);
     }
@@ -2712,8 +2714,7 @@ fn asm_command(args: &[OsString]) -> Result<ExitCode, String> {
             let diagnostics = analysis.diags.json(&analysis.sources, &analysis.source_id);
             print_json("asm", false, serde_json::json!({ "diagnostics": diagnostics }));
         } else {
-            let said = shown_text(&analysis, Shown::Human);
-            eprint!("{said}{}", driver::tests_help(&said));
+            show(&analysis, Shown::Human);
         }
         return Ok(ExitCode::FAILURE);
     }

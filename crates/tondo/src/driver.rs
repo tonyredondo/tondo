@@ -681,20 +681,25 @@ pub fn library_name(path: &Path) -> Result<String, String> {
     Ok(stem.to_string_lossy().into_owned())
 }
 
+/// The program at `path`, or, with `tests`, its tests as `tondo test`
+/// builds them, as `tondo optimizations` and `tondo asm` read them, whose
+/// code a library, which has no `main`, gives with `--tests`.
+pub fn analyzed(path: &Path, tests: bool) -> Result<Analysis, String> {
+    if tests {
+        return analyze_tests(path, false);
+    }
+    let mut analysis = analyze(path)?;
+    for missing in analysis.diags.list.iter_mut().filter(|d| d.code == Some("E1806")) {
+        missing.message.push_str("; for a project, `--tests` reads the code its tests run, as a library's");
+    }
+    Ok(analysis)
+}
+
 /// Reads, parses and checks the test build of a project (testing 5): its
 /// sources, its unit test companions and its integration test roots. The
 /// sources are checked first on their own, as a library for C or with no
 /// need of `main` (testing 6.3), so tests cannot make code that is wrong
 /// without them build.
-/// The program at `path`, or, with `tests`, its tests as `tondo test`
-/// builds them, as `tondo optimizations` and `tondo asm` read them.
-pub fn analyzed(path: &Path, tests: bool) -> Result<Analysis, String> {
-    match tests {
-        true => analyze_tests(path, false),
-        false => analyze(path),
-    }
-}
-
 pub fn analyze_tests(path: &Path, library: bool) -> Result<Analysis, String> {
     if !path.is_dir() {
         return Err(format!("{} is not a project: `tondo test` runs the tests of a project directory", path.display()));
@@ -2210,7 +2215,7 @@ pub fn optimizations_against(
     let now = side(analyzed(path, tests)?, "the code as it is does not compile")?;
     let now = optimizations(&now, function, kind, None)?;
     let (commit, dir) = revision(path, reference)?;
-    let then = side(analyzed(&dir, tests)?, &format!("the code of {reference} does not compile"))?;
+    let then = side(analyzed(&dir, tests)?, &revision_refused(reference)).map_err(|why| as_given(&why, &dir, path))?;
     // A file on its own is named as given, the revision's in the cache.
     let (cached, given) = (dir.display().to_string(), path.display().to_string());
     let mut then = optimizations(&then, function, kind, None)?;
@@ -2258,17 +2263,25 @@ fn side(analysis: Analysis, refused: &str) -> Result<Analysis, String> {
     }
 }
 
-fn nothing_to_compare(refused: &str, said: &str) -> String {
-    format!("{refused}, so there is nothing to compare:\n{said}{}", tests_help(said)).trim_end().to_string()
+fn revision_refused(reference: &str) -> String {
+    format!("the code of {reference} does not compile")
 }
 
-/// What `asm` and `optimizations` add to diagnostics that ask for a `main`,
-/// which a library has not.
-pub fn tests_help(said: &str) -> &'static str {
-    match said.contains("[E1806]") {
-        true => "a library has no `main`: for a project, --tests reads the code its tests run\n",
-        false => "",
+/// What is said of a revision's code, whose files are in the cache at
+/// `dir`, with the names the files at `path` have.
+fn as_given(said: &str, dir: &Path, path: &Path) -> String {
+    let within = |path: &Path| match path.display().to_string().trim_end_matches('/') {
+        "." => String::new(),
+        path => format!("{path}/"),
+    };
+    match path.is_dir() {
+        true => said.replace(&within(dir), &within(path)),
+        false => said.replace(&dir.display().to_string(), &path.display().to_string()),
     }
+}
+
+fn nothing_to_compare(refused: &str, said: &str) -> String {
+    format!("{refused}, so there is nothing to compare:\n{said}").trim_end().to_string()
 }
 
 /// Whether the tests of the code at `path` compile, before another `tondo`
@@ -2277,12 +2290,16 @@ pub fn tests_compile(path: &Path, library: bool) -> Result<(), String> {
     side(analyze_tests(path, library)?, NOT_WITH_THIS).map(|_| ())
 }
 
-/// Why the tests of the code at `path` do not compile with the `tondo` at
-/// `compiler`, or None when that is not what stopped it.
-pub fn tests_refused(path: &Path, compiler: &Path) -> Option<String> {
-    let mut command = std::process::Command::new(compiler);
-    command.arg("optimizations").arg(path).arg("--tests");
-    told(command, compiler).err().filter(|why| why.starts_with("the code does not compile"))
+/// Why the tests of the code at `path`, those of a library for C when
+/// `library`, do not compile with the `tondo` at `compiler`, or None when
+/// that is not what stopped it.
+pub fn tests_refused(path: &Path, library: bool, compiler: &Path) -> Option<String> {
+    let asked = [("check", "--library"), ("optimizations", "--tests")];
+    asked[if library { 0 } else { 1 }..].iter().find_map(|(command, flag)| {
+        let mut asking = std::process::Command::new(compiler);
+        asking.arg(command).arg(path).arg(flag);
+        told(asking, compiler).err().filter(|why| why.starts_with("the code does not compile"))
+    })
 }
 
 /// What the `tondo` at `compiler` answers to `command`, an `asm` or an
@@ -2915,7 +2932,8 @@ pub fn assembly_against(
 ) -> Result<(String, Comparison), String> {
     let now = compiled_assembly(path, function, "the code as it is does not compile", tests)?;
     let (commit, dir) = revision(path, reference)?;
-    let then = compiled_assembly(&dir, function, &format!("the code of {reference} does not compile"), tests)?;
+    let then = compiled_assembly(&dir, function, &revision_refused(reference), tests)
+        .map_err(|why| as_given(&why, &dir, path))?;
     Ok((commit, compared(&then, &now, function.is_none(), None)))
 }
 
