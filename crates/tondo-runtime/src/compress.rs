@@ -291,6 +291,9 @@ impl Host for Packing {
 
 /// A reader that decompresses another.
 enum Unpacking {
+    /// gzip that nobody read yet: its decoder reads the header as it is
+    /// made, which would wait for the source where the reader is made.
+    Unread(Option<Source>),
     Gzip(Box<MultiGzDecoder<Source>>),
     /// The frame being read, or the source between frames, and whether a
     /// frame came.
@@ -335,7 +338,13 @@ impl Read for Ahead {
 
 impl Host for Unpacking {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if let Unpacking::Unread(source) = self
+            && let Some(source) = source.take()
+        {
+            *self = Unpacking::Gzip(Box::new(MultiGzDecoder::new(source)));
+        }
         match self {
+            Unpacking::Unread(_) => Ok(0),
             Unpacking::Gzip(decoder) => {
                 let read = decoder.read(buffer);
                 reading(&mut decoder.get_mut().failed, read)
@@ -390,7 +399,7 @@ pub unsafe extern "C" fn tondo_rt_pack_writer(to: *mut StreamObject, zstd: u8, c
 pub unsafe extern "C" fn tondo_rt_unpack_reader(from: *mut StreamObject, zstd: u8) -> *mut StreamObject {
     let source = Source { inner: Inner(retain(from)), failed: None };
     let host = match zstd {
-        0 => Unpacking::Gzip(Box::new(MultiGzDecoder::new(source))),
+        0 => Unpacking::Unread(Some(source)),
         _ => Unpacking::Zstd(Some(ZstdFrames::Between(Ahead { source, peeked: None })), false),
     };
     stream(Box::new(host), Mode::Long, false)

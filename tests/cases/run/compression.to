@@ -43,6 +43,12 @@ fn main() {
     zout.write("zstd stream")?
     zout.close()?
     console.println("zstd stream {zstd.reader(zbuffer.reader()).readText()?}")
+    // Made before anything came, which only the first read waits for.
+    let (sent, piped) = io.pipe()
+    let waiting = gzip.reader(piped)
+    sent.writeBytes(small)?
+    sent.close()?
+    console.println("gzip pipe {waiting.readBytes()? == data}")
     match gzip.reader(io.reader("not gzip")).readText() {
         ok(_) => console.println("unexpected"),
         err(error) => console.println("gzip stream: {error}"),
@@ -60,4 +66,5 @@ fn main() {
 // expect-stdout: zstd: the data is not Zstandard, is cut short or its checksum does not match
 // expect-stdout: gzip stream [first, second]
 // expect-stdout: zstd stream zstd stream
+// expect-stdout: gzip pipe true
 // expect-stdout: gzip stream: invalid data
