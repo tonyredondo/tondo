@@ -16686,9 +16686,9 @@ change.
 - `job.detach()` is enough to say that a failure is meant to be lost.
 - A generic body that drops a `T`, or a `Join`, an array or a tuple of it, is
   `E1303` where it is written, whatever its uses give it.
-- A map and a deque of results are refused as an array of them is. A record
-  or an enum that holds them is dropped as any value: it has a name, and may
-  be the history of what failed, or what a method gives to go on with.
+- A map, a set and a deque of results are refused as an array of them is. A
+  record or an enum that holds them is dropped as any value: it has a name,
+  and may be the history of what failed, or what a method gives to go on with.
 - `let _ = spawn f()` warns as `_ = spawn f()` does (`W1026`).
 
 The generic rule could have been carried to each use instead, refusing
@@ -16725,8 +16725,13 @@ An arrow's body is one expression, so `_ =` does not parse there: what an
 error says of a value that an arrow drops, and its repair, write the block,
 `(n) { _ = f(n) }`.
 
-A set of results, and a `Group` never waited for whose tasks may fail, still
-lose their failures without a word.
+A `Group` of tasks that may fail is a third way to hold them, so it counts as
+a `Join` (decision 508): dropped as a statement it is `E1303`, and never read
+it warns whatever its name. The advice for it was `_`, which waits at once,
+or `_group`, which hides the failures; it is now to wait for them where they
+should end. A group read in part, by one `next()` or a loop that ends early,
+says nothing: stopping at the first answer is right code. One that is only
+added to still loses its failures without a word, as an array of tasks does.
 
 ## Only what prints waits for the reader of the output
 

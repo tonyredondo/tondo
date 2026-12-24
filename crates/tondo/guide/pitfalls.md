@@ -219,8 +219,8 @@ fn main() {
 }
 ```
 
-The same holds for an array, a map, a deque, a tuple or an option of results,
-and for an arm of `select` whose operation may fail: name what it gives, or
+The same holds for an array, a map, a set, a deque, a tuple or an option of
+results, for a `Group` of tasks that can fail, and for an arm of `select` whose operation may fail: name what it gives, or
 write `let _ = job.wait() => ...`.
 
 A generic body cannot drop a `T` either, since it may be a result where the

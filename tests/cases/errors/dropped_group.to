@@ -1,0 +1,87 @@
+// A `Group` of tasks that may fail counts as their `Join`: a statement cannot
+// drop it, and never read it warns whatever its name, with advice that keeps
+// the failures. A set of results is as a map of them (11.9). A group read in
+// part, cancelled or dropped with `_ =` says nothing, nor does one of tasks
+// that cannot fail.
+
+fn save(n: Int): Int ! String {
+    if n == 0 {
+        fail "nothing to save"
+    }
+    n
+}
+
+fn started(): Group[Int ! String] {
+    var group = Group[Int ! String]()
+    group.add(spawn save(0))
+    group
+}
+
+fn sure(): Group[Int] {
+    var group = Group[Int]()
+    group.add(spawn 1.max(2))
+    group
+}
+
+fn saved(): Set[Int ! String] {
+    var out = Set[Int ! String]()
+    _ = out.insert(save(0))
+    out
+}
+
+fn drops() {
+    started()
+    [started()]
+    saved()
+}
+
+fn dropsOne[T](made: fn(): Group[T]) {
+    made()
+}
+
+fn unread() {
+    let group = started()
+    let _group = started()
+    let _groups = [started()]
+}
+
+fn unreadOne[T](made: fn(): Group[T]) {
+    let _held = made()
+}
+
+fn advised(): Unit ! String {
+    let group = started()
+    group.waitOrCancel()?
+    let other = started()
+    _ = other.wait()
+}
+
+fn quiet() {
+    _ = started()
+    _ = saved()
+    sure()
+    let _sure = sure()
+    let _saved = saved()
+    var first = started()
+    _ = first.next()
+    let stopped = started()
+    stopped.cancel()
+}
+
+fn main() {
+    drops()
+    dropsOne(started)
+    unread()
+    unreadOne(started)
+    _ = advised()
+    quiet()
+}
+
+// expect-error: E1303 a value of type `Group[Int ! String]` is not used, and it holds results that may be failures
+// expect-error: E1303 a value of type `Array[Group[Int ! String]]` is not used, and it holds results that may be failures
+// expect-error: E1303 a value of type `Set[Int ! String]` is not used, and it holds results that may be failures
+// expect-error: E1303 a value of type `Group[T]` is not used, and it may hold failures where `T` is a result
+// expect-warning: W1002 `group` is never used, so its tasks are waited for when the block ends, and nothing reads their failures: wait for them where they should end, as `group.waitOrCancel()?`, or drop the failures on purpose with `_ = group.wait()`
+// expect-warning: W1002 `_group` is never used, so its tasks are waited for when the block ends, and nothing reads their failures: wait for them where they should end, as `_group.waitOrCancel()?`, or drop the failures on purpose with `_ = _group.wait()`
+// expect-warning: W1002 `_groups` is never used, so its tasks are waited for when the block ends, and nothing reads their failures: wait for each where it should end, or drop the failures on purpose with `_ = _groups`, which waits there
+// expect-warning: W1002 `_held` is never used, so its tasks are waited for when the block ends, and nothing reads their failures where `T` is a result: return `_held.wait()`, or drop the failures on purpose with `_ = _held.wait()`

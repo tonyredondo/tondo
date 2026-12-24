@@ -81,7 +81,7 @@ pub const CODES: &[(&str, &str, &str)] = &[
     (
         "E1303",
         "discarded-result",
-        "A `Result`, or an array, a map, a deque, a tuple, an option or a `Join` that holds results, is dropped as a statement, unused and without `_ =`, as is in a generic function a value of a type parameter that may be one; or an arm of `select` whose operation may fail has no pattern; or a `spawn detached` of a call that can fail is written without `_ =`.",
+        "A `Result`, or an array, a map, a set, a deque, a tuple, an option, a `Join` or a `Group` that holds results, is dropped as a statement, unused and without `_ =`, as is in a generic function a value of a type parameter that may be one; or an arm of `select` whose operation may fail has no pattern; or a `spawn detached` of a call that can fail is written without `_ =`.",
     ),
     (
         "E1304",

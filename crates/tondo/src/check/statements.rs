@@ -135,8 +135,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether a binding holds a task that may fail: its `Join`, alone or in
-    /// a collection, a tuple, an option, a result or a union.
+    /// Whether a binding holds a task that may fail: its `Join` or its
+    /// `Group`, alone or in a collection, a tuple, an option, a result or a
+    /// union.
     fn holds_failing_task(&mut self, ty: Ty) -> bool {
         let tasks = self.types.held(ty, |kind| match kind {
             TyKind::Result(value, error) => vec![*value, *error],
@@ -145,7 +146,7 @@ impl<'a> Checker<'a> {
             kind => Self::dropped_with(kind),
         });
         tasks.into_iter().any(|ty| match *self.types.kind(self.types.repr(ty)) {
-            TyKind::Handle(Handle::Join, result) => self.loses_failure(result),
+            TyKind::Handle(Handle::Join | Handle::Group, result) => self.loses_failure(result),
             _ => false,
         })
     }
@@ -158,6 +159,7 @@ impl<'a> Checker<'a> {
         let together = match self.types.kind(ty) {
             TyKind::Array(element) => join(element),
             TyKind::Tuple(items) => items.iter().all(join),
+            TyKind::Handle(Handle::Group, _) => true,
             _ => false,
         };
         let (tasks, failures) = match join(&ty) {
@@ -2431,12 +2433,15 @@ impl<'a> Checker<'a> {
     }
 
     /// The types of what a value of a kind holds, whose failures are dropped
-    /// with it: a task's `Join` too, as nothing else would read its failure.
+    /// with it: a task's `Join` or `Group` too, as nothing else would read
+    /// its failure.
     fn dropped_with(kind: &TyKind) -> Vec<Ty> {
         match kind {
-            TyKind::Array(part) | TyKind::Deque(part) | TyKind::Option(part) | TyKind::Handle(Handle::Join, part) => {
-                vec![*part]
-            }
+            TyKind::Array(part)
+            | TyKind::Deque(part)
+            | TyKind::Set(part)
+            | TyKind::Option(part)
+            | TyKind::Handle(Handle::Join | Handle::Group, part) => vec![*part],
             TyKind::Map(key, value) => vec![*key, *value],
             TyKind::Tuple(items) => items.clone(),
             _ => Vec::new(),
@@ -2457,8 +2462,8 @@ impl<'a> Checker<'a> {
             && self.diags.list.last().is_some_and(|d| d.code == Some("E1306") && d.span == Some(value.span))
     }
 
-    /// The type parameter that a value is, or that a `Join`, an array or a
-    /// tuple of it holds, when a result can be its argument.
+    /// The type parameter that a value is, or that a `Join`, a `Group`, an
+    /// array or a tuple of it holds, when a result can be its argument.
     fn unknown_result(&mut self, ty: Ty) -> Option<Ty> {
         let held = self.types.held(ty, |kind| match kind {
             TyKind::Array(_) | TyKind::Tuple(_) | TyKind::Handle(..) => Self::dropped_with(kind),

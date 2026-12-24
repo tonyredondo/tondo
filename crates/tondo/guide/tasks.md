@@ -93,7 +93,8 @@ to say the failure is dropped on purpose. `_ = spawn f()` is no way out, nor
 is `let _ = spawn f()`: it drops the `Join` at once, so it waits for the task
 right there (`W1026`). `let _job = spawn f()` does not drop the failure
 either, and warns (`W1002`): `_ = job.wait()` does, where the work must be
-done, and `job.detach()`, which lets the task go.
+done, and `job.detach()`, which lets the task go. A `Group` of tasks that can
+fail is as their `Join`: read it, or write `_ = group.wait()`.
 
 ```tondo error E1303
 type Order = {
