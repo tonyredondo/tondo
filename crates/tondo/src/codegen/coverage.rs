@@ -143,12 +143,12 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
             }
             debug.site = index;
             let (site, addresses, alive) = self.debug_place(&debug);
-            // Whether a statement starts here, where a reload may stop the
-            // task: a function without points has nowhere better.
+            // Where a statement starts, a reload may stop the task: a
+            // function without points has nowhere better.
             let points = &self.body.points;
             let begins = points.is_empty() || points.iter().any(|p| p.begins.0 as usize == self.block);
-            let begins = self.e.fb.ins().iconst(types::I8, i64::from(begins));
-            self.probed = self.e.call_rt(Rt::DebugLine, &[site, addresses, alive, begins]);
+            let probe = if begins && self.e.cg.live() { Rt::LiveLine } else { Rt::DebugLine };
+            self.probed = self.e.call_rt(probe, &[site, addresses, alive]);
             self.site_now = Some((site, self.e.cg.site_base() + index as u32));
             if !statement.is_default() {
                 self.e.fb.set_srcloc(statement);
