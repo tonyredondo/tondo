@@ -17195,9 +17195,10 @@ others, which the recording has at the worker's turn.
   output that is left nor for its own lines, which go straight to the error
   output, for longer than a second in which nothing is taken. The thread that
   writes it is the one that reads the signals, and none would be read after.
-  What is left goes in parts of 4,096 bytes, each a step, so a reader that is
-  slow has it all. A write under way of the program's own, as a worker makes of
-  what is printed before it sleeps, tells no step, as the system does not say
+  What is left goes in parts of 4,096 bytes, each a step, so a slow reader has
+  it all if it takes that much each second: a full pipe has room again a page
+  at a time. A write under way of the program's own, as a worker makes of what
+  is printed before it sleeps, tells no step, and nobody asks the system yet
   how much of it was taken: if it takes over a second, the rest of it is lost.
 - A thread that the end of a recorded run stops as it was to print keeps the
   output for good, and says so: that end does not wait for it.
