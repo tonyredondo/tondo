@@ -1068,9 +1068,11 @@ fn compiler_baseline(
     if !saved.is_file() {
         if let Some(why) = driver::tests_refused(path, library, &executable) {
             // Whoever reads the errors has its diagnostics already, as that
-            // `tondo` wrote them itself.
+            // `tondo` wrote them itself, unless it stopped before it read
+            // the code, as at an option that it does not know.
             let refused = why.lines().next().unwrap_or_default();
-            return Err(if rest_json(args) { why } else { format!("{refused} its diagnostics are above") });
+            let written = ran.code() == Some(1) && !rest_json(args);
+            return Err(if written { format!("{refused} its diagnostics are above") } else { why });
         }
         return Err(format!("the tondo of {reference} measured nothing (it ended with {ran}): run it to see why"));
     }

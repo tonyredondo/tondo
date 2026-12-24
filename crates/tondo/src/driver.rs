@@ -690,7 +690,9 @@ pub fn analyzed(path: &Path, tests: bool) -> Result<Analysis, String> {
     }
     let mut analysis = analyze(path)?;
     for missing in analysis.diags.list.iter_mut().filter(|d| d.code == Some("E1806")) {
-        missing.message.push_str("; for a project, `--tests` reads the code its tests run, as a library's");
+        missing.message.push_str(
+            "; for a project, `--tests`, or `tests` through MCP, reads the code its tests run, as a library's",
+        );
     }
     Ok(analysis)
 }

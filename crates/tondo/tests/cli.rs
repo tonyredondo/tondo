@@ -2001,7 +2001,7 @@ fn says_which_compiler_refuses_the_code() {
             assert!(told["message"].as_str().unwrap().contains(refused), "{told}");
         }
         // A library on its own, compared or not.
-        let help = "for a project, `--tests` reads the code its tests run, as a library's";
+        let help = "for a project, `--tests`, or `tests` through MCP, reads the code its tests run, as a library's";
         let (_, stderr, status) = tondo(&dir, &[command, &["half.to", "--compiler", other]].concat());
         assert!(status == 3 && stderr.contains("error[E1806]") && stderr.contains(help), "{stderr}");
         let (_, stderr, status) = tondo(&dir, &[command, &["half.to"]].concat());
@@ -2023,6 +2023,16 @@ fn says_which_compiler_refuses_the_code() {
         assert!(stderr.contains(refused) && stderr.matches(wrong).count() == 1, "{stderr}");
         assert_eq!(stderr.contains("measuring the benchmarks"), asked, "{stderr}");
     }
+    // One that stops before it reads the code wrote none of its errors.
+    let old = dir.join("old-tondo");
+    let refuses = format!(
+        "#!/bin/sh\ncase \"$*\" in *--no-lifetimes*) echo 'unknown option' >&2; exit 2 ;; esac\nexec '{other}' \"$@\"\n"
+    );
+    common::script(&old, &refuses);
+    let asked = ["test", "goodlib", "--bench", "--no-lifetimes", "--compiler", old.to_str().unwrap()];
+    let (_, stderr, status) = tondo(&dir, &asked);
+    assert_eq!(status, 3, "{stderr}");
+    assert!(stderr.contains(&theirs.replace("other-tondo", "old-tondo")) && !stderr.contains("are above"), "{stderr}");
     let (told, _) = json(&dir, &["test", "goodlib", "--bench", "--compiler", other, "--json"]);
     assert!(told["message"].as_str().unwrap().contains(&theirs), "{told}");
 }
