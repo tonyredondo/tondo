@@ -1591,6 +1591,68 @@ fn a_version_that_no_frame_runs_refuses_no_reload() {
     each_reloaded("live_old_version", LOCKS_FIRST, "a 7", &rounds);
 }
 
+/// An interpolation that shows a value inside others, by a `Display` that
+/// reads what the reload converts.
+const SHOWN_INSIDE: &str = r#"import std.console
+
+context Work = {
+    n: Int = 3
+}
+
+type Tag = { id: Int }
+
+impl Display for Tag {
+    fn display(self): String {
+        "tag {Work.n}"
+    }
+}
+
+fn noted() {}
+
+fn serve(tag: Tag) {
+    defer noted()
+    let tags = [tag]
+    let held: Tag? = tag
+    let kept: Result[Tag, Int] = ok(tag)
+    for {
+        let line = console.readLine() ?? break
+        console.println("{line} {tags}")
+    }
+}
+
+fn main() {
+    serve(Tag { id: 1 })
+}
+"#;
+
+/// What shows a collection, an option or a result calls the `Display` of what
+/// it holds: a frame that stays calls it too, with the old code.
+#[test]
+fn a_reload_is_refused_when_a_display_inside_a_value_would_read_what_it_converts() {
+    let shown = [("array", "tags", "[tag 3]"), ("option", "held", "some(tag 3)"), ("result", "kept", "ok(tag 3)")];
+    let display = SHOWN_INSIDE.split("impl").nth(1).unwrap().split("fn noted").next().unwrap();
+    let display = format!("impl{display}");
+    std::thread::scope(|scope| {
+        for (name, held, shown) in shown {
+            let display = &display;
+            scope.spawn(move || {
+                let source = SHOWN_INSIDE.replace("{tags}", &format!("{{{held}}}"));
+                let line = format!("{{line}} {{{held}}}");
+                let edits = [
+                    ("    n: Int = 3\n", "    name: String = \"w\"\n    k: Int = 5\n    n: Int = 3\n"),
+                    ("    defer noted()\n", ""),
+                    (display.as_str(), ""),
+                    (line.as_str(), "{line} {tag.id}"),
+                ];
+                let (done, said, answer) =
+                    reloaded(&format!("live_shown_{name}"), &source, &format!("a {shown}"), &edits);
+                assert!(!done && said.contains("may go on with the old code"), "{name}: {said}");
+                assert_eq!(answer, format!("b {shown}"), "{name}");
+            });
+        }
+    });
+}
+
 /// A context read only once a line says so, and one held by a `with`.
 const CONTEXTS: &str = r#"import std.console
 

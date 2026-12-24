@@ -437,33 +437,18 @@ pub(crate) fn held(types: &crate::types::Types, locals: &[crate::types::Ty], con
     reachable(types, &inner, false).into_iter().map(|id| adt_name(types, crate::types::AdtId(id))).collect()
 }
 
-/// The functions a body calls, by their places in the program, and those it
-/// takes as values: anything may call them, and a closure's is its own.
-pub(crate) fn functions_of(body: &crate::mir::Body) -> (BTreeSet<u32>, BTreeSet<u32>) {
-    let (mut calls, mut values) = (BTreeSet::new(), BTreeSet::new());
-    for statement in body.blocks.iter().flat_map(|block| &block.stmts) {
-        calls.extend(called(statement));
-        if let crate::mir::Statement::Assign(_, rvalue, _) = statement
-            && let crate::mir::Rvalue::FnValue(id) | crate::mir::Rvalue::Callback(id, _) = &**rvalue
-        {
-            values.insert(id.0);
-        }
-    }
-    (calls, values)
-}
-
-/// The function a statement calls, registers as a `defer`, or makes the
-/// body of a task or of a closure.
-fn called(statement: &crate::mir::Statement) -> Option<u32> {
-    use crate::mir::{Rvalue, Statement};
-    match statement {
-        Statement::Assign(_, rvalue, _) => match &**rvalue {
-            Rvalue::Call(crate::hir::Callee::Fn(id), _) | Rvalue::Erase(_, id, _) => Some(id.0),
+/// The functions a body takes as values, by their places in the program:
+/// anything may call them.
+pub(crate) fn taken(body: &crate::mir::Body) -> BTreeSet<u32> {
+    let statements = body.blocks.iter().flat_map(|block| &block.stmts);
+    let taken = statements.filter_map(|statement| match statement {
+        crate::mir::Statement::Assign(_, rvalue, _) => match &**rvalue {
+            crate::mir::Rvalue::FnValue(id) | crate::mir::Rvalue::Callback(id, _) => Some(id.0),
             _ => None,
         },
-        Statement::DeferPush(id, _) => Some(id.0),
         _ => None,
-    }
+    });
+    taken.collect()
 }
 
 /// A call a frame may be in: where it is, the nominal types that the rest of
@@ -474,13 +459,15 @@ type Touched = (crate::source::Span, BTreeSet<String>, BTreeSet<u32>, BTreeSet<u
 /// For each call a frame may be in, by where it is: the nominal types that
 /// the rest of its statement, up to where the next starts, may reach through
 /// values with identity, which a reload converts in place, the functions of
-/// the program that it calls, and the points where the next may start. One
+/// the program that it calls, by `called` of each statement's block and place
+/// there, and the points where the next may start. One
 /// that starts in the middle of a line has no probe, `sited`, for its frame
 /// to move at: it goes on with this one.
 pub(crate) fn touches(
     types: &crate::types::Types,
     body: &crate::mir::Body,
     sited: &dyn Fn(u32) -> bool,
+    called: &dyn Fn(u32, u32) -> BTreeSet<u32>,
 ) -> Vec<Touched> {
     use crate::mir::{Rvalue, Statement, Terminator};
     let reached: Vec<Vec<String>> = body.locals.iter().map(|&ty| held(types, &[ty], true)).collect();
@@ -505,7 +492,7 @@ pub(crate) fn touches(
                 let mut stops = false;
                 // Past one without a probe: its frame does not move there.
                 let mut past = None;
-                for statement in &block.stmts[from..] {
+                for (at, statement) in block.stmts.iter().enumerate().skip(from) {
                     if let Statement::Assign(_, rvalue, _) = statement
                         && let Rvalue::Restart(point) = **rvalue
                     {
@@ -517,7 +504,7 @@ pub(crate) fn touches(
                         break;
                     }
                     reaching(statement, &mut used);
-                    after.extend(called(statement));
+                    after.extend(called(index as u32, at as u32));
                 }
                 next.extend(past.map(|block| (block.0 as usize, 0)));
                 if !stops {

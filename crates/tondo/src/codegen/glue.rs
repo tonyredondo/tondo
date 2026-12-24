@@ -619,6 +619,17 @@ impl Codegen<'_> {
     /// The glue function of `kind` for values of type `ty`, defined later.
     pub(super) fn glue(&mut self, kind: Glue, ty: Ty) -> FuncId {
         let (kind, ty) = glue_key(self.types, kind, ty);
+        let id = self.glue_made(kind, ty);
+        // What shows a value to a debugger is no call of the code's.
+        if let Some(live) = &mut self.live
+            && !matches!(kind, Glue::Show | Glue::ShowRaw | Glue::Secret)
+        {
+            live.called.add(Callable::Glue(id));
+        }
+        id
+    }
+
+    fn glue_made(&mut self, kind: Glue, ty: Ty) -> FuncId {
         if let Some(&id) = self.glue.get(&(kind, ty)) {
             return id;
         }

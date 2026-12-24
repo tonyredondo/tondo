@@ -23,6 +23,9 @@ enum Asked {
     FnValue(FnId),
     MapGlue(Ty),
     ClosureCode(FnId),
+    /// In a live build, the statement what follows is of, and a call.
+    Makes(Option<(u32, u32)>),
+    Calls(FnId),
     Callback(FnId, Ty, bool),
     /// A function of C, whose import depends on those before: the function
     /// is built again in its turn.
@@ -355,6 +358,16 @@ impl<'t> Gen<'t> for Worker<'_, '_, 't> {
             Some(_) => FuncId::from_u32(self.ask(Asked::ClosureCode(body))),
         }
     }
+    fn makes(&mut self, statement: Option<(u32, u32)>) {
+        if self.shared.live.is_some() {
+            self.ask(Asked::Makes(statement));
+        }
+    }
+    fn calls(&mut self, id: FnId) {
+        if self.shared.live.is_some() {
+            self.ask(Asked::Calls(id));
+        }
+    }
     fn c_function(&mut self, _symbol: &str, signature: &ir::Signature) -> (FuncId, bool) {
         self.serial = true;
         (FuncId::from_u32(self.ask(Asked::CFunction(signature.clone()))), true)
@@ -484,6 +497,14 @@ pub(super) fn replay(cg: &mut Codegen, bodies: &[Body], built: &mut Built) {
             Asked::FnValue(id) => Codegen::fn_value(cg, id, &bodies[id.0 as usize]).as_u32(),
             Asked::MapGlue(ty) => Codegen::map_glue(cg, ty).as_u32(),
             Asked::ClosureCode(body) => Codegen::closure_code(cg, body).as_u32(),
+            Asked::Makes(statement) => {
+                Gen::makes(cg, statement);
+                0
+            }
+            Asked::Calls(id) => {
+                Gen::calls(cg, id);
+                0
+            }
             Asked::Callback(target, ty, closure) => Codegen::callback(cg, target, ty, closure).as_u32(),
             Asked::DebugFunction(name, lends, described) => {
                 let described = described

@@ -614,6 +614,7 @@ pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options:
         let body = &bodies[if version { cg.version_body[index] } else { index }];
         cg.current = index;
         cg.building_version = version;
+        cg.made_for(Some(Callable::Function(FnId(index as u32))));
         // The runner that calls the tests is not the program's; a test's
         // suites are, and a debugger shows their frames.
         let runner = !program.tests.is_empty() && program.main.is_some_and(|main| index == main.0 as usize);
@@ -637,6 +638,7 @@ pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options:
         cg.module.clear_context(&mut context);
     }
     cg.building_version = false;
+    cg.made_for(None);
     // What calls a function with a version: the version, where the
     // processor has its level.
     for (index, body) in bodies.iter().enumerate() {
@@ -762,6 +764,7 @@ pub fn compile(program: &Program, bodies: &[Body], sources: &SourceMap, options:
     while let Some((kind, ty, id)) = cg.pending_glue.pop() {
         context.func.signature = cg.glue_signature(kind);
         context.func.name = UserFuncName::user(2, id.as_u32());
+        cg.made_for(Some(Callable::Glue(id)));
         define_glue(&mut cg, kind, ty, &mut context.func, &mut builder_context);
         job(id, &mut context, None, (Vec::new(), Latent::default()), None, 0, 0);
         if asking {
@@ -962,6 +965,7 @@ fn call_body_with<'t, G: Gen<'t> + ?Sized>(
         args.push(state.unwrap_or_else(|| fb.ins().iconst(types::I64, 0)));
     }
     let args = &args[..];
+    cg.calls(id);
     let func = cg.direct(id);
     let Some((table, slot)) = cg.slot_of(id) else {
         let callee = cg.declare_func_in_func(func, fb.func);
@@ -1786,6 +1790,11 @@ trait Gen<'t> {
     fn fn_value(&mut self, id: FnId, body: &Body) -> DataId;
     fn map_glue(&mut self, ty: Ty) -> DataId;
     fn closure_code(&mut self, body: FnId) -> FuncId;
+    /// In a live build, that the code made from here on is of the statement
+    /// at this block and place, or of none; and that it calls a function of
+    /// the program: what the build keeps of what its code calls.
+    fn makes(&mut self, statement: Option<(u32, u32)>);
+    fn calls(&mut self, id: FnId);
     fn c_function(&mut self, symbol: &str, signature: &ir::Signature) -> (FuncId, bool);
     fn callback(&mut self, target: FnId, ty: Ty, closure: bool) -> FuncId;
     fn declare_func_in_func(&mut self, id: FuncId, func: &mut ir::Function) -> ir::FuncRef;
@@ -1966,6 +1975,16 @@ impl<'t> Gen<'t> for Codegen<'t> {
     fn closure_code(&mut self, body: FnId) -> FuncId {
         Codegen::closure_code(self, body)
     }
+    fn makes(&mut self, statement: Option<(u32, u32)>) {
+        if let Some(live) = &mut self.live {
+            live.called.at = statement;
+        }
+    }
+    fn calls(&mut self, id: FnId) {
+        if let Some(live) = &mut self.live {
+            live.called.add(Callable::Function(id));
+        }
+    }
     fn c_function(&mut self, symbol: &str, signature: &ir::Signature) -> (FuncId, bool) {
         Codegen::c_function(self, symbol, signature)
     }
@@ -2066,9 +2085,10 @@ impl Codegen<'_> {
     /// a function that calls the body through its slot, so that a closure
     /// made before a patch runs the patch's body.
     fn closure_code(&mut self, body: FnId) -> FuncId {
-        if self.live.is_none() {
+        let Some(live) = &mut self.live else {
             return self.functions[body.0 as usize];
-        }
+        };
+        live.called.add(Callable::Function(body));
         if let Some(&forward) = self.forwarders.get(&body) {
             return forward;
         }
@@ -4687,6 +4707,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                     self.e.fb.ins().store(flags(), one, region, REGION_GROWS);
                     self.e.growing = true;
                 }
+                self.e.cg.makes(Some(position));
                 self.pass_region = match self.body.region_calls.iter().find(|&&(at, _)| at == position) {
                     Some(&(_, Some(region))) => Some(own(&mut self, region)),
                     Some(&(_, None)) => self.given,
@@ -4700,6 +4721,7 @@ impl<'a, 'b> FnCodegen<'a, 'b> {
                 self.e.region = None;
                 self.e.growing = false;
                 self.pass_region = None;
+                self.e.cg.makes(None);
                 quiet |= self.tried;
             }
             self.unwind_to = None;

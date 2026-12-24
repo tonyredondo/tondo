@@ -39,6 +39,56 @@ pub(super) struct LiveCodegen {
     /// its fields; and a patch's function that registers its contexts.
     pub(super) contexts: Vec<(u32, Vec<u32>)>,
     pub(super) register: Option<FuncId>,
+    pub(super) called: Called,
+}
+
+/// What the code of a build may call: a function of the program, or glue.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Callable {
+    Function(FnId),
+    Glue(FuncId),
+}
+
+/// What the code of each function and of each glue calls, as the code was
+/// made, and of which statement: a reload asks it what old code may run, as
+/// the `Display` that the glue of a collection calls.
+#[derive(Default)]
+pub(super) struct Called {
+    /// Whose code is being made, and the statement, none for what belongs to
+    /// no one of them.
+    of: Option<Callable>,
+    pub(super) at: Option<(u32, u32)>,
+    calls: HashMap<Callable, Vec<CalledAt>>,
+}
+
+type CalledAt = (Option<(u32, u32)>, Callable);
+
+impl Called {
+    pub(super) fn add(&mut self, called: Callable) {
+        if let Some(of) = self.of {
+            self.calls.entry(of).or_default().push((self.at, called));
+        }
+    }
+
+    /// The functions that a function's code calls, itself or through glue:
+    /// in all of it, or in one statement and in what is of none.
+    fn functions(&self, index: usize, statement: Option<(u32, u32)>) -> std::collections::BTreeSet<u32> {
+        let mut found = std::collections::BTreeSet::new();
+        let (mut seen, mut next) = (std::collections::HashSet::new(), Vec::new());
+        let own = self.calls.get(&Callable::Function(FnId(index as u32)));
+        let counts = |at: &Option<(u32, u32)>| statement.is_none() || at.is_none() || *at == statement;
+        next.extend(own.into_iter().flatten().filter(|(at, _)| counts(at)).map(|&(_, called)| called));
+        while let Some(called) = next.pop() {
+            match called {
+                Callable::Function(id) => _ = found.insert(id.0),
+                Callable::Glue(_) if seen.insert(called) => {
+                    next.extend(self.calls.get(&called).into_iter().flatten().map(|&(_, called)| called));
+                }
+                Callable::Glue(_) => {}
+            }
+        }
+        found
+    }
 }
 
 impl LiveCodegen {
@@ -142,6 +192,7 @@ impl LiveCodegen {
                 .collect(),
             contexts,
             register: None,
+            called: Called::default(),
         })
     }
 
@@ -203,6 +254,13 @@ pub(super) fn code_hash(code: &Compiled, labels: &Labels) -> u64 {
 }
 
 impl Codegen<'_> {
+    /// Whose code is made from here on, in a live build.
+    pub(super) fn made_for(&mut self, of: Option<Callable>) {
+        if let Some(live) = &mut self.live {
+            (live.called.of, live.called.at) = (of, None);
+        }
+    }
+
     /// What a live build's manifest keeps of each function's points, for a
     /// patch to move frames from one version's to another's: a hash of each
     /// of the function's lines, which says what lines stay the same, and of
@@ -219,7 +277,7 @@ impl Codegen<'_> {
             // The functions it calls and those it takes as values, and the
             // types it reaches in what a reload converts in place: what its
             // code may read if it goes on after a reload.
-            let (calls, values) = crate::live::functions_of(body);
+            let (calls, values) = (live.called.functions(index, None), crate::live::taken(body));
             let named = |ids: &std::collections::BTreeSet<u32>| -> Vec<&String> {
                 ids.iter().map(|&id| &live.identities[id as usize]).collect()
             };
@@ -349,7 +407,9 @@ impl Codegen<'_> {
             // Each call a frame may be in: what the rest of its statement
             // reaches through values with identity, and for a wait, whether
             // its statement can start again.
-            let mut sites: Vec<serde_json::Value> = crate::live::touches(self.types, body, &|point| live.point_sites.contains_key(&(index, point)))
+            let sited = |point| live.point_sites.contains_key(&(index, point));
+            let called = |block, at| live.called.functions(index, Some((block, at)));
+            let mut sites: Vec<serde_json::Value> = crate::live::touches(self.types, body, &sited, &called)
                 .into_iter()
                 .map(|(span, touches, after, next)| {
                     let (_, line, column) = self.sources.position(span.start);

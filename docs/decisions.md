@@ -15660,6 +15660,11 @@ Which version of a function a frame runs is told by the code it is in, the
 program's or that of one of its patches. By its line alone, a version that no
 frame ran any more refused a reload that nothing else did.
 
+What a function calls is kept as its code is made, not read from what the
+compiler lowered it to: the code that shows an array, an option or a result
+calls the `Display` of what it holds, and only the generator knows. A list of
+such calls beside it would be one more to keep the same.
+
 A closure numbered otherwise by a reload runs, through its slot, the code of
 the one it is now. Its number is then nobody's: when an undo gives it back,
 the slot is set again though the code is the one it had at first.
