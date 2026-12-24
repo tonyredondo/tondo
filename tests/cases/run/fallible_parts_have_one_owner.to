@@ -1,0 +1,164 @@
+// What a fallible call gives or fails with, of a type that is not `Copy`, has
+// one owner as it passes through a `?` or a `within`, which may put the error
+// in a wider union: it is moved, never counted twice, which the compiler of a
+// debug build of `tondo` refuses. Each value holds a sender, whose channel
+// closes when it goes, or a task.
+import std.console
+import std.time
+
+type Lost = {
+    out: Sender[Int]
+}
+
+type Other = {
+    code: Int
+}
+
+type Box = {
+    held: Join[Int]
+}
+
+fn fails(out: Sender[Int]): Int ! Lost {
+    if out.isClosed() {
+        return 0
+    }
+    fail Lost { out }
+}
+
+fn gives(out: Sender[Int], n: Int): Lost ! Other {
+    if n < 0 {
+        fail Other { code: n }
+    }
+    Lost { out }
+}
+
+fn both(out: Sender[Int], n: Int): Int ! (Lost | Other) {
+    if n < 0 {
+        fail Other { code: n }
+    }
+    fail Lost { out }
+}
+
+fn same(out: Sender[Int]): Int ! Lost {
+    fails(out)?
+}
+
+fn bound(out: Sender[Int]): Int ! (Lost | Other) {
+    let got = fails(out)
+    got?
+}
+
+fn widened(out: Sender[Int]): Int ! (Lost | Other | String) {
+    both(out, 1)?
+}
+
+fn within1(out: Sender[Int], n: Int): Lost ! (Other | time.TimedOut) {
+    within time.seconds(1000) { gives(out, n) }
+}
+
+fn within2(out: Sender[Int], n: Int): Int ! (Lost | Other | time.TimedOut | String) {
+    within time.seconds(1000) { both(out, n) }?
+}
+
+fn stopped(out: Sender[Int]): Int ! Lost {
+    match recover { fails(out) } {
+        ok(got) => got?
+        err(_) => 0
+    }
+}
+
+// A result that cannot fail gives its value up in the same way.
+fn sure(out: Sender[Int]): Lost ! Never {
+    Lost { out }
+}
+
+fn always(out: Sender[Int]): Lost ! Other {
+    sure(out)?
+}
+
+fn through[T: ~Copy, E: ~Copy](value: Sender[Int], f: fn(Sender[Int]): T ! E): T ! E {
+    f(value)?
+}
+
+fn task(n: Int): Box ! String {
+    if n < 0 {
+        fail "no task"
+    }
+    Box { held: spawn seven() }
+}
+
+fn seven(): Int {
+    7
+}
+
+fn failed[T: ~Copy, E: ~Copy](got: T ! E): Bool {
+    match got {
+        ok(_) => false
+        err(_) => true
+    }
+}
+
+fn told(name: String, right: Bool): String {
+    if right { name } else { "not {name}" }
+}
+
+fn way(n: Int, out: Sender[Int]): String {
+    match n {
+        0 => told("same", failed(same(out)))
+        1 => told("bound", failed(bound(out)))
+        2 => told("widened", failed(widened(out)))
+        3 => told("within, given", not failed(within1(out, 1)))
+        4 => told("within, failed", failed(within1(out, -1)))
+        5 => told("within, widened", failed(within2(out, 1)))
+        6 => told("within, another error", failed(within2(out, -1)))
+        7 => told("recover", failed(stopped(out)))
+        8 => told("sure", not failed(always(out)))
+        _ => told("sure, by a type of its caller", not failed(through(out, sure)))
+    }
+}
+
+fn main() {
+    for n in 0..10 {
+        let (out, inbox) = channel[Int](1)
+        console.println("{way(n, out)}: closed {inbox.isClosed()}")
+    }
+    // Turn after turn, now one way and now the other.
+    var closed = 0
+    for n in 0..6 {
+        let (out, inbox) = channel[Int](1)
+        {
+            let got = within time.seconds(1000) { both(out, if n % 2 == 0 { n } else { -n }) }
+            match got {
+                err(Lost { .. }) => closed += 1
+                err(_) => closed += 10
+                ok(_) => {}
+            }
+        }
+        if inbox.isClosed() {
+            closed += 100
+        }
+    }
+    console.println("{closed}")
+    for n in [1, -1, 2] {
+        let opened = within time.seconds(1000) { task(n) }
+        match opened {
+            ok(Box { held }) => console.println("{held.wait()}")
+            err(_) => console.println("no task")
+        }
+    }
+}
+
+// expect-stdout: same: closed true
+// expect-stdout: bound: closed true
+// expect-stdout: widened: closed true
+// expect-stdout: within, given: closed true
+// expect-stdout: within, failed: closed true
+// expect-stdout: within, widened: closed true
+// expect-stdout: within, another error: closed true
+// expect-stdout: recover: closed true
+// expect-stdout: sure: closed true
+// expect-stdout: sure, by a type of its caller: closed true
+// expect-stdout: 633
+// expect-stdout: 7
+// expect-stdout: no task
+// expect-stdout: 7

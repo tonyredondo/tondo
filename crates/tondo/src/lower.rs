@@ -1680,6 +1680,18 @@ impl Builder<'_> {
         Operand::local(local)
     }
 
+    /// What the variant of the enum value at `place` holds, to go elsewhere:
+    /// lent, for what takes it to count, but one that is not `Copy`, which a
+    /// temporary of the frame gives up.
+    fn payload(&mut self, place: &Place, variant: u32, span: Span) -> Operand {
+        let payload = place.variant_field(variant, 0);
+        let alone = !self.types.is_copy(self.place_ty(&payload));
+        match alone && place.path.is_empty() && self.owned(place.local) {
+            true => self.move_out(payload, span),
+            false => Operand::Copy(payload),
+        }
+    }
+
     /// Moves a value that is not `Copy` out of where a closure or a binding
     /// holds it, which the statement could not do again.
     fn give(&mut self, place: Place, span: Span) -> Operand {
@@ -2497,12 +2509,14 @@ impl Builder<'_> {
         let (bad, good, done) = (self.new_block(), self.new_block(), self.new_block());
         self.terminate(Terminator::Branch(failed, bad, good));
         self.switch_to(bad);
-        let widened = self.widen_into(Operand::Copy(place.variant_field(ERR, 0)), error, union, span);
+        let failure = self.payload(&place, ERR, span);
+        let widened = self.widen_into(failure, error, union, span);
         let value = self.variant(to, ERR, vec![widened], span);
         self.store(Place::local(result), value, span);
         self.goto(done);
         self.switch_to(good);
-        let value = self.variant(to, OK, vec![Operand::Copy(place.variant_field(OK, 0))], span);
+        let success = self.payload(&place, OK, span);
+        let value = self.variant(to, OK, vec![success], span);
         self.store(Place::local(result), value, span);
         self.goto(done);
         self.switch_to(done);
@@ -2519,7 +2533,9 @@ impl Builder<'_> {
         let members = self.types.members(to).expect("the checker allows only widening").to_vec();
         let index = |member: Ty| members.iter().position(|&m| m == member).expect("a member of the union") as u32;
         if let Some(from_members) = self.types.members(from).map(<[Ty]>::to_vec) {
-            // Re-tag each member of the smaller union.
+            // Re-tag each member of the smaller union. One that is not `Copy`
+            // is let go of here: each way moves out what it holds.
+            let given = !self.types.is_copy(from) && self.take_temporary(&error);
             let source = self.place_of(error, from);
             let result = self.new_local(to);
             let tag_ty = self.types.tag_ty(from);
@@ -2531,7 +2547,11 @@ impl Builder<'_> {
                 let test = self.temp(Ty::BOOL, test, span);
                 self.terminate(Terminator::Branch(test, this, next));
                 self.switch_to(this);
-                let payload = Operand::Copy(source.variant_field(variant as u32, 0));
+                let payload = source.variant_field(variant as u32, 0);
+                let payload = match given && self.needs_drop(member) {
+                    true => self.move_out(payload, span),
+                    false => Operand::Copy(payload),
+                };
                 let value = self.variant(to, index(member), vec![payload], span);
                 self.store(Place::local(result), value, span);
                 self.goto(done);
@@ -3853,7 +3873,7 @@ impl Builder<'_> {
                 let value = self.expr(inner);
                 let place = self.place_of(value, inner.ty);
                 if let TyKind::Result(_, Ty::NEVER) = *self.types.kind(inner.ty) {
-                    return Operand::Copy(place.variant_field(OK, 0));
+                    return self.payload(&place, OK, e.span);
                 }
                 let is_option = matches!(self.types.kind(inner.ty), TyKind::Option(_));
                 let (failure, success) = if is_option { (NONE, SOME) } else { (ERR, OK) };
@@ -3870,7 +3890,7 @@ impl Builder<'_> {
                 } else {
                     let TyKind::Result(_, error_ty) = *self.types.kind(inner.ty) else { unreachable!() };
                     // The error as it came, before a union takes it in.
-                    let came = Operand::Copy(place.variant_field(ERR, 0));
+                    let came = self.payload(&place, ERR, e.span);
                     self.note_failure(e.span, &came, Some(inner));
                     let error = self.widen(came, error_ty, e.span);
                     self.emit_fail(error, e.span);
