@@ -56,7 +56,12 @@ fn connectSqlite(url: String): Connection ! SqlError {
 }
 
 fn runSqlite(opened: sqlNative.Native, number: Int, statement: Statement): Outcome ! SqlError {
-    let encoded = encodedValues(statement.parameters)?
+    // Here and in `rowsSqlite`, as an array that a function returns takes a
+    // block of the heap for each statement.
+    var encoded: Array[Byte] = []
+    for value in statement.parameters {
+        encoded.extend(encodedValue(value)?)
+    }
     // Without parameters, a statement that writes may be several.
     let batch = statement.parameters.isEmpty() and not statement.operation.reads()
     let boundary = match statement.operation {
@@ -85,7 +90,10 @@ fn rowsSqlite(
     given: __sync.Atomic[Int],
     statement: Statement,
 ): Cursor ! SqlError {
-    let encoded = encodedValues(statement.parameters)?
+    var encoded: Array[Byte] = []
+    for value in statement.parameters {
+        encoded.extend(encodedValue(value)?)
+    }
     let read = given.add(1)
     // A task cancelled as SQLite gave the first rows leaves them open.
     let handed = __sync.Atomic(false)
@@ -113,14 +121,6 @@ fn rowsSqlite(
     }
     handed.store(true)
     cursor
-}
-
-fn encodedValues(values: Array[Value]): Array[Byte] ! SqlError {
-    var encoded: Array[Byte] = []
-    for value in values {
-        encoded.extend(encodedValue(value)?)
-    }
-    encoded
 }
 
 // What a run gave, from its bytes.
