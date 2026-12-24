@@ -382,8 +382,10 @@ fn single(connection: &mut Connection, sql: &str, parameters: &[u8], first_only:
     use rusqlite::StatementStatus::RePrepare;
     let sql = sql.trim();
     *connection.current() = Observations::default();
-    let mut statement = connection.db.prepare_cached(sql)?;
+    // Once prepared it is in the cache, and only what is kept below, as it
+    // ends, says what it writes when it runs again.
     connection.runs.go_on()?;
+    let mut statement = connection.db.prepare_cached(sql)?;
     if statement.readonly() {
         return execute(&mut statement, parameters, first_only)
             .map(|(columns, count, rows)| outcome((0, None), &columns, count, rows));
@@ -657,6 +659,24 @@ mod tests {
         });
         stop.ask(3);
         assert_eq!(ran(4, "SELECT 1"), Ok(()));
+        Ok(())
+    }
+
+    /// A write stopped before its first step counts its rows when it runs
+    /// again.
+    #[test]
+    fn a_write_that_never_began_counts_when_it_runs() -> rusqlite::Result<()> {
+        let (mut connection, stop) = stoppable()?;
+        connection.batch("CREATE TABLE t(id INTEGER PRIMARY KEY)")?;
+        let mut ran = |number: i64| {
+            connection.runs.starts(number);
+            let done = single(&mut connection, "INSERT INTO t VALUES(7)", &[], false);
+            connection.runs.ends();
+            done
+        };
+        stop.ask(1);
+        assert!(ran(1).is_err());
+        assert_eq!(ran(2)?, outcome((1, Some(7)), &[], 0, Vec::new()));
         Ok(())
     }
 
