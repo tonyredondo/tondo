@@ -3520,6 +3520,13 @@ fn written() -> String {
     (1000..3000).map(|n| format!("{n} 01234567890123456789012345678901234\n")).collect()
 }
 
+/// How many bytes a pipe holds that nobody has read.
+fn held_in(pipe: &impl std::os::fd::AsRawFd) -> usize {
+    let mut held: libc::c_int = 0;
+    assert_eq!(unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD, &raw mut held) }, 0);
+    held as usize
+}
+
 /// A server with nothing to do but wait answers while nobody reads what it
 /// wrote. It all comes once somebody does, and so does what it writes from
 /// then on, while it waits.
@@ -3543,6 +3550,9 @@ fn a_server_answers_while_nobody_reads_its_output() {
             std::io::Read::read_to_string(&mut stream, &mut answer).expect("the server is deaf while nobody reads");
             assert_eq!(answer, "hello\n", "{workers} workers");
         };
+        // Its second half it gives only as it rests, which is what holds it: a
+        // client that comes before says nothing of a server at rest.
+        until("a server at rest", || (held_in(output.get_ref()) > 1000 * 41).then_some(()));
         answers();
         answers();
         let (told, comes) = std::sync::mpsc::channel();
