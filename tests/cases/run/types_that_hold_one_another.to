@@ -1,0 +1,355 @@
+// Types that hold one another in many ways: whether one copies, compares or
+// goes to a task is asked of each type once, and not once for each way that
+// leads to it, which double with every two types.
+import std.console
+
+type T0 = {
+    n: Int
+    own: Array[T0]
+    t1: Array[T1]
+    t2: Array[T2]
+}
+
+type T1 = {
+    n: Int
+    own: Array[T1]
+    t2: Array[T2]
+    t3: Array[T3]
+}
+
+type T2 = {
+    n: Int
+    own: Array[T2]
+    t3: Array[T3]
+    t4: Array[T4]
+}
+
+type T3 = {
+    n: Int
+    own: Array[T3]
+    t4: Array[T4]
+    t5: Array[T5]
+}
+
+type T4 = {
+    n: Int
+    own: Array[T4]
+    t5: Array[T5]
+    t6: Array[T6]
+}
+
+type T5 = {
+    n: Int
+    own: Array[T5]
+    t6: Array[T6]
+    t7: Array[T7]
+}
+
+type T6 = {
+    n: Int
+    own: Array[T6]
+    t7: Array[T7]
+    t8: Array[T8]
+}
+
+type T7 = {
+    n: Int
+    own: Array[T7]
+    t8: Array[T8]
+    t9: Array[T9]
+}
+
+type T8 = {
+    n: Int
+    own: Array[T8]
+    t9: Array[T9]
+    t10: Array[T10]
+}
+
+type T9 = {
+    n: Int
+    own: Array[T9]
+    t10: Array[T10]
+    t11: Array[T11]
+}
+
+type T10 = {
+    n: Int
+    own: Array[T10]
+    t11: Array[T11]
+    t12: Array[T12]
+}
+
+type T11 = {
+    n: Int
+    own: Array[T11]
+    t12: Array[T12]
+    t13: Array[T13]
+}
+
+type T12 = {
+    n: Int
+    own: Array[T12]
+    t13: Array[T13]
+    t14: Array[T14]
+}
+
+type T13 = {
+    n: Int
+    own: Array[T13]
+    t14: Array[T14]
+    t15: Array[T15]
+}
+
+type T14 = {
+    n: Int
+    own: Array[T14]
+    t15: Array[T15]
+    t16: Array[T16]
+}
+
+type T15 = {
+    n: Int
+    own: Array[T15]
+    t16: Array[T16]
+    t17: Array[T17]
+}
+
+type T16 = {
+    n: Int
+    own: Array[T16]
+    t17: Array[T17]
+    t18: Array[T18]
+}
+
+type T17 = {
+    n: Int
+    own: Array[T17]
+    t18: Array[T18]
+    t19: Array[T19]
+}
+
+type T18 = {
+    n: Int
+    own: Array[T18]
+    t19: Array[T19]
+    t20: Array[T20]
+}
+
+type T19 = {
+    n: Int
+    own: Array[T19]
+    t20: Array[T20]
+    t21: Array[T21]
+}
+
+type T20 = {
+    n: Int
+    own: Array[T20]
+    t21: Array[T21]
+    t22: Array[T22]
+}
+
+type T21 = {
+    n: Int
+    own: Array[T21]
+    t22: Array[T22]
+    t23: Array[T23]
+}
+
+type T22 = {
+    n: Int
+    own: Array[T22]
+    t23: Array[T23]
+    t24: Array[T24]
+}
+
+type T23 = {
+    n: Int
+    own: Array[T23]
+    t24: Array[T24]
+    t25: Array[T25]
+}
+
+type T24 = {
+    n: Int
+    own: Array[T24]
+    t25: Array[T25]
+    t26: Array[T26]
+}
+
+type T25 = {
+    n: Int
+    own: Array[T25]
+    t26: Array[T26]
+    t27: Array[T27]
+}
+
+type T26 = {
+    n: Int
+    own: Array[T26]
+    t27: Array[T27]
+    t28: Array[T28]
+}
+
+type T27 = {
+    n: Int
+    own: Array[T27]
+    t28: Array[T28]
+    t29: Array[T29]
+}
+
+type T28 = {
+    n: Int
+    own: Array[T28]
+    t29: Array[T29]
+    t30: Array[T30]
+}
+
+type T29 = {
+    n: Int
+    own: Array[T29]
+    t30: Array[T30]
+    t31: Array[T31]
+}
+
+type T30 = {
+    n: Int
+    own: Array[T30]
+    t31: Array[T31]
+    t32: Array[T32]
+}
+
+type T31 = {
+    n: Int
+    own: Array[T31]
+    t32: Array[T32]
+    t33: Array[T33]
+}
+
+type T32 = {
+    n: Int
+    own: Array[T32]
+    t33: Array[T33]
+    t34: Array[T34]
+}
+
+type T33 = {
+    n: Int
+    own: Array[T33]
+    t34: Array[T34]
+    t35: Array[T35]
+}
+
+type T34 = {
+    n: Int
+    own: Array[T34]
+    t35: Array[T35]
+    t36: Array[T36]
+}
+
+type T35 = {
+    n: Int
+    own: Array[T35]
+    t36: Array[T36]
+    t37: Array[T37]
+}
+
+type T36 = {
+    n: Int
+    own: Array[T36]
+    t37: Array[T37]
+    t38: Array[T38]
+}
+
+type T37 = {
+    n: Int
+    own: Array[T37]
+    t38: Array[T38]
+    t39: Array[T39]
+}
+
+type T38 = {
+    n: Int
+    own: Array[T38]
+    t39: Array[T39]
+    t40: Array[T40]
+}
+
+type T39 = {
+    n: Int
+    own: Array[T39]
+    t40: Array[T40]
+    t41: Array[T41]
+}
+
+type T40 = {
+    n: Int
+    own: Array[T40]
+    t41: Array[T41]
+    t42: Array[T42]
+}
+
+type T41 = {
+    n: Int
+    own: Array[T41]
+    t42: Array[T42]
+    t43: Array[T43]
+}
+
+type T42 = {
+    n: Int
+    own: Array[T42]
+    t43: Array[T43]
+    t44: Array[T44]
+}
+
+type T43 = {
+    n: Int
+    own: Array[T43]
+    t44: Array[T44]
+    t45: Array[T45]
+}
+
+type T44 = {
+    n: Int
+    own: Array[T44]
+    t45: Array[T45]
+    t46: Array[T46]
+}
+
+type T45 = {
+    n: Int
+    own: Array[T45]
+    t46: Array[T46]
+    t47: Array[T47]
+}
+
+type T46 = {
+    n: Int
+    own: Array[T46]
+    t47: Array[T47]
+}
+
+type T47 = {
+    n: Int
+    own: Array[T47]
+}
+
+fn first(n: Int, own: Array[T0]): T0 {
+    T0 { n, own, t1: [], t2: [] }
+}
+
+fn counts(value: T0): String {
+    "{value.n} {value.own.length()}"
+}
+
+fn main() {
+    let one = first(1, [first(2, []), first(3, [])])
+    console.println("{one == one} {one == first(1, [])}")
+    let job = spawn counts(one)
+    console.println(job.wait())
+}
+
+// expect-stdout: true false
+// expect-stdout: 1 2
